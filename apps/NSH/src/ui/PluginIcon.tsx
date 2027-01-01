@@ -187,11 +187,13 @@ function fallbackToneIcon(category?: string | null): ToneIconName {
     case "theme":
       return "sun";
     case "mcp":
-      return "terminal";
+      return "blocks";
     case "skill":
       return "brain";
     case "harness":
       return "terminal";
+    case "plugin":
+      return "blocks";
     default:
       return "settings";
   }

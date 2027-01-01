@@ -3,6 +3,8 @@
  * - Auto-boots bundled local `fdbase local` + PG17 on launch and binds its dynamic loopback URL.
  * - Persists non-secret UI preferences (`route`, `space`, `appearance`, `sidebar`) via NSH `Storage`.
  * - Subscribes to both zero-IPC `fdbase-native` EdgeEvents and `/api/v1/events/stream` SSE.
+ * - Tracks window lifecycle, non-destructive narrow-screen yielding, connectionState reconnect micro-bar,
+ *   domain-isolated sidebar attention dots, active run quit guard, and generation-safe cold-start deep links.
  */
 import { batch, computed, setColorScheme, signal, Storage } from "nsh";
 import { ToastManager } from "nsh/base";
@@ -10,6 +12,15 @@ import { animateLayout } from "../ui/motion";
 import { apiClient, configureApiClient, type SseConnectionState } from "./api";
 import { applyPersistedLocale, PREF_LOCALE, t } from "./i18n";
 import { nativeBridge } from "./native";
+import {
+  applyProfileOverride,
+  hasCustomProfileOverride,
+  loadUserProfileOverrides,
+  profileOverrideKey,
+  resetUserProfileOverride,
+  saveUserProfileOverride,
+  userProfileOverrides,
+} from "./profile";
 import {
   applyTypographyTheme,
   DEFAULT_TYPOGRAPHY,
@@ -26,11 +37,15 @@ import type {
   BotThinkingDeltaEvent,
   BotToolStepEvent,
   ComputeNodeStatus,
+  ConnectionStatus,
   DesktopPrefs,
   EdgeEventEnvelope,
   LocalServerStatus,
+  LocalUserProfileOverride,
   NotificationDot,
   NotificationItem,
+  PendingDeepLink,
+  QuickCaptureMode,
   RouteParams,
   ServerProfile,
   SidebarMode,
@@ -52,12 +67,38 @@ export interface PendingPairLink {
   fingerprint?: string | null;
 }
 
+export interface QuickCaptureDraft {
+  mode: QuickCaptureMode;
+  title: string;
+  body: string;
+}
+
+export type DesktopNotificationHookEvent =
+  | {
+      kind: "approval";
+      requestId: string;
+      title: string;
+      body?: string;
+      conversationId?: string;
+    }
+  | {
+      kind: "run_completed" | "run_failed";
+      conversationId: string;
+      title?: string;
+      body?: string;
+    };
+
 const PREF_APPEARANCE = "fdbase.pref.appearance";
+const PREF_THEME_PRESET = "fdbase.pref.themePreset";
 const PREF_TYPOGRAPHY = "fdbase.pref.typography";
 const PREF_SIDEBAR = "fdbase.pref.sidebarCollapsed";
 const PREF_SIDEBAR_MODE = "fdbase.pref.sidebarMode";
 const PREF_SPACE = "fdbase.pref.activeSpaceId";
 const PREF_ROUTE = "fdbase.pref.activeRoute";
+
+export const PENDING_DEEP_LINK_TTL_MS = 15_000;
+const RECONNECT_BANNER_DELAY_MS = 1_500;
+const TARGET_HIGHLIGHT_MS = 2_400;
 
 const VALID_ROUTES = new Set<WorkbenchRoute>([
   "home",
@@ -127,6 +168,12 @@ function localizeUser(u: UserProfile): UserProfile {
 const historyStack = signal<HistoryEntry[]>([{ route: "home", params: {} }]);
 const historyIndex = signal<number>(0);
 
+/** Monotonic generation bumped on every user navigation so stale cold-start deep links cannot hijack navigation. */
+export const navigationGeneration = signal<number>(0);
+
+/** Pending cold-start resource deep link (valid for 15s and only if `navigationGeneration` did not advance). */
+export const pendingDeepLink = signal<PendingDeepLink | null>(null);
+
 export const activeEntry = computed<HistoryEntry>(
   () => historyStack()[historyIndex()] ?? { route: "home", params: {} },
 );
@@ -136,13 +183,90 @@ export const canGoBack = computed<boolean>(() => historyIndex() > 0);
 export const canGoForward = computed<boolean>(() => historyIndex() < historyStack().length - 1);
 
 export const zenMode = signal<boolean>(false);
+
+/** Persisted user preference for sidebar mode (`expanded` | `rail` | `hidden`). */
 export const sidebarMode = signal<SidebarMode>("expanded");
-export const sidebarCollapsed = computed<boolean>(() => sidebarMode() === "hidden");
+
+/** Window lifecycle & responsive breakpoints (ZC-17 / ZC-31). */
+export const windowActive = signal<boolean>(true);
+export const windowMinimized = signal<boolean>(false);
+export const windowSize = signal<{ width: number; height: number }>({ width: 1360, height: 860 });
+
+/** Narrow-screen responsive yielding (<960px yields expanded sidebar to rail; <820px compacts secondary panes). */
+export const narrowScreenRailActive = computed<boolean>(() => windowSize().width < 960);
+export const narrowScreenCompactSecondary = computed<boolean>(() => windowSize().width < 820);
+
+/**
+ * Effective sidebar mode rendered by the shell.
+ * Non-destructively yields `expanded` -> `rail` below 960px without mutating persisted `sidebarMode`.
+ */
+export const effectiveSidebarMode = computed<SidebarMode>(() => {
+  const saved = sidebarMode();
+  if (saved === "hidden") return "hidden";
+  if (narrowScreenRailActive() && saved === "expanded") return "rail";
+  return saved;
+});
+
+export const sidebarCollapsed = computed<boolean>(() => effectiveSidebarMode() === "hidden");
+
+export function setWindowBounds(width: number, height: number): void {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+  const prev = windowSize();
+  if (prev.width === width && prev.height === height) return;
+  windowSize.set({ width, height });
+}
+
+export function setWindowFocused(focused: boolean): void {
+  windowActive.set(Boolean(focused));
+  // Focus unread invariant (ZC-17): returning focus NEVER auto-clears `needs-you` approval notifications.
+}
+
+export function setWindowMode(mode: string): void {
+  windowMinimized.set(mode === "minimized");
+  if (mode === "minimized") {
+    windowActive.set(false);
+  }
+}
+
 export const inspectorOpen = signal<boolean>(false);
 export const commandPaletteOpen = signal<boolean>(false);
 export const quickCaptureOpen = signal<boolean>(false);
 export const notificationsOpen = signal<boolean>(false);
 export const quitConfirmOpen = signal<boolean>(false);
+
+/** ZC-08: QuickCapture draft preserved across accidental close; cleared only on successful submit or explicit reset. */
+export const quickCaptureDraft = signal<QuickCaptureDraft>({
+  mode: "note",
+  title: "",
+  body: "",
+});
+
+export function clearQuickCaptureDraft(): void {
+  quickCaptureDraft.set({
+    mode: quickCaptureDraft().mode,
+    title: "",
+    body: "",
+  });
+}
+
+/** ZC-33: Transient target highlight ID when jumping from an OS notification or deep link. */
+export const highlightedTargetId = signal<string | null>(null);
+let highlightTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function triggerTargetHighlight(id?: string | null): void {
+  if (highlightTimer) {
+    clearTimeout(highlightTimer);
+    highlightTimer = null;
+  }
+  const clean = id?.trim() || null;
+  highlightedTargetId.set(clean);
+  if (clean) {
+    highlightTimer = setTimeout(() => {
+      highlightedTargetId.set(null);
+      highlightTimer = null;
+    }, TARGET_HIGHLIGHT_MS);
+  }
+}
 
 /** Pending `fdb://pair` payload received via deep link for onboarding/settings pre-fill. */
 export const pendingPairLink = signal<PendingPairLink | null>(null);
@@ -172,9 +296,16 @@ export function toggleInspector(): void {
   inspectorOpen.update((v) => !v);
 }
 
-export function navigate(route: WorkbenchRoute, params: RouteParams = {}): void {
+export function navigate(
+  route: WorkbenchRoute,
+  params: RouteParams = {},
+  opts?: { internal?: boolean },
+): void {
   const canonical = resolveCanonicalRoute(route, params);
   batch(() => {
+    if (!opts?.internal) {
+      navigationGeneration.update((g) => g + 1);
+    }
     const stack = historyStack().slice(0, historyIndex() + 1);
     const current = stack[stack.length - 1];
     if (
@@ -188,16 +319,29 @@ export function navigate(route: WorkbenchRoute, params: RouteParams = {}): void 
     historyStack.set(nextStack);
     historyIndex.set(nextStack.length - 1);
   });
+  if (canonical.params.highlightId) {
+    triggerTargetHighlight(canonical.params.highlightId);
+  }
   void Storage.setItem(PREF_ROUTE, canonical.route).catch(() => undefined);
   void nativeBridge.appStatePatch({ activeRoute: canonical.route }).catch(() => undefined);
 }
 
 export function goBack(): void {
-  if (historyIndex() > 0) historyIndex.update((i) => i - 1);
+  if (historyIndex() > 0) {
+    batch(() => {
+      navigationGeneration.update((g) => g + 1);
+      historyIndex.update((i) => i - 1);
+    });
+  }
 }
 
 export function goForward(): void {
-  if (historyIndex() < historyStack().length - 1) historyIndex.update((i) => i + 1);
+  if (historyIndex() < historyStack().length - 1) {
+    batch(() => {
+      navigationGeneration.update((g) => g + 1);
+      historyIndex.update((i) => i + 1);
+    });
+  }
 }
 
 const SIDEBAR_CYCLE: Record<SidebarMode, SidebarMode> = {
@@ -268,12 +412,30 @@ const rawCurrentUser = signal<UserProfile>({
   email: "local@fdbase.local",
   name: "",
 });
-const localizedCurrentUser = computed<UserProfile>(() => localizeUser(rawCurrentUser()));
+const localizedCurrentUser = computed<UserProfile>(() => {
+  const base = localizeUser(rawCurrentUser());
+  const override = userProfileOverrides()[profileOverrideKey(activeServerId(), base.id)];
+  return applyProfileOverride(base, override);
+});
 export const currentUser = Object.assign(() => localizedCurrentUser(), {
   set: (next: UserProfile) => rawCurrentUser.set(next),
   update: (fn: (prev: UserProfile) => UserProfile) =>
     rawCurrentUser.update((prev) => fn(localizeUser(prev))),
 });
+
+export const hasCustomCurrentProfile = computed<boolean>(() =>
+  hasCustomProfileOverride(activeServerId(), rawCurrentUser().id),
+);
+
+export async function updateCurrentUserProfile(
+  patch: Partial<LocalUserProfileOverride>,
+): Promise<void> {
+  await saveUserProfileOverride(activeServerId(), rawCurrentUser().id, patch);
+}
+
+export async function resetCurrentUserProfile(): Promise<void> {
+  await resetUserProfileOverride(activeServerId(), rawCurrentUser().id);
+}
 
 const rawSpaces = signal<SpaceItem[]>([
   {
@@ -321,7 +483,44 @@ export async function createSpace(name: string): Promise<SpaceItem | null> {
   return created;
 }
 
-/* ── Appearance, Recording & Notifications ("Three Dots") ─────────────── */
+const CORE_PLUGIN_MODULES = new Set([
+  "workspace",
+  "chat",
+  "kb",
+  "tables",
+  "bots",
+  "meetings",
+  "calendar",
+]);
+
+function normalizePluginModuleId(pluginId: string): string {
+  const trimmed = pluginId.trim();
+  return trimmed.startsWith("core.") ? trimmed.slice(5) : trimmed;
+}
+
+function canonicalPluginId(pluginId: string): string {
+  const trimmed = pluginId.trim();
+  if (!trimmed) return "";
+  if (trimmed.includes(".")) return trimmed;
+  return CORE_PLUGIN_MODULES.has(trimmed) ? `core.${trimmed}` : trimmed;
+}
+
+export function syncSpacePluginEnabled(spaceId: string, pluginId: string, enabled: boolean): void {
+  const canonical = canonicalPluginId(pluginId);
+  if (!spaceId || !canonical) return;
+  const targetModule = normalizePluginModuleId(canonical);
+  rawSpaces.update((list) =>
+    list.map((sp) => {
+      if (sp.id !== spaceId) return sp;
+      const current = Array.isArray(sp.enabled_plugins) ? sp.enabled_plugins : [];
+      const filtered = current.filter((id) => normalizePluginModuleId(id) !== targetModule);
+      const nextPlugins = enabled ? [...filtered, canonical] : filtered;
+      return { ...sp, enabled_plugins: nextPlugins };
+    }),
+  );
+}
+
+/* ── Appearance, Recording, Active Runs & Notifications ("Three Dots") ── */
 
 export const appearanceMode = signal<AppearanceMode>("system");
 
@@ -330,6 +529,16 @@ export function setAppearanceMode(mode: AppearanceMode): void {
   setColorScheme(mode);
   void Storage.setItem(PREF_APPEARANCE, mode).catch(() => undefined);
   void nativeBridge.appStatePatch({ appearanceMode: mode }).catch(() => undefined);
+}
+
+export type StoreThemeSlug = "tone-paper-light" | "tone-obsidian-dark" | "tone-slate-pro";
+
+export const activeThemePreset = signal<StoreThemeSlug>("tone-paper-light");
+
+export function applyStoreTheme(slug: StoreThemeSlug): void {
+  activeThemePreset.set(slug);
+  setAppearanceMode(slug === "tone-obsidian-dark" ? "dark" : "light");
+  void Storage.setItem(PREF_THEME_PRESET, slug).catch(() => undefined);
 }
 
 export const typographyPrefs = signal<TypographyPrefs>({ ...DEFAULT_TYPOGRAPHY });
@@ -355,19 +564,80 @@ export function resetTypographyPrefs(): void {
 export const activeRecording = signal<boolean>(false);
 export const recordingSeconds = signal<number>(0);
 
+/** ZC-17 / ZC-33: Active background/streaming Agent or Bot run tracking for Quit Guard & Window.progress. */
+export const activeRunCount = signal<number>(0);
+export const activeRunProgress = signal<number | null>(null);
+
+export const hasActiveWorkForQuitGuard = computed<boolean>(
+  () => activeRecording() || activeRunCount() > 0,
+);
+
+export function setActiveRunCount(count: number): void {
+  activeRunCount.set(Math.max(0, Math.floor(count)));
+}
+
+export function beginActiveRun(): () => void {
+  activeRunCount.update((n) => n + 1);
+  let ended = false;
+  return () => {
+    if (ended) return;
+    ended = true;
+    activeRunCount.update((n) => Math.max(0, n - 1));
+  };
+}
+
 export const notifications = signal<NotificationItem[]>([]);
 
-export const notificationDot = computed<NotificationDot>(() => {
-  const list = notifications().filter((n) => !n.read);
-  if (list.some((n) => n.severity === "needs-you")) return "needs-you";
-  if (list.some((n) => n.severity === "failed")) return "failed";
-  if (list.length > 0) return "unread";
+function highestDotSeverity(items: NotificationItem[]): NotificationDot {
+  if (items.some((n) => n.severity === "needs-you")) return "needs-you";
+  if (items.some((n) => n.severity === "failed")) return "failed";
+  if (items.length > 0) return "unread";
   return "none";
+}
+
+export const notificationDot = computed<NotificationDot>(() => {
+  const unread = notifications().filter((n) => !n.read);
+  return highestDotSeverity(unread);
 });
 
-export const pendingApprovalsCount = computed<number>(
-  () => notifications().filter((n) => !n.read && n.category === "approvals").length,
+export const pendingApprovalItems = computed<NotificationItem[]>(() =>
+  notifications().filter((n) => !n.read && n.category === "approvals"),
 );
+
+export const pendingApprovalsCount = computed<number>(() => pendingApprovalItems().length);
+
+/** ZC-08: Domain-isolated sidebar dot for Agent (`approvals` / `agent` only). */
+export const agentAttentionDot = computed<NotificationDot>(() => {
+  const unread = notifications().filter(
+    (n) => !n.read && (n.category === "approvals" || n.category === "agent"),
+  );
+  return highestDotSeverity(unread);
+});
+
+/** ZC-08: Domain-isolated sidebar dot for Settings (`meetings` / `watch_folder` only). */
+export const settingsAttentionDot = computed<NotificationDot>(() => {
+  const unread = notifications().filter(
+    (n) => !n.read && (n.category === "meetings" || n.category === "watch_folder"),
+  );
+  return highestDotSeverity(unread);
+});
+
+const desktopNotificationListeners = new Set<(ev: DesktopNotificationHookEvent) => void>();
+
+export function subscribeDesktopNotificationEvents(
+  listener: (ev: DesktopNotificationHookEvent) => void,
+): () => void {
+  desktopNotificationListeners.add(listener);
+  return () => {
+    desktopNotificationListeners.delete(listener);
+  };
+}
+
+export function emitDesktopNotificationEvent(ev: DesktopNotificationHookEvent): void {
+  for (const fn of desktopNotificationListeners) {
+    fn(ev);
+  }
+}
 
 export function pushNotification(item: Omit<NotificationItem, "id" | "read" | "createdAt">): void {
   if (item.approvalId) {
@@ -383,6 +653,15 @@ export function pushNotification(item: Omit<NotificationItem, "id" | "read" | "c
     createdAt: new Date().toISOString(),
   };
   notifications.update((list) => [next, ...list].slice(0, 60));
+  if (next.category === "approvals") {
+    emitDesktopNotificationEvent({
+      kind: "approval",
+      requestId: next.approvalId ?? next.id,
+      title: next.title,
+      body: next.body,
+      conversationId: next.params?.conversationId,
+    });
+  }
 }
 
 export function clearApprovalNotification(approvalId?: string | null): void {
@@ -416,7 +695,7 @@ export async function syncPendingApprovals(spaceId: string): Promise<void> {
     const pending = approvals.filter((a) => a.status === "pending");
     const pendingIds = new Set(pending.map((a) => a.id));
     notifications.update((list) => {
-      // Remove stale server approval items that are no longer pending; keep local permission prompts (no server match) intact if prefixed with req-
+      // Remove stale server approval items that are no longer pending; keep local permission prompts (no server match) intact if prefixed with local-perm:
       const kept = list.filter((n) => {
         if (n.category !== "approvals" || !n.approvalId) return true;
         if (n.approvalId.startsWith("local-perm:")) return true;
@@ -446,7 +725,7 @@ export async function syncPendingApprovals(spaceId: string): Promise<void> {
   }
 }
 
-/* ── Headless ToastManager Integration (JS Map preserves onAction fns) ── */
+/* ── Headless ToastManager Integration (100ms tick, paused when unfocused) ── */
 
 export const toastManager = new ToastManager();
 const toastActions = new Map<string, () => void>();
@@ -483,9 +762,9 @@ function syncToasts(): void {
 function ensureToastTimer(): void {
   if (toastTickTimer) return;
   toastTickTimer = setInterval(() => {
-    toastManager.advance(toastPaused());
+    toastManager.advance(toastPaused() || !windowActive());
     syncToasts();
-  }, 150);
+  }, 100);
 }
 
 export function pushToast(record: Omit<ToastRecord, "id"> & { id?: string }): string {
@@ -517,7 +796,66 @@ export function toastUndo(title: string, onUndo: () => void, description?: strin
   });
 }
 
-/* ── Edge Event Fan-Out & System SSE Stream ───────────────────────────── */
+/* ── Edge Event Fan-Out & System SSE Stream (+ ZC-29 Connection State) ── */
+
+export const connectionState = signal<ConnectionStatus>({
+  state: "connected",
+  attempt: 0,
+  sinceMs: null,
+  lastError: null,
+});
+
+/** ZC-29: Shown when SSE has >=1 consecutive failure or stays disconnected >1.5s; auto-hides on recovery. */
+export const showReconnectBanner = signal<boolean>(false);
+let reconnectBannerTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearReconnectBannerTimer(): void {
+  if (reconnectBannerTimer) {
+    clearTimeout(reconnectBannerTimer);
+    reconnectBannerTimer = null;
+  }
+}
+
+export function updateConnectionState(next: {
+  status: "connecting" | "connected" | "reconnecting" | "offline";
+  consecutiveFailures: number;
+  lastError?: string | null;
+}): void {
+  const prev = connectionState();
+  const now = Date.now();
+  if (next.status === "connected") {
+    clearReconnectBannerTimer();
+    connectionState.set({
+      state: "connected",
+      attempt: 0,
+      sinceMs: null,
+      lastError: null,
+    });
+    showReconnectBanner.set(false);
+    return;
+  }
+
+  const mappedState = next.status === "offline" ? "offline" : "reconnecting";
+  const sinceMs = prev.sinceMs ?? now;
+  connectionState.set({
+    state: mappedState,
+    attempt: next.consecutiveFailures,
+    sinceMs,
+    lastError: next.lastError ?? null,
+  });
+
+  if (next.consecutiveFailures >= 1 || now - sinceMs >= RECONNECT_BANNER_DELAY_MS) {
+    clearReconnectBannerTimer();
+    showReconnectBanner.set(true);
+  } else if (!reconnectBannerTimer) {
+    reconnectBannerTimer = setTimeout(() => {
+      reconnectBannerTimer = null;
+      if (connectionState().state !== "connected") {
+        showReconnectBanner.set(true);
+      }
+    }, RECONNECT_BANNER_DELAY_MS);
+  }
+}
 
 type EdgeListener = (ev: EdgeEventEnvelope) => void;
 const edgeSubscribers = new Map<string, Set<EdgeListener>>();
@@ -531,6 +869,15 @@ export const latestBotEvent = signal<(BotStreamEvent & { seq: number }) | null>(
 
 /** Three Dots attention state keyed by bot ID or thread ID. */
 export const botAttentionDots = signal<Record<string, BotAttentionDot>>({});
+
+/** ZC-08: Domain-isolated sidebar dot for Bots (`botAttentionDots` only). */
+export const botsAttentionDot = computed<NotificationDot>(() => {
+  const values = Object.values(botAttentionDots());
+  if (values.includes("pending_approval")) return "needs-you";
+  if (values.includes("failed")) return "failed";
+  if (values.includes("unread")) return "unread";
+  return "none";
+});
 
 const BOT_DOT_PRIORITY: Record<BotAttentionDot, number> = {
   none: 0,
@@ -687,8 +1034,19 @@ export function dispatchBotStreamEvent(ev: BotStreamEvent): void {
 export const sseConnectionState = signal<SseConnectionState>("connecting");
 export const sseOffline = computed<boolean>(() => sseConnectionState() === "offline");
 
-let stopSystemSse: (() => void) | null = null;
+let stopSystemSse: ((() => void) & { reconnectNow?: () => void }) | null = null;
 let resyncInFlight: Promise<void> | null = null;
+
+export function reconnectSystemEventsNow(): void {
+  if (stopSystemSse?.reconnectNow) {
+    stopSystemSse.reconnectNow();
+    return;
+  }
+  const spaceId = activeSpaceId();
+  if (authToken() && spaceId) {
+    restartSystemEventStream(spaceId);
+  }
+}
 
 /**
  * Performs a seamless background full resync after `resync_required`.
@@ -742,6 +1100,7 @@ function restartSystemEventStream(spaceId: string): void {
     stopSystemSse = null;
   }
   sseConnectionState.set("connecting");
+  clearReconnectBannerTimer();
   if (!authToken() || !spaceId) return;
   stopSystemSse = apiClient.subscribeSystemEvents(
     spaceId,
@@ -770,6 +1129,24 @@ function restartSystemEventStream(spaceId: string): void {
         } else {
           void syncPendingApprovals(spaceId);
         }
+      } else if (ev.type === "conversation_updated") {
+        const convId = String(ev.payload?.conversation_id ?? ev.payload?.id ?? "");
+        const runStatus = String(ev.payload?.status ?? ev.payload?.run_status ?? "").toLowerCase();
+        if (convId && (runStatus === "completed" || runStatus === "done")) {
+          emitDesktopNotificationEvent({
+            kind: "run_completed",
+            conversationId: convId,
+            title: ev.payload?.title ? String(ev.payload.title) : undefined,
+            body: ev.payload?.summary ? String(ev.payload.summary) : undefined,
+          });
+        } else if (convId && (runStatus === "failed" || runStatus === "error")) {
+          emitDesktopNotificationEvent({
+            kind: "run_failed",
+            conversationId: convId,
+            title: ev.payload?.title ? String(ev.payload.title) : undefined,
+            body: ev.payload?.error ? String(ev.payload.error) : undefined,
+          });
+        }
       }
       if (
         ev.type === "approval_created" ||
@@ -786,6 +1163,7 @@ function restartSystemEventStream(spaceId: string): void {
       onConnectionStateChange: (state) => {
         sseConnectionState.set(state);
       },
+      onStateChange: (st) => updateConnectionState(st),
     },
   );
 }
@@ -1014,8 +1392,23 @@ export function dispatchEdgeEvent(ev: EdgeEventEnvelope): void {
   }
 }
 
+/** Flushes a queued cold-start deep link once `bootState === "ready"` if within 15s and generation unchanged. */
+export function flushPendingDeepLink(nowMs: number = Date.now()): boolean {
+  const pending = pendingDeepLink();
+  if (!pending) return false;
+  pendingDeepLink.set(null);
+  if (bootState() !== "ready") return false;
+  if (nowMs - pending.enqueuedAt > PENDING_DEEP_LINK_TTL_MS) return false;
+  if (pending.generation !== navigationGeneration()) return false;
+  openDeepLink(pending.rawUri, { fromPending: true });
+  return true;
+}
+
 /** Handles validated `fdb://` deep links (called by `main.tsx` and clickable `fdb://` links). */
-export function openDeepLink(rawUri: string): void {
+export function openDeepLink(
+  rawUri: string,
+  opts?: { fromPending?: boolean; nowMs?: number },
+): void {
   let verdict;
   try {
     verdict = nativeBridge.validateDeepLink(rawUri);
@@ -1095,6 +1488,16 @@ export function openDeepLink(rawUri: string): void {
     return;
   }
 
+  // ZC-27: Queue resource deep links during cold-start until bootState === "ready".
+  if (bootState() !== "ready" && !opts?.fromPending) {
+    pendingDeepLink.set({
+      rawUri,
+      enqueuedAt: opts?.nowMs ?? Date.now(),
+      generation: navigationGeneration(),
+    });
+    return;
+  }
+
   const res = verdict.parsed?.kind === "resource" ? verdict.parsed.resource : null;
   const route = verdict.route ?? res?.routePath ?? "";
   const anchor = res?.anchor ?? (route.includes("#") ? route.split("#")[1] : undefined);
@@ -1116,7 +1519,10 @@ export function openDeepLink(rawUri: string): void {
 
   if (res?.provider === "tables" || res?.kind === "table" || tablesMatch) {
     const tableId = res?.id ?? (tablesMatch ? decodeURIComponent(tablesMatch[1]) : undefined);
-    navigate("tables", { ...(tableId ? { tableId } : {}), ...(anchor ? { anchor } : {}) });
+    navigate("tables", {
+      ...(tableId ? { tableId, highlightId: tableId } : {}),
+      ...(anchor ? { anchor } : {}),
+    });
     return;
   }
   if (
@@ -1127,14 +1533,17 @@ export function openDeepLink(rawUri: string): void {
   ) {
     const conversationId = res?.id ?? (convMatch ? decodeURIComponent(convMatch[1]) : undefined);
     navigate("agent", {
-      ...(conversationId ? { conversationId } : {}),
+      ...(conversationId ? { conversationId, highlightId: conversationId } : {}),
       ...(anchor ? { anchor } : {}),
     });
     return;
   }
   if (res?.provider === "files" || res?.kind === "file" || filesMatch) {
     const fileId = res?.id ?? (filesMatch ? decodeURIComponent(filesMatch[1]) : undefined);
-    navigate("files", { ...(fileId ? { fileId } : {}), ...(anchor ? { anchor } : {}) });
+    navigate("files", {
+      ...(fileId ? { fileId, highlightId: fileId } : {}),
+      ...(anchor ? { anchor } : {}),
+    });
     return;
   }
   if (res?.provider === "memory" || res?.kind === "memory" || cleanRoute.includes("/memory")) {
@@ -1145,7 +1554,10 @@ export function openDeepLink(rawUri: string): void {
   const pageId =
     res?.id ??
     (pagesMatch ? decodeURIComponent(pagesMatch[1]) : undefined);
-  navigate("pages", { ...(pageId ? { pageId } : {}), ...(anchor ? { anchor } : {}) });
+  navigate("pages", {
+    ...(pageId ? { pageId, highlightId: pageId } : {}),
+    ...(anchor ? { anchor } : {}),
+  });
 }
 
 function updateLocalServerOrigin(url: string): void {
@@ -1175,6 +1587,7 @@ async function restorePersistedPreferences(): Promise<DesktopPrefs> {
     const [
       prefs,
       savedAppearance,
+      savedThemePreset,
       savedTypographyRaw,
       savedSidebarMode,
       savedSidebar,
@@ -1183,16 +1596,29 @@ async function restorePersistedPreferences(): Promise<DesktopPrefs> {
     ] = await Promise.all([
       nativeBridge.appStateGet().catch((): DesktopPrefs => ({})),
       Storage.getItem(PREF_APPEARANCE).catch(() => null),
+      Storage.getItem(PREF_THEME_PRESET).catch(() => null),
       Storage.getItem(PREF_TYPOGRAPHY).catch(() => null),
       Storage.getItem(PREF_SIDEBAR_MODE).catch(() => null),
       Storage.getItem(PREF_SIDEBAR).catch(() => null),
       Storage.getItem(PREF_ROUTE).catch(() => null),
       Storage.getItem(PREF_LOCALE).catch(() => null),
+      loadUserProfileOverrides().catch(() => undefined),
     ]);
     const mode = prefs.appearanceMode ?? savedAppearance;
     if (mode === "light" || mode === "dark" || mode === "system") {
       appearanceMode.set(mode);
       setColorScheme(mode);
+    }
+    if (
+      savedThemePreset === "tone-paper-light" ||
+      savedThemePreset === "tone-obsidian-dark" ||
+      savedThemePreset === "tone-slate-pro"
+    ) {
+      activeThemePreset.set(savedThemePreset);
+    } else {
+      activeThemePreset.set(
+        appearanceMode() === "dark" ? "tone-obsidian-dark" : "tone-paper-light",
+      );
     }
     let rawTypography: unknown = prefs.extra?.typography ?? prefs.typography ?? null;
     if (!rawTypography && savedTypographyRaw) {
@@ -1253,6 +1679,7 @@ export async function hydrateBootstrapData(): Promise<void> {
     });
     restartSystemEventStream(activeSpaceId());
     void syncPendingApprovals(activeSpaceId());
+    flushPendingDeepLink();
     triggerDataRefresh();
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -1321,6 +1748,11 @@ export function initAppSession(): () => void {
     if (stopSystemSse) {
       stopSystemSse();
       stopSystemSse = null;
+    }
+    clearReconnectBannerTimer();
+    if (highlightTimer) {
+      clearTimeout(highlightTimer);
+      highlightTimer = null;
     }
     if (toastTickTimer) {
       clearInterval(toastTickTimer);
@@ -1474,6 +1906,41 @@ export async function switchServer(serverId: string): Promise<void> {
   }
 }
 
+export async function disconnectRemoteServer(): Promise<void> {
+  const srv = activeServer();
+  if (!srv || srv.isLocal) return;
+
+  const maybeLogout = (apiClient as unknown as { logout?: () => Promise<unknown> }).logout;
+  if (typeof maybeLogout === "function") {
+    await maybeLogout().catch(() => undefined);
+  }
+
+  await nativeBridge.vaultDeleteSecret(`server:${srv.id}:token`).catch(() => undefined);
+
+  if (stopSystemSse) {
+    stopSystemSse();
+    stopSystemSse = null;
+  }
+
+  rawServers.update((list) =>
+    list.map((s) => (s.id === srv.id ? { ...s, hasToken: false } : s)),
+  );
+  authToken.set(null);
+
+  const localSrv = servers().find((s) => s.id === "local" || s.isLocal);
+  if (localSrv) {
+    await switchServer(localSrv.id);
+  } else {
+    bootState.set("onboarding");
+  }
+
+  pushToast({
+    title: t("account.signedOutToast"),
+    description: t("account.signedOutDesc"),
+    severity: "neutral",
+  });
+}
+
 /**
  * Closes open SSE streams, stops the bundled local server + PG17, and shuts down
  * all in-process `fdbase-native` subsystems cleanly before app exit.
@@ -1484,6 +1951,7 @@ export async function prepareAppShutdown(): Promise<void> {
     stopSystemSse();
     stopSystemSse = null;
   }
+  clearReconnectBannerTimer();
   await Promise.race([
     (async () => {
       await nativeBridge.localServerStop().catch(() => undefined);

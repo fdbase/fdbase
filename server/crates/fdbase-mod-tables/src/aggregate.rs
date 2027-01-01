@@ -299,13 +299,15 @@ pub fn validate_aggregate_request(
     })
 }
 
-/// Executes a validated multi-dimensional aggregation query against `table_records`.
-pub(crate) async fn run_aggregate_query(
-    db: &DbPool,
+/// Builds the parameterized PostgreSQL aggregate query for `table_records`.
+///
+/// Uses positional `GROUP BY 1` so custom-field `data_json ->> $N` expressions are bound only
+/// once in the `SELECT` list (preventing PG17 from rejecting distinct `$1` vs `$N` parameters).
+fn build_aggregate_query_builder<'a>(
     org_id: OrgId,
     table_id: TableId,
-    query: &ValidatedAggregateQuery,
-) -> Result<TableAggregateResponse, AppError> {
+    query: &'a ValidatedAggregateQuery,
+) -> QueryBuilder<'a, Postgres> {
     let mut qb = QueryBuilder::<Postgres>::new("SELECT ");
 
     // 1. Group column (`grp`)
@@ -336,10 +338,9 @@ pub(crate) async fn run_aggregate_query(
         push_filter_clause(&mut qb, filter);
     }
 
-    // 5. GROUP BY
-    if let Some(ref gb) = query.group_by {
-        qb.push(" GROUP BY ");
-        push_group_expr(&mut qb, gb);
+    // 5. GROUP BY (positional reference to `grp` avoids duplicate `$N` bind params in PG17)
+    if query.group_by.is_some() {
+        qb.push(" GROUP BY 1");
     }
 
     // 6. ORDER BY
@@ -360,6 +361,18 @@ pub(crate) async fn run_aggregate_query(
     // 7. LIMIT
     qb.push(" LIMIT ");
     qb.push_bind(query.limit);
+
+    qb
+}
+
+/// Executes a validated multi-dimensional aggregation query against `table_records`.
+pub(crate) async fn run_aggregate_query(
+    db: &DbPool,
+    org_id: OrgId,
+    table_id: TableId,
+    query: &ValidatedAggregateQuery,
+) -> Result<TableAggregateResponse, AppError> {
+    let mut qb = build_aggregate_query_builder(org_id, table_id, query);
 
     let rows =
         qb.build().fetch_all(db.pool()).await.map_err(|err| {
@@ -768,5 +781,75 @@ mod tests {
             validate_aggregate_request(&fields, bad_limit),
             Err(AppError::BadRequest(_))
         ));
+    }
+
+    #[test]
+    fn aggregate_sql_uses_positional_group_by_for_custom_fields()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fields = sample_fields();
+        let org_id = OrgId::new();
+        let table_id = TableId::new();
+
+        // 1. Custom field group_by (`status`) must bind data_json ->> $1 only in SELECT and use GROUP BY 1
+        let grouped_req = TableAggregateRequest {
+            group_by: Some(AggregateGroupBy {
+                field: "status".to_string(),
+                time_bucket: None,
+            }),
+            metrics: vec![
+                AggregateMetric {
+                    alias: "row_count".to_string(),
+                    op: AggregateMetricOp::Count,
+                    field: None,
+                },
+                AggregateMetric {
+                    alias: "total_amount".to_string(),
+                    op: AggregateMetricOp::Sum,
+                    field: Some("amount".to_string()),
+                },
+            ],
+            ..Default::default()
+        };
+        let validated = validate_aggregate_request(&fields, grouped_req)?;
+        let qb = build_aggregate_query_builder(org_id, table_id, &validated);
+        let sql = qb.sql();
+        assert!(
+            sql.contains("SELECT COALESCE(data_json ->> $1, '') AS grp"),
+            "unexpected SELECT grp SQL: {sql}"
+        );
+        assert!(
+            sql.contains(" GROUP BY 1 "),
+            "expected positional GROUP BY 1 to avoid PG17 distinct bind parameter error: {sql}"
+        );
+        let after_group_by = sql.split(" GROUP BY ").nth(1).unwrap_or("");
+        assert!(
+            !after_group_by.contains("data_json"),
+            "GROUP BY clause must not re-bind data_json expression: {sql}"
+        );
+
+        // 2. Custom date field with time_bucket also uses positional GROUP BY 1
+        let bucket_req = TableAggregateRequest {
+            group_by: Some(AggregateGroupBy {
+                field: "due_date".to_string(),
+                time_bucket: Some(AggregateTimeBucket::Month),
+            }),
+            ..Default::default()
+        };
+        let bucket_validated = validate_aggregate_request(&fields, bucket_req)?;
+        let bucket_qb = build_aggregate_query_builder(org_id, table_id, &bucket_validated);
+        let bucket_sql = bucket_qb.sql();
+        assert!(
+            bucket_sql.contains(" GROUP BY 1 "),
+            "unexpected bucket SQL: {bucket_sql}"
+        );
+        let bucket_after_gb = bucket_sql.split(" GROUP BY ").nth(1).unwrap_or("");
+        assert!(!bucket_after_gb.contains("data_json"));
+
+        // 3. Ungrouped query omits GROUP BY entirely
+        let ungrouped = validate_aggregate_request(&fields, TableAggregateRequest::default())?;
+        let ungrouped_qb = build_aggregate_query_builder(org_id, table_id, &ungrouped);
+        assert!(!ungrouped_qb.sql().contains("GROUP BY"));
+
+        Ok(())
     }
 }

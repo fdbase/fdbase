@@ -418,6 +418,16 @@ pub async fn decide_approval(
                 approval.decision_note.as_deref(),
             )
             .await?;
+    } else if existing.action_kind == fdbase_core::approvals::APPROVAL_ACTION_MEMORY_DREAM_BATCH
+        && matches!(
+            approval.status,
+            ApprovalStatus::Approved | ApprovalStatus::Rejected
+        )
+    {
+        crate::routes::memory_evolution::apply_dream_batch_decision_from_approval(
+            services, &principal, &approval,
+        )
+        .await?;
     }
 
     Ok(Json(approval))

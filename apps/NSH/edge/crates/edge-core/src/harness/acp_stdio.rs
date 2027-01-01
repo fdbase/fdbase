@@ -229,6 +229,7 @@ impl AcpStdioAdapter {
             _ => {
                 let mut e = build_sanitized_env(&[]);
                 apply_sanitized_extra_env(&mut e, &ctx.env, &[]);
+                crate::network_proxy::active_network_proxy_config().inject_into_child_env(&mut e);
                 (e, "byos_local")
             }
         };

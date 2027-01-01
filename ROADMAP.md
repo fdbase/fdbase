@@ -136,7 +136,7 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态只维护 **1 
   - 图表真实渲染：`bar` / `line` / `area` / `donut` 四类图表在浅/暗双模式下清晰出图，零空白占位；
   - 排版与本地化彻底打磨：月历 7 列像素级对齐与日期联动、小卡中文 Tab 严禁折行、全页清零裸露英文状态枚举与未翻译 `cron:`/`event:` 前缀；
   - 零死按钮与真实持久化：全量首页卡片列表项与操作按钮均有明确导航或反馈；编辑态拖拽换位、改尺寸重启 100% 持久保留；多维表数据变更后切回主页自动无闪烁刷新。
-- [ ] **P0-2 · 对话基座“第二层体验打磨”（统一赋能 `core.chat` & `core.bots`，Web + NSH 双端对齐）**
+- [ ] **P0-2 · 对话基座“第二层体验打磨”（统一赋能 `core.chat` & `core.bots`，Web + NSH 双端对齐，详单见 [ZCODE_DESKTOP_POLISH_TASKS.md](docs/ZCODE_DESKTOP_POLISH_TASKS.md)）**
   - **富上下文输入闭环**：支持拖拽/粘贴图片、PDF、代码与办公文件直接作为对话附件；在 `Chat` 对话框补齐 `@` 引用当前 Space 内的 Page / Table / File（与 Bots 的 `@bot` 体验一致）以及 `/` Slash 快捷命令面板；
   - **右侧实时资产分屏预览**：点击回复中的 `fdb://` 引用、刚写入的 Page/Table 行，或本地 Harness 产出的 `DiffPatch` 时，直接在对话框右侧分屏预览与 Accept/Reject，不跳出当前对话流；
   - **长对话操控与透明度**：补齐消息编辑重发、重新生成、会话自动标题与全文检索、以及触发长上下文压缩（Compaction）时的可视化分割线与摘要回看。
@@ -150,7 +150,7 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态只维护 **1 
 - [ ] **P1-1 · 云端 Bot ↔ 本机算力双向打通（[ADR-0007](docs/adr/0007-builtin-zeroclaw-default-agent.md) `Z-04` 已完成 + 本地 Harness 编排）**
   - 已上线受 Space RBAC + L1 HITL 审批强制保护的服务端工具 `node_run_task`（`Z-04`）：用户在 Web / 移动端 / Bot 群里发起代码或本地文件任务 → Bot 发起 L1 审批 → 人工批准后由在线 `apps/NSH` / `fdbase-node` 在 `cap-std` + Worktree 沙箱内执行，回传结构化 `DiffPatch` 与摘要；云端 `fdbased` 仍严格零宿主机 Shell；
   - 后续打通 `core.bots` 面板与本地 Harness 路由绑定，支持为特定 Bot 显式绑定本机 `zeroclaw`/`claude`/`codex`/`pi`/`acp` 执行器。
-- [ ] **P1-2 · NSH 原生桌面端高频工作流收口（聚焦杀手级场景，不机械照搬全部 Web 管理页）**
+- [ ] **P1-2 · NSH 原生桌面端高频工作流收口（聚焦杀手级场景，不机械照搬全部 Web 管理页，桌面交互与配置任务见 [ZCODE_DESKTOP_POLISH_TASKS.md](docs/ZCODE_DESKTOP_POLISH_TASKS.md)）**
   - **Meetings 离线录音→纪要→待办闭环**：串联已就绪的 `edge-audio` 离线听写与合规双轨录音，落地「一键开录 → 自动生成结构化纪要存 Page → 自动抽取待办入 Table → 提炼沉淀入 MemoryHub」的端到端原生界面；
   - **独立 Approvals 审批中心 & 6+ UI 扩展槽位**：统一收口 Bot 写操作、本机高危委托、记忆提案与插件权限审批，并补齐 `ManifestV2` 在 NSH 端的原生槽位渲染；
   - **外部认证浏览器能力解耦接入**：内核不捆绑重型浏览器自动化，通过标准 MCP / 外部插件槽位接入本地带登录态的轻量浏览器工具，让 Bot/Agent 安全获得真实网页操作能力。
@@ -160,7 +160,7 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态只维护 **1 
 
 ### P2 · 对外开放准备：60 秒开箱、正式分发与工程去债
 
-- [ ] **P2-1 · 60 秒开箱引导与本机模型配置一键导入**
+- [ ] **P2-1 · 60 秒开箱引导与本机模型配置一键导入（关联 [ZCODE_DESKTOP_POLISH_TASKS.md](docs/ZCODE_DESKTOP_POLISH_TASKS.md) `ZC-10`/`ZC-27`/`ZC-28`）**
   - 新用户首次启动引导：支持一键探测并安全导入本机已有 AI 工具（如 ZCode / Ollama / Claude Code / Codex 等）的 Provider 与模型配置（经本地 AES-256-GCM Vault 加密落盘，零手工搬运密钥）→ 创建首个 Space → 预置 2 个可直接运行的实用值班 Bot 模板。
 - [ ] **P2-2 · 正式桌面分发、应用内自动更新与本地数据安全感**
   - 跑通 macOS Apple Developer 签名公证、DMG 打包与基于 `fdbase-updater` 的应用内自动增量更新（告别手工本地重编安装）；

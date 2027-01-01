@@ -1,8 +1,8 @@
 //! Outbound MCP Client (HTTP JSON-RPC 2.0 + Stdio JSON-RPC 2.0) with 3-failure 1-hour
 //! circuit breaker and PG17 persistence.
 
-use std::collections::HashMap;
-use std::time::Duration;
+use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use fdbase_platform::db::DbPool;
@@ -10,7 +10,7 @@ use fdbase_platform::netsec;
 use fdbase_platform::vault::SecretStore;
 use fdbase_proto::dto::mcp::{
     CreateMcpServerRequest, InvokeMcpToolRequest, McpDiscoveredTool, McpServerSummary,
-    McpSyncResponse, McpToolCallResponse, McpTransport, UpdateMcpServerRequest,
+    McpSyncResponse, McpToolCallResponse, McpToolStats, McpTransport, UpdateMcpServerRequest,
 };
 use fdbase_proto::{AppError, OrgId, SecretId, SecretScopeType, SpaceId, UserId};
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 
+use crate::mcp_controls::{is_tool_disabled, normalize_disabled_tools, record_tool_stat_in_db};
 use crate::mcp_stdio::call_stdio_rpc;
 pub use crate::mcp_stdio::{
     FDBASE_ALLOW_STDIO_MCP_ENV, STDIO_ENV_ALLOWLIST, build_sanitized_stdio_env,
@@ -88,7 +89,7 @@ impl McpService {
                 SELECT id, org_id, space_id, name, transport, endpoint_url, command, args_json,
                        headers_secret_id, enabled, allow_private, consecutive_failures,
                        circuit_open_until, last_error, last_healthy_at, discovered_tools_json,
-                       created_at, updated_at
+                       disabled_tools_json, tool_stats_json, created_at, updated_at
                 FROM mcp_servers
                 WHERE org_id = $1 AND (space_id = $2 OR space_id IS NULL)
                 ORDER BY created_at DESC
@@ -104,7 +105,7 @@ impl McpService {
                 SELECT id, org_id, space_id, name, transport, endpoint_url, command, args_json,
                        headers_secret_id, enabled, allow_private, consecutive_failures,
                        circuit_open_until, last_error, last_healthy_at, discovered_tools_json,
-                       created_at, updated_at
+                       disabled_tools_json, tool_stats_json, created_at, updated_at
                 FROM mcp_servers
                 WHERE org_id = $1
                 ORDER BY created_at DESC
@@ -194,7 +195,7 @@ impl McpService {
             RETURNING id, org_id, space_id, name, transport, endpoint_url, command, args_json,
                       headers_secret_id, enabled, allow_private, consecutive_failures,
                       circuit_open_until, last_error, last_healthy_at, discovered_tools_json,
-                      created_at, updated_at
+                      disabled_tools_json, tool_stats_json, created_at, updated_at
             "#,
         )
         .bind(server_id)
@@ -296,6 +297,14 @@ impl McpService {
             )
         };
 
+        let new_disabled_tools = match req.disabled_tools {
+            Some(ref raw) => normalize_disabled_tools(raw),
+            None => existing.summary.disabled_tools.clone(),
+        };
+        let disabled_tools_json = serde_json::to_value(&new_disabled_tools).map_err(|err| {
+            AppError::Internal(format!("failed serializing disabled_tools: {err}"))
+        })?;
+
         let args_json = serde_json::to_value(&args)
             .map_err(|err| AppError::Internal(format!("failed serializing args: {err}")))?;
 
@@ -312,12 +321,13 @@ impl McpService {
                 consecutive_failures = $8,
                 circuit_open_until = $9,
                 last_error = $10,
+                disabled_tools_json = $11,
                 updated_at = now()
-            WHERE id = $11 AND org_id = $12
+            WHERE id = $12 AND org_id = $13
             RETURNING id, org_id, space_id, name, transport, endpoint_url, command, args_json,
                       headers_secret_id, enabled, allow_private, consecutive_failures,
                       circuit_open_until, last_error, last_healthy_at, discovered_tools_json,
-                      created_at, updated_at
+                      disabled_tools_json, tool_stats_json, created_at, updated_at
             "#,
         )
         .bind(&new_name)
@@ -330,6 +340,7 @@ impl McpService {
         .bind(consecutive_failures)
         .bind(circuit_open_until)
         .bind(last_error)
+        .bind(disabled_tools_json)
         .bind(id)
         .bind(org_id.as_uuid())
         .fetch_one(self.db.pool())
@@ -510,8 +521,9 @@ impl McpService {
         })
     }
 
-    /// Invokes a discovered tool on an outbound MCP server with graceful degradation when disabled
-    /// or when the 3-failure 1-hour circuit breaker is open.
+    /// Invokes a discovered tool on an outbound MCP server, enforcing `disabled_tools`,
+    /// recording per-tool latency/error telemetry, and degrading gracefully when disabled or
+    /// when the 3-failure 1-hour circuit breaker is open.
     pub async fn invoke_tool(
         &self,
         org_id: OrgId,
@@ -526,6 +538,7 @@ impl McpService {
                 content: json!([]),
                 circuit_open: false,
                 error: Some("MCP server is disabled".into()),
+                latency_ms: 0,
             });
         }
 
@@ -539,6 +552,7 @@ impl McpService {
                     "MCP server circuit breaker is open (tripped after 3 consecutive failures)"
                         .into(),
                 ),
+                latency_ms: 0,
             });
         }
 
@@ -546,12 +560,19 @@ impl McpService {
         if tool_name.is_empty() {
             return Err(AppError::BadRequest("tool_name must not be empty".into()));
         }
+        if is_tool_disabled(&server_row.summary.disabled_tools, tool_name) {
+            return Err(AppError::Forbidden(format!(
+                "MCP tool '{tool_name}' is disabled on server '{}'",
+                server_row.summary.name
+            )));
+        }
 
         let call_params = json!({
             "name": tool_name,
             "arguments": req.arguments,
         });
 
+        let started = Instant::now();
         let rpc_res = match server_row.summary.transport {
             McpTransport::Http => {
                 let url = server_row.summary.endpoint_url.as_deref().ok_or_else(|| {
@@ -577,18 +598,37 @@ impl McpService {
                 call_stdio_rpc(cmd, &server_row.summary.args, "tools/call", call_params).await
             }
         };
+        let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
         match rpc_res {
             Ok(val) => {
                 let is_error = val.get("isError").and_then(Value::as_bool).unwrap_or(false);
                 let content = val.get("content").cloned().unwrap_or_else(|| json!([]));
+                let tool_err = is_error.then(|| {
+                    content
+                        .get(0)
+                        .and_then(|c| c.get("text"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("MCP tool returned isError=true")
+                        .to_string()
+                });
                 self.record_success(id).await?;
+                let _ = record_tool_stat_in_db(
+                    &self.db,
+                    id,
+                    tool_name,
+                    latency_ms,
+                    is_error,
+                    tool_err.as_deref(),
+                )
+                .await;
                 Ok(McpToolCallResponse {
                     ok: !is_error,
                     is_error,
                     content,
                     circuit_open: false,
-                    error: None,
+                    error: tool_err,
+                    latency_ms,
                 })
             }
             Err(err) => {
@@ -604,12 +644,22 @@ impl McpService {
                         None
                     }
                 };
+                let _ = record_tool_stat_in_db(
+                    &self.db,
+                    id,
+                    tool_name,
+                    latency_ms,
+                    true,
+                    Some(&err_msg),
+                )
+                .await;
                 Ok(McpToolCallResponse {
                     ok: false,
                     is_error: true,
                     content: json!([]),
                     circuit_open: is_circuit_open(open_until, Utc::now()),
                     error: Some(err_msg),
+                    latency_ms,
                 })
             }
         }
@@ -621,7 +671,7 @@ impl McpService {
             SELECT id, org_id, space_id, name, transport, endpoint_url, command, args_json,
                    headers_secret_id, enabled, allow_private, consecutive_failures,
                    circuit_open_until, last_error, last_healthy_at, discovered_tools_json,
-                   created_at, updated_at
+                   disabled_tools_json, tool_stats_json, created_at, updated_at
             FROM mcp_servers
             WHERE id = $1 AND org_id = $2
             "#,
@@ -949,6 +999,13 @@ fn row_to_mcp_server(row: sqlx::postgres::PgRow) -> Result<McpServerRow, AppErro
         .map_err(map_col_err("discovered_tools_json"))?;
     let discovered_tools: Vec<McpDiscoveredTool> =
         serde_json::from_value(tools_val).unwrap_or_default();
+    let disabled_val: Value = row
+        .try_get("disabled_tools_json")
+        .unwrap_or_else(|_| json!([]));
+    let disabled_tools: Vec<String> = serde_json::from_value(disabled_val).unwrap_or_default();
+    let stats_val: Value = row.try_get("tool_stats_json").unwrap_or_else(|_| json!({}));
+    let tool_stats: BTreeMap<String, McpToolStats> =
+        serde_json::from_value(stats_val).unwrap_or_default();
     let created_at: DateTime<Utc> = row
         .try_get("created_at")
         .map_err(map_col_err("created_at"))?;
@@ -974,6 +1031,8 @@ fn row_to_mcp_server(row: sqlx::postgres::PgRow) -> Result<McpServerRow, AppErro
             last_error,
             last_healthy_at,
             discovered_tools,
+            disabled_tools,
+            tool_stats,
             created_at,
             updated_at,
         },

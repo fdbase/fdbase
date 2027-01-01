@@ -8,6 +8,7 @@ use fdbase_ext::{
     WireChannelInboundParams, WireChannelOutboundParams, WireHttpInvokeParams,
     WireHttpInvokeResult, WirePluginInfo,
 };
+use fdbase_mod_memory_dreamer::{DreamAction, DreamProposalDraft};
 use fdbase_proto::dto::bots::{
     BotPluginAccessDecision, BotPluginBindingDto, BotPluginBindingInput, BotSummary,
     BotTeamTaskDto, BotThreadMessageDto, BotThreadSummary, BotTriggerDto, BotTriggerRunDto,
@@ -48,8 +49,10 @@ use fdbase_proto::dto::ext_catalog::{
     UnifiedExtensionEntry,
 };
 use fdbase_proto::dto::mcp::{
-    CreateMcpServerRequest, InvokeMcpToolRequest, McpDiscoveredTool, McpJsonRpcError,
-    McpJsonRpcRequest, McpJsonRpcResponse, McpServerSummary, McpSyncResponse, McpToolCallResponse,
+    CreateMcpServerRequest, InvokeMcpToolRequest, McpDiscoveredTool, McpImportAction,
+    McpImportConflictStrategy, McpImportPreviewItem, McpImportPreviewRequest,
+    McpImportPreviewResponse, McpImportServerEntry, McpJsonRpcError, McpJsonRpcRequest,
+    McpJsonRpcResponse, McpServerSummary, McpSyncResponse, McpToolCallResponse, McpToolStats,
     McpTransport, UpdateMcpServerRequest,
 };
 use fdbase_proto::dto::memory::{
@@ -72,6 +75,18 @@ use fdbase_proto::{
 };
 use fdbase_updater::{ReleaseArtifact, SignedReleaseManifest};
 use utoipa::{Modify, OpenApi};
+
+use crate::routes::memory_evolution::{
+    DreamEvidenceTurnInput, DreamSanitizeStatsView, ForgetMemorySubjectRequest,
+    HistoryMessageSnippetView, MemoryBatchImportError, MemoryBatchImportItem,
+    MemoryBatchImportRequest, MemoryBatchImportResponse, MemoryDreamBatchDecisionRequest,
+    MemoryDreamBatchDecisionResponse, MemoryDreamProposalView, MemoryDreamRunView,
+    MemoryDreamUndoResponse, MemoryNorthStarMetricsView, MemoryPolicyTemplateView,
+    MemoryPolicyView, MemoryPolicyWarningView, MemoryProjectionWritebackRequest,
+    MemorySearchHistoryRequest, MemorySearchHistoryResponse, RightToBeForgottenProofView,
+    TriggerDreamRunRequest, TriggerDreamRunResponse, UpdateMemoryPolicyRequest,
+    UpdatePreferenceOptInRequest, UserCrossSpacePreferenceConfigView,
+};
 
 #[derive(OpenApi)]
 #[openapi(components(schemas(
@@ -196,12 +211,19 @@ use utoipa::{Modify, OpenApi};
     // Bidirectional MCP
     McpTransport,
     McpDiscoveredTool,
+    McpToolStats,
     McpServerSummary,
     CreateMcpServerRequest,
     UpdateMcpServerRequest,
     McpSyncResponse,
     InvokeMcpToolRequest,
     McpToolCallResponse,
+    McpImportConflictStrategy,
+    McpImportServerEntry,
+    McpImportPreviewRequest,
+    McpImportAction,
+    McpImportPreviewItem,
+    McpImportPreviewResponse,
     McpJsonRpcRequest,
     McpJsonRpcError,
     McpJsonRpcResponse,
@@ -222,6 +244,35 @@ use utoipa::{Modify, OpenApi};
     MemoryConflictBody,
     MemoryProviderConfigView,
     UpdateMemoryProviderConfigRequest,
+    // Memory Evolution (ADR-0006 P2)
+    MemoryPolicyWarningView,
+    MemoryPolicyTemplateView,
+    MemoryPolicyView,
+    UpdateMemoryPolicyRequest,
+    DreamAction,
+    DreamProposalDraft,
+    DreamEvidenceTurnInput,
+    DreamSanitizeStatsView,
+    MemoryDreamProposalView,
+    MemoryDreamRunView,
+    TriggerDreamRunRequest,
+    TriggerDreamRunResponse,
+    MemoryDreamUndoResponse,
+    MemoryDreamBatchDecisionRequest,
+    MemoryDreamBatchDecisionResponse,
+    UserCrossSpacePreferenceConfigView,
+    UpdatePreferenceOptInRequest,
+    MemoryProjectionWritebackRequest,
+    MemoryBatchImportItem,
+    MemoryBatchImportRequest,
+    MemoryBatchImportError,
+    MemoryBatchImportResponse,
+    MemorySearchHistoryRequest,
+    HistoryMessageSnippetView,
+    MemorySearchHistoryResponse,
+    ForgetMemorySubjectRequest,
+    RightToBeForgottenProofView,
+    MemoryNorthStarMetricsView,
     // Space SKILL.md
     SkillFindingSeverity,
     SkillSecurityFinding,

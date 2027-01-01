@@ -23,6 +23,8 @@ import type {
   DocumentDetail,
   DocumentId,
   DocumentSummary,
+  FetchProviderModelsRequest,
+  FetchProviderModelsResponse,
   FieldId,
   FolderId,
   FolderSummary,
@@ -344,6 +346,33 @@ export function testProvider(
     `/api/v1/providers/${encodeURIComponent(id)}/test`,
     {
       method: 'POST',
+      signal,
+    },
+  );
+}
+
+export function fetchProviderModels(
+  id: ProviderId,
+  signal?: AbortSignal,
+): Promise<FetchProviderModelsResponse> {
+  return apiFetch<FetchProviderModelsResponse>(
+    `/api/v1/providers/${encodeURIComponent(id)}/models/fetch`,
+    {
+      method: 'POST',
+      signal,
+    },
+  );
+}
+
+export function fetchDraftProviderModels(
+  body: FetchProviderModelsRequest,
+  signal?: AbortSignal,
+): Promise<FetchProviderModelsResponse> {
+  return apiFetch<FetchProviderModelsResponse>(
+    '/api/v1/providers/fetch-models',
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
       signal,
     },
   );

@@ -19,6 +19,7 @@ use fdbase_mod_devstudio::{DevStudioModule, DevStudioService};
 use fdbase_mod_gitkb::{GitKbConfig, GitKbModule, GitKbService};
 use fdbase_mod_kb::{KbModule, KbService};
 use fdbase_mod_meetings::{MeetingsModule, MeetingsService};
+use fdbase_mod_memory_dreamer::MemoryDreamerModule;
 use fdbase_mod_ontology::{OntologyModule, OntologyService};
 use fdbase_mod_projects::{ProjectsModule, ProjectsService};
 use fdbase_mod_refinery::{RefineryModule, RefineryService};
@@ -79,6 +80,7 @@ pub fn default_module_registry() -> Result<ModuleRegistry, Box<dyn std::error::E
     registry.register(Box::new(ChannelsModule::new()))?;
     registry.register(Box::new(DevStudioModule::new()))?;
     registry.register(Box::new(BotsModule::new()))?;
+    registry.register(Box::new(MemoryDreamerModule::new()))?;
     Ok(registry)
 }
 

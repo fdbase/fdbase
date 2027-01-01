@@ -24,7 +24,7 @@ pub struct GitOpError {
 }
 
 impl GitOpError {
-    fn new(code: &'static str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
@@ -99,9 +99,18 @@ pub struct GitBranchesResult {
     pub branches: Vec<String>,
 }
 
-fn verify_trusted_root(
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCommitResult {
+    pub sha: String,
+    pub short_sha: String,
+    pub subject: String,
+}
+
+fn verify_trusted_root_with_level(
     trust_store: &FolderTrustStore,
     raw_root: &str,
+    required_level: FolderTrustLevel,
 ) -> Result<PathBuf, GitOpError> {
     let trimmed = raw_root.trim();
     if trimmed.is_empty() {
@@ -111,10 +120,17 @@ fn verify_trusted_root(
         ));
     }
     trust_store
-        .check_access(Path::new(trimmed), FolderTrustLevel::ReadOnly)
+        .check_access(Path::new(trimmed), required_level)
         .map_err(|e| GitOpError::new("FOLDER_NOT_TRUSTED", e.to_string()))?;
     std::fs::canonicalize(trimmed)
         .map_err(|e| GitOpError::new("INVALID_PATH", format!("failed to canonicalize repo: {e}")))
+}
+
+fn verify_trusted_root(
+    trust_store: &FolderTrustStore,
+    raw_root: &str,
+) -> Result<PathBuf, GitOpError> {
+    verify_trusted_root_with_level(trust_store, raw_root, FolderTrustLevel::ReadOnly)
 }
 
 fn validate_git_ref_or_path(raw: &str, label: &str) -> Result<String, GitOpError> {
@@ -130,6 +146,62 @@ fn validate_git_ref_or_path(raw: &str, label: &str) -> Result<String, GitOpError
         ));
     }
     Ok(trimmed.to_string())
+}
+
+/// Validates a workspace-relative path for mutating Git operations (`stage`/`unstage`/`discard`).
+/// Rejects empty paths, leading `-`, absolute paths, `..` traversal, and `.git` internals.
+fn validate_repo_relative_path(raw: &str) -> Result<String, GitOpError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 512
+        || trimmed.starts_with('-')
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return Err(GitOpError::new(
+            "INVALID_PATH",
+            "path must be a safe repository-relative path",
+        ));
+    }
+    let normalized = trimmed.replace('\\', "/");
+    let p = Path::new(&normalized);
+    if p.is_absolute() {
+        return Err(GitOpError::new(
+            "INVALID_PATH",
+            "absolute paths are not allowed",
+        ));
+    }
+    let mut has_normal = false;
+    for comp in p.components() {
+        match comp {
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => {
+                return Err(GitOpError::new(
+                    "PATH_TRAVERSAL",
+                    format!("path traversal rejected: '{trimmed}'"),
+                ));
+            }
+            std::path::Component::Normal(seg) => {
+                if seg.to_string_lossy().eq_ignore_ascii_case(".git") {
+                    return Err(GitOpError::new(
+                        "INVALID_PATH",
+                        "modifying .git internals is forbidden",
+                    ));
+                }
+                has_normal = true;
+            }
+            std::path::Component::CurDir => {}
+        }
+    }
+    if !has_normal {
+        return Err(GitOpError::new(
+            "INVALID_PATH",
+            "path must point to a file or directory inside the repository",
+        ));
+    }
+    Ok(normalized)
 }
 
 async fn run_git(repo_root: &Path, args: &[&str]) -> Result<String, GitOpError> {
@@ -395,6 +467,143 @@ pub async fn git_branches(
         }
     }
     Ok(GitBranchesResult { current, branches })
+}
+
+/// Stages one or more repository-relative paths (or all changes when `paths` is empty).
+pub async fn git_stage(
+    trust_store: &FolderTrustStore,
+    repo_root: &str,
+    paths: Vec<String>,
+) -> Result<GitStatusSummary, GitOpError> {
+    let canonical =
+        verify_trusted_root_with_level(trust_store, repo_root, FolderTrustLevel::Standard)?;
+    if paths.is_empty() {
+        run_git(&canonical, &["add", "-A"]).await?;
+    } else {
+        let mut args: Vec<String> = vec!["add".to_string(), "--".to_string()];
+        for p in &paths {
+            args.push(validate_repo_relative_path(p)?);
+        }
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        run_git(&canonical, &refs).await?;
+    }
+    git_status(trust_store, repo_root).await
+}
+
+/// Unstages one or more repository-relative paths (or all staged changes when `paths` is empty).
+pub async fn git_unstage(
+    trust_store: &FolderTrustStore,
+    repo_root: &str,
+    paths: Vec<String>,
+) -> Result<GitStatusSummary, GitOpError> {
+    let canonical =
+        verify_trusted_root_with_level(trust_store, repo_root, FolderTrustLevel::Standard)?;
+    if paths.is_empty() {
+        if run_git(&canonical, &["reset", "HEAD", "--"]).await.is_err() {
+            let _ = run_git(&canonical, &["rm", "--cached", "-r", "--", "."]).await;
+        }
+    } else {
+        let mut validated = Vec::with_capacity(paths.len());
+        for p in &paths {
+            validated.push(validate_repo_relative_path(p)?);
+        }
+        let mut args: Vec<String> = vec!["reset".to_string(), "HEAD".to_string(), "--".to_string()];
+        args.extend(validated.iter().cloned());
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        if run_git(&canonical, &refs).await.is_err() {
+            let mut rm_args: Vec<String> = vec![
+                "rm".to_string(),
+                "--cached".to_string(),
+                "-r".to_string(),
+                "--ignore-unmatch".to_string(),
+                "--".to_string(),
+            ];
+            rm_args.extend(validated);
+            let rm_refs: Vec<&str> = rm_args.iter().map(String::as_str).collect();
+            run_git(&canonical, &rm_refs).await?;
+        }
+    }
+    git_status(trust_store, repo_root).await
+}
+
+/// Discards working-tree edits for explicit repository-relative paths (restores tracked files,
+/// removes untracked files safely inside the repository root).
+pub async fn git_discard(
+    trust_store: &FolderTrustStore,
+    repo_root: &str,
+    paths: Vec<String>,
+) -> Result<GitStatusSummary, GitOpError> {
+    let canonical =
+        verify_trusted_root_with_level(trust_store, repo_root, FolderTrustLevel::Standard)?;
+    if paths.is_empty() {
+        return Err(GitOpError::new(
+            "INVALID_INPUT",
+            "gitDiscard requires at least one explicit file path",
+        ));
+    }
+    for raw in &paths {
+        let rel = validate_repo_relative_path(raw)?;
+        let is_tracked = run_git(&canonical, &["ls-files", "--error-unmatch", "--", &rel])
+            .await
+            .is_ok();
+        if is_tracked {
+            run_git(&canonical, &["checkout", "--", &rel]).await?;
+        } else {
+            let target = canonical.join(&rel);
+            let meta = match std::fs::symlink_metadata(&target) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(GitOpError::new(
+                        "GIT_FAILED",
+                        format!("failed to stat '{rel}': {e}"),
+                    ));
+                }
+            };
+            if meta.file_type().is_symlink() || meta.is_file() {
+                std::fs::remove_file(&target).map_err(|e| {
+                    GitOpError::new("GIT_FAILED", format!("failed to remove '{rel}': {e}"))
+                })?;
+            } else if meta.is_dir() {
+                std::fs::remove_dir_all(&target).map_err(|e| {
+                    GitOpError::new("GIT_FAILED", format!("failed to remove dir '{rel}': {e}"))
+                })?;
+            }
+        }
+    }
+    git_status(trust_store, repo_root).await
+}
+
+/// Creates a local Git commit with the given non-empty commit message.
+pub async fn git_commit(
+    trust_store: &FolderTrustStore,
+    repo_root: &str,
+    message: String,
+) -> Result<GitCommitResult, GitOpError> {
+    let canonical =
+        verify_trusted_root_with_level(trust_store, repo_root, FolderTrustLevel::Standard)?;
+    let trimmed = message.trim();
+    if trimmed.is_empty() || trimmed.len() > 16 * 1024 || trimmed.contains('\0') {
+        return Err(GitOpError::new(
+            "INVALID_INPUT",
+            "commit message must be non-empty UTF-8 without NUL bytes",
+        ));
+    }
+    run_git(&canonical, &["commit", "-m", trimmed]).await?;
+    let sha = run_git(&canonical, &["rev-parse", "HEAD"])
+        .await?
+        .trim()
+        .to_string();
+    let short_sha = run_git(&canonical, &["rev-parse", "--short", "HEAD"])
+        .await?
+        .trim()
+        .to_string();
+    let subject = trimmed.lines().next().unwrap_or(trimmed).to_string();
+    Ok(GitCommitResult {
+        sha,
+        short_sha,
+        subject,
+    })
 }
 
 #[cfg(test)]

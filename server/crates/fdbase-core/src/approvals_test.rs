@@ -161,3 +161,96 @@ fn restart_replay_takes_precedence_over_auto_approve_and_propagates_taint() {
         vec!["kb_search"]
     );
 }
+
+fn sample_dream_payload(count: usize) -> MemoryDreamBatchPayload {
+    let space_id = SpaceId::new();
+    let proposals = (0..count)
+        .map(|idx| DreamBatchProposalItem {
+            proposal_id: Uuid::new_v4(),
+            action: "add".to_string(),
+            kind: "decision".to_string(),
+            tier: "hot_index".to_string(),
+            topic_path: format!("decisions/item-{idx}"),
+            summary_line: format!("Summary {idx}"),
+            content: format!("Decision content {idx}"),
+            source_uri: format!("fdb://{space_id}/chat/message/{}", Uuid::new_v4()),
+            verbatim_quote: format!("Decision content {idx}"),
+            target_entry_id: None,
+            selected: true,
+        })
+        .collect();
+    MemoryDreamBatchPayload {
+        run_id: Uuid::new_v4(),
+        space_id,
+        strategy_skill_slug: "memory-enterprise-strict".to_string(),
+        proposals,
+    }
+}
+
+#[test]
+fn dream_batch_selection_supports_partial_select_all_and_reject()
+-> Result<(), Box<dyn std::error::Error>> {
+    let payload = sample_dream_payload(3);
+    let p0 = payload.proposals[0].proposal_id;
+    let p1 = payload.proposals[1].proposal_id;
+    let p2 = payload.proposals[2].proposal_id;
+
+    let (approved, rejected) = resolve_dream_batch_selection(
+        &payload,
+        &MemoryDreamBatchSelectionRequest {
+            decision: ApprovalDecision::Approve,
+            selected_proposal_ids: vec![p0, p2],
+            select_all: false,
+            note: Some("Merge p0 and p2".to_string()),
+        },
+    )?;
+    assert_eq!(approved, vec![p0, p2]);
+    assert_eq!(rejected, vec![p1]);
+
+    let (all_approved, all_rejected) = resolve_dream_batch_selection(
+        &payload,
+        &MemoryDreamBatchSelectionRequest {
+            decision: ApprovalDecision::Approve,
+            selected_proposal_ids: Vec::new(),
+            select_all: true,
+            note: None,
+        },
+    )?;
+    assert_eq!(all_approved, vec![p0, p1, p2]);
+    assert!(all_rejected.is_empty());
+
+    let (rej_approved, rej_rejected) = resolve_dream_batch_selection(
+        &payload,
+        &MemoryDreamBatchSelectionRequest {
+            decision: ApprovalDecision::Reject,
+            selected_proposal_ids: vec![p0],
+            select_all: true,
+            note: Some("Discard run".to_string()),
+        },
+    )?;
+    assert!(rej_approved.is_empty());
+    assert_eq!(rej_rejected, vec![p0, p1, p2]);
+
+    let unknown = resolve_dream_batch_selection(
+        &payload,
+        &MemoryDreamBatchSelectionRequest {
+            decision: ApprovalDecision::Approve,
+            selected_proposal_ids: vec![Uuid::new_v4()],
+            select_all: false,
+            note: None,
+        },
+    );
+    assert!(matches!(unknown, Err(AppError::BadRequest(_))));
+
+    let empty = resolve_dream_batch_selection(
+        &payload,
+        &MemoryDreamBatchSelectionRequest {
+            decision: ApprovalDecision::Approve,
+            selected_proposal_ids: Vec::new(),
+            select_all: false,
+            note: None,
+        },
+    );
+    assert!(matches!(empty, Err(AppError::BadRequest(_))));
+    Ok(())
+}

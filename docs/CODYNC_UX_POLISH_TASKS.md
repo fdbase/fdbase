@@ -19,12 +19,12 @@ description: 对标 Codync 9 维深度调研与 FDBase 源码实测沉淀的可�
 | **C4** | **P0** | Wave 1 | 修复 Web 流式抢滚 + 展开行顶边保护 + 审批卡脱敏限高折叠 + 单框 Composer/双击 `Esc` | `apps/web/src/{hooks/useSmartScrollAnchor.ts,views/ChatCanvas.tsx,views/chat/*}`、`apps/NSH/src/views/{agent,bots}/*` | 无 | 已完成 |
 | **C5** | **P0** | Wave 1 | 修复 `edge-core` PATH 倒置/挂死 + 本地运行期 Turn Fallback（断网探测 + 规则 Ledger + Claude 文件化） | `apps/NSH/edge/crates/edge-core/src/{discovery,fallback,ipc}.rs`、`harness/claude_byok.rs`、`WorktreeAndLimitsPane.tsx` | 无 | 已完成 |
 | **C6** | **P0** | Wave 1 | 修复 NSH & iOS 语音听写断口（原生 `SpeechAnalyzer` + `ToneDictationBar`）并点亮 iOS `FDBaseWidgets` 灵动岛 | `apps/NSH/native/speech-macos/**`、`fdbase-nshm/src/speech.rs`、`apps/NSH/src/ui/ToneDictationBar.tsx`、`agentState.ts`、`QuickCaptureWindow.tsx`、`apps/ios/{project.yml,Extensions/Widgets/**,Sources/*}` | 无 | 已完成 |
-| **C7** | **P0** | Wave 1 | 补齐配对 `/pair-codes/preview` 404 断口与二维码弹窗 + 触发器 IANA 时区/`(pass)` 折叠/分级重试 | `server/migrations/0031_*`、`routes/{compat,bot_triggers}.rs`、`bot_trigger_scheduler.rs`、`trigger_*.rs`、`apps/{web,NSH}/.../bots/*`、`OnboardingViewModel.swift` | 无 | 已完成 |
+| **C7** | **P0** | Wave 1 | 补齐配对 `/pair-codes/preview` 404 断口与二维码弹窗 + 触发器 IANA 时区/`(pass)` 折叠/分级重试 | `server/migrations/0034_*`、`routes/{compat,bot_triggers}.rs`、`bot_trigger_scheduler.rs`、`trigger_*.rs`、`apps/{web,NSH}/.../bots/*`、`OnboardingViewModel.swift` | 无 | 已完成 |
 | **C8** | **P1** | Wave 2 | `edge-core` Worktree 自动化 + `agent-shim` 接线 + 项目级设置桥接与跨会话隔离 | `apps/NSH/edge/crates/edge-core/src/{worktree,agent_shim}.rs`、`harness/{mod,project_settings,session_messaging}.rs` | C5 | 已完成 |
-| **C9** | **P1** | Wave 2 | Plan 只读线程（`/plan` + 版本方案 + HITL 转执行）+ 异步 Event Box/Work Capsule + Bot 绑本机 Harness | `server/migrations/0032_*`、`fdbase-mod-chat/src/*`、`harness/zeroclaw_local/**`、`apps/NSH/src/views/bots/{BotsDialogs,BotsDrawer}.tsx`、`botsData.ts` | C2, C8 | 已完成 |
-| **C10** | **P1** | Wave 2 | 跨 Agent Mode 偏序 × 调用方 Ceiling 污点传播 + PG17 `approvals` Stored Actions 原子状态机 | `server/migrations/0033_*`、`fdbase-core/src/approvals.rs`、`routes/approvals.rs`、`dto/approvals.rs`、`harness/modes.rs` | C5 | 已完成 |
-| **C11** | **P1** | Wave 2 | 云端 PG17 Gateway Fallback 链 + 五层 Live `CacheTtl` /「先压后建」Rebase + 零调用订阅窗口直读 | `server/migrations/0034_*`、`fdbase-core/src/gateway/**`、`fdbase-platform/src/memory/*`、`edge-core/src/usage_limits.rs` | C2, C5 | 已完成 |
-| **C12** | **P1** | Wave 3 | PG17 事务 Rewind + 异步决策卡 + 运行中模式切换 + Quote Reply 记忆隔离 + `team_delegate_task` 异步闭环 | `server/migrations/0035_*`、`fdbase-server/src/tools/bots.rs`、`apps/web/.../ZCodeModelSelector.tsx`、`apps/NSH/.../{ModelSelectorPopover,MessageEditCard}.tsx` | C2, C4 | 已完成 |
+| **C9** | **P1** | Wave 2 | Plan 只读线程（`/plan` + 版本方案 + HITL 转执行）+ 异步 Event Box/Work Capsule + Bot 绑本机 Harness | `server/migrations/0035_*`、`fdbase-mod-chat/src/*`、`harness/zeroclaw_local/**`、`apps/NSH/src/views/bots/{BotsDialogs,BotsDrawer}.tsx`、`botsData.ts` | C2, C8 | 已完成 |
+| **C10** | **P1** | Wave 2 | 跨 Agent Mode 偏序 × 调用方 Ceiling 污点传播 + PG17 `approvals` Stored Actions 原子状态机 | `server/migrations/0036_*`、`fdbase-core/src/approvals.rs`、`routes/approvals.rs`、`dto/approvals.rs`、`harness/modes.rs` | C5 | 已完成 |
+| **C11** | **P1** | Wave 2 | 云端 PG17 Gateway Fallback 链 + 五层 Live `CacheTtl` /「先压后建」Rebase + 零调用订阅窗口直读 | `server/migrations/0037_*`、`fdbase-core/src/gateway/**`、`fdbase-platform/src/memory/*`、`edge-core/src/usage_limits.rs` | C2, C5 | 已完成 |
+| **C12** | **P1** | Wave 3 | PG17 事务 Rewind + 异步决策卡 + 运行中模式切换 + Quote Reply 记忆隔离 + `team_delegate_task` 异步闭环 | `server/migrations/0038_*`、`fdbase-server/src/tools/bots.rs`、`apps/web/.../ZCodeModelSelector.tsx`、`apps/NSH/.../{ModelSelectorPopover,MessageEditCard}.tsx` | C2, C4 | 已完成 |
 | **C13** | **P1** | Wave 2 | 桌面微交互精修（`Text-that-Fits` + 全局 Tooltip + `fromEnd`/`borrowFocus` + 动态托盘图标与隐藏开关） | `apps/web/src/{styles/theme.css,primitives/*,lib/*}`、`apps/NSH/src/{main.tsx,views/settings/AppearanceAndDiagnosticsPane.tsx,views/agent/TerminalPane.tsx}` | C3 | 已完成 |
 | **C14** | **P1** | Wave 3 | 外部认证浏览器 MCP 安全契约 + `Z-04` 休眠 `Pulse`/后台 Job + mDNS 广播与 iOS 1.5s 路由竞速 | `docs/contracts/browser-mcp-contract.md`、`edge-core/src/{browser_guard,compute_node,task_executor}.rs`、`tools/node_dispatch.rs`、`apps/ios/.../{PairCodeURIValidator,RouteRacer}.swift` | C1, C7 | 已完成 |
 | **C15** | **P2** | Wave 3 | iOS 随身指挥台闭环（`FeatureBots` + 加密 `NotificationService` + Share + WidgetKit/Control）+ macOS 双击 `⌘` | `apps/ios/Sources/FeatureBots/**`、`Extensions/{NotificationService,Share}/**`、`APNsPushPayload.swift`、`fdbase-nshm/src/voice_shortcut.rs` | C6, C7 | 已完成 |
@@ -146,11 +146,11 @@ description: 对标 Codync 9 维深度调研与 FDBase 源码实测沉淀的可�
   2. `bot_triggers` 仅支持 UTC 裸 Cron、无 `(pass)` 静默折叠、无防重副作用分级重试与跨轮 `progress_note`。
 - **具体改造要点**：
   1. 服务端补齐只读非消费 `POST /api/v1/auth/pair-codes/preview`（返回脱敏组织/实例名、TTL 与 6 位校验指纹）；NSH/Web 设置页增配对二维码与 120s 倒计时短码弹窗；
-  2. `server/migrations/0031_bot_triggers_reliability.sql` 为 `bot_triggers` 增 `time_zone`、`quiet_pass_enabled`、`progress_note`、`setup_wait_reason`、`retry_attempt`、`retry_not_before`，`bot_trigger_runs` 增 `acted`；
+  2. `server/migrations/0034_bot_triggers_reliability.sql` 为 `bot_triggers` 增 `time_zone`、`quiet_pass_enabled`、`progress_note`、`setup_wait_reason`、`retry_attempt`、`retry_not_before`，`bot_trigger_runs` 增 `acted`；
   3. `trigger_domain.rs` 接入 `chrono-tz`（含 DST）与单真源中文日程摘要；支持 `(pass)` 静默（排除 `- lint (pass)`）与连续空跑折叠单行；
   4. 未行动 `1/5/15m` 自动重试、已行动停转人工重试、鉴权失败进 `setup_wait`；`progress_note` 全量覆写限 `<= 2,000 token` 包裹 nonce 标签注在用户侧不击穿缓存。
 - **独立 `owned_paths`**：
-  - `server/migrations/0031_bot_triggers_reliability.sql`、`server/crates/fdbase-server/src/routes/{compat,bot_triggers}.rs`、`server/crates/fdbase-server/src/bot_trigger_scheduler.rs`、`server/crates/fdbase-mod-bots/src/trigger_*.rs`
+  - `server/migrations/0034_bot_triggers_reliability.sql`、`server/crates/fdbase-server/src/routes/{compat,bot_triggers}.rs`、`server/crates/fdbase-server/src/bot_trigger_scheduler.rs`、`server/crates/fdbase-mod-bots/src/trigger_*.rs`
   - `apps/web/src/views/bots/{BotTriggerCreateForm,BotTriggersPanel,BotThreadStream}.tsx`、`apps/NSH/src/views/bots/BotsTriggersSection.tsx`、`apps/ios/Sources/FeatureOnboarding/OnboardingViewModel.swift`
 - **硬性验收标准**：
   - [ ] E2E 验证 `preview` 连调 2 次返回 200 不消费、`redeem` 第 1 次 200 第 2 次 401；
@@ -183,12 +183,12 @@ description: 对标 Codync 9 维深度调研与 FDBase 源码实测沉淀的可�
   1. 当前长耗时任务直接阻塞主聊，`bot_team_tasks` 为静态记录表，缺非阻塞队列调度、Work Capsule 与完工回传简报；
   2. 缺少「先只读调研定稿 → 人类确认一键转执行」的 Plan 闭环与 `ROADMAP.md` P1-1 的 Bot 绑定本机 Harness 路由。
 - **具体改造要点**：
-  1. 迁移 `0032_plans_and_work_threads.sql` 建 `chat_plans` 表并扩展 `bot_team_tasks`（`phase`/`after_task_id`/`worktree_branch`/`stopped_by`/`report_delivered_at`）与 `bots`（`bound_node_slug`/`local_projects_json`/`worktree_mode`/`max_concurrent_tasks`）；
+  1. 迁移 `0035_plans_and_work_threads.sql` 建 `chat_plans` 表并扩展 `bot_team_tasks`（`phase`/`after_task_id`/`worktree_branch`/`stopped_by`/`report_delivered_at`）与 `bots`（`bound_node_slug`/`local_projects_json`/`worktree_mode`/`max_concurrent_tasks`）；
   2. `/plan <topic>` 秒开只读子线程：云端裁剪写工具，本机 `zeroclaw_local` 物理移除写工具（外部 CLI 走 Seatbelt 只读，不可锁死置灰拒绝假只读）；
   3. `save_plan` 版本化、`propose_start_work` 弹 L1 HITL 卡（后续消息或新版本自动作废旧卡），确认后仅带定稿文本派生 1–N 个执行任务；
   4. Composer 上方增 1 行 Work Capsule，任务完工自动投递简报（重启补发）+ 5m Watchdog；Bot 配置支持绑定本机节点、Harness 与 `FolderTrustStore` 授权 `projects[]`。
 - **独立 `owned_paths`**：
-  - `server/migrations/0032_plans_and_work_threads.sql`、`server/crates/fdbase-mod-chat/src/{domain,repo,service,zeroclaw_adapters}.rs`
+  - `server/migrations/0035_plans_and_work_threads.sql`、`server/crates/fdbase-mod-chat/src/{domain,repo,service,zeroclaw_adapters}.rs`
   - `apps/NSH/edge/crates/edge-core/src/harness/zeroclaw_local/**`、`apps/NSH/src/views/bots/{BotsDialogs,BotsDrawer}.tsx`、`apps/NSH/src/views/bots/botsData.ts`
 - **硬性验收标准**：
   - [ ] Plan 线程尝试调用任意写工具被确定性拒绝；`save_plan` v3 自动作废 v2 提案卡；
@@ -203,10 +203,10 @@ description: 对标 Codync 9 维深度调研与 FDBase 源码实测沉淀的可�
 - **具体改造要点**：
   1. `edge-core/src/harness/modes.rs` 实现 `Modes::stand_in` 偏序映射（`UNKNOWN` 永不充当替身，无可用替身返回 `MODE_MISSING` 交下一棒）；
   2. PG17 消息增 `trust_level`/`held_ceiling`，实时计算 `min(caller, message, bot)`；`<= Ask` 时收紧工具白名单、审批卡设 `disable_allow_always = true`、跨 Bot 透传污点且禁低信任消息混批/插队；
-  3. 迁移 `0033_approvals_stored_actions.sql` 扩展 `approvals`（`call_id UNIQUE`、`base_revision`、`result_json`、`execution_started_at`、`completed_at`），对齐本地工具 `270s` 超时（小于上游 300s MCP 超时）；
+  3. 迁移 `0036_approvals_stored_actions.sql` 扩展 `approvals`（`call_id UNIQUE`、`base_revision`、`result_json`、`execution_started_at`、`completed_at`），对齐本地工具 `270s` 超时（小于上游 300s MCP 超时）；
   4. 落地全链路 CAS + 只读 `GET /api/v1/approvals/by-call/{call_id}/await` + `expires_at` 回收器 + 重启扫描续跑（重放审批卡**优先于自动放行逻辑回绑**）。
 - **独立 `owned_paths`**：
-  - `server/migrations/0033_approvals_stored_actions.sql`、`server/crates/fdbase-core/src/approvals.rs`、`server/crates/fdbase-server/src/routes/approvals.rs`、`server/crates/fdbase-proto/src/dto/approvals.rs`
+  - `server/migrations/0036_approvals_stored_actions.sql`、`server/crates/fdbase-core/src/approvals.rs`、`server/crates/fdbase-server/src/routes/approvals.rs`、`server/crates/fdbase-proto/src/dto/approvals.rs`
   - `apps/NSH/edge/crates/edge-core/src/harness/modes.rs`
 - **硬性验收标准**：
   - [ ] `Modes::stand_in` 全矩阵单测通过；Webhook 触发自动批准 Bot 必弹卡且隐藏「永久允许」；
@@ -219,12 +219,12 @@ description: 对标 Codync 9 维深度调研与 FDBase 源码实测沉淀的可�
   2. 缺 `CacheTtl` 观测、Anthropic `5m/1h` 分桶解析与「先压后建」Rebase，热期改配置易击穿缓存；
   3. 本地 `usage_limits.rs` 仅算 token 流水，拿不到 Claude/Codex/agy 真实订阅剩余窗口与精确重置时间。
 - **具体改造要点**：
-  1. 迁移 `0034_gateway_fallback_and_cache_ttl.sql` 建 `gateway_provider_cooldowns`（组织级共享，1/5/25/60m 阶梯 + 10m 防震荡）与 Bot/Space `fallback_chain_json`，在 `GatewayService` 首字节前无感切备并推 `ModelFallbackNotice`；
+  1. 迁移 `0037_gateway_fallback_and_cache_ttl.sql` 建 `gateway_provider_cooldowns`（组织级共享，1/5/25/60m 阶梯 + 10m 防震荡）与 Bot/Space `fallback_chain_json`，在 `GatewayService` 首字节前无感切备并推 `ModelFallbackNotice`；
   2. `gateway/client.rs` 解析 `ephemeral_5m`/`ephemeral_1h`；`fdbase-platform/src/memory/cache_ttl.rs` 落地 5 层 `CacheTtl`（`Reported > Setting > Observed > Stated > Unknown`）+ `prompt_caches.json` + 盈亏平衡公式；
   3. 热期变更走全品类 `<warm_patch>`，压缩/空闲 Rebase 严守「先旧前缀 `summarize()`（附 `keep_list`）→ 再升 `compaction_epoch` 装新前缀」；
   4. `edge-core/src/usage_limits.rs` 新增零推理采集：Claude `/usage`（`--settings` 清 6 路由变量留代理 + `--strict-mcp-config` + 对话 `rate_limit_info`）、Codex `account/rateLimits/read`、`agy usage --json`（`BROWSER=true`），失败留旧值标 `Out of date`。
 - **独立 `owned_paths`**：
-  - `server/migrations/0034_gateway_fallback_and_cache_ttl.sql`、`server/crates/fdbase-core/src/gateway/**`、`server/crates/fdbase-platform/src/memory/{cache_ttl.rs,prompt_caches.json,opening.rs,compaction.rs}`
+  - `server/migrations/0037_gateway_fallback_and_cache_ttl.sql`、`server/crates/fdbase-core/src/gateway/**`、`server/crates/fdbase-platform/src/memory/{cache_ttl.rs,prompt_caches.json,opening.rs,compaction.rs}`
   - `apps/NSH/edge/crates/edge-core/src/usage_limits.rs`
 - **硬性验收标准**：
   - [ ] 主 Provider 429 时云端自动切备且并发第 2 请求跳过主源；`cargo tree -p fdbased` 零 SQLite；
@@ -236,12 +236,12 @@ description: 对标 Codync 9 维深度调研与 FDBase 源码实测沉淀的可�
   1. 对话缺事务级时空回溯（Rewind）、Stop 后 `↑` 召回、独立于审批的澄清决策卡与外部 CLI 运行中模式等待提示；
   2. 群聊缺 Quote Reply 与记忆物理隔离，`team_delegate_task` 只插库不唤醒执行且缺防失控刹车。
 - **具体改造要点**：
-  1. 迁移 `0035_rewind_quotes_team_brake.sql` 补 `messages.rewound_at`、`bot_thread_messages.{reply_to_message_id,reply_quote_json}`、`bot_team_tasks.{hop_depth,paused_reason}`、`bots.{max_conversation_rounds,pause_near_usage_pct}`；
+  1. 迁移 `0038_rewind_quotes_team_brake.sql` 补 `messages.rewound_at`、`bot_thread_messages.{reply_to_message_id,reply_quote_json}`、`bot_team_tasks.{hop_depth,paused_reason}`、`bots.{max_conversation_rounds,pause_near_usage_pct}`；
   2. 落地 `POST /api/v1/conversations/{id}/rewind`（单事务打标豁免早轮 + `<= 12 KiB` 摘要续接 + 可选 Worktree 回滚 + 原文回填草稿）与 Stop 后 `↑` 召回；
   3. 落地独立 `chat.request_decision` 决策卡（自动审批绝不代答）；模型选择器拆分 `runningMode` vs `modeWaits`（时钟图标 +「立即停止并应用」）；
   4. Quote Reply（500B / `reply_part` 4,000B，Dreaming 物理隔离）隐式前置 `@`；`team_delegate_task` 非阻塞入队唤醒目标 Bot 回调，配默认关闭的 Usage Brake + PG17 原子 `continue_chain`。
 - **独立 `owned_paths`**：
-  - `server/migrations/0035_rewind_quotes_team_brake.sql`、`server/crates/fdbase-server/src/tools/bots.rs`
+  - `server/migrations/0038_rewind_quotes_team_brake.sql`、`server/crates/fdbase-server/src/tools/bots.rs`
   - `apps/web/src/views/chat/ZCodeModelSelector.tsx`、`apps/NSH/src/views/agent/{ModelSelectorPopover,MessageEditCard}.tsx`
 - **硬性验收标准**：
   - [ ] Rewind 跨端隐藏回退消息且新回复无旧记忆、非 Worktree 目录 0 改动；自动审批下决策卡仍保持等待态；
@@ -373,9 +373,9 @@ flowchart LR
 
 | 波次 | 并行任务集（同波次 `owned_paths` 零冲突，可直接 `gswarm` 派发） | 迁移顺序与合并守卫 | 与 [ROADMAP.md §7](../ROADMAP.md) 衔接 |
 | :--- | :--- | :--- | :--- |
-| **Wave 1（P0 止血，7 路并行）** | `C1` · `C2` · `C3` · `C4` · `C5` · `C6` · `C7` | `C7` 占 `0031`；每项合入前过 `make smart-fast` + `make test-desktop` | 收口 **P0-2 对话基座第二层打磨**，清零 NSH/iOS 语音、灵动岛、配对、SSE 与缓存击穿现网断口 |
-| **Wave 2（P1 底座，4+1 路）** | 第一拍并行：`C8` · `C10` · `C11` · `C13`；`C8` 落盘后接 `C9` | 迁移按合入顺延 `0032`（`C9`）/`0033`（`C10`）/`0034`（`C11`）；核验零 SQLite | 承接 **P1-1 云端 Bot ↔ 本机算力双向打通** 与 **ADR-0006 缓存冻结** 收官 |
-| **Wave 3（P1/P2 闭环，4 路并行）** | `C12` · `C14` · `C15` · `C18` | `C12` 占 `0035`；`C14` 守 `fdbased <= 26 MiB`；`C15` 守 iOS IPA `< 25 MB` | 收口 **P1-2 外部浏览器解耦 & NSH 高频工作流**、**P1-3 iOS `FeatureBots`** 与 `TEST_REGRESSION_PLAN` 自动化 |
+| **Wave 1（P0 止血，7 路并行）** | `C1` · `C2` · `C3` · `C4` · `C5` · `C6` · `C7` | `C7` 占 `0034`；每项合入前过 `make smart-fast` + `make test-desktop` | 收口 **P0-2 对话基座第二层打磨**，清零 NSH/iOS 语音、灵动岛、配对、SSE 与缓存击穿现网断口 |
+| **Wave 2（P1 底座，4+1 路）** | 第一拍并行：`C8` · `C10` · `C11` · `C13`；`C8` 落盘后接 `C9` | 迁移按合入顺延 `0035`（`C9`）/`0036`（`C10`）/`0037`（`C11`）；核验零 SQLite | 承接 **P1-1 云端 Bot ↔ 本机算力双向打通** 与 **ADR-0006 缓存冻结** 收官 |
+| **Wave 3（P1/P2 闭环，4 路并行）** | `C12` · `C14` · `C15` · `C18` | `C12` 占 `0038`；`C14` 守 `fdbased <= 26 MiB`；`C15` 守 iOS IPA `< 25 MB` | 收口 **P1-2 外部浏览器解耦 & NSH 高频工作流**、**P1-3 iOS `FeatureBots`** 与 `TEST_REGRESSION_PLAN` 自动化 |
 | **Wave 4（P2 差异化，2 路并行）** | `C16` · `C17` | `C16` 过浅/深双主题与全屏焦点穿透实测；`C17` 过空环境 `< 60s` 实测 | 承接 **P2-1 60 秒开箱引导** 与 **P2-2 正式分发/自动更新** |
 
 ---
@@ -383,7 +383,7 @@ flowchart LR
 ## 六、派发守则与全局交付回归门禁（每波次合并前必绿）
 
 ### 6.1 并行 `gswarm` 派发与切片硬守则
-1. **严格隔离文件域**：同一 Wave 内各 Worker 仅可修改本任务声明的 `owned_paths`；公共迁移目录 `server/migrations/` 按合入 `main` 顺序递增编号（`0031`–`0035`），避免编号碰撞。
+1. **严格隔离文件域**：同一 Wave 内各 Worker 仅可修改本任务声明的 `owned_paths`；公共迁移目录 `server/migrations/` 按合入 `main` 顺序递增编号（`0034`–`0038`），避免编号碰撞。
 2. **切片与单文件上限**：单次合入有效代码 diff 控制在 `<= 1,500` 行，新增生产 Rust/TS 文件严守 `<= 600` 行红线（不触碰 `file-size-ratchet`）。
 3. **契约与红线自检**：凡改动 `server/crates/fdbase-server/src/routes/**` 必跑 `make openapi` 同步 `docs/openapi.json`；任何任务严禁引入 `rusqlite`/`libsqlite3-sys`/`sqlx-sqlite` 或触碰 `fdbased <= 26 MiB` 体积红线。
 4. **模型与波次门禁**：使用 `gswarm` 派发时每个节点显式声明允许模型并隔离 Worktree；每波次全部任务合入 `main` 后执行一次全量 `make fast` 再启动下一波次。

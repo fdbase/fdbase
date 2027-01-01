@@ -543,6 +543,7 @@ async fn mcp_http_client_sync_invoke_and_three_failure_one_hour_circuit_breaker(
             enabled: None,
             allow_private: None,
             reset_circuit: Some(true),
+            disabled_tools: None,
         }),
         StatusCode::OK,
     )

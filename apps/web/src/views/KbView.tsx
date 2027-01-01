@@ -10,7 +10,6 @@ import {
   FilePlus2,
   FileText,
   Folder,
-  FolderPlus,
   GitBranch,
   Layers,
   MessageSquareText,
@@ -19,10 +18,12 @@ import {
   Plus,
   Save,
   Search,
+  Table2,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
+import { createTable } from '../api/endpoints';
 import { submitRefineryText } from '../api/refinery';
 import type {
   DocumentId,
@@ -34,10 +35,10 @@ import { CollabDrawer } from '../components/CollabDrawer';
 import { GitKbSyncDrawer } from '../components/GitKbSyncDrawer';
 import { WorkspaceTablesTreeSection } from '../components/kb/WorkspaceTablesTreeSection';
 import { SourcePreviewSheet } from '../components/SourcePreviewSheet';
+import { BlockWorkspaceEditor } from '../components/workspace/BlockWorkspaceEditor';
 import { formatDateShort, formatFileSize, useKb } from '../hooks/useKb';
 import { Dialog, Popover, Select } from '../primitives';
 import { useAppState } from '../state/app-store';
-import { MarkdownText } from './chat/MarkdownText';
 import './kb-view.css';
 
 /* ==========================================================================
@@ -62,10 +63,26 @@ export function KbView({
   const [activeDrawer, setActiveDrawer] = useState<
     'none' | 'collab' | 'source' | 'gitkb'
   >('none');
+  const [creatingTable, setCreatingTable] = useState(false);
 
   const docTargetUri = kb.docDetail
     ? `fdb://${kb.docDetail.space_id}/kb/doc/${kb.docDetail.id}`
     : '';
+
+  const handleCreateQuickTable = useCallback(async () => {
+    if (!kb.effectiveSpaceId || !onSelectTable || creatingTable) return;
+    setCreatingTable(true);
+    kb.setAddMenuOpen(false);
+    try {
+      const created = await createTable({
+        space_id: kb.effectiveSpaceId,
+        name: '未命名数据表',
+      });
+      onSelectTable(created.table.id);
+    } finally {
+      setCreatingTable(false);
+    }
+  }, [creatingTable, kb, onSelectTable]);
 
   const handleRefineCurrentDoc = useCallback(async () => {
     if (!kb.docDetail) return;
@@ -83,6 +100,10 @@ export function KbView({
 
   const renderDocRow = (doc: DocumentSummary, depth: number): ReactNode => {
     const isSelected = doc.id === selectedDocumentId;
+    const liveTitle =
+      isSelected && kb.docDetail?.id === doc.id
+        ? kb.editTitle.trim() || doc.title
+        : doc.title;
     const menuKey = `doc:${doc.id}`;
     return (
       <div
@@ -104,7 +125,7 @@ export function KbView({
             )}
           </span>
           <span className="kb-tree-body">
-            <span className="kb-tree-title">{doc.title}</span>
+            <span className="kb-tree-title">{liveTitle}</span>
             <span className="kb-tree-meta tabular-nums">
               v{doc.version} · {formatFileSize(doc.size_bytes)}
             </span>
@@ -243,14 +264,6 @@ export function KbView({
                         <button
                           type="button"
                           className="roster-row-menu-item"
-                          onClick={() => kb.openNewFolderModal(folder.id)}
-                        >
-                          <FolderPlus size={13} strokeWidth={1.75} />
-                          <span>新建子文件夹</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="roster-row-menu-item"
                           onClick={() =>
                             kb.openRenameModal({ kind: 'folder', folder })
                           }
@@ -330,26 +343,15 @@ export function KbView({
                 </button>
               ) : null}
 
-              <button
-                type="button"
-                className="roster-circle-btn"
-                onClick={() => kb.openNewFolderModal('')}
-                aria-label="新建文件夹"
-                title="新建文件夹"
-                disabled={!kb.effectiveSpaceId}
-              >
-                <FolderPlus size={15} strokeWidth={1.75} />
-              </button>
-
               <Popover.Root
                 open={kb.addMenuOpen}
                 onOpenChange={kb.setAddMenuOpen}
               >
                 <Popover.Trigger
                   className="roster-circle-btn"
-                  aria-label="新建文档或上传文件"
-                  title="新建文档或上传文件"
-                  disabled={!kb.effectiveSpaceId || kb.uploading}
+                  aria-label="新建知识节点"
+                  title="新建文档、多维表格或上传文件"
+                  disabled={!kb.effectiveSpaceId || kb.uploading || creatingTable}
                 >
                   <Plus size={15} strokeWidth={1.75} />
                 </Popover.Trigger>
@@ -358,19 +360,47 @@ export function KbView({
                     <Popover.Popup className="roster-row-menu">
                       <button
                         type="button"
-                        className="roster-row-menu-item"
+                        className="ws-create-menu-item"
                         onClick={() => kb.openNewDocModal('')}
                       >
-                        <FilePlus2 size={14} strokeWidth={1.75} />
-                        <span>新建 Markdown 文档</span>
+                        <FileText size={14} strokeWidth={1.75} />
+                        <span className="ws-create-menu-text">
+                          <span className="ws-create-menu-label">新建文档</span>
+                          <span className="ws-create-menu-desc">
+                            块级 Markdown，支持 / 斜杠与互嵌
+                          </span>
+                        </span>
                       </button>
+                      {onSelectTable && isPluginEnabled('core.tables') ? (
+                        <button
+                          type="button"
+                          className="ws-create-menu-item"
+                          disabled={creatingTable}
+                          onClick={() => void handleCreateQuickTable()}
+                        >
+                          <Table2 size={14} strokeWidth={1.75} />
+                          <span className="ws-create-menu-text">
+                            <span className="ws-create-menu-label">
+                              {creatingTable ? '创建数据表中…' : '新建多维表格'}
+                            </span>
+                            <span className="ws-create-menu-desc">
+                              表格、看板、日历与画廊多视图
+                            </span>
+                          </span>
+                        </button>
+                      ) : null}
                       <button
                         type="button"
-                        className="roster-row-menu-item"
+                        className="ws-create-menu-item"
                         onClick={() => kb.handleTriggerUpload(undefined)}
                       >
                         <Upload size={14} strokeWidth={1.75} />
-                        <span>上传本地文件</span>
+                        <span className="ws-create-menu-text">
+                          <span className="ws-create-menu-label">上传文件</span>
+                          <span className="ws-create-menu-desc">
+                            保存原件并自动提取全文索引
+                          </span>
+                        </span>
                       </button>
                     </Popover.Popup>
                   </Popover.Positioner>
@@ -550,12 +580,16 @@ export function KbView({
           <div className="kb-doc-topbar">
             <div className="kb-doc-topbar-left">
               <div className="kb-doc-breadcrumb">
-                {kb.docBreadcrumb.map((crumb, idx) => (
-                  <span key={`${crumb}-${idx}`}>
-                    {idx > 0 ? ' / ' : ''}
-                    {crumb}
-                  </span>
-                ))}
+                {kb.docBreadcrumb.map((crumb, idx) => {
+                  const isLast = idx === kb.docBreadcrumb.length - 1;
+                  const label = isLast ? kb.editTitle.trim() || crumb : crumb;
+                  return (
+                    <span key={`${crumb}-${idx}`}>
+                      {idx > 0 ? ' / ' : ''}
+                      {label}
+                    </span>
+                  );
+                })}
               </div>
               <div className="kb-doc-title-row">
                 <input
@@ -667,25 +701,16 @@ export function KbView({
           <div className="kb-doc-body">
             <div className="kb-doc-inner">
               {kb.docDetail.kind === 'markdown' ? (
-                kb.editorMode === 'edit' ? (
-                  <textarea
-                    className="kb-editor-textarea"
-                    value={kb.editContent}
-                    placeholder="使用 Markdown 编写知识库文档，按 ⌘S / Ctrl+S 保存…"
-                    onChange={(e) => kb.setEditContent(e.target.value)}
-                    onCompositionStart={kb.handleEditorCompositionStart}
-                    onCompositionEnd={kb.handleEditorCompositionEnd}
-                    onKeyDown={kb.handleEditorKeyDown}
-                  />
-                ) : (
-                  <div className="kb-preview-surface">
-                    {kb.editContent.trim() ? (
-                      <MarkdownText content={kb.editContent} />
-                    ) : (
-                      <p className="kb-preview-empty">暂无正文内容</p>
-                    )}
-                  </div>
-                )
+                <BlockWorkspaceEditor
+                  spaceId={kb.docDetail.space_id}
+                  value={kb.editContent}
+                  mode={kb.editorMode}
+                  onChange={kb.setEditContent}
+                  onCompositionStart={kb.handleEditorCompositionStart}
+                  onCompositionEnd={kb.handleEditorCompositionEnd}
+                  onKeyDown={kb.handleEditorKeyDown}
+                  onOpenTable={onSelectTable}
+                />
               ) : (
                 <>
                   <div className="kb-file-card">

@@ -4,6 +4,7 @@
  * and clean empty states.
  */
 import type { DataTableSortDirection, TreeItem } from "nsh/base";
+import { apiClient } from "../../lib/api";
 import { compareLocaleText, resolvedBcp47, t } from "../../lib/i18n";
 import type {
   KbNode,
@@ -733,6 +734,166 @@ export function computeSiblingReorderItems(
   }));
 }
 
+/* ── W11 Cycle-Safe Drag-and-Drop Tree Reorder Helper ─────────────────── */
+
+export interface TreeDropPlan {
+  parent_id: string | null;
+  orderedIds: string[];
+  items: ReorderWorkspaceNodeItem[];
+}
+
+/**
+ * Computes a cycle-safe reorder/reparent plan for dragging `draggedId` onto `targetId`
+ * at `"before"`, `"inside"`, or `"after"`.
+ *
+ * Returns `null` if:
+ * - either node does not exist (or is archived),
+ * - `draggedId === targetId`,
+ * - dropping into a non-nestable node kind (e.g. `file`),
+ * - dropping onto or inside a descendant of `draggedId` (cycle guard), or
+ * - the drop produces no parent or sibling-order change.
+ */
+export function computeTreeDropPlan(
+  nodes: WorkspaceNode[],
+  draggedId: string,
+  targetId: string,
+  position: TreeDropPosition,
+): TreeDropPlan | null {
+  if (!draggedId || !targetId || draggedId === targetId) return null;
+
+  const active = nodes.filter((n) => !n.archived_at);
+  const byId = new Map<string, WorkspaceNode>();
+  for (const n of active) byId.set(n.id, n);
+
+  const dragged = byId.get(draggedId);
+  const target = byId.get(targetId);
+  if (!dragged || !target) return null;
+
+  // Never allow dropping onto/under a descendant of draggedId (cycle prevention)
+  if (isDescendantOrSelf(active, targetId, draggedId)) return null;
+
+  const normalizeParent = (pid: string | null | undefined, selfId: string): string | null =>
+    pid && byId.has(pid) && pid !== selfId ? pid : null;
+
+  let nextParentId: string | null;
+  if (position === "inside") {
+    if (!isNestableWorkspaceKind(target.node_kind)) return null;
+    nextParentId = target.id;
+  } else {
+    nextParentId = normalizeParent(target.parent_id, target.id);
+  }
+
+  if (nextParentId !== null && isDescendantOrSelf(active, nextParentId, draggedId)) {
+    return null;
+  }
+
+  const currentSiblingsUnderTargetParent = sortWorkspaceSiblings(
+    active.filter((n) => normalizeParent(n.parent_id, n.id) === nextParentId),
+  );
+  const siblingsWithoutDragged = currentSiblingsUnderTargetParent.filter(
+    (n) => n.id !== draggedId,
+  );
+
+  let orderedIds: string[];
+  if (position === "inside") {
+    orderedIds = [...siblingsWithoutDragged.map((s) => s.id), draggedId];
+  } else {
+    const targetIndex = siblingsWithoutDragged.findIndex((s) => s.id === targetId);
+    if (targetIndex < 0) return null;
+    const insertIndex = position === "before" ? targetIndex : targetIndex + 1;
+    orderedIds = siblingsWithoutDragged.map((s) => s.id);
+    orderedIds.splice(insertIndex, 0, draggedId);
+  }
+
+  const draggedCurrentParent = normalizeParent(dragged.parent_id, dragged.id);
+  const currentIds = currentSiblingsUnderTargetParent.map((s) => s.id);
+  if (
+    draggedCurrentParent === nextParentId &&
+    currentIds.length === orderedIds.length &&
+    currentIds.every((id, idx) => id === orderedIds[idx])
+  ) {
+    return null;
+  }
+
+  const items: ReorderWorkspaceNodeItem[] = orderedIds.map((id, idx) => ({
+    id,
+    parent_id: nextParentId,
+    position: (idx + 1) * 1000,
+  }));
+
+  return {
+    parent_id: nextParentId,
+    orderedIds,
+    items,
+  };
+}
+
+/** Prunes deleted/archived node ids from an immutable workspace navigation history stack. */
+export function pruneNavHistory(
+  state: WorkspaceNavHistoryState,
+  validIds: ReadonlySet<string>,
+): WorkspaceNavHistoryState {
+  if (state.entries.length === 0) return state;
+  const nextEntries: string[] = [];
+  let nextIndex = -1;
+  for (let i = 0; i < state.entries.length; i += 1) {
+    const id = state.entries[i];
+    if (!validIds.has(id)) continue;
+    if (nextEntries.length > 0 && nextEntries[nextEntries.length - 1] === id) {
+      if (i <= state.index) nextIndex = nextEntries.length - 1;
+      continue;
+    }
+    nextEntries.push(id);
+    if (i <= state.index) {
+      nextIndex = nextEntries.length - 1;
+    }
+  }
+  if (nextEntries.length > 0 && nextIndex < 0) {
+    nextIndex = 0;
+  }
+  return {
+    entries: nextEntries,
+    index: nextIndex,
+  };
+}
+
+/* ── W12 Workspace Trash API Helpers ──────────────────────────────────── */
+
+export async function listWorkspaceTrashNodes(
+  spaceId: string,
+  signal?: AbortSignal,
+): Promise<WorkspaceNode[]> {
+  const raw = await apiClient.get<WorkspaceNode[] | { nodes?: WorkspaceNode[] }>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/workspace/nodes/trash`,
+    signal,
+  );
+  return Array.isArray(raw) ? raw : (raw?.nodes ?? []);
+}
+
+export async function restoreWorkspaceTrashNode(
+  spaceId: string,
+  nodeId: string,
+  signal?: AbortSignal,
+): Promise<WorkspaceNode> {
+  return apiClient.post<WorkspaceNode>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/workspace/nodes/${encodeURIComponent(nodeId)}/restore`,
+    undefined,
+    signal,
+  );
+}
+
+export async function permanentDeleteWorkspaceTrashNode(
+  spaceId: string,
+  nodeId: string,
+  signal?: AbortSignal,
+): Promise<{ deleted: boolean }> {
+  const res = await apiClient.del<{ deleted?: boolean } | undefined>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/workspace/nodes/${encodeURIComponent(nodeId)}/permanent`,
+    signal,
+  );
+  return { deleted: res?.deleted ?? true };
+}
+
 /** Parses `relation` cell values into clickable chips (`[[Title]]`, `fdb://...`, or `Label|fdb://...`). */
 export function parseRelationLinks(raw: unknown): RelationLinkItem[] {
   if (raw === null || raw === undefined || raw === "") return [];
@@ -773,6 +934,7 @@ export function parseRelationLinks(raw: unknown): RelationLinkItem[] {
 export function computeTableAggregations(
   fields: TableField[],
   records: TableRecord[],
+  resolveValue?: (rec: TableRecord, field: TableField) => unknown,
 ): ColumnAggregationSummary[] {
   const summaries: ColumnAggregationSummary[] = [];
   for (const field of fields) {
@@ -780,7 +942,7 @@ export function computeTableAggregations(
       let sum = 0;
       let count = 0;
       for (const rec of records) {
-        const val = rec.cells[field.key];
+        const val = resolveValue ? resolveValue(rec, field) : rec.cells[field.key];
         if (typeof val === "number" && Number.isFinite(val)) {
           sum += val;
           count += 1;
@@ -803,7 +965,8 @@ export function computeTableAggregations(
     } else if (field.type === "boolean") {
       let checked = 0;
       for (const rec of records) {
-        if (Boolean(rec.cells[field.key])) checked += 1;
+        const val = resolveValue ? resolveValue(rec, field) : rec.cells[field.key];
+        if (Boolean(val)) checked += 1;
       }
       summaries.push({
         fieldKey: field.key,
@@ -1003,4 +1166,518 @@ export function buildRecordMarkdownProjection(
     lines.push(record.body_markdown.trim(), "");
   }
   return lines.join("\n");
+}
+
+/* ── W21 Advanced Table Filter Groups & Multi-Level Sorting Helpers ───── */
+
+export type TableFilterOperator =
+  | "eq"
+  | "neq"
+  | "contains"
+  | "not_contains"
+  | "gt"
+  | "gte"
+  | "lt"
+  | "lte"
+  | "is_empty"
+  | "is_not_empty"
+  | "in";
+
+export interface TableFilterCondition {
+  field: string;
+  op: TableFilterOperator;
+  value?: unknown;
+}
+
+export interface TableFilterGroup {
+  op: "and" | "or";
+  conditions: Array<TableFilterCondition | TableFilterGroup>;
+}
+
+export interface TableSortRule {
+  field: string;
+  dir: "asc" | "desc";
+}
+
+export interface TableGroupByConfig {
+  field: string;
+  collapsed_groups?: string[];
+}
+
+function isTableFilterGroup(
+  item: TableFilterCondition | TableFilterGroup,
+): item is TableFilterGroup {
+  return (
+    "conditions" in item &&
+    Array.isArray(item.conditions) &&
+    (item.op === "and" || item.op === "or")
+  );
+}
+
+function isEmptyCell(raw: unknown): boolean {
+  if (raw === null || raw === undefined) return true;
+  if (typeof raw === "string") return raw.trim() === "";
+  if (Array.isArray(raw)) return raw.length === 0;
+  return false;
+}
+
+function toComparableNumber(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string" && raw.trim() !== "") {
+    const n = Number(raw);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+function cellToText(raw: unknown): string {
+  if (raw === null || raw === undefined) return "";
+  if (Array.isArray(raw)) return raw.map((v) => String(v)).join(" ");
+  return String(raw);
+}
+
+function evaluateTableCondition(record: TableRecord, cond: TableFilterCondition): boolean {
+  const raw = record.cells[cond.field];
+  switch (cond.op) {
+    case "is_empty":
+      return isEmptyCell(raw);
+    case "is_not_empty":
+      return !isEmptyCell(raw);
+    case "eq": {
+      if (isEmptyCell(raw) && isEmptyCell(cond.value)) return true;
+      const na = toComparableNumber(raw);
+      const nb = toComparableNumber(cond.value);
+      if (na !== null && nb !== null) return na === nb;
+      if (typeof raw === "boolean" || typeof cond.value === "boolean") {
+        return Boolean(raw) === Boolean(cond.value);
+      }
+      return cellToText(raw).toLowerCase() === cellToText(cond.value).toLowerCase();
+    }
+    case "neq": {
+      return !evaluateTableCondition(record, { ...cond, op: "eq" });
+    }
+    case "contains": {
+      const needle = cellToText(cond.value).trim().toLowerCase();
+      if (!needle) return true;
+      return cellToText(raw).toLowerCase().includes(needle);
+    }
+    case "not_contains": {
+      const needle = cellToText(cond.value).trim().toLowerCase();
+      if (!needle) return true;
+      return !cellToText(raw).toLowerCase().includes(needle);
+    }
+    case "in": {
+      const allowed = Array.isArray(cond.value)
+        ? cond.value.map((v) => String(v).toLowerCase())
+        : String(cond.value ?? "")
+            .split(",")
+            .map((v) => v.trim().toLowerCase())
+            .filter(Boolean);
+      if (allowed.length === 0) return false;
+      if (Array.isArray(raw)) {
+        return raw.some((v) => allowed.includes(String(v).toLowerCase()));
+      }
+      return allowed.includes(cellToText(raw).toLowerCase());
+    }
+    case "gt":
+    case "gte":
+    case "lt":
+    case "lte": {
+      if (isEmptyCell(raw) || isEmptyCell(cond.value)) return false;
+      const na = toComparableNumber(raw);
+      const nb = toComparableNumber(cond.value);
+      const cmp =
+        na !== null && nb !== null
+          ? na - nb
+          : cellToText(raw).localeCompare(cellToText(cond.value));
+      if (cond.op === "gt") return cmp > 0;
+      if (cond.op === "gte") return cmp >= 0;
+      if (cond.op === "lt") return cmp < 0;
+      return cmp <= 0;
+    }
+    default:
+      return true;
+  }
+}
+
+export function evaluateTableFilterGroup(
+  record: TableRecord,
+  group: TableFilterGroup | null | undefined,
+): boolean {
+  if (!group || group.conditions.length === 0) return true;
+  if (group.op === "or") {
+    return group.conditions.some((entry) =>
+      isTableFilterGroup(entry)
+        ? evaluateTableFilterGroup(record, entry)
+        : evaluateTableCondition(record, entry),
+    );
+  }
+  return group.conditions.every((entry) =>
+    isTableFilterGroup(entry)
+      ? evaluateTableFilterGroup(record, entry)
+      : evaluateTableCondition(record, entry),
+  );
+}
+
+/**
+ * Applies full-text query, recursive AND/OR `filterGroup`, and multi-level `sorts` to table records.
+ */
+export function applyAdvancedTableQuery(
+  records: TableRecord[],
+  fields: TableField[],
+  opts: {
+    query?: string;
+    filterGroup?: TableFilterGroup | null;
+    sorts?: TableSortRule[];
+  },
+): TableRecord[] {
+  const q = (opts.query ?? "").trim().toLowerCase();
+  const filtered = records.filter((rec) => {
+    if (opts.filterGroup && !evaluateTableFilterGroup(rec, opts.filterGroup)) {
+      return false;
+    }
+    if (q) {
+      const parts: string[] = [rec.title ?? "", rec.body_markdown ?? ""];
+      for (const f of fields) {
+        const val = rec.cells[f.key];
+        if (val !== null && val !== undefined) {
+          parts.push(Array.isArray(val) ? val.join(" ") : String(val));
+        }
+      }
+      if (!parts.join(" ").toLowerCase().includes(q)) return false;
+    }
+    return true;
+  });
+
+  const sorts = opts.sorts ?? [];
+  if (sorts.length === 0) return filtered;
+
+  const fieldByKey = new Map<string, TableField>();
+  for (const f of fields) fieldByKey.set(f.key, f);
+
+  return [...filtered].sort((a, b) => {
+    for (const rule of sorts) {
+      const dir = rule.dir === "desc" ? -1 : 1;
+      const va = a.cells[rule.field];
+      const vb = b.cells[rule.field];
+      if (va === vb) continue;
+      if (isEmptyCell(va) && isEmptyCell(vb)) continue;
+      if (isEmptyCell(va)) return 1;
+      if (isEmptyCell(vb)) return -1;
+      const field = fieldByKey.get(rule.field);
+      let cmp = 0;
+      if (field?.type === "number") {
+        cmp = (Number(va) - Number(vb)) * dir;
+      } else if (field?.type === "boolean") {
+        cmp = (Number(Boolean(va)) - Number(Boolean(vb))) * dir;
+      } else {
+        cmp = compareLocaleText(cellToText(va), cellToText(vb)) * dir;
+      }
+      if (cmp !== 0) return cmp;
+    }
+    return 0;
+  });
+}
+
+/* ── W4: Creatable Workspace Kinds & Default Monochrome Icon Mapping ──── */
+
+export type CreatableWorkspaceKind = "page" | "table" | "file";
+
+export interface CreatableKindMeta {
+  kind: CreatableWorkspaceKind;
+  icon: string;
+  titleZh: string;
+  titleEn: string;
+  descZh: string;
+  descEn: string;
+}
+
+/**
+ * Creatable workspace node types shown in unified `+` menus.
+ * Intentionally excludes legacy `folder` (retained read-only for backward compatibility).
+ */
+export const CREATABLE_WORKSPACE_KINDS: readonly CreatableKindMeta[] = [
+  {
+    kind: "page",
+    icon: "file-text",
+    titleZh: "文档",
+    titleEn: "Document",
+    descZh: "块级文档、双链笔记与嵌套子页",
+    descEn: "Block document, wiki-links & nested subpages",
+  },
+  {
+    kind: "table",
+    icon: "table-2",
+    titleZh: "多维表格",
+    titleEn: "Table",
+    descZh: "表格、看板、画廊与日历多视图",
+    descEn: "Structured grid, kanban, gallery & calendar views",
+  },
+  {
+    kind: "file",
+    icon: "paperclip",
+    titleZh: "上传文件",
+    titleEn: "Upload File",
+    descZh: "导入 PDF、图片、代码或文档原件",
+    descEn: "Import PDF, image, code or source files",
+  },
+] as const;
+
+/** Maps a workspace node kind to its default monochrome ToneIcon name. */
+export function defaultIconNameForWorkspaceKind(kind: string): string {
+  switch (kind.trim().toLowerCase()) {
+    case "page":
+      return "file-text";
+    case "table":
+      return "table-2";
+    case "file":
+      return "paperclip";
+    case "folder":
+      return "folder";
+    case "meeting":
+      return "mic";
+    case "calendar":
+      return "calendar";
+    default:
+      return "file-text";
+  }
+}
+
+/* ── W11: Tree Drag-and-Drop Reorder with Cycle Protection ────────────── */
+
+export type TreeDropPosition = "before" | "after" | "inside";
+
+export interface WorkspaceDropReorderItem {
+  id: string;
+  parent_id: string | null;
+  sort_order: number;
+}
+
+/**
+ * Returns `true` iff `candidateId` is a strict descendant of `ancestorId` in `nodes`.
+ * Cycle-safe against malformed parent pointers.
+ */
+export function isWorkspaceDescendant(
+  nodes: WorkspaceNode[],
+  ancestorId: string,
+  candidateId: string,
+): boolean {
+  if (!ancestorId || !candidateId || ancestorId === candidateId) return false;
+  const byId = new Map<string, WorkspaceNode>();
+  for (const n of nodes) byId.set(n.id, n);
+  if (!byId.has(candidateId)) return false;
+
+  const visited = new Set<string>([candidateId]);
+  let cursor: string | null = byId.get(candidateId)?.parent_id ?? null;
+  while (cursor && !visited.has(cursor)) {
+    if (cursor === ancestorId) return true;
+    visited.add(cursor);
+    cursor = byId.get(cursor)?.parent_id ?? null;
+  }
+  return false;
+}
+
+function normalizeActiveParentId(
+  node: WorkspaceNode,
+  activeIds: ReadonlySet<string>,
+): string | null {
+  const pid = node.parent_id ?? null;
+  return pid && activeIds.has(pid) && pid !== node.id ? pid : null;
+}
+
+/**
+ * Validates whether `dragId` may be dropped `before` / `after` / `inside` `targetId`.
+ * Rejects missing/archived nodes, self-drops, and dropping an ancestor onto/into its descendant.
+ */
+export function canDropWorkspaceNode(
+  nodes: WorkspaceNode[],
+  dragId: string,
+  targetId: string,
+  position: TreeDropPosition,
+): boolean {
+  if (!dragId || !targetId || dragId === targetId) return false;
+  if (position !== "before" && position !== "after" && position !== "inside") return false;
+
+  const active = nodes.filter((n) => !n.archived_at);
+  const byId = new Map<string, WorkspaceNode>();
+  const activeIds = new Set<string>();
+  for (const n of active) {
+    byId.set(n.id, n);
+    activeIds.add(n.id);
+  }
+
+  const dragNode = byId.get(dragId);
+  const targetNode = byId.get(targetId);
+  if (!dragNode || !targetNode) return false;
+
+  if (isWorkspaceDescendant(active, dragId, targetId)) return false;
+
+  const nextParentId =
+    position === "inside" ? targetNode.id : normalizeActiveParentId(targetNode, activeIds);
+  if (nextParentId === dragId) return false;
+  if (nextParentId !== null && isWorkspaceDescendant(active, dragId, nextParentId)) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Computes contiguous 0-based `sort_order` items for all affected sibling groups after
+ * dropping `dragId` relative to `targetId` (`before` | `after` | `inside`).
+ * Returns `null` if the drop is invalid (missing node, self-drop, or cycle).
+ */
+export function buildReorderItemsAfterDrop(
+  nodes: WorkspaceNode[],
+  dragId: string,
+  targetId: string,
+  position: TreeDropPosition,
+): Array<{ id: string; parent_id: string | null; sort_order: number }> | null {
+  if (!canDropWorkspaceNode(nodes, dragId, targetId, position)) return null;
+
+  const active = nodes.filter((n) => !n.archived_at);
+  const byId = new Map<string, WorkspaceNode>();
+  const activeIds = new Set<string>();
+  for (const n of active) {
+    byId.set(n.id, n);
+    activeIds.add(n.id);
+  }
+
+  const dragNode = byId.get(dragId);
+  const targetNode = byId.get(targetId);
+  if (!dragNode || !targetNode) return null;
+
+  const sourceParentId = normalizeActiveParentId(dragNode, activeIds);
+  const destParentId =
+    position === "inside" ? targetNode.id : normalizeActiveParentId(targetNode, activeIds);
+
+  const siblingsOf = (parentId: string | null): WorkspaceNode[] =>
+    sortWorkspaceSiblings(
+      active.filter((n) => normalizeActiveParentId(n, activeIds) === parentId),
+    );
+
+  const destOrdered = siblingsOf(destParentId).filter((n) => n.id !== dragId);
+  if (position === "inside") {
+    destOrdered.push(dragNode);
+  } else {
+    const targetIdx = destOrdered.findIndex((n) => n.id === targetId);
+    if (targetIdx < 0) return null;
+    const insertIdx = position === "before" ? targetIdx : targetIdx + 1;
+    destOrdered.splice(insertIdx, 0, dragNode);
+  }
+
+  const items: Array<{ id: string; parent_id: string | null; sort_order: number }> =
+    destOrdered.map((node, idx) => ({
+      id: node.id,
+      parent_id: destParentId,
+      sort_order: idx,
+    }));
+
+  if (sourceParentId !== destParentId) {
+    const sourceRemaining = siblingsOf(sourceParentId).filter((n) => n.id !== dragId);
+    for (let idx = 0; idx < sourceRemaining.length; idx += 1) {
+      items.push({
+        id: sourceRemaining[idx].id,
+        parent_id: sourceParentId,
+        sort_order: idx,
+      });
+    }
+  }
+
+  return items;
+}
+
+/* ── W12: Navigation History Stack & Trash Partitioning ───────────────── */
+
+export const WORKSPACE_NAV_HISTORY_MAX_ENTRIES = 50;
+
+export interface WorkspaceNavHistoryState {
+  entries: string[];
+  index: number;
+}
+
+/** Creates an empty (or single-entry) immutable workspace navigation history stack. */
+export function createNavHistory(initialNodeId?: string | null): WorkspaceNavHistoryState {
+  if (typeof initialNodeId === "string" && initialNodeId.length > 0) {
+    return { entries: [initialNodeId], index: 0 };
+  }
+  return { entries: [], index: -1 };
+}
+
+/** Returns the currently active node id in the navigation history stack, or `null`. */
+export function getCurrentNavNodeId(state: WorkspaceNavHistoryState): string | null {
+  if (state.index < 0 || state.index >= state.entries.length) return null;
+  return state.entries[state.index] ?? null;
+}
+
+/** Returns `true` when navigating backward in history is possible. */
+export function canGoBackNav(state: WorkspaceNavHistoryState): boolean {
+  return state.index > 0 && state.index < state.entries.length;
+}
+
+/** Returns `true` when navigating forward in history is possible. */
+export function canGoForwardNav(state: WorkspaceNavHistoryState): boolean {
+  return state.index >= 0 && state.index < state.entries.length - 1;
+}
+
+/**
+ * Pushes `nodeId` onto the history stack (pure/immutable):
+ * - Ignores empty ids and consecutive duplicate ids matching the current entry.
+ * - Truncates any forward branch when pushing from the middle of the stack.
+ * - Caps stack length at `maxEntries` (default 50).
+ */
+export function pushNavHistory(
+  state: WorkspaceNavHistoryState,
+  nodeId: string,
+  maxEntries: number = WORKSPACE_NAV_HISTORY_MAX_ENTRIES,
+): WorkspaceNavHistoryState {
+  if (!nodeId) return state;
+  const current = getCurrentNavNodeId(state);
+  if (current === nodeId) return state;
+
+  const base =
+    state.index >= 0 && state.index < state.entries.length
+      ? state.entries.slice(0, state.index + 1)
+      : [];
+  const next = [...base, nodeId];
+  const limit = Math.max(1, Math.floor(maxEntries));
+  const capped = next.length > limit ? next.slice(next.length - limit) : next;
+  return {
+    entries: capped,
+    index: capped.length - 1,
+  };
+}
+
+/** Moves one step backward in navigation history without mutating `state`. */
+export function goBackNavHistory(state: WorkspaceNavHistoryState): WorkspaceNavHistoryState {
+  if (!canGoBackNav(state)) return state;
+  return {
+    entries: [...state.entries],
+    index: state.index - 1,
+  };
+}
+
+/** Moves one step forward in navigation history without mutating `state`. */
+export function goForwardNavHistory(state: WorkspaceNavHistoryState): WorkspaceNavHistoryState {
+  if (!canGoForwardNav(state)) return state;
+  return {
+    entries: [...state.entries],
+    index: state.index + 1,
+  };
+}
+
+/** Partitions nodes into active (`archived_at` null/empty) and trashed (`archived_at` set). */
+export function partitionWorkspaceTrash<T extends { archived_at?: string | null }>(
+  nodes: T[],
+): { active: T[]; trashed: T[] } {
+  const active: T[] = [];
+  const trashed: T[] = [];
+  for (const node of nodes) {
+    if (typeof node.archived_at === "string" && node.archived_at.trim().length > 0) {
+      trashed.push(node);
+    } else {
+      active.push(node);
+    }
+  }
+  return { active, trashed };
 }

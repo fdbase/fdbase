@@ -9,6 +9,7 @@
 import { computed, type JSX, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { t } from "../../lib/i18n";
+import { navigate } from "../../lib/store";
 import type { GatewayModelItem, HarnessAgentInfo } from "../../lib/types";
 import { EngineIcon, ToneBadge, ToneIcon } from "../../ui";
 import { formatHarnessAgentName, resolveAgentEngineIconId } from "./agentState";
@@ -360,6 +361,28 @@ export function ModelSelectorPopover(props: ModelSelectorPopoverProps): JSX.Elem
           </Each>
         </If>
       </Scroll>
+
+      {/* Footer: Direct entry to AI & Model Settings */}
+      <View class="border-t border-border pt-1.5 mt-0.5">
+        <Button
+          testID={`${prefix()}-manage-ai-btn`}
+          accessibilityLabel={t("settings.ai.manageAction")}
+          style={AGENT_MOTION.hover}
+          onPress={() => {
+            props.onClose();
+            navigate("settings", { settingsSection: "ai" });
+          }}
+          class="w-full px-2.5 py-1.5 rounded-[8px] flex-row items-center justify-between gap-2 bg-transparent hover:bg-tint-field"
+        >
+          <View class="flex-row items-center gap-2 flex-1 min-w-0">
+            <ToneIcon name="settings" size={13} class="tint-ink-secondary shrink-0" />
+            <Text class="text-xs font-medium text-ink-secondary truncate">
+              {t("settings.ai.manageAction")}
+            </Text>
+          </View>
+          <ToneIcon name="chevron-right" size={12} class="tint-ink-tertiary shrink-0" />
+        </Button>
+      </View>
     </View>
   );
 }

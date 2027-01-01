@@ -1483,6 +1483,25 @@ impl WorktreeManager {
         })
     }
 
+    /// Creates a new isolated thread worktree with optional `carry_changes` and `.worktreeinclude` copy.
+    pub async fn create_thread_with_options(
+        repo_root: &Path,
+        thread_id: &str,
+        base_ref: Option<&str>,
+        opts: WorktreeCreateOptions,
+        allowed_roots: &[PathBuf],
+    ) -> EdgeResult<WorktreeThreadInfo> {
+        let info = Self::create_thread(repo_root, thread_id, base_ref, allowed_roots).await?;
+        let toplevel = info.repo_root.clone();
+        let wt_path = info.worktree_path.clone();
+        // Apply `.worktreeinclude` safely (blocking traversal, symlinks, and sensitive files).
+        let _ = apply_worktree_include(&toplevel, &wt_path).await;
+        if opts.carry_changes {
+            carry_dirty_changes(&toplevel, &wt_path).await?;
+        }
+        Ok(info)
+    }
+
     /// Lists all git worktrees registered in `repo_root` by parsing `git worktree list --porcelain`.
     pub async fn list_threads(
         repo_root: &Path,
@@ -2184,6 +2203,153 @@ impl WorktreeManager {
 
         Ok(reports)
     }
+
+    /// Removes an isolated thread worktree only after verifying no active run or PTY session
+    /// currently occupies the worktree directory.
+    pub async fn cleanup_thread_with_gate(
+        repo_root: &Path,
+        thread_id: &str,
+        force: bool,
+        delete_branch: bool,
+        allowed_roots: &[PathBuf],
+        gate: Option<&WorktreeRemovalGate>,
+    ) -> EdgeResult<WorktreeCleanupResult> {
+        validate_thread_id(thread_id)?;
+        let toplevel = resolve_validated_repo_root(repo_root, allowed_roots).await?;
+        let target = toplevel.join(WORKTREES_DIR_NAME).join(thread_id);
+        if let Some(g) = gate
+            && let Some(reason) = g.check_occupied(&target)
+        {
+            return Err(EdgeError::Sandbox {
+                code: "WORKTREE_IN_USE",
+                message: format!("cannot remove worktree '{thread_id}': {reason}"),
+            });
+        }
+        Self::cleanup_thread(repo_root, thread_id, force, delete_branch, allowed_roots).await
+    }
+
+    /// Scans git worktrees and `<repo>/.fdbase-worktrees/*` for `ok`/`prunable`/`orphan_leftover`
+    /// status, disk usage, and active run/PTY occupancy.
+    pub async fn scan_worktrees_health(
+        repo_root: &Path,
+        allowed_roots: &[PathBuf],
+        gate: Option<&WorktreeRemovalGate>,
+    ) -> EdgeResult<WorktreeScanReport> {
+        let toplevel = resolve_validated_repo_root(repo_root, allowed_roots).await?;
+        let registered = Self::list_threads(&toplevel, allowed_roots).await?;
+        let worktrees_dir = toplevel.join(WORKTREES_DIR_NAME);
+        let mut entries = Vec::new();
+        let mut seen_paths = std::collections::HashSet::new();
+
+        for wt in registered {
+            if wt.is_main {
+                continue;
+            }
+            let canonical = tokio::fs::canonicalize(&wt.worktree_path)
+                .await
+                .unwrap_or_else(|_| wt.worktree_path.clone());
+            seen_paths.insert(canonical.clone());
+            let status = if wt.prunable || !wt.worktree_path.exists() {
+                WorktreeHealthStatus::Prunable
+            } else {
+                WorktreeHealthStatus::Ok
+            };
+            let disk_bytes = if wt.worktree_path.exists() {
+                let p = wt.worktree_path.clone();
+                tokio::task::spawn_blocking(move || compute_dir_disk_bytes(&p))
+                    .await
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            let occupied_by = gate.and_then(|g| g.check_occupied(&canonical));
+            entries.push(WorktreeHealthEntry {
+                thread_id: wt.thread_id,
+                path: canonical,
+                branch: wt.branch,
+                status,
+                disk_bytes,
+                occupied_by,
+            });
+        }
+
+        if tokio::fs::try_exists(&worktrees_dir).await.unwrap_or(false)
+            && let Ok(mut rd) = tokio::fs::read_dir(&worktrees_dir).await
+        {
+            while let Ok(Some(entry)) = rd.next_entry().await {
+                let tid = entry.file_name().to_string_lossy().to_string();
+                if tid == WORKTREE_TRASH_DIR_NAME {
+                    continue;
+                }
+                let p = entry.path();
+                let canonical = tokio::fs::canonicalize(&p)
+                    .await
+                    .unwrap_or_else(|_| p.clone());
+                if seen_paths.contains(&canonical) {
+                    continue;
+                }
+                let p_clone = canonical.clone();
+                let disk_bytes =
+                    tokio::task::spawn_blocking(move || compute_dir_disk_bytes(&p_clone))
+                        .await
+                        .unwrap_or(0);
+                let occupied_by = gate.and_then(|g| g.check_occupied(&canonical));
+                entries.push(WorktreeHealthEntry {
+                    thread_id: tid,
+                    path: canonical,
+                    branch: None,
+                    status: WorktreeHealthStatus::OrphanLeftover,
+                    disk_bytes,
+                    occupied_by,
+                });
+            }
+        }
+
+        let total_disk_bytes = entries.iter().map(|e| e.disk_bytes).sum();
+        Ok(WorktreeScanReport {
+            repo_root: toplevel,
+            total_disk_bytes,
+            entries,
+        })
+    }
+
+    /// Prunes git worktree metadata and removes unoccupied `orphan_leftover` directories.
+    pub async fn prune_orphan_worktrees(
+        repo_root: &Path,
+        allowed_roots: &[PathBuf],
+        gate: Option<&WorktreeRemovalGate>,
+    ) -> EdgeResult<WorktreePruneResult> {
+        let report = Self::scan_worktrees_health(repo_root, allowed_roots, gate).await?;
+        let worktrees_dir = report.repo_root.join(WORKTREES_DIR_NAME);
+        let mut removed_orphans = Vec::new();
+        let mut skipped_occupied = Vec::new();
+        let mut reclaimed_bytes = 0u64;
+
+        for entry in &report.entries {
+            if entry.status != WorktreeHealthStatus::OrphanLeftover {
+                continue;
+            }
+            if entry.occupied_by.is_some() {
+                skipped_occupied.push(entry.thread_id.clone());
+                continue;
+            }
+            if entry.path.starts_with(&worktrees_dir)
+                && entry.path != worktrees_dir
+                && tokio::fs::remove_dir_all(&entry.path).await.is_ok()
+            {
+                reclaimed_bytes = reclaimed_bytes.saturating_add(entry.disk_bytes);
+                removed_orphans.push(entry.thread_id.clone());
+            }
+        }
+
+        let _ = run_git_checked(&report.repo_root, &["worktree", "prune"]).await;
+        Ok(WorktreePruneResult {
+            removed_orphans,
+            skipped_occupied,
+            reclaimed_bytes,
+            pruned_git_metadata: true,
+        })
+    }
 }
 
 /// Thread-safe concurrency tracker powering automatic `sideBySide` worktree allocation:
@@ -2270,6 +2436,236 @@ async fn list_local_branches(repo_root: &Path) -> EdgeResult<HashSet<String>> {
         .map(ToString::to_string)
         .collect();
     Ok(branches)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeCreateOptions {
+    #[serde(default)]
+    pub carry_changes: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct WorktreeRemovalGate {
+    pub active_run_cwds: Vec<PathBuf>,
+    pub active_pty_cwds: Vec<PathBuf>,
+}
+
+impl WorktreeRemovalGate {
+    pub fn check_occupied(&self, target: &Path) -> Option<String> {
+        let canon_target = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+        for cwd in &self.active_run_cwds {
+            let canon_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.clone());
+            if canon_cwd == canon_target || canon_cwd.starts_with(&canon_target) {
+                return Some("active harness run is using this worktree".to_string());
+            }
+        }
+        for cwd in &self.active_pty_cwds {
+            let canon_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.clone());
+            if canon_cwd == canon_target || canon_cwd.starts_with(&canon_target) {
+                return Some("active PTY terminal session is using this worktree".to_string());
+            }
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorktreeHealthStatus {
+    Ok,
+    Prunable,
+    OrphanLeftover,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeHealthEntry {
+    pub thread_id: String,
+    pub path: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub status: WorktreeHealthStatus,
+    pub disk_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occupied_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeScanReport {
+    pub repo_root: PathBuf,
+    pub total_disk_bytes: u64,
+    pub entries: Vec<WorktreeHealthEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreePruneResult {
+    pub removed_orphans: Vec<String>,
+    pub skipped_occupied: Vec<String>,
+    pub reclaimed_bytes: u64,
+    pub pruned_git_metadata: bool,
+}
+
+fn is_sensitive_worktree_rel_path(rel: &str) -> bool {
+    let lower = rel.replace('\\', "/").to_ascii_lowercase();
+    let file_name = lower.rsplit('/').next().unwrap_or(&lower);
+    lower == ".git"
+        || lower.starts_with(".git/")
+        || lower.contains("/.git/")
+        || file_name == ".env"
+        || file_name.starts_with(".env.")
+        || file_name.ends_with(".pem")
+        || file_name.ends_with(".key")
+        || file_name.ends_with(".p12")
+        || file_name == "id_rsa"
+        || file_name == "id_ed25519"
+        || file_name.starts_with("credentials")
+}
+
+fn validate_safe_copy_rel_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim().replace('\\', "/");
+    if trimmed.is_empty() || trimmed.starts_with('/') || is_sensitive_worktree_rel_path(&trimmed) {
+        return None;
+    }
+    let p = Path::new(&trimmed);
+    if p.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for comp in p.components() {
+        match comp {
+            std::path::Component::Normal(seg) => out.push(seg),
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    if out.as_os_str().is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+async fn apply_worktree_include(repo_root: &Path, wt_root: &Path) -> EdgeResult<usize> {
+    let include_file = repo_root.join(".worktreeinclude");
+    let Ok(raw) = tokio::fs::read_to_string(&include_file).await else {
+        return Ok(0);
+    };
+    let mut copied = 0usize;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some(rel) = validate_safe_copy_rel_path(trimmed) else {
+            continue;
+        };
+        let src = repo_root.join(&rel);
+        let Ok(meta) = tokio::fs::symlink_metadata(&src).await else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let dst = wt_root.join(&rel);
+        if let Some(parent) = dst.parent() {
+            let _ = tokio::fs::create_dir_all(parent).await;
+        }
+        if tokio::fs::copy(&src, &dst).await.is_ok() {
+            copied += 1;
+        }
+    }
+    Ok(copied)
+}
+
+async fn carry_dirty_changes(repo_root: &Path, wt_root: &Path) -> EdgeResult<()> {
+    // 1. Apply tracked diff (staged + unstaged relative to HEAD) cleanly if non-empty.
+    let diff = run_git(
+        repo_root,
+        &["diff", "--binary", "HEAD"],
+        DEFAULT_GIT_TIMEOUT,
+    )
+    .await?;
+    if diff.success && !diff.stdout.is_empty() {
+        let mut cmd = tokio::process::Command::new("git");
+        cmd.arg("-C")
+            .arg(wt_root)
+            .args(["apply", "--whitespace=nowarn"])
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if let Ok(mut child) = cmd.spawn() {
+            if let Some(mut stdin) = child.stdin.take() {
+                use tokio::io::AsyncWriteExt;
+                let _ = stdin.write_all(&diff.stdout).await;
+                drop(stdin);
+            }
+            let _ = child.wait().await;
+        }
+    }
+    // 2. Copy untracked non-ignored files safely (blocking traversal & sensitive files).
+    let untracked = run_git(
+        repo_root,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+        DEFAULT_GIT_TIMEOUT,
+    )
+    .await?;
+    if untracked.success {
+        for raw in untracked.stdout.split(|b| *b == 0) {
+            if raw.is_empty() {
+                continue;
+            }
+            let rel_str = String::from_utf8_lossy(raw);
+            let Some(rel) = validate_safe_copy_rel_path(&rel_str) else {
+                continue;
+            };
+            let src = repo_root.join(&rel);
+            let Ok(meta) = tokio::fs::symlink_metadata(&src).await else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                continue;
+            }
+            let dst = wt_root.join(&rel);
+            if let Some(parent) = dst.parent() {
+                let _ = tokio::fs::create_dir_all(parent).await;
+            }
+            let _ = tokio::fs::copy(&src, &dst).await;
+        }
+    }
+    Ok(())
+}
+
+fn compute_dir_disk_bytes(root: &Path) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    let mut visited = 0usize;
+    while let Some(dir) = stack.pop() {
+        if visited >= 20_000 {
+            break;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            visited += 1;
+            if visited >= 20_000 {
+                break;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            } else if meta.is_dir() && !meta.file_type().is_symlink() {
+                stack.push(entry.path());
+            }
+        }
+    }
+    total
 }
 
 async fn resolve_diff_base(repo_root: &Path, worktree_path: &Path) -> String {

@@ -11,6 +11,7 @@ pub mod own_memory;
 pub mod pi_rpc;
 pub mod project_settings;
 pub mod provider_import;
+pub mod runtime_inspector;
 pub mod sandbox;
 pub mod session_messaging;
 pub mod spool;
@@ -33,6 +34,7 @@ use crate::agent_shim::{
 use crate::credentials::ensure_private_dir;
 use crate::discovery::{home_dir_fallback, resolve_binary_in_path};
 use crate::error::{EdgeError, EdgeResult};
+use crate::folder_trust::FolderTrustStore;
 use crate::harness::acp_registry::{BUILTIN_ACP_AGENT_CATALOG, resolve_acp_engine};
 use crate::harness::acp_stdio::{AcpStdioAdapter, get_acp_engine_spec};
 use crate::harness::claude_byok::ClaudeByokAdapter;
@@ -45,6 +47,7 @@ use crate::harness::types::{
     LocalHarnessSession, resolve_sandboxed_cwd,
 };
 use crate::harness::zeroclaw_local::ZeroClawLocalAdapter;
+use crate::permission_rules::PermissionRulesStore;
 
 const PREWARM_START_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -353,8 +356,20 @@ pub async fn reconnect_shimmed_session(
 /// reaping, proxy sanitization (loopback `no_proxy` + SOCKS stripping), project-level settings
 /// bridging, cross-session messaging isolation, and `10s` graceful CLI exit grace.
 pub async fn start_harness_session(
+    request: LocalHarnessRunRequest,
+    allowed_roots: &[PathBuf],
+    event_tx: mpsc::Sender<LocalHarnessEvent>,
+) -> EdgeResult<LocalHarnessSession> {
+    start_harness_session_with_context(request, allowed_roots, None, None, event_tx).await
+}
+
+/// Starts a sandboxed local harness session with explicit `FolderTrustStore` and
+/// `PermissionRulesStore` injection (enforcing `ReadOnly` folder trust and workspace allowlists).
+pub async fn start_harness_session_with_context(
     mut request: LocalHarnessRunRequest,
     allowed_roots: &[PathBuf],
+    folder_trust: Option<Arc<FolderTrustStore>>,
+    permission_rules: Option<Arc<PermissionRulesStore>>,
     event_tx: mpsc::Sender<LocalHarnessEvent>,
 ) -> EdgeResult<LocalHarnessSession> {
     let (protocol, binary_name) = resolve_engine_protocol_and_binary_owned(&request.engine)?;
@@ -403,7 +418,10 @@ pub async fn start_harness_session(
     };
 
     match protocol {
-        LocalHarnessProtocol::ZeroClawBuiltin => ZeroClawLocalAdapter::start(ctx).await,
+        LocalHarnessProtocol::ZeroClawBuiltin => {
+            ZeroClawLocalAdapter::start_with_trust_and_rules(ctx, folder_trust, permission_rules)
+                .await
+        }
         LocalHarnessProtocol::PiRpc => PiRpcAdapter::start(ctx).await,
         LocalHarnessProtocol::CodexAppServer => CodexAppServerAdapter::start(ctx).await,
         LocalHarnessProtocol::ClaudeByok => ClaudeByokAdapter::start(ctx).await,
@@ -552,6 +570,9 @@ mod tests {
             own_memory_mode: crate::harness::own_memory::OwnMemoryMode::default(),
             strict_setting_sources: false,
             memory_hub_mcp: None,
+            reasoning_effort: None,
+            plan_mode: false,
+            permission_mode: crate::permission_rules::PermissionMode::default(),
         };
         let mut env = HashMap::new();
         env.insert(

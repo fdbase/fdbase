@@ -1624,6 +1624,9 @@ impl ComputeNodeClient {
                     own_memory_mode: Default::default(),
                     strict_setting_sources: false,
                     memory_hub_mcp: None,
+                    reasoning_effort: None,
+                    plan_mode: false,
+                    permission_mode: Default::default(),
                 };
                 let (raw_h_tx, mut raw_h_rx) = mpsc::channel(128);
                 let session = match start_harness_session(req, &roots, raw_h_tx).await {
@@ -3597,6 +3600,9 @@ async fn run_node_task_via_harness(
         own_memory_mode: Default::default(),
         strict_setting_sources: false,
         memory_hub_mcp: None,
+        reasoning_effort: None,
+        plan_mode: false,
+        permission_mode: Default::default(),
         timeout_ms: Some(timeout_secs.saturating_mul(1000)),
     };
     let (ev_tx, mut ev_rx) = mpsc::channel::<LocalHarnessEvent>(128);
@@ -3811,6 +3817,10 @@ mod tests {
                     protocol: "pi-rpc".into(),
                     auth_ready: true,
                     capabilities: vec!["streaming".into()],
+                    health_status: None,
+                    diagnostic_summary: None,
+                    remediation_command: None,
+                    min_supported_version: None,
                 }],
                 cli_agents: vec![],
                 local_models: vec![DiscoveredLocalModelServer {

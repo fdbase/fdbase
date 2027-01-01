@@ -236,10 +236,54 @@ struct HttpClientCacheKey {
     pinned_spki: Option<String>,
     disable_redirects: bool,
     timeout_bucket_ms: u64,
+    proxy_signature: String,
 }
 
 static POOLED_HTTP_CLIENTS: OnceLock<Mutex<HashMap<HttpClientCacheKey, reqwest::Client>>> =
     OnceLock::new();
+
+/// Clears the cached pooled `reqwest::Client` map (called when internal proxy or CA config changes).
+pub fn invalidate_http_client_cache() {
+    if let Some(cache) = POOLED_HTTP_CLIENTS.get()
+        && let Ok(mut guard) = cache.lock()
+    {
+        guard.clear();
+    }
+}
+
+fn parse_pem_certificates(pem_bytes: &[u8]) -> EdgeResult<Vec<CertificateDer<'static>>> {
+    let text = std::str::from_utf8(pem_bytes)
+        .map_err(|e| EdgeError::Tls(format!("custom CA PEM file is not valid UTF-8: {e}")))?;
+    let mut certs = Vec::new();
+    let mut in_block = false;
+    let mut b64_buf = String::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line == "-----BEGIN CERTIFICATE-----" {
+            in_block = true;
+            b64_buf.clear();
+            continue;
+        }
+        if line == "-----END CERTIFICATE-----" && in_block {
+            in_block = false;
+            let der = BASE64
+                .decode(&b64_buf)
+                .map_err(|e| EdgeError::Tls(format!("invalid base64 in custom CA PEM: {e}")))?;
+            certs.push(CertificateDer::from(der));
+            b64_buf.clear();
+            continue;
+        }
+        if in_block {
+            b64_buf.push_str(line);
+        }
+    }
+    if certs.is_empty() {
+        return Err(EdgeError::Tls(
+            "custom CA PEM file contained zero CERTIFICATE blocks".to_string(),
+        ));
+    }
+    Ok(certs)
+}
 
 fn shared_platform_verifier(provider: Arc<CryptoProvider>) -> EdgeResult<Arc<PlatformVerifier>> {
     let cell = SHARED_PLATFORM_VERIFIER.get_or_init(|| Mutex::new(None));
@@ -279,7 +323,24 @@ fn build_rustls_client_config_with_alpn(
                 .with_no_client_auth()
         }
         None => {
-            let verifier = shared_platform_verifier(provider)?;
+            let proxy_cfg = crate::network_proxy::active_network_proxy_config();
+            let verifier = if proxy_cfg.enabled
+                && let Some(ref ca_path) = proxy_cfg.custom_ca_pem_path
+            {
+                let pem_bytes = std::fs::read(ca_path).map_err(|e| {
+                    EdgeError::Tls(format!("failed reading custom CA PEM '{ca_path}': {e}"))
+                })?;
+                let extra_roots = parse_pem_certificates(&pem_bytes)?;
+                Arc::new(
+                    PlatformVerifier::new_with_extra_roots(extra_roots, provider).map_err(|e| {
+                        EdgeError::Tls(format!(
+                            "failed initializing platform TLS verifier with custom CA roots: {e}"
+                        ))
+                    })?,
+                )
+            } else {
+                shared_platform_verifier(provider)?
+            };
             builder
                 .dangerous()
                 .with_custom_certificate_verifier(verifier)
@@ -294,7 +355,8 @@ fn build_rustls_client_config_with_alpn(
 ///
 /// - When `pinned_spki_sha256` is `Some`, uses `SpkiPinningVerifier` so self-signed or
 ///   private-CA deployments are verified purely by their pinned leaf SPKI SHA-256.
-/// - When `None`, uses a process-shared `rustls-platform-verifier` (OS native trust store).
+/// - When `None`, uses a process-shared `rustls-platform-verifier` (OS native trust store),
+///   augmented with any active trusted internal `network-proxy.json` custom CA PEM bundle.
 pub fn build_rustls_client_config(
     pinned_spki_sha256: Option<&str>,
 ) -> EdgeResult<Arc<ClientConfig>> {
@@ -312,7 +374,8 @@ pub fn build_rustls_ws_client_config(
 }
 
 /// Builds (or returns a cached) pooled `reqwest::Client` configured with `rustls` (`ring`),
-/// HTTP/2 + HTTP/1.1 ALPN, and optional SPKI pinning.
+/// HTTP/2 + HTTP/1.1 ALPN, optional SPKI pinning, and any active trusted internal
+/// `network-proxy.json` proxy/CA configuration.
 /// Disables automatic HTTP redirects when `disable_redirects` is true (important for SSRF guards).
 pub fn build_http_client(
     pinned_spki_sha256: Option<&str>,
@@ -325,10 +388,24 @@ pub fn build_http_client(
         .map(|s| s.to_ascii_lowercase());
     let raw_ms = timeout.as_millis().min(u64::MAX as u128) as u64;
     let timeout_bucket_ms = ((raw_ms / 100) * 100).max(100);
+    let proxy_cfg = crate::network_proxy::active_network_proxy_config();
+    let proxy_signature = if proxy_cfg.enabled {
+        format!(
+            "1|{}|{}|{}|{}|{}",
+            proxy_cfg.http_proxy.as_deref().unwrap_or(""),
+            proxy_cfg.https_proxy.as_deref().unwrap_or(""),
+            proxy_cfg.all_proxy.as_deref().unwrap_or(""),
+            proxy_cfg.no_proxy.as_deref().unwrap_or(""),
+            proxy_cfg.custom_ca_pem_path.as_deref().unwrap_or(""),
+        )
+    } else {
+        "0".to_string()
+    };
     let cache_key = HttpClientCacheKey {
         pinned_spki: norm_pin.clone(),
         disable_redirects,
         timeout_bucket_ms,
+        proxy_signature,
     };
     let cache = POOLED_HTTP_CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = cache.lock()
@@ -343,6 +420,31 @@ pub fn build_http_client(
         .timeout(Duration::from_millis(timeout_bucket_ms))
         .pool_max_idle_per_host(8)
         .user_agent(concat!("FDBase-Edge/", env!("CARGO_PKG_VERSION")));
+
+    if proxy_cfg.enabled {
+        let no_proxy = proxy_cfg
+            .no_proxy
+            .as_deref()
+            .and_then(reqwest::NoProxy::from_string);
+        if let Some(ref u) = proxy_cfg.http_proxy {
+            let p = reqwest::Proxy::http(u)
+                .map_err(|e| EdgeError::Tls(format!("invalid http_proxy URL: {e}")))?
+                .no_proxy(no_proxy.clone());
+            builder = builder.proxy(p);
+        }
+        if let Some(ref u) = proxy_cfg.https_proxy {
+            let p = reqwest::Proxy::https(u)
+                .map_err(|e| EdgeError::Tls(format!("invalid https_proxy URL: {e}")))?
+                .no_proxy(no_proxy.clone());
+            builder = builder.proxy(p);
+        }
+        if let Some(ref u) = proxy_cfg.all_proxy {
+            let p = reqwest::Proxy::all(u)
+                .map_err(|e| EdgeError::Tls(format!("invalid all_proxy URL: {e}")))?
+                .no_proxy(no_proxy);
+            builder = builder.proxy(p);
+        }
+    }
 
     if disable_redirects {
         builder = builder.redirect(reqwest::redirect::Policy::none());

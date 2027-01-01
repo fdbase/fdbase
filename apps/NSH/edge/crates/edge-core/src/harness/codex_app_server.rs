@@ -47,6 +47,7 @@ pub fn build_codex_child_env(
     };
     let mut env = build_sanitized_env(scrub);
     apply_sanitized_extra_env(&mut env, extra_env, scrub);
+    crate::network_proxy::active_network_proxy_config().inject_into_child_env(&mut env);
     (
         env,
         if use_subscription {
@@ -81,6 +82,7 @@ pub async fn build_codex_child_env_async(
     };
     let mut env = build_sanitized_env(scrub);
     apply_sanitized_extra_env(&mut env, extra_env, scrub);
+    crate::network_proxy::active_network_proxy_config().inject_into_child_env(&mut env);
     (
         env,
         if use_subscription {

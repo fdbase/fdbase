@@ -8,7 +8,15 @@
  */
 import type { PluginIconKey } from "../ui/PluginIcon";
 import type { LocaleId, MessageKey } from "./i18n";
-import type { HarnessAgentInfo, PluginItem, UnifiedExtensionEntry, WorkbenchRoute } from "./types";
+import type {
+  FitoutInstallSummary,
+  HarnessAgentInfo,
+  McpServerSummary,
+  PluginItem,
+  SkillSummary,
+  UnifiedExtensionEntry,
+  WorkbenchRoute,
+} from "./types";
 
 export interface LocalizedText {
   en: string;
@@ -130,11 +138,20 @@ export interface OfficialRegistryEntry {
 export type StorePluginCategory =
   | "all"
   | "core"
+  | "mcp"
+  | "skill"
   | "plugin"
   | "template"
   | "theme"
   | "harness";
-export type StorePluginKind = "core" | "plugin" | "template" | "theme" | "harness";
+export type StorePluginKind =
+  | "core"
+  | "mcp"
+  | "skill"
+  | "plugin"
+  | "template"
+  | "theme"
+  | "harness";
 export type StorePluginStatus = "enabled" | "disabled" | "connected" | "available" | "installed";
 
 export interface StorePluginItem {
@@ -175,6 +192,12 @@ export interface StorePluginItem {
   relatedSlugs?: string[];
   harnessCommand?: string;
   harnessTier?: "L1" | "L2" | "L3";
+  mcpServer?: McpServerSummary;
+  skillRecord?: SkillSummary;
+  fitoutInstall?: FitoutInstallSummary;
+  isActiveTheme?: boolean;
+  healthWarning?: string | null;
+  toolCount?: number;
   searchHaystack: string;
 }
 
@@ -1093,6 +1116,10 @@ export interface MergePluginStoreInput {
   extensionCatalog: UnifiedExtensionEntry[];
   harnesses: HarnessAgentInfo[];
   locale: LocaleId;
+  mcpServers?: McpServerSummary[];
+  skills?: SkillSummary[];
+  fitoutInstalls?: FitoutInstallSummary[];
+  activeThemeSlug?: string | null;
 }
 
 function matchBackendPlugin(meta: CorePluginMeta, list: PluginItem[]): PluginItem | undefined {
@@ -1168,7 +1195,16 @@ function resolveDynamicMarketGroup(driver: string, id?: string): PluginMarketGro
 }
 
 export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePluginItem[] {
-  const { backendPlugins, extensionCatalog, harnesses, locale } = input;
+  const {
+    backendPlugins,
+    extensionCatalog,
+    harnesses,
+    locale,
+    mcpServers,
+    skills,
+    fitoutInstalls,
+    activeThemeSlug,
+  } = input;
   const isZh = locale === "zh-CN";
   const items: StorePluginItem[] = [];
   const matchedBackendIds = new Set<string>();
@@ -1249,6 +1285,34 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
       Boolean(catalogHit && (catalogHit.status === "connected" || catalogHit.status === "active")) ||
       Boolean(liveBackend && liveBackend.enabled);
 
+    const fitoutHit =
+      entry.species === "template" && fitoutInstalls?.length
+        ? fitoutInstalls.find(
+            (rec) =>
+              rec.status !== "rolled_back" &&
+              (rec.pack_id === entry.id ||
+                rec.pack_id === entry.slug ||
+                rec.pack_id === `fdbase.template.${entry.slug}`),
+          )
+        : undefined;
+
+    const isActiveTheme =
+      entry.species === "theme" &&
+      Boolean(activeThemeSlug && (activeThemeSlug === entry.slug || activeThemeSlug === entry.id));
+
+    let status: StorePluginStatus = isConnected ? "connected" : "available";
+    let enabled = isConnected;
+    let openRoute: WorkbenchRoute | undefined;
+
+    if (fitoutHit) {
+      status = "installed";
+      enabled = true;
+      openRoute = "workspace";
+    } else if (isActiveTheme) {
+      status = "connected";
+      enabled = true;
+    }
+
     const title = pickLocalized(entry.title, locale);
     const secondaryTitle = isZh ? entry.title.en : entry.title["zh-CN"];
     const tagline = pickLocalized(entry.tagline, locale);
@@ -1272,6 +1336,7 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
       kind: entry.species,
       marketGroup: resolveRegistryMarketGroup(entry),
       developer: isZh ? "FDBase 官方" : "FDBase Official",
+      openRoute,
       iconKey: entry.iconKey,
       title,
       secondaryTitle,
@@ -1282,8 +1347,8 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
       runtimeLabel,
       securityLabel: isZh ? "零外网出站" : "Zero Egress",
       platforms: entry.platforms,
-      status: isConnected ? "connected" : "available",
-      enabled: isConnected,
+      status,
+      enabled,
       toggleable: false,
       installCommand: entry.installCommand,
       securityNote: pickLocalized(entry.egressPolicy, locale),
@@ -1309,6 +1374,8 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
       })),
       supplyChain: entry.supplyChain,
       relatedSlugs: entry.relatedSlugs,
+      fitoutInstall: fitoutHit,
+      isActiveTheme: isActiveTheme || undefined,
       searchHaystack: buildHaystack([
         entry.id,
         entry.slug,
@@ -1324,16 +1391,159 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
     });
   }
 
+  // 2.5. Live MCP Servers (when provided)
+  if (mcpServers?.length) {
+    for (const srv of mcpServers) {
+      const itemId = `mcp.${srv.id}`;
+      matchedCatalogIds.add(itemId);
+      matchedCatalogIds.add(srv.id);
+      matchedBackendIds.add(itemId);
+      matchedBackendIds.add(srv.id);
+
+      const transportUpper = srv.transport.toUpperCase();
+      const toolCount = srv.discovered_tools.length;
+      const tagline = isZh
+        ? `${transportUpper} · ${toolCount} 个工具`
+        : `${transportUpper} · ${toolCount} tools`;
+      const summary =
+        srv.endpoint_url ||
+        (srv.command ? [srv.command, ...srv.args].join(" ") : tagline);
+      const healthWarning = srv.circuit_open_until
+        ? isZh
+          ? "熔断保护中"
+          : "Circuit open"
+        : srv.last_error || null;
+
+      items.push({
+        id: itemId,
+        slug: itemId,
+        kind: "mcp",
+        marketGroup: "integration_auto",
+        developer: isZh ? "MCP 工具服务" : "MCP Server",
+        iconKey: null,
+        title: srv.name || srv.id,
+        tagline,
+        summary,
+        version: transportUpper,
+        originLabel: isZh ? `MCP 服务 · ${transportUpper}` : `MCP Server · ${transportUpper}`,
+        runtimeLabel: "MCP Server",
+        securityLabel:
+          srv.transport === "stdio"
+            ? isZh
+              ? "本机进程"
+              : "Local Stdio"
+            : isZh
+              ? "域名白名单"
+              : "Allowlist Egress",
+        platforms: srv.transport === "stdio" ? ["desktop"] : ["desktop", "web"],
+        status: srv.enabled ? "connected" : "disabled",
+        enabled: srv.enabled,
+        toggleable: true,
+        toolCount,
+        tools: srv.discovered_tools.map((t) => ({
+          name: t.name,
+          risk: t.read_only ? "read_only" : "write_requires_approval",
+          description: t.description,
+        })),
+        healthWarning,
+        mcpServer: srv,
+        searchHaystack: buildHaystack([
+          itemId,
+          srv.id,
+          srv.name,
+          srv.transport,
+          srv.endpoint_url,
+          srv.command,
+          "mcp",
+          ...srv.discovered_tools.flatMap((t) => [t.name, t.description]),
+        ]),
+      });
+    }
+  }
+
+  // 2.6. Live Space AI Skills (when provided)
+  if (skills?.length) {
+    for (const sk of skills) {
+      const itemId = `skill.${sk.id}`;
+      const itemSlug = `skill.${sk.slug}`;
+      matchedCatalogIds.add(itemId);
+      matchedCatalogIds.add(itemSlug);
+      matchedCatalogIds.add(sk.id);
+      matchedCatalogIds.add(sk.slug);
+      matchedBackendIds.add(itemId);
+      matchedBackendIds.add(itemSlug);
+      matchedBackendIds.add(sk.id);
+      matchedBackendIds.add(sk.slug);
+
+      const title = sk.name || sk.slug;
+      const tagline =
+        sk.description || (sk.triggers.length ? sk.triggers.join(", ") : "SKILL.md");
+      const summary = sk.description || sk.name;
+      const scanPassed = sk.scan_status === "passed" || sk.scan_status === "safe";
+
+      items.push({
+        id: itemId,
+        slug: itemSlug,
+        kind: "skill",
+        marketGroup: "ai_agents",
+        developer: isZh ? "空间 AI 技能" : "Space AI Skill",
+        iconKey: null,
+        title,
+        tagline,
+        summary,
+        version: "SKILL.md",
+        originLabel: isZh ? "空间 AI 技能 · SKILL.md" : "Space AI Skill · SKILL.md",
+        runtimeLabel: isZh ? "SKILL.md 技能" : "SKILL.md Skill",
+        securityLabel: scanPassed
+          ? isZh
+            ? "扫描安全"
+            : "Scan Passed"
+          : isZh
+            ? "待复核"
+            : "Needs Review",
+        platforms: ["desktop", "web", "mobile"],
+        status: sk.enabled ? "enabled" : "disabled",
+        enabled: sk.enabled,
+        toggleable: true,
+        skillRecord: sk,
+        searchHaystack: buildHaystack([
+          itemId,
+          itemSlug,
+          sk.id,
+          sk.slug,
+          sk.name,
+          sk.description,
+          "skill",
+          ...sk.triggers,
+        ]),
+      });
+    }
+  }
+
   // 3. Dynamic Extension Catalog entries (MCP Servers / Skills / Third-Party Sidecars)
   for (const ext of extensionCatalog) {
     if (matchedCatalogIds.has(ext.id)) continue;
     if (ext.source === "core" || ext.driver === "builtin" || ext.driver === "harness") continue;
     const isConnected = ext.status === "connected" || ext.status === "active" || ext.enabled;
+    const normDriver = ext.driver.trim().toLowerCase();
+    const lowerId = ext.id.trim().toLowerCase();
+    const kind: StorePluginKind =
+      normDriver === "mcp" || lowerId.startsWith("mcp.")
+        ? "mcp"
+        : normDriver === "skill" || lowerId.startsWith("skill.")
+          ? "skill"
+          : "plugin";
+    const marketGroup: PluginMarketGroup =
+      kind === "mcp"
+        ? "integration_auto"
+        : kind === "skill"
+          ? "ai_agents"
+          : resolveDynamicMarketGroup(ext.driver, ext.id);
     items.push({
       id: ext.id,
       slug: ext.id,
-      kind: "plugin",
-      marketGroup: resolveDynamicMarketGroup(ext.driver, ext.id),
+      kind,
+      marketGroup,
       developer: ext.source === "wire" || ext.source === "mcp" ? (isZh ? "社区贡献" : "Community") : (isZh ? "FDBase 官方" : "FDBase Official"),
       iconKey: null,
       title: ext.name || ext.id,
@@ -1364,7 +1574,15 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
   for (const bp of backendPlugins) {
     if (matchedBackendIds.has(bp.id)) continue;
     const driver = (bp.driver ?? bp.category ?? "sidecar").toLowerCase();
-    const kind: StorePluginKind = driver === "builtin" || driver === "core" ? "core" : "plugin";
+    const lowerBpId = bp.id.toLowerCase();
+    const kind: StorePluginKind =
+      driver === "builtin" || driver === "core"
+        ? "core"
+        : driver === "mcp" || lowerBpId.startsWith("mcp.")
+          ? "mcp"
+          : driver === "skill" || lowerBpId.startsWith("skill.")
+            ? "skill"
+            : "plugin";
     items.push({
       id: bp.id,
       slug: bp.id,

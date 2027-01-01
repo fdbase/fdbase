@@ -615,6 +615,148 @@ impl ChatRepo {
             &DEFAULT_HISTORY_TOKEN_BUDGET,
         ))
     }
+
+    /// Fetches a single message in `(org_id, conversation_id)`.
+    pub(crate) async fn get_message_in_conversation(
+        &self,
+        org_id: OrgId,
+        conversation_id: ConversationId,
+        message_id: MessageId,
+    ) -> Result<MessageView, AppError> {
+        let row = sqlx::query(
+            r"
+            SELECT
+                id, conversation_id, org_id, space_id, role, author_user_id, author_name,
+                content, reply_to_id, approval_id, status, metadata_json, created_at,
+                NULL::TEXT AS reply_author_name,
+                NULL::TEXT AS reply_role,
+                NULL::TEXT AS reply_content
+            FROM messages
+            WHERE id = $1 AND conversation_id = $2 AND org_id = $3
+            ",
+        )
+        .bind(message_id.as_uuid())
+        .bind(conversation_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .fetch_optional(self.db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed loading message: {err}")))?;
+
+        match row {
+            Some(r) => row_to_message_view(&r),
+            None => Err(AppError::NotFound(format!(
+                "message '{message_id}' not found in conversation '{conversation_id}'"
+            ))),
+        }
+    }
+
+    /// Finds the most recent user message in `(org_id, conversation_id)`.
+    pub(crate) async fn find_last_user_message(
+        &self,
+        org_id: OrgId,
+        conversation_id: ConversationId,
+    ) -> Result<Option<MessageView>, AppError> {
+        let row = sqlx::query(
+            r"
+            SELECT
+                id, conversation_id, org_id, space_id, role, author_user_id, author_name,
+                content, reply_to_id, approval_id, status, metadata_json, created_at,
+                NULL::TEXT AS reply_author_name,
+                NULL::TEXT AS reply_role,
+                NULL::TEXT AS reply_content
+            FROM messages
+            WHERE conversation_id = $1 AND org_id = $2 AND role = 'user'
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+            ",
+        )
+        .bind(conversation_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .fetch_optional(self.db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed finding last user message: {err}")))?;
+
+        row.as_ref().map(row_to_message_view).transpose()
+    }
+
+    /// Deletes all messages strictly after `(anchor_created_at, anchor_id)` (or including the
+    /// anchor message itself when `include_target` is `true`).
+    pub(crate) async fn truncate_messages_from(
+        &self,
+        org_id: OrgId,
+        conversation_id: ConversationId,
+        anchor_created_at: DateTime<Utc>,
+        anchor_id: MessageId,
+        include_target: bool,
+    ) -> Result<u64, AppError> {
+        let sql = if include_target {
+            "DELETE FROM messages WHERE conversation_id = $1 AND org_id = $2 AND (created_at, id) >= ($3, $4)"
+        } else {
+            "DELETE FROM messages WHERE conversation_id = $1 AND org_id = $2 AND (created_at, id) > ($3, $4)"
+        };
+        let res = sqlx::query(sql)
+            .bind(conversation_id.as_uuid())
+            .bind(org_id.as_uuid())
+            .bind(anchor_created_at)
+            .bind(anchor_id.as_uuid())
+            .execute(self.db.pool())
+            .await
+            .map_err(|err| AppError::Internal(format!("failed truncating messages: {err}")))?;
+        Ok(res.rows_affected())
+    }
+
+    /// Recomputes `conversations.last_message_preview` and `last_message_at` from the latest
+    /// remaining message in the conversation.
+    pub(crate) async fn refresh_conversation_preview(
+        &self,
+        org_id: OrgId,
+        conversation_id: ConversationId,
+    ) -> Result<Option<MessageView>, AppError> {
+        let row = sqlx::query(
+            r"
+            SELECT
+                id, conversation_id, org_id, space_id, role, author_user_id, author_name,
+                content, reply_to_id, approval_id, status, metadata_json, created_at,
+                NULL::TEXT AS reply_author_name,
+                NULL::TEXT AS reply_role,
+                NULL::TEXT AS reply_content
+            FROM messages
+            WHERE conversation_id = $1 AND org_id = $2
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+            ",
+        )
+        .bind(conversation_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .fetch_optional(self.db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed loading latest message: {err}")))?;
+
+        let latest = row.as_ref().map(row_to_message_view).transpose()?;
+        let (preview, last_at) = match latest.as_ref() {
+            Some(msg) => (make_preview(&msg.content), Some(msg.created_at)),
+            None => (String::new(), None),
+        };
+
+        sqlx::query(
+            r"
+            UPDATE conversations
+            SET last_message_preview = $1, last_message_at = $2, updated_at = now()
+            WHERE id = $3 AND org_id = $4
+            ",
+        )
+        .bind(&preview)
+        .bind(last_at)
+        .bind(conversation_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .execute(self.db.pool())
+        .await
+        .map_err(|err| {
+            AppError::Internal(format!("failed refreshing conversation preview: {err}"))
+        })?;
+
+        Ok(latest)
+    }
 }
 
 fn row_to_conversation_summary(row: &PgRow) -> Result<ConversationSummary, AppError> {
@@ -686,41 +828,24 @@ fn row_to_message_view(row: &PgRow) -> Result<MessageView, AppError> {
     let conversation_id: Uuid = row
         .try_get("conversation_id")
         .map_err(|err| AppError::Internal(format!("invalid messages.conversation_id: {err}")))?;
-    let org_id: Uuid = row
-        .try_get("org_id")
-        .map_err(|err| AppError::Internal(format!("invalid messages.org_id: {err}")))?;
-    let space_id: Uuid = row
-        .try_get("space_id")
-        .map_err(|err| AppError::Internal(format!("invalid messages.space_id: {err}")))?;
-    let role_raw: String = row
-        .try_get("role")
-        .map_err(|err| AppError::Internal(format!("invalid messages.role: {err}")))?;
+    let col = |name: &'static str| {
+        move |err: sqlx::Error| AppError::Internal(format!("invalid messages.{name}: {err}"))
+    };
+    let org_id: Uuid = row.try_get("org_id").map_err(col("org_id"))?;
+    let space_id: Uuid = row.try_get("space_id").map_err(col("space_id"))?;
+    let role_raw: String = row.try_get("role").map_err(col("role"))?;
     let role: MessageRole = role_raw.parse()?;
     let author_user_id: Option<Uuid> = row
         .try_get("author_user_id")
-        .map_err(|err| AppError::Internal(format!("invalid messages.author_user_id: {err}")))?;
-    let author_name: String = row
-        .try_get("author_name")
-        .map_err(|err| AppError::Internal(format!("invalid messages.author_name: {err}")))?;
-    let content: String = row
-        .try_get("content")
-        .map_err(|err| AppError::Internal(format!("invalid messages.content: {err}")))?;
-    let reply_to_id: Option<Uuid> = row
-        .try_get("reply_to_id")
-        .map_err(|err| AppError::Internal(format!("invalid messages.reply_to_id: {err}")))?;
-    let approval_id: Option<Uuid> = row
-        .try_get("approval_id")
-        .map_err(|err| AppError::Internal(format!("invalid messages.approval_id: {err}")))?;
-    let status_raw: String = row
-        .try_get("status")
-        .map_err(|err| AppError::Internal(format!("invalid messages.status: {err}")))?;
+        .map_err(col("author_user_id"))?;
+    let author_name: String = row.try_get("author_name").map_err(col("author_name"))?;
+    let content: String = row.try_get("content").map_err(col("content"))?;
+    let reply_to_id: Option<Uuid> = row.try_get("reply_to_id").map_err(col("reply_to_id"))?;
+    let approval_id: Option<Uuid> = row.try_get("approval_id").map_err(col("approval_id"))?;
+    let status_raw: String = row.try_get("status").map_err(col("status"))?;
     let status: MessageStatus = status_raw.parse()?;
-    let mut metadata_json: Value = row
-        .try_get("metadata_json")
-        .map_err(|err| AppError::Internal(format!("invalid messages.metadata_json: {err}")))?;
-    let created_at: DateTime<Utc> = row
-        .try_get("created_at")
-        .map_err(|err| AppError::Internal(format!("invalid messages.created_at: {err}")))?;
+    let mut metadata_json: Value = row.try_get("metadata_json").map_err(col("metadata_json"))?;
+    let created_at: DateTime<Utc> = row.try_get("created_at").map_err(col("created_at"))?;
 
     let reply_author_name: Option<String> = row.try_get("reply_author_name").unwrap_or(None);
     let reply_role: Option<String> = row.try_get("reply_role").unwrap_or(None);

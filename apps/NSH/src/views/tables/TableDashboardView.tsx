@@ -17,13 +17,16 @@ import type {
   CanvasSourcesResponse,
   CanvasWidgetItem,
   ResolvedWidgetData,
+  TableAggregateRequest,
+  TableAggregateResponse,
   TableRecord,
   TableSchema,
   WidgetChartPoint,
   WidgetSize,
   WidgetSurface,
 } from "../../lib/types";
-import { G2, ToneButton, ToneIcon } from "../../ui";
+import { G2, MOTION, ToneButton, ToneIcon, ToneTooltip } from "../../ui";
+import { Button } from "nsh/base";
 import { BentoGrid } from "../home/BentoGrid";
 import {
   findNextFreeSlot,
@@ -33,12 +36,20 @@ import {
   shiftWidgetOrder,
 } from "../home/defaults";
 import { WidgetGallerySheet } from "../home/WidgetGallerySheet";
+import {
+  evaluateFormulaExpression,
+  evaluateRollupValue,
+  type ExtendedFieldMeta,
+  resolveExtendedFieldKind,
+} from "./TableFieldWidgets";
 
 export interface TableDashboardViewProps {
   spaceId: string;
   table: TableSchema;
   tables: TableSchema[];
   records: TableRecord[];
+  fieldMetaByKey?: Readonly<Record<string, ExtendedFieldMeta>>;
+  relatedRecordsByTable?: Readonly<Record<string, readonly TableRecord[]>>;
 }
 
 const SSE_THROTTLE_MS = 300;
@@ -140,10 +151,50 @@ function saveLocalTableCanvas(spaceId: string, tableId: string, canvas: CanvasRe
   }
 }
 
+function resolveNumericCellValue(
+  table: TableSchema,
+  rec: TableRecord,
+  fieldKey: string,
+  fieldMetaByKey?: Readonly<Record<string, ExtendedFieldMeta>>,
+  relatedRecordsByTable?: Readonly<Record<string, readonly TableRecord[]>>,
+): number | null {
+  const field = table.fields.find((f) => f.key === fieldKey);
+  const meta = fieldMetaByKey?.[fieldKey];
+  if (field && meta) {
+    const kind = resolveExtendedFieldKind(field, meta);
+    if (kind === "rollup") {
+      const evaluated = evaluateRollupValue(
+        rec,
+        meta,
+        relatedRecordsByTable ?? {},
+        table.fields,
+      );
+      if (evaluated.numericValue !== null && Number.isFinite(evaluated.numericValue)) {
+        return evaluated.numericValue;
+      }
+    } else if (kind === "formula") {
+      const evaluated = evaluateFormulaExpression(
+        meta.formula?.expression ?? "",
+        rec,
+        table.fields,
+      );
+      if (evaluated.ok && typeof evaluated.value === "number" && Number.isFinite(evaluated.value)) {
+        return evaluated.value;
+      }
+    }
+  }
+  const raw = rec.cells[fieldKey];
+  if (raw === null || raw === undefined || raw === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
 function computeTableChartPoints(
   table: TableSchema,
   records: TableRecord[],
   config?: Record<string, unknown>,
+  fieldMetaByKey?: Readonly<Record<string, ExtendedFieldMeta>>,
+  relatedRecordsByTable?: Readonly<Record<string, readonly TableRecord[]>>,
 ): WidgetChartPoint[] {
   if (records.length === 0) return [];
   const groupBy = typeof config?.group_by === "string" && config.group_by ? config.group_by : null;
@@ -178,8 +229,14 @@ function computeTableChartPoints(
     if (aggOp === "count" || !numField) {
       list.push(1);
     } else {
-      const n = Number(rec.cells[numField.key]);
-      if (Number.isFinite(n)) list.push(n);
+      const n = resolveNumericCellValue(
+        table,
+        rec,
+        numField.key,
+        fieldMetaByKey,
+        relatedRecordsByTable,
+      );
+      if (n !== null) list.push(n);
     }
     buckets.set(groupKey, list);
   }
@@ -200,11 +257,66 @@ function computeTableChartPoints(
   return points.slice(0, 8);
 }
 
+/** Builds a `POST /api/v1/tables/{id}/aggregate` request payload for a chart widget. */
+export function buildAggregateRequestForWidget(
+  table: TableSchema,
+  widget: CanvasWidgetItem,
+): TableAggregateRequest | null {
+  if (
+    widget.config?.mode === "summary" ||
+    widget.source_id.endsWith(".summary") ||
+    widget.source_id === "builtin.workspace_stats" ||
+    widget.source_id === "builtin.countdown"
+  ) {
+    return null;
+  }
+  const groupBy =
+    typeof widget.config?.group_by === "string" && widget.config.group_by.trim()
+      ? widget.config.group_by.trim()
+      : null;
+  const rawOp = typeof widget.config?.agg_op === "string" ? widget.config.agg_op : "count";
+  const op: "count" | "sum" | "avg" | "min" | "max" =
+    rawOp === "sum" || rawOp === "avg" || rawOp === "min" || rawOp === "max" ? rawOp : "count";
+  const metricField =
+    typeof widget.config?.metric_field === "string" && widget.config.metric_field.trim()
+      ? widget.config.metric_field.trim()
+      : (table.fields.find((f) => f.type === "number")?.key ?? null);
+
+  return {
+    group_by: groupBy,
+    metrics: [
+      {
+        op: op === "count" || !metricField ? "count" : op,
+        field: op === "count" ? null : metricField,
+        alias: "value",
+      },
+    ],
+    limit: 8,
+  };
+}
+
+/** Converts a `TableAggregateResponse` into chart points for BentoGrid widgets. */
+export function mapAggregateResponseToPoints(res: TableAggregateResponse): WidgetChartPoint[] {
+  const ungrouped = isZh() ? "未分组" : "Other";
+  return (res.rows ?? []).slice(0, 8).map((row) => {
+    const firstMetric =
+      typeof row.metrics?.value === "number"
+        ? row.metrics.value
+        : (Object.values(row.metrics ?? {})[0] ?? 0);
+    return {
+      x: row.group && row.group.trim() ? row.group.trim() : ungrouped,
+      y: Number.isFinite(firstMetric) ? Math.round(firstMetric * 100) / 100 : 0,
+    };
+  });
+}
+
 /** Pure local resolver for table dashboard widgets, driven by live `records`. */
 export function resolveTableDashboardWidgets(
   widgets: readonly CanvasWidgetItem[],
   table: TableSchema,
   records: TableRecord[],
+  fieldMetaByKey?: Readonly<Record<string, ExtendedFieldMeta>>,
+  relatedRecordsByTable?: Readonly<Record<string, readonly TableRecord[]>>,
 ): Record<string, ResolvedWidgetData> {
   const out: Record<string, ResolvedWidgetData> = {};
   const numberField = table.fields.find((f) => f.type === "number");
@@ -214,8 +326,14 @@ export function resolveTableDashboardWidgets(
   let numCount = 0;
   if (numberField) {
     for (const r of records) {
-      const v = Number(r.cells[numberField.key]);
-      if (Number.isFinite(v)) {
+      const v = resolveNumericCellValue(
+        table,
+        r,
+        numberField.key,
+        fieldMetaByKey,
+        relatedRecordsByTable,
+      );
+      if (v !== null) {
         numSum += v;
         numCount += 1;
       }
@@ -279,7 +397,13 @@ export function resolveTableDashboardWidgets(
 
     const chartType =
       (w.config?.chart_type as "bar" | "line" | "area" | "donut" | undefined) ?? "bar";
-    const points = computeTableChartPoints(table, records, w.config);
+    const points = computeTableChartPoints(
+      table,
+      records,
+      w.config,
+      fieldMetaByKey,
+      relatedRecordsByTable,
+    );
     out[w.id] = {
       widget_id: w.id,
       status: "ok",
@@ -301,9 +425,11 @@ export function TableDashboardView(props: TableDashboardViewProps): JSX.Element 
   const remoteAvailable = signal<boolean>(false);
   const resolvedMap = signal<Record<string, ResolvedWidgetData>>({});
   const loading = signal<boolean>(true);
+  const refreshing = signal<boolean>(false);
   const editMode = signal<boolean>(false);
   const galleryOpen = signal<boolean>(false);
   const undoStack = signal<CanvasLayout[]>([]);
+  const canvasHostWidth = signal<number>(0);
 
   let loadedTableId: string | null = null;
   let lastRefreshTick = dataRefreshTick();
@@ -383,10 +509,74 @@ export function TableDashboardView(props: TableDashboardViewProps): JSX.Element 
           return;
         }
       } catch {
-        // seamlessly fall back to local table aggregation
+        // fall through to direct POST /api/v1/tables/{id}/aggregate + local fallback
       }
     }
-    resolvedMap.set(resolveTableDashboardWidgets(target.layout.widgets, table, records));
+
+    // Start from deterministic local aggregation so UI is instant and never blank
+    const baseMap = resolveTableDashboardWidgets(
+      target.layout.widgets,
+      table,
+      records,
+      props.fieldMetaByKey,
+      props.relatedRecordsByTable,
+    );
+
+    // Enrich chart widgets live via `POST /api/v1/tables/{id}/aggregate` (W24)
+    const chartWidgets = target.layout.widgets.filter((w) =>
+      Boolean(buildAggregateRequestForWidget(table, w)),
+    );
+    if (chartWidgets.length > 0) {
+      await Promise.all(
+        chartWidgets.map(async (w) => {
+          const req = buildAggregateRequestForWidget(table, w);
+          if (!req) return;
+          try {
+            const aggRes = await apiClient.aggregateTable(table.id, req);
+            const points = mapAggregateResponseToPoints(aggRes);
+            const existingChart = baseMap[w.id]?.spec;
+            const localHasNonZero =
+              existingChart?.kind === "chart" &&
+              existingChart.series.some((s) => s.data.some((pt) => pt.y !== 0));
+            const remoteHasNonZero = points.some((pt) => pt.y !== 0);
+            if (points.length > 0 && (remoteHasNonZero || !localHasNonZero)) {
+              const chartType =
+                (w.config?.chart_type as "bar" | "line" | "area" | "donut" | undefined) ?? "bar";
+              baseMap[w.id] = {
+                widget_id: w.id,
+                status: "ok",
+                title: w.title || table.name,
+                icon: w.icon || "table-2",
+                spec: {
+                  kind: "chart",
+                  chart_type: chartType,
+                  empty_text: t("widget.chart.empty"),
+                  series: [{ name: table.name, data: points }],
+                },
+              };
+            }
+          } catch {
+            // keep local fallback seamlessly
+          }
+        }),
+      );
+    }
+
+    resolvedMap.set(baseMap);
+  };
+
+  const handleManualRefresh = async () => {
+    refreshing.set(true);
+    try {
+      const cur = canvas();
+      if (cur) {
+        await resolveCanvasData(cur, props.table, props.records, remoteAvailable());
+      } else {
+        await loadDashboard(props.spaceId, props.table, props.records, true);
+      }
+    } finally {
+      refreshing.set(false);
+    }
   };
 
   const loadDashboard = async (spaceId: string, table: TableSchema, records: TableRecord[], silent = false) => {
@@ -461,10 +651,14 @@ export function TableDashboardView(props: TableDashboardViewProps): JSX.Element 
     }
   });
 
-  // Reactive silent re-aggregation whenever table records change in TablesView
+  // Reactive silent re-aggregation whenever table records or relation/rollup metadata change
   effect(() => {
     const recs = props.records;
     const tbl = props.table;
+    const _meta = props.fieldMetaByKey;
+    const _related = props.relatedRecordsByTable;
+    void _meta;
+    void _related;
     const cur = canvas();
     if (!cur || loadedTableId !== tbl.id) return;
     void Promise.resolve().then(() => resolveCanvasData(cur, tbl, recs, remoteAvailable()));
@@ -561,19 +755,50 @@ export function TableDashboardView(props: TableDashboardViewProps): JSX.Element 
 
   const activeWidgets = computed<CanvasWidgetItem[]>(() => canvas()?.layout.widgets ?? []);
 
+  const bentoContainerWidth = computed<number | undefined>(() => {
+    const hostW = canvasHostWidth();
+    if (hostW <= 0) return undefined;
+    return Math.max(280, hostW - 48);
+  });
+
+  const bentoContainerStyle = computed<{ width?: number }>(() => {
+    const w = bentoContainerWidth();
+    return w ? { width: w } : {};
+  });
+
   return (
-    <View class="flex-1 flex-col bg-background overflow-hidden" testID="table-dashboard-view">
+    <View
+      class="flex-1 flex-col bg-background overflow-hidden"
+      testID="table-dashboard-view"
+      onLayout={(ev) => {
+        const nextW = Math.round(ev.bounds.size.width);
+        if (nextW > 0 && Math.abs(nextW - canvasHostWidth()) > 2) {
+          canvasHostWidth.set(nextW);
+        }
+      }}
+    >
       {/* Compact Dashboard Toolbar */}
       <View class="flex-row items-center justify-between px-6 py-3 border-b border-border/60 gap-2">
         <View class="flex-row items-center gap-2 min-w-0">
-          <ToneIcon name="blocks" size={14} class="tint-ink-secondary" />
-          <Text class="text-xs font-medium text-ink-secondary truncate" testID="table-dashboard-subtitle">
+          <ToneIcon name="layout-dashboard" size={14} class="tint-ink-secondary" />
+          <Text class="text-xs font-medium text-ink-secondary truncate tabular-nums" testID="table-dashboard-subtitle">
             {isZh()
               ? `${props.table.name} · 专属仪表盘（${props.records.length} 条记录）`
               : `${props.table.name} · Dashboard (${props.records.length} records)`}
           </Text>
         </View>
         <View class="flex-row items-center gap-2">
+          <Button
+            testID="table-dashboard-refresh-btn"
+            accessibilityLabel={isZh() ? "刷新指标" : "Refresh dashboard"}
+            tooltip={<ToneTooltip label={isZh() ? "刷新指标" : "Refresh dashboard"} />}
+            disabled={refreshing()}
+            style={MOTION.press}
+            class="h-7 w-7 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+            onPress={() => void handleManualRefresh()}
+          >
+            <ToneIcon name="refresh-cw" size={13} class="tint-ink-secondary" />
+          </Button>
           <If when={!editMode()}>
             <ToneButton
               label={t("home.editLayout")}
@@ -610,7 +835,8 @@ export function TableDashboardView(props: TableDashboardViewProps): JSX.Element 
       </View>
 
       {/* Bento Dashboard Canvas */}
-      <Scroll class="flex-1" contentClass="p-6">
+      <Scroll class="flex-1" contentClass="p-6 w-full">
+        <View class="w-full" style={bentoContainerStyle()}>
         <If
           when={activeWidgets().length > 0}
           else={
@@ -636,6 +862,8 @@ export function TableDashboardView(props: TableDashboardViewProps): JSX.Element 
             resolvedMap={resolvedMap()}
             loading={loading()}
             editMode={editMode()}
+            containerWidth={bentoContainerWidth()}
+            minFourColWidth={760}
             onMoveWidget={(id, x, y) => {
               const cur = canvas();
               if (!cur) return;
@@ -690,6 +918,7 @@ export function TableDashboardView(props: TableDashboardViewProps): JSX.Element 
             onRetry={() => void loadDashboard(props.spaceId, props.table, props.records, false)}
           />
         </If>
+        </View>
       </Scroll>
 
       {/* Reused WidgetGallerySheet scoped to this table */}

@@ -2,9 +2,9 @@
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use fdbase_ext::DEFAULT_MEMORY_LIST_LIMIT;
+use fdbase_ext::{DEFAULT_MEMORY_LIST_LIMIT, MEMORY_WARNING_HEADER};
 use fdbase_proto::dto::memory::{
     MemoryConflictBody, MemoryEntryView, MemoryForgetResponse, MemoryIngestRequest, MemoryKind,
     MemoryProviderConfigView, MemoryRecallRequest, MemoryRecallResponse, MemoryTier,
@@ -85,10 +85,11 @@ pub async fn list_memory(
     params(("space_id" = SpaceId, Path, description = "Space ID")),
     request_body = MemoryIngestRequest,
     responses(
-        (status = 201, description = "Memory entry ingested", body = MemoryEntryView),
+        (status = 201, description = "Memory entry ingested (may include non-blocking X-FDBase-Memory-Warning header)", body = MemoryEntryView),
         (status = 400, description = "Invalid content or source_uri", body = ErrorBody),
         (status = 403, description = "Forbidden", body = ErrorBody),
-        (status = 409, description = "Memory is tombstoned/forgotten", body = ErrorBody)
+        (status = 409, description = "Memory is tombstoned/forgotten", body = ErrorBody),
+        (status = 422, description = "Rejected by Space SKILL.md memory policy", body = ErrorBody)
     )
 )]
 pub async fn ingest_memory(
@@ -96,7 +97,7 @@ pub async fn ingest_memory(
     AuthPrincipal(principal): AuthPrincipal,
     Path(space_id): Path<SpaceId>,
     Json(req): Json<MemoryIngestRequest>,
-) -> ApiResult<(StatusCode, Json<MemoryEntryView>)> {
+) -> ApiResult<Response> {
     let services = state.require_services()?;
     services
         .core
@@ -104,10 +105,11 @@ pub async fn ingest_memory(
         .require_space_access(&principal, space_id, SpaceRole::Editor)
         .await?;
 
-    let created = services
+    let outcome = services
         .memory
-        .ingest(principal.org_id, space_id, Some(principal.user_id), req)
+        .ingest_with_outcome(principal.org_id, space_id, Some(principal.user_id), req)
         .await?;
+    let created = outcome.entry;
 
     let target_id = created.id.to_string();
     let _ = services
@@ -125,12 +127,22 @@ pub async fn ingest_memory(
                 "tier": created.tier.as_str(),
                 "source_uri": created.source_uri,
                 "provider_id": created.provider_id,
+                "warning": outcome.warning,
             }),
             None,
         )
         .await?;
 
-    Ok((StatusCode::CREATED, Json(created)))
+    let mut response = (StatusCode::CREATED, Json(created)).into_response();
+    if let Some(warning) = outcome.warning
+        && let Ok(val) = HeaderValue::from_str(&warning)
+    {
+        response
+            .headers_mut()
+            .insert(HeaderName::from_static("x-fdbase-memory-warning"), val);
+        let _ = MEMORY_WARNING_HEADER;
+    }
+    Ok(response)
 }
 
 /// Recalls ranked memory entries strictly scoped to a Space.
@@ -160,10 +172,30 @@ pub async fn recall_memory(
         .require_space_access(&principal, space_id, SpaceRole::Viewer)
         .await?;
 
-    let response = services
+    let query_text = req.query.clone();
+    let limit = req.limit.unwrap_or(12);
+    let kind_filter = req.kind;
+    let mut response = services
         .memory
         .recall(principal.org_id, space_id, req)
         .await?;
+    if kind_filter.is_none_or(|k| k == MemoryKind::Preference) {
+        let cross_hits = services
+            .memory
+            .recall_cross_space_preferences(
+                principal.org_id,
+                principal.user_id,
+                space_id,
+                &query_text,
+                limit,
+            )
+            .await?;
+        for hit in cross_hits {
+            if !response.hits.iter().any(|h| h.entry.id == hit.entry.id) {
+                response.hits.push(hit);
+            }
+        }
+    }
     Ok(Json(response))
 }
 

@@ -1,38 +1,37 @@
-//! Outbound HTTP streaming client execution, connectivity probing, and local mock responder.
+//! Outbound HTTP streaming client execution (with pre-first-frame transient retry)
+//! and deterministic local mock responder.
 
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use fdbase_platform::netsec;
 use fdbase_proto::dto::ext::ToolDescriptor;
-use fdbase_proto::dto::gateway::{ProviderSummary, ProviderTestResponse};
+use fdbase_proto::dto::gateway::ProviderSummary;
 use fdbase_proto::{AppError, ProviderKind};
 use futures_util::StreamExt;
-use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use chrono::Utc;
 
 use super::domain::{
-    CacheTokenUsage, ChatMessage, GatewayChatMessage, PendingToolCall, RawStreamOutcome,
-    ReasoningEffort, StreamDelta, build_anthropic_request_body, build_openai_request_body,
-    estimate_rich_prompt_tokens, estimate_tokens_from_chars, extract_cache_usage_from_sse,
-    finalize_pending_tool_calls, process_sse_payload, truncate_for_error,
+    CacheTokenUsage, ChatMessage, GatewayChatMessage, RawStreamOutcome, ReasoningEffort,
+    StreamDelta, build_anthropic_request_body, build_gemini_request_body,
+    build_openai_request_body, build_openai_responses_request_body, estimate_rich_prompt_tokens,
+    estimate_tokens_from_chars, extract_cache_usage_from_sse, truncate_for_error,
 };
 use super::fallback::{
     CooldownReason, ModelFallbackNotice, OrgCooldownStore, ProviderCooldownState,
     classify_http_failure,
 };
-
-/// Pre-first-byte failure classification distinguishing retryable failover errors from fatal errors.
-pub(super) enum UpstreamAttemptError {
-    PreFirstByteCooldown {
-        reason: CooldownReason,
-        error: AppError,
-    },
-    Fatal(AppError),
-}
+use super::retry::{
+    RetryPolicy, classify_http_error, compute_backoff_delay, detect_sse_error_frame,
+    parse_retry_after, sample_jitter_unit, sleep_with_cancel,
+};
+use super::sse::{PendingToolCall, finalize_pending_tool_calls, process_sse_payload};
+use super::url::{
+    EndpointAction, apply_safe_extra_headers, merge_patch_extra_body, resolve_endpoint_url,
+};
 
 /// Candidate provider + resolved model + API key tried in order during pre-first-byte failover.
 pub(super) struct FallbackCandidate {
@@ -42,16 +41,16 @@ pub(super) struct FallbackCandidate {
 }
 
 /// Error returned when a fallback chain exhausts all candidates or encounters a fatal error,
-/// carrying any newly recorded provider cooldowns so callers can persist them to PostgreSQL.
+/// carrying structured ledger diagnostics and any newly recorded provider cooldowns.
 pub(super) struct FallbackChainError {
-    pub(super) error: AppError,
+    pub(super) call_err: StreamCallError,
     pub(super) new_cooldowns: Vec<ProviderCooldownState>,
 }
 
 impl std::fmt::Debug for FallbackChainError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FallbackChainError")
-            .field("error", &self.error)
+            .field("call_err", &self.call_err)
             .field("new_cooldowns_len", &self.new_cooldowns.len())
             .finish()
     }
@@ -59,7 +58,7 @@ impl std::fmt::Debug for FallbackChainError {
 
 impl std::fmt::Display for FallbackChainError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.error)
+        write!(f, "{}", self.call_err)
     }
 }
 
@@ -74,8 +73,36 @@ pub(super) struct FallbackStreamResult {
     pub(super) new_cooldowns: Vec<ProviderCooldownState>,
 }
 
-const PROVIDER_TEST_TIMEOUT_SECS: u64 = 10;
 const STREAM_CONNECT_TIMEOUT_SECS: u64 = 30;
+
+/// Structured streaming error preserving `error_code`, `attempts`, and optional pre-first-frame
+/// provider cooldown classification for fallback failover and ledger recording.
+#[derive(Debug)]
+pub(super) struct StreamCallError {
+    pub(super) err: AppError,
+    pub(super) error_code: String,
+    pub(super) attempts: i32,
+    pub(super) pre_first_frame_cooldown: Option<CooldownReason>,
+}
+
+impl StreamCallError {
+    pub(super) fn from_app_error(err: AppError) -> Self {
+        Self {
+            error_code: err.error_code().to_string(),
+            err,
+            attempts: 1,
+            pre_first_frame_cooldown: None,
+        }
+    }
+}
+
+impl std::fmt::Display for StreamCallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.err)
+    }
+}
+
+impl std::error::Error for StreamCallError {}
 
 pub(super) fn build_gateway_http_client(allow_private: bool) -> Result<reqwest::Client, AppError> {
     reqwest::Client::builder()
@@ -92,87 +119,82 @@ pub(super) fn build_gateway_http_client(allow_private: bool) -> Result<reqwest::
         })
 }
 
-pub(super) async fn probe_provider(
+pub(super) fn build_inference_request(
     http: &reqwest::Client,
     provider: &ProviderSummary,
+    model: &str,
     api_key: Option<&str>,
-) -> ProviderTestResponse {
-    let base = provider.base_url.trim_end_matches('/');
-    let start = Instant::now();
+    messages: &[GatewayChatMessage],
+    tools: &[ToolDescriptor],
+    reasoning_effort: Option<ReasoningEffort>,
+) -> (String, reqwest::RequestBuilder) {
+    let overlay = provider.model_configs.get(model);
+    let thinking_override = overlay.and_then(|o| o.thinking_budget_tokens);
+    let extra_body = overlay.and_then(|o| o.extra_body.as_ref());
 
-    let request = match provider.kind {
-        ProviderKind::OpenaiCompatible => {
-            let url = if base.ends_with("/v1") {
-                format!("{base}/models")
-            } else {
-                format!("{base}/v1/models")
-            };
-            let mut req = http
-                .get(url)
-                .timeout(Duration::from_secs(PROVIDER_TEST_TIMEOUT_SECS));
+    let (url, mut body, req) = match provider.kind {
+        ProviderKind::OpenaiCompatible | ProviderKind::Ollama => {
+            let url = resolve_endpoint_url(
+                &provider.base_url,
+                provider.kind,
+                EndpointAction::ChatCompletions,
+            );
+            let body = build_openai_request_body(model, messages, tools, reasoning_effort);
+            let mut req = http.post(&url);
             if let Some(key) = api_key {
                 req = req.bearer_auth(key);
             }
-            req
+            (url, body, req)
         }
-        ProviderKind::Ollama => {
-            let url = format!("{base}/api/tags");
-            http.get(url)
-                .timeout(Duration::from_secs(PROVIDER_TEST_TIMEOUT_SECS))
+        ProviderKind::OpenaiResponses => {
+            let url =
+                resolve_endpoint_url(&provider.base_url, provider.kind, EndpointAction::Responses);
+            let body =
+                build_openai_responses_request_body(model, messages, tools, reasoning_effort);
+            let mut req = http.post(&url);
+            if let Some(key) = api_key {
+                req = req.bearer_auth(key);
+            }
+            (url, body, req)
         }
         ProviderKind::Anthropic => {
-            let url = if base.ends_with("/v1") {
-                format!("{base}/models")
-            } else {
-                format!("{base}/v1/models")
-            };
-            let mut req = http
-                .get(url)
-                .header("anthropic-version", "2023-06-01")
-                .timeout(Duration::from_secs(PROVIDER_TEST_TIMEOUT_SECS));
+            let url =
+                resolve_endpoint_url(&provider.base_url, provider.kind, EndpointAction::Messages);
+            let body = build_anthropic_request_body(
+                model,
+                messages,
+                tools,
+                reasoning_effort,
+                thinking_override,
+            );
+            let mut req = http.post(&url).header("anthropic-version", "2023-06-01");
             if let Some(key) = api_key {
                 req = req.header("x-api-key", key);
             }
-            req
+            (url, body, req)
         }
         ProviderKind::Gemini => {
-            let mut url = format!("{base}/v1beta/models");
+            let url = resolve_endpoint_url(
+                &provider.base_url,
+                provider.kind,
+                EndpointAction::GeminiStreamGenerate(model),
+            );
+            let body =
+                build_gemini_request_body(messages, tools, reasoning_effort, thinking_override);
+            let mut req = http.post(&url);
             if let Some(key) = api_key {
-                url.push_str("?key=");
-                url.push_str(key);
+                req = req.header("x-goog-api-key", key);
             }
-            http.get(url)
-                .timeout(Duration::from_secs(PROVIDER_TEST_TIMEOUT_SECS))
+            (url, body, req)
         }
     };
 
-    match request.send().await {
-        Ok(resp) => {
-            let latency_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-            let status = resp.status();
-            if status.is_success() {
-                ProviderTestResponse {
-                    ok: true,
-                    latency_ms,
-                    message: format!("Connected successfully (HTTP {})", status.as_u16()),
-                }
-            } else {
-                ProviderTestResponse {
-                    ok: false,
-                    latency_ms,
-                    message: format!("Provider returned HTTP {}", status.as_u16()),
-                }
-            }
-        }
-        Err(err) => {
-            let latency_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-            ProviderTestResponse {
-                ok: false,
-                latency_ms,
-                message: format!("Connection failed: {err}"),
-            }
-        }
+    if let Some(patch) = extra_body {
+        merge_patch_extra_body(&mut body, patch);
     }
+
+    let req = apply_safe_extra_headers(req, &provider.extra_headers).json(&body);
+    (url, req)
 }
 
 #[cfg(test)]
@@ -187,8 +209,8 @@ pub(super) async fn stream_remote_provider_with_events(
     reasoning_effort: Option<ReasoningEffort>,
     cancel: CancellationToken,
     event_tx: mpsc::Sender<StreamDelta>,
-) -> Result<RawStreamOutcome, AppError> {
-    stream_remote_provider_attempt(
+) -> Result<RawStreamOutcome, StreamCallError> {
+    stream_remote_provider_with_policy(
         http,
         provider,
         model,
@@ -198,16 +220,15 @@ pub(super) async fn stream_remote_provider_with_events(
         reasoning_effort,
         cancel,
         event_tx,
+        RetryPolicy::default(),
     )
     .await
-    .map_err(|err| match err {
-        UpstreamAttemptError::PreFirstByteCooldown { error, .. }
-        | UpstreamAttemptError::Fatal(error) => error,
-    })
 }
 
 /// Executes pre-first-byte failover across `candidates`, consulting `cooldowns` so concurrent
-/// requests skip already-cooled primary providers without hitting the network.
+/// requests skip already-cooled primary providers without hitting the network. When only a single
+/// candidate remains (or no fallback chain is configured), applies full pre-first-frame transient
+/// retry via [`RetryPolicy::default`].
 #[allow(clippy::too_many_arguments)] // reason: coordinates fallback candidate chain with org cooldowns, HTTP client selector, and cancellation
 pub(super) async fn stream_remote_provider_with_fallback_chain<'a, F>(
     http_for_kind: F,
@@ -224,14 +245,16 @@ where
 {
     let Some(primary) = candidates.first() else {
         return Err(FallbackChainError {
-            error: AppError::Internal("fallback chain must contain at least one candidate".into()),
+            call_err: StreamCallError::from_app_error(AppError::Internal(
+                "fallback chain must contain at least one candidate".into(),
+            )),
             new_cooldowns: Vec::new(),
         });
     };
     let now = Utc::now();
     let mut new_cooldowns: Vec<ProviderCooldownState> = Vec::new();
     let mut primary_failure: Option<(CooldownReason, chrono::DateTime<Utc>, bool)> = None;
-    let mut last_err: Option<AppError> = None;
+    let mut last_err: Option<StreamCallError> = None;
 
     for (idx, candidate) in candidates.iter().enumerate() {
         let org_id = candidate.provider.org_id;
@@ -246,7 +269,16 @@ where
             continue;
         }
 
-        let attempt = stream_remote_provider_attempt(
+        let policy = if has_remaining {
+            RetryPolicy {
+                max_attempts: 1,
+                ..RetryPolicy::default()
+            }
+        } else {
+            RetryPolicy::default()
+        };
+
+        let attempt = stream_remote_provider_with_policy(
             http_for_kind(candidate.provider.kind),
             &candidate.provider,
             &candidate.model,
@@ -256,6 +288,7 @@ where
             reasoning_effort,
             cancel.clone(),
             event_tx.clone(),
+            policy,
         )
         .await;
 
@@ -293,41 +326,45 @@ where
                     new_cooldowns,
                 });
             }
-            Err(UpstreamAttemptError::PreFirstByteCooldown { reason, error }) => {
-                let cd_model = if matches!(reason, CooldownReason::UsageLimit) {
-                    candidate.model.as_str()
+            Err(call_err) => {
+                if let Some(reason) = call_err.pre_first_frame_cooldown {
+                    let cd_model = if matches!(reason, CooldownReason::UsageLimit) {
+                        candidate.model.as_str()
+                    } else {
+                        ""
+                    };
+                    let cd =
+                        cooldowns.record_failure(org_id, pid, cd_model, reason, Utc::now(), None);
+                    if idx == 0 {
+                        primary_failure = Some((reason, cd.cooldown_until, false));
+                    }
+                    new_cooldowns.push(cd);
+                    last_err = Some(call_err);
+                    if !has_remaining {
+                        break;
+                    }
                 } else {
-                    ""
-                };
-                let cd = cooldowns.record_failure(org_id, pid, cd_model, reason, Utc::now(), None);
-                if idx == 0 {
-                    primary_failure = Some((reason, cd.cooldown_until, false));
+                    return Err(FallbackChainError {
+                        call_err,
+                        new_cooldowns,
+                    });
                 }
-                new_cooldowns.push(cd);
-                last_err = Some(error);
-                if !has_remaining {
-                    break;
-                }
-            }
-            Err(UpstreamAttemptError::Fatal(error)) => {
-                return Err(FallbackChainError {
-                    error,
-                    new_cooldowns,
-                });
             }
         }
     }
 
     Err(FallbackChainError {
-        error: last_err.unwrap_or_else(|| {
-            AppError::Internal("all fallback LLM providers failed before first byte".into())
+        call_err: last_err.unwrap_or_else(|| {
+            StreamCallError::from_app_error(AppError::Internal(
+                "all fallback LLM providers failed before first byte".into(),
+            ))
         }),
         new_cooldowns,
     })
 }
 
-#[allow(clippy::too_many_arguments)] // reason: internal pre-first-byte attempt helper returning typed failover vs fatal errors
-async fn stream_remote_provider_attempt(
+#[allow(clippy::too_many_arguments)] // reason: retry-policy parameterized variant for deterministic fast unit/integration tests
+pub(super) async fn stream_remote_provider_with_policy(
     http: &reqwest::Client,
     provider: &ProviderSummary,
     model: &str,
@@ -337,238 +374,316 @@ async fn stream_remote_provider_attempt(
     reasoning_effort: Option<ReasoningEffort>,
     cancel: CancellationToken,
     event_tx: mpsc::Sender<StreamDelta>,
-) -> Result<RawStreamOutcome, UpstreamAttemptError> {
-    let base = provider.base_url.trim_end_matches('/');
-    let req_builder = match provider.kind {
-        ProviderKind::OpenaiCompatible | ProviderKind::Ollama => {
-            let url = if base.ends_with("/v1") {
-                format!("{base}/chat/completions")
-            } else {
-                format!("{base}/v1/chat/completions")
-            };
-            let body = build_openai_request_body(model, messages, tools, reasoning_effort);
-            let mut req = http.post(url).json(&body);
-            if let Some(key) = api_key {
-                req = req.bearer_auth(key);
-            }
-            req
-        }
-        ProviderKind::Anthropic => {
-            let url = if base.ends_with("/v1") {
-                format!("{base}/messages")
-            } else {
-                format!("{base}/v1/messages")
-            };
-            let body = build_anthropic_request_body(model, messages, tools, reasoning_effort);
-            let mut req = http
-                .post(url)
-                .header("anthropic-version", "2023-06-01")
-                .json(&body);
-            if let Some(key) = api_key {
-                req = req.header("x-api-key", key);
-            }
-            req
-        }
-        ProviderKind::Gemini => {
-            let mut url = format!("{base}/v1beta/models/{model}:streamGenerateContent?alt=sse");
-            if let Some(key) = api_key {
-                url.push_str("&key=");
-                url.push_str(key);
-            }
-            let contents: Vec<Value> = messages
-                .iter()
-                .map(|m| {
-                    let role = if m.role == "assistant" {
-                        "model"
-                    } else {
-                        "user"
-                    };
-                    json!({
-                        "role": role,
-                        "parts": [{ "text": m.content }],
-                    })
-                })
-                .collect();
-            let body = json!({ "contents": contents });
-            http.post(url).json(&body)
-        }
-    };
+    policy: RetryPolicy,
+) -> Result<RawStreamOutcome, StreamCallError> {
+    let max_attempts = policy.max_attempts.max(1);
 
-    let response = tokio::select! {
-        biased;
-        () = cancel.cancelled() => {
-            return Ok(RawStreamOutcome {
-                content: String::new(),
-                thinking: String::new(),
-                tool_calls: Vec::new(),
-                prompt_tokens: estimate_rich_prompt_tokens(messages),
-                completion_tokens: 0,
-                cache_usage: CacheTokenUsage::default(),
-                cancelled: true,
-                finish_reason: "cancelled".to_string(),
-            });
-        }
-        res = req_builder.send() => {
-            res.map_err(|err| UpstreamAttemptError::PreFirstByteCooldown {
-                reason: CooldownReason::NotStarting,
-                error: AppError::Internal(format!("upstream LLM request failed: {err}")),
-            })?
-        }
-    };
+    for attempt in 1..=max_attempts {
+        let (_, req_builder) = build_inference_request(
+            http,
+            provider,
+            model,
+            api_key,
+            messages,
+            tools,
+            reasoning_effort,
+        );
 
-    if !response.status().is_success() {
-        let status = response.status();
-        let err_body = response.text().await.unwrap_or_default();
-        let app_err = AppError::Internal(format!(
-            "upstream LLM returned HTTP {}: {}",
-            status.as_u16(),
-            truncate_for_error(&err_body, 300)
-        ));
-        if let Some(reason) = classify_http_failure(status.as_u16(), &err_body) {
-            return Err(UpstreamAttemptError::PreFirstByteCooldown {
-                reason,
-                error: app_err,
-            });
-        }
-        return Err(UpstreamAttemptError::Fatal(app_err));
-    }
-
-    let mut stream = response.bytes_stream();
-    let mut buffer = String::new();
-    let mut content = String::new();
-    let mut thinking = String::new();
-    let mut pending_tools: BTreeMap<usize, PendingToolCall> = BTreeMap::new();
-    let mut finish_reason: Option<String> = None;
-    let mut reported_prompt_tokens: Option<i32> = None;
-    let mut reported_completion_tokens: Option<i32> = None;
-    let mut cache_usage = CacheTokenUsage::default();
-    let mut completion_chars: usize = 0;
-    let mut cancelled = false;
-
-    loop {
-        let next_item = tokio::select! {
+        let response = tokio::select! {
             biased;
             () = cancel.cancelled() => {
-                cancelled = true;
+                return Ok(cancelled_outcome(messages, attempt as i32));
+            }
+            res = req_builder.send() => {
+                match res {
+                    Ok(r) => r,
+                    Err(err) => {
+                        let error_code = if err.is_timeout() { "timeout" } else { "network_error" };
+                        if attempt < max_attempts {
+                            let delay = compute_backoff_delay(
+                                policy,
+                                attempt,
+                                None,
+                                sample_jitter_unit(attempt),
+                            );
+                            if !sleep_with_cancel(delay, &cancel).await {
+                                return Ok(cancelled_outcome(messages, attempt as i32));
+                            }
+                            continue;
+                        }
+                        return Err(StreamCallError {
+                            err: AppError::Internal(format!("upstream LLM request failed: {err}")),
+                            error_code: error_code.to_string(),
+                            attempts: attempt as i32,
+                            pre_first_frame_cooldown: Some(CooldownReason::NotStarting),
+                        });
+                    }
+                }
+            }
+        };
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let headers = response.headers().clone();
+            let err_body = response.text().await.unwrap_or_default();
+            let class = classify_http_error(status.as_u16(), &err_body, &headers);
+
+            if class.retryable && attempt < max_attempts {
+                let retry_after = parse_retry_after(&headers);
+                let delay = compute_backoff_delay(
+                    policy,
+                    attempt,
+                    retry_after,
+                    sample_jitter_unit(attempt),
+                );
+                if !sleep_with_cancel(delay, &cancel).await {
+                    return Ok(cancelled_outcome(messages, attempt as i32));
+                }
+                continue;
+            }
+
+            let app_err = if status.as_u16() == 429 {
+                AppError::RateLimited(format!(
+                    "upstream LLM returned HTTP 429 ({}): {}",
+                    class.error_code,
+                    truncate_for_error(&err_body, 300)
+                ))
+            } else {
+                AppError::Internal(format!(
+                    "upstream LLM returned HTTP {} ({}): {}",
+                    status.as_u16(),
+                    class.error_code,
+                    truncate_for_error(&err_body, 300)
+                ))
+            };
+            return Err(StreamCallError {
+                err: app_err,
+                error_code: class.error_code.to_string(),
+                attempts: attempt as i32,
+                pre_first_frame_cooldown: classify_http_failure(status.as_u16(), &err_body),
+            });
+        }
+
+        // Stream reading loop; once `emitted_any_frame` becomes true, NEVER retry/replay.
+        let mut stream = response.bytes_stream();
+        let mut buffer = String::new();
+        let mut content = String::new();
+        let mut thinking = String::new();
+        let mut pending_tools: BTreeMap<usize, PendingToolCall> = BTreeMap::new();
+        let mut finish_reason: Option<String> = None;
+        let mut reported_prompt_tokens: Option<i32> = None;
+        let mut reported_completion_tokens: Option<i32> = None;
+        let mut cache_usage = CacheTokenUsage::default();
+        let mut completion_chars: usize = 0;
+        let mut cancelled = false;
+        let mut emitted_any_frame = false;
+        let mut pre_frame_retry: Option<(&'static str, String, bool)> = None;
+
+        loop {
+            let next_item = tokio::select! {
+                biased;
+                () = cancel.cancelled() => {
+                    cancelled = true;
+                    break;
+                }
+                item = stream.next() => item,
+            };
+
+            let Some(chunk_res) = next_item else {
+                break;
+            };
+            let bytes = match chunk_res {
+                Ok(b) => b,
+                Err(err) => {
+                    if !emitted_any_frame && attempt < max_attempts {
+                        pre_frame_retry = Some((
+                            "stream_disconnect",
+                            format!("upstream SSE stream read error: {err}"),
+                            true,
+                        ));
+                        break;
+                    }
+                    return Err(StreamCallError {
+                        err: AppError::Internal(format!("upstream SSE stream read error: {err}")),
+                        error_code: "stream_disconnect".to_string(),
+                        attempts: attempt as i32,
+                        pre_first_frame_cooldown: (!emitted_any_frame)
+                            .then_some(CooldownReason::NotStarting),
+                    });
+                }
+            };
+            buffer.push_str(&String::from_utf8_lossy(&bytes));
+
+            while let Some(newline_pos) = buffer.find('\n') {
+                let line = buffer[..newline_pos].trim().to_string();
+                buffer.drain(..=newline_pos);
+
+                let Some(data) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let payload = data.trim();
+                if payload.is_empty() || payload == "[DONE]" {
+                    continue;
+                }
+
+                if !emitted_any_frame && let Some(sse_err) = detect_sse_error_frame(payload) {
+                    pre_frame_retry = Some((
+                        sse_err.error_code,
+                        format!(
+                            "upstream SSE error ({}): {}",
+                            sse_err.error_code, sse_err.message
+                        ),
+                        sse_err.retryable,
+                    ));
+                    break;
+                }
+
+                extract_cache_usage_from_sse(provider.kind, payload, &mut cache_usage);
+                let parsed = process_sse_payload(
+                    provider.kind,
+                    payload,
+                    &mut pending_tools,
+                    &mut finish_reason,
+                    &mut reported_prompt_tokens,
+                    &mut reported_completion_tokens,
+                );
+                if parsed.touched_tool_call {
+                    emitted_any_frame = true;
+                }
+
+                if let Some(thinking_delta) = parsed.thinking
+                    && !thinking_delta.is_empty()
+                {
+                    emitted_any_frame = true;
+                    completion_chars += thinking_delta.chars().count();
+                    thinking.push_str(&thinking_delta);
+                    let send_ok = tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => {
+                            cancelled = true;
+                            false
+                        }
+                        res = event_tx.send(StreamDelta::Thinking(thinking_delta)) => res.is_ok(),
+                    };
+                    if !send_ok {
+                        cancelled = true;
+                        break;
+                    }
+                }
+
+                if let Some(text_delta) = parsed.text
+                    && !text_delta.is_empty()
+                {
+                    emitted_any_frame = true;
+                    completion_chars += text_delta.chars().count();
+                    content.push_str(&text_delta);
+                    let send_ok = tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => {
+                            cancelled = true;
+                            false
+                        }
+                        res = event_tx.send(StreamDelta::Text(text_delta)) => res.is_ok(),
+                    };
+                    if !send_ok {
+                        cancelled = true;
+                        break;
+                    }
+                }
+            }
+
+            if cancelled || pre_frame_retry.is_some() {
                 break;
             }
-            item = stream.next() => item,
-        };
+        }
 
-        let Some(chunk_res) = next_item else {
-            break;
-        };
-        let bytes = chunk_res.map_err(|err| {
-            UpstreamAttemptError::Fatal(AppError::Internal(format!(
-                "upstream SSE stream read error: {err}"
-            )))
-        })?;
-        buffer.push_str(&String::from_utf8_lossy(&bytes));
-
-        while let Some(newline_pos) = buffer.find('\n') {
-            let line = buffer[..newline_pos].trim().to_string();
-            buffer.drain(..=newline_pos);
-
-            let Some(data) = line.strip_prefix("data:") else {
+        if let Some((err_code, msg, retryable)) = pre_frame_retry {
+            if retryable && attempt < max_attempts {
+                let delay =
+                    compute_backoff_delay(policy, attempt, None, sample_jitter_unit(attempt));
+                if !sleep_with_cancel(delay, &cancel).await {
+                    return Ok(cancelled_outcome(messages, attempt as i32));
+                }
                 continue;
+            }
+            let cooldown_reason = match err_code {
+                "rate_limited" => Some(CooldownReason::RateLimited),
+                "upstream_unavailable" => Some(CooldownReason::Overloaded),
+                "insufficient_quota" => Some(CooldownReason::OutOfCredits),
+                "auth_failed" => Some(CooldownReason::SignedOut),
+                "stream_disconnect" => Some(CooldownReason::NotStarting),
+                _ => None,
             };
-            let payload = data.trim();
-            if payload.is_empty() || payload == "[DONE]" {
-                continue;
-            }
+            return Err(StreamCallError {
+                err: AppError::Internal(msg),
+                error_code: err_code.to_string(),
+                attempts: attempt as i32,
+                pre_first_frame_cooldown: cooldown_reason,
+            });
+        }
 
-            extract_cache_usage_from_sse(provider.kind, payload, &mut cache_usage);
-            let parsed = process_sse_payload(
-                provider.kind,
-                payload,
-                &mut pending_tools,
-                &mut finish_reason,
-                &mut reported_prompt_tokens,
-                &mut reported_completion_tokens,
-            );
-
-            if let Some(thinking_delta) = parsed.thinking
-                && !thinking_delta.is_empty()
-            {
-                completion_chars += thinking_delta.chars().count();
-                thinking.push_str(&thinking_delta);
-                let send_ok = tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => {
-                        cancelled = true;
-                        false
-                    }
-                    res = event_tx.send(StreamDelta::Thinking(thinking_delta)) => res.is_ok(),
-                };
-                if !send_ok {
-                    cancelled = true;
-                    break;
-                }
-            }
-
-            if let Some(text_delta) = parsed.text
-                && !text_delta.is_empty()
-            {
-                completion_chars += text_delta.chars().count();
-                content.push_str(&text_delta);
-                let send_ok = tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => {
-                        cancelled = true;
-                        false
-                    }
-                    res = event_tx.send(StreamDelta::Text(text_delta)) => res.is_ok(),
-                };
-                if !send_ok {
-                    cancelled = true;
-                    break;
-                }
+        let tool_calls = finalize_pending_tool_calls(pending_tools);
+        for tc in &tool_calls {
+            completion_chars += tc.name.chars().count();
+            if let Ok(serialized) = serde_json::to_string(&tc.arguments) {
+                completion_chars += serialized.chars().count();
             }
         }
 
-        if cancelled {
-            break;
-        }
+        let resolved_finish_reason = if cancelled {
+            "cancelled".to_string()
+        } else if let Some(fr) = finish_reason {
+            fr
+        } else if !tool_calls.is_empty() {
+            match provider.kind {
+                ProviderKind::Anthropic => "tool_use".to_string(),
+                ProviderKind::OpenaiCompatible
+                | ProviderKind::OpenaiResponses
+                | ProviderKind::Ollama
+                | ProviderKind::Gemini => "tool_calls".to_string(),
+            }
+        } else {
+            "stop".to_string()
+        };
+
+        let prompt_tokens =
+            reported_prompt_tokens.unwrap_or_else(|| estimate_rich_prompt_tokens(messages));
+        let completion_tokens = reported_completion_tokens
+            .unwrap_or_else(|| estimate_tokens_from_chars(completion_chars));
+
+        return Ok(RawStreamOutcome {
+            content,
+            thinking,
+            tool_calls,
+            prompt_tokens,
+            completion_tokens,
+            cache_usage,
+            cancelled,
+            finish_reason: resolved_finish_reason,
+            attempts: attempt as i32,
+        });
     }
 
-    let tool_calls = finalize_pending_tool_calls(pending_tools);
-    for tc in &tool_calls {
-        completion_chars += tc.name.chars().count();
-        if let Ok(serialized) = serde_json::to_string(&tc.arguments) {
-            completion_chars += serialized.chars().count();
-        }
-    }
-
-    let resolved_finish_reason = if cancelled {
-        "cancelled".to_string()
-    } else if let Some(fr) = finish_reason {
-        fr
-    } else if !tool_calls.is_empty() {
-        match provider.kind {
-            ProviderKind::Anthropic => "tool_use".to_string(),
-            ProviderKind::OpenaiCompatible | ProviderKind::Ollama | ProviderKind::Gemini => {
-                "tool_calls".to_string()
-            }
-        }
-    } else {
-        "stop".to_string()
-    };
-
-    let prompt_tokens =
-        reported_prompt_tokens.unwrap_or_else(|| estimate_rich_prompt_tokens(messages));
-    let completion_tokens =
-        reported_completion_tokens.unwrap_or_else(|| estimate_tokens_from_chars(completion_chars));
-
-    Ok(RawStreamOutcome {
-        content,
-        thinking,
-        tool_calls,
-        prompt_tokens,
-        completion_tokens,
-        cache_usage,
-        cancelled,
-        finish_reason: resolved_finish_reason,
+    Err(StreamCallError {
+        err: AppError::Internal("upstream LLM retry attempts exhausted".into()),
+        error_code: "retries_exhausted".to_string(),
+        attempts: max_attempts as i32,
+        pre_first_frame_cooldown: Some(CooldownReason::Overloaded),
     })
+}
+
+fn cancelled_outcome(messages: &[GatewayChatMessage], attempts: i32) -> RawStreamOutcome {
+    RawStreamOutcome {
+        content: String::new(),
+        thinking: String::new(),
+        tool_calls: Vec::new(),
+        prompt_tokens: estimate_rich_prompt_tokens(messages),
+        completion_tokens: 0,
+        cache_usage: CacheTokenUsage::default(),
+        cancelled: true,
+        finish_reason: "cancelled".to_string(),
+        attempts,
+    }
 }
 
 /// Deterministic built-in local mock responder respecting `CancellationToken` on every chunk.
@@ -614,7 +729,7 @@ pub(super) async fn stream_mock_turn_with_events(
     let chunks = [
         "FDBase local responder: ".to_string(),
         format!("received \"{}\". ", truncate_for_error(last_user_msg, 120)),
-        "Configure an LLM provider in Settings to route through OpenAI-compatible, Anthropic, Gemini, or Ollama endpoints.".to_string(),
+        "Configure an LLM provider in Settings to route through OpenAI-compatible, OpenAI Responses, Anthropic, Gemini, or Ollama endpoints.".to_string(),
     ];
 
     let mut content = String::new();
@@ -665,19 +780,21 @@ pub(super) async fn stream_mock_turn_with_events(
         } else {
             "stop".to_string()
         },
+        attempts: 1,
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use chrono::Utc;
-    use fdbase_proto::dto::ext::ToolRiskLevel;
     use fdbase_proto::{OrgId, ProviderId};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::gateway::ToolCallRequest;
 
     fn make_test_provider(kind: ProviderKind, base_url: String) -> ProviderSummary {
         let now = Utc::now();
@@ -692,326 +809,213 @@ mod tests {
             has_api_key: true,
             is_default: true,
             enabled: true,
+            extra_headers: BTreeMap::new(),
+            model_configs: BTreeMap::new(),
+            sort_order: 0,
             created_at: now,
             updated_at: now,
         }
     }
 
-    fn sample_tools() -> Vec<ToolDescriptor> {
-        vec![
-            ToolDescriptor {
-                name: "search_docs".to_string(),
-                module_id: "docs".to_string(),
-                description: "Search workspace documents".to_string(),
-                risk_level: ToolRiskLevel::ReadOnly,
-                parameters_schema: json!({
-                    "type": "object",
-                    "properties": {
-                        "query": { "type": "string" },
-                        "limit": { "type": "integer" }
-                    },
-                    "required": ["query"]
-                }),
-            },
-            ToolDescriptor {
-                name: "get_weather".to_string(),
-                module_id: "weather".to_string(),
-                description: "Fetch weather for a city".to_string(),
-                risk_level: ToolRiskLevel::ReadOnly,
-                parameters_schema: json!({
-                    "type": "object",
-                    "properties": {
-                        "city": { "type": "string" }
-                    },
-                    "required": ["city"]
-                }),
-            },
-        ]
+    #[tokio::test]
+    async fn retry_engine_retries_429_with_retry_after_and_succeeds()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let base_url = format!("http://{addr}/v1");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+
+        let srv = tokio::spawn(async move {
+            for idx in 0..2 {
+                let (mut socket, _) = listener.accept().await?;
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await?;
+                if idx == 0 {
+                    socket
+                        .write_all(
+                            b"HTTP/1.1 429 Too Many Requests\r\nRetry-After-Ms: 10\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"slow down\"}}",
+                        )
+                        .await?;
+                } else {
+                    socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"recovered\"}}]}\n\ndata: [DONE]\n\n",
+                        )
+                        .await?;
+                }
+                socket.shutdown().await?;
+            }
+            Ok::<(), std::io::Error>(())
+        });
+
+        let provider = make_test_provider(ProviderKind::OpenaiCompatible, base_url);
+        let (tx, _rx) = mpsc::channel(8);
+        let policy = RetryPolicy {
+            max_attempts: 3,
+            base_delay: Duration::from_millis(5),
+            max_delay: Duration::from_secs(1),
+        };
+        let out = stream_remote_provider_with_policy(
+            &reqwest::Client::new(),
+            &provider,
+            "gpt-4o",
+            Some("sk-test"),
+            &[GatewayChatMessage::text("user", "hi")],
+            &[],
+            None,
+            CancellationToken::new(),
+            tx,
+            policy,
+        )
+        .await
+        .map_err(|e| e.err)?;
+
+        srv.await??;
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(out.attempts, 2);
+        assert_eq!(out.content, "recovered");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn retry_engine_never_retries_insufficient_quota_429()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let base_url = format!("http://{addr}/v1");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+
+        let srv = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await?;
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await?;
+            socket
+                .write_all(
+                    b"HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":{\"code\":\"insufficient_quota\",\"message\":\"out of credits\"}}",
+                )
+                .await?;
+            socket.shutdown().await?;
+            Ok::<(), std::io::Error>(())
+        });
+
+        let provider = make_test_provider(ProviderKind::OpenaiCompatible, base_url);
+        let (tx, _rx) = mpsc::channel(8);
+        let policy = RetryPolicy {
+            max_attempts: 3,
+            base_delay: Duration::from_millis(5),
+            max_delay: Duration::from_secs(1),
+        };
+        let err = stream_remote_provider_with_policy(
+            &reqwest::Client::new(),
+            &provider,
+            "gpt-4o",
+            Some("sk-test"),
+            &[GatewayChatMessage::text("user", "hi")],
+            &[],
+            None,
+            CancellationToken::new(),
+            tx,
+            policy,
+        )
+        .await
+        .err();
+
+        srv.await??;
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            err.as_ref().map(|e| e.error_code.as_str()),
+            Some("insufficient_quota")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn retry_engine_retries_pre_first_frame_sse_error_and_never_replays_after_first_frame()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let base_url = format!("http://{addr}/v1");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+
+        let srv = tokio::spawn(async move {
+            for idx in 0..2 {
+                let (mut socket, _) = listener.accept().await?;
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await?;
+                if idx == 0 {
+                    socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n",
+                        )
+                        .await?;
+                } else {
+                    socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n",
+                        )
+                        .await?;
+                }
+                socket.shutdown().await?;
+            }
+            Ok::<(), std::io::Error>(())
+        });
+
+        let provider = make_test_provider(ProviderKind::OpenaiCompatible, base_url);
+        let (tx, _rx) = mpsc::channel(8);
+        let policy = RetryPolicy {
+            max_attempts: 3,
+            base_delay: Duration::from_millis(5),
+            max_delay: Duration::from_secs(1),
+        };
+        let out = stream_remote_provider_with_policy(
+            &reqwest::Client::new(),
+            &provider,
+            "gpt-4o",
+            Some("sk-test"),
+            &[GatewayChatMessage::text("user", "hi")],
+            &[],
+            None,
+            CancellationToken::new(),
+            tx,
+            policy,
+        )
+        .await
+        .map_err(|e| e.err)?;
+
+        srv.await??;
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(out.content, "ok");
+        Ok(())
     }
 
     async fn spawn_fragmented_sse_server(
         chunks: Vec<String>,
     ) -> Result<(String, tokio::task::JoinHandle<Result<(), std::io::Error>>), std::io::Error> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        let base_url = format!("http://{addr}/v1");
-
+        let base_url = format!("http://{}/v1", listener.local_addr()?);
         let handle = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await?;
-            // Drain incoming HTTP request headers/body before replying.
-            let mut req_buf = [0u8; 4096];
-            let _ = socket.read(&mut req_buf).await?;
-
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await?;
             socket
                 .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
                 )
                 .await?;
-            socket.flush().await?;
-
             for chunk in chunks {
                 socket.write_all(chunk.as_bytes()).await?;
                 socket.flush().await?;
-                tokio::time::sleep(Duration::from_millis(2)).await;
             }
             socket.shutdown().await?;
             Ok(())
         });
-
         Ok((base_url, handle))
-    }
-
-    #[tokio::test]
-    async fn mock_stream_respects_cancellation_token_immediately()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let messages = vec![ChatMessage {
-            role: "user".to_string(),
-            content: "Hello FDBase".to_string(),
-        }];
-
-        // Pre-cancelled token must abort immediately with zero chunks emitted.
-        let cancel = CancellationToken::new();
-        cancel.cancel();
-        let (tx, mut rx) = mpsc::channel(8);
-        let (_prompt, completion, was_cancelled) =
-            stream_mock_chunks(&messages, cancel, tx).await?;
-        assert!(was_cancelled);
-        assert_eq!(completion, 0);
-        assert!(rx.try_recv().is_err());
-
-        // Mid-stream cancellation must stop before emitting all chunks.
-        let cancel_mid = CancellationToken::new();
-        let cancel_trigger = cancel_mid.clone();
-        let (tx2, mut rx2) = mpsc::channel(1);
-        let handle =
-            tokio::spawn(async move { stream_mock_chunks(&messages, cancel_mid, tx2).await });
-
-        let first = rx2.recv().await;
-        assert!(first.is_some());
-        cancel_trigger.cancel();
-        drop(rx2);
-
-        let (_p2, _c2, cancelled_mid) = handle.await??;
-        assert!(cancelled_mid);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn openai_sse_assembles_fragmented_parallel_tool_calls()
-    -> Result<(), Box<dyn std::error::Error>> {
-        // Interleave text deltas and 2 parallel tool_calls (index 0 and index 1) split across
-        // multiple TCP chunks, including mid-line splits and partial JSON argument fragments.
-        let chunks = vec![
-            "data: {\"choices\":[{\"delta\":{\"content\":\"Checking \"}}]}\n\n".to_string(),
-            "data: {\"choices\":[{\"delta\":{\"content\":\"both sources...\"}}]}\n\n".to_string(),
-            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_0\",\"type\":\"function\",\"function\":{\"name\":\"search_docs\",\"arguments\":\"{\\\"qu\"}}]}}]}\n\n".to_string(),
-            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"ci\"}}]}}]}\n\n".to_string(),
-            // Split an SSE line across two TCP writes to verify line-buffering resilience.
-            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":".to_string(),
-            "{\"arguments\":\"ery\\\":\\\"rust\\\",\\\"limit\\\":5}\"}}]}}]}\n\n".to_string(),
-            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"ty\\\":\\\"Tokyo\\\"}\"}}]}}]}\n\n".to_string(),
-            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":42,\"completion_tokens\":19}}\n\n".to_string(),
-            "data: [DONE]\n\n".to_string(),
-        ];
-
-        let (base_url, server_handle) = spawn_fragmented_sse_server(chunks).await?;
-        let provider = make_test_provider(ProviderKind::OpenaiCompatible, base_url);
-        let messages = vec![GatewayChatMessage::text(
-            "user",
-            "Find rust docs and Tokyo weather",
-        )];
-        let tools = sample_tools();
-        let (tx, mut rx) = mpsc::channel(16);
-
-        let outcome = stream_remote_provider_with_events(
-            &reqwest::Client::new(),
-            &provider,
-            "gpt-4o-mini",
-            Some("sk-test"),
-            &messages,
-            &tools,
-            None,
-            CancellationToken::new(),
-            tx,
-        )
-        .await?;
-
-        server_handle.await??;
-
-        let mut streamed_text = String::new();
-        while let Some(delta) = rx.recv().await {
-            if let StreamDelta::Text(text) = delta {
-                streamed_text.push_str(&text);
-            }
-        }
-
-        assert_eq!(streamed_text, "Checking both sources...");
-        assert_eq!(outcome.content, "Checking both sources...");
-        assert_eq!(outcome.finish_reason, "tool_calls");
-        assert!(!outcome.cancelled);
-        assert_eq!(outcome.prompt_tokens, 42);
-        assert_eq!(outcome.completion_tokens, 19);
-        assert_eq!(
-            outcome.tool_calls,
-            vec![
-                ToolCallRequest {
-                    id: "call_0".to_string(),
-                    name: "search_docs".to_string(),
-                    arguments: json!({ "query": "rust", "limit": 5 }),
-                },
-                ToolCallRequest {
-                    id: "call_1".to_string(),
-                    name: "get_weather".to_string(),
-                    arguments: json!({ "city": "Tokyo" }),
-                },
-            ]
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn anthropic_sse_assembles_tool_use_input_json_deltas()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let chunks = vec![
-            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":55}}}\n\n".to_string(),
-            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n".to_string(),
-            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Let me look \"}}\n\n".to_string(),
-            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"that up.\"}}\n\n".to_string(),
-            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_01ABC\",\"name\":\"search_docs\",\"input\":{}}}\n\n".to_string(),
-            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"query\\\":\"}}\n\n".to_string(),
-            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\\\"gateway sse\\\",\"}}\n\n".to_string(),
-            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\\\"limit\\\":3}\"}}\n\n".to_string(),
-            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":27}}\n\n".to_string(),
-            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".to_string(),
-        ];
-
-        let (base_url, server_handle) = spawn_fragmented_sse_server(chunks).await?;
-        let provider = make_test_provider(ProviderKind::Anthropic, base_url);
-        let messages = vec![
-            GatewayChatMessage::text("system", "You are a helpful assistant."),
-            GatewayChatMessage::text("user", "Search gateway sse docs"),
-        ];
-        let tools = sample_tools();
-        let (tx, mut rx) = mpsc::channel(16);
-
-        let outcome = stream_remote_provider_with_events(
-            &reqwest::Client::new(),
-            &provider,
-            "claude-3-5-sonnet-20241022",
-            Some("sk-ant-test"),
-            &messages,
-            &tools,
-            None,
-            CancellationToken::new(),
-            tx,
-        )
-        .await?;
-
-        server_handle.await??;
-
-        let mut streamed_text = String::new();
-        while let Some(delta) = rx.recv().await {
-            if let StreamDelta::Text(text) = delta {
-                streamed_text.push_str(&text);
-            }
-        }
-
-        assert_eq!(streamed_text, "Let me look that up.");
-        assert_eq!(outcome.content, "Let me look that up.");
-        assert_eq!(outcome.finish_reason, "tool_use");
-        assert!(!outcome.cancelled);
-        assert_eq!(outcome.prompt_tokens, 55);
-        assert_eq!(outcome.completion_tokens, 27);
-        assert_eq!(
-            outcome.tool_calls,
-            vec![ToolCallRequest {
-                id: "toolu_01ABC".to_string(),
-                name: "search_docs".to_string(),
-                arguments: json!({ "query": "gateway sse", "limit": 3 }),
-            }]
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn openai_and_anthropic_sse_streams_yield_thinking_deltas()
-    -> Result<(), Box<dyn std::error::Error>> {
-        // 1) OpenAI-compatible reasoning_content + reasoning + content
-        let openai_chunks = vec![
-            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"First check \"}}]}\n\n"
-                .to_string(),
-            "data: {\"choices\":[{\"delta\":{\"reasoning\":\"the invariants.\"}}]}\n\n".to_string(),
-            "data: {\"choices\":[{\"delta\":{\"content\":\"Final answer.\"}}]}\n\n".to_string(),
-            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n".to_string(),
-            "data: [DONE]\n\n".to_string(),
-        ];
-        let (oa_url, oa_server) = spawn_fragmented_sse_server(openai_chunks).await?;
-        let oa_provider = make_test_provider(ProviderKind::OpenaiCompatible, oa_url);
-        let (oa_tx, mut oa_rx) = mpsc::channel(16);
-        let oa_outcome = stream_remote_provider_with_events(
-            &reqwest::Client::new(),
-            &oa_provider,
-            "deepseek-reasoner",
-            Some("sk-test"),
-            &[GatewayChatMessage::text("user", "Think then answer")],
-            &[],
-            ReasoningEffort::parse(Some("high")),
-            CancellationToken::new(),
-            oa_tx,
-        )
-        .await?;
-        oa_server.await??;
-
-        let mut oa_thinking = String::new();
-        let mut oa_text = String::new();
-        while let Some(ev) = oa_rx.recv().await {
-            match ev {
-                StreamDelta::Thinking(t) => oa_thinking.push_str(&t),
-                StreamDelta::Text(s) => oa_text.push_str(&s),
-            }
-        }
-        assert_eq!(oa_thinking, "First check the invariants.");
-        assert_eq!(oa_outcome.thinking, "First check the invariants.");
-        assert_eq!(oa_text, "Final answer.");
-        assert_eq!(oa_outcome.content, "Final answer.");
-
-        // 2) Anthropic thinking_delta + text_delta
-        let ant_chunks = vec![
-            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Step A -> \"}}\n\n".to_string(),
-            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Step B\"}}\n\n".to_string(),
-            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Done.\"}}\n\n".to_string(),
-            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n".to_string(),
-        ];
-        let (ant_url, ant_server) = spawn_fragmented_sse_server(ant_chunks).await?;
-        let ant_provider = make_test_provider(ProviderKind::Anthropic, ant_url);
-        let (ant_tx, mut ant_rx) = mpsc::channel(16);
-        let ant_outcome = stream_remote_provider_with_events(
-            &reqwest::Client::new(),
-            &ant_provider,
-            "claude-sonnet-4-5",
-            Some("sk-ant-test"),
-            &[GatewayChatMessage::text("user", "Think then answer")],
-            &[],
-            ReasoningEffort::parse(Some("medium")),
-            CancellationToken::new(),
-            ant_tx,
-        )
-        .await?;
-        ant_server.await??;
-
-        let mut ant_thinking = String::new();
-        let mut ant_text = String::new();
-        while let Some(ev) = ant_rx.recv().await {
-            match ev {
-                StreamDelta::Thinking(t) => ant_thinking.push_str(&t),
-                StreamDelta::Text(s) => ant_text.push_str(&s),
-            }
-        }
-        assert_eq!(ant_thinking, "Step A -> Step B");
-        assert_eq!(ant_outcome.thinking, "Step A -> Step B");
-        assert_eq!(ant_text, "Done.");
-        assert_eq!(ant_outcome.content, "Done.");
-        Ok(())
     }
 
     #[tokio::test]

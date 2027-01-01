@@ -12,7 +12,7 @@ export function PluginsView(): JSX.Element {
       class="flex-1 bg-background"
       contentClass="px-10 py-8 items-center"
     >
-      <View class="w-full max-w-[920px]">
+      <View class="w-full max-w-[1000px]">
         <PluginsSettingsPane />
       </View>
     </Scroll>

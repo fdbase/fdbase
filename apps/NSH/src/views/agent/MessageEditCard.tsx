@@ -1,13 +1,15 @@
 /**
- * MessageEditCard — NSH inline Rewind & Stop-↑ draft recall card (C12).
- * - Independent `signal` for editable message draft with Chinese IME guard.
- * - Exposes pure helpers for Stop + `↑` draft recall, Rewind draft merge,
- *   managed-worktree-only rollback guard, and async `request_decision` input parsing.
+ * MessageEditCard — Inline "edit & resend" + Rewind / Stop-↑ draft recall editor (C12 + ZCode).
+ * - Independent `linkedSignal` for editable message draft with CJK IME `onCompositionChange` guard.
+ * - Non-empty validation, zero-leak `Esc` keymap cleanup, bilingual ZH/EN copy via `resolvedLocale()`.
+ * - Exposes C12 pure helpers (`canRecallStoppedDraft`, `mergeRewindDraft`, `canRollbackWorktree`,
+ *   `resolveDecisionCardSubmit`) and optional managed-worktree rollback + stopped-draft recall UI.
  */
-import { type JSX, signal, Text, View } from "nsh";
+import { computed, effect, type JSX, keymap, linkedSignal, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
-import { ToneBadge, ToneIcon } from "../../ui";
-import { AGENT_MOTION, G2 } from "./motionPresets";
+import { resolvedLocale } from "../../lib/i18n";
+import { ToneBadge, ToneButton, ToneIcon } from "../../ui";
+import { AGENT_MOTION } from "./motionPresets";
 
 export interface StoppedRecallContext {
   lastMessageStatus?: string | null;
@@ -73,81 +75,166 @@ export function resolveDecisionCardSubmit(
 }
 
 export interface MessageEditCardProps {
-  messageId: string;
+  messageId?: string;
   initialContent: string;
   existingDraft?: string;
   isManagedWorktree?: boolean;
   hasPreTurnSnapshot?: boolean;
   recallHintVisible?: boolean;
   busy?: boolean;
-  onConfirmRewind: (payload: {
+  onConfirm?: (nextContent: string) => void | Promise<void>;
+  onConfirmRewind?: (payload: {
     messageId: string;
     content: string;
     rollbackWorktree: boolean;
-  }) => void;
+  }) => void | Promise<void>;
   onRecallDraft?: () => void;
   onCancel: () => void;
+  testIDPrefix?: string;
   testID?: string;
 }
 
+const COPY = {
+  zh: {
+    rewindTitle: "时光倒流（Rewind）",
+    recallStopped: "↑ 召回已停止草稿",
+    worktreeRollback: "同时回滚托管 Worktree（自动创建 Before rewind 备份，永不碰主项目目录）",
+    enabled: "已开启",
+    disabled: "关闭",
+    placeholder: "编辑消息内容…",
+    inputA11y: "编辑消息",
+    emptyError: "消息内容不能为空",
+    escHint: "Esc 取消",
+    cancel: "取消",
+    confirm: "保存并重发",
+    confirmRewind: "回退并重新发送",
+  },
+  en: {
+    rewindTitle: "Rewind",
+    recallStopped: "↑ Recall stopped draft",
+    worktreeRollback: "Also roll back managed worktree (creates Before rewind backup; never touches main repo)",
+    enabled: "On",
+    disabled: "Off",
+    placeholder: "Edit message…",
+    inputA11y: "Edit message",
+    emptyError: "Message cannot be empty",
+    escHint: "Esc to cancel",
+    cancel: "Cancel",
+    confirm: "Save & resend",
+    confirmRewind: "Rewind & resend",
+  },
+} as const;
+
 export function MessageEditCard(props: MessageEditCardProps): JSX.Element {
-  const draft = signal(mergeRewindDraft(props.initialContent, props.existingDraft ?? ""));
+  const draft = linkedSignal(() =>
+    props.existingDraft ? mergeRewindDraft(props.initialContent, props.existingDraft) : props.initialContent,
+  );
+  const focused = signal(false);
   const rollbackWorktree = signal(false);
+  const validationError = linkedSignal<string | null>(() => {
+    void props.initialContent;
+    return null;
+  });
   let composing = false;
 
-  const allowWorktreeRollback = () =>
+  const prefix = () => props.testIDPrefix ?? "message-edit-card";
+  const rootTestID = () => props.testID ?? prefix();
+  const copy = computed(() => (resolvedLocale() === "en" ? COPY.en : COPY.zh));
+  const allowWorktreeRollback = computed<boolean>(() =>
     canRollbackWorktree({
       isManagedWorktree: Boolean(props.isManagedWorktree),
       hasPreTurnSnapshot: Boolean(props.hasPreTurnSnapshot),
-    });
+    }),
+  );
+  const isRewindMode = computed<boolean>(() => Boolean(props.onConfirmRewind && !props.onConfirm));
+  const canConfirm = computed<boolean>(() => !props.busy && draft().trim().length > 0);
 
-  const canSubmit = () => !props.busy && draft().trim().length > 0;
+  const handleConfirm = () => {
+    if (composing || props.busy) return;
+    const next = draft().trim();
+    if (!next) {
+      validationError.set(copy().emptyError);
+      return;
+    }
+    validationError.set(null);
+    if (props.onConfirm) {
+      void Promise.resolve(props.onConfirm(next));
+    }
+    if (props.onConfirmRewind) {
+      void Promise.resolve(
+        props.onConfirmRewind({
+          messageId: props.messageId ?? "",
+          content: next,
+          rollbackWorktree: allowWorktreeRollback() && rollbackWorktree(),
+        }),
+      );
+    }
+  };
+
+  effect(() => {
+    const unbind = keymap.bind(
+      "escape",
+      () => {
+        if (composing || props.busy) return;
+        props.onCancel();
+      },
+      { when: "always" },
+    );
+    return () => unbind();
+  });
 
   return (
     <View
-      testID={props.testID ?? `message-edit-card-${props.messageId}`}
-      style={AGENT_MOTION.popover}
-      class="w-full rounded-[14px] bg-panel border border-outline p-3 gap-2.5"
+      testID={rootTestID()}
+      style={AGENT_MOTION.hover}
+      class={`w-full rounded-[16px] bg-composer border p-3 gap-2.5 ${
+        focused() ? "border-ring" : "border-outline"
+      }`}
     >
-      <View class="flex-row items-center justify-between gap-2">
-        <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
-          <ToneIcon name="rotate-ccw" size={14} class="tint-foreground shrink-0" />
-          <Text class="text-sm font-medium text-foreground truncate">
-            时光倒流（Rewind）
-          </Text>
+      <If when={isRewindMode() || Boolean(props.recallHintVisible)}>
+        <View class="flex-row items-center justify-between gap-2">
+          <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
+            <ToneIcon name="rotate-ccw" size={14} class="tint-foreground shrink-0" />
+            <Text class="text-sm font-medium text-foreground truncate">{copy().rewindTitle}</Text>
+          </View>
+
+          <If when={Boolean(props.recallHintVisible)}>
+            <Button
+              testID="message-edit-recall-stopped"
+              style={AGENT_MOTION.press}
+              onPress={() => props.onRecallDraft?.()}
+              class="px-2 py-1 rounded-[8px] bg-tint-field flex-row items-center gap-1"
+            >
+              <ToneIcon name="arrow-up" size={12} class="tint-ink-secondary shrink-0" />
+              <Text class="text-xs text-ink-secondary">{copy().recallStopped}</Text>
+            </Button>
+          </If>
         </View>
+      </If>
 
-        <If when={Boolean(props.recallHintVisible)}>
-          <Button
-            testID="message-edit-recall-stopped"
-            style={AGENT_MOTION.press}
-            onPress={() => props.onRecallDraft?.()}
-            class="px-2 py-1 rounded-[8px] bg-tint-field flex-row items-center gap-1"
-          >
-            <ToneIcon name="arrow-up" size={12} class="tint-ink-secondary shrink-0" />
-            <Text class="text-xs text-ink-secondary">↑ 召回已停止草稿</Text>
-          </Button>
-        </If>
-      </View>
-
-      <View
-        style={G2}
-        class="px-2.5 py-2 rounded-[10px] bg-tint-field"
-      >
-        <Input
-          value={draft()}
-          placeholder="编辑消息并从此处重新开始…"
-          accessibilityLabel="编辑回退消息"
-          testID="message-edit-input"
-          class="w-full text-sm text-foreground placeholder:text-ink-tertiary bg-transparent"
-          onCompositionChange={({ composing: next }) => {
-            composing = next;
-          }}
-          onChange={({ value }) => {
-            if (!composing) draft.set(value);
-          }}
-        />
-      </View>
+      <Input
+        testID={`${prefix()}-input`}
+        value={draft()}
+        placeholder={copy().placeholder}
+        accessibilityLabel={copy().inputA11y}
+        multiline={true}
+        autoFocus={true}
+        autoCorrect={false}
+        spellCheck={false}
+        readonly={Boolean(props.busy)}
+        submitBehavior="submit"
+        class="w-full min-h-[56px] max-h-[200px] px-1 text-base text-foreground placeholder:text-ink-tertiary bg-transparent"
+        onFocus={() => focused.set(true)}
+        onBlur={() => focused.set(false)}
+        onCompositionChange={({ composing: isComposing }) => {
+          composing = isComposing;
+        }}
+        onChange={({ value }) => {
+          draft.set(value);
+          if (validationError() && value.trim().length > 0) validationError.set(null);
+        }}
+        onSubmit={handleConfirm}
+      />
 
       <If when={allowWorktreeRollback()}>
         <Button
@@ -158,42 +245,44 @@ export function MessageEditCard(props: MessageEditCardProps): JSX.Element {
         >
           <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
             <ToneIcon name="undo-2" size={13} class="tint-ink-secondary shrink-0" />
-            <Text class="text-xs text-ink-secondary truncate">
-              同时回滚托管 Worktree（自动创建 Before rewind 备份，永不碰主项目目录）
-            </Text>
+            <Text class="text-xs text-ink-secondary truncate">{copy().worktreeRollback}</Text>
           </View>
-          <ToneBadge label={rollbackWorktree() ? "已开启" : "关闭"} tone={rollbackWorktree() ? "accent" : "neutral"} />
+          <ToneBadge
+            label={rollbackWorktree() ? copy().enabled : copy().disabled}
+            tone={rollbackWorktree() ? "accent" : "neutral"}
+          />
         </Button>
       </If>
 
-      <View class="flex-row items-center justify-end gap-2">
-        <Button
-          testID="message-edit-cancel"
-          style={AGENT_MOTION.press}
-          onPress={props.onCancel}
-          class="px-3 py-1.5 rounded-[8px] bg-tint-field hover:bg-tint-strong"
-        >
-          <Text class="text-xs font-medium text-ink-secondary">取消</Text>
-        </Button>
+      <If when={Boolean(validationError())}>
+        <Text testID={`${prefix()}-error`} class="text-xs text-destructive px-1">
+          {validationError() ?? ""}
+        </Text>
+      </If>
 
-        <Button
-          testID="message-edit-confirm"
-          disabled={!canSubmit()}
-          style={AGENT_MOTION.press}
-          onPress={() => {
-            if (!canSubmit()) return;
-            props.onConfirmRewind({
-              messageId: props.messageId,
-              content: draft().trim(),
-              rollbackWorktree: allowWorktreeRollback() && rollbackWorktree(),
-            });
-          }}
-          class="px-3 py-1.5 rounded-[8px] bg-tint-strong"
-        >
-          <Text class="text-xs font-medium text-foreground">
-            {props.busy ? "回退中…" : "回退并重新发送"}
-          </Text>
-        </Button>
+      <View class="flex-row items-center justify-between gap-2 pt-0.5">
+        <Text class="text-xs text-ink-tertiary px-1">{copy().escHint}</Text>
+        <View class="flex-row items-center gap-2">
+          <ToneButton
+            variant="ghost"
+            size="sm"
+            label={copy().cancel}
+            disabled={Boolean(props.busy)}
+            testID={`${prefix()}-cancel`}
+            onPress={() => {
+              if (!props.busy) props.onCancel();
+            }}
+          />
+          <ToneButton
+            variant="primary"
+            size="sm"
+            label={isRewindMode() ? copy().confirmRewind : copy().confirm}
+            busy={Boolean(props.busy)}
+            disabled={!canConfirm()}
+            testID={`${prefix()}-confirm`}
+            onPress={handleConfirm}
+          />
+        </View>
       </View>
     </View>
   );

@@ -2,6 +2,7 @@ import FDBCore
 import FeatureCalendar
 import FeatureChat
 import FeatureKB
+import FeatureMemory
 import FeatureOntology
 import FeatureTables
 import SwiftUI
@@ -130,6 +131,16 @@ struct WorkspaceModuleHostView: View {
                 namespace: namespace,
                 objectType: objectType,
                 objectID: objectID,
+                container: container,
+                onNavigateBack: onNavigateBack,
+                onOpenDeepLink: onOpenDeepLink,
+                onSessionExpired: onSessionExpired
+            )
+        case let .memory(spaceSlug, entryID):
+            MemoryHostView(
+                endpoint: endpoint,
+                spaceSlug: spaceSlug,
+                entryID: entryID,
                 container: container,
                 onNavigateBack: onNavigateBack,
                 onOpenDeepLink: onOpenDeepLink,
@@ -291,6 +302,45 @@ private struct OntologyHostView: View {
             initialNamespace: namespace,
             initialObjectType: objectType,
             initialObjectID: objectID,
+            onNavigateBack: onNavigateBack
+        )
+    }
+}
+
+private struct MemoryHostView: View {
+    @State private var viewModel: MemoryViewModel
+    let spaceSlug: String?
+    let entryID: String?
+    let onNavigateBack: () -> Void
+
+    init(
+        endpoint: ServerEndpoint,
+        spaceSlug: String?,
+        entryID: String?,
+        container: AppContainer,
+        onNavigateBack: @escaping () -> Void,
+        onOpenDeepLink: @escaping @MainActor (String) -> Void,
+        onSessionExpired: @escaping @MainActor () -> Void
+    ) {
+        self.spaceSlug = spaceSlug
+        self.entryID = entryID
+        self.onNavigateBack = onNavigateBack
+        // Strictly volatile-only: never pass offlineCacheStore or any disk persistence layer.
+        self._viewModel = State(
+            initialValue: MemoryViewModel(
+                endpoint: endpoint,
+                apiClient: container.apiClient,
+                onSessionExpired: onSessionExpired,
+                onOpenDeepLink: onOpenDeepLink
+            )
+        )
+    }
+
+    var body: some View {
+        MemoryRootView(
+            viewModel: viewModel,
+            initialSpaceSlug: spaceSlug,
+            initialEntryID: entryID,
             onNavigateBack: onNavigateBack
         )
     }

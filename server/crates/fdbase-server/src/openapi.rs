@@ -3,6 +3,7 @@
 #[path = "openapi_schemas.rs"]
 mod openapi_schemas;
 
+use fdbase_mod_kb::{PageVersionDetail, PageVersionListResponse, PageVersionSummary};
 use fdbase_mod_projects::TaskSortOrder;
 use fdbase_proto::dto::approvals::{ApprovalSummary, CreateApprovalRequest, DecideApprovalRequest};
 use fdbase_proto::dto::audit::AuditLogEntry;
@@ -17,8 +18,9 @@ use fdbase_proto::dto::calendar::{
     ImportIcsResponse, UpdateCalendarEventRequest, UpdateCalendarRequest,
 };
 use fdbase_proto::dto::chat::{
-    ChatStreamEvent, ConversationSummary, CreateConversationRequest, MessageView,
-    SendMessageRequest, TokenUsage, UpdateConversationRequest,
+    ChatStreamEvent, ConversationSummary, CreateConversationRequest, EditMessageStreamRequest,
+    MessageView, RegenerateMessageRequest, SendMessageRequest, TokenUsage, TruncateMessagesRequest,
+    TruncateMessagesResponse, UpdateConversationRequest,
 };
 use fdbase_proto::dto::collab::{
     CollabAnchor, CollabCommentView, CollabPresenceHeartbeatRequest, CollabPresenceMember,
@@ -119,12 +121,18 @@ use crate::routes::chat::StopStreamResponse;
 use crate::routes::kb::UploadKbFileRequest;
 use crate::routes::meetings::UploadMeetingAudioRequest;
 use crate::routes::refinery::UploadRefineryFileRequest;
+use crate::routes::workspace::PermanentDeleteWorkspaceNodeResponse;
+use crate::routes::workspace_flow::{
+    HomeBentoWidgetProposal, KnowledgeFlowExecutionResult, KnowledgeFlowPlan, KnowledgeFlowStatus,
+    SourceExtractionSummary, SummaryPageProposal, WorkspaceKnowledgeFlowRequest,
+    WorkspaceKnowledgeFlowResponse,
+};
 use crate::routes::{
     approvals, audit, auth, bot_triggers, bots, calendar, canvases, channels, chat, collab, compat,
     connectors, devstudio, events, ext, ext_catalog, fitout, gateway, gitkb, kb, local, mcp,
-    meetings, memory, oidc, ontology, plugins, projects, refinery, settings, setup, shares, skills,
-    spaces, system, tables, tables_aggregate, tables_projection, tables_views, updater, wire,
-    workflows, workspace,
+    meetings, memory, memory_evolution, oidc, ontology, plugins, projects, refinery, settings,
+    setup, shares, skills, spaces, system, tables, tables_aggregate, tables_projection,
+    tables_views, updater, wire, workflows, workspace, workspace_flow,
 };
 use openapi_schemas::ExtraSchemasAddon;
 
@@ -212,12 +220,30 @@ impl Modify for BearerSecurityAddon {
         memory::forget_memory,
         memory::get_memory_config,
         memory::update_memory_config,
+        memory_evolution::get_memory_policy,
+        memory_evolution::update_memory_policy,
+        memory_evolution::list_dream_runs,
+        memory_evolution::trigger_dream_run,
+        memory_evolution::undo_dream_run,
+        memory_evolution::decide_dream_run_proposals,
+        memory_evolution::get_preference_opt_in,
+        memory_evolution::update_preference_opt_in,
+        memory_evolution::memory_projection_writeback,
+        memory_evolution::batch_import_memory,
+        memory_evolution::search_memory_history,
+        memory_evolution::forget_memory_subject,
+        memory_evolution::get_memory_metrics,
         workspace::list_workspace_nodes,
+        workspace::list_workspace_memory_projection_nodes,
         workspace::create_workspace_node,
         workspace::update_workspace_node,
         workspace::delete_workspace_node,
         workspace::duplicate_workspace_node,
         workspace::reorder_workspace_nodes,
+        workspace::trash::list_trash_workspace_nodes,
+        workspace::trash::restore_workspace_node,
+        workspace::trash::permanent_delete_workspace_node,
+        workspace_flow::run_workspace_knowledge_flow,
         bots::list_bots,
         bots::create_bot,
         bots::get_bot,
@@ -247,6 +273,8 @@ impl Modify for BearerSecurityAddon {
         gateway::update_provider,
         gateway::delete_provider,
         gateway::test_provider,
+        gateway::fetch_provider_models,
+        gateway::fetch_draft_models,
         gateway::usage_summary,
         approvals::list_approvals,
         approvals::create_approval,
@@ -264,6 +292,9 @@ impl Modify for BearerSecurityAddon {
         chat::delete_conversation,
         chat::list_messages,
         chat::stream_message,
+        chat::truncate_messages,
+        chat::edit_and_resend_stream,
+        chat::regenerate_last_message,
         chat::stop_stream,
         kb::list_folders,
         kb::create_folder,
@@ -277,6 +308,9 @@ impl Modify for BearerSecurityAddon {
         kb::upload_file,
         kb::download_document,
         kb::search_kb,
+        kb::list_page_versions,
+        kb::get_page_version,
+        kb::restore_page_version,
         tables_views::list_space_tables,
         tables::list_tables,
         tables::create_table,
@@ -423,7 +457,10 @@ impl Modify for BearerSecurityAddon {
         mcp::update_mcp_server,
         mcp::delete_mcp_server,
         mcp::sync_mcp_server,
+        mcp::reset_mcp_server_circuit,
         mcp::invoke_mcp_tool,
+        mcp::preview_import_mcp_servers,
+        mcp::import_mcp_servers,
         mcp::handle_inbound_mcp,
         skills::list_skills,
         skills::create_skill,
@@ -556,8 +593,17 @@ impl Modify for BearerSecurityAddon {
         CreateWorkspaceNodeRequest,
         UpdateWorkspaceNodeRequest,
         DeleteWorkspaceNodeResponse,
+        PermanentDeleteWorkspaceNodeResponse,
         WorkspaceNodeReorderItem,
         ReorderWorkspaceNodesRequest,
+        WorkspaceKnowledgeFlowRequest,
+        KnowledgeFlowStatus,
+        SourceExtractionSummary,
+        SummaryPageProposal,
+        HomeBentoWidgetProposal,
+        KnowledgeFlowPlan,
+        KnowledgeFlowExecutionResult,
+        WorkspaceKnowledgeFlowResponse,
         // Gateway
         ModelCapabilities,
         GatewayModelEntry,
@@ -585,6 +631,10 @@ impl Modify for BearerSecurityAddon {
         UpdateConversationRequest,
         MessageView,
         SendMessageRequest,
+        TruncateMessagesRequest,
+        TruncateMessagesResponse,
+        EditMessageStreamRequest,
+        RegenerateMessageRequest,
         TokenUsage,
         ChatStreamEvent,
         StopStreamResponse,
@@ -599,6 +649,9 @@ impl Modify for BearerSecurityAddon {
         KbSearchHit,
         DocumentCitation,
         UploadKbFileRequest,
+        PageVersionSummary,
+        PageVersionDetail,
+        PageVersionListResponse,
         // Structured Tables
         TableViewKind,
         TableViewConfig,

@@ -84,7 +84,7 @@ use crate::harness::acp_registry::{
     discover_unified_harness_agents_for_data_dir, probe_custom_harness_agent,
     remove_custom_acp_agent_in_path, upsert_custom_acp_agent_in_path,
 };
-use crate::harness::start_harness_session;
+
 use crate::harness::types::{
     LocalHarnessBillingMode, LocalHarnessEvent, LocalHarnessEventPayload, LocalHarnessRunRequest,
     LocalHarnessSession, LocalHarnessUsage, PermissionDecision, sanitize_extra_args,
@@ -495,6 +495,26 @@ pub struct StartLocalRunRequest {
     pub timeout_ms: Option<u64>,
     #[serde(default)]
     pub args: Vec<String>,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+    #[serde(default, alias = "mcp_servers")]
+    pub mcp_servers: Vec<crate::harness::types::LocalHarnessMcpServerConfig>,
+    #[serde(default, alias = "external_session_id")]
+    pub external_session_id: Option<String>,
+    #[serde(default, alias = "own_memory_mode")]
+    pub own_memory_mode: crate::harness::own_memory::OwnMemoryMode,
+    #[serde(default, alias = "strict_setting_sources")]
+    pub strict_setting_sources: bool,
+    #[serde(default, alias = "memory_hub_mcp")]
+    pub memory_hub_mcp: Option<crate::harness::own_memory::MemoryHubMcpBridgeConfig>,
+    #[serde(default, alias = "reasoning_effort")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, alias = "plan_mode")]
+    pub plan_mode: bool,
+    #[serde(default, alias = "permission_mode")]
+    pub permission_mode: crate::permission_rules::PermissionMode,
+    #[serde(default, alias = "keepalive_via_shim")]
+    pub keepalive_via_shim: bool,
     #[serde(default, alias = "profile_id")]
     pub profile_id: Option<String>,
     #[serde(default)]
@@ -536,6 +556,7 @@ pub struct RespondLocalPermissionRequest {
 pub struct ActiveLocalRun {
     pub session: Arc<LocalHarnessSession>,
     pub server_id: Option<String>,
+    pub cwd: PathBuf,
 }
 
 impl ActiveLocalRun {
@@ -709,6 +730,41 @@ impl IpcAppState {
                 message: "diagnostics manager is not initialized".to_string(),
             })?;
         DiagnosticsManager::open(dir, &self.app_version)
+    }
+
+    /// Opens the workspace permission rules store at `<data_dir>/permission-rules.json`.
+    pub fn permission_rules_store(
+        &self,
+    ) -> Option<Arc<crate::permission_rules::PermissionRulesStore>> {
+        let dir = self.data_dir.as_ref()?;
+        crate::permission_rules::PermissionRulesStore::open(dir)
+            .ok()
+            .map(Arc::new)
+    }
+
+    fn runtime_config_epoch_counter() -> &'static AtomicU64 {
+        static CONFIG_EPOCH: AtomicU64 = AtomicU64::new(1);
+        &CONFIG_EPOCH
+    }
+
+    /// Returns the current process-wide runtime config epoch.
+    pub fn current_config_epoch(&self) -> u64 {
+        Self::runtime_config_epoch_counter().load(Ordering::Relaxed)
+    }
+
+    /// Monotonically increments the process-wide runtime config epoch and emits
+    /// `runtime_config_changed` over the unified EdgeEvent bus.
+    pub fn emit_runtime_config_changed(&self, reason: &str) -> u64 {
+        let epoch = Self::runtime_config_epoch_counter().fetch_add(1, Ordering::Relaxed) + 1;
+        self.emit_event(
+            "runtime_config_changed",
+            serde_json::json!({
+                "configEpoch": epoch,
+                "reason": reason,
+                "changedAt": Utc::now().to_rfc3339(),
+            }),
+        );
+        epoch
     }
 
     pub fn persist_servers_sync(&self, servers: &[ServerProfile]) {
@@ -934,6 +990,10 @@ pub fn build_ipc_router(state: Arc<IpcAppState>, audio_router: Option<Router>) -
         .route("/diagnostics/telemetry/flush", post(handle_flush_telemetry))
         .route("/harness/registry", get(handle_harness_registry))
         .route(
+            "/harness/inspect-runtime",
+            post(handle_inspect_effective_runtime),
+        )
+        .route(
             "/harness/registry/agents",
             post(handle_upsert_harness_agent),
         )
@@ -941,14 +1001,35 @@ pub fn build_ipc_router(state: Arc<IpcAppState>, audio_router: Option<Router>) -
             "/harness/registry/agents/{id}",
             delete(handle_delete_harness_agent),
         )
+        .route(
+            "/discovery/scan-import-candidates",
+            post(handle_scan_import_candidates),
+        )
+        .route(
+            "/network/proxy",
+            get(handle_get_network_proxy).put(handle_put_network_proxy),
+        )
         .route("/trust/folders", get(handle_list_trusted_folders))
         .route("/trust/folders/grant", post(handle_grant_trusted_folder))
         .route("/trust/folders/revoke", post(handle_revoke_trusted_folder))
         .route("/trust/folders/check", post(handle_check_trusted_folder))
+        .route(
+            "/trust/permission-rules",
+            get(handle_list_permission_rules).post(handle_add_permission_rule),
+        )
+        .route(
+            "/trust/permission-rules/{id}",
+            delete(handle_revoke_permission_rule),
+        )
         .route("/worktrees/create", post(handle_worktree_create))
         .route("/worktrees", get(handle_worktree_list))
         .route("/worktrees/diff", post(handle_worktree_diff))
         .route("/worktrees/cleanup", post(handle_worktree_cleanup))
+        .route("/worktrees/scan", post(handle_worktree_scan))
+        .route(
+            "/worktrees/prune-orphans",
+            post(handle_worktree_prune_orphans),
+        )
         .route("/pty/spawn", post(handle_pty_spawn))
         .route("/pty/sessions", get(handle_pty_list_sessions))
         .route("/pty/{session_id}/input", post(handle_pty_input))
@@ -3038,16 +3119,19 @@ async fn handle_start_local_run(
         prompt: req.prompt.clone(),
         cwd: cwd.clone(),
         model: active_model.clone(),
-        external_session_id: None,
+        external_session_id: req.external_session_id.clone(),
         args: req.args.clone(),
-        env: HashMap::new(),
-        mcp_servers: Vec::new(),
+        env: req.env.clone(),
+        mcp_servers: req.mcp_servers.clone(),
         billing_mode,
         allow_personal_cli_opt_in: req.allow_personal_cli_opt_in,
         timeout_ms: req.timeout_ms,
-        own_memory_mode: Default::default(),
-        strict_setting_sources: false,
-        memory_hub_mcp: None,
+        own_memory_mode: req.own_memory_mode,
+        strict_setting_sources: req.strict_setting_sources,
+        memory_hub_mcp: req.memory_hub_mcp.clone(),
+        reasoning_effort: req.reasoning_effort.clone(),
+        plan_mode: req.plan_mode,
+        permission_mode: req.permission_mode,
     };
     {
         let active = state.active_runs.lock().await;
@@ -3079,11 +3163,40 @@ async fn handle_start_local_run(
     };
     let can_auto_fallback =
         req.enable_fallback || (enabled_profile_count >= 2 && active_profile_id.is_some());
+    let trust_level = state
+        .folder_trust
+        .check_access(std::path::Path::new(&cwd), FolderTrustLevel::ReadOnly)
+        .ok()
+        .map(|e| e.trust_level);
+    let frozen_snapshot = crate::harness::runtime_inspector::snapshot_from_run_request(
+        &h_req,
+        trust_level,
+        state.current_config_epoch(),
+    );
+    if let Ok(snap_val) = serde_json::to_value(&frozen_snapshot) {
+        state.emit_event(
+            "local_run_runtime_snapshot",
+            serde_json::json!({
+                "runId": h_req.run_id,
+                "keepaliveViaShim": req.keepalive_via_shim,
+                "snapshot": snap_val,
+            }),
+        );
+    }
+    let permission_rules = state.permission_rules_store();
     let mut hop: u32 = 0;
     let mut pending_fallback_notices: Vec<serde_json::Value> = Vec::new();
     let (session, ev_rx) = loop {
         let (ev_tx, ev_rx) = mpsc::channel(128);
-        match start_harness_session(h_req.clone(), &roots, ev_tx).await {
+        match crate::harness::start_harness_session_with_context(
+            h_req.clone(),
+            &roots,
+            Some(state.folder_trust.clone()),
+            permission_rules.clone(),
+            ev_tx,
+        )
+        .await
+        {
             Ok(session) => {
                 // Emit `local_run_fallback` after the new engine session is ready.
                 for notice in pending_fallback_notices.drain(..) {
@@ -3172,6 +3285,7 @@ async fn handle_start_local_run(
             ActiveLocalRun {
                 session: session.clone(),
                 server_id: explicit_sid.clone(),
+                cwd: PathBuf::from(&cwd),
             },
         );
     }
@@ -3494,8 +3608,14 @@ async fn pump_local_run_events_with_fallback(
                 next_req.model = next_profile.model.clone();
                 next_req.prompt = handoff_prompt;
                 let (next_tx, next_rx) = mpsc::channel(128);
-                if let Ok(next_session) =
-                    start_harness_session(next_req.clone(), &fb.roots, next_tx).await
+                if let Ok(next_session) = crate::harness::start_harness_session_with_context(
+                    next_req.clone(),
+                    &fb.roots,
+                    Some(state.folder_trust.clone()),
+                    state.permission_rules_store(),
+                    next_tx,
+                )
+                .await
                 {
                     let next_session = Arc::new(next_session);
                     if let Some(old_sess) = session.replace(next_session.clone()) {
@@ -3508,6 +3628,7 @@ async fn pump_local_run_events_with_fallback(
                             ActiveLocalRun {
                                 session: next_session,
                                 server_id: server_id.clone(),
+                                cwd: PathBuf::from(&next_req.cwd),
                             },
                         );
                     }
@@ -3656,8 +3777,9 @@ async fn handle_respond_local_permission(
         return run_owner_mismatch_response(&run_id);
     }
     let (behavior, scope) = match req.decision.as_str() {
+        "allow_workspace" => ("allow", Some("workspace".to_string())),
         "allow_always" => ("allow", Some("session".to_string())),
-        "allow" | "allow_once" => ("allow", Some("once".to_string())),
+        "allow" | "allow_once" | "approve_once" => ("allow", Some("once".to_string())),
         _ => ("deny", None),
     };
     let resolved = entry
@@ -4917,6 +5039,8 @@ struct WorktreeCreateRequest {
     thread_id: String,
     #[serde(default)]
     base_ref: Option<String>,
+    #[serde(default, alias = "carry_changes")]
+    carry_changes: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -5066,7 +5190,7 @@ async fn handle_harness_registry(State(state): State<Arc<IpcAppState>>) -> Respo
             Json(serde_json::json!({
                 "updatedAt": Utc::now().to_rfc3339(),
                 "source": "edge-registry",
-                "l1Engines": ["claude", "codex", "pi"],
+                "l1Engines": ["zeroclaw", "claude", "codex", "pi"],
                 "acpAgents": acp_agents,
                 "agents": agents,
                 "installedCount": installed_count,
@@ -5154,7 +5278,10 @@ async fn handle_grant_trusted_folder(
         req.label,
         req.granted_by.unwrap_or_else(|| "ipc".to_string()),
     ) {
-        Ok(entry) => (StatusCode::CREATED, Json(entry)).into_response(),
+        Ok(entry) => {
+            state.emit_runtime_config_changed("folder_trust");
+            (StatusCode::CREATED, Json(entry)).into_response()
+        }
         Err(err) => phase1_edge_error_response(err),
     }
 }
@@ -5164,7 +5291,12 @@ async fn handle_revoke_trusted_folder(
     Json(req): Json<TrustFolderRevokeRequest>,
 ) -> Response {
     match state.folder_trust.revoke(std::path::Path::new(&req.path)) {
-        Ok(revoked) => Json(serde_json::json!({ "revoked": revoked })).into_response(),
+        Ok(revoked) => {
+            if revoked {
+                state.emit_runtime_config_changed("folder_trust");
+            }
+            Json(serde_json::json!({ "revoked": revoked })).into_response()
+        }
         Err(err) => phase1_edge_error_response(err),
     }
 }
@@ -5202,10 +5334,14 @@ async fn handle_worktree_create(
         return phase1_edge_error_response(err);
     }
     let allowed_roots = state.task_executor.get_allowed_roots().await;
-    match WorktreeManager::create_thread(
+    let opts = crate::worktree::WorktreeCreateOptions {
+        carry_changes: req.carry_changes,
+    };
+    match WorktreeManager::create_thread_with_options(
         std::path::Path::new(&req.repo_root),
         &req.thread_id,
         req.base_ref.as_deref(),
+        opts,
         &allowed_roots,
     )
     .await
@@ -5245,23 +5381,193 @@ async fn handle_worktree_diff(
     }
 }
 
+async fn build_worktree_removal_gate(state: &IpcAppState) -> crate::worktree::WorktreeRemovalGate {
+    let active_run_cwds: Vec<PathBuf> = state
+        .active_runs
+        .lock()
+        .await
+        .values()
+        .map(|r| r.cwd.clone())
+        .collect();
+    let active_pty_cwds: Vec<PathBuf> = state
+        .pty_manager
+        .list_sessions()
+        .into_iter()
+        .filter(|s| s.alive)
+        .map(|s| s.cwd)
+        .collect();
+    crate::worktree::WorktreeRemovalGate {
+        active_run_cwds,
+        active_pty_cwds,
+    }
+}
+
 async fn handle_worktree_cleanup(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<WorktreeCleanupRequest>,
 ) -> Response {
     let allowed_roots = state.task_executor.get_allowed_roots().await;
-    match WorktreeManager::cleanup_thread(
+    let gate = build_worktree_removal_gate(&state).await;
+    match WorktreeManager::cleanup_thread_with_gate(
         std::path::Path::new(&req.repo_root),
         &req.thread_id,
         req.force,
         req.delete_branch,
         &allowed_roots,
+        Some(&gate),
     )
     .await
     {
         Ok(summary) => Json(summary).into_response(),
         Err(err) => phase1_edge_error_response(err),
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorktreeRepoRequest {
+    repo_root: String,
+}
+
+async fn handle_worktree_scan(
+    State(state): State<Arc<IpcAppState>>,
+    Json(req): Json<WorktreeRepoRequest>,
+) -> Response {
+    let allowed_roots = state.task_executor.get_allowed_roots().await;
+    let gate = build_worktree_removal_gate(&state).await;
+    match WorktreeManager::scan_worktrees_health(
+        std::path::Path::new(&req.repo_root),
+        &allowed_roots,
+        Some(&gate),
+    )
+    .await
+    {
+        Ok(report) => Json(report).into_response(),
+        Err(err) => phase1_edge_error_response(err),
+    }
+}
+
+async fn handle_worktree_prune_orphans(
+    State(state): State<Arc<IpcAppState>>,
+    Json(req): Json<WorktreeRepoRequest>,
+) -> Response {
+    let allowed_roots = state.task_executor.get_allowed_roots().await;
+    let gate = build_worktree_removal_gate(&state).await;
+    match WorktreeManager::prune_orphan_worktrees(
+        std::path::Path::new(&req.repo_root),
+        &allowed_roots,
+        Some(&gate),
+    )
+    .await
+    {
+        Ok(res) => Json(res).into_response(),
+        Err(err) => phase1_edge_error_response(err),
+    }
+}
+
+async fn handle_list_permission_rules(State(state): State<Arc<IpcAppState>>) -> Response {
+    let rules = state
+        .permission_rules_store()
+        .map(|s| s.list(None))
+        .unwrap_or_default();
+    Json(serde_json::json!({ "rules": rules })).into_response()
+}
+
+async fn handle_add_permission_rule(
+    State(state): State<Arc<IpcAppState>>,
+    Json(req): Json<crate::permission_rules::AddPermissionRuleRequest>,
+) -> Response {
+    let Some(store) = state.permission_rules_store() else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "permission rules store unavailable" })),
+        )
+            .into_response();
+    };
+    match store.add(req) {
+        Ok(rule) => {
+            state.emit_runtime_config_changed("permission_rules");
+            (StatusCode::CREATED, Json(rule)).into_response()
+        }
+        Err(err) => phase1_edge_error_response(err),
+    }
+}
+
+async fn handle_revoke_permission_rule(
+    State(state): State<Arc<IpcAppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Some(store) = state.permission_rules_store() else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "permission rules store unavailable" })),
+        )
+            .into_response();
+    };
+    match store.revoke(&id) {
+        Ok(revoked) => {
+            if revoked {
+                state.emit_runtime_config_changed("permission_rules");
+            }
+            Json(serde_json::json!({ "revoked": revoked })).into_response()
+        }
+        Err(err) => phase1_edge_error_response(err),
+    }
+}
+
+async fn handle_get_network_proxy() -> Response {
+    let cfg = crate::network_proxy::active_network_proxy_config();
+    Json(cfg.redacted()).into_response()
+}
+
+async fn handle_put_network_proxy(
+    State(state): State<Arc<IpcAppState>>,
+    Json(cfg): Json<crate::network_proxy::NetworkProxyConfig>,
+) -> Response {
+    if let Err(err) = cfg.validate() {
+        return phase1_edge_error_response(err);
+    }
+    if let Some(ref dir) = state.data_dir
+        && let Err(err) = crate::network_proxy::save_network_proxy_config(dir, cfg.clone())
+    {
+        return phase1_edge_error_response(err);
+    }
+    crate::network_proxy::set_active_network_proxy_config(cfg.clone());
+    crate::tls::invalidate_http_client_cache();
+    let epoch = state.emit_runtime_config_changed("network_proxy");
+    Json(serde_json::json!({
+        "config": cfg.redacted(),
+        "configEpoch": epoch,
+    }))
+    .into_response()
+}
+
+async fn handle_inspect_effective_runtime(
+    State(state): State<Arc<IpcAppState>>,
+    Json(req): Json<crate::harness::runtime_inspector::InspectEffectiveRuntimeRequest>,
+) -> Response {
+    let trust_level = req
+        .cwd
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|p| {
+            state
+                .folder_trust
+                .check_access(std::path::Path::new(p), FolderTrustLevel::ReadOnly)
+                .ok()
+        })
+        .map(|e| e.trust_level);
+    let snap = crate::harness::runtime_inspector::inspect_effective_runtime(
+        &req,
+        trust_level,
+        state.current_config_epoch(),
+    );
+    Json(snap).into_response()
+}
+
+async fn handle_scan_import_candidates() -> Response {
+    let res = crate::discovery::scan_local_import_candidates().await;
+    Json(res).into_response()
 }
 
 async fn handle_pty_spawn(

@@ -1,11 +1,14 @@
 /**
  * FDBase NSH Desktop Entrypoint.
- * Wires native macOS/Desktop Window, Application Menu, dynamic System Tray (`onMenuOpen` lazy
- * build + native SF Symbols + pending approvals & recording state), `Application.on("reopen")`
+ * Wires native macOS/Desktop Window (`minSize: 760×560`, bounds/focus/mode/progress),
+ * `Scrollbar.setTheme`, Application Menu (`WORKBENCH_COMMANDS`), dynamic System Tray (`onMenuOpen`
+ * lazy build + native SF Symbols + top-3 pending approvals & recording state), `Application.on("reopen")`
  * Dock focus restore, `Alt+Space` GlobalShortcut, `fdb://` deep links, quit-guard for active
- * recordings, clean shutdown (`localServerStop` + `shutdown`), and zero-IPC `fdbase-native` session.
+ * recordings & runs, OS Notifications (`initDesktopNotifications`), clean shutdown
+ * (`localServerStop` + `shutdown`), and zero-IPC `fdbase-native` session.
  */
 import { cleanup, effect, mount, platform, UrlScheme } from "nsh";
+import { Scrollbar } from "nsh/base";
 import {
   Application,
   GlobalShortcut,
@@ -16,15 +19,22 @@ import {
   Window,
 } from "nsh/desktop";
 import trayIcon from "../assets/trayTemplate.png";
+import {
+  buildTrayApprovalMenuItems,
+  getWindowRunProgress,
+  initDesktopNotifications,
+  restoreAndFocusMainWindow,
+} from "./lib/desktopNotifications";
 import { resolvedLocale, t } from "./lib/i18n";
 import { nativeBridge } from "./lib/native";
-import { registerWorkbenchShortcuts } from "./lib/shortcuts";
+import { registerWorkbenchShortcuts, WORKBENCH_COMMANDS } from "./lib/shortcuts";
 import {
   activeRecording,
   activeServer,
   commandPaletteOpen,
   goBack,
   goForward,
+  hasActiveWorkForQuitGuard,
   initAppSession,
   localServerStatus,
   navigate,
@@ -35,6 +45,9 @@ import {
   quitConfirmOpen,
   recordingSeconds,
   requestNewItem,
+  setWindowBounds,
+  setWindowFocused,
+  setWindowMode,
   toggleInspector,
   toggleSidebarCollapsed,
   zenMode,
@@ -54,9 +67,12 @@ function handleDeepLink(rawUri: string): void {
 
 function focusMainWindow(): void {
   const mainWin = Window.get("main");
-  if (!mainWin) return;
-  mainWin.show();
-  mainWin.focus();
+  try {
+    mainWin?.show();
+  } catch {
+    // ignore in headless test environments
+  }
+  restoreAndFocusMainWindow();
 }
 
 function formatTrayDuration(seconds: number): string {
@@ -127,6 +143,7 @@ function buildTrayMenuItems(): MenuItem[] {
   const isRec = activeRecording();
   const phase = localServerStatus().phase;
   const isEn = resolvedLocale() === "en";
+  const approvalMenuItems = buildTrayApprovalMenuItems();
 
   const items: MenuItem[] = [
     {
@@ -149,6 +166,7 @@ function buildTrayMenuItems(): MenuItem[] {
         navigate("agent");
       },
     },
+    ...(approvalMenuItems.length > 0 ? approvalMenuItems.slice(1) : []),
     {
       label: isEn ? `Compute & Usage · ${phase}` : `算力与用量 · ${phase}`,
       symbol: "gauge.with.dots.needle.50percent",
@@ -206,14 +224,7 @@ function buildTrayMenuItems(): MenuItem[] {
     {
       label: t("menu.quit"),
       symbol: "power",
-      onSelect: () => {
-        if (activeRecording()) {
-          focusMainWindow();
-          quitConfirmOpen.set(true);
-        } else {
-          void shutdownAndQuit();
-        }
-      },
+      onSelect: handleQuitIntent,
     },
   ];
 
@@ -226,16 +237,40 @@ async function shutdownAndQuit(): Promise<void> {
   Application.quit();
 }
 
+function handleQuitIntent(): void {
+  if (hasActiveWorkForQuitGuard()) {
+    restoreAndFocusMainWindow();
+    quitConfirmOpen.set(true);
+  } else {
+    void shutdownAndQuit();
+  }
+}
+
 function setupDesktopIntegration(): () => void {
   const unbindShortcuts = registerWorkbenchShortcuts();
+  const stopNotifications = initDesktopNotifications();
 
   if (platform.idiom !== "desktop") {
-    return unbindShortcuts;
+    return () => {
+      stopNotifications();
+      unbindShortcuts();
+    };
   }
 
   void hydrateShowMenuBarIcon();
 
-  // Native macOS/Desktop Application Menu (re-runs reactively when locale changes)
+  // ZC-31: Unified native scrolling scrollbar theme across all ScrollViews (0 JS overhead).
+  try {
+    Scrollbar.setTheme({
+      mode: "scrolling",
+      minThumbLength: 48,
+      motion: { idle: 900, enter: 120, exit: 220 },
+    });
+  } catch {
+    // ignore in headless test environments
+  }
+
+  // Native macOS/Desktop Application Menu (re-runs reactively when locale/recording changes)
   effect(() => {
     const isRec = activeRecording();
     Menu.setApplicationMenu([
@@ -244,7 +279,11 @@ function setupDesktopIntegration(): () => void {
         submenu: [
           { role: "about" },
           { type: "separator" },
-          { label: t("menu.preferences"), shortcut: "mod+,", onSelect: () => navigate("settings") },
+          {
+            label: t("menu.preferences"),
+            shortcut: WORKBENCH_COMMANDS.openSettings.combo,
+            onSelect: () => navigate("settings"),
+          },
           { type: "separator" },
           { role: "hide" },
           { role: "hideOthers" },
@@ -252,28 +291,61 @@ function setupDesktopIntegration(): () => void {
           { type: "separator" },
           {
             label: t("menu.quit"),
-            shortcut: "mod+q",
-            onSelect: () => {
-              if (activeRecording()) quitConfirmOpen.set(true);
-              else void shutdownAndQuit();
-            },
+            shortcut: WORKBENCH_COMMANDS.quit.combo,
+            onSelect: handleQuitIntent,
           },
         ],
       },
       {
         label: t("menu.workspace"),
         submenu: [
-          { label: t("menu.new"), shortcut: "mod+n", onSelect: () => requestNewItem() },
-          { label: t("menu.commandPalette"), shortcut: "mod+k", onSelect: () => commandPaletteOpen.set(true) },
-          { label: t("menu.quickCapture"), shortcut: "alt+space", onSelect: () => quickCaptureOpen.set(true) },
+          {
+            label: t("menu.new"),
+            shortcut: WORKBENCH_COMMANDS.newItem.combo,
+            onSelect: () => requestNewItem(),
+          },
+          {
+            label: t("menu.commandPalette"),
+            shortcut: WORKBENCH_COMMANDS.commandPalette.combo,
+            onSelect: () => commandPaletteOpen.set(true),
+          },
+          {
+            label: t("menu.quickCapture"),
+            shortcut: WORKBENCH_COMMANDS.quickCapture.combo,
+            onSelect: () => quickCaptureOpen.set(true),
+          },
           { type: "separator" },
-          { label: t("nav.home"), shortcut: "mod+shift+h", onSelect: () => navigate("home") },
-          { label: t("menu.toggleSidebar"), shortcut: "mod+\\", onSelect: () => toggleSidebarCollapsed() },
-          { label: t("menu.toggleInspector"), shortcut: "mod+j", onSelect: () => toggleInspector() },
-          { label: t("menu.zenMode"), shortcut: "mod+shift+z", onSelect: () => zenMode.update((v) => !v) },
+          {
+            label: t("nav.home"),
+            shortcut: WORKBENCH_COMMANDS.navHome.combo,
+            onSelect: () => navigate("home"),
+          },
+          {
+            label: t("menu.toggleSidebar"),
+            shortcut: WORKBENCH_COMMANDS.toggleSidebar.combo,
+            onSelect: () => toggleSidebarCollapsed(),
+          },
+          {
+            label: t("menu.toggleInspector"),
+            shortcut: WORKBENCH_COMMANDS.toggleInspector.combo,
+            onSelect: () => toggleInspector(),
+          },
+          {
+            label: t("menu.zenMode"),
+            shortcut: WORKBENCH_COMMANDS.toggleZen.combo,
+            onSelect: () => zenMode.update((v) => !v),
+          },
           { type: "separator" },
-          { label: t("common.back"), shortcut: "mod+[", onSelect: goBack },
-          { label: t("common.forward"), shortcut: "mod+]", onSelect: goForward },
+          {
+            label: t("common.back"),
+            shortcut: WORKBENCH_COMMANDS.navBack.combo,
+            onSelect: goBack,
+          },
+          {
+            label: t("common.forward"),
+            shortcut: WORKBENCH_COMMANDS.navForward.combo,
+            onSelect: goForward,
+          },
         ],
       },
       {
@@ -298,7 +370,7 @@ function setupDesktopIntegration(): () => void {
     ]);
   });
 
-  // Dynamic Native System Tray with `onMenuOpen` lazy menu building + SF Symbols.
+  // Dynamic Native System Tray with `onMenuOpen` lazy menu building + SF Symbols + top-3 approvals.
   // Respects macOS-only `showMenuBarIcon` preference from Settings.
   const applyTrayState = (includeFullMenu: boolean) => {
     if (platform.os === "macos" && !showMenuBarIcon()) {
@@ -332,7 +404,7 @@ function setupDesktopIntegration(): () => void {
   });
 
   // Global Hotkey: Alt+Space opens Quick Capture
-  void GlobalShortcut.register("alt+space", () => {
+  void GlobalShortcut.register(WORKBENCH_COMMANDS.quickCapture.combo, () => {
     focusMainWindow();
     quickCaptureOpen.update((v) => !v);
   });
@@ -345,22 +417,16 @@ function setupDesktopIntegration(): () => void {
     focusMainWindow();
   });
 
-  // Quit request guard when audio recording is active
-  const stopQuit = Application.on("quitRequest", () => {
-    if (activeRecording()) {
-      focusMainWindow();
-      quitConfirmOpen.set(true);
-    } else {
-      void shutdownAndQuit();
-    }
-  });
+  // Quit request guard when audio recording or active runs are in flight
+  const stopQuit = Application.on("quitRequest", handleQuitIntent);
 
   return () => {
+    stopNotifications();
     unbindShortcuts();
     stopUrl();
     stopReopen();
     stopQuit();
-    GlobalShortcut.unregister("alt+space");
+    GlobalShortcut.unregister(WORKBENCH_COMMANDS.quickCapture.combo);
     Tray.set(null);
   };
 }
@@ -382,10 +448,14 @@ mount(() => (
     id="main"
     title="FDBase"
     defaultSize={{ width: 1360, height: 860 }}
-    minSize={{ width: 960, height: 620 }}
+    minSize={{ width: 760, height: 560 }}
     restoreBounds={true}
     smoothWheel={true}
     titleBar={{ style: "hidden", height: 46 }}
+    progress={getWindowRunProgress()}
+    onBoundsChange={({ bounds }) => setWindowBounds(bounds.size.width, bounds.size.height)}
+    onFocusChange={({ focused }) => setWindowFocused(focused)}
+    onModeChange={({ mode }) => setWindowMode(mode)}
   >
     <RootApp />
   </Window>

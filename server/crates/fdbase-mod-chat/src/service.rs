@@ -10,15 +10,14 @@ use fdbase_platform::memory::compaction::{
 use fdbase_proto::dto::approvals::{ApprovalSummary, CreateApprovalRequest};
 use fdbase_proto::dto::chat::{
     ChatStreamEvent, ConversationSummary, CreateConversationRequest, MessageView,
-    SendMessageRequest, UpdateConversationRequest,
+    SendMessageRequest, TruncateMessagesResponse, UpdateConversationRequest,
 };
-use fdbase_proto::dto::events::{AttentionDot, SystemEvent};
 use fdbase_proto::dto::ext::ToolExecutionOutput;
 use fdbase_proto::dto::kb::DocumentCitation;
 use fdbase_proto::{
     AppError, ConversationId, MessageId, MessageRole, MessageStatus, Principal, SpaceId,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -27,11 +26,9 @@ use crate::bridge::{
     ChatToolBridge,
 };
 use crate::domain::{
-    build_cancelled_metadata, build_completed_metadata, build_failed_metadata,
     build_suspended_metadata, clamp_message_limit, format_pending_approval_message,
     normalize_agent_color, normalize_agent_name, normalize_create_title, normalize_optional_str,
-    resolve_preview, resolve_updated_model_override, validate_message_content,
-    validate_updated_title,
+    resolve_updated_model_override, validate_message_content, validate_updated_title,
 };
 use crate::react::{self, ReactOutcome, ReactParams};
 use crate::repo::ChatRepo;
@@ -46,15 +43,18 @@ pub mod plan_work;
 pub mod plan_work_repo;
 #[path = "plan_work_service.rs"]
 mod plan_work_service;
+#[path = "service_finalize.rs"]
+mod service_finalize;
 #[path = "work_capsule.rs"]
 pub mod work_capsule;
+
+use service_finalize::build_standard_approval_message;
 
 pub use crate::domain::{
     ApprovalTrigger, ToolTraceStep, detect_approval_trigger, detect_tool_command, make_preview,
 };
-pub(crate) use crate::react::StreamDriveOutcome;
 #[cfg(test)]
-pub(crate) use crate::react::drive_llm_stream;
+pub(crate) use crate::react::{StreamDriveOutcome, drive_llm_stream};
 pub use plan_work::{
     ChatPlanVersion, MAX_PLAN_CONTENT_BYTES, MAX_PROPOSED_TASKS, PLAN_CONVERSATION_PREFIX,
     PLAN_TOOL_PROPOSE_START_WORK, PLAN_TOOL_SAVE_PLAN, PlanCommand, PlanStatus, PlanVersionLedger,
@@ -305,6 +305,67 @@ impl ChatService {
             .await
     }
 
+    /// Fetches a single message inside a conversation scoped to `principal.org_id`.
+    pub async fn get_message(
+        &self,
+        principal: &Principal,
+        conversation_id: ConversationId,
+        message_id: MessageId,
+    ) -> Result<MessageView, AppError> {
+        let _ = self.get_conversation(principal, conversation_id).await?;
+        self.repo
+            .get_message_in_conversation(principal.org_id, conversation_id, message_id)
+            .await
+    }
+
+    /// Returns the most recent user message in a conversation, if any.
+    pub async fn latest_user_message(
+        &self,
+        principal: &Principal,
+        conversation_id: ConversationId,
+    ) -> Result<Option<MessageView>, AppError> {
+        let _ = self.get_conversation(principal, conversation_id).await?;
+        self.repo
+            .find_last_user_message(principal.org_id, conversation_id)
+            .await
+    }
+
+    /// Safely truncates conversation history starting from `message_id`.
+    pub async fn truncate_history(
+        &self,
+        principal: &Principal,
+        conversation_id: ConversationId,
+        message_id: MessageId,
+        include_target: bool,
+    ) -> Result<TruncateMessagesResponse, AppError> {
+        let _ = self.get_conversation(principal, conversation_id).await?;
+        let anchor = self
+            .repo
+            .get_message_in_conversation(principal.org_id, conversation_id, message_id)
+            .await?;
+        let deleted_count = self
+            .repo
+            .truncate_messages_from(
+                principal.org_id,
+                conversation_id,
+                anchor.created_at,
+                message_id,
+                include_target,
+            )
+            .await?;
+        let latest = self
+            .repo
+            .refresh_conversation_preview(principal.org_id, conversation_id)
+            .await?;
+        Ok(TruncateMessagesResponse {
+            conversation_id,
+            target_message_id: message_id,
+            include_target,
+            deleted_count,
+            remaining_last_message_id: latest.map(|m| m.id),
+        })
+    }
+
     /// Persists a user message, creates a streaming assistant message, and either triggers a HITL
     /// approval gate or streams the LLM response with immediate `CancellationToken` responsiveness.
     #[allow(clippy::too_many_arguments)]
@@ -395,9 +456,6 @@ impl ChatService {
         }
 
         let parsed_tool = detect_tool_command(&req.content)?;
-        let effective_tools = self
-            .resolve_plan_mode_tools(principal, &conv, &req.content, tools)
-            .await;
 
         let citation_dtos: Vec<_> = citations.iter().map(|c| c.citation.clone()).collect();
         let user_metadata = if citation_dtos.is_empty() {
@@ -423,6 +481,111 @@ impl ChatService {
             )
             .await?;
 
+        self.run_assistant_turn_for_user_message(
+            principal,
+            &conv,
+            &user_msg.content,
+            parsed_tool,
+            &citations,
+            &citation_dtos,
+            req.provider_id,
+            req.model_override.as_deref(),
+            req.reasoning_effort.as_deref(),
+            cancel,
+            llm,
+            approvals,
+            events,
+            tools,
+            stream_tx,
+        )
+        .await
+    }
+
+    /// Regenerates the assistant reply for the latest user message without duplicating it.
+    #[allow(clippy::too_many_arguments)]
+    // reason: regeneration shares streaming bridges and optional model overrides with send_message_stream
+    pub async fn regenerate_last_message_stream(
+        &self,
+        principal: &Principal,
+        conversation_id: ConversationId,
+        provider_id: Option<fdbase_proto::ProviderId>,
+        model_override: Option<&str>,
+        reasoning_effort: Option<&str>,
+        cancel: CancellationToken,
+        llm: Arc<dyn ChatLlmBridge>,
+        approvals: Arc<dyn ChatApprovalBridge>,
+        events: Arc<dyn ChatEventBridge>,
+        tools: Option<Arc<dyn ChatToolBridge>>,
+        stream_tx: mpsc::Sender<ChatStreamEvent>,
+    ) -> Result<MessageView, AppError> {
+        let conv = self.get_conversation(principal, conversation_id).await?;
+        if let Some(pid) = provider_id {
+            self.repo
+                .ensure_provider_in_org(principal.org_id, pid)
+                .await?;
+        }
+        let last_user_msg = self
+            .repo
+            .find_last_user_message(principal.org_id, conversation_id)
+            .await?
+            .ok_or_else(|| {
+                AppError::BadRequest("conversation has no user message to regenerate from".into())
+            })?;
+        let _ = self
+            .repo
+            .truncate_messages_from(
+                principal.org_id,
+                conversation_id,
+                last_user_msg.created_at,
+                last_user_msg.id,
+                false,
+            )
+            .await?;
+        self.repo
+            .refresh_conversation_preview(principal.org_id, conversation_id)
+            .await?;
+        let parsed_tool = detect_tool_command(&last_user_msg.content)?;
+        self.run_assistant_turn_for_user_message(
+            principal,
+            &conv,
+            &last_user_msg.content,
+            parsed_tool,
+            &[],
+            &[],
+            provider_id,
+            model_override,
+            reasoning_effort,
+            cancel,
+            llm,
+            approvals,
+            events,
+            tools,
+            stream_tx,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    // reason: shared assistant turn pipeline for send_message_stream and regenerate_last_message_stream
+    async fn run_assistant_turn_for_user_message(
+        &self,
+        principal: &Principal,
+        conv: &ConversationSummary,
+        user_content: &str,
+        parsed_tool: Option<fdbase_proto::dto::ext::ToolInvocation>,
+        citations: &[ChatCitationContext],
+        citation_dtos: &[DocumentCitation],
+        req_provider_id: Option<fdbase_proto::ProviderId>,
+        req_model_override: Option<&str>,
+        req_reasoning_effort: Option<&str>,
+        cancel: CancellationToken,
+        llm: Arc<dyn ChatLlmBridge>,
+        approvals: Arc<dyn ChatApprovalBridge>,
+        events: Arc<dyn ChatEventBridge>,
+        tools: Option<Arc<dyn ChatToolBridge>>,
+        stream_tx: mpsc::Sender<ChatStreamEvent>,
+    ) -> Result<MessageView, AppError> {
+        let conversation_id = conv.id;
         let assistant_msg = self
             .repo
             .insert_message(
@@ -439,15 +602,13 @@ impl ChatService {
                 json!({}),
             )
             .await?;
-
         let _ = stream_tx
             .send(ChatStreamEvent::MessageStarted {
                 message_id: assistant_msg.id,
                 conversation_id,
             })
             .await;
-
-        if let Some(trigger) = detect_approval_trigger(&req.content) {
+        if let Some(trigger) = detect_approval_trigger(user_content) {
             let approval_req = CreateApprovalRequest {
                 space_id: conv.space_id,
                 conversation_id: Some(conv.id),
@@ -461,10 +622,10 @@ impl ChatService {
             return self
                 .finalize_approval_gate(
                     principal,
-                    &conv,
+                    conv,
                     assistant_msg.id,
                     approval_req,
-                    |approval| build_standard_approval_message(approval, &citation_dtos),
+                    |approval| build_standard_approval_message(approval, citation_dtos),
                     &[],
                     approvals,
                     events,
@@ -472,23 +633,24 @@ impl ChatService {
                 )
                 .await;
         }
-
+        let effective_tools = self
+            .resolve_plan_mode_tools(principal, conv, user_content, tools)
+            .await;
         let params = ReactParams {
             repo: &self.repo,
             principal,
-            conv: &conv,
+            conv,
             assistant_msg_id: assistant_msg.id,
-            citations: &citations,
-            provider_id: req.provider_id.or(conv.provider_id),
-            model_override: normalize_optional_str(req.model_override.as_deref())
+            citations,
+            provider_id: req_provider_id.or(conv.provider_id),
+            model_override: normalize_optional_str(req_model_override)
                 .or(conv.model_override.as_deref()),
-            reasoning_effort: normalize_optional_str(req.reasoning_effort.as_deref()),
+            reasoning_effort: normalize_optional_str(req_reasoning_effort),
             cancel: &cancel,
             llm: &llm,
             tools: effective_tools.as_ref(),
             stream_tx: &stream_tx,
         };
-
         let react_outcome = if let Some(invocation) = parsed_tool {
             match react::run_explicit_tool_command(params, invocation).await {
                 Ok(outcome) => outcome,
@@ -507,15 +669,14 @@ impl ChatService {
                 ChatEngine::React => react::run_react_loop(params).await?,
             }
         };
-
         match react_outcome {
             ReactOutcome::Stream(outcome, tool_outputs, tool_trace) => {
                 self.finalize_stream_outcome(
                     principal,
                     conversation_id,
                     assistant_msg.id,
-                    &user_msg.content,
-                    &citation_dtos,
+                    user_content,
+                    citation_dtos,
                     &tool_outputs,
                     &tool_trace,
                     outcome,
@@ -534,7 +695,7 @@ impl ChatService {
                     ));
                     self.finalize_approval_gate(
                         principal,
-                        &conv,
+                        conv,
                         assistant_msg.id,
                         susp.approval_req,
                         |approval| {
@@ -543,7 +704,7 @@ impl ChatService {
                                 approval,
                                 &susp.descriptor,
                                 &call,
-                                &citation_dtos,
+                                citation_dtos,
                                 &susp.tool_outputs,
                                 &trace_with_pending,
                             );
@@ -559,10 +720,10 @@ impl ChatService {
                 None => {
                     self.finalize_approval_gate(
                         principal,
-                        &conv,
+                        conv,
                         assistant_msg.id,
                         susp.approval_req,
-                        |approval| build_standard_approval_message(approval, &citation_dtos),
+                        |approval| build_standard_approval_message(approval, citation_dtos),
                         &[],
                         approvals,
                         events,
@@ -626,249 +787,6 @@ impl ChatService {
             }
         }
     }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn finalize_approval_gate<F>(
-        &self,
-        principal: &Principal,
-        conv: &ConversationSummary,
-        assistant_msg_id: MessageId,
-        approval_req: CreateApprovalRequest,
-        build_message: F,
-        failure_trace: &[ToolTraceStep],
-        approvals: Arc<dyn ChatApprovalBridge>,
-        events: Arc<dyn ChatEventBridge>,
-        stream_tx: &mpsc::Sender<ChatStreamEvent>,
-    ) -> Result<MessageView, AppError>
-    where
-        F: FnOnce(&ApprovalSummary) -> (String, Value),
-    {
-        let approval = match approvals.request_approval(principal, approval_req).await {
-            Ok(summary) => summary,
-            Err(err) => {
-                self.fail_assistant_message(
-                    principal,
-                    assistant_msg_id,
-                    &err,
-                    failure_trace,
-                    stream_tx,
-                )
-                .await;
-                return Err(err);
-            }
-        };
-
-        let (assistant_text, metadata) = build_message(&approval);
-        let finalized = self
-            .repo
-            .finalize_assistant_message(
-                assistant_msg_id,
-                principal.org_id,
-                &assistant_text,
-                Some(approval.id),
-                MessageStatus::Completed,
-                metadata,
-            )
-            .await?;
-
-        let preview = make_preview(&assistant_text);
-        self.repo
-            .touch_conversation_preview(conv.id, principal.org_id, &preview, finalized.created_at)
-            .await?;
-
-        let _ = stream_tx
-            .send(ChatStreamEvent::ApprovalRequired { approval })
-            .await;
-        let _ = stream_tx
-            .send(ChatStreamEvent::Completed {
-                message: finalized.clone(),
-                usage: None,
-            })
-            .await;
-        self.emit_conversation_updated(principal, conv.id, AttentionDot::PendingApproval, &events)
-            .await;
-
-        Ok(finalized)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn finalize_stream_outcome(
-        &self,
-        principal: &Principal,
-        conversation_id: ConversationId,
-        assistant_msg_id: MessageId,
-        user_content: &str,
-        citation_dtos: &[DocumentCitation],
-        tool_outputs: &[ToolExecutionOutput],
-        tool_trace: &[ToolTraceStep],
-        outcome: StreamDriveOutcome,
-        events: Arc<dyn ChatEventBridge>,
-        stream_tx: &mpsc::Sender<ChatStreamEvent>,
-    ) -> Result<MessageView, AppError> {
-        let (status, content, metadata, attention_dot, usage_opt, err_to_return) = match outcome {
-            StreamDriveOutcome::Completed {
-                content,
-                thinking,
-                thinking_elapsed_ms,
-                usage,
-            } => {
-                let token_usage = usage.to_token_usage();
-                let metadata = build_completed_metadata(
-                    &usage,
-                    &token_usage,
-                    &thinking,
-                    thinking_elapsed_ms,
-                    citation_dtos,
-                    tool_outputs,
-                    tool_trace,
-                );
-                (
-                    MessageStatus::Completed,
-                    content,
-                    metadata,
-                    AttentionDot::Unread,
-                    Some(token_usage),
-                    None,
-                )
-            }
-            StreamDriveOutcome::Cancelled { partial_content } => (
-                MessageStatus::Cancelled,
-                partial_content,
-                build_cancelled_metadata(citation_dtos, tool_outputs, tool_trace),
-                AttentionDot::None,
-                None,
-                None,
-            ),
-            StreamDriveOutcome::Failed {
-                partial_content,
-                error,
-            } => (
-                MessageStatus::Failed,
-                partial_content,
-                build_failed_metadata(&error, tool_trace),
-                AttentionDot::Failed,
-                None,
-                Some(error),
-            ),
-        };
-
-        if let Some(error) = err_to_return {
-            let _ = self
-                .repo
-                .finalize_assistant_message(
-                    assistant_msg_id,
-                    principal.org_id,
-                    &content,
-                    None,
-                    status,
-                    metadata,
-                )
-                .await;
-            let _ = stream_tx
-                .send(ChatStreamEvent::Error {
-                    code: error.error_code().to_string(),
-                    message: error.to_string(),
-                })
-                .await;
-            self.emit_conversation_updated(principal, conversation_id, attention_dot, &events)
-                .await;
-            return Err(error);
-        }
-
-        let finalized = self
-            .repo
-            .finalize_assistant_message(
-                assistant_msg_id,
-                principal.org_id,
-                &content,
-                None,
-                status,
-                metadata,
-            )
-            .await?;
-        let preview = resolve_preview(&content, user_content);
-        self.repo
-            .touch_conversation_preview(
-                conversation_id,
-                principal.org_id,
-                &preview,
-                finalized.created_at,
-            )
-            .await?;
-
-        let event = if status == MessageStatus::Cancelled {
-            ChatStreamEvent::Cancelled
-        } else {
-            ChatStreamEvent::Completed {
-                message: finalized.clone(),
-                usage: usage_opt,
-            }
-        };
-        let _ = stream_tx.send(event).await;
-        self.emit_conversation_updated(principal, conversation_id, attention_dot, &events)
-            .await;
-        Ok(finalized)
-    }
-
-    async fn fail_assistant_message(
-        &self,
-        principal: &Principal,
-        assistant_msg_id: MessageId,
-        err: &AppError,
-        tool_trace: &[ToolTraceStep],
-        stream_tx: &mpsc::Sender<ChatStreamEvent>,
-    ) {
-        let metadata = build_failed_metadata(err, tool_trace);
-        let _ = self
-            .repo
-            .finalize_assistant_message(
-                assistant_msg_id,
-                principal.org_id,
-                "",
-                None,
-                MessageStatus::Failed,
-                metadata,
-            )
-            .await;
-        let _ = stream_tx
-            .send(ChatStreamEvent::Error {
-                code: err.error_code().to_string(),
-                message: err.to_string(),
-            })
-            .await;
-    }
-
-    async fn emit_conversation_updated(
-        &self,
-        principal: &Principal,
-        conversation_id: ConversationId,
-        attention_dot: AttentionDot,
-        events: &Arc<dyn ChatEventBridge>,
-    ) {
-        if let Ok(updated_conv) = self.get_conversation(principal, conversation_id).await {
-            events.emit(SystemEvent::ConversationUpdated {
-                conversation: updated_conv,
-                attention_dot,
-            });
-        }
-    }
-}
-
-fn build_standard_approval_message(
-    approval: &ApprovalSummary,
-    citation_dtos: &[DocumentCitation],
-) -> (String, Value) {
-    let mut metadata = json!({
-        "approval_id": approval.id,
-        "action_kind": approval.action_kind,
-        "risk_level": approval.risk_level,
-    });
-    if !citation_dtos.is_empty()
-        && let Some(obj) = metadata.as_object_mut()
-    {
-        obj.insert("citations".to_string(), json!(citation_dtos));
-    }
-    (format!("Approval required: {}", approval.title), metadata)
 }
 
 #[cfg(test)]

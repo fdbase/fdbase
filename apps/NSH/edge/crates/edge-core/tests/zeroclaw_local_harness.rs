@@ -442,6 +442,9 @@ async fn end_to_end_zeroclaw_session_runs_readonly_and_hitl_allow_and_deny_with_
         own_memory_mode: edge_core::harness::own_memory::OwnMemoryMode::default(),
         strict_setting_sources: false,
         memory_hub_mcp: None,
+        reasoning_effort: None,
+        plan_mode: false,
+        permission_mode: Default::default(),
         timeout_ms: Some(15_000),
     };
 
@@ -724,6 +727,9 @@ async fn zeroclaw_engine_repairs_xml_tool_calls_and_caches_session_approval() {
         own_memory_mode: edge_core::harness::own_memory::OwnMemoryMode::default(),
         strict_setting_sources: false,
         memory_hub_mcp: None,
+        reasoning_effort: None,
+        plan_mode: false,
+        permission_mode: Default::default(),
         timeout_ms: Some(15_000),
     };
 
@@ -904,6 +910,9 @@ async fn space_memory_hub_injects_frozen_opening_memory_on_first_turn() {
         own_memory_mode: edge_core::harness::own_memory::OwnMemoryMode::default(),
         strict_setting_sources: false,
         memory_hub_mcp: None,
+        reasoning_effort: None,
+        plan_mode: false,
+        permission_mode: Default::default(),
         timeout_ms: Some(15_000),
     };
 
@@ -1018,6 +1027,7 @@ async fn space_memory_hub_emits_incremental_warm_patch_without_mutating_frozen_s
         summarize_timeout_ms: None,
         billing_mode: "server_proxy",
         pinned_spki_sha256: None,
+        reasoning_effort: None,
     };
     let provider: Arc<dyn AgentModelProvider> =
         Arc::new(EdgeHttpModelProvider::new(llm_cfg).unwrap());
@@ -1237,6 +1247,9 @@ async fn space_memory_hub_degrades_smoothly_on_401_503_and_offline_network() {
             own_memory_mode: edge_core::harness::own_memory::OwnMemoryMode::default(),
             strict_setting_sources: false,
             memory_hub_mcp: None,
+            reasoning_effort: None,
+            plan_mode: false,
+            permission_mode: Default::default(),
             timeout_ms: Some(15_000),
         };
 
@@ -1339,6 +1352,7 @@ async fn edge_http_model_provider_summarize_succeeds_and_falls_back_gracefully_o
         summarize_timeout_ms: Some(5_000),
         billing_mode: "server_proxy",
         pinned_spki_sha256: None,
+        reasoning_effort: None,
     })
     .unwrap();
     let summary = ok_provider
@@ -1375,6 +1389,7 @@ async fn edge_http_model_provider_summarize_succeeds_and_falls_back_gracefully_o
         summarize_timeout_ms: Some(2_000),
         billing_mode: "server_proxy",
         pinned_spki_sha256: None,
+        reasoning_effort: None,
     })
     .unwrap();
     let err_fallback = err_provider
@@ -1397,6 +1412,7 @@ async fn edge_http_model_provider_summarize_succeeds_and_falls_back_gracefully_o
         summarize_timeout_ms: Some(120),
         billing_mode: "server_proxy",
         pinned_spki_sha256: None,
+        reasoning_effort: None,
     })
     .unwrap();
     let started = std::time::Instant::now();
@@ -1412,6 +1428,230 @@ async fn edge_http_model_provider_summarize_succeeds_and_falls_back_gracefully_o
     assert!(
         started.elapsed() < Duration::from_millis(500),
         "summarize timeout must trigger promptly"
+    );
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn space_memory_hub_resolves_via_mcp_bridge_and_sends_hot_tier_and_since_rev() {
+    use axum::extract::Query;
+    use axum::http::HeaderMap;
+    use axum::routing::get;
+    use edge_core::harness::own_memory::MemoryHubMcpBridgeConfig;
+    use edge_core::harness::zeroclaw_local::{SpaceMemoryConfig, SpaceMemoryHubProvider};
+    use fdbase_agent_zeroclaw::AgentMemoryProvider;
+    use tokio::sync::Mutex;
+
+    let dir = tempdir().unwrap();
+    let ws = dir.path().join("mcp-bridge-ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let sentinel_file = ws.join("CLAUDE.md");
+    std::fs::write(&sentinel_file, "# Do Not Mutate\n").unwrap();
+
+    let captured_queries = Arc::new(Mutex::new(Vec::<HashMap<String, String>>::new()));
+    let captured_auth = Arc::new(Mutex::new(None::<String>));
+    let captured_llm_bodies = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+
+    let remote_entries = Arc::new(Mutex::new(vec![
+        serde_json::json!({
+            "id": "11111111-1111-1111-1111-111111111111",
+            "kind": "decision",
+            "tier": "hot_index",
+            "version_rev": 10,
+            "content": "Hot-tier rule via MCP bridge: zero host mutation.",
+            "updated_at": "2026-06-01T10:00:00Z"
+        }),
+        serde_json::json!({
+            "id": "33333333-3333-3333-3333-333333333333",
+            "kind": "fact",
+            "tier": "cold_note",
+            "version_rev": 10,
+            "content": "Cold-tier archive note should stay out of hot opening.",
+            "updated_at": "2026-06-01T10:00:00Z"
+        }),
+    ]));
+
+    let q_clone = captured_queries.clone();
+    let auth_clone = captured_auth.clone();
+    let entries_clone = remote_entries.clone();
+    let bodies_clone = captured_llm_bodies.clone();
+
+    let app = Router::new()
+        .route(
+            "/api/v1/spaces/{space_id}/memory",
+            get(
+                move |headers: HeaderMap, Query(params): Query<HashMap<String, String>>| {
+                    let q_slot = q_clone.clone();
+                    let auth_slot = auth_clone.clone();
+                    let entries = entries_clone.clone();
+                    async move {
+                        q_slot.lock().await.push(params);
+                        let auth = headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        *auth_slot.lock().await = auth;
+                        let list = entries.lock().await.clone();
+                        let max_rev = list
+                            .iter()
+                            .filter_map(|e| e["version_rev"].as_i64())
+                            .max()
+                            .unwrap_or(1);
+                        (
+                            [(
+                                axum::http::header::HeaderName::from_static("x-memory-rev"),
+                                max_rev.to_string(),
+                            )],
+                            axum::Json(list),
+                        )
+                    }
+                },
+            ),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                let bodies = bodies_clone.clone();
+                async move {
+                    bodies.lock().await.push(body);
+                    axum::Json(serde_json::json!({
+                        "choices": [{
+                            "message": { "role": "assistant", "content": "MCP bridge memory ready." },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": { "prompt_tokens": 12, "completion_tokens": 4 }
+                    }))
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    // 1. Verify end-to-end harness session resolves SpaceMemoryHubProvider solely from
+    //    `memory_hub_mcp` (no FDBASE_SERVER_URL/FDBASE_TOKEN/FDBASE_SPACE_ID in env).
+    let mut env = HashMap::new();
+    env.insert(
+        "FDBASE_LLM_BASE_URL".to_string(),
+        format!("http://{addr}/v1"),
+    );
+    env.insert("FDBASE_LLM_API_KEY".to_string(), "mock-key".to_string());
+
+    let req = LocalHarnessRunRequest {
+        run_id: "run-zc-mcp-bridge".to_string(),
+        server_id: Some("srv-mcp".to_string()),
+        conversation_id: Some("conv-mcp".to_string()),
+        lease_epoch: None,
+        external_message_id: None,
+        engine: "zeroclaw".to_string(),
+        prompt: "Confirm memory bridge".to_string(),
+        cwd: ws.to_string_lossy().to_string(),
+        model: Some("mock-mcp".to_string()),
+        external_session_id: Some("sess-mcp-1".to_string()),
+        args: vec![],
+        env,
+        mcp_servers: vec![],
+        billing_mode: None,
+        allow_personal_cli_opt_in: false,
+        own_memory_mode: edge_core::harness::own_memory::OwnMemoryMode::default(),
+        strict_setting_sources: false,
+        memory_hub_mcp: Some(MemoryHubMcpBridgeConfig {
+            endpoint_url: format!("http://{addr}/api/v1/mcp/memory"),
+            bearer_token: Some("mcp-bridge-tok".to_string()),
+            space_id: "00000000-0000-0000-0000-000000000002".to_string(),
+        }),
+        reasoning_effort: None,
+        plan_mode: false,
+        permission_mode: Default::default(),
+        timeout_ms: Some(15_000),
+    };
+
+    let (ev_tx, mut ev_rx) = mpsc::channel::<LocalHarnessEvent>(64);
+    let session = start_harness_session(req, &[PathBuf::from(&ws)], ev_tx)
+        .await
+        .unwrap();
+    let mut saw_done = false;
+    while let Some(ev) = tokio::time::timeout(Duration::from_secs(10), ev_rx.recv())
+        .await
+        .expect("event stream must not hang")
+    {
+        if matches!(ev.payload, LocalHarnessEventPayload::Done { .. }) {
+            saw_done = true;
+            break;
+        }
+    }
+    session.wait_for_exit().await;
+    assert!(saw_done);
+    assert_eq!(
+        captured_auth.lock().await.as_deref(),
+        Some("Bearer mcp-bridge-tok")
+    );
+    let sys_prompt = captured_llm_bodies.lock().await[0]["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(sys_prompt.contains("Hot-tier rule via MCP bridge: zero host mutation."));
+    assert!(!sys_prompt.contains("Cold-tier archive note should stay out of hot opening."));
+
+    // 2. Verify provider sends `tier=hot_index` on opening and `?since=10` on warm_patch.
+    captured_queries.lock().await.clear();
+    let provider = SpaceMemoryHubProvider::new(SpaceMemoryConfig {
+        server_url: format!("http://{addr}"),
+        auth_token: "mcp-bridge-tok".to_string(),
+        space_id: "00000000-0000-0000-0000-000000000002".to_string(),
+        limit: 50,
+        timeout_ms: 5_000,
+        pinned_spki_sha256: None,
+    })
+    .unwrap();
+
+    let opening = provider
+        .opening_memory("sess-rev")
+        .await
+        .unwrap()
+        .expect("hot-tier opening block");
+    assert_eq!(opening.revision, 10);
+    assert_eq!(provider.session_revision("sess-rev").await, 10);
+
+    // Remote Space gains a new hot-tier memory at rev 11.
+    remote_entries.lock().await.push(serde_json::json!({
+        "id": "22222222-2222-2222-2222-222222222222",
+        "kind": "preference",
+        "tier": "hot_index",
+        "version_rev": 11,
+        "content": "Next-turn hot rule recalled via ?since=10.",
+        "updated_at": "2026-06-01T10:05:00Z"
+    }));
+
+    let patch = provider
+        .warm_patch("sess-rev", opening.revision)
+        .await
+        .unwrap()
+        .expect("incremental warm_patch");
+    assert_eq!(patch.revision, 11);
+    assert_eq!(provider.session_revision("sess-rev").await, 11);
+    assert!(
+        patch
+            .content
+            .contains("Next-turn hot rule recalled via ?since=10.")
+    );
+    assert!(!patch.content.contains("Hot-tier rule via MCP bridge"));
+
+    let qs = captured_queries.lock().await;
+    assert_eq!(qs.len(), 2);
+    assert_eq!(qs[0].get("tier").map(String::as_str), Some("hot_index"));
+    assert!(!qs[0].contains_key("since"));
+    assert_eq!(qs[1].get("tier").map(String::as_str), Some("hot_index"));
+    assert_eq!(qs[1].get("since").map(String::as_str), Some("10"));
+
+    // Redline 5: workspace CLAUDE.md remains completely untouched.
+    assert_eq!(
+        std::fs::read_to_string(&sentinel_file).unwrap(),
+        "# Do Not Mutate\n"
     );
 
     server_handle.abort();

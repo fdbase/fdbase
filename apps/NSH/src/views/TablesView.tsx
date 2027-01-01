@@ -7,16 +7,17 @@
  * - Real inline quick-edit strip for selected grid row + Kanban one-click status movement
  * - Full-width virtualized `DataTable` (`grow` columns, `40px` rows) + Row-as-Page `ToneSheet` (`RichEditor`)
  */
-import { cleanup, Clipboard, computed, effect, type JSX, Scroll, signal, Storage, Text, View } from "nsh";
+import { cleanup, Clipboard, computed, effect, type JSX, type KeyEvent, Scroll, signal, Storage, Text, View } from "nsh";
 import {
   Button,
   CodeBlockHighlight,
   createRichEditor,
   DataTable,
   type DataTableColumn,
+  type DataTableRef,
   type DataTableSelection,
   type DataTableSort,
-  RichEditor,
+  type DataTableSortDirection,
   type RichEditorSession,
   RichLink,
   type SelectItem,
@@ -27,6 +28,7 @@ import { apiClient } from "../lib/api";
 import {
   activeRouteParams,
   activeSpaceId,
+  currentUser,
   dataRefreshTick,
   navigate,
   newItemRequest,
@@ -55,7 +57,6 @@ import {
   ToneInput,
   ToneSegmented,
   type ToneSegmentedItem,
-  ToneSheet,
   ToneTooltip,
 } from "../ui";
 import { resolvedBcp47, t } from "../lib/i18n";
@@ -67,8 +68,67 @@ import {
   WorkspacePageChrome,
 } from "./workspace/chrome/WorkspacePageChrome";
 import { StyledSelect } from "./workspace/StyledSelect";
+import {
+  HiddenColumnsPopover,
+  TableColumnHeaderCell,
+} from "./tables/TableColumnHeaderMenu";
 import { TableDashboardView } from "./tables/TableDashboardView";
 import {
+  buildFieldOptionsJson,
+  evaluateFormulaExpression,
+  evaluateRollupValue,
+  type ExtendedFieldKind,
+  type ExtendedFieldMeta,
+  extendedFieldTypeSelectItems,
+  extractExtendedFieldMetaFromOptions,
+  isReadOnlyFieldKind,
+  resolveExtendedFieldKind,
+  type RollupAggregateOp,
+  type SpaceMemberOption,
+  toServerCompatibleFieldType,
+} from "./tables/TableFieldWidgets";
+import {
+  type ExtendedTableSavedView,
+  groupRecordsByConfig,
+  normalizeExtendedSavedView,
+  TableFilterSortBar,
+  toggleGroupCollapsed,
+} from "./tables/TableFilterSortBar";
+import {
+  computeTsvPastePatches,
+  type GridCellRange,
+  parseTsvClipboard,
+  serializeCellsToTsv,
+  TableGridCellEditor,
+} from "./tables/TableGridCellEditor";
+import { TableInlineNewRowFooter } from "./tables/TableInlineCell";
+import {
+  applyFrozenColumnOrder,
+  buildInlineNewRowCells,
+  canHideColumn,
+  clampCellCoord,
+  frozenColumnsStorageKey,
+  getVisibleFields,
+  type GridCellCoord,
+  hiddenColumnsStorageKey,
+  isPrintableDirectTypeKey,
+  moveGridCellFocus,
+  normalizeRowPageMode,
+  parseInlineCellInput,
+  propertyOrderStorageKey,
+  rawCellToEditableText,
+  restoreAllHiddenColumns,
+  type RowPageOpenMode,
+  rowPageModeStorageKey,
+  sanitizeHiddenColumnKeys,
+  shouldIgnoreKeyForIme,
+  tablesGridCopy,
+  toggleColumnVisibility,
+  toggleFrozenColumn,
+} from "./tables/tableGridHelpers";
+import { RowAsPageModal } from "./tables/RowAsPageModal";
+import {
+  applyAdvancedTableQuery,
   buildRecordMarkdownProjection,
   type ColumnAggregationSummary,
   computeTableAggregations,
@@ -81,8 +141,10 @@ import {
   parseTargetUri,
   type RelationLinkItem,
   slugifyFieldKey,
-  sortAndFilterRecords,
   stripMarkdownSummary,
+  type TableFilterGroup,
+  type TableGroupByConfig,
+  type TableSortRule,
   type TableStarterPreset,
 } from "./workspace/workspaceData";
 
@@ -102,17 +164,11 @@ const viewSegments = (): readonly ToneSegmentedItem<TablesWorkbenchViewMode>[] =
   { value: "dashboard", label: dashboardViewLabel(), testID: "tables-view-tab-dashboard" },
 ];
 
-const fieldTypeItems = (): SelectItem[] => [
-  { value: "text", title: t("tables.fieldType.text") },
-  { value: "number", title: t("tables.fieldType.number") },
-  { value: "boolean", title: t("tables.fieldType.boolean") },
-  { value: "date", title: t("tables.fieldType.date") },
-  { value: "select", title: t("tables.fieldType.select") },
-  { value: "multi_select", title: t("tables.fieldType.multi_select") },
-  { value: "url", title: t("tables.fieldType.url") },
-  { value: "email", title: t("tables.fieldType.email") },
-  { value: "relation", title: t("tables.fieldType.relation") },
-];
+const fieldTypeItems = (): SelectItem[] => extendedFieldTypeSelectItems();
+
+function fieldMetaStorageKey(spaceId: string, tableId: string): string {
+  return `fdbase.table.fieldMeta.${spaceId}.${tableId}`;
+}
 
 function formatAggNumber(n: number): string {
   if (!Number.isFinite(n)) return "0";
@@ -122,35 +178,6 @@ function formatAggNumber(n: number): string {
 
 function savedViewsStorageKey(spaceId: string, tableId: string): string {
   return `fdbase.table.savedViews.${spaceId}.${tableId}`;
-}
-
-function parseInlineCellInput(
-  field: TableField,
-  rawText: string,
-): string | number | boolean | string[] | null {
-  if (field.type === "number") {
-    const trimmed = rawText.trim();
-    if (trimmed === "") return null;
-    const parsed = Number(trimmed);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  if (field.type === "multi_select") {
-    return rawText
-      .split(/[,，]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-  }
-  if (field.type === "boolean") {
-    const low = rawText.trim().toLowerCase();
-    return low === "true" || low === "1" || low === "yes" || low === "是";
-  }
-  return rawText;
-}
-
-function rawCellToEditableText(raw: string | number | boolean | string[] | null | undefined): string {
-  if (raw === null || raw === undefined) return "";
-  if (Array.isArray(raw)) return raw.join(", ");
-  return String(raw);
 }
 
 function createRowBodySession(initialMarkdown: string): RichEditorSession {
@@ -170,98 +197,6 @@ function createRowBodySession(initialMarkdown: string): RichEditorSession {
       RichLink,
     ],
   });
-}
-
-function RowPropertyControl(props: {
-  field: TableField;
-  initialValue: string | number | boolean | string[] | null | undefined;
-  onValueChange: (key: string, value: string | number | boolean | string[] | null) => void;
-  onOpenRelation?: (link: RelationLinkItem) => void;
-}): JSX.Element {
-  const textValue = signal<string>(rawCellToEditableText(props.initialValue));
-  const boolValue = signal<boolean>(Boolean(props.initialValue));
-
-  if (props.field.type === "boolean") {
-    return (
-      <ToneButton
-        label={boolValue() ? t("common.yes") : t("common.no")}
-        variant="secondary"
-        size="sm"
-        selected={boolValue()}
-        onPress={() => {
-          const next = !boolValue();
-          boolValue.set(next);
-          props.onValueChange(props.field.key, next);
-        }}
-      />
-    );
-  }
-
-  if (props.field.type === "select" && (props.field.options?.length ?? 0) > 0) {
-    const items: SelectItem[] = [
-      { value: "__empty__", title: t("common.noneSelected") },
-      ...(props.field.options ?? []).map((opt) => ({ value: opt, title: opt })),
-    ];
-    return (
-      <StyledSelect
-        items={items}
-        value={textValue() || "__empty__"}
-        accessibilityLabel={props.field.name}
-        onChange={(value) => {
-          const next = !value || value === "__empty__" ? "" : value;
-          textValue.set(next);
-          props.onValueChange(props.field.key, next || null);
-        }}
-      />
-    );
-  }
-
-  if (props.field.type === "relation") {
-    const links = computed(() => parseRelationLinks(textValue()));
-    return (
-      <View class="gap-1.5">
-        <ToneInput
-          value={textValue()}
-          placeholder={t("tables.inlineRelationPlaceholder")}
-          accessibilityLabel={props.field.name}
-          onChange={(v) => {
-            textValue.set(v);
-            props.onValueChange(props.field.key, v);
-          }}
-        />
-        <If when={links().length > 0}>
-          <View class="flex-row flex-wrap gap-1.5">
-            <Each of={links()} key={(l, idx) => `${props.field.key}:${idx}:${l.raw}`}>
-              {(link, idx) => (
-                <Button
-                  testID={`tables-relation-chip-${props.field.key}-${idx()}`}
-                  accessibilityLabel={t("tables.relationOpenA11y", { label: link().label })}
-                  style={MOTION.press}
-                  class="flex-row items-center gap-1 px-2 py-0.5 rounded-[6px] bg-tint-field border border-border hover:bg-tint-strong active:scale-[0.97]"
-                  onPress={() => props.onOpenRelation?.(link())}
-                >
-                  <Text class="text-xs text-foreground">{link().label}</Text>
-                  <ToneIcon name="chevron-right" size={11} class="tint-ink-tertiary" />
-                </Button>
-              )}
-            </Each>
-          </View>
-        </If>
-      </View>
-    );
-  }
-
-  return (
-    <ToneInput
-      value={textValue()}
-      placeholder={t("tables.inputFieldPlaceholder", { name: props.field.name })}
-      accessibilityLabel={props.field.name}
-      onChange={(v) => {
-        textValue.set(v);
-        props.onValueChange(props.field.key, parseInlineCellInput(props.field, v));
-      }}
-    />
-  );
 }
 
 export interface TableCanvasProps {
@@ -306,12 +241,20 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
   const tableSelection = signal<DataTableSelection | null>(null);
   const columnWidths = signal<Record<string, number>>({});
 
-  // Saved Views (named views persisted per space + table)
-  const savedViews = signal<TableSavedView[]>([]);
+  // Saved Views (named views persisted per space + table with W21 advanced filter/sort/group)
+  const savedViews = signal<ExtendedTableSavedView[]>([]);
   const activeSavedViewId = signal<string | null>(null);
   const saveViewDialogOpen = signal<boolean>(false);
   const saveViewName = signal<string>("");
   const saveViewError = signal<string | null>(null);
+  const advancedFilterGroup = signal<TableFilterGroup | null>(null);
+  const advancedSorts = signal<TableSortRule[]>([]);
+  const groupByConfig = signal<TableGroupByConfig | null>(null);
+
+  // W20: Extended semantic field metadata, sibling table record cache & space members
+  const fieldMetaByKey = signal<Record<string, ExtendedFieldMeta>>({});
+  const relatedRecordsByTable = signal<Record<string, TableRecord[]>>({});
+  const spaceMembers = signal<SpaceMemberOption[]>([]);
 
   // Local fallback chrome state (when standalone without external `nodeMeta`)
   const localIcon = signal<string | null>(null);
@@ -319,18 +262,33 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
   const localCoverPosition = signal<number>(0.5);
   const localIsPinned = signal<boolean>(false);
 
-  // Direct Cell Inline Editing bar for selected DataTable row/cell
+  // Direct Cell Inline Editing bar & W19 Excel-grade cell focus/edit/range signals
   const selectedRowIndex = signal<number | null>(null);
+  const focusedCell = signal<GridCellCoord | null>(null);
+  const selectionRange = signal<GridCellRange | null>(null);
+  const editingCell = signal<GridCellCoord | null>(null);
+  const editSeedText = signal<string | null>(null);
+  const gridImeComposing = signal<boolean>(false);
   const inlineFieldKey = signal<string>("");
   const inlineEditValue = signal<string>("");
   const inlineBoolValue = signal<boolean>(false);
   const inlineSaving = signal<boolean>(false);
 
-  // Row-as-Page drawer signals
+  // W22: Hidden/frozen columns & inline bottom `+ New Row` & delete-column confirmation
+  const hiddenColumnKeys = signal<string[]>([]);
+  const frozenColumnKeys = signal<string[]>([]);
+  const inlineCreatingRow = signal<boolean>(false);
+  const deleteFieldTarget = signal<TableField | null>(null);
+  const deletingField = signal<boolean>(false);
+
+  // W23: Row-as-Page 3-mode viewer & reorderable property order signals
   const drawerRecord = signal<TableRecord | null>(null);
   const drawerDraftCells = signal<TableRecord["cells"]>({});
   const drawerSaving = signal<boolean>(false);
+  const drawerLiveSyncing = signal<boolean>(false);
   const drawerComposing = signal<boolean>(false);
+  const rowPageMode = signal<RowPageOpenMode>("peek");
+  const propertyOrder = signal<string[]>([]);
 
   // Create Table dialog signals
   const createTableOpen = signal<boolean>(false);
@@ -347,13 +305,20 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
   const deleteTableTarget = signal<TableSchema | null>(null);
   const deletingTable = signal<boolean>(false);
 
-  // Add / Rename / Delete Field dialog signals
+  // Add / Rename / Delete Field dialog signals (W20 strong-typed config)
   const fieldDialogOpen = signal<boolean>(false);
   const editingFieldId = signal<string | null>(null);
   const newFieldName = signal<string>("");
-  const newFieldType = signal<TableFieldType>("text");
+  const newFieldType = signal<ExtendedFieldKind>("text");
   const newFieldOptions = signal<string>("");
   const newFieldRelationTarget = signal<string>("");
+  const newFieldReminderEnabled = signal<boolean>(false);
+  const newFieldAllowMultipleMembers = signal<boolean>(false);
+  const newFieldRollupRelationKey = signal<string>("");
+  const newFieldRollupTargetKey = signal<string>("");
+  const newFieldRollupOp = signal<RollupAggregateOp>("count");
+  const newFieldFormulaExpr = signal<string>("");
+  const insertFieldPosition = signal<number | null>(null);
   const fieldError = signal<string | null>(null);
   const savingField = signal<boolean>(false);
 
@@ -365,9 +330,15 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
   const creatingRec = signal<boolean>(false);
 
   const rowEditorSession = createRowBodySession("");
+  let dataTableRef: DataTableRef | null = null;
+  let liveSyncTimer: ReturnType<typeof setTimeout> | null = null;
   const pendingDeleteTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   cleanup(() => {
+    if (liveSyncTimer) {
+      clearTimeout(liveSyncTimer);
+      liveSyncTimer = null;
+    }
     for (const timer of pendingDeleteTimers.values()) clearTimeout(timer);
     pendingDeleteTimers.clear();
     rowEditorSession.dispose();
@@ -481,31 +452,49 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     serverViews?: TableSavedView[],
   ) => {
     activeSavedViewId.set(null);
+    let localViews: ExtendedTableSavedView[] = [];
+    try {
+      const raw = await Storage.getItem(savedViewsStorageKey(spaceId, tableId));
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed)) {
+          localViews = parsed
+            .map((item, idx) => normalizeExtendedSavedView(item, idx))
+            .filter((v): v is ExtendedTableSavedView => Boolean(v));
+        }
+      }
+    } catch {
+      localViews = [];
+    }
+
     if (Array.isArray(serverViews) && serverViews.length > 0) {
-      savedViews.set(serverViews);
-      void Storage.setItem(savedViewsStorageKey(spaceId, tableId), JSON.stringify(serverViews)).catch(
+      const localById = new Map(localViews.map((v) => [v.id, v]));
+      const merged: ExtendedTableSavedView[] = serverViews.map((sv, idx) => {
+        const norm = normalizeExtendedSavedView(sv, idx);
+        const local = localById.get(sv.id);
+        return {
+          ...(norm ?? sv),
+          filter_group: norm?.filter_group ?? local?.filter_group ?? null,
+          sorts: norm?.sorts && norm.sorts.length > 0 ? norm.sorts : (local?.sorts ?? []),
+          group_by: norm?.group_by ?? local?.group_by ?? null,
+          frozen_columns: norm?.frozen_columns ?? local?.frozen_columns,
+          hidden_columns: norm?.hidden_columns ?? local?.hidden_columns,
+        };
+      });
+      savedViews.set(merged);
+      void Storage.setItem(savedViewsStorageKey(spaceId, tableId), JSON.stringify(merged)).catch(
         () => undefined,
       );
       return;
     }
-    try {
-      const raw = await Storage.getItem(savedViewsStorageKey(spaceId, tableId));
-      if (!raw) {
-        savedViews.set([]);
-        return;
-      }
-      const parsed = JSON.parse(raw) as unknown;
-      if (Array.isArray(parsed)) {
-        savedViews.set(parsed as TableSavedView[]);
-      } else {
-        savedViews.set([]);
-      }
-    } catch {
-      savedViews.set([]);
-    }
+    savedViews.set(localViews);
   };
 
-  const persistSavedViews = (spaceId: string, tableId: string, next: TableSavedView[]) => {
+  const persistSavedViews = (
+    spaceId: string,
+    tableId: string,
+    next: ExtendedTableSavedView[],
+  ) => {
     savedViews.set(next);
     tables.update((list) =>
       list.map((tbl) => (tbl.id === tableId ? { ...tbl, views: next } : tbl)),
@@ -516,14 +505,230 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     void apiClient.saveTableViews(tableId, next).catch(() => undefined);
   };
 
+  const loadTableExtendedMeta = async (spaceId: string, tableId: string) => {
+    const merged: Record<string, ExtendedFieldMeta> = {};
+    try {
+      const raw = await Storage.getItem(fieldMetaStorageKey(spaceId, tableId));
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, ExtendedFieldMeta>;
+        if (parsed && typeof parsed === "object") Object.assign(merged, parsed);
+      }
+    } catch {
+      // ignore local storage error
+    }
+    try {
+      const rawDetail = await apiClient.get<{
+        table?: { views_json?: unknown };
+        fields?: Array<{ key: string; options_json?: Record<string, unknown> }>;
+      }>(`/api/v1/tables/${encodeURIComponent(tableId)}`);
+      if (activeTableId() !== tableId) return;
+      for (const f of rawDetail?.fields ?? []) {
+        const extracted = extractExtendedFieldMetaFromOptions(f.options_json);
+        if (extracted) {
+          merged[f.key] = { ...(merged[f.key] ?? {}), ...extracted };
+          if (extracted.relationTarget) {
+            ensureRelatedRecords(extracted.relationTarget);
+          }
+        }
+      }
+      if (Array.isArray(rawDetail?.table?.views_json) && rawDetail.table.views_json.length > 0) {
+        const serverAdvanced = rawDetail.table.views_json
+          .map((item, idx) => normalizeExtendedSavedView(item, idx))
+          .filter((v): v is ExtendedTableSavedView => Boolean(v));
+        if (serverAdvanced.length > 0) {
+          savedViews.set(serverAdvanced);
+        }
+      }
+    } catch {
+      // graceful offline / stub fallback
+    }
+    if (activeTableId() === tableId) {
+      fieldMetaByKey.set(merged);
+    }
+  };
+
+  const persistFieldMeta = (
+    spaceId: string,
+    tableId: string,
+    nextMap: Record<string, ExtendedFieldMeta>,
+  ) => {
+    fieldMetaByKey.set(nextMap);
+    void Storage.setItem(fieldMetaStorageKey(spaceId, tableId), JSON.stringify(nextMap)).catch(
+      () => undefined,
+    );
+  };
+
+  const loadSpaceMembersForSpace = async (spaceId: string) => {
+    try {
+      const raw = await apiClient.get<
+        Array<{ user_id?: string; id?: string; display_name?: string; name?: string; email?: string; role?: string }>
+      >(`/api/v1/spaces/${encodeURIComponent(spaceId)}/members`);
+      if (Array.isArray(raw) && raw.length > 0) {
+        spaceMembers.set(
+          raw.map((m, idx) => ({
+            id: String(m.user_id ?? m.id ?? `m-${idx}`),
+            name: String(m.display_name ?? m.name ?? m.email ?? `Member ${idx + 1}`),
+            email: m.email,
+            role: m.role,
+          })),
+        );
+        return;
+      }
+    } catch {
+      // fallback to current signed-in user
+    }
+    const me = currentUser();
+    spaceMembers.set([
+      {
+        id: me.id || "local-user",
+        name: me.name || me.email || "Me",
+        email: me.email,
+        role: me.role,
+      },
+    ]);
+  };
+
+  const ensureRelatedRecords = (targetTableId: string) => {
+    if (!targetTableId) return;
+    if (targetTableId === activeTableId()) {
+      relatedRecordsByTable.update((prev) => ({ ...prev, [targetTableId]: records() }));
+      return;
+    }
+    if (relatedRecordsByTable()[targetTableId]) return;
+    void apiClient
+      .listTableRecords(targetTableId)
+      .then((res) => {
+        relatedRecordsByTable.update((prev) => ({
+          ...prev,
+          [targetTableId]: res.records ?? [],
+        }));
+      })
+      .catch(() => undefined);
+  };
+
+  const loadFrozenColumnsForTable = async (spaceId: string, tableId: string) => {
+    try {
+      const raw = await Storage.getItem(frozenColumnsStorageKey(spaceId, tableId));
+      if (activeTableId() !== tableId) return;
+      if (!raw) {
+        frozenColumnKeys.set([]);
+        return;
+      }
+      const parsed = JSON.parse(raw) as unknown;
+      frozenColumnKeys.set(
+        Array.isArray(parsed) ? parsed.filter((k): k is string => typeof k === "string") : [],
+      );
+    } catch {
+      frozenColumnKeys.set([]);
+    }
+  };
+
+  const persistFrozenColumns = (next: string[]) => {
+    frozenColumnKeys.set(next);
+    const tbl = activeTable();
+    if (tbl) {
+      void Storage.setItem(
+        frozenColumnsStorageKey(activeSpaceId(), tbl.id),
+        JSON.stringify(next),
+      ).catch(() => undefined);
+    }
+  };
+
+  const loadPropertyOrderForTable = async (spaceId: string, tableId: string) => {
+    try {
+      const raw = await Storage.getItem(propertyOrderStorageKey(spaceId, tableId));
+      if (activeTableId() !== tableId) return;
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      propertyOrder.set(
+        Array.isArray(parsed) ? parsed.filter((k): k is string => typeof k === "string") : [],
+      );
+    } catch {
+      propertyOrder.set([]);
+    }
+  };
+
+  const persistPropertyOrder = (next: string[]) => {
+    propertyOrder.set(next);
+    const tbl = activeTable();
+    if (tbl) {
+      void Storage.setItem(
+        propertyOrderStorageKey(activeSpaceId(), tbl.id),
+        JSON.stringify(next),
+      ).catch(() => undefined);
+    }
+  };
+
+  const loadHiddenColumnsForTable = async (spaceId: string, tableId: string, fields: TableField[]) => {
+    try {
+      const raw = await Storage.getItem(hiddenColumnsStorageKey(spaceId, tableId));
+      if (activeTableId() !== tableId) return;
+      if (!raw) {
+        hiddenColumnKeys.set([]);
+        return;
+      }
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        hiddenColumnKeys.set(
+          sanitizeHiddenColumnKeys(
+            fields,
+            parsed.filter((k): k is string => typeof k === "string"),
+          ),
+        );
+      } else {
+        hiddenColumnKeys.set([]);
+      }
+    } catch {
+      hiddenColumnKeys.set([]);
+    }
+  };
+
+  const persistHiddenColumns = (next: string[]) => {
+    const tbl = activeTable();
+    const sanitized = tbl ? sanitizeHiddenColumnKeys(tbl.fields, next) : [];
+    hiddenColumnKeys.set(sanitized);
+    if (tbl) {
+      void Storage.setItem(
+        hiddenColumnsStorageKey(activeSpaceId(), tbl.id),
+        JSON.stringify(sanitized),
+      ).catch(() => undefined);
+    }
+  };
+
+  const loadRowPageMode = async (spaceId: string) => {
+    try {
+      const raw = await Storage.getItem(rowPageModeStorageKey(spaceId));
+      rowPageMode.set(normalizeRowPageMode(raw));
+    } catch {
+      rowPageMode.set("peek");
+    }
+  };
+
+  const handleRowPageModeChange = (nextMode: RowPageOpenMode) => {
+    rowPageMode.set(nextMode);
+    void Storage.setItem(rowPageModeStorageKey(activeSpaceId()), nextMode).catch(() => undefined);
+  };
+
   const loadRecordsForTable = async (tableId: string, serverViews?: TableSavedView[]) => {
     loading.set(true);
     tableSelection.set(null);
     selectedRowIndex.set(null);
-    const resolvedServerViews =
-      serverViews ?? tables().find((tbl) => tbl.id === tableId)?.views;
+    focusedCell.set(null);
+    selectionRange.set(null);
+    editingCell.set(null);
+    editSeedText.set(null);
+    const tbl = tables().find((item) => item.id === tableId);
+    const resolvedServerViews = serverViews ?? tbl?.views;
     void loadSavedViewsForTable(activeSpaceId(), tableId, resolvedServerViews);
+    void loadTableExtendedMeta(activeSpaceId(), tableId);
+    void loadHiddenColumnsForTable(activeSpaceId(), tableId, tbl?.fields ?? []);
+    void loadFrozenColumnsForTable(activeSpaceId(), tableId);
+    void loadPropertyOrderForTable(activeSpaceId(), tableId);
     void loadLocalTableChrome(tableId);
+    for (const f of tbl?.fields ?? []) {
+      if (f.type === "relation" && f.relation_target) {
+        ensureRelatedRecords(f.relation_target);
+      }
+    }
     try {
       const res = await apiClient.listTableRecords(tableId);
       records.set(res.records ?? []);
@@ -569,7 +774,11 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
   effect(() => {
     const spaceId = activeSpaceId();
     const _tick = dataRefreshTick();
-    void Promise.resolve().then(() => loadTablesForSpace(spaceId));
+    void Promise.resolve().then(() => {
+      void loadRowPageMode(spaceId);
+      void loadSpaceMembersForSpace(spaceId);
+      void loadTablesForSpace(spaceId);
+    });
   });
 
   // React to controlled `props.tableId` changes when embedded in WorkspaceView
@@ -616,22 +825,51 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     filterValueCommitted.set("");
     searchRaw.set("");
     searchCommitted.set("");
+    advancedFilterGroup.set(null);
+    advancedSorts.set([]);
+    groupByConfig.set(null);
     activeSavedViewId.set(null);
     if (notifyParent) props.onSelectTableId?.(tbl.id);
     void loadRecordsForTable(tbl.id);
   };
 
+  const effectiveFilterGroup = computed<TableFilterGroup | null>(() => {
+    const base = advancedFilterGroup();
+    const legacyField = filterFieldKey() === "__all__" ? "" : filterFieldKey();
+    const legacyVal = filterValueCommitted().trim();
+    if (!legacyField || !legacyVal) return base;
+    const legacyCond = { field: legacyField, op: "contains" as const, value: legacyVal };
+    if (!base || base.conditions.length === 0) {
+      return { op: "and", conditions: [legacyCond] };
+    }
+    return { op: "and", conditions: [legacyCond, base] };
+  });
+
+  const effectiveSorts = computed<TableSortRule[]>(() => {
+    const adv = advancedSorts();
+    if (adv.length > 0) return adv;
+    const sort = tableSort();
+    if (sort?.key && sort.direction) {
+      return [{ field: sort.key, dir: sort.direction === "descending" ? "desc" : "asc" }];
+    }
+    return [];
+  });
+
   const visibleRecords = computed<TableRecord[]>(() => {
     const tbl = activeTable();
     if (!tbl) return [];
-    const sort = tableSort();
-    return sortAndFilterRecords(records(), tbl.fields, {
+    return applyAdvancedTableQuery(records(), tbl.fields, {
       query: searchCommitted(),
-      filterField: filterFieldKey() === "__all__" ? "" : filterFieldKey(),
-      filterValue: filterValueCommitted(),
-      sortKey: sort?.key,
-      sortDirection: sort?.direction,
+      filterGroup: effectiveFilterGroup(),
+      sorts: effectiveSorts(),
     });
+  });
+
+  const groupedGridSections = computed(() => {
+    const tbl = activeTable();
+    const gb = groupByConfig();
+    if (!tbl || !gb?.field) return [];
+    return groupRecordsByConfig(visibleRecords(), tbl.fields, gb);
   });
 
   const selectedGridRecord = computed<TableRecord | null>(() => {
@@ -640,11 +878,19 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     return visibleRecords()[idx] ?? null;
   });
 
+  const visibleFields = computed<TableField[]>(() => {
+    const tbl = activeTable();
+    if (!tbl) return [];
+    const shown = getVisibleFields(tbl.fields, hiddenColumnKeys());
+    return applyFrozenColumnOrder(shown, frozenColumnKeys());
+  });
+
   const dataTableColumns = computed<DataTableColumn[]>(() => {
     const tbl = activeTable();
     if (!tbl) return [];
     const widths = columnWidths();
-    return tbl.fields.map((field, index) => ({
+    const fields = visibleFields();
+    return fields.map((field, index) => ({
       key: field.key,
       title: field.name,
       width: widths[`${tbl.id}:${field.key}`] ?? Math.max(field.width ?? 150, 120),
@@ -652,34 +898,42 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
       maxWidth: 520,
       grow: index === 0 ? 2 : 1,
       fitPadding: 24,
-      sortable: true,
+      sortable: false,
       resizable: true,
       align: field.type === "number" ? "end" : "start",
-      headerClass: "px-3 text-xs font-medium text-ink-secondary",
+      headerClass: "px-2 text-xs font-medium text-ink-secondary",
       cellClass:
         field.type === "number"
-          ? "px-3 text-sm text-foreground tabular-nums"
-          : "px-3 text-sm text-foreground",
+          ? "px-0 text-sm text-foreground tabular-nums"
+          : "px-0 text-sm text-foreground",
     }));
   });
 
   const dataTableRows = computed<Record<string, string>[]>(() => {
     const tbl = activeTable();
-    if (!tbl) return [];
+    const fields = visibleFields();
+    if (!tbl || fields.length === 0) return [];
+    const metaMap = fieldMetaByKey();
+    const relMap = relatedRecordsByTable();
     return visibleRecords().map((rec) => {
       const row: Record<string, string> = {};
-      for (const field of tbl.fields) {
-        row[field.key] = formatCellValue(field, rec.cells[field.key]);
+      for (const field of fields) {
+        const meta = metaMap[field.key];
+        const kind = resolveExtendedFieldKind(field, meta);
+        if (kind === "rollup") {
+          row[field.key] = evaluateRollupValue(rec, meta, relMap, tbl.fields).display;
+        } else if (kind === "formula") {
+          row[field.key] = evaluateFormulaExpression(
+            meta?.formula?.expression ?? "",
+            rec,
+            tbl.fields,
+          ).display;
+        } else {
+          row[field.key] = formatCellValue(field, rec.cells[field.key]);
+        }
       }
       return row;
     });
-  });
-
-  const filterSelectItems = computed<SelectItem[]>(() => {
-    const tbl = activeTable();
-    const base: SelectItem[] = [{ value: "__all__", title: t("tables.allFields") }];
-    if (!tbl) return base;
-    return [...base, ...tbl.fields.map((f) => ({ value: f.key, title: f.name }))];
   });
 
   const kanbanGroups = computed(() => {
@@ -695,12 +949,383 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
   });
 
   const openRowDrawer = (record: TableRecord) => {
+    editingCell.set(null);
+    editSeedText.set(null);
     drawerRecord.set(record);
     drawerDraftCells.set({ ...record.cells });
     rowEditorSession.setContent(record.body_markdown ?? "", "markdown");
   };
 
-  const closeRowDrawer = () => drawerRecord.set(null);
+  const closeRowDrawer = () => {
+    if (liveSyncTimer) {
+      clearTimeout(liveSyncTimer);
+      liveSyncTimer = null;
+    }
+    drawerRecord.set(null);
+  };
+
+  const handleDrawerLiveCellChange = (
+    fieldKey: string,
+    val: string | number | boolean | string[] | null,
+  ) => {
+    const tbl = activeTable();
+    const rec = drawerRecord();
+    if (!tbl || !rec) return;
+
+    const nextCells = { ...drawerDraftCells(), [fieldKey]: val };
+    drawerDraftCells.set(nextCells);
+    // Live optimistic sync into grid records
+    records.update((list) =>
+      list.map((r) => (r.id === rec.id ? { ...r, cells: nextCells } : r)),
+    );
+    drawerRecord.set({ ...rec, cells: nextCells });
+
+    if (liveSyncTimer) clearTimeout(liveSyncTimer);
+    drawerLiveSyncing.set(true);
+    const targetTableId = tbl.id;
+    const targetRecId = rec.id;
+    liveSyncTimer = setTimeout(() => {
+      liveSyncTimer = null;
+      void apiClient
+        .updateTableRecord(targetTableId, targetRecId, { cells: nextCells })
+        .then((updated) => {
+          records.update((list) => list.map((r) => (r.id === updated.id ? updated : r)));
+          if (drawerRecord()?.id === updated.id) {
+            drawerRecord.set(updated);
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          drawerLiveSyncing.set(false);
+        });
+    }, 320);
+  };
+
+  const focusGridCell = (row: number, col: number, extendRange = false) => {
+    const rows = visibleRecords();
+    const fields = visibleFields();
+    const clamped = clampCellCoord({ row, col }, rows.length, fields.length);
+    if (!clamped) return;
+    if (extendRange) {
+      const anchor = selectionRange()?.start ?? focusedCell() ?? clamped;
+      selectionRange.set({ start: anchor, end: clamped });
+    } else {
+      selectionRange.set({ start: clamped, end: clamped });
+    }
+    focusedCell.set(clamped);
+    tableSelection.set({ row: clamped.row, column: clamped.col });
+    const field = fields[clamped.col];
+    selectGridRowForEdit(clamped.row, field?.key);
+  };
+
+  const startInlineCellEdit = (row: number, col: number, seedText: string | null = null) => {
+    const rows = visibleRecords();
+    const fields = visibleFields();
+    const clamped = clampCellCoord({ row, col }, rows.length, fields.length);
+    if (!clamped) return;
+    const rec = rows[clamped.row];
+    const field = fields[clamped.col];
+    if (!rec || !field) return;
+    focusGridCell(clamped.row, clamped.col);
+    const kind = resolveExtendedFieldKind(field, fieldMetaByKey()[field.key]);
+    if (isReadOnlyFieldKind(kind)) return;
+    if (kind === "boolean") {
+      void handleGridSaveCell(rec, field, !Boolean(rec.cells[field.key]));
+      return;
+    }
+    editSeedText.set(seedText);
+    editingCell.set(clamped);
+  };
+
+  const handleCopyTsvSelection = async () => {
+    const cur = focusedCell();
+    if (!cur) return;
+    const range = selectionRange() ?? { start: cur, end: cur };
+    const tsv = serializeCellsToTsv(visibleRecords(), visibleFields(), range);
+    if (!tsv) return;
+    try {
+      await Clipboard.writeText(tsv);
+      pushToast({
+        title: resolvedBcp47().toLowerCase().startsWith("zh") ? "已复制单元格区域" : "Copied cells",
+        severity: "neutral",
+        timeout: 1600,
+      });
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handlePasteTsvSelection = async () => {
+    const tbl = activeTable();
+    const cur = focusedCell();
+    if (!tbl || !cur) return;
+    try {
+      const text = await Clipboard.readText();
+      if (!text) return;
+      const matrix = parseTsvClipboard(text);
+      const patches = computeTsvPastePatches(
+        visibleRecords(),
+        visibleFields(),
+        cur,
+        matrix,
+        fieldMetaByKey(),
+      );
+      if (patches.length === 0) return;
+
+      const patchMap = new Map(patches.map((p) => [p.recordId, p.cells]));
+      records.update((list) =>
+        list.map((r) => {
+          const nextCells = patchMap.get(r.id);
+          return nextCells ? { ...r, cells: nextCells } : r;
+        }),
+      );
+      await Promise.all(
+        patches.map((patch) =>
+          apiClient
+            .updateTableRecord(tbl.id, patch.recordId, { cells: patch.cells })
+            .then((updated) => {
+              records.update((list) => list.map((r) => (r.id === updated.id ? updated : r)));
+            })
+            .catch(() => undefined),
+        ),
+      );
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleGridSaveCell = async (
+    rec: TableRecord,
+    field: TableField,
+    nextVal: string | number | boolean | string[] | null,
+  ) => {
+    const tbl = activeTable();
+    if (!tbl) return;
+    const prevCells = { ...rec.cells };
+    const nextCells = { ...rec.cells, [field.key]: nextVal };
+    records.update((list) =>
+      list.map((r) => (r.id === rec.id ? { ...r, cells: nextCells } : r)),
+    );
+    if (selectedGridRecord()?.id === rec.id && activeInlineField()?.key === field.key) {
+      inlineEditValue.set(rawCellToEditableText(nextVal));
+      inlineBoolValue.set(Boolean(nextVal));
+    }
+    try {
+      const updated = await apiClient.updateTableRecord(tbl.id, rec.id, {
+        cells: nextCells,
+      });
+      records.update((list) => list.map((r) => (r.id === rec.id ? updated : r)));
+    } catch (err) {
+      records.update((list) =>
+        list.map((r) => (r.id === rec.id ? { ...r, cells: prevCells } : r)),
+      );
+      pushToast({
+        title: err instanceof Error ? err.message : t("common.updateFailed"),
+        severity: "danger",
+      });
+    }
+  };
+
+  const handleCommitInlineCell = (
+    rec: TableRecord,
+    field: TableField,
+    nextVal: string | number | boolean | string[] | null,
+    navAfter: "commitDown" | "next" | "prev" | "stay" = "stay",
+  ) => {
+    const cur = editingCell() ?? focusedCell();
+    editingCell.set(null);
+    editSeedText.set(null);
+    const prevText = rawCellToEditableText(rec.cells[field.key]);
+    const nextText = rawCellToEditableText(nextVal);
+    if (prevText !== nextText) {
+      void handleGridSaveCell(rec, field, nextVal);
+    }
+    if (navAfter !== "stay" && cur) {
+      const nextCoord = moveGridCellFocus(
+        cur,
+        navAfter,
+        visibleRecords().length,
+        visibleFields().length,
+      );
+      if (nextCoord) {
+        focusGridCell(nextCoord.row, nextCoord.col);
+        dataTableRef?.select({ row: nextCoord.row, column: nextCoord.col });
+      }
+      dataTableRef?.focus();
+    }
+  };
+
+  const handleCancelInlineCell = (row: number, col: number) => {
+    editingCell.set(null);
+    editSeedText.set(null);
+    focusGridCell(row, col);
+    dataTableRef?.focus();
+  };
+
+  const handleGridKeyDown = (e: KeyEvent) => {
+    if (shouldIgnoreKeyForIme(e, gridImeComposing())) return;
+    // Inline input owns its own keys while active
+    if (editingCell()) return;
+    const rowCount = visibleRecords().length;
+    const colCount = visibleFields().length;
+    if (rowCount === 0 || colCount === 0) return;
+
+    const cur = focusedCell();
+    if ((e.modifiers.platform || e.modifiers.control) && !e.modifiers.alt) {
+      const k = e.key.toLowerCase();
+      if (k === "c") {
+        void handleCopyTsvSelection();
+        return;
+      }
+      if (k === "v") {
+        void handlePasteTsvSelection();
+        return;
+      }
+    }
+
+    if (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      const dir =
+        e.key === "ArrowUp"
+          ? "up"
+          : e.key === "ArrowDown"
+            ? "down"
+            : e.key === "ArrowLeft"
+              ? "left"
+              : "right";
+      const next = moveGridCellFocus(cur, dir, rowCount, colCount);
+      if (next) {
+        focusGridCell(next.row, next.col, Boolean(e.modifiers.shift));
+        dataTableRef?.select({ row: next.row, column: next.col });
+      }
+      return;
+    }
+
+    if (e.key === "Tab") {
+      const next = moveGridCellFocus(cur, e.modifiers.shift ? "prev" : "next", rowCount, colCount);
+      if (next) {
+        focusGridCell(next.row, next.col, false);
+        dataTableRef?.select({ row: next.row, column: next.col });
+      }
+      return;
+    }
+
+    if (e.key === "Escape") {
+      focusedCell.set(null);
+      selectionRange.set(null);
+      tableSelection.set(null);
+      return;
+    }
+
+    if (e.key === "Enter" || e.key === "F2") {
+      const target = cur ?? { row: 0, col: 0 };
+      startInlineCellEdit(target.row, target.col, null);
+      return;
+    }
+
+    if (cur && isPrintableDirectTypeKey(e)) {
+      startInlineCellEdit(cur.row, cur.col, e.key);
+    }
+  };
+
+  const handleCreateInlineRow = async (primaryValue: string): Promise<boolean> => {
+    const tbl = activeTable();
+    if (!tbl) return false;
+    const { cells, primaryField } = buildInlineNewRowCells(tbl.fields, primaryValue);
+    if (!primaryField || Object.keys(cells).length === 0) return false;
+    inlineCreatingRow.set(true);
+    try {
+      const created = await apiClient.createTableRecord(tbl.id, { cells, body_markdown: "" });
+      animateLayout(150);
+      records.update((list) => [...list, created]);
+      return true;
+    } catch (err) {
+      pushToast({
+        title: err instanceof Error ? err.message : t("tables.createRecordFailed"),
+        severity: "danger",
+      });
+      return false;
+    } finally {
+      inlineCreatingRow.set(false);
+    }
+  };
+
+  const handleColumnSort = (key: string, direction: DataTableSortDirection | null) => {
+    tableSort.set(direction ? { key, direction } : null);
+    if (direction) {
+      advancedSorts.set([{ field: key, dir: direction === "descending" ? "desc" : "asc" }]);
+    } else {
+      advancedSorts.update((list) => list.filter((s) => s.field !== key));
+    }
+  };
+
+  const resetFieldDialogDraft = () => {
+    editingFieldId.set(null);
+    insertFieldPosition.set(null);
+    newFieldName.set("");
+    newFieldType.set("text");
+    newFieldOptions.set("");
+    newFieldRelationTarget.set("");
+    newFieldReminderEnabled.set(false);
+    newFieldAllowMultipleMembers.set(false);
+    newFieldRollupRelationKey.set("");
+    newFieldRollupTargetKey.set("");
+    newFieldRollupOp.set("count");
+    newFieldFormulaExpr.set("");
+    fieldError.set(null);
+  };
+
+  const handleOpenEditField = (field: TableField) => {
+    const meta = fieldMetaByKey()[field.key];
+    const kind = resolveExtendedFieldKind(field, meta);
+    editingFieldId.set(field.id ?? null);
+    insertFieldPosition.set(null);
+    newFieldName.set(field.name);
+    newFieldType.set(kind);
+    newFieldOptions.set((meta?.options ?? field.options ?? []).join(", "));
+    newFieldRelationTarget.set(meta?.relationTarget ?? field.relation_target ?? "");
+    newFieldReminderEnabled.set(Boolean(meta?.reminderEnabled));
+    newFieldAllowMultipleMembers.set(Boolean(meta?.allowMultipleMembers));
+    newFieldRollupRelationKey.set(meta?.rollup?.relationFieldKey ?? "");
+    newFieldRollupTargetKey.set(meta?.rollup?.targetFieldKey ?? "");
+    newFieldRollupOp.set(meta?.rollup?.op ?? "count");
+    newFieldFormulaExpr.set(meta?.formula?.expression ?? "");
+    fieldError.set(null);
+    fieldDialogOpen.set(true);
+  };
+
+  const handleInsertColumnRelative = (anchorField: TableField, side: "left" | "right") => {
+    const tbl = activeTable();
+    if (!tbl) return;
+    const idx = tbl.fields.findIndex((f) => f.key === anchorField.key);
+    const targetIdx = idx >= 0 ? (side === "left" ? idx : idx + 1) : tbl.fields.length;
+    resetFieldDialogDraft();
+    insertFieldPosition.set(targetIdx);
+    fieldDialogOpen.set(true);
+  };
+
+  const handleToggleFreezeColumn = (fieldKey: string) => {
+    persistFrozenColumns(toggleFrozenColumn(frozenColumnKeys(), fieldKey));
+  };
+
+  const handleConfirmedDeleteFieldDirect = (field: TableField) => {
+    void handleDeleteField(field).then(() => {
+      persistHiddenColumns(hiddenColumnKeys().filter((k) => k !== field.key));
+      persistFrozenColumns(frozenColumnKeys().filter((k) => k !== field.key));
+    });
+  };
+
+  const handleConfirmDeleteField = async () => {
+    const target = deleteFieldTarget();
+    if (!target) return;
+    deletingField.set(true);
+    try {
+      await handleDeleteField(target);
+      persistHiddenColumns(hiddenColumnKeys().filter((k) => k !== target.key));
+      deleteFieldTarget.set(null);
+    } finally {
+      deletingField.set(false);
+    }
+  };
 
   const activeInlineField = computed<TableField | null>(() => {
     const tbl = activeTable();
@@ -709,10 +1334,65 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     return tbl.fields.find((f) => f.key === key) ?? tbl.fields[0] ?? null;
   });
 
+  const enrichRecordsComputed = (
+    tbl: TableSchema,
+    source: TableRecord[],
+  ): TableRecord[] => {
+    const metaMap = fieldMetaByKey();
+    const relMap = relatedRecordsByTable();
+    const computedFields = tbl.fields.filter((f) => {
+      const kind = resolveExtendedFieldKind(f, metaMap[f.key]);
+      return kind === "rollup" || kind === "formula";
+    });
+    if (computedFields.length === 0) return source;
+
+    return source.map((rec) => {
+      const nextCells: TableRecord["cells"] = { ...rec.cells };
+      // Pass 1: evaluate rollups first so downstream formulas can read rollup outputs.
+      for (const f of computedFields) {
+        const meta = metaMap[f.key];
+        if (resolveExtendedFieldKind(f, meta) !== "rollup") continue;
+        const res = evaluateRollupValue(rec, meta, relMap, tbl.fields);
+        if (res.numericValue !== null && Number.isFinite(res.numericValue)) {
+          nextCells[f.key] = res.numericValue;
+        } else if (res.display && res.display !== "—") {
+          nextCells[f.key] = res.display;
+        }
+      }
+      // Pass 2: evaluate formulas with rollup-enriched cells.
+      const rollupEnrichedRec: TableRecord = { ...rec, cells: nextCells };
+      for (const f of computedFields) {
+        const meta = metaMap[f.key];
+        if (resolveExtendedFieldKind(f, meta) !== "formula") continue;
+        const res = evaluateFormulaExpression(
+          meta?.formula?.expression ?? "",
+          rollupEnrichedRec,
+          tbl.fields,
+        );
+        if (res.ok && res.value !== null && res.value !== undefined) {
+          nextCells[f.key] = res.value as string | number | boolean;
+        }
+      }
+      return { ...rec, cells: nextCells };
+    });
+  };
+
+  const enrichedAllRecords = computed<TableRecord[]>(() => {
+    const tbl = activeTable();
+    if (!tbl) return [];
+    return enrichRecordsComputed(tbl, records());
+  });
+
+  const enrichedVisibleRecords = computed<TableRecord[]>(() => {
+    const tbl = activeTable();
+    if (!tbl) return [];
+    return enrichRecordsComputed(tbl, visibleRecords());
+  });
+
   const columnAggregations = computed<ColumnAggregationSummary[]>(() => {
     const tbl = activeTable();
     if (!tbl) return [];
-    return computeTableAggregations(tbl.fields, visibleRecords());
+    return computeTableAggregations(tbl.fields, enrichedVisibleRecords());
   });
 
   const syncInlineEditor = (rec: TableRecord, field: TableField | null) => {
@@ -810,7 +1490,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     await handleInlineSaveCellValue(field, parsed);
   };
 
-  const handleApplySavedView = (sv: TableSavedView) => {
+  const handleApplySavedView = (sv: ExtendedTableSavedView) => {
     animateLayout(150);
     activeSavedViewId.set(sv.id);
     viewMode.set(sv.viewMode);
@@ -819,12 +1499,32 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     filterValueCommitted.set(sv.filterValue || "");
     searchRaw.set(sv.searchQuery || "");
     searchCommitted.set(sv.searchQuery || "");
+    advancedFilterGroup.set(sv.filter_group ?? null);
+    advancedSorts.set(sv.sorts ?? []);
+    groupByConfig.set(sv.group_by ?? null);
+    if (sv.frozen_columns) frozenColumnKeys.set(sv.frozen_columns);
+    if (sv.hidden_columns && activeTable()) {
+      hiddenColumnKeys.set(sanitizeHiddenColumnKeys(activeTable()!.fields, sv.hidden_columns));
+    }
+    const primarySort = sv.sorts?.[0];
     tableSort.set(
-      sv.sortKey && sv.sortDirection
-        ? { key: sv.sortKey, direction: sv.sortDirection }
-        : null,
+      primarySort
+        ? {
+            key: primarySort.field,
+            direction: primarySort.dir === "desc" ? "descending" : "ascending",
+          }
+        : sv.sortKey && sv.sortDirection
+          ? { key: sv.sortKey, direction: sv.sortDirection }
+          : null,
     );
-    if (sv.filterField !== "__all__" || sv.filterValue || sv.searchQuery) {
+    if (
+      sv.filterField !== "__all__" ||
+      sv.filterValue ||
+      sv.searchQuery ||
+      (sv.filter_group && sv.filter_group.conditions.length > 0) ||
+      (sv.sorts && sv.sorts.length > 0) ||
+      sv.group_by?.field
+    ) {
       filterBarOpen.set(true);
     }
   };
@@ -838,7 +1538,57 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     filterValueCommitted.set("");
     searchRaw.set("");
     searchCommitted.set("");
+    advancedFilterGroup.set(null);
+    advancedSorts.set([]);
+    groupByConfig.set(null);
     tableSort.set(null);
+  };
+
+  const buildCurrentViewPayload = (id: string, name: string): ExtendedTableSavedView => {
+    const sort = tableSort();
+    const advSorts = effectiveSorts();
+    const currentMode = viewMode();
+    return {
+      id,
+      name,
+      viewMode: currentMode === "dashboard" ? "grid" : currentMode,
+      filterField: filterFieldKey(),
+      filterValue: filterValueCommitted() || filterValueRaw(),
+      searchQuery: searchCommitted() || searchRaw(),
+      sortKey: advSorts[0]?.field ?? sort?.key ?? null,
+      sortDirection: advSorts[0]
+        ? advSorts[0].dir === "desc"
+          ? "descending"
+          : "ascending"
+        : (sort?.direction ?? null),
+      filter_group: advancedFilterGroup(),
+      sorts: advSorts,
+      group_by: groupByConfig(),
+      frozen_columns: frozenColumnKeys(),
+      hidden_columns: hiddenColumnKeys(),
+    };
+  };
+
+  const handlePersistCurrentAdvancedView = () => {
+    const tbl = activeTable();
+    if (!tbl) return;
+    const activeId = activeSavedViewId();
+    if (activeId) {
+      const existing = savedViews().find((v) => v.id === activeId);
+      if (existing) {
+        const updated = buildCurrentViewPayload(existing.id, existing.name);
+        const next = savedViews().map((v) => (v.id === existing.id ? updated : v));
+        persistSavedViews(activeSpaceId(), tbl.id, next);
+        pushToast({
+          title: t("tables.savedViews.savedToast", { name: existing.name }),
+          severity: "success",
+        });
+        return;
+      }
+    }
+    saveViewName.set("");
+    saveViewError.set(null);
+    saveViewDialogOpen.set(true);
   };
 
   const handleConfirmSaveView = () => {
@@ -849,18 +1599,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
       saveViewError.set(t("tables.savedViews.enterName"));
       return;
     }
-    const sort = tableSort();
-    const currentMode = viewMode();
-    const created: TableSavedView = {
-      id: `sv-${Date.now().toString(36)}`,
-      name,
-      viewMode: currentMode === "dashboard" ? "grid" : currentMode,
-      filterField: filterFieldKey(),
-      filterValue: filterValueCommitted() || filterValueRaw(),
-      searchQuery: searchCommitted() || searchRaw(),
-      sortKey: sort?.key ?? null,
-      sortDirection: sort?.direction ?? null,
-    };
+    const created = buildCurrentViewPayload(`sv-${Date.now().toString(36)}`, name);
     const next = [...savedViews(), created];
     persistSavedViews(activeSpaceId(), tbl.id, next);
     activeSavedViewId.set(created.id);
@@ -1008,24 +1747,40 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     }
     savingField.set(true);
     fieldError.set(null);
-    const type = newFieldType();
+    const kind = newFieldType();
     const opts = newFieldOptions()
       .split(/[,，]/)
       .map((s) => s.trim())
       .filter(Boolean);
     const relTarget = newFieldRelationTarget().trim();
-    const fieldOptionsJson: Record<string, unknown> | undefined =
-      (type === "select" || type === "multi_select") && opts.length > 0
-        ? { options: opts }
-        : type === "relation"
-          ? { semantic_type: "relation", ...(relTarget ? { relation_target: relTarget } : {}) }
-          : undefined;
+    const nextMeta: ExtendedFieldMeta = {
+      semanticType: kind,
+      ...(opts.length > 0 ? { options: opts } : {}),
+      ...(kind === "relation" && relTarget ? { relationTarget: relTarget } : {}),
+      ...(kind === "date_range" ? { reminderEnabled: newFieldReminderEnabled() } : {}),
+      ...(kind === "member" ? { allowMultipleMembers: newFieldAllowMultipleMembers() } : {}),
+      ...(kind === "rollup" && newFieldRollupRelationKey()
+        ? {
+            rollup: {
+              relationFieldKey: newFieldRollupRelationKey(),
+              targetFieldKey: newFieldRollupTargetKey().trim() || undefined,
+              op: newFieldRollupOp(),
+            },
+          }
+        : {}),
+      ...(kind === "formula" && newFieldFormulaExpr().trim()
+        ? { formula: { expression: newFieldFormulaExpr().trim() } }
+        : {}),
+    };
+    const fieldOptionsJson = buildFieldOptionsJson(kind, nextMeta);
+    const serverType = toServerCompatibleFieldType(kind);
     const editId = editingFieldId();
+    const insertIdx = insertFieldPosition();
     try {
       if (editId) {
         const updated = await apiClient.updateTableField(tbl.id, editId, {
           name,
-          field_type: type,
+          field_type: serverType,
           options_json: fieldOptionsJson,
         });
         tables.update((list) =>
@@ -1035,22 +1790,39 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
               : tb,
           ),
         );
+        persistFieldMeta(activeSpaceId(), tbl.id, {
+          ...fieldMetaByKey(),
+          [updated.key]: nextMeta,
+        });
       } else {
         const created = await apiClient.createTableField(tbl.id, {
           key: slugifyFieldKey(name),
           name,
-          field_type: type,
+          field_type: serverType,
           options_json: fieldOptionsJson,
         });
         animateLayout(160);
         tables.update((list) =>
-          list.map((tb) => (tb.id === tbl.id ? { ...tb, fields: [...tb.fields, created] } : tb)),
+          list.map((tb) => {
+            if (tb.id !== tbl.id) return tb;
+            const nextFields = [...tb.fields];
+            if (insertIdx !== null && insertIdx >= 0 && insertIdx <= nextFields.length) {
+              nextFields.splice(insertIdx, 0, created);
+            } else {
+              nextFields.push(created);
+            }
+            return { ...tb, fields: nextFields };
+          }),
         );
+        persistFieldMeta(activeSpaceId(), tbl.id, {
+          ...fieldMetaByKey(),
+          [created.key]: nextMeta,
+        });
       }
-      editingFieldId.set(null);
-      newFieldName.set("");
-      newFieldOptions.set("");
-      newFieldRelationTarget.set("");
+      if (kind === "relation" && relTarget) {
+        ensureRelatedRecords(relTarget);
+      }
+      resetFieldDialogDraft();
       fieldDialogOpen.set(false);
     } catch (err) {
       const msg = err instanceof Error ? err.message : t("tables.saveFieldFailed");
@@ -1242,14 +2014,14 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
       {/* Left 272px Codync Table Roster (hidden when embedded in WorkspaceView) */}
       <If when={!props.hideSidebar}>
         <View class="w-[272px] bg-sidebar border-r border-border flex-col" testID="tables-sidebar">
-          <View class="h-[54px] px-4 flex-row items-center justify-between gap-2">
-            <Text class="text-base font-semibold text-foreground">{t("tables.title")}</Text>
+          <View class="h-[46px] px-4 flex-row items-center justify-between gap-2 border-b border-outline/40">
+            <Text class="text-sm font-semibold text-foreground">{t("tables.title")}</Text>
             <Button
               testID="tables-create-table-btn"
               accessibilityLabel={t("tables.newTable")}
               tooltip={<ToneTooltip label={t("tables.newTable")} />}
               style={MOTION.press}
-              class="h-8 w-8 rounded-full border border-border items-center justify-center hover:bg-tint-field active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring"
+              class="h-7 w-7 rounded-[6px] border border-border items-center justify-center hover:bg-tint-field active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring"
               onPress={() => {
                 createTableName.set("");
                 createTableError.set(null);
@@ -1296,7 +2068,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
       </If>
 
       {/* Main Table Workspace */}
-      <View class="flex-1 flex-col overflow-hidden bg-background">
+      <View class="relative flex-1 flex-col overflow-hidden bg-background">
         <If
           when={Boolean(activeTable())}
           else={
@@ -1313,12 +2085,13 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
             </View>
           }
         >
-          {/* Unified Notion Page Chrome (Cover + Icon + 45px Top Bar + Bold Database Title + Single-row View Bar) */}
+          {/* Unified Notion Page Chrome (W3: headerInsetClass="pl-0", 46px Top Bar, Bold Database Title + Single-row View Bar) */}
           <WorkspacePageChrome
             breadcrumbs={tableBreadcrumbs()}
             breadcrumbsTestID="tables-breadcrumbs"
             contentMaxWidthClass="w-full"
             headerPaddingClass="px-6"
+            headerInsetClass="pl-0"
             icon={effectiveIcon()}
             coverUrl={effectiveCoverUrl()}
             coverPosition={effectiveCoverPosition()}
@@ -1507,6 +2280,22 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
                       <ToneIcon name="search" size={14} class="tint-ink-secondary" />
                     </Button>
 
+                    <If when={viewMode() === "grid" && (activeTable()?.fields.length ?? 0) > 0}>
+                      <HiddenColumnsPopover
+                        fields={activeTable()?.fields ?? []}
+                        fieldMetaByKey={fieldMetaByKey()}
+                        hiddenKeys={hiddenColumnKeys()}
+                        onToggleColumn={(key) => {
+                          const tbl = activeTable();
+                          if (!tbl) return;
+                          persistHiddenColumns(
+                            toggleColumnVisibility(tbl.fields, hiddenColumnKeys(), key),
+                          );
+                        }}
+                        onRestoreAll={() => persistHiddenColumns(restoreAllHiddenColumns())}
+                      />
+                    </If>
+
                     <Button
                       testID="tables-manage-fields-btn"
                       accessibilityLabel={t("tables.fields")}
@@ -1514,10 +2303,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
                       style={MOTION.press}
                       class="h-7 w-7 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
                       onPress={() => {
-                        editingFieldId.set(null);
-                        newFieldName.set("");
-                        newFieldOptions.set("");
-                        fieldError.set(null);
+                        resetFieldDialogDraft();
                         fieldDialogOpen.set(true);
                       }}
                     >
@@ -1549,7 +2335,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
                         renameTableOpen.set(true);
                       }}
                     >
-                      <ToneIcon name="settings" size={14} class="tint-ink-secondary" />
+                      <ToneIcon name="pencil" size={14} class="tint-ink-secondary" />
                     </Button>
 
                     <Button
@@ -1563,14 +2349,14 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
                         if (tbl) deleteTableTarget.set(tbl);
                       }}
                     >
-                      <ToneIcon name="x" size={13} class="tint-ink-tertiary" />
+                      <ToneIcon name="trash-2" size={13} class="tint-ink-tertiary" />
                     </Button>
 
                     <View class="w-[1px] h-4 bg-border mx-0.5" />
 
                     <ToneButton
                       label={t("tables.newRecord")}
-                      variant="primary"
+                      variant={viewMode() === "dashboard" ? "secondary" : "primary"}
                       size="sm"
                       testID="tables-create-record-btn"
                       onPress={() => {
@@ -1586,53 +2372,49 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
             }
           >
 
-          {/* On-demand Filter Row */}
+          {/* W21: On-demand Advanced AND/OR Filter Groups, Multi-Level Sort & Group-By Bar */}
           <If when={filterBarOpen()}>
-            <View class="flex-row items-center gap-2.5 px-5 py-2 border-b border-border bg-surface">
-              <ToneInput
-                class="w-[220px]"
-                value={searchRaw()}
-                placeholder={t("tables.filterPlaceholder")}
-                autoFocus={true}
-                testID="tables-search-input"
-                onChange={(v) => searchRaw.set(v)}
-                onCommittedChange={(v) => searchCommitted.set(v)}
-              />
-              <View class="w-[152px]">
-                <StyledSelect
-                  items={filterSelectItems()}
-                  value={filterFieldKey()}
-                  accessibilityLabel={t("tables.filterByFieldA11y")}
-                  testID="tables-filter-field-select"
-                  onChange={(value) => filterFieldKey.set(value ?? "__all__")}
-                />
-              </View>
-              <If when={filterFieldKey() !== "__all__"}>
-                <ToneInput
-                  class="w-[180px]"
-                  value={filterValueRaw()}
-                  placeholder={t("tables.matchValuePlaceholder")}
-                  testID="tables-filter-value-input"
-                  onChange={(v) => filterValueRaw.set(v)}
-                  onCommittedChange={(v) => filterValueCommitted.set(v)}
-                />
-              </If>
-              <If when={Boolean(searchRaw() || filterValueRaw() || filterFieldKey() !== "__all__" || tableSort())}>
-                <ToneButton
-                  label={t("common.reset")}
-                  variant="ghost"
-                  size="sm"
-                  onPress={() => {
-                    searchRaw.set("");
-                    searchCommitted.set("");
-                    filterFieldKey.set("__all__");
-                    filterValueRaw.set("");
-                    filterValueCommitted.set("");
-                    tableSort.set(null);
-                  }}
-                />
-              </If>
-            </View>
+            <TableFilterSortBar
+              fields={activeTable()?.fields ?? []}
+              searchRaw={searchRaw()}
+              filterFieldKey={filterFieldKey()}
+              filterValueRaw={filterValueRaw()}
+              filterGroup={advancedFilterGroup()}
+              sorts={advancedSorts()}
+              groupBy={groupByConfig()}
+              hasActiveSavedView={Boolean(activeSavedViewId())}
+              onSearchChange={(v) => searchRaw.set(v)}
+              onSearchCommit={(v) => searchCommitted.set(v)}
+              onFilterFieldChange={(key) => filterFieldKey.set(key)}
+              onFilterValueChange={(v) => filterValueRaw.set(v)}
+              onFilterValueCommit={(v) => filterValueCommitted.set(v)}
+              onFilterGroupChange={(next) => advancedFilterGroup.set(next)}
+              onSortsChange={(next) => {
+                advancedSorts.set(next);
+                const first = next[0];
+                tableSort.set(
+                  first
+                    ? {
+                        key: first.field,
+                        direction: first.dir === "desc" ? "descending" : "ascending",
+                      }
+                    : null,
+                );
+              }}
+              onGroupByChange={(next) => groupByConfig.set(next)}
+              onPersistToView={handlePersistCurrentAdvancedView}
+              onResetAll={() => {
+                searchRaw.set("");
+                searchCommitted.set("");
+                filterFieldKey.set("__all__");
+                filterValueRaw.set("");
+                filterValueCommitted.set("");
+                advancedFilterGroup.set(null);
+                advancedSorts.set([]);
+                groupByConfig.set(null);
+                tableSort.set(null);
+              }}
+            />
           </If>
 
           {/* Direct Cell Inline Editor Bar (supports every field type: text/number/select/boolean/date/relation) */}
@@ -1796,10 +2578,77 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
             </View>
           </If>
 
-          {/* View 1: Full-width Virtualized DataTable + Bottom Aggregation Bar */}
+          {/* View 1: Full-width Virtualized DataTable + W19 Excel Inline Edit + W22 Inline New Row + Aggregation Bar */}
           <If when={viewMode() === "grid"}>
-            <View class="flex-1 w-full flex-col overflow-hidden" testID="tables-grid-view">
+            <View
+              class="flex-1 w-full flex-col overflow-hidden"
+              testID="tables-grid-view"
+              focusable={true}
+              onKeyDown={handleGridKeyDown}
+            >
+              {/* W21: Collapsible Group-By Sections (shown when Group-By is active in Grid view) */}
+              <If when={Boolean(groupByConfig()?.field && groupedGridSections().length > 0)}>
+                <Scroll class="flex-1" contentClass="p-4 gap-3" testID="tables-grouped-grid-view">
+                  <Each of={groupedGridSections()} key={(sec) => sec.key}>
+                    {(sec) => (
+                      <View class="rounded-[10px] border border-border bg-background overflow-hidden">
+                        <Button
+                          testID={`tables-group-header-${sec().key}`}
+                          style={MOTION.hover}
+                          class="w-full h-9 px-3 bg-surface border-b border-border flex-row items-center justify-between gap-2 hover:bg-tint-field"
+                          onPress={() => {
+                            const cur = groupByConfig();
+                            if (cur) groupByConfig.set(toggleGroupCollapsed(cur, sec().key));
+                          }}
+                        >
+                          <View class="flex-row items-center gap-2">
+                            <ToneIcon
+                              name={sec().collapsed ? "chevron-right" : "chevron-down"}
+                              size={13}
+                              class="tint-ink-secondary"
+                            />
+                            <Text class="text-xs font-semibold text-foreground">{sec().label}</Text>
+                            <ToneBadge label={`${sec().records.length}`} tone="neutral" />
+                          </View>
+                        </Button>
+                        <If when={!sec().collapsed}>
+                          <View class="flex-col">
+                            <Each of={sec().records} key={(r) => `${sec().key}:${r.id}`}>
+                              {(rec) => (
+                                <Button
+                                  testID={`tables-group-row-${rec().id}`}
+                                  style={MOTION.hover}
+                                  class="w-full px-3.5 py-2 border-b border-border/60 flex-row items-center justify-between gap-3 hover:bg-tint-field"
+                                  onPress={() => openRowDrawer(rec())}
+                                >
+                                  <Text class="text-sm font-medium text-foreground truncate flex-1">
+                                    {getRecordTitle(rec(), activeTable()?.fields ?? [])}
+                                  </Text>
+                                  <View class="flex-row items-center gap-2 shrink-0">
+                                    <Each of={visibleFields().slice(1, 4)} key={(f) => `${rec().id}:${f.key}`}>
+                                      {(fld) => (
+                                        <Text class="text-xs text-ink-secondary tabular-nums truncate max-w-[120px]">
+                                          {formatCellValue(fld(), rec().cells[fld().key]) || "—"}
+                                        </Text>
+                                      )}
+                                    </Each>
+                                  </View>
+                                </Button>
+                              )}
+                            </Each>
+                          </View>
+                        </If>
+                      </View>
+                    )}
+                  </Each>
+                </Scroll>
+              </If>
+
+              <If when={!groupByConfig()?.field}>
               <DataTable
+                ref={(node) => {
+                  dataTableRef = node;
+                }}
                 class="flex-1 w-full"
                 columns={dataTableColumns()}
                 data={dataTableRows()}
@@ -1807,6 +2656,8 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
                 headerHeight={38}
                 sort={tableSort()}
                 rowSelectable={true}
+                cellSelectable={true}
+                rowHeader={false}
                 selection={tableSelection()}
                 resizableColumns={true}
                 stripe={false}
@@ -1818,7 +2669,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
                 classes={{
                   root: "bg-background text-foreground w-full",
                   header: "bg-surface border-b border-border",
-                  headerCell: "px-3 text-xs font-medium text-ink-secondary border-r border-border",
+                  headerCell: "px-1 text-xs font-medium text-ink-secondary border-r border-border",
                   headerContent: "flex-row items-center justify-between gap-1 text-xs font-medium text-ink-secondary",
                   headerCellSorted: "text-foreground",
                   sortIndicator: "text-ink-tertiary ml-1",
@@ -1827,14 +2678,79 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
                   resizeHandle: "bg-border",
                   row: "bg-background border-b border-border",
                   rowHover: "bg-tint-group",
-                  rowSelected: "bg-tint-field",
-                  rowActive: "bg-tint-strong",
-                  cell: "px-3 text-sm text-foreground border-r border-border",
-                  cellSelected: "bg-tint-field text-foreground",
-                  cellActive: "bg-tint-strong text-foreground",
+                  rowSelected: "bg-tint-field/60",
+                  rowActive: "bg-tint-field",
+                  cell: "px-0 text-sm text-foreground border-r border-border",
+                  cellSelected: "bg-tint-field/70 text-foreground",
+                  cellActive: "bg-tint-field text-foreground",
                   selectionFill: "bg-tint-field",
                   selectionOutline: "border-ring",
                   empty: "bg-background text-ink-secondary",
+                }}
+                renderHeaderCell={(header) => {
+                  const tbl = activeTable();
+                  const field = visibleFields()[header.column] ?? tbl?.fields.find((f) => f.key === header.key);
+                  if (!field || !tbl) {
+                    return <Text class="text-xs font-medium text-ink-secondary truncate">{header.title}</Text>;
+                  }
+                  const activeSort = tableSort();
+                  const dir = activeSort && activeSort.key === field.key ? (activeSort.direction ?? null) : null;
+                  return (
+                    <TableColumnHeaderCell
+                      field={field}
+                      fieldMeta={fieldMetaByKey()[field.key]}
+                      sortDirection={dir}
+                      isFrozen={frozenColumnKeys().includes(field.key)}
+                      canHide={canHideColumn(tbl.fields, hiddenColumnKeys(), field.key)}
+                      onSort={handleColumnSort}
+                      onInsertColumn={handleInsertColumnRelative}
+                      onToggleFreeze={handleToggleFreezeColumn}
+                      onHideColumn={(key) => {
+                        persistHiddenColumns(
+                          toggleColumnVisibility(tbl.fields, hiddenColumnKeys(), key, false),
+                        );
+                      }}
+                      onEditField={handleOpenEditField}
+                      onRequestDeleteField={(f) => deleteFieldTarget.set(f)}
+                      onConfirmedDeleteField={handleConfirmedDeleteFieldDirect}
+                    />
+                  );
+                }}
+                renderCell={(cell) => {
+                  const rec = visibleRecords()[cell.row];
+                  const field = visibleFields()[cell.column];
+                  const tbl = activeTable();
+                  if (!rec || !field || !tbl) {
+                    return (
+                      <View class="flex-1 px-2.5 justify-center">
+                        <Text class="text-sm text-foreground truncate">{cell.text}</Text>
+                      </View>
+                    );
+                  }
+                  return (
+                    <TableGridCellEditor
+                      row={cell.row}
+                      column={cell.column}
+                      field={field}
+                      record={rec}
+                      allFields={tbl.fields}
+                      fieldMeta={fieldMetaByKey()[field.key]}
+                      relatedRecordsByTable={relatedRecordsByTable()}
+                      isPrimaryColumn={cell.column === 0}
+                      focusedCell={focusedCell}
+                      selectionRange={selectionRange}
+                      editingCell={editingCell}
+                      editSeedText={editSeedText}
+                      onFocusCell={(r, c) => focusGridCell(r, c, false)}
+                      onStartEdit={startInlineCellEdit}
+                      onCommitEdit={handleCommitInlineCell}
+                      onCancelEdit={handleCancelInlineCell}
+                      onToggleBoolean={(r, f, next) => void handleGridSaveCell(r, f, next)}
+                      onOpenRowPage={openRowDrawer}
+                      onOpenRelation={openRelationLink}
+                      onImeChange={(comp) => gridImeComposing.set(comp)}
+                    />
+                  );
                 }}
                 onSelectionChange={({ selection }) => {
                   tableSelection.set(selection);
@@ -1848,10 +2764,10 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
                   const rowIdx = selObj?.focus?.row ?? selObj?.active?.row ?? selObj?.row;
                   const colIdx = selObj?.focus?.column ?? selObj?.active?.column ?? selObj?.column;
                   if (typeof rowIdx === "number" && rowIdx >= 0) {
-                    const tbl = activeTable();
-                    const colKey =
-                      selObj?.key ??
-                      (typeof colIdx === "number" ? tbl?.fields[colIdx]?.key : undefined);
+                    const resolvedCol = typeof colIdx === "number" && colIdx >= 0 ? colIdx : 0;
+                    focusedCell.set({ row: rowIdx, col: resolvedCol });
+                    const fields = visibleFields();
+                    const colKey = selObj?.key ?? fields[resolvedCol]?.key;
                     selectGridRowForEdit(rowIdx, colKey);
                   }
                 }}
@@ -1872,20 +2788,40 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
                   }
                 }}
                 onRowActivate={({ row }) => {
-                  const target = visibleRecords()[row];
-                  if (target) openRowDrawer(target);
+                  if (editingCell()) return;
+                  const col = focusedCell()?.col ?? 0;
+                  startInlineCellEdit(row, col, null);
                 }}
-                onRowPress={({ row, clicks }) => {
+                onDoublePress={({ target }) => {
+                  if (typeof target.row === "number" && typeof target.column === "number") {
+                    startInlineCellEdit(target.row, target.column, null);
+                  }
+                }}
+                onRowPress={({ row, column, clicks }) => {
                   const target = visibleRecords()[row];
                   if (!target) return;
-                  selectGridRowForEdit(row);
-                  if (clicks >= 2) openRowDrawer(target);
+                  const col = typeof column === "number" && column >= 0 ? column : 0;
+                  focusGridCell(row, col);
+                  if (clicks >= 2) {
+                    startInlineCellEdit(row, col, null);
+                  }
                 }}
                 empty={
                   <View class="p-8 items-center">
                     <Text class="text-sm text-ink-secondary">{t("tables.noRecords")}</Text>
                   </View>
                 }
+              />
+              </If>
+
+              {/* W22: Zero-Modal Inline Bottom `+ New Row` Footer */}
+              <TableInlineNewRowFooter
+                busy={inlineCreatingRow()}
+                primaryFieldName={
+                  (activeTable()?.fields.find((f) => f.type === "text") ?? activeTable()?.fields[0])
+                    ?.name ?? t("tables.recordTitleLabel")
+                }
+                onCreateRow={handleCreateInlineRow}
               />
 
               {/* Bottom Aggregation Footer Bar (row count + number sum/avg + boolean checked) */}
@@ -1999,10 +2935,11 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
                                         testID={`tables-kanban-move-${rec().id}-${opt()}`}
                                         accessibilityLabel={t("tables.moveToA11y", { option: opt() })}
                                         style={MOTION.press}
-                                        class="px-2 py-0.5 rounded-[6px] bg-tint-group hover:bg-tint-field active:scale-[0.98]"
+                                        class="px-2 py-0.5 rounded-[6px] bg-tint-group hover:bg-tint-field active:scale-[0.98] flex-row items-center gap-1"
                                         onPress={() => void handleKanbanMoveStatus(rec(), opt())}
                                       >
-                                        <Text class="text-xs text-ink-secondary">{`→ ${opt()}`}</Text>
+                                        <ToneIcon name="chevron-right" size={11} class="tint-ink-tertiary" />
+                                        <Text class="text-xs text-ink-secondary">{opt()}</Text>
                                       </Button>
                                     )}
                                   </Each>
@@ -2128,112 +3065,72 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
               spaceId={activeSpaceId()}
               table={activeTable()!}
               tables={tables()}
-              records={records()}
+              records={enrichedAllRecords()}
+              fieldMetaByKey={fieldMetaByKey()}
+              relatedRecordsByTable={relatedRecordsByTable()}
             />
           </If>
           </WorkspacePageChrome>
         </If>
+
+        {/* W23: Row-as-Page 3-Mode Open Modal (Side Peek / Center Modal / Full Page) */}
+        <RowAsPageModal
+          open={Boolean(drawerRecord())}
+          mode={rowPageMode()}
+          spaceId={activeSpaceId()}
+          table={activeTable()}
+          record={drawerRecord()}
+          draftCells={drawerDraftCells()}
+          fieldMetaByKey={fieldMetaByKey()}
+          siblingTables={tables().filter((tb) => tb.id !== activeTableId())}
+          relatedRecordsByTable={relatedRecordsByTable()}
+          spaceMembers={spaceMembers()}
+          propertyOrder={propertyOrder()}
+          saving={drawerSaving()}
+          liveSyncing={drawerLiveSyncing()}
+          editorSession={rowEditorSession}
+          onModeChange={handleRowPageModeChange}
+          onPropertyOrderChange={persistPropertyOrder}
+          onEnsureRelatedRecords={ensureRelatedRecords}
+          onClose={closeRowDrawer}
+          onCellChange={handleDrawerLiveCellChange}
+          onSave={() => void handleSaveRowDrawer()}
+          onDelete={handleDeleteDrawerRecord}
+          onCopyMarkdown={() => void handleCopyObsidianProjection()}
+          onOpenRelation={openRelationLink}
+          onComposingChange={(comp) => drawerComposing.set(comp)}
+        />
       </View>
 
-      {/* Row-as-Page Drawer */}
-      <ToneSheet
-        open={Boolean(drawerRecord())}
-        title={
-          drawerRecord() && activeTable()
-            ? getRecordTitle(drawerRecord()!, activeTable()!.fields)
-            : t("tables.recordDetail")
+      {/* W22: Delete Column Confirmation Dialog */}
+      <ToneDialog
+        open={Boolean(deleteFieldTarget())}
+        role="alertdialog"
+        title={tablesGridCopy().deleteColumnTitle}
+        description={
+          deleteFieldTarget()
+            ? `${deleteFieldTarget()!.name}: ${tablesGridCopy().deleteColumnDesc}`
+            : tablesGridCopy().deleteColumnDesc
         }
-        subtitle={activeTable()?.name ?? ""}
-        widthClass="w-[520px]"
-        onClose={closeRowDrawer}
-        headerActions={
-          <ToneButton
-            label="Markdown"
-            variant="ghost"
-            size="sm"
-            testID="tables-row-copy-md"
-            onPress={() => void handleCopyObsidianProjection()}
-          />
-        }
+        testID="tables-delete-field-dialog"
+        onClose={() => deleteFieldTarget.set(null)}
         footer={
-          <View class="flex-row items-center justify-between w-full">
+          <View class="flex-row items-center gap-2">
             <ToneButton
-              label={t("common.delete")}
+              label={t("common.cancel")}
               variant="ghost"
-              size="sm"
-              testID="tables-row-delete-btn"
-              onPress={handleDeleteDrawerRecord}
+              onPress={() => deleteFieldTarget.set(null)}
             />
-            <View class="flex-row items-center gap-2">
-              <ToneButton label={t("common.cancel")} variant="ghost" onPress={closeRowDrawer} />
-              <ToneButton
-                label={t("common.save")}
-                variant="primary"
-                busy={drawerSaving()}
-                testID="tables-row-save-btn"
-                onPress={() => void handleSaveRowDrawer()}
-              />
-            </View>
+            <ToneButton
+              label={tablesGridCopy().confirmDeleteColumn}
+              variant="danger"
+              busy={deletingField()}
+              testID="tables-confirm-delete-field"
+              onPress={() => void handleConfirmDeleteField()}
+            />
           </View>
         }
-      >
-        <View class="gap-2.5" testID="tables-row-sheet-body">
-          <Each
-            of={activeTable()?.fields ?? []}
-            key={(f) => `${drawerRecord()?.id ?? ""}:${f.key}`}
-          >
-            {(field) => (
-              <View class="gap-1">
-                <Text class="text-xs font-medium text-ink-secondary">{field().name}</Text>
-                <RowPropertyControl
-                  field={field()}
-                  initialValue={drawerDraftCells()[field().key]}
-                  onValueChange={(key, val) => {
-                    drawerDraftCells.update((prev) => ({ ...prev, [key]: val }));
-                  }}
-                  onOpenRelation={(link) => {
-                    closeRowDrawer();
-                    openRelationLink(link);
-                  }}
-                />
-              </View>
-            )}
-          </Each>
-        </View>
-
-        <View class="gap-2 pt-3 border-t border-border">
-          <Text class="text-xs font-medium text-ink-tertiary">{t("tables.body")}</Text>
-          <View style={G2} class="rounded-[12px] bg-surface p-3 min-h-[180px]">
-            <RichEditor
-              class="min-h-[160px]"
-              editor={rowEditorSession}
-              editable={true}
-              placeholder={t("tables.bodyPlaceholder")}
-              accessibilityLabel={t("tables.bodyEditorA11y")}
-              testID="tables-row-rich-editor"
-              classes={{
-                root: "text-foreground",
-                content: "text-foreground",
-                caret: "bg-foreground",
-                placeholder: "text-ink-tertiary",
-                selection: "bg-tint-strong",
-                nodes: {
-                  "heading[level=1]": "text-xl font-semibold text-foreground",
-                  "heading[level=2]": "text-lg font-semibold text-foreground",
-                  paragraph: "text-sm text-foreground",
-                  codeBlock: "bg-code-bg rounded-md p-2.5 font-mono text-xs text-foreground",
-                },
-                marks: {
-                  bold: "font-semibold text-foreground",
-                  code: "bg-code-bg px-1 rounded-sm font-mono text-xs text-foreground",
-                  link: "text-cobalt underline",
-                },
-              }}
-              onCompositionChange={({ composing }) => drawerComposing.set(composing)}
-            />
-          </View>
-        </View>
-      </ToneSheet>
+      />
 
       {/* Create Table Dialog */}
       <ToneDialog
@@ -2370,7 +3267,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
             value={newFieldType()}
             accessibilityLabel={t("tables.fieldTypeA11y")}
             onChange={(v) => {
-              if (v) newFieldType.set(v as TableFieldType);
+              if (v) newFieldType.set(v as ExtendedFieldKind);
             }}
           />
         </View>
@@ -2382,14 +3279,137 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
             onChange={(v) => newFieldOptions.set(v)}
           />
         </If>
-        <If when={newFieldType() === "relation"}>
-          <ToneInput
-            label={t("tables.relationTargetLabel")}
-            value={newFieldRelationTarget()}
-            placeholder={t("tables.relationTargetPlaceholder")}
-            testID="tables-relation-target-input"
-            onChange={(v) => newFieldRelationTarget.set(v)}
+        <If when={newFieldType() === "date_range"}>
+          <ToneButton
+            label={
+              newFieldReminderEnabled()
+                ? resolvedBcp47().toLowerCase().startsWith("zh")
+                  ? "已开启截止提醒"
+                  : "Reminder enabled"
+                : resolvedBcp47().toLowerCase().startsWith("zh")
+                  ? "启用截止提醒"
+                  : "Enable reminder"
+            }
+            variant="secondary"
+            size="sm"
+            selected={newFieldReminderEnabled()}
+            onPress={() => newFieldReminderEnabled.update((v) => !v)}
           />
+        </If>
+        <If when={newFieldType() === "member"}>
+          <ToneButton
+            label={
+              newFieldAllowMultipleMembers()
+                ? resolvedBcp47().toLowerCase().startsWith("zh")
+                  ? "允许多名成员"
+                  : "Multiple members allowed"
+                : resolvedBcp47().toLowerCase().startsWith("zh")
+                  ? "单选成员"
+                  : "Single member"
+            }
+            variant="secondary"
+            size="sm"
+            selected={newFieldAllowMultipleMembers()}
+            onPress={() => newFieldAllowMultipleMembers.update((v) => !v)}
+          />
+        </If>
+        <If when={newFieldType() === "relation"}>
+          <View class="gap-1">
+            <If when={tables().filter((tb) => tb.id !== activeTableId()).length > 0}>
+              <StyledSelect
+                items={[
+                  { value: "", title: t("tables.relationTargetLabel") },
+                  ...tables()
+                    .filter((tb) => tb.id !== activeTableId())
+                    .map((tb) => ({ value: tb.id, title: tb.name })),
+                ]}
+                value={newFieldRelationTarget()}
+                accessibilityLabel={t("tables.relationTargetLabel")}
+                onChange={(v) => newFieldRelationTarget.set(v ?? "")}
+              />
+            </If>
+            <ToneInput
+              label={t("tables.relationTargetLabel")}
+              value={newFieldRelationTarget()}
+              placeholder={t("tables.relationTargetPlaceholder")}
+              testID="tables-relation-target-input"
+              onChange={(v) => newFieldRelationTarget.set(v)}
+            />
+          </View>
+        </If>
+        <If when={newFieldType() === "rollup"}>
+          <View class="gap-2" testID="tables-rollup-config">
+            <StyledSelect
+              items={[
+                {
+                  value: "",
+                  title: resolvedBcp47().toLowerCase().startsWith("zh")
+                    ? "选择关联字段…"
+                    : "Select relation field…",
+                },
+                ...(activeTable()?.fields ?? [])
+                  .filter(
+                    (f) => resolveExtendedFieldKind(f, fieldMetaByKey()[f.key]) === "relation",
+                  )
+                  .map((f) => ({ value: f.key, title: f.name })),
+              ]}
+              value={newFieldRollupRelationKey()}
+              accessibilityLabel="Rollup relation field"
+              onChange={(v) => newFieldRollupRelationKey.set(v ?? "")}
+            />
+            <StyledSelect
+              items={[
+                { value: "count", title: "COUNT" },
+                { value: "sum", title: "SUM" },
+                { value: "avg", title: "AVG" },
+                { value: "min", title: "MIN" },
+                { value: "max", title: "MAX" },
+              ]}
+              value={newFieldRollupOp()}
+              accessibilityLabel="Rollup op"
+              onChange={(v) => {
+                if (v) newFieldRollupOp.set(v as RollupAggregateOp);
+              }}
+            />
+            <If when={newFieldRollupOp() !== "count"}>
+              <ToneInput
+                label={
+                  resolvedBcp47().toLowerCase().startsWith("zh")
+                    ? "目标数值字段 Key"
+                    : "Target numeric field key"
+                }
+                value={newFieldRollupTargetKey()}
+                placeholder="amount"
+                onChange={(v) => newFieldRollupTargetKey.set(v)}
+              />
+            </If>
+          </View>
+        </If>
+        <If when={newFieldType() === "formula"}>
+          <View class="gap-1.5" testID="tables-formula-config">
+            <ToneInput
+              label={
+                resolvedBcp47().toLowerCase().startsWith("zh")
+                  ? "公式表达式"
+                  : "Formula expression"
+              }
+              value={newFieldFormulaExpr()}
+              placeholder='ROUND({points} * 2, 1)  /  IF({done}, "OK", "Open")'
+              testID="tables-formula-expr-input"
+              onChange={(v) => newFieldFormulaExpr.set(v)}
+            />
+            <If when={Boolean(newFieldFormulaExpr().trim() && records()[0] && activeTable())}>
+              <Text class="text-xs text-ink-secondary tabular-nums" testID="tables-formula-preview">
+                {`${resolvedBcp47().toLowerCase().startsWith("zh") ? "首行预览：" : "Preview: "}${
+                  evaluateFormulaExpression(
+                    newFieldFormulaExpr(),
+                    records()[0]!,
+                    activeTable()!.fields,
+                  ).display
+                }`}
+              </Text>
+            </If>
+          </View>
         </If>
       </ToneDialog>
 

@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod bot_executor;
+pub mod bot_mcp;
 pub mod bot_tools;
 pub mod bot_trigger_scheduler;
 pub mod canvas_service;
@@ -33,6 +34,7 @@ use fdbase_mod_devstudio::DevStudioModule;
 use fdbase_mod_gitkb::GitKbModule;
 use fdbase_mod_kb::KbModule;
 use fdbase_mod_meetings::MeetingsModule;
+use fdbase_mod_memory_dreamer::MemoryDreamerModule;
 use fdbase_mod_ontology::OntologyModule;
 use fdbase_mod_projects::ProjectsModule;
 use fdbase_mod_refinery::RefineryModule;
@@ -213,11 +215,16 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/spaces/{space_id}/memory/{entry_id}/restore",
             post(routes::memory::restore_memory_version),
         )
+        .merge(routes::memory_evolution::memory_evolution_router())
         // Unified Knowledge Workspace (`core.workspace`, ADR-0005 Phase 1)
         .route(
             "/api/v1/spaces/{space_id}/workspace/nodes",
             get(routes::workspace::list_workspace_nodes)
                 .post(routes::workspace::create_workspace_node),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/workspace/memory-projection",
+            get(routes::workspace::list_workspace_memory_projection_nodes),
         )
         .route(
             "/api/v1/spaces/{space_id}/workspace/nodes/reorder",
@@ -232,6 +239,8 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/workspace/nodes/{id}/duplicate",
             post(routes::workspace::duplicate_workspace_node),
         )
+        .merge(routes::workspace::trash_router())
+        .merge(routes::workspace_flow::router())
         // Core Plugin `core.bots` (Named Bots, RBAC Plugin Matrix, Threads, Team MCP & Triggers)
         .merge(routes::bots::router())
         // LLM gateway & usage
@@ -241,12 +250,20 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::gateway::list_providers).post(routes::gateway::create_provider),
         )
         .route(
+            "/api/v1/providers/fetch-models",
+            post(routes::gateway::fetch_draft_models),
+        )
+        .route(
             "/api/v1/providers/{id}",
             patch(routes::gateway::update_provider).delete(routes::gateway::delete_provider),
         )
         .route(
             "/api/v1/providers/{id}/test",
             post(routes::gateway::test_provider),
+        )
+        .route(
+            "/api/v1/providers/{id}/models/fetch",
+            post(routes::gateway::fetch_provider_models),
         )
         .route("/api/v1/usage", get(routes::gateway::usage_summary))
         // HITL approvals
@@ -292,6 +309,18 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::chat::stream_message),
         )
         .route(
+            "/api/v1/conversations/{id}/messages/{message_id}/truncate",
+            post(routes::chat::truncate_messages),
+        )
+        .route(
+            "/api/v1/conversations/{id}/messages/{message_id}/edit",
+            post(routes::chat::edit_and_resend_stream),
+        )
+        .route(
+            "/api/v1/conversations/{id}/regenerate",
+            post(routes::chat::regenerate_last_message),
+        )
+        .route(
             "/api/v1/conversations/{id}/stop",
             post(routes::chat::stop_stream),
         )
@@ -323,6 +352,7 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::kb::upload_file).layer(DefaultBodyLimit::max(26 * 1024 * 1024)),
         )
         .route("/api/v1/kb/search", get(routes::kb::search_kb))
+        .merge(routes::kb::version_router())
         // Structured multi-dimensional tables
         .route(
             "/api/v1/spaces/{space_id}/tables",
@@ -714,12 +744,24 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::mcp::list_mcp_servers).post(routes::mcp::create_mcp_server),
         )
         .route(
+            "/api/v1/mcp/servers/import/preview",
+            post(routes::mcp::preview_import_mcp_servers),
+        )
+        .route(
+            "/api/v1/mcp/servers/import",
+            post(routes::mcp::import_mcp_servers),
+        )
+        .route(
             "/api/v1/mcp/servers/{id}",
             patch(routes::mcp::update_mcp_server).delete(routes::mcp::delete_mcp_server),
         )
         .route(
             "/api/v1/mcp/servers/{id}/sync",
             post(routes::mcp::sync_mcp_server),
+        )
+        .route(
+            "/api/v1/mcp/servers/{id}/reset-circuit",
+            post(routes::mcp::reset_mcp_server_circuit),
         )
         .route(
             "/api/v1/mcp/servers/{id}/invoke",
@@ -827,6 +869,7 @@ pub async fn serve(config: PlatformConfig, shutdown: CancellationToken) -> Resul
     registry.register(Box::new(ChannelsModule::new()))?;
     registry.register(Box::new(DevStudioModule::new()))?;
     registry.register(Box::new(BotsModule::new()))?;
+    registry.register(Box::new(MemoryDreamerModule::new()))?;
 
     let state = AppState::stateless(config).with_shutdown(shutdown.clone());
     let serve_result = serve_with_state(state).await;

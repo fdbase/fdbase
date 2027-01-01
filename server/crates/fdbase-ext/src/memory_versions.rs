@@ -2,6 +2,7 @@
 //! warm-patch delta helpers for [`MemoryHub`] (ADR-0006 P1 Wave 2).
 
 use chrono::{DateTime, Utc};
+use fdbase_platform::memory::policy::MemoryPolicy;
 use fdbase_platform::memory::{
     FrozenOpening, OpeningColdEntry, OpeningHotEntry, WarmPatchItem, added_secrets,
     compute_memory_fingerprint, render_frozen_opening,
@@ -16,10 +17,12 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::memory::{MAX_MEMORY_LIST_LIMIT, MemoryHub};
+use crate::memory::{MAX_MEMORY_LIST_LIMIT, MemoryHub, MemoryOpeningOutcome};
 use crate::memory_helpers::{
-    merge_memory_metadata, normalize_memory_tags, normalize_summary_line, normalize_topic_path,
-    prepare_redacted_memory_content, validate_memory_fields,
+    enforce_policy_kind_allowed, evaluate_hot_tier_soft_warning, merge_memory_metadata,
+    normalize_memory_tags, normalize_summary_line, normalize_summary_line_with_mode,
+    normalize_topic_path, prepare_redacted_memory_content,
+    prepare_redacted_memory_content_with_mode, validate_memory_fields,
 };
 
 const MAX_OPENING_SCAN_LIMIT: i64 = 500;
@@ -319,20 +322,22 @@ pub(crate) async fn unbury_tombstone(
 }
 
 impl MemoryHub {
-    /// Updates an active memory entry with optional optimistic CAS (`expected_rev`), content
-    /// safety checks, split-edit secret detection (`added_secrets`), redaction, version snapshot
-    /// persistence, and Space `memory_rev` increment.
+    /// Updates an active memory entry with optional optimistic CAS (`expected_rev`), M1
+    /// `SKILL.md` policy enforcement (kind allow-list + redact mode + hot-tier soft warning),
+    /// split-edit secret detection (`added_secrets`), version snapshot persistence, and Space
+    /// `memory_rev` increment.
     ///
-    /// Returns `Ok(Err(MemoryConflictBody))` when `expected_rev` mismatches the persisted row's
-    /// `version_rev` (including on concurrent write races).
-    pub async fn update_entry_cas(
+    /// Returns `Ok((Err(MemoryConflictBody), None))` when `expected_rev` mismatches the persisted
+    /// row's `version_rev` (including on concurrent write races), or `Ok((Ok(updated), warning))`
+    /// where `warning` is an optional non-blocking `X-FDBase-Memory-Warning` value.
+    pub async fn update_entry_cas_with_warning(
         &self,
         org_id: OrgId,
         space_id: SpaceId,
         entry_id: Uuid,
         actor_user_id: Option<UserId>,
         req: MemoryUpdateRequest,
-    ) -> Result<Result<MemoryEntryView, MemoryConflictBody>, AppError> {
+    ) -> Result<(Result<MemoryEntryView, MemoryConflictBody>, Option<String>), AppError> {
         let select_sql = format!(
             "SELECT {MEMORY_ENTRY_SELECT_COLS}, metadata_json \
              FROM memory_entries \
@@ -355,16 +360,26 @@ impl MemoryHub {
         if let Some(expected_rev) = req.expected_rev
             && expected_rev != existing.version_rev
         {
-            return Ok(Err(MemoryConflictBody {
-                error: format!(
-                    "memory entry version conflict: expected rev {expected_rev}, current rev {}",
-                    existing.version_rev
-                ),
-                expected_rev,
-                current_rev: existing.version_rev,
-                latest: existing,
-            }));
+            return Ok((
+                Err(MemoryConflictBody {
+                    error: format!(
+                        "memory entry version conflict: expected rev {expected_rev}, current rev {}",
+                        existing.version_rev
+                    ),
+                    expected_rev,
+                    current_rev: existing.version_rev,
+                    latest: existing,
+                }),
+                None,
+            ));
         }
+
+        let policy: MemoryPolicy = self
+            .resolve_space_policy(org_id, space_id, None)
+            .await?
+            .policy;
+        let new_kind = req.kind.unwrap_or(existing.kind);
+        enforce_policy_kind_allowed(&policy, new_kind).map_err(|v| v.to_app_error())?;
 
         let (content_updated, raw_content) = match req.content {
             Some(raw) => (true, raw),
@@ -386,7 +401,7 @@ impl MemoryHub {
             }
         }
 
-        let prepared = prepare_redacted_memory_content(&raw_content)?;
+        let prepared = prepare_redacted_memory_content_with_mode(&raw_content, policy.redact_mode)?;
         if prepared.redaction_count > 0 {
             tracing::info!(
                 %org_id,
@@ -404,9 +419,11 @@ impl MemoryHub {
             None => existing.topic_path.clone(),
         };
         let new_summary_line = match req.summary_line {
-            Some(raw) => normalize_summary_line(Some(&raw), &prepared.content),
+            Some(raw) => {
+                normalize_summary_line_with_mode(Some(&raw), &prepared.content, policy.redact_mode)
+            }
             None if content_updated && existing.summary_line.is_empty() => {
-                normalize_summary_line(None, &prepared.content)
+                normalize_summary_line_with_mode(None, &prepared.content, policy.redact_mode)
             }
             None => existing.summary_line.clone(),
         };
@@ -424,7 +441,6 @@ impl MemoryHub {
             effective_redaction_count,
         );
         let new_fingerprint = compute_memory_fingerprint(&prepared.content);
-        let new_kind = req.kind.unwrap_or(existing.kind);
         let new_tags = match req.tags {
             Some(list) => normalize_memory_tags(list),
             None => existing.tags.clone(),
@@ -487,21 +503,48 @@ impl MemoryHub {
                 })?;
             let latest = row_to_memory_entry(latest_row)?;
             let expected_rev = req.expected_rev.unwrap_or(existing.version_rev);
-            return Ok(Err(MemoryConflictBody {
-                error: format!(
-                    "memory entry version conflict: expected rev {expected_rev}, current rev {}",
-                    latest.version_rev
-                ),
-                expected_rev,
-                current_rev: latest.version_rev,
-                latest,
-            }));
+            return Ok((
+                Err(MemoryConflictBody {
+                    error: format!(
+                        "memory entry version conflict: expected rev {expected_rev}, current rev {}",
+                        latest.version_rev
+                    ),
+                    expected_rev,
+                    current_rev: latest.version_rev,
+                    latest,
+                }),
+                None,
+            ));
         };
 
         let updated = row_to_memory_entry(updated_row)?;
         insert_version_snapshot(self.pool(), &updated, actor_user_id, "edit").await?;
         let _ = bump_space_memory_rev(self.pool(), org_id, space_id).await?;
-        Ok(Ok(updated))
+
+        let warning = if updated.tier == MemoryTier::HotIndex {
+            let total_hot = self.sum_hot_tier_tokens(org_id, space_id).await?;
+            evaluate_hot_tier_soft_warning(&policy, MemoryTier::HotIndex, total_hot)
+        } else {
+            None
+        };
+        Ok((Ok(updated), warning))
+    }
+
+    /// Updates an active memory entry with optional optimistic CAS (`expected_rev`).
+    /// Callers that also want non-blocking `X-FDBase-Memory-Warning` metadata should call
+    /// [`Self::update_entry_cas_with_warning`].
+    pub async fn update_entry_cas(
+        &self,
+        org_id: OrgId,
+        space_id: SpaceId,
+        entry_id: Uuid,
+        actor_user_id: Option<UserId>,
+        req: MemoryUpdateRequest,
+    ) -> Result<Result<MemoryEntryView, MemoryConflictBody>, AppError> {
+        let (outcome, _warning) = self
+            .update_entry_cas_with_warning(org_id, space_id, entry_id, actor_user_id, req)
+            .await?;
+        Ok(outcome)
     }
 
     /// Lists historical version snapshots for a memory entry in `(org_id, space_id)`, newest first.
@@ -659,15 +702,20 @@ impl MemoryHub {
         Ok(restored)
     }
 
-    /// Loads active hot + cold entries and token caps for `(org_id, space_id)` and renders a
-    /// deterministic [`FrozenOpening`] along with the Space's current `memory_rev`.
-    pub async fn render_space_opening(
+    /// Loads active hot + cold entries, resolves the Space's M1 `SKILL.md` [`MemoryPolicy`],
+    /// renders a deterministic [`FrozenOpening`], and evaluates non-blocking `hot_token_cap`
+    /// soft-warning metadata for `X-FDBase-Memory-Warning`.
+    pub async fn build_opening(
         &self,
         org_id: OrgId,
         space_id: SpaceId,
         focus_topic: Option<&str>,
-    ) -> Result<(FrozenOpening, i64), AppError> {
+    ) -> Result<MemoryOpeningOutcome, AppError> {
         let cfg = self.get_provider_config(org_id, space_id).await?;
+        let policy = self
+            .resolve_space_policy(org_id, space_id, None)
+            .await?
+            .policy;
         let sql = format!(
             "SELECT {MEMORY_ENTRY_SELECT_COLS} \
              FROM memory_entries \
@@ -685,11 +733,14 @@ impl MemoryHub {
 
         let mut hot_entries = Vec::new();
         let mut cold_entries = Vec::new();
+        let mut total_hot_tokens: usize = 0;
 
         for row in rows {
             let entry = row_to_memory_entry(row)?;
             match entry.tier {
                 MemoryTier::HotIndex => {
+                    total_hot_tokens = total_hot_tokens
+                        .saturating_add(usize::try_from(entry.token_estimate.max(0)).unwrap_or(0));
                     let title = if !entry.summary_line.trim().is_empty() {
                         entry.summary_line.clone()
                     } else {
@@ -725,13 +776,47 @@ impl MemoryHub {
             }
         }
 
-        let hot_cap =
+        let cfg_hot_cap =
             usize::try_from(cfg.hot_token_cap.max(0)).unwrap_or(DEFAULT_HOT_TOKEN_CAP as usize);
+        let effective_hot_cap = if cfg.strategy_skill_slug.trim().is_empty() {
+            cfg_hot_cap
+        } else {
+            policy.hot_token_cap
+        };
         let index_cap =
             usize::try_from(cfg.index_token_cap.max(0)).unwrap_or(DEFAULT_INDEX_TOKEN_CAP as usize);
-        let opening =
-            render_frozen_opening(&hot_entries, &cold_entries, focus_topic, hot_cap, index_cap);
-        Ok((opening, cfg.memory_rev))
+        let opening = render_frozen_opening(
+            &hot_entries,
+            &cold_entries,
+            focus_topic,
+            effective_hot_cap,
+            index_cap,
+        );
+        let mut effective_policy = policy.clone();
+        effective_policy.hot_token_cap = effective_hot_cap;
+        let warning = evaluate_hot_tier_soft_warning(
+            &effective_policy,
+            MemoryTier::HotIndex,
+            total_hot_tokens,
+        );
+        Ok(MemoryOpeningOutcome {
+            opening,
+            memory_rev: cfg.memory_rev,
+            warning,
+            policy,
+        })
+    }
+
+    /// Loads active hot + cold entries and token caps for `(org_id, space_id)` and renders a
+    /// deterministic [`FrozenOpening`] along with the Space's current `memory_rev`.
+    pub async fn render_space_opening(
+        &self,
+        org_id: OrgId,
+        space_id: SpaceId,
+        focus_topic: Option<&str>,
+    ) -> Result<(FrozenOpening, i64), AppError> {
+        let outcome = self.build_opening(org_id, space_id, focus_topic).await?;
+        Ok((outcome.opening, outcome.memory_rev))
     }
 
     /// Returns compact [`WarmPatchItem`] pointers for recently changed active memories when the

@@ -3,13 +3,14 @@
  * (ADR-0004 T2 & T9).
  *
  * Eliminates weekday/date column drift, right-edge Sunday clipping, and bottom-row crowding.
- * Features single-row header (`YYYY年M月` + `< >`), Mon–Sun equal-width headers, 5–6 compact rows,
- * solid inverted today badge, thin-outline selected circle, 3px monochrome event dot, and full
+ * Features single-row header (`YYYY年M月` + silent "今天 / Today" jump button when off current month
+ * + `< >`), Mon–Sun equal-width headers, 5–6 compact rows, solid inverted today badge, thin-outline
+ * selected circle, multi-dot event density indicator (up to 3 monochrome 3px dots), and full
  * split-card selection linkage.
  */
 import { computed, type JSX, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { t } from "../../../lib/i18n";
+import { resolvedLocale, t } from "../../../lib/i18n";
 import type { WidgetCalendarEvent, WidgetListItem, WidgetPrimitiveSpec } from "../../../lib/types";
 import { MOTION, ToneIcon } from "../../../ui";
 
@@ -45,6 +46,41 @@ export function parseInitialMonth(
   }
   const now = new Date();
   return { year: now.getFullYear(), monthIndex: now.getMonth() };
+}
+
+/**
+ * Returns true if the displayed `(viewYear, viewMonthIndex)` matches `todayIso`'s month.
+ */
+export function isCurrentMonthView(
+  viewYear: number,
+  viewMonthIndex: number,
+  todayIso: string,
+): boolean {
+  const today = parseInitialMonth(todayIso);
+  return viewYear === today.year && viewMonthIndex === today.monthIndex;
+}
+
+/**
+ * Counts events per `YYYY-MM-DD` date for multi-dot density indicators.
+ */
+export function countEventsByDate(
+  events?: readonly WidgetCalendarEvent[],
+): ReadonlyMap<string, number> {
+  const map = new Map<string, number>();
+  for (const ev of events ?? []) {
+    if (!ev.date) continue;
+    const key = ev.date.slice(0, 10);
+    map.set(key, (map.get(key) ?? 0) + 1);
+  }
+  return map;
+}
+
+/**
+ * Clamps daily event count to 0–3 monochrome 3px indicator dots.
+ */
+export function getEventDotCount(eventCount: number): number {
+  if (!Number.isFinite(eventCount) || eventCount <= 0) return 0;
+  return Math.min(3, Math.floor(eventCount));
 }
 
 /**
@@ -153,6 +189,7 @@ export interface CalendarPrimitiveProps {
 
 export function CalendarPrimitive(props: CalendarPrimitiveProps): JSX.Element {
   const todayIso = new Date().toISOString().slice(0, 10);
+  const todayParts = parseInitialMonth(todayIso);
   const init = parseInitialMonth(props.spec.month, props.spec.selected_date, todayIso);
   const viewYear = signal<number>(init.year);
   const viewMonth = signal<number>(init.monthIndex);
@@ -161,13 +198,13 @@ export function CalendarPrimitive(props: CalendarPrimitiveProps): JSX.Element {
   const activeSelected = (): string | null =>
     props.selectedDate ? props.selectedDate() : localSelected();
 
-  const eventDates = computed<ReadonlySet<string>>(() => {
-    const set = new Set<string>();
-    for (const ev of props.spec.events ?? []) {
-      if (ev.date) set.add(ev.date.slice(0, 10));
-    }
-    return set;
-  });
+  const isViewingTodayMonth = computed<boolean>(() =>
+    isCurrentMonthView(viewYear(), viewMonth(), todayIso),
+  );
+
+  const eventCounts = computed<ReadonlyMap<string, number>>(() =>
+    countEventsByDate(props.spec.events),
+  );
 
   const rows = computed<CalendarCell[][]>(() => buildMonthGrid(viewYear(), viewMonth()));
 
@@ -185,6 +222,18 @@ export function CalendarPrimitive(props: CalendarPrimitiveProps): JSX.Element {
     viewMonth.set(nextMonth);
   };
 
+  const jumpToToday = () => {
+    viewYear.set(todayParts.year);
+    viewMonth.set(todayParts.monthIndex);
+    if (props.onSelectDate) {
+      if (activeSelected() !== todayIso) {
+        props.onSelectDate(todayIso);
+      }
+      return;
+    }
+    localSelected.set(todayIso);
+  };
+
   const handleDayPress = (cell: CalendarCell) => {
     if (!cell.inMonth) {
       const parsed = parseInitialMonth(cell.iso);
@@ -199,9 +248,14 @@ export function CalendarPrimitive(props: CalendarPrimitiveProps): JSX.Element {
   };
 
   const primaryText = () => (props.inverted ? "text-background" : "text-foreground");
-  const mutedText = () => (props.inverted ? "text-background/70" : "text-ink-tertiary");
-  const outsideText = () => (props.inverted ? "text-background/35" : "text-ink-tertiary/45");
+  const secondaryText = () => (props.inverted ? "text-background/85" : "text-ink-secondary");
+  const mutedText = () => (props.inverted ? "text-background/75" : "text-ink-tertiary");
+  const outsideText = () => (props.inverted ? "text-background/50" : "text-ink-tertiary");
   const dotBg = () => (props.inverted ? "bg-background" : "bg-foreground");
+  const todayPillClass = () =>
+    props.inverted
+      ? "bg-background/15 hover:bg-background/25"
+      : "bg-tint-group hover:bg-tint-field";
   const navBtnHover = () =>
     props.inverted
       ? "hover:bg-background/15 active:bg-background/25"
@@ -209,20 +263,36 @@ export function CalendarPrimitive(props: CalendarPrimitiveProps): JSX.Element {
 
   const isSixRows = () => rows().length >= 6;
   const idPrefix = props.testIdPrefix ?? "calendar";
+  const todayLabel = () => (resolvedLocale() === "zh-CN" ? "今天" : "Today");
 
   return (
     <View
       class="flex-1 min-h-0 w-full justify-between gap-0.5 overflow-hidden pb-1"
       testID="primitive-calendar"
     >
-      {/* Single-row compact month header */}
+      {/* Single-row compact month header + silent Today jump pill */}
       <View class="flex-row items-center justify-between gap-1 px-0.5 h-[18px] shrink-0">
-        <Text
-          testID={`${idPrefix}-month-label`}
-          class={`text-xs font-semibold tabular-nums leading-none ${primaryText()}`}
-        >
-          {`${viewYear()}年${viewMonth() + 1}月`}
-        </Text>
+        <View class="flex-row items-center gap-1.5 min-w-0">
+          <Text
+            testID={`${idPrefix}-month-label`}
+            class={`text-xs font-semibold tabular-nums leading-none ${primaryText()}`}
+          >
+            {`${viewYear()}年${viewMonth() + 1}月`}
+          </Text>
+          <If when={!isViewingTodayMonth()}>
+            <Button
+              testID={`${idPrefix}-today-btn`}
+              accessibilityLabel={todayLabel()}
+              style={MOTION.press}
+              class={`px-1.5 py-0.5 rounded-[5px] ${todayPillClass()}`}
+              onPress={jumpToToday}
+            >
+              <Text class={`text-[10px] font-medium leading-none ${secondaryText()}`}>
+                {todayLabel()}
+              </Text>
+            </Button>
+          </If>
+        </View>
         <View class="flex-row items-center gap-0.5">
           <Button
             testID={`${idPrefix}-prev-month`}
@@ -265,7 +335,7 @@ export function CalendarPrimitive(props: CalendarPrimitiveProps): JSX.Element {
                 {(cell) => {
                   const isToday = () => cell().iso === todayIso;
                   const isSelected = () => activeSelected() === cell().iso;
-                  const hasEvent = () => eventDates().has(cell().iso);
+                  const dotCount = () => getEventDotCount(eventCounts().get(cell().iso) ?? 0);
                   const circleSize = () => (isSixRows() ? "w-[17px] h-[17px]" : "w-5 h-5");
                   const circleClass = () => {
                     if (isToday()) {
@@ -303,11 +373,17 @@ export function CalendarPrimitive(props: CalendarPrimitiveProps): JSX.Element {
                       <View class={circleClass()}>
                         <Text class={dayTextClass()}>{String(cell().day)}</Text>
                       </View>
-                      <View
-                        class={`w-[3px] h-[3px] rounded-full ${
-                          hasEvent() ? dotBg() : "opacity-0"
-                        }`}
-                      />
+                      <View class="h-[4px] flex-row items-center justify-center gap-[2px]">
+                        <If when={dotCount() >= 1}>
+                          <View class={`w-[3px] h-[3px] rounded-full ${dotBg()}`} />
+                        </If>
+                        <If when={dotCount() >= 2}>
+                          <View class={`w-[3px] h-[3px] rounded-full ${dotBg()}`} />
+                        </If>
+                        <If when={dotCount() >= 3}>
+                          <View class={`w-[3px] h-[3px] rounded-full ${dotBg()}`} />
+                        </If>
+                      </View>
                     </Button>
                   );
                 }}

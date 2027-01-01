@@ -5,8 +5,12 @@
 
 pub mod aggregate;
 mod domain;
+pub mod fields;
+pub mod formula;
 pub mod projection;
+pub mod query_eval;
 mod repo;
+pub mod rollup;
 pub mod service;
 
 pub use aggregate::{
@@ -23,7 +27,24 @@ pub use fdbase_proto::dto::tables::{
     TableObsidianExportResponse, TableRecordView, TableSummary, TableViewConfig, TableViewKind,
     UpdateFieldRequest, UpdateRecordRequest, UpdateTableRequest,
 };
+pub use fields::{
+    DateRangeValue, FormulaOptions, RelationOptions, RollupAgg, RollupOptions, SelectOption,
+    StrongFieldType, compute_rollup, enrich_records_computed_fields, extract_relation_ids,
+    extract_select_options, parse_formula_options, parse_relation_options, parse_rollup_options,
+    validate_field_options, validate_strong_cell_value,
+};
+pub use formula::{
+    FormulaError, MAX_FORMULA_DEPTH, MAX_FORMULA_LEN, MAX_FORMULA_TOKENS, evaluate_formula,
+    evaluate_formula_lossy, validate_formula_syntax,
+};
 pub use projection::{parse_record_obsidian_markdown, render_record_obsidian_markdown};
+pub use query_eval::{
+    FilterCondition, FilterGroup, FilterLogicOp, FilterNode, FilterOperator, GroupByConfig,
+    MAX_FILTER_CONDITIONS, MAX_FILTER_DEPTH, MAX_SORT_RULES, MAX_VIEWS_PER_TABLE, RecordGroup,
+    ResolvedViewQuery, SortDir, SortRule, apply_view_query, group_records,
+    legacy_filters_to_filter_group, matches_filter_group, resolve_saved_view_query,
+    validate_filter_group, validate_sort_rules, validate_views_json,
+};
 pub use service::TablesService;
 
 use fdbase_proto::{FdbModule, ModuleMeta};

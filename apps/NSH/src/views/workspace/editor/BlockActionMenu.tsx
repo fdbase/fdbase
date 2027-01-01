@@ -1,30 +1,34 @@
 /**
- * BlockActionMenu — Notion-grade block context popover opened from the `⋮⋮` drag/block handle:
- * - Turn into: Paragraph / H1 / H2 / H3 / Bullet / Ordered / Task / Quote / Code
+ * BlockActionMenu — Notion-grade block context popover opened from the block drag handle (W2/W8):
+ * - Turn into: Paragraph / H1 / H2 / H3 / Bullet / Ordered / Task / Quote / Callout / Toggle / Code
  * - Actions: Duplicate block / Move up / Move down / Delete block
+ * Uses crisp monochrome `<ToneIcon>` SVGs with zero Emoji or rough Unicode symbols.
  */
 import { type JSX, Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { MOTION } from "../../../ui";
-import { chromeCopy, type ChromeCopy } from "../chrome/chromeI18n";
+import { MOTION, ToneIcon, type ToneIconName } from "../../../ui";
+import { chromeCopy } from "../chrome/chromeI18n";
 import type { BlockTurnIntoTarget } from "./editorHelpers";
+import { editorCopy } from "./editorI18n";
 
 interface TurnIntoOption {
   id: BlockTurnIntoTarget;
-  badge: string;
-  labelKey: keyof ChromeCopy;
+  icon: ToneIconName;
+  label: () => string;
 }
 
 const TURN_INTO_OPTIONS: readonly TurnIntoOption[] = [
-  { id: "paragraph", badge: "T", labelKey: "blockParagraph" },
-  { id: "h1", badge: "H1", labelKey: "blockH1" },
-  { id: "h2", badge: "H2", labelKey: "blockH2" },
-  { id: "h3", badge: "H3", labelKey: "blockH3" },
-  { id: "bullet", badge: "•", labelKey: "blockBullet" },
-  { id: "ordered", badge: "1.", labelKey: "blockOrdered" },
-  { id: "task", badge: "☐", labelKey: "blockTask" },
-  { id: "quote", badge: "❝", labelKey: "blockQuote" },
-  { id: "code", badge: "</>", labelKey: "blockCode" },
+  { id: "paragraph", icon: "file-text", label: () => chromeCopy().blockParagraph },
+  { id: "h1", icon: "heading-1", label: () => chromeCopy().blockH1 },
+  { id: "h2", icon: "heading-2", label: () => chromeCopy().blockH2 },
+  { id: "h3", icon: "heading-3", label: () => chromeCopy().blockH3 },
+  { id: "bullet", icon: "list", label: () => chromeCopy().blockBullet },
+  { id: "ordered", icon: "list-ordered", label: () => chromeCopy().blockOrdered },
+  { id: "task", icon: "check-square", label: () => chromeCopy().blockTask },
+  { id: "quote", icon: "quote", label: () => chromeCopy().blockQuote },
+  { id: "callout", icon: "alert-circle", label: () => editorCopy().blockCallout },
+  { id: "toggle", icon: "chevron-right", label: () => editorCopy().blockToggle },
+  { id: "code", icon: "code", label: () => chromeCopy().blockCode },
 ] as const;
 
 export interface BlockActionMenuProps {
@@ -48,14 +52,14 @@ export function BlockActionMenu(props: BlockActionMenuProps): JSX.Element {
         <Text class="text-xs font-medium text-ink-tertiary">{chromeCopy().blockTurnInto}</Text>
       </View>
 
-      <Scroll class="max-h-[240px]" contentClass="px-1.5 pb-1 gap-0.5">
+      <Scroll class="max-h-[248px]" contentClass="px-1.5 pb-1 gap-0.5">
         <Each of={TURN_INTO_OPTIONS} key={(opt) => opt.id}>
           {(opt) => {
             const isCurrent = () => props.currentKind === opt().id;
             return (
               <Button
                 testID={`block-action-turn-${opt().id}`}
-                accessibilityLabel={chromeCopy()[opt().labelKey]}
+                accessibilityLabel={opt().label()}
                 selected={isCurrent()}
                 style={MOTION.hover}
                 class={`w-full flex-row items-center gap-2 px-2 py-1.5 rounded-[7px] focus-visible:outline-2 focus-visible:outline-ring ${
@@ -63,15 +67,19 @@ export function BlockActionMenu(props: BlockActionMenuProps): JSX.Element {
                 }`}
                 onPress={() => props.onTurnInto(opt().id)}
               >
-                <View class="w-6 items-center justify-center shrink-0">
-                  <Text class="text-xs font-mono text-ink-secondary">{opt().badge}</Text>
+                <View class="w-5 items-center justify-center shrink-0">
+                  <ToneIcon
+                    name={opt().icon}
+                    size={14}
+                    class={isCurrent() ? "tint-foreground" : "tint-ink-secondary"}
+                  />
                 </View>
                 <Text
                   class={`text-sm flex-1 truncate ${
                     isCurrent() ? "font-medium text-foreground" : "text-foreground"
                   }`}
                 >
-                  {chromeCopy()[opt().labelKey]}
+                  {opt().label()}
                 </Text>
               </Button>
             );
@@ -89,8 +97,8 @@ export function BlockActionMenu(props: BlockActionMenuProps): JSX.Element {
           class="w-full flex-row items-center gap-2 px-2 py-1.5 rounded-[7px] hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring"
           onPress={() => props.onDuplicate()}
         >
-          <View class="w-6 items-center justify-center shrink-0">
-            <Text class="text-xs text-ink-secondary">⧉</Text>
+          <View class="w-5 items-center justify-center shrink-0">
+            <ToneIcon name="copy" size={14} class="tint-ink-secondary" />
           </View>
           <Text class="text-sm text-foreground">{chromeCopy().blockDuplicate}</Text>
         </Button>
@@ -105,8 +113,8 @@ export function BlockActionMenu(props: BlockActionMenuProps): JSX.Element {
             if (props.canMoveUp) props.onMoveUp();
           }}
         >
-          <View class="w-6 items-center justify-center shrink-0">
-            <Text class="text-xs text-ink-secondary">↑</Text>
+          <View class="w-5 items-center justify-center shrink-0">
+            <ToneIcon name="arrow-up" size={14} class="tint-ink-secondary" />
           </View>
           <Text class="text-sm text-foreground">{chromeCopy().blockMoveUp}</Text>
         </Button>
@@ -121,8 +129,8 @@ export function BlockActionMenu(props: BlockActionMenuProps): JSX.Element {
             if (props.canMoveDown) props.onMoveDown();
           }}
         >
-          <View class="w-6 items-center justify-center shrink-0">
-            <Text class="text-xs text-ink-secondary">↓</Text>
+          <View class="w-5 items-center justify-center shrink-0">
+            <ToneIcon name="arrow-down" size={14} class="tint-ink-secondary" />
           </View>
           <Text class="text-sm text-foreground">{chromeCopy().blockMoveDown}</Text>
         </Button>
@@ -136,8 +144,8 @@ export function BlockActionMenu(props: BlockActionMenuProps): JSX.Element {
           class="w-full flex-row items-center gap-2 px-2 py-1.5 rounded-[7px] hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring"
           onPress={() => props.onDelete()}
         >
-          <View class="w-6 items-center justify-center shrink-0">
-            <Text class="text-xs text-destructive">✕</Text>
+          <View class="w-5 items-center justify-center shrink-0">
+            <ToneIcon name="trash-2" size={14} class="tint-destructive" />
           </View>
           <Text class="text-sm text-destructive">{chromeCopy().blockDelete}</Text>
         </Button>

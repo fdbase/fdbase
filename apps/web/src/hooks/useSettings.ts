@@ -7,6 +7,8 @@ import {
   createSpace,
   deleteProvider,
   deleteSpace,
+  fetchDraftProviderModels,
+  fetchProviderModels,
   fetchSettings,
   fetchUsage,
   listAuditLogs,
@@ -25,6 +27,17 @@ import {
   updateSpace,
   upsertSpaceMember,
 } from '../api/endpoints';
+import {
+  analyzeSmartPasteBaseUrl,
+  buildDesensitizedProviderDiagnostic,
+  detectApiKeyProtocolMismatch,
+  findProviderPreset,
+  mergeModelsSelection,
+  parseModelsText,
+  resolveProviderEndpointPreview,
+  sanitizeApiKeyInput,
+  type SmartPasteAssist,
+} from './providerPresets';
 import type {
   ApiTokenScope,
   ApiTokenSummary,
@@ -151,6 +164,7 @@ export interface InviteMemberDialogState {
 export interface ProviderEditorState {
   mode: 'closed' | 'create' | 'edit';
   editingProvider: ProviderSummary | null;
+  selectedPresetId: string | null;
   name: string;
   kind: ProviderKind;
   baseUrl: string;
@@ -159,6 +173,12 @@ export interface ProviderEditorState {
   apiKey: string;
   isDefault: boolean;
   enabled: boolean;
+  smartPasteAssist: SmartPasteAssist | null;
+  keySanitizeNotice: string | null;
+  fetchedModels: string[];
+  selectedFetchedModels: string[];
+  modelsFetchState: 'idle' | 'loading' | 'error';
+  modelsFetchError: string | null;
 }
 
 export interface ShareResourcesState {
@@ -720,6 +740,7 @@ export function useSettingsMembers() {
 const EMPTY_PROVIDER_EDITOR: ProviderEditorState = {
   mode: 'closed',
   editingProvider: null,
+  selectedPresetId: null,
   name: '',
   kind: 'openai_compatible',
   baseUrl: '',
@@ -728,6 +749,12 @@ const EMPTY_PROVIDER_EDITOR: ProviderEditorState = {
   apiKey: '',
   isDefault: false,
   enabled: true,
+  smartPasteAssist: null,
+  keySanitizeNotice: null,
+  fetchedModels: [],
+  selectedFetchedModels: [],
+  modelsFetchState: 'idle',
+  modelsFetchError: null,
 };
 
 export function useSettingsProviders() {
@@ -738,6 +765,9 @@ export function useSettingsProviders() {
   const [testResults, setTestResults] = useState<
     Record<string, ProviderTestResponse>
   >({});
+  const [copiedDiagnosticId, setCopiedDiagnosticId] = useState<string | null>(
+    null,
+  );
   const [editor, setEditor] =
     useState<ProviderEditorState>(EMPTY_PROVIDER_EDITOR);
   const [deleteTarget, setDeleteTarget] = useState<ProviderSummary | null>(
@@ -771,21 +801,15 @@ export function useSettingsProviders() {
 
   const openCreateDialog = useCallback(() => {
     setEditor({
+      ...EMPTY_PROVIDER_EDITOR,
       mode: 'create',
-      editingProvider: null,
-      name: '',
-      kind: 'openai_compatible',
-      baseUrl: '',
-      defaultModel: '',
-      modelsText: '',
-      apiKey: '',
       isDefault: providers.length === 0,
-      enabled: true,
     });
   }, [providers.length]);
 
   const openEditDialog = useCallback((provider: ProviderSummary) => {
     setEditor({
+      ...EMPTY_PROVIDER_EDITOR,
       mode: 'edit',
       editingProvider: provider,
       name: provider.name,
@@ -813,18 +837,209 @@ export function useSettingsProviders() {
     [],
   );
 
+  const applyPreset = useCallback((presetId: string) => {
+    const preset = findProviderPreset(presetId);
+    if (!preset) return;
+    setEditor((prev) => ({
+      ...prev,
+      selectedPresetId: preset.id,
+      name: preset.label,
+      kind: preset.kind,
+      baseUrl: preset.baseUrl,
+      defaultModel: preset.defaultModel,
+      modelsText: preset.suggestedModels.join(', '),
+      smartPasteAssist: null,
+      fetchedModels: [],
+      selectedFetchedModels: [],
+      modelsFetchState: 'idle',
+      modelsFetchError: null,
+    }));
+  }, []);
+
+  const handleBaseUrlChange = useCallback((rawValue: string) => {
+    setEditor((prev) => {
+      const assist = analyzeSmartPasteBaseUrl(rawValue, prev.kind);
+      if (assist.didStrip) {
+        return {
+          ...prev,
+          baseUrl: assist.cleanedBaseUrl,
+          smartPasteAssist: assist,
+        };
+      }
+      return {
+        ...prev,
+        baseUrl: rawValue,
+        smartPasteAssist:
+          prev.smartPasteAssist && rawValue === prev.smartPasteAssist.originalUrl
+            ? { ...prev.smartPasteAssist, restored: true }
+            : null,
+      };
+    });
+  }, []);
+
+  const restoreOriginalBaseUrl = useCallback(() => {
+    setEditor((prev) => {
+      if (!prev.smartPasteAssist) return prev;
+      const rawOriginal = prev.smartPasteAssist.originalUrl;
+      const restoredValue = rawOriginal.endsWith('#')
+        ? rawOriginal
+        : `${rawOriginal}#`;
+      return {
+        ...prev,
+        baseUrl: restoredValue,
+        smartPasteAssist: { ...prev.smartPasteAssist, restored: true },
+      };
+    });
+  }, []);
+
+  const applySuggestedKind = useCallback((nextKind: ProviderKind) => {
+    setEditor((prev) => ({
+      ...prev,
+      kind: nextKind,
+      smartPasteAssist: prev.smartPasteAssist
+        ? { ...prev.smartPasteAssist, suggestedKind: null }
+        : null,
+    }));
+  }, []);
+
+  const handleApiKeyChange = useCallback((rawValue: string) => {
+    const sanitized = sanitizeApiKeyInput(rawValue);
+    setEditor((prev) => ({
+      ...prev,
+      apiKey: sanitized.cleaned,
+      keySanitizeNotice: sanitized.wasSanitized
+        ? `已本地清洗 ${sanitized.reasons.join('、')}（零外发）。`
+        : null,
+    }));
+  }, []);
+
+  const handleFetchModels = useCallback(async () => {
+    const trimmedUrl = editor.baseUrl.trim();
+    if (!trimmedUrl) {
+      setEditor((prev) => ({
+        ...prev,
+        modelsFetchState: 'error',
+        modelsFetchError: '请先填写 Base URL 再拉取模型列表。',
+      }));
+      return;
+    }
+
+    setEditor((prev) => ({
+      ...prev,
+      modelsFetchState: 'loading',
+      modelsFetchError: null,
+    }));
+
+    try {
+      const canUseSavedProvider =
+        Boolean(editor.editingProvider) &&
+        !editor.apiKey.trim() &&
+        editor.editingProvider?.base_url === trimmedUrl &&
+        editor.editingProvider?.kind === editor.kind;
+
+      const res =
+        canUseSavedProvider && editor.editingProvider
+          ? await fetchProviderModels(editor.editingProvider.id)
+          : await fetchDraftProviderModels({
+              kind: editor.kind,
+              base_url: trimmedUrl,
+              api_key: editor.apiKey.trim() || null,
+              provider_id: editor.editingProvider?.id ?? null,
+            });
+
+      const uniqueModels = Array.from(
+        new Set(res.models.map((m) => m.trim()).filter(Boolean)),
+      );
+
+      setEditor((prev) => {
+        const existing = parseModelsText(prev.modelsText);
+        const existingSet = new Set(existing);
+        const preselected = uniqueModels.filter(
+          (m) => existingSet.has(m) || m === prev.defaultModel.trim(),
+        );
+        const nextSelected =
+          preselected.length > 0
+            ? preselected
+            : uniqueModels.slice(0, Math.min(3, uniqueModels.length));
+        const nextDefault =
+          prev.defaultModel.trim() || nextSelected[0] || uniqueModels[0] || '';
+        return {
+          ...prev,
+          fetchedModels: uniqueModels,
+          selectedFetchedModels: nextSelected,
+          defaultModel: nextDefault,
+          modelsText:
+            nextSelected.length > 0
+              ? mergeModelsSelection(nextSelected, nextDefault)
+              : prev.modelsText,
+          modelsFetchState: 'idle',
+          modelsFetchError:
+            uniqueModels.length === 0 ? '远端未返回可用模型列表。' : null,
+        };
+      });
+    } catch (err) {
+      setEditor((prev) => ({
+        ...prev,
+        modelsFetchState: 'error',
+        modelsFetchError: humanizeApiError(err),
+      }));
+    }
+  }, [
+    editor.apiKey,
+    editor.baseUrl,
+    editor.editingProvider,
+    editor.kind,
+  ]);
+
+  const toggleFetchedModel = useCallback((modelId: string) => {
+    setEditor((prev) => {
+      const exists = prev.selectedFetchedModels.includes(modelId);
+      const nextSelected = exists
+        ? prev.selectedFetchedModels.filter((m) => m !== modelId)
+        : [...prev.selectedFetchedModels, modelId];
+      const nextDefault =
+        !prev.defaultModel.trim() && nextSelected.length > 0
+          ? nextSelected[0]
+          : prev.defaultModel;
+      return {
+        ...prev,
+        selectedFetchedModels: nextSelected,
+        defaultModel: nextDefault,
+        modelsText: mergeModelsSelection(nextSelected, nextDefault),
+      };
+    });
+  }, []);
+
+  const endpointPreview = useMemo(
+    () =>
+      resolveProviderEndpointPreview(
+        editor.baseUrl,
+        editor.kind,
+        editor.defaultModel,
+      ),
+    [editor.baseUrl, editor.defaultModel, editor.kind],
+  );
+
+  const keyMismatchWarning = useMemo(
+    () => detectApiKeyProtocolMismatch(editor.apiKey, editor.kind),
+    [editor.apiKey, editor.kind],
+  );
+
   const showDevMockHint = import.meta.env.DEV;
 
   const fillMockLocal = useCallback(() => {
     if (!import.meta.env.DEV) return;
     setEditor((prev) => ({
       ...prev,
+      selectedPresetId: null,
       name: prev.name.trim() || '本地模拟网关',
       kind: 'openai_compatible',
       baseUrl: 'mock://local',
       defaultModel: 'mock-echo-v1',
       modelsText: 'mock-echo-v1',
       apiKey: '',
+      smartPasteAssist: null,
+      keySanitizeNotice: null,
     }));
   }, []);
 
@@ -839,12 +1054,10 @@ export function useSettingsProviders() {
         return;
       }
 
-      const parsedModels = editor.modelsText
-        .split(',')
-        .map((m) => m.trim())
-        .filter(Boolean);
+      const parsedModels = parseModelsText(editor.modelsText);
       const models =
         parsedModels.length > 0 ? parsedModels : [editor.defaultModel.trim()];
+      const cleanedKey = sanitizeApiKeyInput(editor.apiKey).cleaned;
 
       setPhase({ status: 'saving' });
       setFeedback({ kind: 'none' });
@@ -852,10 +1065,11 @@ export function useSettingsProviders() {
         if (editor.editingProvider) {
           await updateProvider(editor.editingProvider.id, {
             name: editor.name.trim(),
+            kind: editor.kind,
             base_url: editor.baseUrl.trim(),
             default_model: editor.defaultModel.trim(),
             models,
-            api_key: editor.apiKey.trim() ? editor.apiKey.trim() : null,
+            api_key: cleanedKey ? cleanedKey : null,
             is_default: editor.isDefault,
             enabled: editor.enabled,
           });
@@ -870,7 +1084,7 @@ export function useSettingsProviders() {
             base_url: editor.baseUrl.trim(),
             default_model: editor.defaultModel.trim(),
             models,
-            api_key: editor.apiKey.trim() ? editor.apiKey.trim() : null,
+            api_key: cleanedKey ? cleanedKey : null,
             is_default: editor.isDefault,
             enabled: editor.enabled,
           });
@@ -909,6 +1123,22 @@ export function useSettingsProviders() {
     }
   }, []);
 
+  const handleCopyDiagnostic = useCallback(
+    async (provider: ProviderSummary) => {
+      const result = testResults[provider.id];
+      if (!result) return;
+      const text = buildDesensitizedProviderDiagnostic(provider, result);
+      const ok = await copyTextToClipboard(text);
+      if (ok) {
+        setCopiedDiagnosticId(provider.id);
+        window.setTimeout(() => {
+          setCopiedDiagnosticId((prev) => (prev === provider.id ? null : prev));
+        }, 1800);
+      }
+    },
+    [testResults],
+  );
+
   const handleConfirmDelete = useCallback(async () => {
     if (!deleteTarget) return;
     setPhase({ status: 'deleting' });
@@ -938,7 +1168,10 @@ export function useSettingsProviders() {
     phase,
     feedback,
     testResults,
+    copiedDiagnosticId,
     editor,
+    endpointPreview,
+    keyMismatchWarning,
     deleteTarget,
     loadData,
     openCreateDialog,
@@ -946,9 +1179,17 @@ export function useSettingsProviders() {
     showDevMockHint,
     setEditorOpen,
     updateEditorField,
+    applyPreset,
+    handleBaseUrlChange,
+    restoreOriginalBaseUrl,
+    applySuggestedKind,
+    handleApiKeyChange,
+    handleFetchModels,
+    toggleFetchedModel,
     fillMockLocal,
     handleSaveProvider,
     handleTestProvider,
+    handleCopyDiagnostic,
     setDeleteTarget,
     handleConfirmDelete,
   };

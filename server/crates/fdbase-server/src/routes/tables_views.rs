@@ -50,6 +50,9 @@ pub async fn list_space_tables(
 }
 
 /// Persists saved view configurations (`views_json` array, up to 50 entries) on a structured table.
+///
+/// Validates W21 recursive `filter_group`, multi-level `sorts`, and `group_by` persistence
+/// structures while remaining 100% backward compatible with legacy flat `filters` arrays.
 #[utoipa::path(
     patch,
     path = "/api/v1/tables/{id}/views",
@@ -59,7 +62,7 @@ pub async fn list_space_tables(
     request_body = UpdateTableViewsRequest,
     responses(
         (status = 200, description = "Table saved views updated", body = UpdateTableViewsResponse),
-        (status = 400, description = "Invalid views payload or exceeds 50 views", body = ErrorBody),
+        (status = 400, description = "Invalid views payload, filter_group, sorts, group_by, or exceeds 50 views", body = ErrorBody),
         (status = 401, description = "Unauthorized", body = ErrorBody),
         (status = 403, description = "Forbidden", body = ErrorBody),
         (status = 404, description = "Table not found or core.tables plugin disabled", body = ErrorBody)

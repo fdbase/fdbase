@@ -5,6 +5,7 @@
  * 3. `AppearanceSettingsPane` typography controls, live computed styles, and Reset behavior
  */
 import { describe, expect, open, test } from "nsh/test";
+import themeJson from "../../theme.json";
 import { FILE_ICON_ASSETS, resolveFileIconKind } from "../ui/FileTypeIcon";
 import {
   applyTypographyTheme,
@@ -105,6 +106,53 @@ describe("Runtime typography engine", () => {
 
     expect(() => applyTypographyTheme(custom)).not.toThrow();
     expect(() => applyTypographyTheme(DEFAULT_TYPOGRAPHY)).not.toThrow();
+  });
+});
+
+function hexToRelativeLuminance(hex: string): number {
+  const normalized = hex.replace(/^#/, "");
+  const r = parseInt(normalized.slice(0, 2), 16) / 255;
+  const g = parseInt(normalized.slice(2, 4), 16) / 255;
+  const b = parseInt(normalized.slice(4, 6), 16) / 255;
+  const linearize = (c: number) =>
+    c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
+}
+
+function wcagContrastRatio(fgHex: string, bgHex: string): number {
+  const l1 = hexToRelativeLuminance(fgHex);
+  const l2 = hexToRelativeLuminance(bgHex);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+describe("Theme WCAG AA contrast (ZC-01)", () => {
+  const surfaces = ["background", "surface", "sidebar", "card", "popover"] as const;
+  const foregrounds = [
+    "foreground",
+    "ink-secondary",
+    "ink-tertiary",
+    "cobalt",
+    "added",
+    "destructive",
+    "attention",
+  ] as const;
+
+  test("all 7 semantic foregrounds meet >= 4.5:1 across 5 surfaces in Light and Dark", () => {
+    for (const mode of ["light", "dark"] as const) {
+      const palette = themeJson.cssVars[mode] as unknown as Record<string, string>;
+      for (const surface of surfaces) {
+        const bg = palette[surface];
+        expect(typeof bg).toBe("string");
+        for (const fgKey of foregrounds) {
+          const fg = palette[fgKey];
+          expect(typeof fg).toBe("string");
+          const ratio = wcagContrastRatio(fg, bg);
+          expect(ratio).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
   });
 });
 

@@ -977,6 +977,7 @@ async fn sessions_and_scoped_api_tokens_zero_plaintext_instant_revocation_and_sc
             default_theme: None,
             update_channel: None,
             update_manifest_url: None,
+            model_roles: None,
         }),
     )
     .await?;

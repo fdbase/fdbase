@@ -214,7 +214,19 @@ stage_gradle_verify() {
     return 0
   fi
 
-  if ! command -v java >/dev/null 2>&1; then
+  if ! java -version >/dev/null 2>&1; then
+    for candidate in \
+      "/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home" \
+      "/usr/local/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home"; do
+      if [ -x "${candidate}/bin/java" ]; then
+        export JAVA_HOME="${candidate}"
+        export PATH="${JAVA_HOME}/bin:${PATH}"
+        break
+      fi
+    done
+  fi
+
+  if ! java -version >/dev/null 2>&1; then
     echo "SKIP: JDK (java) not installed in this shell environment."
     return 0
   fi

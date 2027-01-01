@@ -571,6 +571,29 @@
     "/api/v1/spaces/{id}/members/{user_id}": [
       "DELETE"
     ],
+    "/api/v1/spaces/{space_id}/memory": [
+      "GET"
+    ],
+    "/api/v1/spaces/{space_id}/memory/config": [
+      "GET",
+      "PUT"
+    ],
+    "/api/v1/spaces/{space_id}/memory/ingest": [
+      "POST"
+    ],
+    "/api/v1/spaces/{space_id}/memory/recall": [
+      "POST"
+    ],
+    "/api/v1/spaces/{space_id}/memory/{entry_id}": [
+      "DELETE",
+      "PATCH"
+    ],
+    "/api/v1/spaces/{space_id}/memory/{entry_id}/restore": [
+      "POST"
+    ],
+    "/api/v1/spaces/{space_id}/memory/{entry_id}/versions": [
+      "GET"
+    ],
     "/api/v1/spaces/{slug}/file": [
       "DELETE",
       "GET",

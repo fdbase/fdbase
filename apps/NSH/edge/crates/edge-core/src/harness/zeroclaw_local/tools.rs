@@ -46,6 +46,16 @@ impl LocalWorkspaceToolRegistry {
         Self::with_mode(sandbox, LocalToolAccessMode::ReadOnlyPlan)
     }
 
+    /// Creates a registry toggled by `plan_mode` (`true` -> `ReadOnlyPlan`, `false` -> `Standard`).
+    pub fn new_with_plan_mode(sandbox: Arc<LocalWorkspaceSandbox>, plan_mode: bool) -> Self {
+        let mode = if plan_mode {
+            LocalToolAccessMode::ReadOnlyPlan
+        } else {
+            LocalToolAccessMode::Standard
+        };
+        Self::with_mode(sandbox, mode)
+    }
+
     pub fn with_mode(sandbox: Arc<LocalWorkspaceSandbox>, mode: LocalToolAccessMode) -> Self {
         let specs = match mode {
             LocalToolAccessMode::Standard => local_coding_tool_specs(),
@@ -84,7 +94,7 @@ impl AgentToolRegistry for LocalWorkspaceToolRegistry {
                     output: serde_json::json!({
                         "code": "PLAN_READ_ONLY_DENIED",
                         "error": format!(
-                            "write tool '{}' is physically disabled in read-only /plan mode",
+                            "PLAN_MODE_READ_ONLY: write tool '{}' is physically disabled in read-only /plan mode",
                             call.name
                         )
                     })

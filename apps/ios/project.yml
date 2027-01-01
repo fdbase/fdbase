@@ -69,6 +69,8 @@ targets:
     dependencies:
       - package: FDBase
         product: FDBAppShell
+      - package: FDBase
+        product: FeatureMemory
       - target: FDBaseWidgets
         embed: true
       - target: FDBaseNotificationService

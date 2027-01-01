@@ -17,8 +17,11 @@ impl From<AppError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let status =
-            StatusCode::from_u16(self.0.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        let status = if fdbase_ext::is_memory_policy_422_error(&self.0) {
+            StatusCode::UNPROCESSABLE_ENTITY
+        } else {
+            StatusCode::from_u16(self.0.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+        };
         if status.is_server_error() {
             tracing::error!(error = %self.0, code = self.0.error_code(), "request failed");
         }

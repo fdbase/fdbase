@@ -96,14 +96,14 @@ describe("Canvas Layout Bidirectional Wire Parity", () => {
       source_id: "core.calendar.calendar_schedule",
       x: 2,
       y: 0,
-      appearance: { surface: "inverted", accent: "cobalt" },
+      appearance: { surface: "inverted", accent: "cobalt", density: "comfortable" },
     });
     expect(record.layout.widgets[2]).toMatchObject({
       id: "w_ext",
       source_id: "acme.crm:pipeline_kpi",
       x: 2,
       y: 1,
-      appearance: { surface: "default", accent: "warning" },
+      appearance: { surface: "default", accent: "warning", density: "compact" },
     });
 
     const serverPut = toServerCanvasLayout(record.layout) as {
@@ -120,6 +120,7 @@ describe("Canvas Layout Bidirectional Wire Parity", () => {
       widget_type: "recent_docs",
       size: "2x2",
       pos: { col: 0, row: 0 },
+      appearance: { surface: "default", accent: "neutral", density: "comfortable" },
     });
     expect(serverPut.widgets[1]).toMatchObject({
       id: "w_cal",
@@ -133,7 +134,7 @@ describe("Canvas Layout Bidirectional Wire Parity", () => {
       provider: "acme.crm",
       widget_type: "pipeline_kpi",
       pos: { col: 2, row: 1 },
-      appearance: { surface: "default", accent: "warning", density: "comfortable" },
+      appearance: { surface: "default", accent: "warning", density: "compact" },
     });
   });
 
@@ -194,6 +195,82 @@ describe("Canvas Layout Bidirectional Wire Parity", () => {
 
     expect(wire.widgets[2].provider).toBe("builtin");
     expect(wire.widgets[2].widget_type).toBe("pending_approvals");
+  });
+
+  test("round-trips appearance.density (compact/comfortable) losslessly and safely degrades invalid values", () => {
+    const serverSummary = {
+      id: "c_density",
+      space_id: SPACE_ID,
+      scope_type: "home",
+      title: "密度测试",
+      revision: 1,
+      layout: {
+        schema_version: 1,
+        columns: 4,
+        widgets: [
+          {
+            id: "w_compact",
+            provider: "builtin",
+            widget_type: "recent_docs",
+            size: "1x1",
+            pos: { col: 0, row: 0 },
+            title: "紧凑",
+            appearance: { surface: "default", accent: "neutral", density: "compact" },
+          },
+          {
+            id: "w_comfortable",
+            provider: "builtin",
+            widget_type: "recent_docs",
+            size: "1x1",
+            pos: { col: 1, row: 0 },
+            title: "舒适",
+            appearance: { surface: "inverted", accent: "brand", density: "comfortable" },
+          },
+          {
+            id: "w_invalid_density",
+            provider: "builtin",
+            widget_type: "recent_docs",
+            size: "1x1",
+            pos: { col: 2, row: 0 },
+            title: "非法密度",
+            appearance: { surface: "default", density: "ultra_dense" },
+          },
+          {
+            id: "w_missing_appearance",
+            provider: "builtin",
+            widget_type: "recent_docs",
+            size: "1x1",
+            pos: { col: 3, row: 0 },
+            title: "默认外观",
+          },
+        ],
+      },
+      updated_at: "2027-01-01T00:00:00Z",
+    };
+
+    const record = normalizeServerCanvasRecord(serverSummary);
+    expect(record.layout.widgets[0].appearance).toEqual({
+      surface: "default",
+      accent: "neutral",
+      density: "compact",
+    });
+    expect(record.layout.widgets[1].appearance).toEqual({
+      surface: "inverted",
+      accent: "cobalt",
+      density: "comfortable",
+    });
+    expect(record.layout.widgets[2].appearance).toEqual({
+      surface: "default",
+    });
+    expect(record.layout.widgets[3].appearance).toBeUndefined();
+
+    const wire = toServerCanvasLayout(record.layout) as {
+      widgets: { id: string; appearance: { surface: string; accent: string; density: string } }[];
+    };
+    expect(wire.widgets[0].appearance.density).toBe("compact");
+    expect(wire.widgets[1].appearance.density).toBe("comfortable");
+    expect(wire.widgets[2].appearance.density).toBe("comfortable");
+    expect(wire.widgets[3].appearance.density).toBe("comfortable");
   });
 });
 
@@ -811,6 +888,209 @@ describe("Builtin Table, Actions, List, Stat & Error Wire Parity", () => {
     expect(err.status).toBe("error");
     expect(err.reason).toBe("widget config is missing 'table_id'");
     expect(err.error).toBe("widget config is missing 'table_id'");
+  });
+
+  test("normalizes checklist.allow_add (snake_case & camelCase) and Phase 2 primitives (quick_input, mini_table, timeline)", () => {
+    const checklistSnake = normalizeServerPrimitiveSpec({
+      primitive: "checklist",
+      items: [{ id: "c1", label: "任务 A", checked: false }],
+      allow_add: true,
+      empty_text: "暂无待办",
+    });
+    expect(checklistSnake).toEqual({
+      kind: "checklist",
+      items: [{ id: "c1", label: "任务 A", checked: false, meta: undefined, uri: undefined }],
+      allow_add: true,
+      empty_text: "暂无待办",
+    });
+
+    const checklistCamel = normalizeServerPrimitiveSpec({
+      primitive: "checklist",
+      items: [],
+      allowAdd: false,
+    });
+    expect(checklistCamel).toMatchObject({ kind: "checklist", items: [], allow_add: false });
+
+    const checklistInvalidAllowAdd = normalizeServerPrimitiveSpec({
+      primitive: "checklist",
+      items: [],
+      allow_add: "yes",
+    });
+    expect(checklistInvalidAllowAdd).toEqual({
+      kind: "checklist",
+      items: [],
+      empty_text: undefined,
+    });
+
+    const quickInputSnake = normalizeServerPrimitiveSpec({
+      primitive: "quick_input",
+      placeholder: "输入想法...",
+      submit_label: "记录",
+      submit_command: "capture.note",
+      hint: "按 Enter 提交",
+    });
+    expect(quickInputSnake).toEqual({
+      kind: "quick_input",
+      placeholder: "输入想法...",
+      submit_label: "记录",
+      submit_command: "capture.note",
+      hint: "按 Enter 提交",
+    });
+
+    const quickInputCamel = normalizeServerPrimitiveSpec({
+      primitive: "quick_input",
+      placeholder: "Ask AI",
+      submitLabel: "Send",
+      submitCommand: "agent.send",
+    });
+    expect(quickInputCamel).toEqual({
+      kind: "quick_input",
+      placeholder: "Ask AI",
+      submit_label: "Send",
+      submit_command: "agent.send",
+      hint: undefined,
+    });
+
+    const quickInputEmpty = normalizeServerPrimitiveSpec({
+      primitive: "quick_input",
+      placeholder: "   ",
+      submit_label: 123,
+    });
+    expect(quickInputEmpty).toEqual({
+      kind: "quick_input",
+      placeholder: undefined,
+      submit_label: undefined,
+      submit_command: undefined,
+      hint: undefined,
+    });
+
+    const miniTable = normalizeServerPrimitiveSpec({
+      primitive: "mini_table",
+      columns: ["姓名", "状态", "", 42],
+      rows: [
+        { 姓名: "Alice", 状态: "进行中", 分数: 98, 标签: ["A", "B"], 备注: null },
+        "invalid-row",
+      ],
+      empty_text: "暂无数据",
+    });
+    expect(miniTable).toEqual({
+      kind: "mini_table",
+      columns: ["姓名", "状态"],
+      rows: [{ 姓名: "Alice", 状态: "进行中", 分数: "98", 标签: "A, B", 备注: "" }],
+      empty_text: "暂无数据",
+    });
+
+    const miniTableFallback = normalizeServerPrimitiveSpec({
+      primitive: "mini_table",
+      columns: "not-an-array",
+      rows: null,
+    });
+    expect(miniTableFallback).toEqual({
+      kind: "mini_table",
+      columns: [],
+      rows: [],
+      empty_text: undefined,
+    });
+
+    const timeline = normalizeServerResolvedWidget({
+      widget_id: "w_timeline",
+      status: "ok",
+      title: "发布里程碑",
+      spec: {
+        primitive: "timeline",
+        nodes: [
+          {
+            id: "n1",
+            time: "09:00",
+            title: "代码冻结",
+            subtitle: "main 分支",
+            status: "done",
+            href: `/spaces/${SPACE_ID}/kb/documents/doc-1`,
+          },
+          {
+            id: "n2",
+            time: "14:00",
+            title: "灰度发布",
+            status: "active",
+            uri: `/spaces/${SPACE_ID}/workflows/run-1`,
+          },
+          {
+            time: "16:00",
+            title: "待验证",
+            status: "pending",
+          },
+          {
+            time: "18:00",
+            title: "告警演练",
+            status: "warning",
+          },
+          {
+            time: "20:00",
+            title: "未知状态降级",
+            status: "invalid_status",
+          },
+          "bad-node",
+        ],
+        empty_text: "暂无时间线",
+      },
+    });
+    expect(timeline.status).toBe("ok");
+    expect(timeline.spec).toEqual({
+      kind: "timeline",
+      nodes: [
+        {
+          id: "n1",
+          time: "09:00",
+          title: "代码冻结",
+          subtitle: "main 分支",
+          status: "done",
+          uri: `/spaces/${SPACE_ID}/kb/documents/doc-1`,
+        },
+        {
+          id: "n2",
+          time: "14:00",
+          title: "灰度发布",
+          subtitle: undefined,
+          status: "active",
+          uri: `/spaces/${SPACE_ID}/workflows/run-1`,
+        },
+        {
+          id: undefined,
+          time: "16:00",
+          title: "待验证",
+          subtitle: undefined,
+          status: "pending",
+          uri: undefined,
+        },
+        {
+          id: undefined,
+          time: "18:00",
+          title: "告警演练",
+          subtitle: undefined,
+          status: "warning",
+          uri: undefined,
+        },
+        {
+          id: undefined,
+          time: "20:00",
+          title: "未知状态降级",
+          subtitle: undefined,
+          status: undefined,
+          uri: undefined,
+        },
+      ],
+      empty_text: "暂无时间线",
+    });
+
+    const timelineFallback = normalizeServerPrimitiveSpec({
+      primitive: "timeline",
+      nodes: "not-an-array",
+    });
+    expect(timelineFallback).toEqual({
+      kind: "timeline",
+      nodes: [],
+      empty_text: undefined,
+    });
   });
 });
 

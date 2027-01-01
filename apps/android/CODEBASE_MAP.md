@@ -14,9 +14,9 @@
 - `core/` (9 foundational modules):
   - `core/model/`, `core/common/` (includes `HumanError`), `core/tone/` (`ToneFeedback.kt`), `core/toneir/` (14 L1 blocks + 9 charts)
   - `core/security/` (Android Keystore + Tink + DataStore, TOFU + SPKI), `core/network/` (`NetworkDtos.kt`), `core/database/` (Room SQLite WAL cache + outbox), `core/diagnostics/`, `core/voicecapture/`
-- `feature/` (11 strictly isolated modules — zero cross-feature imports; navigate via `:core:model` `FdbRoute` & `fdb://`):
+- `feature/` (12 strictly isolated modules — zero cross-feature imports; navigate via `:core:model` `FdbRoute` & `fdb://`):
   - `feature/onboarding/`, `feature/hub/`, `feature/chat/`, `feature/approvals/`, `feature/spaces/`, `feature/settings/`, `feature/voicecapture/`
-  - `feature/kb/`, `feature/tables/`, `feature/calendar/`, `feature/ontology/`
+  - `feature/kb/`, `feature/tables/`, `feature/calendar/`, `feature/ontology/`, `feature/memory/` (thin contract & route placeholder)
 - Performance: `baselineprofile/`, `benchmark/`.
 
 ## 3. Shared Mobile Contracts (`contracts/`)

@@ -19,6 +19,7 @@ use fdbase_mod_devstudio::DevStudioService;
 use fdbase_mod_gitkb::GitKbService;
 use fdbase_mod_kb::KbService;
 use fdbase_mod_meetings::MeetingsService;
+use fdbase_mod_memory_dreamer::MemoryDreamerRepo;
 use fdbase_mod_ontology::OntologyService;
 use fdbase_mod_projects::ProjectsService;
 use fdbase_mod_refinery::RefineryService;
@@ -70,6 +71,7 @@ pub struct RuntimeServices {
     pub wire: Arc<WireHub>,
     pub mcp: Arc<McpService>,
     pub memory: Arc<MemoryHub>,
+    pub memory_dreamer: Arc<MemoryDreamerRepo>,
     pub skills: Arc<SkillStore>,
     pub search: Arc<SearchHub>,
     pub blobs: BlobStore,
@@ -175,6 +177,7 @@ impl AppState {
             core.db.pool().clone(),
             Some(Arc::clone(&mcp)),
         ));
+        let memory_dreamer = Arc::new(MemoryDreamerRepo::new(core.db.pool().clone()));
         let bot_executor = Arc::new(GatewayBotReplyExecutor::new(
             Arc::clone(&core),
             Arc::clone(&memory),
@@ -207,6 +210,7 @@ impl AppState {
             }
         };
         bot_executor.attach_tool_registry(Arc::clone(&tools));
+        bot_executor.attach_mcp_service(Arc::clone(&mcp));
         let search = match build_default_search_hub(
             Arc::clone(&core),
             Arc::clone(&chat),
@@ -282,6 +286,7 @@ impl AppState {
             wire,
             mcp,
             memory,
+            memory_dreamer,
             skills,
             search,
             blobs,

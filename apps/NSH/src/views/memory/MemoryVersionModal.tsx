@@ -10,6 +10,7 @@ import { pushToast } from "../../lib/store";
 import type { MemoryAuthorKind, MemoryEntry, MemoryVersionView } from "../../lib/types";
 import { G2, ToneBadge, ToneButton, ToneDialog } from "../../ui";
 import { formatShortDateTime } from "../workspace/workspaceData";
+import { computeLineDiff, type DiffLine, estimateTextTokens } from "./memoryModel";
 
 export interface MemoryVersionModalProps {
   open: boolean;
@@ -32,15 +33,36 @@ function authorKindLabel(kind: MemoryAuthorKind | undefined): string {
   return key ? t(key) : t("memory.author.user");
 }
 
+interface IndexedDiffLine {
+  idx: number;
+  type: DiffLine["type"];
+  text: string;
+}
+
+function buildIndexedDiff(oldText: string, newText: string): IndexedDiffLine[] {
+  return computeLineDiff(oldText, newText).map((line, idx) => ({
+    idx,
+    type: line.type,
+    text: line.text,
+  }));
+}
+
+function formatTokenDelta(delta: number): string {
+  const signed = delta > 0 ? `+${delta}` : String(delta);
+  return t("memory.versions.tokenDelta", { delta: signed });
+}
+
 export function MemoryVersionModal(props: MemoryVersionModalProps): JSX.Element {
   const versions = signal<MemoryVersionView[]>([]);
   const loading = signal<boolean>(false);
   const loadError = signal<string | null>(null);
   const restoringRev = signal<number | null>(null);
+  const expandedDiffRev = signal<number | null>(null);
 
   const loadVersions = async (spaceId: string, entryId: string) => {
     loading.set(true);
     loadError.set(null);
+    expandedDiffRev.set(null);
     try {
       const list = await apiClient.listMemoryVersions(spaceId, entryId, 50);
       versions.set(list);
@@ -63,6 +85,7 @@ export function MemoryVersionModal(props: MemoryVersionModalProps): JSX.Element 
         versions.set([]);
         loadError.set(null);
         restoringRev.set(null);
+        expandedDiffRev.set(null);
       });
     }
   });
@@ -89,12 +112,16 @@ export function MemoryVersionModal(props: MemoryVersionModalProps): JSX.Element 
     }
   };
 
+  const toggleDiff = (versionRev: number) => {
+    expandedDiffRev.set(expandedDiffRev() === versionRev ? null : versionRev);
+  };
+
   return (
     <ToneDialog
       open={props.open}
       title={t("memory.versions.title")}
       description={t("memory.versions.retentionNotice")}
-      widthClass="w-[540px]"
+      widthClass="w-[600px]"
       testID="memory-version-dialog"
       onClose={props.onClose}
       footer={
@@ -135,12 +162,27 @@ export function MemoryVersionModal(props: MemoryVersionModalProps): JSX.Element 
       </If>
 
       <If when={!loading() && !loadError() && versions().length > 0}>
-        <Scroll class="max-h-[360px]" contentClass="gap-2">
+        <Scroll class="max-h-[420px]" contentClass="gap-2">
           <Each of={versions()} key={(ver) => ver.id}>
             {(ver) => {
               const isCurrent = () =>
                 props.entry?.version_rev !== undefined &&
                 ver().version_rev === props.entry.version_rev;
+              const isDiffOpen = () => !isCurrent() && expandedDiffRev() === ver().version_rev;
+              const tokenDelta = () =>
+                estimateTextTokens(ver().content) -
+                estimateTextTokens(props.entry?.content ?? "");
+              const tokenDeltaClass = () => {
+                const delta = tokenDelta();
+                if (delta > 0) return "text-xs font-mono text-added tabular-nums";
+                if (delta < 0) return "text-xs font-mono text-destructive tabular-nums";
+                return "text-xs font-mono text-ink-tertiary tabular-nums";
+              };
+              const diffLines = () =>
+                buildIndexedDiff(ver().content, props.entry?.content ?? "");
+              const hasDiffChanges = () =>
+                diffLines().some((line) => line.type !== "same");
+
               return (
                 <View
                   style={G2}
@@ -148,7 +190,7 @@ export function MemoryVersionModal(props: MemoryVersionModalProps): JSX.Element 
                   testID={`memory-version-item-v${ver().version_rev}`}
                 >
                   <View class="flex-row items-center justify-between gap-2">
-                    <View class="flex-row items-center gap-1.5 flex-wrap">
+                    <View class="flex-row items-center gap-1.5 flex-wrap flex-1">
                       <ToneBadge
                         label={`v${ver().version_rev}`}
                         tone={isCurrent() ? "accent" : "neutral"}
@@ -162,6 +204,11 @@ export function MemoryVersionModal(props: MemoryVersionModalProps): JSX.Element 
                         tone={ver().tier === "hot_index" ? "accent" : "neutral"}
                       />
                       <ToneBadge label={authorKindLabel(ver().author_kind)} tone="neutral" />
+                      <If when={!isCurrent()}>
+                        <Text class={tokenDeltaClass()}>
+                          {formatTokenDelta(tokenDelta())}
+                        </Text>
+                      </If>
                       <If when={Boolean(ver().topic_path)}>
                         <Text class="text-xs font-mono text-ink-tertiary">
                           {ver().topic_path}
@@ -177,6 +224,17 @@ export function MemoryVersionModal(props: MemoryVersionModalProps): JSX.Element 
                         else={<ToneBadge label={t("memory.versions.current")} tone="success" />}
                       >
                         <ToneButton
+                          label={
+                            isDiffOpen()
+                              ? t("memory.versions.hideDiff")
+                              : t("memory.versions.showDiff")
+                          }
+                          variant="ghost"
+                          size="sm"
+                          testID={`memory-version-diff-toggle-v${ver().version_rev}`}
+                          onPress={() => toggleDiff(ver().version_rev)}
+                        />
+                        <ToneButton
                           label={t("memory.versions.restore")}
                           variant="ghost"
                           size="sm"
@@ -188,9 +246,60 @@ export function MemoryVersionModal(props: MemoryVersionModalProps): JSX.Element 
                       </If>
                     </View>
                   </View>
+                  <If when={Boolean(ver().summary_line?.trim())}>
+                    <Text class="text-xs font-medium text-ink-secondary">
+                      {ver().summary_line}
+                    </Text>
+                  </If>
                   <Text class="text-sm text-foreground">{ver().content}</Text>
                   <If when={Boolean(ver().change_reason)}>
                     <Text class="text-xs text-ink-tertiary">{ver().change_reason}</Text>
+                  </If>
+                  <If when={isDiffOpen()}>
+                    <View
+                      style={G2}
+                      class="mt-1 rounded-[10px] bg-tint-field border border-border overflow-hidden py-1"
+                      testID={`memory-version-diff-v${ver().version_rev}`}
+                    >
+                      <If
+                        when={hasDiffChanges()}
+                        else={
+                          <View class="px-2.5 py-1.5">
+                            <Text class="text-xs text-ink-tertiary">
+                              {t("memory.versions.diffUnchanged")}
+                            </Text>
+                          </View>
+                        }
+                      >
+                        <Each of={diffLines()} key={(line) => String(line.idx)}>
+                          {(line) => {
+                            const rowClass = () => {
+                              if (line().type === "added") return "px-2.5 py-0.5 bg-added/12";
+                              if (line().type === "removed")
+                                return "px-2.5 py-0.5 bg-destructive/12";
+                              return "px-2.5 py-0.5";
+                            };
+                            const textClass = () => {
+                              if (line().type === "added")
+                                return "text-xs font-mono text-added";
+                              if (line().type === "removed")
+                                return "text-xs font-mono text-destructive";
+                              return "text-xs font-mono text-ink-secondary";
+                            };
+                            const prefix = () => {
+                              if (line().type === "added") return "+ ";
+                              if (line().type === "removed") return "- ";
+                              return "  ";
+                            };
+                            return (
+                              <View class={rowClass()}>
+                                <Text class={textClass()}>{`${prefix()}${line().text}`}</Text>
+                              </View>
+                            );
+                          }}
+                        </Each>
+                      </If>
+                    </View>
                   </If>
                 </View>
               );
