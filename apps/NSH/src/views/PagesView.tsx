@@ -9,12 +9,11 @@
  * - One-click instant create & write (`+` / `⌘N` creates "未命名文档" and auto-focuses title input; Enter jumps to body)
  * - Top-bar breadcrumbs, width-locked save status, clickable outline scroll-to-section, `onPasteFiles` upload/insert
  */
-import { cleanup, computed, effect, type InputRef, type JSX, keymap, signal, View } from "nsh";
+import { cleanup, computed, type InputRef, type JSX, keymap, signal, View } from "nsh";
 import {
   exitSuggestion,
   findNext,
   findPrev,
-  Input,
   replaceAll,
   replaceNext,
   RichEditor,
@@ -25,18 +24,11 @@ import {
   setSearchState,
   toggleMark,
   toggleNode,
-  type TreeItem,
   unsetLink,
 } from "nsh/base";
-import { apiClient } from "../lib/api";
 import { t } from "../lib/i18n";
 import {
-  activeRouteParams,
   activeSpaceId,
-  dataRefreshTick,
-  newItemRequest,
-  pushToast,
-  toastUndo,
   typographyPrefs,
 } from "../lib/store";
 import type { KbNode } from "../lib/types";
@@ -51,24 +43,14 @@ import {
   deleteBlock,
   type DocHeadingPosition,
   duplicateBlock,
-  EMPTY_SELECTION_FORMAT,
-  extractFdbEmbeds,
-  extractHeadingPositionsFromDoc,
-  extractImageDirectives,
-  extractLatexMathBlocks,
-  extractMermaidBlocks,
-  type FdbEmbedItem,
   getSessionMarkdown,
   jumpToHeadingPosition,
-  type LatexMathBlockItem,
   type MarkdownImageDirective,
-  type MermaidBlockItem,
   moveBlockDown,
   moveBlockUp,
-  type ParsedFdbEmbedBlock,
-  parseFdbEmbedBlocks,
   turnBlockInto,
 } from "./workspace/editor/editorHelpers";
+import { PagesEditorHeader } from "./pages/PagesEditorHeader";
 import { PagesFindBar } from "./pages/PagesFindBar";
 import { PagesInlineCards } from "./pages/PagesInlineCards";
 import { PagesNodeDialogs } from "./pages/PagesNodeDialogs";
@@ -76,6 +58,7 @@ import { PagesOutlineDrawer } from "./pages/PagesOutlineDrawer";
 import { PagesSidebar } from "./pages/PagesSidebar";
 import { createPageBlockHandles } from "./pages/pagesBlockHandles";
 import { createPageChromeMeta } from "./pages/pagesChromeMeta";
+import { createPageDocumentDerived } from "./pages/pagesDocumentDerived";
 import {
   createPageRichSession,
   SLASH_SUGGESTION_KEY,
@@ -87,6 +70,7 @@ import {
 import { hydratePageEmbeds } from "./pages/pagesEmbedHydration";
 import { createPageOverlays } from "./pages/pagesOverlays";
 import { createPageStarterAndActions } from "./pages/pagesStarterAndActions";
+import { createPageTreeCrud, type PageSaveStatus } from "./pages/pagesTreeCrud";
 import { chromeCopy } from "./workspace/chrome/chromeI18n";
 import {
   type ChromeBreadcrumb,
@@ -100,9 +84,6 @@ import {
   type EmbedTableData,
 } from "./workspace/editor/EmbedNodeView";
 import {
-  EmptyPageStarter,
-} from "./workspace/editor/EmptyPageStarter";
-import {
   type ImageAlignment,
   ImageLightboxModal,
   type ImageWidthPreset,
@@ -113,17 +94,6 @@ import {
 import { SelectionBubbleBar } from "./workspace/editor/SelectionBubbleBar";
 import { SlashMenu } from "./workspace/editor/SlashMenu";
 import { WikiLinkPopup } from "./workspace/editor/WikiLinkPopup";
-import {
-  buildKbTreeItems,
-  extractMarkdownHeadings,
-  extractWikiLinks,
-  findBacklinks,
-  flattenKbNodes,
-  type PageBacklink,
-} from "./workspace/workspaceData";
-
-type SaveStatus = "saved" | "dirty" | "saving";
-
 export interface PageEditorCanvasProps {
   pageId?: string | null;
   hideSidebar?: boolean;
@@ -171,7 +141,7 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
   const pageTitle = signal<string>("");
   const markdownMirror = signal<string>("");
   const docSnapshot = signal<RichNodeJSON | null>(null);
-  const saveStatus = signal<SaveStatus>("saved");
+  const saveStatus = signal<PageSaveStatus>("saved");
   const editorComposing = signal<boolean>(false);
   const outlineDrawerOpen = signal<boolean>(false);
   const creatingPage = signal<boolean>(false);
@@ -209,11 +179,7 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
   let editorRef: RichEditorRef | null = null;
   let disposed = false;
   let suppressSessionSync = false;
-  let lastSavedTitle = "";
-  let lastSavedMarkdown = "";
   let titleComposing = false;
-  let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
-  const pendingDeleteTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   const pagesOnly = computed<KbNode[]>(() =>
     allNodes().filter((n) => n.kind === "page"),
@@ -288,82 +254,19 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
     }));
   });
 
-  const filteredTreeItems = computed<TreeItem[]>(() => {
-    const q = treeSearchCommitted().trim().toLowerCase();
-    const list = allNodes().filter((n) => n.kind === "folder" || n.kind === "page");
-    if (!q) {
-      return buildKbTreeItems(list, ["folder", "page"]);
-    }
-    return list
-      .filter(
-        (n) =>
-          n.kind === "page" &&
-          (n.title.toLowerCase().includes(q) ||
-            (n.content_markdown ?? "").toLowerCase().includes(q)),
-      )
-      .map((n) => ({ id: n.id, label: n.title }));
-  });
-
-  const headings = computed<DocHeadingPosition[]>(() => {
-    const fromDoc = extractHeadingPositionsFromDoc(docSnapshot());
-    if (fromDoc.length > 0) return fromDoc;
-    return extractMarkdownHeadings(markdownMirror()).map((h, idx) => ({
-      id: h.id,
-      index: idx,
-      level: h.level,
-      text: h.text,
-      pos: 0,
-    }));
-  });
-
-  const wikiLinks = computed<string[]>(() =>
-    extractWikiLinks(markdownMirror()),
-  );
-
-  const fdbEmbeds = computed<FdbEmbedItem[]>(() =>
-    extractFdbEmbeds(markdownMirror()),
-  );
-
-  const parsedEmbedBlocks = computed<ParsedFdbEmbedBlock[]>(() =>
-    parseFdbEmbedBlocks(markdownMirror()),
-  );
-
-  const mermaidBlocks = computed<MermaidBlockItem[]>(() =>
-    extractMermaidBlocks(markdownMirror()),
-  );
-
-  const mathBlocks = computed<LatexMathBlockItem[]>(() =>
-    extractLatexMathBlocks(markdownMirror()).filter((m) => m.display),
-  );
-
-  const imageDirectives = computed<MarkdownImageDirective[]>(() =>
-    extractImageDirectives(markdownMirror()),
-  );
-
-  const isEmptyPage = computed<boolean>(
-    () =>
-      Boolean(selectedPage()) &&
-      markdownMirror().trim().length === 0 &&
-      !editorComposing(),
-  );
-
-  const activeHeadingIndex = computed<number>(() => {
-    const list = headings();
-    if (list.length === 0) return -1;
-    const scrollTop = editorScrollY();
-    let bestIdx = 0;
-    for (let i = 0; i < list.length; i += 1) {
-      const h = list[i];
-      try {
-        const coords = editorSession.coordsAtPos(Math.max(1, h.pos + 1)) as { y?: number } | null;
-        if (coords && typeof coords.y === "number" && coords.y <= scrollTop + 72) {
-          bestIdx = h.index;
-        }
-      } catch {
-        // Fallback below if layout not measured yet
-      }
-    }
-    return bestIdx;
+  const {
+    filteredTreeItems, headings, wikiLinks, fdbEmbeds, parsedEmbedBlocks,
+    mermaidBlocks, mathBlocks, imageDirectives, isEmptyPage, activeHeadingIndex, backlinks,
+  } = createPageDocumentDerived({
+    editorSession,
+    getAllNodes: () => allNodes(),
+    getPagesOnly: () => pagesOnly(),
+    getSelectedPage: () => selectedPage(),
+    getTreeSearchCommitted: () => treeSearchCommitted(),
+    getMarkdownMirror: () => markdownMirror(),
+    getDocSnapshot: () => docSnapshot(),
+    isEditorComposing: () => editorComposing(),
+    getEditorScrollY: () => editorScrollY(),
   });
 
   // Hydrate live table & file data for W25/W26 `fdb-embed` cards
@@ -373,12 +276,6 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
     fileCache: embedFileCache,
     authFailed: embedAuthFailed,
     isDisposed: () => disposed,
-  });
-
-  const backlinks = computed<PageBacklink[]>(() => {
-    const page = selectedPage();
-    if (!page) return [];
-    return findBacklinks(pagesOnly(), page.title, page.id);
   });
 
   const refreshDocMirrors = () => {
@@ -490,281 +387,39 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
   cleanup(() => {
     disposed = true;
     stopTransactionListener();
-    if (autoSaveTimer) clearTimeout(autoSaveTimer);
-    for (const timer of pendingDeleteTimers.values()) clearTimeout(timer);
-    pendingDeleteTimers.clear();
+    clearTimers();
     wikiKeyPlugin.dispose();
     editorSession.dispose();
   });
 
-  const loadPageIntoEditor = (page: KbNode | null) => {
-    if (disposed) return;
-    if (autoSaveTimer) {
-      clearTimeout(autoSaveTimer);
-      autoSaveTimer = null;
-    }
-    closeSlashMenu();
-    closeWikiPopup();
-    suppressSessionSync = true;
-    try {
-      if (!page) {
-        lastSavedTitle = "";
-        lastSavedMarkdown = "";
-        pageTitle.set("");
-        markdownMirror.set("");
-        docSnapshot.set(null);
-        editorSession.setContent("", "markdown");
-        selectionFormat.set(EMPTY_SELECTION_FORMAT);
-        saveStatus.set("saved");
-        return;
-      }
-      const md = page.content_markdown ?? "";
-      lastSavedTitle = page.title;
-      pageTitle.set(page.title);
-      editorSession.setContent(md, "markdown");
-      const normalized = getSessionMarkdown(editorSession);
-      lastSavedMarkdown = normalized;
-      markdownMirror.set(normalized);
-      docSnapshot.set(editorSession.getJSON());
-      selectionFormat.set(EMPTY_SELECTION_FORMAT);
-      hoveredBlockPos.set(null);
-      syncActiveBlockHandle(null);
-      void loadLocalChromeMeta(page.id);
-      saveStatus.set("saved");
-    } finally {
-      setTimeout(() => {
-        suppressSessionSync = false;
-      }, 0);
-    }
-  };
-
-  const selectPageById = (pageId: string, opts?: { notifyParent?: boolean }) => {
-    if (disposed) return;
-    const target = allNodes().find((n) => n.id === pageId && n.kind === "page");
-    if (!target) {
-      // Controlled mode: page may exist on server before local tree cache includes it
-      selectedPageId.set(pageId);
-      void apiClient
-        .getKbNode(pageId)
-        .then((detail) => {
-          allNodes.update((list) =>
-            list.some((n) => n.id === detail.id)
-              ? list.map((n) => (n.id === detail.id ? { ...n, ...detail } : n))
-              : [detail, ...list],
-          );
-          if (selectedPageId() === detail.id) {
-            selectedFolderId.set(detail.parent_id ?? detail.folder_id ?? null);
-            loadPageIntoEditor(detail);
-          }
-        })
-        .catch(() => {});
-      return;
-    }
-
-    selectedPageId.set(target.id);
-    selectedFolderId.set(target.parent_id ?? target.folder_id ?? null);
-    loadPageIntoEditor(target);
-
-    if (opts?.notifyParent) {
-      props.onSelectPageId?.(target.id);
-    }
-
-    if (target.content_markdown === undefined) {
-      void apiClient
-        .getKbNode(target.id)
-        .then((detail) => {
-          allNodes.update((list) =>
-            list.map((n) => (n.id === detail.id ? { ...n, ...detail } : n)),
-          );
-          if (selectedPageId() === detail.id) {
-            loadPageIntoEditor(detail);
-          }
-        })
-        .catch(() => {});
-    }
-  };
-
-  const loadSpaceTree = async (spaceId: string) => {
-    loading.set(true);
-    let loaded: KbNode[] = [];
-    try {
-      const res = await apiClient.listKbTree(spaceId);
-      loaded = flattenKbNodes(res.nodes ?? []);
-    } catch {
-      loaded = [];
-    } finally {
-      loading.set(false);
-    }
-    allNodes.set(loaded);
-
-    const folderIds = loaded.filter((n) => n.kind === "folder").map((n) => n.id);
-    expandedIds.set(folderIds);
-
-    // Controlled `props.pageId` takes precedence when provided
-    if (props.pageId !== undefined) {
-      if (props.pageId === null) {
-        selectedPageId.set(null);
-        loadPageIntoEditor(null);
-      } else {
-        selectPageById(props.pageId, { notifyParent: false });
-      }
-      return;
-    }
-
-    const routePageId = activeRouteParams().pageId;
-    const currentId = selectedPageId();
-    const targetPage =
-      (routePageId ? loaded.find((n) => n.id === routePageId && n.kind === "page") : null) ??
-      (currentId ? loaded.find((n) => n.id === currentId && n.kind === "page") : null) ??
-      loaded.find((n) => n.kind === "page") ??
-      null;
-    if (targetPage) {
-      selectPageById(targetPage.id, { notifyParent: false });
-    } else {
-      selectedPageId.set(null);
-      loadPageIntoEditor(null);
-    }
-  };
-
-  effect(() => {
-    const spaceId = activeSpaceId();
-    const _tick = dataRefreshTick();
-    void Promise.resolve().then(() => loadSpaceTree(spaceId));
+  const {
+    clearTimers, selectPageById, handleSaveCurrentPage, scheduleAutoSave,
+    handleInstantCreatePage, handleDeleteNode, handleOpenWikiLink,
+    handleConfirmCreateFolder, handleConfirmRename,
+  } = createPageTreeCrud({
+    editorSession, allNodes, loading, selectedPageId, selectedFolderId, expandedIds,
+    pageTitle, markdownMirror, docSnapshot, saveStatus, creatingPage, outlineDrawerOpen,
+    selectionFormat, hoveredBlockPos, createFolderDialogOpen, createFolderName,
+    createFolderError, creatingFolder, renameTarget, renameName, renameError, renaming,
+    getPagesOnly: () => pagesOnly(),
+    getSelectedPage: () => selectedPage(),
+    getTitleInputRef: () => titleInputRef,
+    isDisposed: () => disposed,
+    isEditorComposing: () => editorComposing(),
+    isTitleComposing: () => titleComposing,
+    setSuppressSessionSync: (suppressed) => { suppressSessionSync = suppressed; },
+    closeSlashMenu, closeWikiPopup, syncActiveBlockHandle, loadLocalChromeMeta,
+    syncLiveTitleToWorkspace,
+    getPropPageId: () => props.pageId,
+    getPropHideSidebar: () => props.hideSidebar,
+    getOnSelectPageId: () => props.onSelectPageId,
   });
-
-  // React to controlled `props.pageId` changes
-  effect(() => {
-    const controlledId = props.pageId;
-    if (controlledId === undefined) return;
-    if (controlledId === null) {
-      if (selectedPageId() !== null) {
-        selectedPageId.set(null);
-        loadPageIntoEditor(null);
-      }
-      return;
-    }
-    if (controlledId !== selectedPageId()) {
-      void Promise.resolve().then(() => selectPageById(controlledId, { notifyParent: false }));
-    }
-  });
-
-  // Standalone route param sync
-  effect(() => {
-    if (props.pageId !== undefined) return;
-    const routePageId = activeRouteParams().pageId;
-    if (routePageId && routePageId !== selectedPageId()) {
-      const match = allNodes().find((n) => n.id === routePageId && n.kind === "page");
-      if (match) {
-        void Promise.resolve().then(() => selectPageById(match.id, { notifyParent: false }));
-      }
-    }
-  });
-
-  const handleSaveCurrentPage = async (silent = false) => {
-    const current = selectedPage();
-    if (!current || editorComposing() || titleComposing) return;
-    if (autoSaveTimer) {
-      clearTimeout(autoSaveTimer);
-      autoSaveTimer = null;
-    }
-    const nextTitle = pageTitle().trim() || current.title;
-    const nextMd = getSessionMarkdown(editorSession);
-    markdownMirror.set(nextMd);
-    docSnapshot.set(editorSession.getJSON());
-    saveStatus.set("saving");
-
-    try {
-      const updated = await apiClient.saveKbPage(current.id, {
-        title: nextTitle,
-        content_markdown: nextMd,
-      });
-      allNodes.update((list) =>
-        list.map((n) => (n.id === current.id ? { ...n, ...updated } : n)),
-      );
-      lastSavedTitle = nextTitle;
-      lastSavedMarkdown = nextMd;
-      syncLiveTitleToWorkspace(nextTitle);
-      saveStatus.set("saved");
-    } catch (err) {
-      saveStatus.set("dirty");
-      if (!silent) {
-        pushToast({
-          title: err instanceof Error ? err.message : t("common.saveFailed"),
-          severity: "danger",
-        });
-      }
-    }
-  };
-
-  const scheduleAutoSave = () => {
-    const currentMd = getSessionMarkdown(editorSession);
-    if (
-      pageTitle().trim() === lastSavedTitle.trim() &&
-      currentMd.trim() === lastSavedMarkdown.trim()
-    ) {
-      saveStatus.set("saved");
-      return;
-    }
-    saveStatus.set("dirty");
-    if (autoSaveTimer) clearTimeout(autoSaveTimer);
-    autoSaveTimer = setTimeout(() => {
-      autoSaveTimer = null;
-      void handleSaveCurrentPage(true);
-    }, 1200);
-  };
-
-  /**
-   * One-click instant document creation (zero modal dialog friction):
-   * immediately creates "未命名文档" / "Untitled", opens it, and focuses the title input.
-   */
-  const handleInstantCreatePage = async () => {
-    if (creatingPage()) return;
-    creatingPage.set(true);
-    const parentFolder = selectedFolderId();
-    const defaultTitle = editorCopy().untitledDoc;
-    try {
-      const created = await apiClient.createKbNode(activeSpaceId(), {
-        title: defaultTitle,
-        kind: "page",
-        parent_id: parentFolder,
-        content_markdown: "",
-      });
-      animateLayout(160);
-      allNodes.update((list) => [created, ...list]);
-      if (parentFolder && !expandedIds().includes(parentFolder)) {
-        expandedIds.update((ids) => [...ids, parentFolder]);
-      }
-      selectPageById(created.id, { notifyParent: true });
-      setTimeout(() => {
-        titleInputRef?.focus();
-        titleInputRef?.setSelection(0, created.title.length);
-      }, 20);
-    } catch (err) {
-      pushToast({
-        title: err instanceof Error ? err.message : editorCopy().createDocFailed,
-        severity: "danger",
-      });
-    } finally {
-      creatingPage.set(false);
-    }
-  };
 
   const openCreateFolderDialog = () => {
     createFolderName.set("");
     createFolderError.set(null);
     createFolderDialogOpen.set(true);
   };
-
-  let lastNewSeq = newItemRequest().seq;
-  effect(() => {
-    const req = newItemRequest();
-    if (req.seq !== lastNewSeq) {
-      lastNewSeq = req.seq;
-      if (req.route === "pages" && !props.hideSidebar) {
-        void Promise.resolve().then(() => handleInstantCreatePage());
-      }
-    }
-  });
 
   keymap.bind("mod+s", () => void handleSaveCurrentPage(false), { when: "always" });
   keymap.bind(
@@ -800,135 +455,6 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
     },
     { when: "always" },
   );
-
-  const handleDeleteNode = (target: KbNode) => {
-    const snapshot = { ...target };
-    const remaining = allNodes().filter((n) => n.id !== snapshot.id);
-    animateLayout(160);
-    allNodes.set(remaining);
-    if (snapshot.kind === "folder") {
-      if (selectedFolderId() === snapshot.id) selectedFolderId.set(null);
-    } else if (selectedPageId() === snapshot.id) {
-      const nextPage = remaining.find((n) => n.kind === "page") ?? null;
-      selectedPageId.set(nextPage?.id ?? null);
-      loadPageIntoEditor(nextPage);
-      if (nextPage) {
-        props.onSelectPageId?.(nextPage.id);
-      }
-    }
-
-    const timer = setTimeout(() => {
-      pendingDeleteTimers.delete(snapshot.id);
-      void apiClient.deleteKbNode(snapshot.id, snapshot.kind).catch(() => {});
-    }, 6200);
-    pendingDeleteTimers.set(snapshot.id, timer);
-
-    toastUndo(t("pages.deletedToast", { title: snapshot.title }), () => {
-      const pending = pendingDeleteTimers.get(snapshot.id);
-      if (pending) {
-        clearTimeout(pending);
-        pendingDeleteTimers.delete(snapshot.id);
-      }
-      animateLayout(160);
-      allNodes.update((list) =>
-        list.some((n) => n.id === snapshot.id) ? list : [snapshot, ...list],
-      );
-      if (snapshot.kind === "page") {
-        selectPageById(snapshot.id, { notifyParent: true });
-      } else {
-        selectedFolderId.set(snapshot.id);
-      }
-    });
-  };
-
-  const handleOpenWikiLink = async (targetTitle: string) => {
-    const existing = pagesOnly().find(
-      (p) => p.title.trim().toLowerCase() === targetTitle.trim().toLowerCase(),
-    );
-    if (existing) {
-      selectPageById(existing.id, { notifyParent: true });
-      outlineDrawerOpen.set(false);
-      return;
-    }
-    try {
-      const created = await apiClient.createKbNode(activeSpaceId(), {
-        title: targetTitle,
-        kind: "page",
-        parent_id: selectedFolderId(),
-        content_markdown: "",
-      });
-      animateLayout(160);
-      allNodes.update((list) => [created, ...list]);
-      selectPageById(created.id, { notifyParent: true });
-      outlineDrawerOpen.set(false);
-    } catch (err) {
-      pushToast({
-        title: err instanceof Error ? err.message : t("pages.wikilinkCreateFailed"),
-        severity: "danger",
-      });
-    }
-  };
-
-  const handleConfirmCreateFolder = async () => {
-    const title = createFolderName().trim();
-    if (!title) {
-      createFolderError.set(t("pages.enterFolderName"));
-      return;
-    }
-    creatingFolder.set(true);
-    createFolderError.set(null);
-    const parentFolder = selectedFolderId();
-    try {
-      const created = await apiClient.createKbFolder(activeSpaceId(), title, parentFolder);
-      animateLayout(160);
-      allNodes.update((list) => [created, ...list]);
-      if (parentFolder && !expandedIds().includes(parentFolder)) {
-        expandedIds.update((ids) => [...ids, parentFolder]);
-      }
-      selectedFolderId.set(created.id);
-      expandedIds.update((ids) => [...ids, created.id]);
-      createFolderDialogOpen.set(false);
-      createFolderName.set("");
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : t("common.createFailed");
-      createFolderError.set(msg);
-      pushToast({ title: msg, severity: "danger" });
-    } finally {
-      creatingFolder.set(false);
-    }
-  };
-
-  const handleConfirmRename = async () => {
-    const target = renameTarget();
-    if (!target) return;
-    const nextTitle = renameName().trim();
-    if (!nextTitle) {
-      renameError.set(t("pages.enterName"));
-      return;
-    }
-    renaming.set(true);
-    renameError.set(null);
-    try {
-      const updated =
-        target.kind === "folder"
-          ? await apiClient.updateKbFolder(target.id, { name: nextTitle })
-          : await apiClient.saveKbPage(target.id, { title: nextTitle });
-      animateLayout(160);
-      allNodes.update((list) =>
-        list.map((n) => (n.id === target.id ? { ...n, ...updated } : n)),
-      );
-      if (selectedPageId() === target.id) {
-        pageTitle.set(updated.title);
-        lastSavedTitle = updated.title;
-        syncLiveTitleToWorkspace(updated.title);
-      }
-      renameTarget.set(null);
-    } catch (err) {
-      renameError.set(err instanceof Error ? err.message : t("common.renameFailed"));
-    } finally {
-      renaming.set(false);
-    }
-  };
 
   const handleJumpToHeading = (heading: DocHeadingPosition) => {
     jumpToHeadingPosition(editorSession, heading.pos, (p, opts) => {
@@ -1110,48 +636,33 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
               },
             ]}
             headerSlot={
-              <View class="pl-12 pr-2 pb-2 flex-col gap-1">
-                <Input
-                  ref={(ref) => {
-                    titleInputRef = ref;
-                  }}
-                  value={pageTitle()}
-                  placeholder={t("pages.untitled")}
-                  accessibilityLabel={t("pages.docTitleA11y")}
-                  testID="pages-title-input"
-                  style={{
-                    fontSize: fontSize() === "large" ? 36 : fontSize() === "small" ? 28 : 32,
-                    lineHeight: fontSize() === "large" ? 44 : fontSize() === "small" ? 36 : 40,
-                    fontWeight: typographyPrefs().headingFontWeight,
-                    letterSpacing: 0.2,
-                  }}
-                  class="text-3xl font-bold text-foreground placeholder:text-ink-tertiary bg-transparent py-1"
-                  onCompositionChange={({ composing }) => {
-                    titleComposing = composing;
-                    if (!composing) {
-                      syncLiveTitleToWorkspace(pageTitle());
-                      scheduleAutoSave();
-                    }
-                  }}
-                  onChange={({ value }) => {
-                    pageTitle.set(value);
-                    if (!titleComposing) {
-                      syncLiveTitleToWorkspace(value);
-                      scheduleAutoSave();
-                    }
-                  }}
-                  onSubmit={() => {
-                    if (titleComposing) return;
-                    editorRef?.focus();
-                  }}
-                />
-                <EmptyPageStarter
-                  visible={isEmptyPage()}
-                  onConvertToTable={() => void handleStarterConvertToTable()}
-                  onUploadFile={() => void handleStarterUploadFile()}
-                  onApplyTemplate={handleApplyStarterTemplate}
-                />
-              </View>
+              <PagesEditorHeader
+                title={pageTitle()}
+                fontSize={fontSize()}
+                isEmptyPage={isEmptyPage()}
+                onTitleRef={(ref) => { titleInputRef = ref; }}
+                onTitleCompositionChange={(composing) => {
+                  titleComposing = composing;
+                  if (!composing) {
+                    syncLiveTitleToWorkspace(pageTitle());
+                    scheduleAutoSave();
+                  }
+                }}
+                onTitleChange={(value) => {
+                  pageTitle.set(value);
+                  if (!titleComposing) {
+                    syncLiveTitleToWorkspace(value);
+                    scheduleAutoSave();
+                  }
+                }}
+                onTitleSubmit={() => {
+                  if (titleComposing) return;
+                  editorRef?.focus();
+                }}
+                onConvertToTable={() => void handleStarterConvertToTable()}
+                onUploadFile={() => void handleStarterUploadFile()}
+                onApplyTemplate={handleApplyStarterTemplate}
+              />
             }
           >
             {/* Reading Column (centered 760px or full-width) + 48px left gutter for block side handles */}
