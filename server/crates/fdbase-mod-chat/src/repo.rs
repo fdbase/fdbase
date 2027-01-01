@@ -863,7 +863,9 @@ impl ChatRepo {
         .bind(org_id.as_uuid())
         .execute(&mut *tx)
         .await
-        .map_err(|err| AppError::Internal(format!("failed touching conversation on edit: {err}")))?;
+        .map_err(|err| {
+            AppError::Internal(format!("failed touching conversation on edit: {err}"))
+        })?;
 
         tx.commit()
             .await
@@ -882,12 +884,10 @@ impl ChatRepo {
         target_message_id: MessageId,
         agent_name: &str,
     ) -> Result<(MessageView, MessageView, i64), AppError> {
-        let mut tx = self
-            .db
-            .pool()
-            .begin()
-            .await
-            .map_err(|err| AppError::Internal(format!("failed starting regenerate tx: {err}")))?;
+        let mut tx =
+            self.db.pool().begin().await.map_err(|err| {
+                AppError::Internal(format!("failed starting regenerate tx: {err}"))
+            })?;
 
         let target_row = sqlx::query(
             r"

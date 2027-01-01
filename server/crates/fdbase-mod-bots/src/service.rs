@@ -235,7 +235,8 @@ impl BotsService {
                 .unwrap_or_default(),
             None => existing.system_prompt,
         };
-        let (local_harness_binding, update_local_harness_binding) = match req.local_harness_binding {
+        let (local_harness_binding, update_local_harness_binding) = match req.local_harness_binding
+        {
             Some(raw) => (Some(validate_local_harness_binding(&raw)?), true),
             None => (existing.local_harness_binding, false),
         };

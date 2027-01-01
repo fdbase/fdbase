@@ -97,7 +97,13 @@ impl LocalHarnessRoutingStatus {
     /// Whether the target compute node is currently online and connected over Reverse WS.
     #[must_use]
     pub const fn node_online(&self) -> bool {
-        matches!(self, Self::LocalReady { node_slug: Some(_), .. })
+        matches!(
+            self,
+            Self::LocalReady {
+                node_slug: Some(_),
+                ..
+            }
+        )
     }
 
     /// Human-readable status explanation suitable for API responses and chat notices.

@@ -947,9 +947,6 @@ mod tests {
             "name": "Legacy Bot"
         }));
         assert!(legacy_req.is_ok());
-        assert_eq!(
-            legacy_req.ok().and_then(|r| r.local_harness_binding),
-            None
-        );
+        assert_eq!(legacy_req.ok().and_then(|r| r.local_harness_binding), None);
     }
 }

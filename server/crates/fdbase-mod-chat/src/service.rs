@@ -16,8 +16,7 @@ use fdbase_proto::dto::events::{AttentionDot, SystemEvent};
 use fdbase_proto::dto::ext::ToolExecutionOutput;
 use fdbase_proto::dto::kb::DocumentCitation;
 use fdbase_proto::{
-    AppError, ConversationId, MessageId, MessageRole, MessageStatus, Principal, ProviderId,
-    SpaceId,
+    AppError, ConversationId, MessageId, MessageRole, MessageStatus, Principal, ProviderId, SpaceId,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -691,7 +690,9 @@ impl ChatService {
     ) -> Result<SearchMessagesResult, AppError> {
         let trimmed = query.trim();
         if trimmed.is_empty() {
-            return Err(AppError::BadRequest("search query must not be empty".into()));
+            return Err(AppError::BadRequest(
+                "search query must not be empty".into(),
+            ));
         }
         self.repo
             .search_messages(principal, space_id, trimmed, conversation_id, limit, offset)

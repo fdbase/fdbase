@@ -5,9 +5,7 @@ use std::sync::Arc;
 
 use fdbase_core::gateway::{GatewayChatMessage, ToolCallRequest};
 use fdbase_core::prompt::{PromptBuilder, PromptNonce, PromptTag, XmlElement};
-use fdbase_mod_chat::{
-    ATTACHMENTS_CONTEXT_HEADER, LlmTurnMessage, WORKSPACE_REFS_CONTEXT_HEADER,
-};
+use fdbase_mod_chat::{ATTACHMENTS_CONTEXT_HEADER, LlmTurnMessage, WORKSPACE_REFS_CONTEXT_HEADER};
 use fdbase_platform::memory::opening::{WarmPatchItem, render_warm_patch};
 use fdbase_proto::{AppError, ConversationId, MessageRole, OrgId, SpaceId};
 use rand::RngCore;
@@ -545,23 +543,23 @@ mod tests {
         let org_id = OrgId::new();
         let space_id = SpaceId::new();
 
-        let turn1 = vec![LlmTurnMessage::text(
-            MessageRole::User,
-            "Review Q1 roadmap",
-        )];
+        let turn1 = vec![LlmTurnMessage::text(MessageRole::User, "Review Q1 roadmap")];
         let (anchor1, epoch1) = derive_session_anchor(&turn1);
         let nonce1 = cache.derive_turn_nonce(org_id, space_id, &anchor1, epoch1);
-        let assembled1 =
-            assemble_gateway_turn_messages(&nonce1, space_id, None, None, None, turn1);
+        let assembled1 = assemble_gateway_turn_messages(&nonce1, space_id, None, None, None, turn1);
 
         let turn2 = vec![
             LlmTurnMessage::text(
                 MessageRole::System,
-                format!("{ATTACHMENTS_CONTEXT_HEADER}\n--- Attachment: spec.pdf (pdf) ---\nExtracted text"),
+                format!(
+                    "{ATTACHMENTS_CONTEXT_HEADER}\n--- Attachment: spec.pdf (pdf) ---\nExtracted text"
+                ),
             ),
             LlmTurnMessage::text(
                 MessageRole::System,
-                format!("{WORKSPACE_REFS_CONTEXT_HEADER}\n--- Workspace Ref [page]: Roadmap (fdb://page/123) ---\nMilestone 1"),
+                format!(
+                    "{WORKSPACE_REFS_CONTEXT_HEADER}\n--- Workspace Ref [page]: Roadmap (fdb://page/123) ---\nMilestone 1"
+                ),
             ),
             LlmTurnMessage::text(MessageRole::User, "Review Q1 roadmap"),
             LlmTurnMessage::text(MessageRole::Assistant, "Looks solid."),
@@ -569,8 +567,7 @@ mod tests {
         ];
         let (anchor2, epoch2) = derive_session_anchor(&turn2);
         let nonce2 = cache.derive_turn_nonce(org_id, space_id, &anchor2, epoch2);
-        let assembled2 =
-            assemble_gateway_turn_messages(&nonce2, space_id, None, None, None, turn2);
+        let assembled2 = assemble_gateway_turn_messages(&nonce2, space_id, None, None, None, turn2);
 
         assert_eq!(nonce1, nonce2);
         assert_eq!(assembled1[0].content, assembled2[0].content);

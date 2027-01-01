@@ -254,9 +254,7 @@ pub fn parse_workspace_ref_uri(raw: &str) -> Result<ParsedWorkspaceRef, AppError
         [kind, id] => (None, *kind, *id),
         [space_raw, kind, id] => {
             let space_uuid = Uuid::parse_str(space_raw).map_err(|_| {
-                AppError::BadRequest(format!(
-                    "invalid space UUID in workspace_ref '{trimmed}'"
-                ))
+                AppError::BadRequest(format!("invalid space UUID in workspace_ref '{trimmed}'"))
             })?;
             (Some(SpaceId::from_uuid(space_uuid)), *kind, *id)
         }
@@ -481,16 +479,15 @@ pub fn suggest_conversation_title(first_user_message: &str) -> String {
         .replace('`', "");
 
     // Collapse internal whitespace into single spaces.
-    let collapsed = stripped_md
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let collapsed = stripped_md.split_whitespace().collect::<Vec<_>>().join(" ");
 
     // Prefer the first sentence when the prompt has multiple sentences and is long.
     let candidate = extract_first_sentence(&collapsed);
     let cleaned = candidate
         .trim()
-        .trim_end_matches(['?', '？', '.', '。', '!', '！', ':', '：', ';', '；', ',', '，'])
+        .trim_end_matches([
+            '?', '？', '.', '。', '!', '！', ':', '：', ';', '；', ',', '，',
+        ])
         .trim();
 
     if cleaned.is_empty() {
@@ -667,7 +664,10 @@ mod tests {
 
     #[test]
     fn suggest_conversation_title_strips_markdown_commands_and_truncates_utf8() {
-        assert_eq!(suggest_conversation_title("   "), DEFAULT_CONVERSATION_TITLE);
+        assert_eq!(
+            suggest_conversation_title("   "),
+            DEFAULT_CONVERSATION_TITLE
+        );
         assert_eq!(
             suggest_conversation_title("## 帮我梳理一下 P0-2 对话基座架构？\n顺便给个清单"),
             "帮我梳理一下 P0-2 对话基座架构"
@@ -703,8 +703,7 @@ mod tests {
         assert!(page.embedded_space_id.is_none());
         assert_eq!(page.canonical_uri, format!("fdb://page/{doc_id}"));
 
-        let scoped_table =
-            parse_workspace_ref_uri(&format!("fdb://{space_id}/table/{doc_id}"))?;
+        let scoped_table = parse_workspace_ref_uri(&format!("fdb://{space_id}/table/{doc_id}"))?;
         assert_eq!(scoped_table.kind, WorkspaceRefKind::Table);
         assert_eq!(scoped_table.embedded_space_id, Some(space_id));
         assert_eq!(scoped_table.canonical_uri, format!("fdb://table/{doc_id}"));

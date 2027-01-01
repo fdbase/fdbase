@@ -27,11 +27,10 @@ pub use fdbase_proto::dto::bots::{
     BotHarnessStatusDto, BotPluginAccessDecision, BotPluginBindingDto, BotPluginBindingInput,
     BotSummary, BotTeamTaskDto, BotThreadMessageDto, BotThreadSummary, BotTriggerDto,
     BotTriggerRunDto, CreateBotRequest, CreateBotTeamTaskRequest, CreateBotThreadRequest,
-    CreateBotTriggerRequest, EvaluateBotPluginAccessRequest, LocalHarnessBinding,
-    LocalHarnessKind, PostBotThreadMessageRequest, PostBotThreadMessageResponse,
-    RunBotTriggerRequest, RunBotTriggerResponse, SetBotPluginBindingsRequest,
-    UpdateBotHarnessBindingRequest, UpdateBotRequest, UpdateBotTeamTaskRequest,
-    UpdateBotTriggerRequest,
+    CreateBotTriggerRequest, EvaluateBotPluginAccessRequest, LocalHarnessBinding, LocalHarnessKind,
+    PostBotThreadMessageRequest, PostBotThreadMessageResponse, RunBotTriggerRequest,
+    RunBotTriggerResponse, SetBotPluginBindingsRequest, UpdateBotHarnessBindingRequest,
+    UpdateBotRequest, UpdateBotTeamTaskRequest, UpdateBotTriggerRequest,
 };
 pub use service::{
     BotReplyContext, BotReplyExecutor, BotReplyFuture, BotSummaryContext, BotsService,

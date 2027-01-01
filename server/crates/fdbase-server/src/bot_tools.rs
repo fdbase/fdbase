@@ -333,10 +333,7 @@ pub fn build_bot_tool_descriptors_for_bot(
 /// Injects a bot's [`LocalHarnessBinding`] defaults (`node_slug`, `harness`, `working_dir`) into
 /// `node_run_task` arguments whenever the caller omitted or left them blank.
 #[must_use]
-pub fn apply_local_harness_defaults(
-    args: &Value,
-    binding: Option<&LocalHarnessBinding>,
-) -> Value {
+pub fn apply_local_harness_defaults(args: &Value, binding: Option<&LocalHarnessBinding>) -> Value {
     let Some(binding) = binding else {
         return args.clone();
     };
@@ -941,7 +938,10 @@ async fn exec_node_run_task_hitl(
         ));
     };
 
-    let role = core.spaces.effective_space_role(principal, space_id).await?;
+    let role = core
+        .spaces
+        .effective_space_role(principal, space_id)
+        .await?;
     if role == SpaceRole::Viewer {
         return Err(AppError::Forbidden(format!(
             "space viewer role cannot dispatch local compute-node tasks in space '{space_id}'"
