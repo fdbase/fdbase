@@ -13,7 +13,7 @@ import {
   extractDreamBatchFromApproval,
   splitBookkeepingToolCalls,
 } from "../../components/chat/memoryInlineHelpers";
-import { t } from "../../lib/i18n";
+import { resolvedLocale, t } from "../../lib/i18n";
 import { currentUser, windowActive } from "../../lib/store";
 import type { ApprovalItem, ChatMessage } from "../../lib/types";
 import { ToneIcon } from "../../ui";
@@ -119,6 +119,7 @@ export interface ChatMessageRowProps {
   onStartEdit: (messageId: string) => void;
   onCancelEdit: () => void;
   onConfirmEdit: (messageId: string, nextContent: string) => void | Promise<void>;
+  onRewind?: (messageId: string) => void | Promise<void>;
   onEditResend?: (msg: ChatMessage) => void;
   onRegenerate?: (msgId: string) => void;
   onServerApproval: (approval: ApprovalItem, decision: "approved" | "rejected") => void;
@@ -337,6 +338,7 @@ export function ChatMessageRow(props: ChatMessageRowProps): JSX.Element {
                             status={approval().status}
                             isLive={props.isLive}
                             showAllowWorkspace={false}
+                            allowAlwaysStripped={Boolean(approval().allow_always_stripped)}
                             enableShortcuts={false}
                             onDecision={(decision) => {
                               props.onServerApproval(
@@ -393,6 +395,21 @@ export function ChatMessageRow(props: ChatMessageRowProps): JSX.Element {
                     : undefined
                 }
               />
+              <If when={isUser() && Boolean(props.onRewind)}>
+                <Button
+                  testID={`agent-msg-${props.message.id}-rewind`}
+                  accessibilityLabel={resolvedLocale() === "en" ? "Rewind here" : "回滚到此"}
+                  disabled={props.busy}
+                  style={resolveMotionStyle(AGENT_MOTION.press)}
+                  onPress={() => void props.onRewind?.(props.message.id)}
+                  class="h-7 px-2 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                >
+                  <ToneIcon name="rotate-ccw" size={12} class="tint-ink-secondary shrink-0" />
+                  <Text class="text-xs text-ink-secondary">
+                    {resolvedLocale() === "en" ? "Rewind" : "回滚到此"}
+                  </Text>
+                </Button>
+              </If>
               <If when={!isUser() && Boolean(props.onQuoteFollowUp)}>
                 <Button
                   testID={`agent-msg-${props.message.id}-quote-followup`}

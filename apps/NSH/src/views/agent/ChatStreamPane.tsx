@@ -306,26 +306,10 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
   });
 
   const heroPrompts = computed<QuickPromptItem[]>(() => [
-    {
-      id: "summarize",
-      label: t("agent.hero.promptSummarizeLabel"),
-      prompt: t("agent.hero.promptSummarizePrompt"),
-    },
-    {
-      id: "review-diff",
-      label: t("agent.hero.promptReviewDiffLabel"),
-      prompt: t("agent.hero.promptReviewDiffPrompt"),
-    },
-    {
-      id: "memory",
-      label: t("agent.hero.promptMemoryLabel"),
-      prompt: t("agent.hero.promptMemoryPrompt"),
-    },
-    {
-      id: "plan",
-      label: t("agent.hero.promptPlanLabel"),
-      prompt: t("agent.hero.promptPlanPrompt"),
-    },
+    { id: "summarize", label: t("agent.hero.promptSummarizeLabel"), prompt: t("agent.hero.promptSummarizePrompt") },
+    { id: "review-diff", label: t("agent.hero.promptReviewDiffLabel"), prompt: t("agent.hero.promptReviewDiffPrompt") },
+    { id: "memory", label: t("agent.hero.promptMemoryLabel"), prompt: t("agent.hero.promptMemoryPrompt") },
+    { id: "plan", label: t("agent.hero.promptPlanLabel"), prompt: t("agent.hero.promptPlanPrompt") },
   ]);
 
   const compactionsById = computed<Map<string, CompactionRecord>>(() => {
@@ -448,6 +432,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
     const payload = quote
       ? `${formatQuotedMessage(quote.senderLabel, quote.content)}${rawText}`
       : rawText;
+    props.store.hub.clearRecalledAfterStop();
     quotedMessage.set(null);
     editingMessageId.set(null);
     scrollFollow.set(createInitialStreamScrollFollowState());
@@ -744,6 +729,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
                         onStartEdit={(id) => editingMessageId.set(id)}
                         onCancelEdit={() => editingMessageId.set(null)}
                         onConfirmEdit={(id, next) => void handleConfirmEdit(id, next)}
+                        onRewind={(id) => void props.store.hub.rewindToMessage(id)}
                         onRegenerate={(id) => void handleRegenerate(id)}
                         onServerApproval={(approval, decision) =>
                           void props.store.decideServerApproval(approval, decision)
@@ -929,6 +915,8 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
         onAddAttachmentFiles={(files) => props.store.addAttachmentFiles(files)}
         onRemoveAttachment={(id) => props.store.removeAttachment(id)}
         onEditLastUserMessage={handleEditLastUserMessage}
+        onRecallAfterStop={() => props.store.hub.consumeRecalledAfterStop()}
+        prefillRequest={props.store.hub.composerPrefillRequest()}
         voiceDictationActive={props.store.voiceDictationActive()}
         onToggleVoice={() => void props.store.toggleVoiceDictation()}
         onRegisterTextAppender={(appender) => props.store.onVoiceTranscript(appender)}

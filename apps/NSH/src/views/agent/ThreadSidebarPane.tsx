@@ -37,6 +37,7 @@ import {
   ToneInput,
   ToneTooltip,
 } from "../../ui";
+import { AgentHubSidebarSections } from "./AgentHubSidebarSections";
 import type { AgentWorkbenchStore } from "./agentState";
 import {
   formatRelativeThreadTime,
@@ -110,7 +111,7 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
     const filter = filterMode();
     const pins = pinnedSet();
     const runs = runningSet();
-    let list = props.store.conversations();
+    let list = props.store.hub.regularConversations();
     if (filter === "pinned") {
       list = list.filter((c) => pins.has(c.id));
     } else if (filter === "running") {
@@ -254,6 +255,7 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
       toggleSelectThread(item.id, false);
       return;
     }
+    props.store.hub.setHubSubMode("chat");
     lastClickedId.set(item.id);
     void props.store.selectConversation(item.id);
   };
@@ -318,7 +320,10 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
               />
             }
             style={resolveMotionStyle(AGENT_MOTION.press)}
-            onPress={() => void props.store.createNewThread()}
+            onPress={() => {
+              props.store.hub.setHubSubMode("chat");
+              void props.store.createNewThread();
+            }}
             class="w-8 h-8 rounded-full border border-border bg-transparent hover:bg-tint-field active:scale-[0.96] items-center justify-center"
           >
             <ToneIcon name="plus" size={14} class="tint-foreground" />
@@ -393,6 +398,21 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
           </Button>
         </View>
       </If>
+
+      {/* ADR-0008 §5 Unified AI Hub Top Sections: Super Agent, Needs You, Background Workers, Sub-Modes */}
+      <AgentHubSidebarSections
+        subMode={props.store.hub.hubSubMode()}
+        activeConversationId={props.store.activeConversationId()}
+        supervisorConversationId={props.store.hub.supervisorConversationId()}
+        supervisorDot={props.store.hub.supervisorDot()}
+        needsYouCount={props.store.hub.needsYouCount()}
+        needsYouDot={props.store.hub.needsYouDot()}
+        workers={props.store.hub.activeWorkers()}
+        onOpenSupervisor={() => void props.store.hub.openSupervisor()}
+        onOpenNeedsYou={() => void props.store.hub.openNeedsYou()}
+        onOpenWorker={(convId) => void props.store.hub.openWorkerConversation(convId)}
+        onSelectSubMode={(mode) => props.store.hub.setHubSubMode(mode)}
+      />
 
       <Scroll class="flex-1" contentClass="px-2 pb-3 gap-0.5">
         <If

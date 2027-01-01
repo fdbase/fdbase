@@ -55,7 +55,6 @@ import {
   ComposerQuickVoiceCluster,
 } from "./ComposerOverflowAndVoice";
 import {
-  ComposerEffortButton,
   type ComposerQueueItem,
   ComposerQueuePanel,
   ComposerSubmitCluster,
@@ -63,8 +62,9 @@ import {
   QueuePausedConfirmDialog,
 } from "./ComposerQueuePanel";
 import { type ContextUsageBreakdown, ContextUsagePopover } from "./ContextUsagePopover";
+import { formatCompactPermissionLabel } from "./ExecutorModeStrip";
 import { ModelSelectorPopover, ModelTriggerButton } from "./ModelSelectorPopover";
-import { cycleSafePermissionMode, ModeSwitchPopover } from "./ModeSwitchPopover";
+import { cycleSafePermissionMode } from "./ModeSwitchPopover";
 import {
   ComposerStreamingHint,
   SelectionReferenceChipStrip,
@@ -94,102 +94,54 @@ export {
 };
 
 export interface ZCodeComposerProps {
-  testIDPrefix: string;
-  placeholder: string;
-  accessibilityLabel: string;
-  initialText?: string;
-  draftKey?: string;
-  draftValue?: string;
+  testIDPrefix: string; placeholder: string; accessibilityLabel: string;
+  initialText?: string; draftKey?: string; draftValue?: string;
   onDraftChange?: (text: string, draftKey?: string) => void;
-  streaming: boolean;
-  hasOpenOverlay?: boolean;
-  streamingStageLabel?: string | null;
-  models: GatewayModelItem[];
-  selectedModelId: string | null;
-  recentModelIds?: string[];
-  selectedModelLabel: string;
-  selectedEngineId?: string;
-  harnesses?: HarnessAgentInfo[];
-  showSpaceDefault?: boolean;
-  supportedEffortLevels: ReasoningEffortLevel[];
-  reasoningEffort: ReasoningEffortLevel;
-  onSelectEffort?: (level: ReasoningEffortLevel) => void;
-  permissionMode?: ExecutionPermissionMode;
-  onPermissionModeChange?: (mode: ExecutionPermissionMode) => void;
-  contextUsedTokens?: number;
-  contextWindow?: number;
-  contextBreakdown?: ContextUsageBreakdown;
-  cacheHitRatio?: number;
-  contextCompacting?: boolean;
-  onCompactContext?: () => void;
-  onClearConversation?: () => void;
-  onOpenProviderSettings?: () => void;
-  onOpenRuntimeInspector?: () => void;
-  usageHint?: string | null;
-  queuedMessages?: ComposerQueueItem[];
-  queuePaused?: boolean;
-  onToggleQueuePaused?: () => void;
-  onQueueReorder?: (from: number, to: number) => void;
-  onQueueRemove?: (id: string) => void;
-  onQueueEdit?: (id: string, text: string) => void;
-  onQueuePromote?: (id: string) => void;
-  onQueueClearAll?: () => void;
+  streaming: boolean; hasOpenOverlay?: boolean; streamingStageLabel?: string | null;
+  models: GatewayModelItem[]; selectedModelId: string | null; recentModelIds?: string[];
+  selectedModelLabel: string; selectedEngineId?: string; harnesses?: HarnessAgentInfo[];
+  showSpaceDefault?: boolean; supportedEffortLevels: ReasoningEffortLevel[];
+  reasoningEffort: ReasoningEffortLevel; onSelectEffort?: (level: ReasoningEffortLevel) => void;
+  permissionMode?: ExecutionPermissionMode; onPermissionModeChange?: (mode: ExecutionPermissionMode) => void;
+  contextUsedTokens?: number; contextWindow?: number; contextBreakdown?: ContextUsageBreakdown;
+  cacheHitRatio?: number; contextCompacting?: boolean;
+  onCompactContext?: () => void; onClearConversation?: () => void;
+  onOpenProviderSettings?: () => void; onOpenRuntimeInspector?: () => void;
+  usageHint?: string | null; queuedMessages?: ComposerQueueItem[]; queuePaused?: boolean;
+  onToggleQueuePaused?: () => void; onQueueReorder?: (from: number, to: number) => void;
+  onQueueRemove?: (id: string) => void; onQueueEdit?: (id: string, text: string) => void;
+  onQueuePromote?: (id: string) => void; onQueueClearAll?: () => void;
   quotedMessage?: ComposerQuoteRef | null;
   selectionReferences?: readonly SelectionReferenceItem[];
-  onRemoveSelectionReference?: (id: string) => void;
-  onClearSelectionReferences?: () => void;
+  onRemoveSelectionReference?: (id: string) => void; onClearSelectionReferences?: () => void;
   onRestoreSelectionReferences?: (refs: SelectionReferenceItem[]) => void;
   editingMessage?: { id: string; text: string } | null;
-  onCancelEditMessage?: () => void;
-  onSubmitEditMessage?: (id: string, text: string) => void | Promise<void>;
+  onCancelEditMessage?: () => void; onSubmitEditMessage?: (id: string, text: string) => void | Promise<void>;
   attachments?: Array<ComposerAttachment | LegacyAttachmentLike | ComposerAttachmentItem>;
   onAttachmentsChange?: (next: ComposerAttachment[]) => void;
-  onRemoveAttachment?: (id: string) => void;
-  onRetryAttachment?: (id: string) => void;
-  contextRefs?: WorkspaceRefItem[];
-  onContextRefsChange?: (next: WorkspaceRefItem[]) => void;
+  onRemoveAttachment?: (id: string) => void; onRetryAttachment?: (id: string) => void;
+  contextRefs?: WorkspaceRefItem[]; onContextRefsChange?: (next: WorkspaceRefItem[]) => void;
   workspaceRefsProvider?: (query: string) => Promise<WorkspaceRefItem[]> | WorkspaceRefItem[];
-  skills?: SlashCommandItem[];
-  onSelectSkill?: (skill: SlashCommandItem) => void;
-  repoRoot?: string | null;
-  mentionOptions?: ComposerMentionOption[];
+  skills?: SlashCommandItem[]; onSelectSkill?: (skill: SlashCommandItem) => void;
+  repoRoot?: string | null; mentionOptions?: ComposerMentionOption[];
   quickMentions?: { slug: string; label: string; testID: string }[];
-  autoMentionTrigger?: boolean;
-  slashCommands?: readonly ComposerSlashCommand[];
-  onExecuteSlashCommand?: (
-    command: ComposerSlashCommand,
-    args: string,
-  ) => void | Promise<void>;
-  voiceDictationActive?: boolean;
-  dictationSlot?: JSX.Element | null;
-  onToggleVoice?: () => void;
-  onPickAttachment?: () => void;
+  autoMentionTrigger?: boolean; slashCommands?: readonly ComposerSlashCommand[];
+  onExecuteSlashCommand?: (command: ComposerSlashCommand, args: string) => void | Promise<void>;
+  voiceDictationActive?: boolean; dictationSlot?: JSX.Element | null;
+  onToggleVoice?: () => void; onPickAttachment?: () => void;
   onAddAttachmentPaths?: (paths: string[]) => void | Promise<void>;
-  onAddAttachmentFiles?: (
-    files: {
-      name?: string;
-      size?: number;
-      type?: string;
-      textContent?: string;
-      kind?: "image" | "pdf" | "code" | "file" | "clipboard-text";
-      uri?: string;
-    }[],
-  ) => void;
+  onAddAttachmentFiles?: (files: { name?: string; size?: number; type?: string; textContent?: string; kind?: "image" | "pdf" | "code" | "file" | "clipboard-text"; uri?: string }[]) => void;
   onEditLastUserMessage?: () => void;
+  onRecallAfterStop?: () => string | null;
+  prefillRequest?: { seq: number; text: string } | null;
   onRegisterTextAppender?: (appender: (snippet: string) => void) => () => void;
-  onSelectModel: (model: GatewayModelItem) => void;
-  onSelectEngine?: (engineId: string) => void;
-  onCycleEffort: () => void;
-  onClearQuote?: () => void;
-  onRemoveQueued?: (id: string) => void;
-  onSteerQueued?: (item: QueuedMessageItem) => void;
+  onSelectModel: (model: GatewayModelItem) => void; onSelectEngine?: (engineId: string) => void;
+  onCycleEffort: () => void; onClearQuote?: () => void;
+  onRemoveQueued?: (id: string) => void; onSteerQueued?: (item: QueuedMessageItem) => void;
   onSend: (text: string, meta?: ComposerSendPayloadMeta) => void | Promise<void>;
-  onEnqueue?: (text: string) => void;
-  onSteer?: (text: string) => void | Promise<void>;
+  onEnqueue?: (text: string) => void; onSteer?: (text: string) => void | Promise<void>;
   onStop?: () => void;
-  modelTriggerTestID?: string;
-  modelPickerTestID?: string;
-  stopBtnTestID?: string;
+  modelTriggerTestID?: string; modelPickerTestID?: string; stopBtnTestID?: string;
 }
 
 export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
@@ -273,6 +225,7 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
   let pendingStripLargeText: string | null = null;
   let lastDraftKey = props.draftKey ?? "";
   let lastSubmitAt = 0;
+  let lastPrefillSeq = 0;
   let remoteFetchSeq = 0;
   let remoteFetchTimer: ReturnType<typeof setTimeout> | null = null;
   let escHintTimer: ReturnType<typeof setTimeout> | null = null;
@@ -376,6 +329,17 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
         queueMicrotask(() => composerText.set(restored));
       }
     }
+  });
+
+  // Honor external prefill requests (e.g. message Rewind `回滚到此`)
+  effect(() => {
+    const req = props.prefillRequest;
+    if (!req || req.seq === lastPrefillSeq) return;
+    lastPrefillSeq = req.seq;
+    queueMicrotask(() => {
+      setTextAndNotify(req.text);
+      restoreFocusAndSelection();
+    });
   });
 
   if (props.onRegisterTextAppender) {
@@ -517,7 +481,16 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
       if (opt.slug === "all" && (opt.group ?? "bot") === "bot") {
         return "all".includes(lower) || opt.label.toLowerCase().includes(lower);
       }
-      return (
+      const executorEffortLabel = computed<string>(() =>
+    props.supportedEffortLevels.length > 0 ? t(EFFORT_KEYS[props.reasoningEffort]) : "",
+  );
+  const executorModeLabel = computed<string>(() =>
+    props.permissionMode && props.onPermissionModeChange
+      ? formatCompactPermissionLabel(props.permissionMode)
+      : "",
+  );
+
+  return (
         opt.slug.toLowerCase().includes(lower) ||
         opt.label.toLowerCase().includes(lower) ||
         (opt.subtitle?.toLowerCase().includes(lower) ?? false) ||
@@ -1034,6 +1007,13 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
         stepHistory: (dir) => {
           if (composerComposing()) return;
           const cur = composerText();
+          if (dir === "up" && cur.length === 0 && props.onRecallAfterStop) {
+            const recalled = props.onRecallAfterStop();
+            if (recalled) {
+              setTextAndNotify(recalled);
+              return;
+            }
+          }
           if (
             dir === "up" &&
             cur.length === 0 &&
@@ -1102,7 +1082,16 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
       if (untracked(escArmedHint)) escArmedHint.set(false);
     }
 
-    return () => {
+    const executorEffortLabel = computed<string>(() =>
+    props.supportedEffortLevels.length > 0 ? t(EFFORT_KEYS[props.reasoningEffort]) : "",
+  );
+  const executorModeLabel = computed<string>(() =>
+    props.permissionMode && props.onPermissionModeChange
+      ? formatCompactPermissionLabel(props.permissionMode)
+      : "",
+  );
+
+  return () => {
       for (const unbind of unbinds) unbind();
     };
   });
@@ -1128,6 +1117,15 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
   const isNarrow620 = () => composerWidth() < 620;
   const isCompact520 = () => composerWidth() < 520;
   const isTight440 = () => composerWidth() < 440;
+
+  const executorEffortLabel = computed<string>(() =>
+    props.supportedEffortLevels.length > 0 ? t(EFFORT_KEYS[props.reasoningEffort]) : "",
+  );
+  const executorModeLabel = computed<string>(() =>
+    props.permissionMode && props.onPermissionModeChange
+      ? formatCompactPermissionLabel(props.permissionMode)
+      : "",
+  );
 
   return (
     <View
@@ -1286,67 +1284,67 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
 
           <View class="flex-row items-center justify-between gap-1.5">
             <View class="flex-row items-center gap-1 flex-1 min-w-0">
-              <ModelSelectorPopover
-                open={modelPickerOpen()}
-                onOpenChange={(open) => {
-                  modelPickerOpen.set(open);
-                  if (!open && props.draftValue === undefined) restoreFocusAndSelection();
-                }}
-                models={props.models}
-                selectedModelId={props.selectedModelId}
-                recentModelIds={props.recentModelIds}
-                harnesses={props.harnesses}
-                selectedEngineId={props.selectedEngineId}
-                showSpaceDefault={props.showSpaceDefault}
-                supportedEffortLevels={props.supportedEffortLevels}
-                reasoningEffort={props.reasoningEffort}
-                onSelectEffort={(level) =>
-                  props.onSelectEffort
-                    ? props.onSelectEffort(level)
-                    : level !== props.reasoningEffort && props.onCycleEffort()
-                }
-                onSelectModel={(model) => props.onSelectModel(model)}
-                onSelectEngine={(engineId) => props.onSelectEngine?.(engineId)}
-                onOpenProviderSettings={props.onOpenProviderSettings}
-                usageHint={props.usageHint}
-                testID={props.modelPickerTestID ?? `${props.testIDPrefix}-model-picker`}
-                testIDPrefix={props.testIDPrefix}
-                onClose={() => {
-                  modelPickerOpen.set(false);
-                  if (props.draftValue === undefined) restoreFocusAndSelection();
-                }}
-                trigger={
-                  <ModelTriggerButton
-                    testID={props.modelTriggerTestID ?? `${props.testIDPrefix}-model-trigger`}
-                    labelTestID={`${props.testIDPrefix}-model-label`}
-                    engineId={props.selectedEngineId}
-                    label={props.selectedModelLabel}
-                    tight={isTight440()}
-                  />
-                }
-              />
-
-              <If when={!isCompact520()}>
-                <If when={Boolean(props.permissionMode && props.onPermissionModeChange)}>
-                  <ModeSwitchPopover
-                    mode={props.permissionMode ?? "guarded"}
-                    onChange={(nextMode) => props.onPermissionModeChange?.(nextMode)}
-                    open={modePickerOpen()}
-                    onOpenChange={(open) => {
-                      modePickerOpen.set(open);
-                      if (!open) restoreFocusAndSelection();
-                    }}
-                    compact={isNarrow620()}
-                    testIDPrefix={props.testIDPrefix}
-                  />
-                </If>
-                <ComposerEffortButton
-                  testIDPrefix={props.testIDPrefix}
+              <View
+                testID={`${props.testIDPrefix}-executor-chip`}
+                class="flex-row items-center rounded-md bg-tint-field shrink-0"
+              >
+                <ModelSelectorPopover
+                  open={modelPickerOpen()}
+                  onOpenChange={(open) => {
+                    modelPickerOpen.set(open);
+                    if (!open && props.draftValue === undefined) restoreFocusAndSelection();
+                  }}
+                  models={props.models}
+                  selectedModelId={props.selectedModelId}
+                  recentModelIds={props.recentModelIds}
+                  harnesses={props.harnesses}
+                  selectedEngineId={props.selectedEngineId}
+                  showSpaceDefault={props.showSpaceDefault}
                   supportedEffortLevels={props.supportedEffortLevels}
                   reasoningEffort={props.reasoningEffort}
-                  label={t(EFFORT_KEYS[props.reasoningEffort])}
-                  onCycle={() => props.onCycleEffort()}
+                  permissionMode={props.permissionMode}
+                  onPermissionModeChange={props.onPermissionModeChange}
+                  workspaceHint={props.repoRoot}
+                  onSelectEffort={(level) =>
+                    props.onSelectEffort
+                      ? props.onSelectEffort(level)
+                      : level !== props.reasoningEffort && props.onCycleEffort()
+                  }
+                  onSelectModel={(model) => props.onSelectModel(model)}
+                  onSelectEngine={(engineId) => props.onSelectEngine?.(engineId)}
+                  onOpenProviderSettings={props.onOpenProviderSettings}
+                  usageHint={props.usageHint}
+                  testID={props.modelPickerTestID ?? `${props.testIDPrefix}-model-picker`}
+                  testIDPrefix={props.testIDPrefix}
+                  onClose={() => {
+                    modelPickerOpen.set(false);
+                    if (props.draftValue === undefined) restoreFocusAndSelection();
+                  }}
+                  trigger={
+                    <ModelTriggerButton
+                      testID={props.modelTriggerTestID ?? `${props.testIDPrefix}-model-trigger`}
+                      labelTestID={`${props.testIDPrefix}-model-label`}
+                      engineId={props.selectedEngineId}
+                      label={props.selectedModelLabel}
+                      modeLabel={executorModeLabel()}
+                      tight={isTight440()}
+                    />
+                  }
                 />
+                <If when={!isCompact520() && Boolean(executorEffortLabel())}>
+                  <Button
+                    testID={`${props.testIDPrefix}-effort-cycle`}
+                    accessibilityLabel={t("agent.effort.label")}
+                    style={resolveMotionStyle(MOTION.press)}
+                    onPress={() => props.onCycleEffort()}
+                    class="h-7 px-1.5 rounded-r-md hover:bg-tint-strong active:scale-[0.97] items-center justify-center shrink-0"
+                  >
+                    <Text class="text-xs text-ink-secondary">{executorEffortLabel()}</Text>
+                  </Button>
+                </If>
+              </View>
+
+              <If when={!isCompact520()}>
                 <If when={hasMentionSources()}>
                   <If
                     when={usesWorkspaceRefsPopover()}

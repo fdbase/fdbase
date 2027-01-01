@@ -22,6 +22,8 @@ import {
   activeRouteParams,
   activeSpaceId,
   dataRefreshTick,
+  isSpacePluginEnabled,
+  navigate,
   newItemRequest,
   subscribeEdgeEvent,
   threadSwitchRequest,
@@ -39,11 +41,14 @@ import { ChatStreamPane } from "./agent/ChatStreamPane";
 import { DiffInspectorPane } from "./agent/DiffInspectorPane";
 import { EffectiveRuntimePane } from "./agent/EffectiveRuntimePane";
 import { AGENT_MOTION, animateAgentLayout, resolveMotionStyle } from "./agent/motionPresets";
+import { NeedsYouPanel } from "./agent/NeedsYouPanel";
+import { RolePresetsDrawerPane } from "./agent/RolePresetsDrawerPane";
 import { SessionDiagnosticsPane } from "./agent/SessionDiagnosticsPane";
 import { SubagentInspectorPane } from "./agent/SubagentInspectorPane";
 import { TerminalPane } from "./agent/TerminalPane";
 import { ThreadSidebarPane } from "./agent/ThreadSidebarPane";
 import { WorktreeInspectorPane } from "./agent/WorktreeAndLimitsPane";
+import { WorkflowsView } from "./workflows/WorkflowsView";
 
 export const AGENT_SIDEBAR_DEFAULT_WIDTH = 264;
 export const AGENT_SIDEBAR_MIN_WIDTH = 196;
@@ -169,11 +174,24 @@ export function AgentWorkbenchView(): JSX.Element {
     });
   });
 
-  // Honor RouteParams.conversationId from Home / ⌘K deep links
+  // Honor RouteParams.conversationId & agentSubMode (including legacy bots/workflows deep links)
   effect(() => {
-    const paramConvId = activeRouteParams().conversationId;
+    const params = activeRouteParams();
+    if (params.agentSubMode) {
+      if (params.agentSubMode === "bots" && isSpacePluginEnabled("core.bots")) {
+        store.hub.setHubSubMode("bots");
+      } else if (params.agentSubMode === "workflows" && isSpacePluginEnabled("core.workflows")) {
+        store.hub.setHubSubMode("workflows");
+      } else if (params.agentSubMode === "needs_you") {
+        store.hub.setHubSubMode("needs_you");
+      } else {
+        store.hub.setHubSubMode("chat");
+      }
+    }
+    const paramConvId = params.conversationId;
     if (paramConvId && paramConvId !== store.activeConversationId()) {
       queueMicrotask(() => {
+        store.hub.setHubSubMode("chat");
         void store.selectConversation(paramConvId);
       });
     }
@@ -284,16 +302,57 @@ export function AgentWorkbenchView(): JSX.Element {
           <ThreadSidebarPane store={store} searchFocusSeq={searchFocusSeq()} />
         </ResizablePanel>
 
-        {/* Center: Main Chat Canvas */}
+        {/* Center: Unified AI Hub Main Surface (Chat / Needs You / Role Presets / Workflows) */}
         <ResizablePanel
           testID="agent-chat-panel"
           minSize={AGENT_MAIN_MIN_WIDTH}
           class="flex-1 min-w-0 flex-col bg-background overflow-hidden"
         >
-          <ChatStreamPane
-            store={store}
-            onRequestSearchFocus={() => searchFocusSeq.update((n) => n + 1)}
-          />
+          <If when={store.hub.hubSubMode() === "needs_you"}>
+            <NeedsYouPanel
+              data={store.hub.needsYou()}
+              fallbackApprovals={store.serverApprovals()}
+              fallbackBlockedWorkers={store.hub.activeWorkers().filter((w) => w.status === "blocked")}
+              loading={store.hub.loadingHub()}
+              onRefresh={() => void store.hub.loadNeedsYou()}
+              onBackToChat={() => store.hub.setHubSubMode("chat")}
+              onDecideApproval={(apr, dec) => {
+                void store.decideServerApproval(apr, dec).then(() => store.hub.loadNeedsYou());
+              }}
+              onOpenWorker={(convId) => void store.hub.openWorkerConversation(convId)}
+              onOpenWorkflowRun={(workflowId, runId) => {
+                store.hub.setHubSubMode("workflows");
+                navigate("agent", { agentSubMode: "workflows", workflowId, runId });
+              }}
+            />
+          </If>
+          <If when={store.hub.hubSubMode() === "bots" && isSpacePluginEnabled("core.bots")}>
+            <RolePresetsDrawerPane
+              bots={store.bots()}
+              onStartChatWithBot={(bot) => void store.hub.startConversationWithBot(bot)}
+              onBackToChat={() => store.hub.setHubSubMode("chat")}
+              onOpenSupervisor={() => void store.hub.openSupervisor()}
+            />
+          </If>
+          <If
+            when={
+              store.hub.hubSubMode() === "workflows" && isSpacePluginEnabled("core.workflows")
+            }
+          >
+            <WorkflowsView />
+          </If>
+          <If
+            when={
+              store.hub.hubSubMode() === "chat" ||
+              (store.hub.hubSubMode() === "bots" && !isSpacePluginEnabled("core.bots")) ||
+              (store.hub.hubSubMode() === "workflows" && !isSpacePluginEnabled("core.workflows"))
+            }
+          >
+            <ChatStreamPane
+              store={store}
+              onRequestSearchFocus={() => searchFocusSeq.update((n) => n + 1)}
+            />
+          </If>
         </ResizablePanel>
 
         {/* Right: Toggleable Resizable ContextDock Inspector */}

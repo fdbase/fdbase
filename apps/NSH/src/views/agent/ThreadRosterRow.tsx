@@ -5,6 +5,10 @@
  */
 import { type JSX, Text, View } from "nsh";
 import { Button, ContextMenu, MenuItem, MenuSeparator } from "nsh/base";
+import {
+  resolveSingleDotState,
+  singleDotColorClass,
+} from "../../lib/agentHubTypes";
 import { t } from "../../lib/i18n";
 import type { ConversationItem } from "../../lib/types";
 import { ToneIcon, ToneInput, ToneTooltip } from "../../ui";
@@ -102,28 +106,26 @@ export function ThreadRosterRow(props: ThreadRosterRowProps): JSX.Element {
               </View>
 
               <View class="flex-row items-center gap-1.5 shrink-0">
-                <If when={props.running}>
-                  <View
-                    testID={`thread-running-dot-${props.item.id}`}
-                    class="w-2 h-2 rounded-full bg-warning"
-                  />
-                </If>
-                <If when={!props.running && Boolean(props.item.needs_approval)}>
-                  <View class="w-2 h-2 rounded-full bg-warning" />
-                </If>
-                <If when={!props.running && !props.item.needs_approval && Boolean(props.item.failed)}>
-                  <View class="w-2 h-2 rounded-full bg-dot-failed" />
-                </If>
-                <If
-                  when={
-                    !props.running &&
-                    !props.item.needs_approval &&
-                    !props.item.failed &&
-                    Boolean(props.item.unread)
-                  }
-                >
-                  <View class="w-2 h-2 rounded-full bg-foreground" />
-                </If>
+                {(() => {
+                  const dot = resolveSingleDotState({
+                    attention_dot: props.item.attention_dot,
+                    needs_approval: props.item.needs_approval || props.running,
+                    failed: props.item.failed,
+                    unread: props.item.unread,
+                  });
+                  return (
+                    <If when={dot !== null}>
+                      <View
+                        testID={
+                          props.running
+                            ? `thread-running-dot-${props.item.id}`
+                            : `thread-dot-${props.item.id}`
+                        }
+                        class={`w-2 h-2 rounded-full ${singleDotColorClass(dot)}`}
+                      />
+                    </If>
+                  );
+                })()}
                 <Text class="text-xs text-ink-tertiary tabular-nums">{props.relativeTime}</Text>
               </View>
             </Button>

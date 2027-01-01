@@ -87,14 +87,13 @@ function SingleToolCard(props: {
 }): JSX.Element {
   const category = () => classifyToolStep(props.step);
   const entryKey = () => `${props.scopePrefix}:step:${props.step.id}`;
-  const autoOpenEditOrExec = () =>
-    (category() === "edit" && Boolean(props.step.filePath || props.step.diffPatch)) ||
-    (category() === "execute" && props.step.status === "running");
+  // ADR-0008 §5: Diff/edit cards collapse by default showing filename + +/- stats in header.
+  const autoOpenExec = () => category() === "execute" && props.step.status === "running";
 
   const defaultOpen =
     Boolean(props.defaultExpanded) ||
     props.step.status === "failed" ||
-    autoOpenEditOrExec();
+    autoOpenExec();
   const expanded = signal(props.expandStore.get(entryKey()) ?? defaultOpen);
 
   const durationLabel = () => formatToolDuration(props.step.durationMs);
@@ -184,6 +183,16 @@ function SingleToolCard(props: {
           </View>
 
           <View class="flex-row items-center gap-1.5 shrink-0">
+            <If
+              when={
+                category() === "edit" &&
+                ((props.step.addedLines ?? 0) > 0 || (props.step.deletedLines ?? 0) > 0)
+              }
+            >
+              <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
+                {`+${props.step.addedLines ?? 0} -${props.step.deletedLines ?? 0}`}
+              </Text>
+            </If>
             <If when={Boolean(durationLabel())}>
               <Text class="text-xs text-ink-tertiary tabular-nums">{durationLabel()}</Text>
             </If>
