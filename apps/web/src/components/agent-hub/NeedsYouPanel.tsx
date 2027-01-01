@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   ArrowRight,
   Check,
+  PanelRight,
   RefreshCw,
   ShieldAlert,
   Workflow,
@@ -11,6 +12,7 @@ import type { NeedsYouResponse } from '../../api/agentHub';
 import { humanizeApiError } from '../../api/client';
 import { decideApproval } from '../../api/endpoints';
 import type { ApprovalId, ConversationId, SpaceId } from '../../api/types';
+import { useSidePaneOptional } from '../../shell/sidepane';
 import { formatApprovalCopy } from '../../views/chat/approvalCopy';
 import { riskLabel } from '../../views/chat/types';
 import './agent-hub.css';
@@ -30,6 +32,7 @@ export function NeedsYouPanel({
   onOpenConversation,
   onOpenWorkflows,
 }: NeedsYouPanelProps) {
+  const sidePane = useSidePaneOptional();
   const [decidingId, setDecidingId] = useState<ApprovalId | null>(null);
   const [errorById, setErrorById] = useState<Record<string, string>>({});
 
@@ -211,19 +214,42 @@ export function NeedsYouPanel({
                       '需要你的补充信息后才能继续执行'}
                   </div>
                   <div className="agent-hub-item-footer">
-                    <button
-                      type="button"
-                      className="agent-hub-btn is-primary"
-                      onClick={() =>
-                        onOpenConversation(
-                          worker.conversation.id,
-                          worker.conversation.space_id,
-                        )
-                      }
-                    >
-                      <span>进入直接插话</span>
-                      <ArrowRight size={12} strokeWidth={1.75} aria-hidden="true" />
-                    </button>
+                    <div className="agent-hub-item-actions">
+                      <button
+                        type="button"
+                        className="agent-hub-btn is-primary"
+                        onClick={() =>
+                          onOpenConversation(
+                            worker.conversation.id,
+                            worker.conversation.space_id,
+                          )
+                        }
+                      >
+                        <span>进入直接插话</span>
+                        <ArrowRight size={12} strokeWidth={1.75} aria-hidden="true" />
+                      </button>
+                      {sidePane ? (
+                        <button
+                          type="button"
+                          className="agent-hub-btn"
+                          onClick={() =>
+                            sidePane.openSidePaneTab({
+                              kind: 'agent_chat',
+                              title: worker.conversation.title || '后台子任务',
+                              uri: `fdb://${worker.conversation.space_id}/chat/${worker.conversation.id}`,
+                              scope: 'session',
+                              payload: {
+                                conversationId: worker.conversation.id,
+                                isWorker: true,
+                              },
+                            })
+                          }
+                        >
+                          <PanelRight size={12} strokeWidth={1.75} aria-hidden="true" />
+                          <span>副屏对照</span>
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
                 </article>
               ))}
@@ -248,16 +274,35 @@ export function NeedsYouPanel({
                       {wf.trigger_source}
                     </span>
                   </div>
-                  {onOpenWorkflows ? (
+                  {onOpenWorkflows || sidePane ? (
                     <div className="agent-hub-item-footer">
-                      <button
-                        type="button"
-                        className="agent-hub-link-btn"
-                        onClick={onOpenWorkflows}
-                      >
-                        <span>前往自动化与工作流</span>
-                        <ArrowRight size={12} strokeWidth={1.75} aria-hidden="true" />
-                      </button>
+                      {sidePane ? (
+                        <button
+                          type="button"
+                          className="agent-hub-btn"
+                          onClick={() =>
+                            sidePane.openSidePaneTab({
+                              kind: 'workflow_run',
+                              title: `运行 ${wf.run_id.slice(0, 8)}`,
+                              uri: `fdb://${sidePane.activeSpaceId ?? 'space'}/workflows/runs/${wf.run_id}`,
+                              payload: { workflowRunId: wf.run_id },
+                            })
+                          }
+                        >
+                          <PanelRight size={12} strokeWidth={1.75} aria-hidden="true" />
+                          <span>副屏查看</span>
+                        </button>
+                      ) : null}
+                      {onOpenWorkflows ? (
+                        <button
+                          type="button"
+                          className="agent-hub-link-btn"
+                          onClick={onOpenWorkflows}
+                        >
+                          <span>前往自动化与工作流</span>
+                          <ArrowRight size={12} strokeWidth={1.75} aria-hidden="true" />
+                        </button>
+                      ) : null}
                     </div>
                   ) : null}
                 </article>

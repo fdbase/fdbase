@@ -37,6 +37,7 @@ export interface TablesToolbarMorePopoverProps {
   onOpenImport: () => void;
   onExportCsv: () => void;
   onExportObsidian: () => void;
+  onOpenInSidePane?: () => void;
 }
 
 export function TablesToolbarMorePopover({
@@ -62,6 +63,7 @@ export function TablesToolbarMorePopover({
   onOpenImport,
   onExportCsv,
   onExportObsidian,
+  onOpenInSidePane,
 }: TablesToolbarMorePopoverProps) {
   const hiddenSet = new Set(hiddenFields);
 
@@ -191,6 +193,19 @@ export function TablesToolbarMorePopover({
               <div className="tables-popover-divider" />
 
               <div className="tables-popover-menu-list">
+                {onOpenInSidePane ? (
+                  <button
+                    type="button"
+                    className="roster-row-menu-item"
+                    onClick={() => {
+                      onSetMoreActionsOpen(false);
+                      onOpenInSidePane();
+                    }}
+                  >
+                    <PanelRight size={13} strokeWidth={1.8} />
+                    <span>在副屏打开此表格</span>
+                  </button>
+                ) : null}
                 <button type="button" className="roster-row-menu-item" onClick={onOpenCreateField}>
                   <Plus size={13} strokeWidth={1.85} />
                   <span>添加字段</span>

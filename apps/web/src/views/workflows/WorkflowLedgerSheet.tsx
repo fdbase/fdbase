@@ -1,5 +1,5 @@
 import { useState, type KeyboardEvent } from 'react';
-import { Clock, RotateCcw, Shield, Ban } from 'lucide-react';
+import { Clock, PanelRight, RotateCcw, Shield, Ban } from 'lucide-react';
 import type {
   ResumeWorkflowRequest,
   WorkflowDefinitionSummary,
@@ -8,6 +8,7 @@ import type {
   WorkflowRunSummary,
 } from '../../api/workflows';
 import { Sheet } from '../../primitives';
+import { useSidePaneOptional } from '../../shell/sidepane';
 import {
   RUN_STATUS_LABELS,
   STEP_KIND_LABELS,
@@ -49,6 +50,7 @@ export function WorkflowLedgerSheet({
   onCancelRun,
   onRetryRun,
 }: WorkflowLedgerSheetProps) {
+  const sidePane = useSidePaneOptional();
   const [approvalNote, setApprovalNote] = useState('');
 
   const handleNoteKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -158,9 +160,32 @@ export function WorkflowLedgerSheet({
                   {formatDuration(activeRun.started_at, activeRun.finished_at)}
                 </span>
               </div>
-              <span className={`wf-status-pill is-${activeRun.status}`}>
-                {RUN_STATUS_LABELS[activeRun.status]}
-              </span>
+              <div className="wf-step-identity">
+                {sidePane ? (
+                  <button
+                    type="button"
+                    className="wf-btn-secondary"
+                    onClick={() => {
+                      sidePane.openSidePaneTab({
+                        kind: 'workflow_run',
+                        title: `运行 ${activeRun.id.slice(0, 8)}`,
+                        uri: `fdb://${activeRun.space_id}/workflows/runs/${activeRun.id}`,
+                        payload: {
+                          workflowRunId: activeRun.id,
+                          workflowId: activeRun.workflow_id,
+                        },
+                      });
+                      onOpenChange(false);
+                    }}
+                  >
+                    <PanelRight size={12} strokeWidth={1.75} />
+                    <span>在副屏打开</span>
+                  </button>
+                ) : null}
+                <span className={`wf-status-pill is-${activeRun.status}`}>
+                  {RUN_STATUS_LABELS[activeRun.status]}
+                </span>
+              </div>
             </div>
 
             {canCancel || canRetry ? (

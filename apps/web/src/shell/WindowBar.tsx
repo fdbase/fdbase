@@ -30,8 +30,9 @@ export interface WindowBarProps {
   onOpenCommandPalette: () => void;
   onOpenApprovalLog?: () => void;
   onJumpToConversation?: (conversationId: ConversationId) => void;
-  onOpenDesktopInspector?: () => void;
-  desktopInspectorOpen?: boolean;
+  onToggleSidePane?: () => void;
+  sidePaneOpen?: boolean;
+  sidePaneDisabled?: boolean;
   showRosterToggle?: boolean;
   rosterCollapsed?: boolean;
   onToggleRoster?: () => void;
@@ -49,8 +50,9 @@ export function WindowBar({
   onOpenCommandPalette,
   onOpenApprovalLog,
   onJumpToConversation,
-  onOpenDesktopInspector,
-  desktopInspectorOpen = false,
+  onToggleSidePane,
+  sidePaneOpen = false,
+  sidePaneDisabled = false,
   showRosterToggle = false,
   rosterCollapsed = false,
   onToggleRoster,
@@ -334,14 +336,19 @@ export function WindowBar({
           />
         ) : null}
 
-        {onOpenDesktopInspector ? (
-          <ActionTooltip label="桌面工作台" side="bottom">
+        {onToggleSidePane ? (
+          <ActionTooltip
+            label={sidePaneOpen ? '收起副屏 (⌘J)' : '打开副屏 (⌘J)'}
+            side="bottom"
+          >
             <button
               type="button"
-              className={`window-icon-btn${desktopInspectorOpen ? ' is-active' : ''}`}
-              onClick={onOpenDesktopInspector}
-              aria-label="打开桌面工作台"
-              aria-pressed={desktopInspectorOpen}
+              className={`window-icon-btn${sidePaneOpen ? ' is-active' : ''}`}
+              onClick={onToggleSidePane}
+              disabled={sidePaneDisabled}
+              aria-label={sidePaneOpen ? '收起右侧副屏' : '打开右侧副屏'}
+              aria-pressed={sidePaneOpen}
+              data-testid="windowbar-sidepane-toggle"
             >
               <PanelRight size={16} strokeWidth={1.75} />
             </button>

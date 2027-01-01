@@ -9,10 +9,6 @@ import type {
   SpaceId,
   TableId,
 } from './api/types';
-import {
-  DesktopInspectorDrawer,
-  type DesktopInspectorTab,
-} from './components/DesktopInspectorDrawer';
 import { AgentHubMainContent } from './components/agent-hub/AgentHubMainContent';
 import { useAgentHub } from './hooks/useAgentHub';
 import { useAppShortcuts } from './hooks/useAppShortcuts';
@@ -25,7 +21,11 @@ import {
 import { NavRail, type NavDotKind, type NavSection } from './shell/NavRail';
 import { SplitCard } from './shell/SplitCard';
 import { WhatsNewSheet } from './shell/WhatsNewSheet';
-import { WindowBar } from './shell/WindowBar';
+import {
+  SidePaneAppFrame,
+  SidePaneProvider,
+  type SidePaneNavigationBridge,
+} from './shell/sidepane';
 import {
   useAppActions,
   useAppApprovals,
@@ -92,7 +92,6 @@ type OverlayState =
   | { kind: 'none' }
   | { kind: 'command_palette' }
   | { kind: 'memory_inspector' }
-  | { kind: 'desktop_inspector'; tab: DesktopInspectorTab }
   | { kind: 'whats_new' }
   | { kind: 'new_conversation'; defaultSpaceId: SpaceId | null };
 
@@ -647,6 +646,27 @@ function WorkspaceApp() {
     ],
   );
 
+  const sidePaneNavigation = useMemo<SidePaneNavigationBridge>(
+    () => ({
+      openDocumentInWorkspace: handleOpenDocument,
+      openTableInWorkspace: handleOpenTable,
+      openMeetingInWorkspace: handleOpenMeeting,
+      openCalendarEventInWorkspace: handleOpenCalendarEvent,
+      openConversationInWorkspace: handleSelectConversationWithHistory,
+      openWorkflowInWorkspace: () => handleNavigateSection('workflows'),
+      navigateFdbUri: handleNavigateFdbUri,
+    }),
+    [
+      handleNavigateFdbUri,
+      handleNavigateSection,
+      handleOpenCalendarEvent,
+      handleOpenDocument,
+      handleOpenMeeting,
+      handleOpenTable,
+      handleSelectConversationWithHistory,
+    ],
+  );
+
   if (
     bootState === 'loading' ||
     bootState === 'local_starting' ||
@@ -698,57 +718,58 @@ function WorkspaceApp() {
 
   return (
     <TooltipProvider>
-      <div className="app-shell">
-        <WindowBar
-          siteName={siteName}
-          contextTitle={contextTitle}
-          contextAvatarSeed={contextAvatarSeed}
-          hasAttention={hasAttention}
-          canGoBack={canGoBack}
-          canGoForward={canGoForward}
-          onGoBack={handleGoBack}
-          onGoForward={handleGoForward}
-          onOpenCommandPalette={() => setOverlay({ kind: 'command_palette' })}
-          onOpenApprovalLog={() => handleNavigateSection('approvals')}
-          onJumpToConversation={handleSelectConversationWithHistory}
-          desktopInspectorOpen={overlay.kind === 'desktop_inspector'}
-          onOpenDesktopInspector={() =>
-            setOverlay((prev) =>
-              prev.kind === 'desktop_inspector'
-                ? { kind: 'none' }
-                : { kind: 'desktop_inspector', tab: 'worktree' },
-            )
-          }
-          showRosterToggle={showRosterToggle}
-          rosterCollapsed={rosterCollapsed}
-          onToggleRoster={handleToggleRoster}
-        />
-
-        <div className="app-body">
-          <NavRail
-            activeSection={effectiveSection}
-            onSelectSection={handleNavigateSection}
-            enabledPlugins={enabledPlugins}
-            chatDot={chatNavDot}
-            updateCheck={updateCheck}
-            versionLabel={versionLabel}
-            resolvedTheme={resolvedTheme}
-            onToggleTheme={toggleTheme}
-            onOpenMemoryInspector={() =>
-              setOverlay((prev) =>
-                prev.kind === 'memory_inspector'
-                  ? { kind: 'none' }
-                  : { kind: 'memory_inspector' },
-              )
+      <SidePaneProvider
+        activeSpaceId={resolvedSpaceId}
+        activeSection={effectiveSection}
+        activeConversationId={selectedConversation?.id ?? null}
+        isLocalRuntime={isEmbeddedDesktop}
+        navigation={sidePaneNavigation}
+      >
+        <div className="app-shell">
+          <SidePaneAppFrame
+            windowBarProps={{
+              siteName,
+              contextTitle,
+              contextAvatarSeed,
+              hasAttention,
+              canGoBack,
+              canGoForward,
+              onGoBack: handleGoBack,
+              onGoForward: handleGoForward,
+              onOpenCommandPalette: () =>
+                setOverlay({ kind: 'command_palette' }),
+              onOpenApprovalLog: () => handleNavigateSection('approvals'),
+              onJumpToConversation: handleSelectConversationWithHistory,
+              showRosterToggle,
+              rosterCollapsed,
+              onToggleRoster: handleToggleRoster,
+            }}
+            navRail={
+              <NavRail
+                activeSection={effectiveSection}
+                onSelectSection={handleNavigateSection}
+                enabledPlugins={enabledPlugins}
+                chatDot={chatNavDot}
+                updateCheck={updateCheck}
+                versionLabel={versionLabel}
+                resolvedTheme={resolvedTheme}
+                onToggleTheme={toggleTheme}
+                onOpenMemoryInspector={() =>
+                  setOverlay((prev) =>
+                    prev.kind === 'memory_inspector'
+                      ? { kind: 'none' }
+                      : { kind: 'memory_inspector' },
+                  )
+                }
+                onOpenWhatsNew={() => setOverlay({ kind: 'whats_new' })}
+                onCheckUpdates={handleCheckUpdatesFromMenu}
+                user={user}
+                org={org}
+                onSignOut={() => void signOut()}
+              />
             }
-            onOpenWhatsNew={() => setOverlay({ kind: 'whats_new' })}
-            onCheckUpdates={handleCheckUpdatesFromMenu}
-            user={user}
-            org={org}
-            onSignOut={() => void signOut()}
-          />
-
-          <SplitCard
+            mainStage={
+              <SplitCard
             showRoster={effectiveSection === 'chat'}
             rosterCollapsed={rosterCollapsed}
             isLocalWorkspace={isLocalWorkspace}
@@ -923,7 +944,8 @@ function WorkspaceApp() {
               )
             }
           />
-        </div>
+            }
+          />
 
         {overlay.kind === 'command_palette' ? (
           <Suspense fallback={null}>
@@ -967,9 +989,6 @@ function WorkspaceApp() {
               onOpenMemoryInspector={() =>
                 setOverlay({ kind: 'memory_inspector' })
               }
-              onOpenDesktopInspector={(tab = 'worktree') =>
-                setOverlay({ kind: 'desktop_inspector', tab })
-              }
               botsEnabled={isSectionEnabled('bots')}
             />
           </Suspense>
@@ -997,33 +1016,6 @@ function WorkspaceApp() {
           </Suspense>
         ) : null}
 
-        <DesktopInspectorDrawer
-          open={overlay.kind === 'desktop_inspector'}
-          onOpenChange={(open) =>
-            setOverlay((prev) =>
-              open
-                ? {
-                    kind: 'desktop_inspector',
-                    tab:
-                      prev.kind === 'desktop_inspector'
-                        ? prev.tab
-                        : 'worktree',
-                  }
-                : prev.kind === 'desktop_inspector'
-                  ? { kind: 'none' }
-                  : prev,
-            )
-          }
-          initialTab={
-            overlay.kind === 'desktop_inspector' ? overlay.tab : 'worktree'
-          }
-          spaceId={resolvedSpaceId}
-          spaceName={
-            resolvedSpaceId ? spaceNameMap.get(resolvedSpaceId) : undefined
-          }
-          botsEnabled={isSectionEnabled('bots')}
-        />
-
         <WhatsNewSheet
           open={overlay.kind === 'whats_new'}
           onOpenChange={(open) =>
@@ -1038,7 +1030,8 @@ function WorkspaceApp() {
           updateCheck={updateCheck}
           onRefreshCheck={refreshUpdates}
         />
-      </div>
+        </div>
+      </SidePaneProvider>
     </TooltipProvider>
   );
 }
