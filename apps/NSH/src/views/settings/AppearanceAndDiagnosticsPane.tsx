@@ -57,6 +57,7 @@ import {
 import { ToneButton, ToneSegmented, type ToneSegmentedItem, ToneSlider } from "../../ui";
 import { animateAgentLayout, G2 } from "../agent/motionPresets";
 import { StyledSelect } from "../workspace/StyledSelect";
+import { UpdaterSection } from "./UpdaterSection";
 
 function weightLabel(weight: number): string {
   const key = `settings.typography.weight.${weight}` as MessageKey;
@@ -536,6 +537,8 @@ export function DiagnosticsSettingsPane(): JSX.Element {
           <Text class="text-xs font-mono text-foreground">{snapshotPreview()}</Text>
         </View>
       </If>
+
+      <UpdaterSection />
     </View>
   );
 }

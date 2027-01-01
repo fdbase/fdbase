@@ -11,10 +11,17 @@ import type {
   AudioDevice,
   AudioSpoolItem,
   AudioStatus,
+  BackupCreateRequest,
+  BackupRestoreRequest,
+  BackupSummary,
+  BackupSyncRemoteRequest,
+  BackupVerifyRequest,
+  BackupVerifyResult,
   ComputeNodeStatus,
   DeepLinkValidationResult,
   DesktopPrefs,
   DesktopSnapshot,
+  DesktopUpdaterStatus,
   DiagnosticsPreferences,
   DiscoveredLanService,
   EdgeEventEnvelope,
@@ -25,12 +32,18 @@ import type {
   GitStatusInfo,
   HarnessAgentInfo,
   HarnessAgentUpsertInput,
+  ImportLocalProviderRequest,
+  ImportLocalProviderResult,
+  LocalAiProbeOptions,
   LocalCapabilities,
   LocalFileBase64Result,
   LocalFileUploadRequest,
   LocalServerStatus,
   OidcLoginResult,
   OidcStartResult,
+  RedactedProviderCandidate,
+  RemoteBackupSyncResult,
+  RestoreSummary,
   RunStartRequest,
   ServerCertInspection,
   ServerProbeResult,
@@ -39,6 +52,10 @@ import type {
   SshNodeInfo,
   SshNodeUpsertInput,
   TrustedFolder,
+  UpdaterCheckRequest,
+  UpdaterDownloadRequest,
+  UpdaterRestartRequest,
+  UpdaterRestartResult,
   UsageLimitSnapshot,
   VoiceDictationDispatchRequest,
   VoiceDictationDispatchResult,
@@ -218,6 +235,22 @@ export interface NativeBridge {
   watchSync(id: string): Promise<WatchFolderSyncResult>;
   watchDelete(id: string): Promise<boolean>;
   watchTencentPreset(): Promise<WatchFolderPreset>;
+
+  // P2-1 Local AI tool config probing & controlled Vault import
+  localAiProbe(opts?: LocalAiProbeOptions): Promise<RedactedProviderCandidate[]>;
+  localAiImportProvider(req: ImportLocalProviderRequest): Promise<ImportLocalProviderResult>;
+
+  // P2-2 In-app incremental updater
+  updaterStatus(): Promise<DesktopUpdaterStatus>;
+  updaterCheck(req?: UpdaterCheckRequest): Promise<DesktopUpdaterStatus>;
+  updaterDownloadAndVerify(req?: UpdaterDownloadRequest): Promise<DesktopUpdaterStatus>;
+  updaterTriggerRestart(req?: UpdaterRestartRequest): Promise<UpdaterRestartResult>;
+
+  // P2-2 Portable PG17 + blobs encrypted backup, verify, restore & remote sync
+  backupCreate(req: BackupCreateRequest): Promise<BackupSummary>;
+  backupVerify(req: BackupVerifyRequest): Promise<BackupVerifyResult>;
+  backupRestore(req: BackupRestoreRequest): Promise<RestoreSummary>;
+  backupSyncRemote(req: BackupSyncRemoteRequest): Promise<RemoteBackupSyncResult>;
 
   // Streaming EdgeEvent bus (synchronous subscribe returning Stop fn)
   onEvent(listener: (event: EdgeEventEnvelope) => void): () => void;
@@ -428,6 +461,25 @@ const defaultBridge: NativeBridge = {
     invokeRaw<Record<string, unknown>>("uploadLocalFile", [JSON.stringify(req)]),
   readLocalFileBase64: (filePath, maxBytes) =>
     invokeRaw<LocalFileBase64Result>("readLocalFileBase64", [filePath, maxBytes ?? null]),
+
+  localAiProbe: (opts) =>
+    invokeRaw<RedactedProviderCandidate[]>("localAiProbe", [opts ? JSON.stringify(opts) : null]),
+  localAiImportProvider: (req) =>
+    invokeRaw<ImportLocalProviderResult>("localAiImportProvider", [JSON.stringify(req)]),
+
+  updaterStatus: () => invokeRaw<DesktopUpdaterStatus>("updaterStatus", []),
+  updaterCheck: (req) =>
+    invokeRaw<DesktopUpdaterStatus>("updaterCheck", [req ? JSON.stringify(req) : null]),
+  updaterDownloadAndVerify: (req) =>
+    invokeRaw<DesktopUpdaterStatus>("updaterDownloadAndVerify", [JSON.stringify(req ?? {})]),
+  updaterTriggerRestart: (req) =>
+    invokeRaw<UpdaterRestartResult>("updaterTriggerRestart", [req ? JSON.stringify(req) : null]),
+
+  backupCreate: (req) => invokeRaw<BackupSummary>("backupCreate", [JSON.stringify(req)]),
+  backupVerify: (req) => invokeRaw<BackupVerifyResult>("backupVerify", [JSON.stringify(req)]),
+  backupRestore: (req) => invokeRaw<RestoreSummary>("backupRestore", [JSON.stringify(req)]),
+  backupSyncRemote: (req) =>
+    invokeRaw<RemoteBackupSyncResult>("backupSyncRemote", [JSON.stringify(req)]),
 
   onEvent: (listener) => {
     const edge = getRawEdge();

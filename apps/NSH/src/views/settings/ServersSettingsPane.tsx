@@ -18,6 +18,7 @@ import {
 import type { CertInfo, LanService, ServerProbeResult, ServerProfile } from "../../lib/types";
 import { ToneBadge, ToneButton, ToneDialog, ToneInput } from "../../ui";
 import { animateAgentLayout, G2 } from "../agent/motionPresets";
+import { BackupAndSyncSection } from "./BackupAndSyncSection";
 
 export function ServersSettingsPane(): JSX.Element {
   const busyLocal = signal(false);
@@ -536,6 +537,8 @@ export function ServersSettingsPane(): JSX.Element {
           </View>
         </View>
       </If>
+
+      <BackupAndSyncSection />
 
       <ToneDialog
         open={Boolean(deleteTarget())}
