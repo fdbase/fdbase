@@ -38,7 +38,13 @@ import type {
   KbNode,
   MemoryAuthorKind,
   MemoryConflictBody,
+  MemoryDreamRun,
+  MemoryDriverKind,
+  MemoryDriverStatus,
   MemoryEntry,
+  MemoryGovernanceState,
+  MemoryImportReport,
+  MemoryMetricsSummary,
   MemoryTier,
   MemoryVersionView,
   PluginItem,
@@ -269,6 +275,8 @@ interface ServerMemoryEntry {
   source_label?: string | null;
   tags?: string[];
   pinned?: boolean;
+  stale?: boolean;
+  stale_reason?: string | null;
   created_at?: string;
   updated_at: string;
 }
@@ -516,6 +524,8 @@ function mapMemoryEntry(raw: ServerMemoryEntry): MemoryEntry {
     source_uri: raw.source_uri ?? null,
     source_label: raw.source_label ?? null,
     tags,
+    stale: Boolean(raw.stale),
+    stale_reason: raw.stale_reason ?? null,
     created_at: raw.created_at,
     updated_at: raw.updated_at,
   };
@@ -1285,6 +1295,113 @@ export const apiClient = {
     request<void>(
       "DELETE",
       `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/${encodeURIComponent(entryId)}`,
+    ),
+
+  getMemoryGovernance: (spaceId: string): Promise<MemoryGovernanceState> =>
+    request<MemoryGovernanceState>(
+      "GET",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/governance`,
+    ),
+
+  updateMemoryDriver: (
+    spaceId: string,
+    driver: MemoryDriverKind,
+    mcpServerUrl?: string,
+  ): Promise<MemoryDriverStatus> =>
+    request<MemoryDriverStatus>(
+      "PATCH",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/driver`,
+      {
+        driver,
+        ...(mcpServerUrl !== undefined ? { mcp_server_url: mcpServerUrl } : {}),
+      },
+    ),
+
+  updateMemoryStrategy: (
+    spaceId: string,
+    strategySlug: string,
+  ): Promise<{ strategy_slug: string }> =>
+    request<{ strategy_slug: string }>(
+      "PATCH",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/strategy`,
+      { strategy_slug: strategySlug },
+    ),
+
+  updatePersonalPreferenceOptIn: (
+    enabled: boolean,
+  ): Promise<{ personal_preference_opt_in: boolean }> =>
+    request<{ personal_preference_opt_in: boolean }>(
+      "PATCH",
+      "/api/v1/users/me/memory-preferences",
+      { personal_preference_opt_in: enabled },
+    ),
+
+  listDreamRuns: async (
+    spaceId: string,
+    limit = 20,
+  ): Promise<{ runs: MemoryDreamRun[] }> => {
+    const raw = await request<MemoryDreamRun[] | { runs?: MemoryDreamRun[] }>(
+      "GET",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/dream-runs?limit=${encodeURIComponent(String(limit))}`,
+    );
+    return { runs: Array.isArray(raw) ? raw : (raw.runs ?? []) };
+  },
+
+  undoDreamRun: (spaceId: string, runId: string): Promise<MemoryDreamRun> =>
+    request<MemoryDreamRun>(
+      "POST",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/dream-runs/${encodeURIComponent(runId)}/undo`,
+    ),
+
+  getMemoryMetrics: (spaceId: string): Promise<MemoryMetricsSummary> =>
+    request<MemoryMetricsSummary>(
+      "GET",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/metrics`,
+    ),
+
+  batchImportMemory: (
+    spaceId: string,
+    items: {
+      content: string;
+      category?: MemoryEntry["category"];
+      kind?: MemoryEntry["kind"];
+      tier?: MemoryTier;
+      topic_path?: string;
+      source_uri?: string;
+      source_label?: string;
+      tags?: string[];
+    }[],
+  ): Promise<MemoryImportReport> =>
+    request<MemoryImportReport>(
+      "POST",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/import`,
+      {
+        items: items.map((item) => ({
+          kind: item.kind ?? mapCategoryToMemoryKind(item.category),
+          content: item.content,
+          tier: item.tier ?? "cold_note",
+          topic_path: item.topic_path,
+          source_uri: item.source_uri,
+          source_label: item.source_label,
+          tags: item.tags ?? [],
+        })),
+      },
+    ),
+
+  decideDreamBatchApproval: (
+    approvalId: string,
+    decision: "approved" | "rejected",
+    selectedProposalIds: string[],
+    note?: string,
+  ): Promise<ApprovalItem> =>
+    request<ApprovalItem>(
+      "POST",
+      `/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`,
+      {
+        decision,
+        selected_proposal_ids: selectedProposalIds,
+        ...(note ? { note } : {}),
+      },
     ),
 
   /* ── Conversations, Bots, Approvals & Plugins ─────────────────────── */

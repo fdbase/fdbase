@@ -430,6 +430,8 @@ export interface MemoryEntry {
   source_uri?: string | null;
   source_label?: string | null;
   tags?: string[];
+  stale?: boolean;
+  stale_reason?: string | null;
   updated_at: string;
   created_at?: string;
 }
@@ -453,6 +455,137 @@ export interface MemoryConflictBody {
   expected_rev: number;
   current_rev: number;
   latest: MemoryEntry;
+}
+
+export type MemoryDriverKind = "pg17_builtin" | "external_mcp";
+
+export interface MemoryDriverStatus {
+  driver: MemoryDriverKind;
+  healthy: boolean;
+  label: string;
+  latency_ms?: number | null;
+  endpoint?: string | null;
+  detail?: string | null;
+}
+
+export type MemoryWriteMode = "add_only_auto" | "hitl_batch" | "strict_hitl";
+export type MemoryRedactMode = "strict" | "balanced";
+
+export interface MemoryPolicyConfig {
+  hot_token_cap: number;
+  auto_dream: boolean;
+  write_mode: MemoryWriteMode;
+  retention_days: number;
+  redact_mode: MemoryRedactMode;
+  allowed_kinds: MemoryKind[];
+}
+
+export interface MemoryStrategyPreset {
+  slug: string;
+  name: string;
+  label: string;
+  description?: string;
+  builtin?: boolean;
+  policy: MemoryPolicyConfig;
+  skill_markdown: string;
+}
+
+export interface MemoryDreamProposal {
+  id: string;
+  action: "add" | "update" | "move_cold" | "retire";
+  target_entry_id?: string | null;
+  tier: MemoryTier;
+  topic_path: string;
+  content: string;
+  verbatim_quote: string;
+  source_uri?: string | null;
+  status: "pending" | "approved" | "rejected";
+}
+
+export interface MemoryDreamRun {
+  id: string;
+  space_id: string;
+  status: "completed" | "tripped" | "pending_hitl" | "undone" | "failed";
+  trigger_reason: string;
+  added_count: number;
+  updated_count: number;
+  retired_count: number;
+  circuit_breaker_reason?: string | null;
+  undo_applied_at?: string | null;
+  created_at: string;
+}
+
+export interface MemoryMetricsSummary {
+  recall_hit_rate_pct: number;
+  write_false_reject_rate_pct: number;
+  hot_tokens_used: number;
+  hot_token_cap: number;
+  hot_utilization_pct: number;
+  prompt_cache_hit_rate_pct: number;
+  dream_adoption_rate_pct: number;
+  stale_count: number;
+}
+
+export interface MemoryGovernanceState {
+  driver: MemoryDriverStatus;
+  strategy_slug: string;
+  strategies: MemoryStrategyPreset[];
+  personal_preference_opt_in: boolean;
+}
+
+export interface MemoryAttributionItem {
+  entry_id: string;
+  summary: string;
+  tier?: MemoryTier;
+  topic_path?: string;
+  source_uri?: string | null;
+  source_label?: string | null;
+}
+
+export interface DreamBatchApprovalPayload {
+  approval_id: string;
+  run_id: string;
+  title: string;
+  status: "pending" | "approved" | "rejected";
+  proposals: MemoryDreamProposal[];
+}
+
+export interface ExternalMemoryRiskLine {
+  line_number: number;
+  kind: "redacted" | "blocked";
+  reason: string;
+  preview: string;
+}
+
+export interface ExternalMemoryScanItem {
+  id: string;
+  source_kind: "claude_memory" | "claude_md" | "agents_md";
+  source_path: string;
+  topic_path: string;
+  title: string;
+  tier: MemoryTier;
+  category: MemoryKind;
+  raw_content: string;
+  sanitized_content: string;
+  size_bytes: number;
+  truncated: boolean;
+  risk_lines: ExternalMemoryRiskLine[];
+  blocked: boolean;
+}
+
+export interface ExternalMemoryScanResult {
+  scanned_roots: string[];
+  items: ExternalMemoryScanItem[];
+  bridge_mode: "native" | "fallback";
+  warning?: string | null;
+}
+
+export interface MemoryImportReport {
+  imported_count: number;
+  dedup_skipped_count: number;
+  tombstone_skipped_count: number;
+  blocked_count: number;
+  redacted_line_count: number;
 }
 
 /* ── Chat, Agent Harness, Approvals, Bots, PTY, Worktree ──────────────── */
@@ -705,6 +838,8 @@ export interface ChatMessage {
   streaming?: boolean;
   tool_calls?: ChatToolCall[];
   approval?: ApprovalItem | null;
+  memory_attributions?: MemoryAttributionItem[];
+  dream_batch_approval?: DreamBatchApprovalPayload | null;
   created_at: string;
 }
 

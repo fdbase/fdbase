@@ -1,20 +1,25 @@
 /**
- * ChatStreamPane — ZCode-grade centered chat canvas (`core.chat`):
- * - Single ultra-clean 52px header (Title + optional running badge)
- * - Centered reading column (`max-w-[780px]`) with inverted `<List>`, subtle message entrance motion,
- *   smart auto-scroll + floating `回到底部` pill, and centered empty prompt
- * - ZCode-style `ReasoningBlock` (auto-expanded while streaming, auto-collapses into `已思考 3.4s`)
- * - ZCode-style `ToolGroupBlock` (consecutive read/search grouping, duration, expandable args/output/error)
- * - Shared `MessageRichBody` (standalone `CodeBlockCard` with copy) & `MessageActionBar`
- * - Unified single-box `ZCodeComposer` (`rounded-[22px]`) with `ModelSelectorPopover`,
- *   Thought Level cycle button, Context Usage indicator, queued follow-up pill, `@mention` picker,
- *   voice dictation toggle, quote-reply banner, and fixed `28×28` Send ↔ Stop slot
- * - Width-locked inline HITL permission cards (`/api/v1/approvals/{id}/decide` & local harness)
+ * ChatStreamPane — ZCode-grade centered chat canvas (`core.chat`) with M6 inline memory loop:
+ * - Attribution capsule (`MemoryInlineAttribution`) on assistant messages
+ * - One-click "沉淀为记忆" (`MemoryInlineDistillModal`) in message action bar
+ * - Inline Dreaming batch HITL approval card (`MemoryInlineDreamApprovalCard`)
+ * - Silent single-line collapse for `bookkeeping` memory tool calls (`MemoryInlineBookkeepingPill`)
  */
 import { computed, type JSX, List, type ListRef, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { MemoryInlineAttribution } from "../../components/chat/MemoryInlineAttribution";
+import { MemoryInlineBookkeepingPill } from "../../components/chat/MemoryInlineBookkeepingPill";
+import { MemoryInlineDistillModal } from "../../components/chat/MemoryInlineDistillModal";
+import { MemoryInlineDreamApprovalCard } from "../../components/chat/MemoryInlineDreamApprovalCard";
+import {
+  type DistillMemorySuggestion,
+  extractDreamBatchFromApproval,
+  splitBookkeepingToolCalls,
+  suggestMemoryFromMessage,
+} from "../../components/chat/memoryInlineHelpers";
+import { apiClient } from "../../lib/api";
 import { t } from "../../lib/i18n";
-import { activeRouteParams } from "../../lib/store";
+import { activeRouteParams, activeSpaceId, pushToast } from "../../lib/store";
 import type { ApprovalItem, ChatMessage } from "../../lib/types";
 import { ToneBadge, ToneButton, ToneIcon, ToneInput } from "../../ui";
 import {
@@ -137,7 +142,13 @@ function PermissionApprovalCard(props: {
 function ServerApprovalInlineCard(props: {
   approval: ApprovalItem;
   onDecide: (approval: ApprovalItem, decision: "approved" | "rejected") => void;
+  onDecideDreamBatch: (
+    approvalId: string,
+    decision: "approved" | "rejected",
+    selectedProposalIds: string[],
+  ) => void | Promise<void>;
 }): JSX.Element {
+  const dreamBatch = () => extractDreamBatchFromApproval(props.approval);
   const submitting = signal(false);
   const motion = createMessageEnterMotion();
 
@@ -158,79 +169,96 @@ function ServerApprovalInlineCard(props: {
     });
 
   return (
-    <View
-      testID={`server-approval-${props.approval.id}`}
-      style={{ ...G2, ...motion.style }}
-      class="rounded-[14px] bg-panel border border-outline p-3 gap-2"
-    >
-      <View class="flex-row items-center justify-between gap-2">
-        <View class="flex-row items-center gap-2 flex-1 min-w-0">
-          <View
-            class={`w-2 h-2 rounded-full shrink-0 ${
-              props.approval.status === "pending"
-                ? "bg-warning"
-                : props.approval.status === "approved"
-                  ? "bg-added"
-                  : "bg-destructive"
-            }`}
-          />
-          <Text class="text-sm font-medium text-foreground truncate">{presentation().title}</Text>
-          <If when={Boolean(presentation().toolCode)}>
-            <Text class="text-[11px] font-mono text-ink-tertiary shrink-0">
-              {presentation().toolCode ?? ""}
-            </Text>
+    <If
+      when={Boolean(dreamBatch())}
+      else={
+        <View
+          testID={`server-approval-${props.approval.id}`}
+          style={{ ...G2, ...motion.style }}
+          class="rounded-[14px] bg-panel border border-outline p-3 gap-2"
+        >
+          <View class="flex-row items-center justify-between gap-2">
+            <View class="flex-row items-center gap-2 flex-1 min-w-0">
+              <View
+                class={`w-2 h-2 rounded-full shrink-0 ${
+                  props.approval.status === "pending"
+                    ? "bg-warning"
+                    : props.approval.status === "approved"
+                      ? "bg-added"
+                      : "bg-destructive"
+                }`}
+              />
+              <Text class="text-sm font-medium text-foreground truncate">{presentation().title}</Text>
+              <If when={Boolean(presentation().toolCode)}>
+                <Text class="text-[11px] font-mono text-ink-tertiary shrink-0">
+                  {presentation().toolCode ?? ""}
+                </Text>
+              </If>
+            </View>
+            <ToneBadge
+              label={
+                props.approval.status === "pending"
+                  ? t("agent.approval.pending")
+                  : props.approval.status === "approved"
+                    ? t("agent.approval.approved")
+                    : t("agent.approval.rejected")
+              }
+              tone={props.approval.status === "pending" ? "warning" : "neutral"}
+            />
+          </View>
+          <If when={Boolean(presentation().payloadPreview)}>
+            <View style={G2} class="rounded-[8px] bg-code-bg px-3 py-2">
+              <Text class="text-xs font-mono text-foreground">{presentation().payloadPreview}</Text>
+            </View>
+          </If>
+          <If when={props.approval.status === "pending"}>
+            <View class="flex-row items-center justify-end gap-2">
+              <ToneButton
+                variant="ghost"
+                size="sm"
+                label={t("agent.perm.deny")}
+                disabled={submitting()}
+                class="min-w-[60px]"
+                onPress={() => void submit("rejected")}
+              />
+              <ToneButton
+                variant="primary"
+                size="sm"
+                label={t("agent.approval.approve")}
+                busy={submitting()}
+                class="min-w-[60px]"
+                onPress={() => void submit("approved")}
+              />
+            </View>
           </If>
         </View>
-        <ToneBadge
-          label={
-            props.approval.status === "pending"
-              ? t("agent.approval.pending")
-              : props.approval.status === "approved"
-                ? t("agent.approval.approved")
-                : t("agent.approval.rejected")
-          }
-          tone={props.approval.status === "pending" ? "warning" : "neutral"}
-        />
-      </View>
-      <If when={Boolean(presentation().payloadPreview)}>
-        <View style={G2} class="rounded-[8px] bg-code-bg px-3 py-2">
-          <Text class="text-xs font-mono text-foreground">{presentation().payloadPreview}</Text>
-        </View>
-      </If>
-      <If when={props.approval.status === "pending"}>
-        <View class="flex-row items-center justify-end gap-2">
-          <ToneButton
-            variant="ghost"
-            size="sm"
-            label={t("agent.perm.deny")}
-            disabled={submitting()}
-            class="min-w-[60px]"
-            onPress={() => void submit("rejected")}
-          />
-          <ToneButton
-            variant="primary"
-            size="sm"
-            label={t("agent.approval.approve")}
-            busy={submitting()}
-            class="min-w-[60px]"
-            onPress={() => void submit("approved")}
-          />
-        </View>
-      </If>
-    </View>
+      }
+    >
+      <MemoryInlineDreamApprovalCard
+        batch={dreamBatch()!}
+        onDecide={props.onDecideDreamBatch}
+      />
+    </If>
   );
 }
 
 function MessageRow(props: {
   message: ChatMessage;
   onQuote: (quote: ComposerQuoteRef) => void;
+  onDistillMemory: (msg: ChatMessage) => void;
   onServerApproval: (approval: ApprovalItem, decision: "approved" | "rejected") => void;
+  onDreamBatchDecide: (
+    approvalId: string,
+    decision: "approved" | "rejected",
+    selectedProposalIds: string[],
+  ) => void | Promise<void>;
 }): JSX.Element {
   const isUser = () => props.message.role === "user";
   const motion = createMessageEnterMotion();
   const senderLabel = () => (isUser() ? "我" : props.message.bot_name || "AI 助手");
   const thinkingStreaming = () =>
     Boolean(props.message.streaming) && !props.message.thinking_done;
+  const splitTools = () => splitBookkeepingToolCalls(props.message.tool_calls ?? []);
 
   return (
     <View
@@ -251,9 +279,16 @@ function MessageRow(props: {
           />
         </If>
 
-        <If when={Boolean(props.message.tool_calls && props.message.tool_calls.length > 0)}>
+        <If when={splitTools().bookkeeping.length > 0}>
+          <MemoryInlineBookkeepingPill
+            calls={splitTools().bookkeeping}
+            testIDPrefix={`agent-msg-${props.message.id}`}
+          />
+        </If>
+
+        <If when={splitTools().regular.length > 0}>
           <ToolGroupBlock
-            steps={chatToolCallsToUnifiedSteps(props.message.tool_calls ?? [])}
+            steps={chatToolCallsToUnifiedSteps(splitTools().regular)}
             testIDPrefix={`agent-msg-${props.message.id}`}
           />
         </If>
@@ -265,11 +300,31 @@ function MessageRow(props: {
           testIDPrefix={`agent-msg-${props.message.id}`}
         />
 
+        <If
+          when={
+            !isUser() &&
+            Boolean(props.message.memory_attributions && props.message.memory_attributions.length > 0)
+          }
+        >
+          <MemoryInlineAttribution
+            items={props.message.memory_attributions ?? []}
+            testIDPrefix={`agent-msg-${props.message.id}`}
+          />
+        </If>
+
+        <If when={Boolean(props.message.dream_batch_approval)}>
+          <MemoryInlineDreamApprovalCard
+            batch={props.message.dream_batch_approval!}
+            onDecide={props.onDreamBatchDecide}
+          />
+        </If>
+
         <If when={props.message.approval}>
           {(approval) => (
             <ServerApprovalInlineCard
               approval={approval()}
               onDecide={props.onServerApproval}
+              onDecideDreamBatch={props.onDreamBatchDecide}
             />
           )}
         </If>
@@ -287,6 +342,7 @@ function MessageRow(props: {
               content: props.message.content,
             })
           }
+          onSaveMemory={() => props.onDistillMemory(props.message)}
         />
       </If>
     </View>
@@ -315,6 +371,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
   const steerText = signal("");
   const scrolledUp = signal(false);
   const quotedMessage = signal<ComposerQuoteRef | null>(null);
+  const distillSuggestion = signal<DistillMemorySuggestion | null>(null);
 
   let listRef: ListRef | null = null;
 
@@ -344,6 +401,44 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
     if (!text) return;
     steerText.set("");
     await props.store.steerActiveRun(text);
+  };
+
+  const handleDreamBatchDecide = async (
+    approvalId: string,
+    decision: "approved" | "rejected",
+    selectedProposalIds: string[],
+  ) => {
+    try {
+      const updated = await apiClient.decideDreamBatchApproval(
+        approvalId,
+        decision,
+        selectedProposalIds,
+      );
+      props.store.messages.update((list) =>
+        list.map((m) => {
+          if (m.dream_batch_approval?.approval_id === approvalId) {
+            return {
+              ...m,
+              dream_batch_approval: {
+                ...m.dream_batch_approval,
+                status: updated.status,
+              },
+            };
+          }
+          if (m.approval?.id === approvalId) {
+            return { ...m, approval: updated };
+          }
+          return m;
+        }),
+      );
+      props.store.serverApprovals.update((list) => list.filter((a) => a.id !== approvalId));
+    } catch (err) {
+      pushToast({
+        title: t("agent.err.approvalFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
+    }
   };
 
   return (
@@ -391,9 +486,20 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
                 <MessageRow
                   message={item()}
                   onQuote={(q) => quotedMessage.set(q)}
+                  onDistillMemory={(msg) =>
+                    distillSuggestion.set(
+                      suggestMemoryFromMessage({
+                        content: msg.content,
+                        spaceId: activeSpaceId(),
+                        conversationId: msg.conversation_id || props.store.activeConversationId(),
+                        messageId: msg.id,
+                      }),
+                    )
+                  }
                   onServerApproval={(approval, decision) =>
                     void props.store.decideServerApproval(approval, decision)
                   }
+                  onDreamBatchDecide={handleDreamBatchDecide}
                 />
               )}
             </List>
@@ -437,6 +543,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
                   onDecide={(item, decision) =>
                     void props.store.decideServerApproval(item, decision)
                   }
+                  onDecideDreamBatch={handleDreamBatchDecide}
                 />
               )}
             </Each>
@@ -503,6 +610,14 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
         onSend={handleSend}
         onEnqueue={(text) => props.store.enqueueMessage(text)}
         onStop={() => void props.store.cancelActiveRun()}
+      />
+
+      {/* M6 One-Click Save-as-Memory Modal */}
+      <MemoryInlineDistillModal
+        open={Boolean(distillSuggestion())}
+        spaceId={activeSpaceId()}
+        suggestion={distillSuggestion()}
+        onClose={() => distillSuggestion.set(null)}
       />
     </View>
   );

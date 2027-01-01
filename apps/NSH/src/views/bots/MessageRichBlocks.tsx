@@ -9,6 +9,7 @@
  */
 import { Clipboard, type JSX, signal, Text, View } from "nsh";
 import { Button, TextView } from "nsh/base";
+import { t } from "../../lib/i18n";
 import { typographyPrefs } from "../../lib/store";
 import { resolveMonoFontFamily } from "../../lib/typography";
 import type { ApprovalItem } from "../../lib/types";
@@ -385,6 +386,7 @@ export function ToolTraceCollapsible(props: {
 export function MessageActionBar(props: {
   content: string;
   onQuote?: () => void;
+  onSaveMemory?: () => void;
   testIDPrefix?: string;
   align?: "start" | "end";
 }): JSX.Element {
@@ -424,6 +426,18 @@ export function MessageActionBar(props: {
           class="px-2 py-0.5 rounded-[6px] bg-transparent hover:bg-tint-field active:scale-[0.97]"
         >
           <Text class="text-[11px] text-ink-tertiary">引用回复</Text>
+        </Button>
+      </If>
+
+      <If when={Boolean(props.onSaveMemory)}>
+        <Button
+          testID={props.testIDPrefix ? `${props.testIDPrefix}-save-memory` : undefined}
+          style={AGENT_MOTION.press}
+          onPress={() => props.onSaveMemory?.()}
+          class="px-2 py-0.5 rounded-[6px] bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
+        >
+          <ToneIcon name="brain" size={11} class="tint-ink-tertiary" />
+          <Text class="text-[11px] text-ink-tertiary">{t("memory.inline.distillBtn")}</Text>
         </Button>
       </If>
     </View>

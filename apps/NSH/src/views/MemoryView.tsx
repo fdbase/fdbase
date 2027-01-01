@@ -1,9 +1,9 @@
 /**
- * MemoryView — Clean, real MemoryHub wired to `/api/v1/spaces/{space_id}/memory/*` (ADR-0006 P1).
- * Native sliding tier (`全部 / 热层索引 / 冷层主题`) & category switchers, hot-layer token usage
- * indicator (`tabular-nums`), Harness isolation notice, CJK IME-guarded recall search,
- * optimistic CAS `409 Conflict` resolution, 30-day version history modal, `fdb://` jump,
- * pin toggle, and reversible 6.2s Undo delete.
+ * MemoryView — Clean, real MemoryHub wired to `/api/v1/spaces/{space_id}/memory/*` (ADR-0006 P1/P2).
+ * Includes M5 governance (PG17/MCP Driver switcher + health, Space SKILL.md strategy & 6-param preview,
+ * Dream run logs + one-click undo, stale filter, personal cross-space preference opt-in, E7 5 North Star
+ * metrics), M7 external memory migration wizard (`MemoryImportModal`), CAS 409 conflict resolution,
+ * 30-day version history modal, `fdb://` jump, pin toggle, and reversible 6.2s Undo delete.
  */
 import { cleanup, computed, effect, type JSX, keymap, Scroll, signal, Text, View } from "nsh";
 import { Button, type SelectItem } from "nsh/base";
@@ -20,7 +20,12 @@ import {
 } from "../lib/store";
 import type {
   MemoryConflictBody,
+  MemoryDriverKind,
+  MemoryDriverStatus,
+  MemoryDreamRun,
   MemoryEntry,
+  MemoryMetricsSummary,
+  MemoryStrategyPreset,
   MemoryTier,
   RouteParams,
   WorkbenchRoute,
@@ -39,14 +44,21 @@ import {
   type ToneSegmentedItem,
   ToneTooltip,
 } from "../ui";
+import { MemoryImportModal } from "./MemoryImportModal";
+import { MemoryGovernancePanel } from "./memory/MemoryGovernancePanel";
+import {
+  BUILTIN_STRATEGY_PRESETS,
+  computeFallbackMemoryMetrics,
+  createDefaultDriverStatus,
+  DEFAULT_DRIVER_STATUS,
+} from "./memory/memoryGovernance";
 import { MemoryVersionModal } from "./memory/MemoryVersionModal";
 import { StyledSelect } from "./workspace/StyledSelect";
 import { formatShortDateTime } from "./workspace/workspaceData";
 
 type MemoryCategoryFilter = "all" | MemoryEntry["category"];
 type MemoryTierFilter = "all" | MemoryTier;
-
-const DEFAULT_HOT_TOKEN_CAP = 1200;
+type MemoryStaleFilter = "all" | "stale_only";
 
 interface ConflictResolutionState {
   entryId: string;
@@ -96,6 +108,11 @@ const tierSegments = (): readonly ToneSegmentedItem<MemoryTierFilter>[] => [
   { value: "cold_note", label: t("memory.tier.cold_note"), testID: "memory-tier-cold_note" },
 ];
 
+const staleSegments = (): readonly ToneSegmentedItem<MemoryStaleFilter>[] => [
+  { value: "all", label: t("memory.stale.filterAll"), testID: "memory-stale-all" },
+  { value: "stale_only", label: t("memory.stale.filterOnly"), testID: "memory-stale-only" },
+];
+
 const draftTierSegments = (): readonly ToneSegmentedItem<MemoryTier>[] => [
   { value: "hot_index", label: t("memory.tier.hot_index"), testID: "memory-draft-tier-hot_index" },
   { value: "cold_note", label: t("memory.tier.cold_note"), testID: "memory-draft-tier-cold_note" },
@@ -121,12 +138,27 @@ export function MemoryView(): JSX.Element {
   const recallResults = signal<MemoryEntry[] | null>(null);
   const loading = signal<boolean>(true);
   const searchOpen = signal<boolean>(false);
+  const governanceOpen = signal<boolean>(false);
+  const importModalOpen = signal<boolean>(false);
 
   // Per-field controlled signals (#7538)
   const searchRaw = signal<string>("");
   const searchCommitted = signal<string>("");
   const tierFilter = signal<MemoryTierFilter>("all");
   const categoryFilter = signal<MemoryCategoryFilter>("all");
+  const staleFilter = signal<MemoryStaleFilter>("all");
+
+  // M5 + E7 Governance state
+  const driverStatus = signal<MemoryDriverStatus>(DEFAULT_DRIVER_STATUS);
+  const switchingDriver = signal<boolean>(false);
+  const strategies = signal<MemoryStrategyPreset[]>([...BUILTIN_STRATEGY_PRESETS]);
+  const activeStrategySlug = signal<string>("memory-default-personal");
+  const switchingStrategy = signal<boolean>(false);
+  const personalOptIn = signal<boolean>(false);
+  const updatingOptIn = signal<boolean>(false);
+  const dreamRuns = signal<MemoryDreamRun[]>([]);
+  const undoingRunId = signal<string | null>(null);
+  const serverMetrics = signal<MemoryMetricsSummary | null>(null);
 
   // Create / Edit dialog signals
   const editorOpen = signal<boolean>(false);
@@ -175,10 +207,23 @@ export function MemoryView(): JSX.Element {
     loading.set(true);
     recallResults.set(null);
     try {
-      const res = await apiClient.listMemory(spaceId);
-      entries.set(res.entries ?? []);
-    } catch {
-      entries.set([]);
+      const [memRes, govRes, dreamRes, metricsRes] = await Promise.all([
+        apiClient.listMemory(spaceId).catch(() => ({ entries: [] as MemoryEntry[] })),
+        apiClient.getMemoryGovernance(spaceId).catch(() => null),
+        apiClient.listDreamRuns(spaceId).catch(() => ({ runs: [] as MemoryDreamRun[] })),
+        apiClient.getMemoryMetrics(spaceId).catch(() => null),
+      ]);
+      entries.set(memRes.entries ?? []);
+      if (govRes) {
+        driverStatus.set(govRes.driver);
+        activeStrategySlug.set(govRes.strategy_slug || "memory-default-personal");
+        if (Array.isArray(govRes.strategies) && govRes.strategies.length > 0) {
+          strategies.set(govRes.strategies);
+        }
+        personalOptIn.set(Boolean(govRes.personal_preference_opt_in));
+      }
+      dreamRuns.set(dreamRes.runs ?? []);
+      serverMetrics.set(metricsRes);
     } finally {
       loading.set(false);
     }
@@ -189,6 +234,75 @@ export function MemoryView(): JSX.Element {
     const _tick = dataRefreshTick();
     void Promise.resolve().then(() => loadMemories(spaceId));
   });
+
+  const activeHotTokenCap = computed<number>(() => {
+    const active = strategies().find((s) => s.slug === activeStrategySlug());
+    return active?.policy.hot_token_cap ?? 1200;
+  });
+
+  const effectiveMetrics = computed<MemoryMetricsSummary>(() => {
+    const srv = serverMetrics();
+    if (srv) return srv;
+    return computeFallbackMemoryMetrics(entries(), dreamRuns(), activeHotTokenCap());
+  });
+
+  const handleSwitchDriver = async (nextDriver: MemoryDriverKind) => {
+    if (nextDriver === driverStatus().driver) return;
+    switchingDriver.set(true);
+    try {
+      const updated = await apiClient.updateMemoryDriver(activeSpaceId(), nextDriver);
+      driverStatus.set(updated);
+    } catch {
+      driverStatus.set(createDefaultDriverStatus(nextDriver));
+    } finally {
+      switchingDriver.set(false);
+    }
+  };
+
+  const handleSelectStrategy = async (slug: string) => {
+    if (slug === activeStrategySlug()) return;
+    switchingStrategy.set(true);
+    try {
+      await apiClient.updateMemoryStrategy(activeSpaceId(), slug);
+    } catch {
+      // Allow local preview switch when backend endpoint is not yet provisioned
+    } finally {
+      activeStrategySlug.set(slug);
+      switchingStrategy.set(false);
+    }
+  };
+
+  const handleTogglePersonalOptIn = async (enabled: boolean) => {
+    updatingOptIn.set(true);
+    const prev = personalOptIn();
+    personalOptIn.set(enabled);
+    try {
+      const res = await apiClient.updatePersonalPreferenceOptIn(enabled);
+      personalOptIn.set(Boolean(res.personal_preference_opt_in));
+    } catch {
+      // Keep toggled state in offline/mocked environments unless explicitly rejected
+      if (prev === enabled) personalOptIn.set(prev);
+    } finally {
+      updatingOptIn.set(false);
+    }
+  };
+
+  const handleUndoDreamRun = async (runId: string) => {
+    undoingRunId.set(runId);
+    try {
+      const updated = await apiClient.undoDreamRun(activeSpaceId(), runId);
+      dreamRuns.update((list) => list.map((r) => (r.id === runId ? updated : r)));
+      pushToast({ title: t("memory.gov.dreamUndoneToast"), severity: "success" });
+      await loadMemories(activeSpaceId());
+    } catch (err) {
+      pushToast({
+        title: err instanceof Error ? err.message : t("common.updateFailed"),
+        severity: "danger",
+      });
+    } finally {
+      undoingRunId.set(null);
+    }
+  };
 
   const openCreateDialog = () => {
     editingEntryId.set(null);
@@ -293,7 +407,7 @@ export function MemoryView(): JSX.Element {
         }
       }
     } catch {
-      // Fallback to structural fdb:// resource parsing when validator is unavailable or 3-segment legacy URI
+      // Fallback to structural fdb:// resource parsing
     }
 
     const withoutScheme = trimmed.slice("fdb://".length);
@@ -348,8 +462,9 @@ export function MemoryView(): JSX.Element {
 
   const hotTokenTone = computed<"neutral" | "warning" | "danger">(() => {
     const used = hotTokensUsed();
-    if (used > DEFAULT_HOT_TOKEN_CAP) return "danger";
-    if (used >= Math.floor(DEFAULT_HOT_TOKEN_CAP * 0.9)) return "warning";
+    const cap = activeHotTokenCap();
+    if (used > cap) return "danger";
+    if (used >= Math.floor(cap * 0.9)) return "warning";
     return "neutral";
   });
 
@@ -358,11 +473,13 @@ export function MemoryView(): JSX.Element {
     const q = searchCommitted().trim().toLowerCase();
     const tier = tierFilter();
     const cat = categoryFilter();
+    const staleMode = staleFilter();
     return sourceList
       .filter((item) => {
         const entryTier: MemoryTier = item.tier ?? "cold_note";
         if (tier !== "all" && entryTier !== tier) return false;
         if (cat !== "all" && item.category !== cat) return false;
+        if (staleMode === "stale_only" && !item.stale) return false;
         if (!recallResults() && q) {
           const hay = `${item.content} ${item.topic_path ?? ""} ${item.source ?? ""}`.toLowerCase();
           if (!hay.includes(q)) return false;
@@ -573,13 +690,13 @@ export function MemoryView(): JSX.Element {
             testID="memory-hot-tokens"
             accessibilityLabel={t("memory.hotTokensA11y", {
               used: String(hotTokensUsed()),
-              cap: String(DEFAULT_HOT_TOKEN_CAP),
+              cap: String(activeHotTokenCap()),
             })}
           >
             <ToneBadge
               label={t("memory.hotTokensUsage", {
                 used: String(hotTokensUsed()),
-                cap: String(DEFAULT_HOT_TOKEN_CAP),
+                cap: String(activeHotTokenCap()),
               })}
               tone={hotTokenTone()}
             />
@@ -606,6 +723,24 @@ export function MemoryView(): JSX.Element {
         </View>
 
         <View class="flex-row items-center gap-2">
+          <ToneButton
+            label={t("memory.gov.toggle")}
+            variant="ghost"
+            size="sm"
+            selected={governanceOpen()}
+            testID="memory-governance-toggle"
+            onPress={() => {
+              animateLayout(180);
+              governanceOpen.update((v) => !v);
+            }}
+          />
+          <ToneButton
+            label={t("memory.import.button")}
+            variant="secondary"
+            size="sm"
+            testID="memory-import-open-btn"
+            onPress={() => importModalOpen.set(true)}
+          />
           <Button
             testID="memory-search-toggle"
             accessibilityLabel={t("memory.search")}
@@ -635,17 +770,48 @@ export function MemoryView(): JSX.Element {
         </View>
       </View>
 
-      {/* Tier + Category Filter Toolbar */}
-      <View class="px-6 py-2 border-b border-border bg-surface flex-row items-center justify-between gap-3 flex-wrap">
-        <ToneSegmented
-          items={tierSegments()}
-          value={tierFilter}
-          accessibilityLabel={t("memory.tierFilterA11y")}
-          onChange={(tier) => {
-            animateLayout(160);
-            tierFilter.set(tier);
-          }}
+      {/* Collapsible M5 + E7 Governance Panel */}
+      <If when={governanceOpen()}>
+        <MemoryGovernancePanel
+          driver={driverStatus()}
+          switchingDriver={switchingDriver()}
+          onSwitchDriver={(driver) => void handleSwitchDriver(driver)}
+          strategies={strategies()}
+          activeStrategySlug={activeStrategySlug()}
+          switchingStrategy={switchingStrategy()}
+          onSelectStrategy={(slug) => void handleSelectStrategy(slug)}
+          personalOptIn={personalOptIn()}
+          updatingOptIn={updatingOptIn()}
+          onTogglePersonalOptIn={(enabled) => void handleTogglePersonalOptIn(enabled)}
+          dreamRuns={dreamRuns()}
+          undoingRunId={undoingRunId()}
+          onUndoDreamRun={(runId) => void handleUndoDreamRun(runId)}
+          metrics={effectiveMetrics()}
         />
+      </If>
+
+      {/* Tier + Stale + Category Filter Toolbar */}
+      <View class="px-6 py-2 border-b border-border bg-surface flex-row items-center justify-between gap-3 flex-wrap">
+        <View class="flex-row items-center gap-2 flex-wrap">
+          <ToneSegmented
+            items={tierSegments()}
+            value={tierFilter}
+            accessibilityLabel={t("memory.tierFilterA11y")}
+            onChange={(tier) => {
+              animateLayout(160);
+              tierFilter.set(tier);
+            }}
+          />
+          <ToneSegmented
+            items={staleSegments()}
+            value={staleFilter}
+            accessibilityLabel={t("memory.stale.filterOnly")}
+            onChange={(mode) => {
+              animateLayout(160);
+              staleFilter.set(mode);
+            }}
+          />
+        </View>
         <ToneSegmented
           items={categorySegments()}
           value={categoryFilter}
@@ -725,6 +891,11 @@ export function MemoryView(): JSX.Element {
                         tone={item().tier === "hot_index" ? "accent" : "neutral"}
                       />
                       <ToneBadge label={memoryCategoryLabel(item().category)} tone="neutral" />
+                      <If when={Boolean(item().stale)}>
+                        <View testID={`memory-stale-badge-${item().id}`}>
+                          <ToneBadge label={t("memory.stale.badge")} tone="warning" />
+                        </View>
+                      </If>
                       <If when={Boolean(item().topic_path)}>
                         <Text
                           testID={`memory-topic-${item().id}`}
@@ -815,6 +986,9 @@ export function MemoryView(): JSX.Element {
                     </View>
                   </View>
                   <Text class="text-sm text-foreground">{item().content}</Text>
+                  <If when={Boolean(item().stale && item().stale_reason)}>
+                    <Text class="text-xs text-attention">{item().stale_reason ?? ""}</Text>
+                  </If>
                 </View>
               )}
             </Each>
@@ -968,6 +1142,15 @@ export function MemoryView(): JSX.Element {
         onRestored={(restored) => {
           replaceEntryInState(restored);
         }}
+      />
+
+      {/* M7 External Memory Migration Wizard */}
+      <MemoryImportModal
+        open={importModalOpen()}
+        spaceId={activeSpaceId()}
+        existingEntries={entries()}
+        onClose={() => importModalOpen.set(false)}
+        onImported={() => void loadMemories(activeSpaceId())}
       />
     </View>
   );

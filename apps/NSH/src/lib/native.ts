@@ -18,6 +18,7 @@ import type {
   DiagnosticsPreferences,
   DiscoveredLanService,
   EdgeEventEnvelope,
+  ExternalMemoryScanResult,
   FallbackProfile,
   FolderTrustLevel,
   GitCommitInfo,
@@ -132,6 +133,8 @@ export interface NativeBridge {
   // Native Local File Upload & Base64 Preview (O_NOFOLLOW + sensitive denylist + <=25 MiB)
   uploadLocalFile(req: LocalFileUploadRequest): Promise<Record<string, unknown>>;
   readLocalFileBase64(filePath: string, maxBytes?: number | null): Promise<LocalFileBase64Result>;
+  // External Memory Read-Only Scanner (M7: ~/.claude/projects/*/memory/*.md, CLAUDE.md, AGENTS.md)
+  scanExternalMemories?(workspaceRoots?: string[]): Promise<ExternalMemoryScanResult>;
 
   // Agent Harness, Runs, Fallback, Usage Limits, Voice Dictation, PTY, Shim, Git Worktrees
   harnessRegistry(): Promise<HarnessAgentInfo[]>;
@@ -428,6 +431,10 @@ const defaultBridge: NativeBridge = {
     invokeRaw<Record<string, unknown>>("uploadLocalFile", [JSON.stringify(req)]),
   readLocalFileBase64: (filePath, maxBytes) =>
     invokeRaw<LocalFileBase64Result>("readLocalFileBase64", [filePath, maxBytes ?? null]),
+  scanExternalMemories: (workspaceRoots) =>
+    invokeRaw<ExternalMemoryScanResult>("memoryScanExternal", [
+      JSON.stringify({ workspaceRoots: workspaceRoots ?? [] }),
+    ]),
 
   onEvent: (listener) => {
     const edge = getRawEdge();
