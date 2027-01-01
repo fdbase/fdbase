@@ -9,7 +9,7 @@
  * - One-click instant create & write (`+` / `⌘N` creates "未命名文档" and auto-focuses title input; Enter jumps to body)
  * - Top-bar breadcrumbs, width-locked save status, clickable outline scroll-to-section, `onPasteFiles` upload/insert
  */
-import { cleanup, Clipboard, computed, effect, type InputRef, type JSX, keymap, signal, Storage, Text, View } from "nsh";
+import { cleanup, Clipboard, computed, effect, type InputRef, type JSX, keymap, Scroll, signal, Storage, Text, View } from "nsh";
 import {
   Button,
   CodeBlockHighlight,
@@ -242,6 +242,71 @@ function createPageRichSession(
       ...extraPlugins,
     ],
   });
+}
+
+function formatEmbedCellObject(obj: Record<string, unknown>): string {
+  const start = obj.start ?? obj.startDate ?? obj.start_date ?? obj.from;
+  const end = obj.end ?? obj.endDate ?? obj.end_date ?? obj.to;
+  if (start !== undefined || end !== undefined) {
+    const s = start !== undefined && start !== null ? String(start).trim() : "";
+    const e = end !== undefined && end !== null ? String(end).trim() : "";
+    if (s && e) return `${s} ~ ${e}`;
+    return s || e;
+  }
+  for (const key of [
+    "label",
+    "name",
+    "title",
+    "display_name",
+    "displayName",
+    "text",
+    "email",
+    "value",
+    "id",
+  ]) {
+    const val = obj[key];
+    if (typeof val === "string" && val.trim().length > 0) return val.trim();
+    if (typeof val === "number") return String(val);
+  }
+  return "";
+}
+
+function formatEmbedCellValue(v: unknown): string | number | boolean | null | undefined {
+  if (v === null || v === undefined || typeof v === "number" || typeof v === "boolean") {
+    return v;
+  }
+  if (typeof v === "string") {
+    // Strip internal reminder metadata from date_range strings (e.g. "2026-01-12 ~ 2026-02-05 | remind:...")
+    const cleanedRemind = v.replace(/\s*\|\s*remind:.*$/i, "").trim();
+    // Format serialized relation strings ("Label|fdb://...") cleanly as labels
+    if (cleanedRemind.includes("|fdb://")) {
+      return cleanedRemind
+        .split(",")
+        .map((part) => part.split("|fdb://")[0]?.trim() ?? "")
+        .filter((part) => part.length > 0)
+        .join(" · ");
+    }
+    return cleanedRemind;
+  }
+  if (Array.isArray(v)) {
+    const parts = v
+      .map((item) => {
+        if (item === null || item === undefined) return "";
+        if (typeof item === "string" || typeof item === "number" || typeof item === "boolean") {
+          return String(item).trim();
+        }
+        if (typeof item === "object") {
+          return formatEmbedCellObject(item as Record<string, unknown>);
+        }
+        return "";
+      })
+      .filter((s) => s.length > 0);
+    return parts.join(" · ");
+  }
+  if (typeof v === "object") {
+    return formatEmbedCellObject(v as Record<string, unknown>);
+  }
+  return String(v);
 }
 
 export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
@@ -723,12 +788,7 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
                   title: String(rawTitle ?? rec.id),
                   checked: boolKey ? Boolean(cells[boolKey]) : false,
                   cells: Object.fromEntries(
-                    Object.entries(cells).map(([k, v]) => [
-                      k,
-                      v === null || v === undefined || typeof v === "string" || typeof v === "number" || typeof v === "boolean"
-                        ? v
-                        : JSON.stringify(v),
-                    ]),
+                    Object.entries(cells).map(([k, v]) => [k, formatEmbedCellValue(v)]),
                   ),
                 };
               }),
@@ -2230,7 +2290,7 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
           >
             {/* Reading Column (centered 760px or full-width) + 48px left gutter for block side handles */}
             <View
-              class={`flex-1 px-8 pb-4 w-full self-center flex-col overflow-hidden ${
+              class={`flex-1 px-8 pb-2 w-full self-center flex-col overflow-hidden ${
                 pageWidth() === "wide" ? "max-w-none" : "max-w-[760px]"
               }`}
             >
@@ -2356,7 +2416,7 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
                 </View>
               </If>
 
-              <View class="flex-1 relative overflow-hidden">
+              <View class="flex-1 min-h-[182px] relative overflow-hidden">
                 <RichEditor
                   ref={(ref) => {
                     editorRef = ref;
@@ -2592,9 +2652,10 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
                   imageDirectives().length > 0
                 }
               >
-                <View
+                <Scroll
                   testID="pages-inline-rich-cards"
-                  class="pl-12 pr-2 pt-2 gap-2 border-t border-border/60 max-h-[280px] overflow-hidden"
+                  class="pl-12 pr-2 pt-2 border-t border-border/60 shrink min-h-0 max-h-[420px]"
+                  contentClass="flex-col gap-2 pb-4"
                 >
                   <Each of={parsedEmbedBlocks()} key={(b) => `${b.index}-${b.kind}-${b.id}`}>
                     {(blk) => {
@@ -2706,7 +2767,7 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
                       </Each>
                     </View>
                   </If>
-                </View>
+                </Scroll>
               </If>
             </View>
           </WorkspacePageChrome>

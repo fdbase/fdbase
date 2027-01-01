@@ -524,7 +524,12 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
       if (activeTableId() !== tableId) return;
       for (const f of rawDetail?.fields ?? []) {
         const extracted = extractExtendedFieldMetaFromOptions(f.options_json);
-        if (extracted) merged[f.key] = { ...(merged[f.key] ?? {}), ...extracted };
+        if (extracted) {
+          merged[f.key] = { ...(merged[f.key] ?? {}), ...extracted };
+          if (extracted.relationTarget) {
+            ensureRelatedRecords(extracted.relationTarget);
+          }
+        }
       }
       if (Array.isArray(rawDetail?.table?.views_json) && rawDetail.table.views_json.length > 0) {
         const serverAdvanced = rawDetail.table.views_json
@@ -893,7 +898,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
       maxWidth: 520,
       grow: index === 0 ? 2 : 1,
       fitPadding: 24,
-      sortable: true,
+      sortable: false,
       resizable: true,
       align: field.type === "number" ? "end" : "start",
       headerClass: "px-2 text-xs font-medium text-ink-secondary",
@@ -1329,10 +1334,65 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     return tbl.fields.find((f) => f.key === key) ?? tbl.fields[0] ?? null;
   });
 
+  const enrichRecordsComputed = (
+    tbl: TableSchema,
+    source: TableRecord[],
+  ): TableRecord[] => {
+    const metaMap = fieldMetaByKey();
+    const relMap = relatedRecordsByTable();
+    const computedFields = tbl.fields.filter((f) => {
+      const kind = resolveExtendedFieldKind(f, metaMap[f.key]);
+      return kind === "rollup" || kind === "formula";
+    });
+    if (computedFields.length === 0) return source;
+
+    return source.map((rec) => {
+      const nextCells: TableRecord["cells"] = { ...rec.cells };
+      // Pass 1: evaluate rollups first so downstream formulas can read rollup outputs.
+      for (const f of computedFields) {
+        const meta = metaMap[f.key];
+        if (resolveExtendedFieldKind(f, meta) !== "rollup") continue;
+        const res = evaluateRollupValue(rec, meta, relMap, tbl.fields);
+        if (res.numericValue !== null && Number.isFinite(res.numericValue)) {
+          nextCells[f.key] = res.numericValue;
+        } else if (res.display && res.display !== "—") {
+          nextCells[f.key] = res.display;
+        }
+      }
+      // Pass 2: evaluate formulas with rollup-enriched cells.
+      const rollupEnrichedRec: TableRecord = { ...rec, cells: nextCells };
+      for (const f of computedFields) {
+        const meta = metaMap[f.key];
+        if (resolveExtendedFieldKind(f, meta) !== "formula") continue;
+        const res = evaluateFormulaExpression(
+          meta?.formula?.expression ?? "",
+          rollupEnrichedRec,
+          tbl.fields,
+        );
+        if (res.ok && res.value !== null && res.value !== undefined) {
+          nextCells[f.key] = res.value as string | number | boolean;
+        }
+      }
+      return { ...rec, cells: nextCells };
+    });
+  };
+
+  const enrichedAllRecords = computed<TableRecord[]>(() => {
+    const tbl = activeTable();
+    if (!tbl) return [];
+    return enrichRecordsComputed(tbl, records());
+  });
+
+  const enrichedVisibleRecords = computed<TableRecord[]>(() => {
+    const tbl = activeTable();
+    if (!tbl) return [];
+    return enrichRecordsComputed(tbl, visibleRecords());
+  });
+
   const columnAggregations = computed<ColumnAggregationSummary[]>(() => {
     const tbl = activeTable();
     if (!tbl) return [];
-    return computeTableAggregations(tbl.fields, visibleRecords());
+    return computeTableAggregations(tbl.fields, enrichedVisibleRecords());
   });
 
   const syncInlineEditor = (rec: TableRecord, field: TableField | null) => {
@@ -2296,7 +2356,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
 
                     <ToneButton
                       label={t("tables.newRecord")}
-                      variant="primary"
+                      variant={viewMode() === "dashboard" ? "secondary" : "primary"}
                       size="sm"
                       testID="tables-create-record-btn"
                       onPress={() => {
@@ -3005,7 +3065,9 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
               spaceId={activeSpaceId()}
               table={activeTable()!}
               tables={tables()}
-              records={records()}
+              records={enrichedAllRecords()}
+              fieldMetaByKey={fieldMetaByKey()}
+              relatedRecordsByTable={relatedRecordsByTable()}
             />
           </If>
           </WorkspacePageChrome>

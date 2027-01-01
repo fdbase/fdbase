@@ -35,6 +35,10 @@ export interface BentoGridProps {
   loading?: boolean;
   refreshingIds?: ReadonlySet<string>;
   editMode: boolean;
+  /** Optional explicit container width (px) from an outer bounded host (e.g. inside Scroll). */
+  containerWidth?: number;
+  /** Optional breakpoint override for 4-column layout (defaults to `resolveGridColumns` 960px). */
+  minFourColWidth?: number;
   handlers?: WidgetInteractionHandlers;
   onMoveWidget: (widgetId: string, x: number, y: number) => void | Promise<void>;
   onResizeWidget: (widgetId: string, size: WidgetSize) => void | Promise<void>;
@@ -82,19 +86,25 @@ export function BentoGrid(props: BentoGridProps): JSX.Element {
   const drag = signal<DragState | null>(null);
   const optimisticWidgets = signal<CanvasWidgetItem[] | null>(null);
 
-  const columns = computed<number>(() => {
-    const w = measuredWidth() > 0 ? measuredWidth() : Math.max(320, windowSize().width - 260);
-    return resolveGridColumns(w);
-  });
-
   const effectiveWidth = computed<number>(() => {
+    if (typeof props.containerWidth === "number" && props.containerWidth > 0) {
+      return Math.max(280, props.containerWidth);
+    }
     const w = measuredWidth() > 0 ? measuredWidth() : Math.max(320, windowSize().width - 260);
     return Math.max(280, w);
   });
 
+  const columns = computed<number>(() => {
+    const w = effectiveWidth();
+    if (typeof props.minFourColWidth === "number" && w >= props.minFourColWidth) {
+      return 4;
+    }
+    return resolveGridColumns(w);
+  });
+
   const colWidth = computed<number>(() => {
     const cols = columns();
-    return Math.max(140, (effectiveWidth() - GRID_GAP * (cols - 1)) / cols);
+    return Math.max(120, (effectiveWidth() - GRID_GAP * (cols - 1)) / cols);
   });
 
   const activeWidgets = computed<CanvasWidgetItem[]>(() => optimisticWidgets() ?? props.widgets);
@@ -272,53 +282,62 @@ export function BentoGrid(props: BentoGridProps): JSX.Element {
 
       <Each of={renderOrderedWidgets()} key={(w) => w.id}>
         {(widget) => {
-          const item = widget();
-          const cols = columns();
-          const cw = colWidth();
-          const span = sizeToSpan(item.size, cols);
-          const width = span.w * cw + (span.w - 1) * GRID_GAP;
-          const height = span.h * ROW_HEIGHT + (span.h - 1) * GRID_GAP;
-          const activeDrag = drag();
-          const isDragging = activeDrag?.widgetId === item.id;
-          const left = isDragging
-            ? (activeDrag?.originX ?? item.x) * (cw + GRID_GAP) + (activeDrag?.dx ?? 0)
-            : item.x * (cw + GRID_GAP);
-          const top = isDragging
-            ? (activeDrag?.originY ?? item.y) * (ROW_HEIGHT + GRID_GAP) + (activeDrag?.dy ?? 0)
-            : item.y * (ROW_HEIGHT + GRID_GAP);
+          const isDragging = () => drag()?.widgetId === widget().id;
+          const cardStyle = computed(() => {
+            const item = widget();
+            const cols = columns();
+            const cw = colWidth();
+            const span = sizeToSpan(item.size, cols);
+            const width = Math.floor(span.w * cw + (span.w - 1) * GRID_GAP);
+            const height = span.h * ROW_HEIGHT + (span.h - 1) * GRID_GAP;
+            const activeDrag = drag();
+            const dragging = activeDrag?.widgetId === item.id;
+            const left = Math.floor(
+              dragging
+                ? (activeDrag?.originX ?? item.x) * (cw + GRID_GAP) + (activeDrag?.dx ?? 0)
+                : item.x * (cw + GRID_GAP),
+            );
+            const top = Math.floor(
+              dragging
+                ? (activeDrag?.originY ?? item.y) * (ROW_HEIGHT + GRID_GAP) + (activeDrag?.dy ?? 0)
+                : item.y * (ROW_HEIGHT + GRID_GAP),
+            );
+            return {
+              position: "absolute" as const,
+              left,
+              top,
+              width,
+              height,
+              zIndex: dragging ? 50 : 1,
+            };
+          });
 
           return (
             <View
-              class={isDragging ? "z-50" : "z-0"}
-              style={{
-                position: "absolute",
-                left,
-                top,
-                width,
-                height,
-                zIndex: isDragging ? 50 : 1,
-              }}
-              {...createPanHandlers(item)}
+              class={isDragging() ? "z-50" : "z-0"}
+              style={cardStyle()}
+              {...createPanHandlers(widget())}
             >
               <WidgetCardShell
-                widget={item}
-                resolved={props.resolvedMap[item.id] ?? null}
+                widget={widget()}
+                resolved={props.resolvedMap[widget().id] ?? null}
                 loading={props.loading}
-                refreshing={Boolean(props.refreshingIds?.has(item.id))}
+                refreshing={Boolean(props.refreshingIds?.has(widget().id))}
                 editMode={props.editMode}
-                dragging={isDragging}
+                dragging={isDragging()}
                 handlers={props.handlers}
                 onQuickAdd={
-                  props.onQuickAddForWidget && resolveWidgetQuickAddRoute(item.source_id)
-                    ? () => props.onQuickAddForWidget?.(item)
+                  props.onQuickAddForWidget && resolveWidgetQuickAddRoute(widget().source_id)
+                    ? () => props.onQuickAddForWidget?.(widget())
                     : undefined
                 }
                 onRename={
                   props.onRenameWidget
-                    ? (title) => props.onRenameWidget?.(item.id, title)
+                    ? (title) => props.onRenameWidget?.(widget().id, title)
                     : undefined
                 }
                 onResize={(sz) => {
+                  const item = widget();
                   const prevWidgets = packedWidgets().map((w) => ({ ...w }));
                   const nextWidgets = packGrid(
                     prevWidgets.map((w) => (w.id === item.id ? { ...w, size: sz } : w)),
@@ -329,30 +348,30 @@ export function BentoGrid(props: BentoGridProps): JSX.Element {
                     props.onResizeWidget(item.id, sz),
                   );
                 }}
-                onSurfaceChange={(surface) => props.onSurfaceChange(item.id, surface)}
+                onSurfaceChange={(surface) => props.onSurfaceChange(widget().id, surface)}
                 onDensityChange={
                   props.onDensityChange
-                    ? (density) => props.onDensityChange?.(item.id, density)
+                    ? (density) => props.onDensityChange?.(widget().id, density)
                     : undefined
                 }
                 onDuplicate={
                   props.onDuplicateWidget
                     ? () => {
                         triggerReflowAnimation();
-                        props.onDuplicateWidget?.(item.id);
+                        props.onDuplicateWidget?.(widget().id);
                       }
                     : undefined
                 }
                 onRefreshWidget={
-                  props.onRefreshWidget ? () => props.onRefreshWidget?.(item.id) : undefined
+                  props.onRefreshWidget ? () => props.onRefreshWidget?.(widget().id) : undefined
                 }
                 onRemove={() => {
                   triggerReflowAnimation();
-                  props.onRemoveWidget(item.id);
+                  props.onRemoveWidget(widget().id);
                 }}
                 onShiftOrder={(delta) => {
                   triggerReflowAnimation();
-                  props.onShiftOrder(item.id, delta);
+                  props.onShiftOrder(widget().id, delta);
                 }}
                 onRetry={props.onRetry}
               />

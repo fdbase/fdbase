@@ -934,6 +934,7 @@ export function parseRelationLinks(raw: unknown): RelationLinkItem[] {
 export function computeTableAggregations(
   fields: TableField[],
   records: TableRecord[],
+  resolveValue?: (rec: TableRecord, field: TableField) => unknown,
 ): ColumnAggregationSummary[] {
   const summaries: ColumnAggregationSummary[] = [];
   for (const field of fields) {
@@ -941,7 +942,7 @@ export function computeTableAggregations(
       let sum = 0;
       let count = 0;
       for (const rec of records) {
-        const val = rec.cells[field.key];
+        const val = resolveValue ? resolveValue(rec, field) : rec.cells[field.key];
         if (typeof val === "number" && Number.isFinite(val)) {
           sum += val;
           count += 1;
@@ -964,7 +965,8 @@ export function computeTableAggregations(
     } else if (field.type === "boolean") {
       let checked = 0;
       for (const rec of records) {
-        if (Boolean(rec.cells[field.key])) checked += 1;
+        const val = resolveValue ? resolveValue(rec, field) : rec.cells[field.key];
+        if (Boolean(val)) checked += 1;
       }
       summaries.push({
         fieldKey: field.key,

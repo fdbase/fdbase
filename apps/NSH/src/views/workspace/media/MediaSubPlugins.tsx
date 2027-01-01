@@ -609,6 +609,7 @@ export interface AudioWaveformTranscriptViewProps {
   durationSec: number;
   peaks: readonly number[];
   segments: readonly AudioTranscriptSegment[];
+  initialSec?: number;
   slot?: MediaSlotMode;
   onSeek?: (seconds: number) => void;
 }
@@ -617,13 +618,34 @@ export function AudioWaveformTranscriptView(
   props: AudioWaveformTranscriptViewProps,
 ): JSX.Element {
   const isEn = () => resolvedLocale() === "en";
-  const currentSec = signal<number>(0);
+  const safeDuration = computed(() => Math.max(1, Math.round(props.durationSec)));
+  const initialPos = Math.max(
+    0,
+    Math.min(
+      Math.max(1, Math.round(props.durationSec)),
+      Math.round(props.initialSec ?? (props.segments[0]?.endSec ?? 0)),
+    ),
+  );
+  const currentSec = signal<number>(initialPos);
   const playing = signal<boolean>(false);
   const queryInput = signal<string>("");
   const queryCommitted = signal<string>("");
 
-  const safeDuration = computed(() => Math.max(1, Math.round(props.durationSec)));
   const mergedBlocks = computed(() => mergeAudioTranscriptSegments(props.segments));
+  const peakRange = computed(() => {
+    let min = Number.POSITIVE_INFINITY;
+    let max = Number.NEGATIVE_INFINITY;
+    for (const p of props.peaks) {
+      if (Number.isFinite(p)) {
+        if (p < min) min = p;
+        if (p > max) max = p;
+      }
+    }
+    if (!Number.isFinite(min) || !Number.isFinite(max) || max - min < 0.05) {
+      return { min: 0, span: 1 };
+    }
+    return { min, span: max - min };
+  });
   const visibleBlocks = computed(() => {
     const q = queryCommitted().trim().toLowerCase();
     if (!q) return mergedBlocks();
@@ -643,7 +665,7 @@ export function AudioWaveformTranscriptView(
     <View
       testID="media-audio-view"
       style={G2}
-      class="w-full rounded-[12px] border border-border bg-background p-3.5 gap-3 flex-col"
+      class="w-full rounded-[12px] border border-border bg-background p-3.5 pb-4 gap-3 flex-col"
     >
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-2">
@@ -664,17 +686,23 @@ export function AudioWaveformTranscriptView(
         </View>
       </View>
 
-      {/* Monochrome Geometric Waveform Bar Strip */}
+      {/* Monochrome Geometric Waveform Bar Strip (18%–95% dynamic height, crisp played contrast) */}
       <View
         testID="audio-waveform-bars"
-        class="h-[48px] w-full px-2 py-1.5 rounded-[8px] bg-surface flex-row items-center gap-1"
+        class="h-[56px] w-full px-2.5 py-1.5 rounded-[8px] bg-surface border border-border/60 flex-row items-center gap-1"
       >
         <Each of={props.peaks} key={(_, idx) => `pk-${idx}`}>
           {(peak, idx) => {
             const barSec = () =>
               Math.round(((idx() + 0.5) / Math.max(1, props.peaks.length)) * safeDuration());
-            const played = () => barSec() <= currentSec();
-            const heightPx = () => Math.max(6, Math.min(34, Math.round(peak() * 34)));
+            const played = () =>
+              barSec() <= currentSec() || (currentSec() === 0 && idx() === 0);
+            const heightPx = () => {
+              const raw = Number.isFinite(peak()) ? Math.max(0, Math.min(1, peak())) : 0.3;
+              const { min, span } = peakRange();
+              const norm = Math.max(0, Math.min(1, (raw - min) / span));
+              return Math.max(8, Math.min(42, Math.round(44 * (0.18 + norm * 0.77))));
+            };
             return (
               <Button
                 testID={`audio-wave-bar-${idx()}`}
@@ -684,8 +712,8 @@ export function AudioWaveformTranscriptView(
               >
                 <View
                   style={{ height: heightPx() }}
-                  class={`w-[3px] rounded-full ${
-                    played() ? "bg-foreground" : "bg-tint-strong"
+                  class={`w-[4px] rounded-full ${
+                    played() ? "bg-foreground" : "bg-ink-tertiary"
                   }`}
                 />
               </Button>
@@ -705,24 +733,32 @@ export function AudioWaveformTranscriptView(
       />
 
       {/* Merged Meeting Transcript Blocks */}
-      <Scroll class="max-h-[200px]" contentClass="gap-1.5">
+      <Scroll class="max-h-[200px]" contentClass="gap-2 pb-4">
         <Each of={visibleBlocks()} key={(block) => block.id}>
-          {(block) => (
-            <Button
-              testID={`audio-transcript-${block().id}`}
-              style={MOTION.hover}
-              class="w-full p-2.5 rounded-[8px] bg-surface hover:bg-tint-field flex-col items-start gap-1"
-              onPress={() => seekTo(block().startSec)}
-            >
-              <View class="w-full flex-row items-center justify-between gap-2">
-                <Text class="text-xs font-medium text-foreground">{block().speaker}</Text>
-                <Text class="text-xs text-ink-tertiary font-mono tabular-nums">
-                  {formatMediaTimestamp(block().startSec)}
-                </Text>
-              </View>
-              <Text class="text-xs text-ink-secondary leading-[18px]">{block().text}</Text>
-            </Button>
-          )}
+          {(block) => {
+            const isActiveBlock = () =>
+              currentSec() >= block().startSec && currentSec() <= block().endSec;
+            return (
+              <Button
+                testID={`audio-transcript-${block().id}`}
+                style={MOTION.hover}
+                class={`w-full px-3 pt-2.5 pb-3.5 rounded-[8px] border flex-col items-start gap-1 ${
+                  isActiveBlock()
+                    ? "bg-tint-field border-outline"
+                    : "bg-surface border-transparent hover:bg-tint-field"
+                }`}
+                onPress={() => seekTo(block().startSec)}
+              >
+                <View class="w-full flex-row items-center justify-between gap-2">
+                  <Text class="text-xs font-medium text-foreground">{block().speaker}</Text>
+                  <Text class="text-xs text-ink-tertiary font-mono tabular-nums">
+                    {formatMediaTimestamp(block().startSec)}
+                  </Text>
+                </View>
+                <Text class="text-xs text-ink-secondary leading-[18px]">{block().text}</Text>
+              </Button>
+            );
+          }}
         </Each>
       </Scroll>
     </View>

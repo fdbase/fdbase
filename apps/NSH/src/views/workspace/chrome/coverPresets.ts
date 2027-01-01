@@ -90,8 +90,8 @@ export const COVER_IMAGE_PRESETS: readonly CoverImagePreset[] = [
     assetPath: "assets/covers/cover-silk.jpg",
     asset: coverSilk,
     labelKey: "coverPresetSilk",
-    fallbackColor: "#DDD5CB",
-    themeHint: "light",
+    fallbackColor: "#1B2130",
+    themeHint: "dark",
   },
 ] as const;
 
