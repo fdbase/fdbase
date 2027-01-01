@@ -1,11 +1,11 @@
 /**
  * AppearanceSettingsPane & DiagnosticsSettingsPane —
  * Codync-aligned compact grouped rows with smooth NSH motion:
- * - General & Appearance: Appearance (`System` | `Light` | `Dark`) + extensible Language selector
- * - Typography: Full runtime-adjustable UI/Mono font family, UI/Code/Terminal font sizes,
- *   variable-font body & heading weights (300–700 in 50-step increments), line-height density,
- *   live bilingual preview strip, and Reset control
- * - Diagnostics: real `nativeBridge.desktopSnapshot()` + `diagnosticsPreferences()` status & copy
+ * - General & Appearance: Appearance (`System` | `Light` | `Dark`), Language selector,
+ *   full runtime Typography controls & live bilingual preview strip
+ * - Diagnostics (`ZC-22`): `diagnosticsPreferencesPatch` (air-gapped `offlineMode`,
+ *   telemetry & crash toggles), `installId` reset, pending redacted crash report review
+ *   (submit with optional note / dismiss), and redacted desktop snapshot view & copy
  */
 import { cleanup, Clipboard, type JSX, signal, Text, View } from "nsh";
 import type { SelectItem } from "nsh/base";
@@ -34,6 +34,8 @@ import type {
   AppearanceMode,
   DesktopSnapshot,
   DiagnosticsPreferences,
+  DiagnosticsPreferencesPatch,
+  PendingCrashReport,
 } from "../../lib/types";
 import {
   CODE_FONT_SIZE_MAX,
@@ -55,8 +57,9 @@ import {
   type UiFontPreset,
 } from "../../lib/typography";
 import {
+  ToneBadge,
   ToneButton,
-  ToneDialog,
+  ToneInput,
   ToneSegmented,
   type ToneSegmentedItem,
   ToneSlider,
@@ -65,8 +68,7 @@ import {
 import { animateAgentLayout, G2 } from "../agent/motionPresets";
 import { StyledSelect } from "../workspace/StyledSelect";
 import { UpdaterSection } from "./UpdaterSection";
-import { type PendingCrashReport, settingsApiCompat } from "./settingsApiCompat";
-import { st } from "./settingsI18n";
+import { settingsHighlightAnchor } from "./settingsSearchIndex";
 
 function weightLabel(weight: number): string {
   const key = `settings.typography.weight.${weight}` as MessageKey;
@@ -125,7 +127,10 @@ export function AppearanceSettingsPane(): JSX.Element {
     <View class="gap-5">
       <Text class="text-2xl font-semibold text-foreground">{t("settings.nav.appearance")}</Text>
 
-      <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
+      <View
+        style={G2}
+        class={`rounded-[16px] bg-surface overflow-hidden ${settingsHighlightAnchor() === "appearance-theme" ? "outline-2 outline-ring" : ""}`}
+      >
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
           <Text class="text-sm font-medium text-foreground">{t("settings.appearance.label")}</Text>
           <ToneSegmented
@@ -364,14 +369,14 @@ export function DiagnosticsSettingsPane(): JSX.Element {
   const snapshotData = signal<DesktopSnapshot | null>(null);
   const diagPrefs = signal<DiagnosticsPreferences | null>(null);
   const pendingCrashes = signal<PendingCrashReport[]>([]);
+  const crashNotes = signal<Record<string, string>>({});
+  const busyCrashId = signal<string | null>(null);
+  const patchingPrefs = signal(false);
+  const resettingInstallId = signal(false);
   const snapshotError = signal<string | null>(null);
   const loadingSnapshot = signal<boolean>(false);
   const snapshotPreview = signal<string | null>(null);
   const copied = signal<boolean>(false);
-  const updatingPref = signal<boolean>(false);
-  const resetIdDialogOpen = signal<boolean>(false);
-  const resettingId = signal<boolean>(false);
-  const busyCrashId = signal<string | null>(null);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
   cleanup(() => {
@@ -422,11 +427,11 @@ export function DiagnosticsSettingsPane(): JSX.Element {
       const [snap, prefs, crashes] = await Promise.all([
         nativeBridge.desktopSnapshot(activeServerId()),
         nativeBridge.diagnosticsPreferences().catch(() => null),
-        settingsApiCompat.diagnosticsCrashReportsList().catch(() => [] as PendingCrashReport[]),
+        nativeBridge.diagnosticsPendingCrashes().catch((): PendingCrashReport[] => []),
       ]);
       snapshotData.set(snap);
       if (prefs) diagPrefs.set(prefs);
-      pendingCrashes.set(crashes);
+      pendingCrashes.set(Array.isArray(crashes) ? crashes : []);
       return snap;
     } catch (err) {
       const msg = err instanceof Error ? err.message : t("settings.diag.snapshotFailed");
@@ -439,55 +444,78 @@ export function DiagnosticsSettingsPane(): JSX.Element {
 
   void loadDiagnostics();
 
-  const handlePatchDiagPref = async (
-    patch: Partial<Pick<DiagnosticsPreferences, "offlineMode" | "crashReportingEnabled" | "telemetryEnabled">>,
-  ) => {
-    updatingPref.set(true);
+  const patchDiagnosticsPrefs = async (patch: DiagnosticsPreferencesPatch) => {
+    patchingPrefs.set(true);
     try {
-      const updated = await settingsApiCompat.diagnosticsPreferencesPatch(patch);
-      if (updated) {
-        diagPrefs.set(updated);
-      } else {
-        diagPrefs.update((prev) => ({
-          crashReportingEnabled: prev?.crashReportingEnabled ?? false,
-          telemetryEnabled: prev?.telemetryEnabled ?? false,
-          offlineMode: prev?.offlineMode ?? false,
-          installId: prev?.installId ?? "",
-          ingestUrl: prev?.ingestUrl ?? "",
-          lastTelemetrySentAt: prev?.lastTelemetrySentAt,
-          ...patch,
-        }));
-      }
-      pushToast({ title: st("diag.prefsUpdated"), severity: "success" });
+      const updated = await nativeBridge.diagnosticsPreferencesPatch(patch);
+      diagPrefs.set(updated);
+    } catch (err) {
+      pushToast({
+        title: t("common.updateFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
     } finally {
-      updatingPref.set(false);
+      patchingPrefs.set(false);
     }
   };
 
-  const handleConfirmResetInstallId = async () => {
-    resettingId.set(true);
+  const handleResetInstallId = async () => {
+    resettingInstallId.set(true);
     try {
-      const updated = await settingsApiCompat.diagnosticsResetInstallId();
-      if (updated) {
-        diagPrefs.set(updated);
-      }
-      resetIdDialogOpen.set(false);
-      pushToast({ title: st("diag.resetInstallIdDone"), severity: "success" });
+      const updated = await nativeBridge.diagnosticsResetInstallId();
+      diagPrefs.set(updated);
+      pushToast({ title: t("settings.diag.installIdResetToast"), severity: "success" });
+    } catch (err) {
+      pushToast({
+        title: t("common.updateFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
     } finally {
-      resettingId.set(false);
+      resettingInstallId.set(false);
     }
   };
 
-  const handleCrashAction = async (id: string, action: "submit" | "dismiss") => {
-    busyCrashId.set(id);
+  const handleSubmitCrash = async (crash: PendingCrashReport) => {
+    busyCrashId.set(crash.crashId);
     try {
-      if (action === "submit") {
-        await settingsApiCompat.diagnosticsCrashReportSubmit(id);
-        pushToast({ title: st("diag.crashSubmitted"), severity: "success" });
-      } else {
-        await settingsApiCompat.diagnosticsCrashReportDismiss(id);
-      }
-      pendingCrashes.update((list) => list.filter((c) => c.id !== id));
+      const note = (crashNotes()[crash.crashId] ?? "").trim();
+      const res = await nativeBridge.diagnosticsSubmitCrash(crash.crashId, {
+        userNote: note || null,
+      });
+      animateAgentLayout(160);
+      pendingCrashes.update((list) => list.filter((c) => c.crashId !== crash.crashId));
+      pushToast({
+        title: t("settings.diag.crashSubmittedToast", {
+          ticket: res.ticketCode ?? crash.crashId.slice(0, 8),
+        }),
+        severity: "success",
+      });
+    } catch (err) {
+      pushToast({
+        title: t("common.updateFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
+    } finally {
+      busyCrashId.set(null);
+    }
+  };
+
+  const handleDismissCrash = async (crashId: string) => {
+    busyCrashId.set(crashId);
+    try {
+      await nativeBridge.diagnosticsDismissCrash(crashId);
+      animateAgentLayout(160);
+      pendingCrashes.update((list) => list.filter((c) => c.crashId !== crashId));
+      pushToast({ title: t("settings.diag.crashDismissedToast"), severity: "neutral" });
+    } catch (err) {
+      pushToast({
+        title: t("common.updateFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
     } finally {
       busyCrashId.set(null);
     }
@@ -532,10 +560,13 @@ export function DiagnosticsSettingsPane(): JSX.Element {
     }, 1800);
   };
 
+  const isOffline = () => Boolean(diagPrefs()?.offlineMode);
+
   return (
-    <View class="gap-5">
+    <View testID="diagnostics-settings-pane" class="gap-5">
       <Text class="text-2xl font-semibold text-foreground">{t("settings.diag.title")}</Text>
 
+      {/* Runtime & Snapshot Card */}
       <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
         <View class="min-h-[48px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
           <Text class="text-sm font-medium text-foreground">{t("settings.diag.appVersion")}</Text>
@@ -562,16 +593,6 @@ export function DiagnosticsSettingsPane(): JSX.Element {
           <Text class="text-sm font-medium text-foreground">{t("settings.diag.localPg")}</Text>
           <Text class="text-sm text-ink-secondary">{localServerStatus().phase}</Text>
         </View>
-        <If when={diagPrefs() !== null}>
-          <View class="min-h-[48px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-            <Text class="text-sm font-medium text-foreground">{t("settings.diag.telemetry")}</Text>
-            <Text class="text-xs text-ink-secondary">
-              {diagPrefs()?.crashReportingEnabled
-                ? t("settings.diag.crashReportingEnabled")
-                : t("settings.diag.crashReportingDisabled")}
-            </Text>
-          </View>
-        </If>
         <View class="min-h-[48px] px-4 py-3 flex-row items-center justify-between gap-4">
           <Text class="text-sm font-medium text-foreground">{t("settings.diag.snapshot")}</Text>
           <View class="flex-row items-center gap-1.5">
@@ -596,93 +617,145 @@ export function DiagnosticsSettingsPane(): JSX.Element {
         </View>
       </View>
 
-      {/* ZC-22: Air-Gap Offline Mode, Telemetry, Crash Reporting & Install ID Reset */}
-      <View style={G2} testID="diag-privacy-card" class="rounded-[16px] bg-surface overflow-hidden">
+      {/* Air-Gap, Telemetry & Install ID Controls (`ZC-22`) */}
+      <View
+        style={G2}
+        testID="diag-prefs-card"
+        class={`rounded-[16px] bg-surface overflow-hidden ${settingsHighlightAnchor() === "diagnostics-prefs" ? "outline-2 outline-ring" : ""}`}
+      >
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-          <View class="flex-1 min-w-0 gap-0.5">
-            <Text class="text-sm font-medium text-foreground">{st("diag.offlineMode")}</Text>
-            <Text class="text-xs text-ink-tertiary">{st("diag.offlineModeHint")}</Text>
-          </View>
+          <Text class="text-sm font-medium text-foreground flex-1">
+            {t("settings.diag.offlineMode")}
+          </Text>
           <ToneSwitch
-            checked={Boolean(diagPrefs()?.offlineMode)}
-            disabled={updatingPref()}
-            testID="diag-offline-mode-switch"
-            accessibilityLabel={st("diag.offlineMode")}
-            onChange={(checked) => void handlePatchDiagPref({ offlineMode: checked })}
+            size="sm"
+            checked={isOffline()}
+            disabled={patchingPrefs()}
+            accessibilityLabel={t("settings.diag.offlineMode")}
+            testID="diag-offline-switch"
+            onChange={(checked) =>
+              void patchDiagnosticsPrefs({
+                offlineMode: checked,
+                ...(checked ? { telemetryEnabled: false, crashReportingEnabled: false } : {}),
+              })
+            }
           />
         </View>
-        <View class="min-h-[48px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-          <Text class="text-sm font-medium text-foreground">{st("diag.crashReporting")}</Text>
+
+        <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
+          <Text class="text-sm font-medium text-foreground flex-1">
+            {t("settings.diag.telemetryToggle")}
+          </Text>
           <ToneSwitch
-            checked={Boolean(diagPrefs()?.crashReportingEnabled) && !diagPrefs()?.offlineMode}
-            disabled={updatingPref() || Boolean(diagPrefs()?.offlineMode)}
-            testID="diag-crash-reporting-switch"
-            accessibilityLabel={st("diag.crashReporting")}
-            onChange={(checked) => void handlePatchDiagPref({ crashReportingEnabled: checked })}
-          />
-        </View>
-        <View class="min-h-[48px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-          <Text class="text-sm font-medium text-foreground">{st("diag.telemetryToggle")}</Text>
-          <ToneSwitch
-            checked={Boolean(diagPrefs()?.telemetryEnabled) && !diagPrefs()?.offlineMode}
-            disabled={updatingPref() || Boolean(diagPrefs()?.offlineMode)}
+            size="sm"
+            checked={Boolean(diagPrefs()?.telemetryEnabled) && !isOffline()}
+            disabled={patchingPrefs() || isOffline()}
+            accessibilityLabel={t("settings.diag.telemetryToggle")}
             testID="diag-telemetry-switch"
-            accessibilityLabel={st("diag.telemetryToggle")}
-            onChange={(checked) => void handlePatchDiagPref({ telemetryEnabled: checked })}
+            onChange={(checked) => void patchDiagnosticsPrefs({ telemetryEnabled: checked })}
           />
         </View>
-        <View class="min-h-[48px] px-4 py-3 flex-row items-center justify-between gap-4">
+
+        <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
+          <Text class="text-sm font-medium text-foreground flex-1">
+            {t("settings.diag.crashToggle")}
+          </Text>
+          <ToneSwitch
+            size="sm"
+            checked={Boolean(diagPrefs()?.crashReportingEnabled) && !isOffline()}
+            disabled={patchingPrefs() || isOffline()}
+            accessibilityLabel={t("settings.diag.crashToggle")}
+            testID="diag-crash-switch"
+            onChange={(checked) => void patchDiagnosticsPrefs({ crashReportingEnabled: checked })}
+          />
+        </View>
+
+        <View class="min-h-[52px] px-4 py-3 flex-row items-center justify-between gap-4">
           <View class="flex-1 min-w-0 gap-0.5">
-            <Text class="text-sm font-medium text-foreground">{st("diag.installId")}</Text>
-            <Text class="text-xs font-mono text-ink-tertiary truncate" testID="diag-install-id-value">
-              {diagPrefs()?.installId || "—"}
+            <Text class="text-sm font-medium text-foreground">
+              {t("settings.diag.installIdLabel")}
+            </Text>
+            <Text
+              testID="diag-install-id"
+              class="text-xs font-mono text-ink-tertiary tabular-nums truncate"
+            >
+              {diagPrefs()?.installId ?? "—"}
             </Text>
           </View>
           <ToneButton
-            variant="ghost"
+            variant="secondary"
             size="sm"
-            label={st("diag.resetInstallId")}
+            label={t("settings.diag.resetInstallId")}
+            busy={resettingInstallId()}
             testID="diag-reset-install-id-btn"
-            onPress={() => resetIdDialogOpen.set(true)}
+            onPress={() => void handleResetInstallId()}
           />
         </View>
       </View>
 
-      <If when={pendingCrashes().length > 0}>
-        <View style={G2} testID="diag-pending-crashes" class="rounded-[16px] bg-surface overflow-hidden">
-          <View class="px-4 py-2.5 border-b border-border">
-            <Text class="text-xs font-medium text-ink-secondary">{st("diag.pendingCrashes")}</Text>
+      {/* Pending Redacted Crash Reports (`ZC-22`) */}
+      <View class="gap-2">
+        <Text class="text-xs font-medium text-ink-tertiary px-1">
+          {t("settings.diag.pendingCrashesTitle")}
+        </Text>
+        <If
+          when={pendingCrashes().length > 0}
+          else={
+            <View style={G2} class="rounded-[16px] bg-surface px-4 py-4">
+              <Text class="text-xs text-ink-tertiary">{t("settings.diag.pendingCrashesEmpty")}</Text>
+            </View>
+          }
+        >
+          <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
+            <Each of={pendingCrashes()} key={(c) => c.crashId}>
+              {(crash, idx) => (
+                <View
+                  testID={`diag-crash-row-${crash().crashId}`}
+                  class={`px-4 py-3 gap-2 ${idx() < pendingCrashes().length - 1 ? "border-b border-border" : ""}`}
+                >
+                  <View class="flex-row items-center justify-between gap-2">
+                    <View class="flex-row items-center gap-2 min-w-0">
+                      <ToneBadge label={crash().source} tone="warning" />
+                      <Text class="text-xs font-mono text-ink-secondary tabular-nums">
+                        {`${crash().appVersion} · ${crash().os}/${crash().arch}`}
+                      </Text>
+                    </View>
+                    <Text class="text-xs text-ink-tertiary tabular-nums">{crash().occurredAt}</Text>
+                  </View>
+                  <Text class="text-xs font-mono text-foreground">{crash().message}</Text>
+                  <ToneInput
+                    value={crashNotes()[crash().crashId] ?? ""}
+                    placeholder={t("settings.diag.crashNotePlaceholder")}
+                    testID={`diag-crash-note-${crash().crashId}`}
+                    onChange={(v) =>
+                      crashNotes.update((prev) => ({ ...prev, [crash().crashId]: v }))
+                    }
+                  />
+                  <View class="flex-row items-center justify-end gap-1.5">
+                    <ToneButton
+                      variant="ghost"
+                      size="sm"
+                      label={t("settings.diag.dismissCrash")}
+                      busy={busyCrashId() === crash().crashId}
+                      testID={`diag-crash-dismiss-${crash().crashId}`}
+                      onPress={() => void handleDismissCrash(crash().crashId)}
+                    />
+                    <ToneButton
+                      variant="secondary"
+                      size="sm"
+                      label={t("settings.diag.submitCrash")}
+                      disabled={isOffline()}
+                      busy={busyCrashId() === crash().crashId}
+                      testID={`diag-crash-submit-${crash().crashId}`}
+                      onPress={() => void handleSubmitCrash(crash())}
+                    />
+                  </View>
+                </View>
+              )}
+            </Each>
           </View>
-          <Each of={pendingCrashes()} key={(c) => c.id}>
-            {(item, idx) => (
-              <View
-                class={`px-4 py-2.5 flex-row items-center justify-between gap-3 ${idx() > 0 ? "border-t border-border" : ""}`}
-              >
-                <View class="flex-1 min-w-0 gap-0.5">
-                  <Text class="text-xs font-medium text-foreground truncate">{item().summary}</Text>
-                  <Text class="text-xs font-mono text-ink-tertiary tabular-nums">{item().created_at}</Text>
-                </View>
-                <View class="flex-row items-center gap-1.5 shrink-0">
-                  <ToneButton
-                    variant="secondary"
-                    size="sm"
-                    label={st("diag.submitCrash")}
-                    disabled={Boolean(diagPrefs()?.offlineMode) || busyCrashId() === item().id}
-                    onPress={() => void handleCrashAction(item().id, "submit")}
-                  />
-                  <ToneButton
-                    variant="ghost"
-                    size="sm"
-                    label={st("diag.dismissCrash")}
-                    disabled={busyCrashId() === item().id}
-                    onPress={() => void handleCrashAction(item().id, "dismiss")}
-                  />
-                </View>
-              </View>
-            )}
-          </Each>
-        </View>
-      </If>
+        </If>
+      </View>
 
       <If when={Boolean(snapshotError())}>
         <View style={G2} class="rounded-[14px] bg-surface px-4 py-3">
@@ -697,33 +770,6 @@ export function DiagnosticsSettingsPane(): JSX.Element {
       </If>
 
       <UpdaterSection />
-
-      <If when={resetIdDialogOpen()}>
-        <ToneDialog
-          open={resetIdDialogOpen()}
-          role="alertdialog"
-          title={st("diag.resetInstallIdTitle")}
-          description={st("diag.resetInstallIdDesc")}
-          onClose={() => resetIdDialogOpen.set(false)}
-          footer={
-            <>
-              <ToneButton
-                variant="ghost"
-                label={t("common.cancel")}
-                disabled={resettingId()}
-                onPress={() => resetIdDialogOpen.set(false)}
-              />
-              <ToneButton
-                variant="danger"
-                label={st("diag.resetInstallId")}
-                busy={resettingId()}
-                testID="diag-reset-install-id-confirm"
-                onPress={() => void handleConfirmResetInstallId()}
-              />
-            </>
-          }
-        />
-      </If>
     </View>
   );
 }

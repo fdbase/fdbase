@@ -777,8 +777,16 @@ mod tests {
             ProviderKind::OpenaiCompatible
         );
         assert_eq!(
+            "openai_responses".parse::<ProviderKind>()?,
+            ProviderKind::OpenaiResponses
+        );
+        assert_eq!(
             serde_json::to_string(&ProviderKind::OpenaiCompatible)?,
             "\"openai_compatible\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ProviderKind::OpenaiResponses)?,
+            "\"openai_responses\""
         );
         assert_eq!(
             "critical".parse::<ApprovalRiskLevel>()?,

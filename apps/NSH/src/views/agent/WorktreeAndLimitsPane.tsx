@@ -1,15 +1,34 @@
 /**
- * WorktreeInspectorPane — Real Git Worktree list/create/switch/open-in-terminal/remove
- * with native folder selection and ToneDialog confirmation.
+ * WorktreeInspectorPane — Real Git Worktree lifecycle management (ZC-24):
+ * - Create with `carryChanges` toggle & `.worktreeinclude` copy
+ * - `worktreeAudit` disk usage & orphan/prunable health badges
+ * - One-click `worktreeCleanupOrphans` & occupied worktree removal guard
+ * - Preserves `usageLimits` & `fallbackProfiles` status cards.
  */
-import { type JSX, Scroll, signal, Text, View } from "nsh";
+import { computed, type JSX, Scroll, signal, Text, View } from "nsh";
 import { FileDialog } from "nsh/desktop";
 import { t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
-import { EngineIcon, ToneBadge, ToneButton, ToneDialog, ToneEmpty, ToneInput } from "../../ui";
+import type { FallbackProfile, UsageLimitInfo, WorktreeInfo } from "../../lib/types";
+import {
+  EngineIcon,
+  ToneBadge,
+  ToneButton,
+  ToneDialog,
+  ToneEmpty,
+  ToneInput,
+  ToneSwitch,
+} from "../../ui";
 import type { AgentWorkbenchStore } from "./agentState";
 import { G2 } from "./motionPresets";
-import type { FallbackProfile, UsageLimitInfo, WorktreeInfo } from "../../lib/types";
+
+function formatDiskBytes(bytes?: number | null): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
 
 function formatUsageDisplay(usage: UsageLimitInfo): string {
   const used =
@@ -60,7 +79,18 @@ export interface WorktreeInspectorPaneProps {
 export function WorktreeInspectorPane(props: WorktreeInspectorPaneProps): JSX.Element {
   const repoInput = signal(props.store.repoRoot());
   const newThreadId = signal("");
+  const carryChanges = signal(false);
   const cleanupTarget = signal<WorktreeInfo | null>(null);
+
+  const auditByThread = computed(() => {
+    const map = new Map<string, { status: string; diskBytes: number }>();
+    const report = props.store.worktreeAudit();
+    if (!report) return map;
+    for (const entry of report.entries) {
+      map.set(entry.threadId, { status: entry.status, diskBytes: entry.diskBytes });
+    }
+    return map;
+  });
 
   const pickRepoFolder = async () => {
     try {
@@ -69,7 +99,11 @@ export function WorktreeInspectorPane(props: WorktreeInspectorPaneProps): JSX.El
         await nativeBridge.trustGrant(picked, "standard").catch(() => undefined);
         repoInput.set(picked);
         props.store.repoRoot.set(picked);
-        await Promise.all([props.store.loadWorktrees(), props.store.loadDiff(null, null)]);
+        await Promise.all([
+          props.store.loadWorktrees(),
+          props.store.auditWorktrees(),
+          props.store.loadDiff(null, null),
+        ]);
       }
     } catch {
       // ignore cancelled or unavailable dialog
@@ -81,14 +115,14 @@ export function WorktreeInspectorPane(props: WorktreeInspectorPaneProps): JSX.El
     if (!id) return;
     const root = repoInput().trim();
     if (root) props.store.repoRoot.set(root);
-    await props.store.createWorktree(id);
+    await props.store.createWorktree(id, undefined, carryChanges());
     newThreadId.set("");
   };
 
   return (
     <View class="flex-1 bg-background flex-col min-h-0">
       <Scroll class="flex-1" contentClass="p-3 gap-3">
-        <View style={G2} class="rounded-[16px] bg-surface p-3 gap-2.5">
+        <View style={G2} class="rounded-lg bg-surface p-3 gap-2.5">
           <View class="flex-row items-end gap-1.5">
             <ToneInput
               label={t("agent.worktree.repoDir")}
@@ -100,6 +134,7 @@ export function WorktreeInspectorPane(props: WorktreeInspectorPaneProps): JSX.El
               onCommittedChange={(v) => {
                 props.store.repoRoot.set(v.trim());
                 void props.store.loadWorktrees();
+                void props.store.auditWorktrees();
               }}
             />
             <ToneButton
@@ -128,66 +163,147 @@ export function WorktreeInspectorPane(props: WorktreeInspectorPaneProps): JSX.El
               onPress={() => void handleCreate()}
             />
           </View>
+
+          <View class="flex-row items-center justify-between gap-2 pt-0.5">
+            <Text class="text-xs text-ink-secondary">{t("agent.worktree.carryChanges")}</Text>
+            <ToneSwitch
+              checked={carryChanges()}
+              accessibilityLabel={t("agent.worktree.carryChanges")}
+              testID="worktree-carry-changes-switch"
+              onChange={(v) => carryChanges.set(v)}
+            />
+          </View>
         </View>
+
+        {/* Audit & Orphan Cleanup Bar (ZC-24) */}
+        <If when={Boolean(props.store.repoRoot().trim())}>
+          <View
+            testID="worktree-audit-card"
+            style={G2}
+            class="rounded-lg bg-surface p-3 gap-2"
+          >
+            <View class="flex-row items-center justify-between gap-2 flex-wrap">
+              <View class="flex-row items-center gap-2">
+                <Text class="text-xs font-medium text-ink-secondary">
+                  {t("agent.worktree.audit")}
+                </Text>
+                <If when={Boolean(props.store.worktreeAudit())}>
+                  <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
+                    {t("agent.worktree.diskUsage", {
+                      size: formatDiskBytes(props.store.worktreeAudit()?.managedDiskBytes ?? 0),
+                    })}
+                  </Text>
+                </If>
+              </View>
+              <View class="flex-row items-center gap-1.5">
+                <ToneButton
+                  variant="ghost"
+                  size="sm"
+                  label={t("common.refresh")}
+                  busy={props.store.loadingWorktreeAudit()}
+                  testID="worktree-audit-refresh-btn"
+                  onPress={() => void props.store.auditWorktrees()}
+                />
+                <If
+                  when={
+                    (props.store.worktreeAudit()?.orphanCount ?? 0) > 0 ||
+                    (props.store.worktreeAudit()?.prunableCount ?? 0) > 0
+                  }
+                >
+                  <ToneButton
+                    variant="secondary"
+                    size="sm"
+                    label={t("agent.worktree.cleanupOrphans")}
+                    testID="worktree-cleanup-orphans-btn"
+                    onPress={() => void props.store.cleanupOrphanWorktrees()}
+                  />
+                </If>
+              </View>
+            </View>
+          </View>
+        </If>
 
         <If
           when={props.store.worktrees().length > 0}
           else={<ToneEmpty title={t("agent.worktree.empty")} />}
         >
-          <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
+          <View style={G2} class="rounded-lg bg-surface overflow-hidden">
             <Each of={props.store.worktrees()} key={(wt) => wt.threadId}>
-              {(wt, idx) => (
-                <View
-                  class={`px-3 py-2.5 gap-2 ${idx() < props.store.worktrees().length - 1 ? "border-b border-border" : ""}`}
-                >
-                  <View class="flex-row items-center justify-between gap-2">
-                    <View class="flex-1 min-w-0 gap-0.5">
-                      <Text class="text-sm font-medium text-foreground truncate">
-                        {wt().branch}
-                      </Text>
-                      <Text class="text-xs font-mono text-ink-tertiary truncate">
-                        {wt().worktreePath}
-                      </Text>
+              {(wt, idx) => {
+                const auditMeta = () => auditByThread().get(wt().threadId);
+                return (
+                  <View
+                    class={`px-3 py-2.5 gap-2 ${
+                      idx() < props.store.worktrees().length - 1 ? "border-b border-border" : ""
+                    }`}
+                  >
+                    <View class="flex-row items-center justify-between gap-2">
+                      <View class="flex-1 min-w-0 gap-0.5">
+                        <Text class="text-sm font-medium text-foreground truncate">
+                          {wt().branch}
+                        </Text>
+                        <Text class="text-xs font-mono text-ink-tertiary truncate">
+                          {wt().worktreePath}
+                        </Text>
+                      </View>
+                      <View class="flex-row items-center gap-1.5 shrink-0">
+                        <If when={Boolean(auditMeta()?.diskBytes)}>
+                          <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
+                            {formatDiskBytes(auditMeta()?.diskBytes)}
+                          </Text>
+                        </If>
+                        <If when={auditMeta()?.status === "orphan_leftover"}>
+                          <ToneBadge label={t("agent.worktree.orphanBadge")} tone="danger" />
+                        </If>
+                        <If when={auditMeta()?.status === "prunable" || Boolean(wt().prunable)}>
+                          <ToneBadge label={t("agent.worktree.prunableBadge")} tone="warning" />
+                        </If>
+                        <If when={Boolean(wt().dirty)}>
+                          <ToneBadge label={t("agent.worktree.dirty")} tone="warning" />
+                        </If>
+                      </View>
                     </View>
-                    <If when={Boolean(wt().dirty)}>
-                      <ToneBadge label={t("agent.worktree.dirty")} tone="warning" />
-                    </If>
+                    <View class="flex-row items-center justify-end gap-1.5 flex-wrap">
+                      <ToneButton
+                        variant="secondary"
+                        size="sm"
+                        label={t("agent.worktree.viewDiff")}
+                        onPress={() => {
+                          void props.store.loadDiff(wt().threadId, null);
+                          props.onOpenDiff?.();
+                        }}
+                      />
+                      <ToneButton
+                        variant="secondary"
+                        size="sm"
+                        label={t("agent.worktree.openTerminal")}
+                        testID={`worktree-open-term-${wt().threadId}`}
+                        onPress={() => {
+                          props.store.openWorktreeInTerminal(wt().worktreePath);
+                          props.onOpenTerminal?.(wt().worktreePath);
+                        }}
+                      />
+                      <ToneButton
+                        variant="ghost"
+                        size="sm"
+                        label={t("common.remove")}
+                        testID={`worktree-remove-${wt().threadId}`}
+                        onPress={() => cleanupTarget.set(wt())}
+                      />
+                    </View>
                   </View>
-                  <View class="flex-row items-center justify-end gap-1.5">
-                    <ToneButton
-                      variant="secondary"
-                      size="sm"
-                      label={t("agent.worktree.viewDiff")}
-                      onPress={() => {
-                        void props.store.loadDiff(wt().threadId, null);
-                        props.onOpenDiff?.();
-                      }}
-                    />
-                    <ToneButton
-                      variant="secondary"
-                      size="sm"
-                      label={t("agent.worktree.openTerminal")}
-                      testID={`worktree-open-term-${wt().threadId}`}
-                      onPress={() => {
-                        props.store.openWorktreeInTerminal(wt().worktreePath);
-                        props.onOpenTerminal?.(wt().worktreePath);
-                      }}
-                    />
-                    <ToneButton
-                      variant="ghost"
-                      size="sm"
-                      label={t("common.remove")}
-                      onPress={() => cleanupTarget.set(wt())}
-                    />
-                  </View>
-                </View>
-              )}
+                );
+              }}
             </Each>
           </View>
         </If>
 
         <If when={props.store.usageLimits().length > 0}>
-          <View testID="worktree-usage-limits-card" style={G2} class="rounded-[16px] bg-surface p-3 gap-2">
+          <View
+            testID="worktree-usage-limits-card"
+            style={G2}
+            class="rounded-lg bg-surface p-3 gap-2"
+          >
             <Text class="text-xs font-medium text-ink-secondary">{t("agent.worktree.quota")}</Text>
             <Each
               of={props.store.usageLimits()}
@@ -217,8 +333,14 @@ export function WorktreeInspectorPane(props: WorktreeInspectorPaneProps): JSX.El
         </If>
 
         <If when={props.store.fallbackProfiles().length > 0}>
-          <View testID="worktree-fallback-card" style={G2} class="rounded-[16px] bg-surface p-3 gap-2">
-            <Text class="text-xs font-medium text-ink-secondary">{t("agent.worktree.fallback")}</Text>
+          <View
+            testID="worktree-fallback-card"
+            style={G2}
+            class="rounded-lg bg-surface p-3 gap-2"
+          >
+            <Text class="text-xs font-medium text-ink-secondary">
+              {t("agent.worktree.fallback")}
+            </Text>
             <Each of={props.store.fallbackProfiles()} key={(p) => p.id}>
               {(profile) => {
                 const badge = () => resolveFallbackStatus(profile());
@@ -262,7 +384,11 @@ export function WorktreeInspectorPane(props: WorktreeInspectorPaneProps): JSX.El
         onClose={() => cleanupTarget.set(null)}
         footer={
           <>
-            <ToneButton variant="ghost" label={t("common.cancel")} onPress={() => cleanupTarget.set(null)} />
+            <ToneButton
+              variant="ghost"
+              label={t("common.cancel")}
+              onPress={() => cleanupTarget.set(null)}
+            />
             <ToneButton
               variant="danger"
               label={t("agent.worktree.confirmRemove")}

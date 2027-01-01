@@ -10,7 +10,7 @@ use fdbase_platform::memory::compaction::{
 use fdbase_proto::dto::approvals::{ApprovalSummary, CreateApprovalRequest};
 use fdbase_proto::dto::chat::{
     ChatStreamEvent, ConversationSummary, CreateConversationRequest, MessageView,
-    SendMessageRequest, TruncateMessagesResponse, UpdateConversationRequest,
+    SendMessageRequest, UpdateConversationRequest,
 };
 use fdbase_proto::dto::events::{AttentionDot, SystemEvent};
 use fdbase_proto::dto::ext::ToolExecutionOutput;
@@ -304,67 +304,6 @@ impl ChatService {
         self.repo
             .list_messages(principal.org_id, conversation_id, effective_limit, before)
             .await
-    }
-
-    /// Fetches a single message inside a conversation scoped to `principal.org_id`.
-    pub async fn get_message(
-        &self,
-        principal: &Principal,
-        conversation_id: ConversationId,
-        message_id: MessageId,
-    ) -> Result<MessageView, AppError> {
-        let _ = self.get_conversation(principal, conversation_id).await?;
-        self.repo
-            .get_message_in_conversation(principal.org_id, conversation_id, message_id)
-            .await
-    }
-
-    /// Returns the most recent user message in a conversation, if any.
-    pub async fn latest_user_message(
-        &self,
-        principal: &Principal,
-        conversation_id: ConversationId,
-    ) -> Result<Option<MessageView>, AppError> {
-        let _ = self.get_conversation(principal, conversation_id).await?;
-        self.repo
-            .find_last_user_message(principal.org_id, conversation_id)
-            .await
-    }
-
-    /// Safely truncates conversation history starting from `message_id`.
-    pub async fn truncate_history(
-        &self,
-        principal: &Principal,
-        conversation_id: ConversationId,
-        message_id: MessageId,
-        include_target: bool,
-    ) -> Result<TruncateMessagesResponse, AppError> {
-        let _ = self.get_conversation(principal, conversation_id).await?;
-        let anchor = self
-            .repo
-            .get_message_in_conversation(principal.org_id, conversation_id, message_id)
-            .await?;
-        let deleted_count = self
-            .repo
-            .truncate_messages_from(
-                principal.org_id,
-                conversation_id,
-                anchor.created_at,
-                message_id,
-                include_target,
-            )
-            .await?;
-        let latest = self
-            .repo
-            .refresh_conversation_preview(principal.org_id, conversation_id)
-            .await?;
-        Ok(TruncateMessagesResponse {
-            conversation_id,
-            target_message_id: message_id,
-            include_target,
-            deleted_count,
-            remaining_last_message_id: latest.map(|m| m.id),
-        })
     }
 
     /// Persists a user message, creates a streaming assistant message, and either triggers a HITL
@@ -938,6 +877,7 @@ impl ChatService {
                 )
                 .await;
         }
+
         let params = ReactParams {
             repo: &self.repo,
             principal,
@@ -955,6 +895,7 @@ impl ChatService {
             stream_tx: &stream_tx,
             compaction_tx: compaction_tx.as_ref(),
         };
+
         let react_outcome = if let Some(invocation) = parsed_tool {
             match react::run_explicit_tool_command(params, invocation).await {
                 Ok(outcome) => outcome,
@@ -973,6 +914,7 @@ impl ChatService {
                 ChatEngine::React => react::run_react_loop(params).await?,
             }
         };
+
         match react_outcome {
             ReactOutcome::Stream(outcome, tool_outputs, tool_trace, compactions) => {
                 self.finalize_stream_outcome(

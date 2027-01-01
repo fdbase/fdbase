@@ -1,11 +1,11 @@
 /**
- * ServerOnboardingView — Handles non-ready boot states and the 60-second QuickStart Wizard (P2-1):
- * - `booting`: local server startup indicator with live `localServerStatus().phase` (ZC-27)
+ * ServerOnboardingView — Handles non-ready boot states and the 60-second QuickStart Wizard (P2-1, ZC-27):
+ * - `booting`: 3-stage local startup progress (PG17 -> Local Runtime -> Ready)
  * - `local_failed`: real error surface + Retry Local Server + switch to remote
  * - `onboarding`:
  *   - Mode 1 (`remote`): remote server sign-in (OIDC PKCE, Pair Code, API Token, Email/Password)
- *     with strict server-list update BEFORE `activeServerId` switch, non-empty credential guard,
- *     and reactive `bootError` sync (ZC-27).
+ *     with reactive `bootError` sync, strict server-list update BEFORE `activeServerId` switch,
+ *     and non-empty credential guard.
  *   - Mode 2 (`quickstart`): 3-step 60-second onboarding wizard:
  *     Step 1: One-click local AI tool probe (Ollama / Claude Code / Codex / ZCode) with strictly
  *             redacted provider summaries (NEVER plaintext API keys) + AES-256-GCM Vault import.
@@ -13,8 +13,9 @@
  *     Step 3: One-click enable 2 practical duty Bot templates (Daily Workspace Brief + KB & Todo Patrol).
  */
 import { computed, effect, type JSX, Scroll, signal, Text, View } from "nsh";
+import { Progress } from "nsh/base";
 import { apiClient } from "../lib/api";
-import { type MessageKey, resolvedLocale, t } from "../lib/i18n";
+import { resolvedLocale, t } from "../lib/i18n";
 import { nativeBridge } from "../lib/native";
 import {
   activeServer,
@@ -35,7 +36,6 @@ import {
 import type {
   CreateBotRequest,
   LocalAiToolKind,
-  LocalServerStatus,
   RedactedProviderCandidate,
   ServerProbeResult,
 } from "../lib/types";
@@ -43,18 +43,58 @@ import {
   G2,
   ToneBadge,
   ToneButton,
+  ToneIcon,
   ToneInput,
   ToneSegmented,
   type ToneSegmentedItem,
   ToneSwitch,
 } from "../ui";
+import { shellText } from "./shellHelpers";
 
-const PHASE_LABEL_KEYS: Record<LocalServerStatus["phase"], MessageKey> = {
-  stopped: "onboarding.phase.stopped",
-  starting: "onboarding.phase.starting",
-  running: "onboarding.phase.running",
-  error: "onboarding.phase.error",
-};
+type BootStageStatus = "pending" | "active" | "done";
+
+interface BootStageSpec {
+  id: "pg17" | "runtime" | "ready";
+  labelZh: string;
+  labelEn: string;
+  status: BootStageStatus;
+}
+
+function resolveBootStages(): { stages: BootStageSpec[]; progressPct: number } {
+  const status = localServerStatus();
+  const hasToken = Boolean(authToken());
+  const isReady = bootState() === "ready";
+
+  const hasPgReady =
+    status.phase === "running" ||
+    Boolean(status.url) ||
+    Boolean(status.baseUrl) ||
+    Boolean(status.ready);
+  const hasRuntimeReady = status.phase === "running" && (hasToken || Boolean(status.ready));
+
+  const pgStatus: BootStageStatus = hasPgReady ? "done" : "active";
+  const runtimeStatus: BootStageStatus = hasRuntimeReady
+    ? "done"
+    : hasPgReady
+      ? "active"
+      : "pending";
+  const readyStatus: BootStageStatus = isReady
+    ? "done"
+    : hasRuntimeReady
+      ? "active"
+      : "pending";
+
+  const progressPct = isReady ? 100 : hasRuntimeReady ? 82 : hasPgReady ? 52 : 22;
+
+  return {
+    progressPct,
+    stages: [
+      { id: "pg17", labelZh: "PG17 数据库", labelEn: "PG17 Database", status: pgStatus },
+      { id: "runtime", labelZh: "本地内核", labelEn: "Local Runtime", status: runtimeStatus },
+      { id: "ready", labelZh: "就绪", labelEn: "Ready", status: readyStatus },
+    ],
+  };
+}
 
 export type OnboardingMode = "remote" | "quickstart";
 export type QuickStartStep = 1 | 2 | 3;
@@ -628,9 +668,11 @@ export function ServerOnboardingView(props?: ServerOnboardingViewProps): JSX.Ele
   const oidcBusySlug = signal<string | null>(null);
   const oidcPending = signal(false);
   const probed = signal<ServerProbeResult | null>(null);
-  const errorMsg = signal<string | null>(null);
-  // ZC-27: Reactively derive displayed error from local form validation or async `bootError` without writing signals inside an effect.
-  const displayedError = computed<string | null>(() => errorMsg() ?? bootError());
+  const localError = signal<string | null>(null);
+  // Fix ZC-27: reactive derived error surfaces both local validation errors and async `bootError` updates
+  const errorMsg = computed<string | null>(() => localError() ?? bootError());
+  const isOidcPending = computed<boolean>(() => oidcPending() && !bootError());
+  const bootProgress = computed(() => resolveBootStages());
 
   // Apply incoming `fdb://pair` deep-link parameters automatically
   effect(() => {
@@ -657,7 +699,7 @@ export function ServerOnboardingView(props?: ServerOnboardingViewProps): JSX.Ele
   const normalizeOrigin = (): string | null => {
     const targetOrigin = origin().trim().replace(/\/$/, "");
     if (!targetOrigin.startsWith("http://") && !targetOrigin.startsWith("https://")) {
-      errorMsg.set(t("onboarding.invalidUrl"));
+      localError.set(t("onboarding.invalidUrl"));
       return null;
     }
     return targetOrigin;
@@ -686,16 +728,16 @@ export function ServerOnboardingView(props?: ServerOnboardingViewProps): JSX.Ele
     const targetOrigin = normalizeOrigin();
     if (!targetOrigin) return;
     probing.set(true);
-    errorMsg.set(null);
     bootError.set(null);
+    localError.set(null);
     try {
       const res = await nativeBridge.serversProbe(targetOrigin);
       probed.set(res);
       if (!res.reachable) {
-        errorMsg.set(res.error ?? t("onboarding.connectFailed"));
+        localError.set(res.error ?? t("onboarding.connectFailed"));
       }
     } catch (err) {
-      errorMsg.set(err instanceof Error ? err.message : String(err));
+      localError.set(err instanceof Error ? err.message : String(err));
     } finally {
       probing.set(false);
     }
@@ -705,8 +747,8 @@ export function ServerOnboardingView(props?: ServerOnboardingViewProps): JSX.Ele
     const targetOrigin = normalizeOrigin();
     if (!targetOrigin) return;
     oidcBusySlug.set(providerSlug);
-    errorMsg.set(null);
     bootError.set(null);
+    localError.set(null);
     try {
       const saved = await upsertAndSelectRemoteServer(targetOrigin);
       const started = await nativeBridge.oidcStart(saved.id, providerSlug);
@@ -714,7 +756,7 @@ export function ServerOnboardingView(props?: ServerOnboardingViewProps): JSX.Ele
       await nativeBridge.openExternal(started.loginUrl);
     } catch (err) {
       oidcPending.set(false);
-      errorMsg.set(err instanceof Error ? err.message : t("onboarding.oidcFailed"));
+      localError.set(err instanceof Error ? err.message : t("onboarding.oidcFailed"));
     } finally {
       oidcBusySlug.set(null);
     }
@@ -730,18 +772,18 @@ export function ServerOnboardingView(props?: ServerOnboardingViewProps): JSX.Ele
     const rawPassword = password();
 
     busy.set(true);
-    errorMsg.set(null);
     bootError.set(null);
+    localError.set(null);
     try {
       const probe = await nativeBridge.serversProbe(targetOrigin);
       probed.set(probe);
       if (!probe.reachable) {
-        errorMsg.set(probe.error ?? t("onboarding.connectFailed"));
+        localError.set(probe.error ?? t("onboarding.connectFailed"));
         return;
       }
 
       if (!cleanPair && !cleanToken && !(cleanEmail && rawPassword)) {
-        errorMsg.set(t("onboarding.credentialsRequired"));
+        localError.set(t("onboarding.credentialsRequired"));
         return;
       }
 
@@ -766,7 +808,7 @@ export function ServerOnboardingView(props?: ServerOnboardingViewProps): JSX.Ele
       }
 
       if (!token) {
-        errorMsg.set(t("onboarding.credentialsRequired"));
+        localError.set(t("onboarding.credentialsRequired"));
         return;
       }
 
@@ -778,22 +820,82 @@ export function ServerOnboardingView(props?: ServerOnboardingViewProps): JSX.Ele
       pendingPairLink.set(null);
       await hydrateBootstrapData();
     } catch (err) {
-      errorMsg.set(err instanceof Error ? err.message : String(err));
+      localError.set(err instanceof Error ? err.message : String(err));
     } finally {
       busy.set(false);
     }
   };
 
-  const phaseLabel = () => t(PHASE_LABEL_KEYS[localServerStatus().phase] ?? "onboarding.phase.starting");
-
   return (
     <View testID="server-onboarding-view" class="flex-1 bg-background items-center justify-center p-8">
       <If when={bootState() === "booting"}>
-        <View testID="boot-loading-state" class="w-[380px] max-w-full gap-2 items-center">
-          <Text class="text-base font-medium text-foreground">{t("onboarding.booting")}</Text>
-          <Text testID="boot-phase-label" class="text-xs text-ink-secondary">
-            {phaseLabel()}
-          </Text>
+        <View
+          testID="boot-loading-state"
+          style={G2}
+          class="w-[380px] max-w-full rounded-[16px] bg-surface p-5 gap-4"
+        >
+          <View class="gap-1">
+            <Text class="text-base font-semibold text-foreground">
+              {t("onboarding.booting")}
+            </Text>
+            <Text class="text-xs text-ink-secondary">
+              {shellText(
+                "正在按序初始化本地数据库与工作区内核",
+                "Initializing embedded database and local runtime",
+              )}
+            </Text>
+          </View>
+
+          <Progress
+            value={bootProgress().progressPct}
+            accessibilityLabel={t("onboarding.booting")}
+            trackClass="h-1.5 w-full rounded-full bg-tint-field overflow-hidden"
+            indicatorClass="h-full rounded-full bg-foreground"
+          />
+
+          <View class="gap-2">
+            <Each of={bootProgress().stages} key={(s) => s.id}>
+              {(stage) => (
+                <View
+                  testID={`boot-stage-${stage().id}`}
+                  class="flex-row items-center justify-between gap-2"
+                >
+                  <View class="flex-row items-center gap-2 min-w-0 flex-1">
+                    <If
+                      when={stage().status === "done"}
+                      else={
+                        <View
+                          class={`h-2 w-2 rounded-full shrink-0 ${
+                            stage().status === "active"
+                              ? "bg-foreground"
+                              : "bg-tint-strong"
+                          }`}
+                        />
+                      }
+                    >
+                      <ToneIcon name="check" size={14} class="tint-added shrink-0" />
+                    </If>
+                    <Text
+                      class={`text-xs truncate ${
+                        stage().status === "pending"
+                          ? "text-ink-tertiary"
+                          : "font-medium text-foreground"
+                      }`}
+                    >
+                      {shellText(stage().labelZh, stage().labelEn)}
+                    </Text>
+                  </View>
+                  <Text class="text-xs text-ink-tertiary shrink-0">
+                    {stage().status === "done"
+                      ? shellText("已完成", "Done")
+                      : stage().status === "active"
+                        ? shellText("进行中", "Running")
+                        : shellText("等待", "Pending")}
+                  </Text>
+                </View>
+              )}
+            </Each>
+          </View>
         </View>
       </If>
 
@@ -921,9 +1023,9 @@ export function ServerOnboardingView(props?: ServerOnboardingViewProps): JSX.Ele
                   onChange={(v) => password.set(v)}
                 />
               </View>
-              <If when={Boolean(displayedError())}>
+              <If when={Boolean(errorMsg())}>
                 <Text testID="onboarding-error" class="text-xs text-destructive">
-                  {displayedError()}
+                  {errorMsg()}
                 </Text>
               </If>
               <View class="flex-row items-center justify-between pt-1">

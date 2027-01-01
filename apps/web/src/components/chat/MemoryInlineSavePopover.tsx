@@ -1,4 +1,5 @@
 import { useEffect, useState, type KeyboardEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { BookmarkPlus, Check, X } from 'lucide-react';
 import type {
   MemoryIngestRequest,
@@ -6,7 +7,7 @@ import type {
   MemoryTier,
   SpaceId,
 } from '../../api/types';
-import { Popover, Select } from '../../primitives';
+import { Select } from '../../primitives';
 import {
   buildSuggestedMemoryDraft,
   isImeComposingKeyEvent,
@@ -109,6 +110,19 @@ export function MemoryInlineSavePopover({
     suggestedTopicPath,
   ]);
 
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setOpen(false);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [open]);
+
   const handleSubmit = async () => {
     const cleaned = content.trim();
     if (!cleaned || phase.kind === 'saving') return;
@@ -161,13 +175,170 @@ export function MemoryInlineSavePopover({
   const triggerClass = className
     ? `mem-save-trigger tone-focus ${className}`
     : 'mem-save-trigger tone-focus';
+  const titleId = `mem-save-modal-title-${messageId}`;
+
+  const modalNode = open ? (
+    <div
+      className="mem-save-modal-backdrop"
+      role="presentation"
+      data-testid="memory-inline-save-backdrop"
+      onClick={(event) => {
+        if (event.target === event.currentTarget && !isSaving) {
+          setOpen(false);
+        }
+      }}
+    >
+      <div
+        className="mem-save-modal-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        data-testid="memory-inline-save-popover"
+      >
+        <div className="mem-save-popover-head">
+          <h3 id={titleId} className="mem-save-popover-title">
+            沉淀为空间记忆
+          </h3>
+          <button
+            type="button"
+            className="mem-save-close-btn tone-focus"
+            aria-label="关闭沉淀弹窗"
+            disabled={isSaving}
+            onClick={() => setOpen(false)}
+          >
+            <X size={13} strokeWidth={1.8} />
+          </button>
+        </div>
+
+        <div className="mem-save-field">
+          <label
+            className="mem-save-label"
+            htmlFor={`mem-save-content-${messageId}`}
+          >
+            记忆内容
+          </label>
+          <textarea
+            id={`mem-save-content-${messageId}`}
+            className="mem-save-textarea"
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+            onKeyDown={handleTextareaKeyDown}
+            placeholder="编辑要沉淀的记忆内容（⌘/Ctrl + Enter 确认）…"
+            disabled={isSaving}
+          />
+        </div>
+
+        <div className="mem-save-grid">
+          <div className="mem-save-field">
+            <label
+              className="mem-save-label"
+              htmlFor={`mem-save-kind-${messageId}`}
+            >
+              类型
+            </label>
+            <Select
+              id={`mem-save-kind-${messageId}`}
+              ariaLabel="记忆类型"
+              className="mem-save-select"
+              value={kind}
+              onChange={(next) => setKind(next as MemoryKind)}
+              options={KIND_OPTIONS.map((opt) => ({
+                value: opt.value,
+                label: opt.label,
+              }))}
+              disabled={isSaving}
+            />
+          </div>
+
+          <div className="mem-save-field">
+            <label
+              className="mem-save-label"
+              htmlFor={`mem-save-tier-${messageId}`}
+            >
+              分层
+            </label>
+            <Select
+              id={`mem-save-tier-${messageId}`}
+              ariaLabel="记忆分层"
+              className="mem-save-select"
+              value={tier}
+              onChange={(next) => setTier(next as MemoryTier)}
+              options={TIER_OPTIONS.map((opt) => ({
+                value: opt.value,
+                label: opt.label,
+              }))}
+              disabled={isSaving}
+            />
+          </div>
+        </div>
+
+        <div className="mem-save-field">
+          <label
+            className="mem-save-label"
+            htmlFor={`mem-save-topic-${messageId}`}
+          >
+            主题路径
+          </label>
+          <input
+            id={`mem-save-topic-${messageId}`}
+            type="text"
+            className="mem-save-input mem-inline-mono"
+            value={topicPath}
+            onChange={(e) => setTopicPath(e.target.value)}
+            onKeyDown={handleTopicKeyDown}
+            placeholder="如 decisions/auth"
+            disabled={isSaving}
+          />
+        </div>
+
+        <div className="mem-save-field">
+          <span className="mem-save-label">溯源门牌</span>
+          <div
+            className="mem-save-source-well mem-inline-mono"
+            title={initialDraft.sourceUri}
+          >
+            {initialDraft.sourceUri}
+          </div>
+        </div>
+
+        {phase.kind === 'error' ? (
+          <div className="mem-save-error" role="alert">
+            {phase.message}
+          </div>
+        ) : null}
+
+        <div className="mem-save-actions">
+          <button
+            type="button"
+            className="mem-inline-ghost-btn tone-focus"
+            onClick={() => setOpen(false)}
+            disabled={isSaving}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            className="mem-inline-primary-btn tone-focus"
+            disabled={isSaving || !content.trim()}
+            onClick={() => void handleSubmit()}
+          >
+            {isSaving ? '写入中…' : '确认沉淀'}
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null;
 
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger
+    <>
+      <button
+        type="button"
         className={triggerClass}
         aria-label="沉淀为记忆"
+        aria-haspopup="dialog"
+        aria-expanded={open}
         data-testid="memory-inline-save-trigger"
+        onClick={() => setOpen(true)}
       >
         {phase.kind === 'saved' ? (
           <Check size={12} strokeWidth={1.9} aria-hidden="true" />
@@ -175,145 +346,13 @@ export function MemoryInlineSavePopover({
           <BookmarkPlus size={12} strokeWidth={1.8} aria-hidden="true" />
         )}
         <span>{phase.kind === 'saved' ? '已沉淀' : '沉淀为记忆'}</span>
-      </Popover.Trigger>
+      </button>
 
-      <Popover.Portal>
-        <Popover.Positioner side="top" align="end" sideOffset={8}>
-          <Popover.Popup
-            className="mem-save-popover-popup"
-            aria-label="沉淀为空间记忆"
-            data-testid="memory-inline-save-popover"
-          >
-            <div className="mem-save-popover-head">
-              <h3 className="mem-save-popover-title">沉淀为空间记忆</h3>
-              <button
-                type="button"
-                className="mem-save-close-btn tone-focus"
-                aria-label="关闭沉淀弹窗"
-                onClick={() => setOpen(false)}
-              >
-                <X size={13} strokeWidth={1.8} />
-              </button>
-            </div>
-
-            <div className="mem-save-field">
-              <label
-                className="mem-save-label"
-                htmlFor={`mem-save-content-${messageId}`}
-              >
-                记忆内容
-              </label>
-              <textarea
-                id={`mem-save-content-${messageId}`}
-                className="mem-save-textarea"
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-                onKeyDown={handleTextareaKeyDown}
-                placeholder="编辑要沉淀的记忆内容（⌘/Ctrl + Enter 确认）…"
-                disabled={isSaving}
-              />
-            </div>
-
-            <div className="mem-save-grid">
-              <div className="mem-save-field">
-                <label
-                  className="mem-save-label"
-                  htmlFor={`mem-save-kind-${messageId}`}
-                >
-                  类型
-                </label>
-                <Select
-                  id={`mem-save-kind-${messageId}`}
-                  ariaLabel="记忆类型"
-                  className="mem-save-select"
-                  value={kind}
-                  onChange={(next) => setKind(next as MemoryKind)}
-                  options={KIND_OPTIONS.map((opt) => ({
-                    value: opt.value,
-                    label: opt.label,
-                  }))}
-                  disabled={isSaving}
-                />
-              </div>
-
-              <div className="mem-save-field">
-                <label
-                  className="mem-save-label"
-                  htmlFor={`mem-save-tier-${messageId}`}
-                >
-                  分层
-                </label>
-                <Select
-                  id={`mem-save-tier-${messageId}`}
-                  ariaLabel="记忆分层"
-                  className="mem-save-select"
-                  value={tier}
-                  onChange={(next) => setTier(next as MemoryTier)}
-                  options={TIER_OPTIONS.map((opt) => ({
-                    value: opt.value,
-                    label: opt.label,
-                  }))}
-                  disabled={isSaving}
-                />
-              </div>
-            </div>
-
-            <div className="mem-save-field">
-              <label
-                className="mem-save-label"
-                htmlFor={`mem-save-topic-${messageId}`}
-              >
-                主题路径
-              </label>
-              <input
-                id={`mem-save-topic-${messageId}`}
-                type="text"
-                className="mem-save-input mem-inline-mono"
-                value={topicPath}
-                onChange={(e) => setTopicPath(e.target.value)}
-                onKeyDown={handleTopicKeyDown}
-                placeholder="如 decisions/auth"
-                disabled={isSaving}
-              />
-            </div>
-
-            <div className="mem-save-field">
-              <span className="mem-save-label">溯源门牌</span>
-              <div
-                className="mem-save-source-well mem-inline-mono"
-                title={initialDraft.sourceUri}
-              >
-                {initialDraft.sourceUri}
-              </div>
-            </div>
-
-            {phase.kind === 'error' ? (
-              <div className="mem-save-error" role="alert">
-                {phase.message}
-              </div>
-            ) : null}
-
-            <div className="mem-save-actions">
-              <button
-                type="button"
-                className="mem-inline-ghost-btn tone-focus"
-                onClick={() => setOpen(false)}
-                disabled={isSaving}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                className="mem-inline-primary-btn tone-focus"
-                disabled={isSaving || !content.trim()}
-                onClick={() => void handleSubmit()}
-              >
-                {isSaving ? '写入中…' : '确认沉淀'}
-              </button>
-            </div>
-          </Popover.Popup>
-        </Popover.Positioner>
-      </Popover.Portal>
-    </Popover.Root>
+      {modalNode
+        ? typeof document !== 'undefined' && document.body
+          ? createPortal(modalNode, document.body)
+          : modalNode
+        : null}
+    </>
   );
 }

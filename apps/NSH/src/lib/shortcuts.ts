@@ -1,115 +1,234 @@
 /**
- * Global workbench keyboard shortcuts & unified EscapeDismissStack (ZC-08).
- * - `WORKBENCH_COMMANDS` is the single source of truth for combos, labels, and menu bindings.
- * - `EscapeDismissStack` enforces strict 5-layer dismissal (one innermost layer per Escape press):
- *   P1 modals -> P2 anchored popovers / inline search / rename / find ->
- *   P3 edit / citations / selection -> P4 active stream abort -> P5 exit zenMode.
+ * Single source of truth for global workbench shortcuts and the 5-layer EscapeDismissStack.
+ *
+ * - All shell tooltips, CommandPalette keycaps, and native macOS menus read shortcut metadata
+ *   from `WORKBENCH_COMMANDS` (zero hardcoded `"⌘..."` strings across `src/shell/**`).
+ * - Single global `escape` binding dispatches through `EscapeDismissStack` in strict priority order:
+ *     5: Popover / Floating Menu / Notification Sheet
+ *     4: Modal Dialog (CommandPalette / QuickCapture / ProfileEditor / QuitConfirm)
+ *     3: Inline Edit / Active Selection / Mention / Slash
+ *     2: Zen Mode / Right Preview / Inspector Full View
+ *     1: Abort Active Streaming Generation
+ *   Each Escape press consumes AT MOST ONE layer (LIFO tie-breaker within equal priority).
  * - NSH automatically suppresses shortcuts during active CJK IME composition (including `when: "always"`).
  */
-import { keymap, signal } from "nsh";
+import { keymap } from "nsh";
 import { profileEditorOpen } from "./profile";
 import {
   commandPaletteOpen,
   goBack,
   goForward,
+  inspectorFullView,
   navigate,
   notificationsOpen,
   quickCaptureOpen,
   quitConfirmOpen,
   requestNewItem,
+  requestThreadSwitch,
   toggleInspector,
+  toggleInspectorFullView,
   toggleSidebarCollapsed,
   zenMode,
 } from "./store";
 import type { WorkbenchRoute } from "./types";
 
-/* ── ZC-08: Single Source of Truth — WORKBENCH_COMMANDS ──────────────── */
+/* ── 5-Layer Global Escape Arbitration Stack ──────────────────────────── */
+
+export const ESCAPE_PRIORITY = {
+  /** Priority 1: Interrupt active streaming generation. */
+  STREAM_ABORT: 1,
+  /** Priority 2: Exit Zen mode or close right preview/expanded inspector. */
+  ZEN_OR_PREVIEW: 2,
+  /** Priority 3: Exit inline edit mode, cancel rename/find, or clear selection. */
+  INLINE_EDIT: 3,
+  /** Priority 4: Close modal dialogs (ToneDialog, CommandPalette, QuickCapture). */
+  DIALOG: 4,
+  /** Priority 5: Close floating Popover, ContextMenu, or Notification drawer. */
+  POPOVER: 5,
+} as const;
+
+export type EscapeLayerPriority = 1 | 2 | 3 | 4 | 5 | number;
+export type EscapeLayerHandler = () => boolean | void;
+
+interface EscapeLayerEntry {
+  id: number;
+  priority: EscapeLayerPriority;
+  order: number;
+  handler: EscapeLayerHandler;
+}
+
+const escapeLayers: EscapeLayerEntry[] = [];
+let escapeLayerSeq = 0;
+
+/**
+ * Registers a dismissible Escape layer with priority (5 highest → 1 lowest).
+ * Within the same priority, the most recently registered layer runs first (LIFO).
+ * Return `false` from `handler` to decline handling and fall through to the next layer;
+ * returning `true` or `undefined` (`void`) marks the Escape press as consumed.
+ */
+export function registerEscapeLayer(
+  priority: EscapeLayerPriority,
+  handler: EscapeLayerHandler,
+): () => void {
+  escapeLayerSeq += 1;
+  const entry: EscapeLayerEntry = {
+    id: escapeLayerSeq,
+    priority,
+    order: escapeLayerSeq,
+    handler,
+  };
+  escapeLayers.push(entry);
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    const idx = escapeLayers.findIndex((item) => item.id === entry.id);
+    if (idx >= 0) escapeLayers.splice(idx, 1);
+  };
+}
+
+/**
+ * Dispatches a single Escape key press through the 5-layer stack, stopping at the first
+ * layer that consumes it. Returns `true` if a layer consumed the event.
+ */
+export function dispatchEscape(): boolean {
+  if (escapeLayers.length === 0) return false;
+  const ordered = [...escapeLayers].sort((a, b) => {
+    if (b.priority !== a.priority) return b.priority - a.priority;
+    return b.order - a.order;
+  });
+  for (const entry of ordered) {
+    const res = entry.handler();
+    if (res !== false) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Returns current count of registered Escape layers (useful for diagnostics/tests). */
+export function getEscapeLayerCount(): number {
+  return escapeLayers.length;
+}
+
+/** Clears all registered Escape layers (test-only helper). */
+export function clearEscapeLayersForTest(): void {
+  escapeLayers.length = 0;
+}
+
+/* ── Single-Source-of-Truth Workbench Command & Shortcut Registry ─────── */
 
 export type WorkbenchCommandId =
-  | "commandPalette"
-  | "navBack"
-  | "navForward"
-  | "prevSession"
-  | "nextSession"
-  | "toggleSidebar"
-  | "toggleInspector"
-  | "globalSearch"
-  | "findInPage"
-  | "newItem"
-  | "toggleZen"
-  | "navHome"
-  | "quickCapture"
-  | "openSettings"
-  | "toggleMute"
-  | "toggleTerminal"
-  | "cycleModel"
-  | "shortcutsHelp"
-  | "quit"
-  | "navAgent"
-  | "navHomeSlot"
-  | "navWorkspace"
-  | "navMemory"
-  | "navBots"
-  | "navMeetings"
-  | "navApprovals"
-  | "navPlugins"
-  | "navSettingsSlot"
-  | "quickCaptureSubmit";
+  | "command_palette.toggle"
+  | "quick_capture.toggle"
+  | "nav.preferences"
+  | "nav.home"
+  | "nav.back"
+  | "nav.forward"
+  | "nav.route_1"
+  | "nav.route_2"
+  | "nav.route_3"
+  | "nav.route_4"
+  | "nav.route_5"
+  | "nav.route_6"
+  | "nav.route_7"
+  | "nav.route_8"
+  | "nav.route_9"
+  | "sidebar.cycle"
+  | "inspector.toggle"
+  | "inspector.full_view"
+  | "item.new"
+  | "zen.toggle"
+  | "thread.prev"
+  | "thread.next"
+  | "quick_capture.submit"
+  | "quick_capture.mode_note"
+  | "quick_capture.mode_agent"
+  | "quick_capture.mode_task"
+  | "notifications.toggle"
+  | "app.quit";
 
 export interface WorkbenchCommandSpec {
   id: WorkbenchCommandId;
+  /** NSH `keymap` chord syntax (`"mod+k"`, `"mod+shift+["`, `"alt+space"`). */
   combo: string;
+  /** Fallback macOS glyph hint if `keymap.label` is unavailable in headless environments. */
   fallbackLabel: string;
-  scope?: "app" | "global" | "local";
+  scope: "global" | "dialog" | "menu";
+  route?: WorkbenchRoute;
 }
 
-export const WORKBENCH_COMMANDS: Readonly<Record<WorkbenchCommandId, WorkbenchCommandSpec>> = {
-  commandPalette: { id: "commandPalette", combo: "mod+k", fallbackLabel: "⌘K", scope: "app" },
-  navBack: { id: "navBack", combo: "mod+[", fallbackLabel: "⌘[", scope: "app" },
-  navForward: { id: "navForward", combo: "mod+]", fallbackLabel: "⌘]", scope: "app" },
-  prevSession: { id: "prevSession", combo: "mod+shift+[", fallbackLabel: "⇧⌘[", scope: "app" },
-  nextSession: { id: "nextSession", combo: "mod+shift+]", fallbackLabel: "⇧⌘]", scope: "app" },
-  toggleSidebar: { id: "toggleSidebar", combo: "mod+\\", fallbackLabel: "⌘\\", scope: "app" },
-  toggleInspector: { id: "toggleInspector", combo: "mod+j", fallbackLabel: "⌘J", scope: "app" },
-  globalSearch: { id: "globalSearch", combo: "mod+shift+f", fallbackLabel: "⇧⌘F", scope: "app" },
-  findInPage: { id: "findInPage", combo: "mod+f", fallbackLabel: "⌘F", scope: "app" },
-  newItem: { id: "newItem", combo: "mod+n", fallbackLabel: "⌘N", scope: "app" },
-  toggleZen: { id: "toggleZen", combo: "mod+shift+z", fallbackLabel: "⇧⌘Z", scope: "app" },
-  navHome: { id: "navHome", combo: "mod+shift+h", fallbackLabel: "⇧⌘H", scope: "app" },
-  quickCapture: { id: "quickCapture", combo: "alt+space", fallbackLabel: "⌥Space", scope: "global" },
-  openSettings: { id: "openSettings", combo: "mod+,", fallbackLabel: "⌘,", scope: "app" },
-  toggleMute: { id: "toggleMute", combo: "mod+m", fallbackLabel: "⌘M", scope: "app" },
-  toggleTerminal: { id: "toggleTerminal", combo: "ctrl+t", fallbackLabel: "⌃T", scope: "app" },
-  cycleModel: { id: "cycleModel", combo: "ctrl+shift+m", fallbackLabel: "⌃⇧M", scope: "app" },
-  shortcutsHelp: { id: "shortcutsHelp", combo: "mod+/", fallbackLabel: "⌘/", scope: "app" },
-  quit: { id: "quit", combo: "mod+q", fallbackLabel: "⌘Q", scope: "app" },
-  navAgent: { id: "navAgent", combo: "mod+1", fallbackLabel: "⌘1", scope: "app" },
-  navHomeSlot: { id: "navHomeSlot", combo: "mod+2", fallbackLabel: "⌘2", scope: "app" },
-  navWorkspace: { id: "navWorkspace", combo: "mod+3", fallbackLabel: "⌘3", scope: "app" },
-  navMemory: { id: "navMemory", combo: "mod+4", fallbackLabel: "⌘4", scope: "app" },
-  navBots: { id: "navBots", combo: "mod+5", fallbackLabel: "⌘5", scope: "app" },
-  navMeetings: { id: "navMeetings", combo: "mod+6", fallbackLabel: "⌘6", scope: "app" },
-  navApprovals: { id: "navApprovals", combo: "mod+7", fallbackLabel: "⌘7", scope: "app" },
-  navPlugins: { id: "navPlugins", combo: "mod+8", fallbackLabel: "⌘8", scope: "app" },
-  navSettingsSlot: { id: "navSettingsSlot", combo: "mod+9", fallbackLabel: "⌘9", scope: "app" },
-  quickCaptureSubmit: { id: "quickCaptureSubmit", combo: "mod+enter", fallbackLabel: "⌘↩", scope: "local" },
-} as const;
+const NUMBERED_ROUTES: readonly WorkbenchRoute[] = [
+  "agent",
+  "home",
+  "workspace",
+  "memory",
+  "bots",
+  "meetings",
+  "approvals",
+  "plugins",
+  "settings",
+] as const;
 
-export const ROUTE_COMMAND_IDS: Readonly<Partial<Record<WorkbenchRoute, WorkbenchCommandId>>> = {
-  agent: "navAgent",
-  home: "navHomeSlot",
-  workspace: "navWorkspace",
-  memory: "navMemory",
-  bots: "navBots",
-  meetings: "navMeetings",
-  approvals: "navApprovals",
-  plugins: "navPlugins",
-  settings: "openSettings",
+export const WORKBENCH_COMMANDS: readonly WorkbenchCommandSpec[] = [
+  { id: "command_palette.toggle", combo: "mod+k", fallbackLabel: "⌘K", scope: "global" },
+  { id: "quick_capture.toggle", combo: "alt+space", fallbackLabel: "⌥Space", scope: "menu" },
+  { id: "nav.preferences", combo: "mod+,", fallbackLabel: "⌘,", scope: "global" },
+  { id: "nav.home", combo: "mod+shift+h", fallbackLabel: "⇧⌘H", scope: "global" },
+  { id: "nav.back", combo: "mod+[", fallbackLabel: "⌘[", scope: "global" },
+  { id: "nav.forward", combo: "mod+]", fallbackLabel: "⌘]", scope: "global" },
+  { id: "nav.route_1", combo: "mod+1", fallbackLabel: "⌘1", scope: "global", route: "agent" },
+  { id: "nav.route_2", combo: "mod+2", fallbackLabel: "⌘2", scope: "global", route: "home" },
+  { id: "nav.route_3", combo: "mod+3", fallbackLabel: "⌘3", scope: "global", route: "workspace" },
+  { id: "nav.route_4", combo: "mod+4", fallbackLabel: "⌘4", scope: "global", route: "memory" },
+  { id: "nav.route_5", combo: "mod+5", fallbackLabel: "⌘5", scope: "global", route: "bots" },
+  { id: "nav.route_6", combo: "mod+6", fallbackLabel: "⌘6", scope: "global", route: "meetings" },
+  { id: "nav.route_7", combo: "mod+7", fallbackLabel: "⌘7", scope: "global", route: "approvals" },
+  { id: "nav.route_8", combo: "mod+8", fallbackLabel: "⌘8", scope: "global", route: "plugins" },
+  { id: "nav.route_9", combo: "mod+9", fallbackLabel: "⌘9", scope: "global", route: "settings" },
+  { id: "sidebar.cycle", combo: "mod+\\", fallbackLabel: "⌘\\", scope: "global" },
+  { id: "inspector.toggle", combo: "mod+j", fallbackLabel: "⌘J", scope: "global" },
+  { id: "inspector.full_view", combo: "mod+shift+f", fallbackLabel: "⇧⌘F", scope: "global" },
+  { id: "item.new", combo: "mod+n", fallbackLabel: "⌘N", scope: "global" },
+  { id: "zen.toggle", combo: "mod+shift+z", fallbackLabel: "⇧⌘Z", scope: "global" },
+  { id: "thread.prev", combo: "mod+shift+[", fallbackLabel: "⇧⌘[", scope: "global" },
+  { id: "thread.next", combo: "mod+shift+]", fallbackLabel: "⇧⌘]", scope: "global" },
+  { id: "quick_capture.submit", combo: "mod+enter", fallbackLabel: "⌘↵", scope: "dialog" },
+  { id: "quick_capture.mode_note", combo: "mod+1", fallbackLabel: "⌘1", scope: "dialog" },
+  { id: "quick_capture.mode_agent", combo: "mod+2", fallbackLabel: "⌘2", scope: "dialog" },
+  { id: "quick_capture.mode_task", combo: "mod+3", fallbackLabel: "⌘3", scope: "dialog" },
+  { id: "notifications.toggle", combo: "mod+shift+n", fallbackLabel: "⇧⌘N", scope: "global" },
+  { id: "app.quit", combo: "mod+q", fallbackLabel: "⌘Q", scope: "menu" },
+] as const;
+
+export const WORKBENCH_COMMAND_MAP: Readonly<Record<WorkbenchCommandId, WorkbenchCommandSpec>> =
+  Object.fromEntries(WORKBENCH_COMMANDS.map((spec) => [spec.id, spec])) as Readonly<
+    Record<WorkbenchCommandId, WorkbenchCommandSpec>
+  >;
+
+const ROUTE_TO_COMMAND_ID: Partial<Record<WorkbenchRoute, WorkbenchCommandId>> = {
+  agent: "nav.route_1",
+  home: "nav.route_2",
+  workspace: "nav.route_3",
+  pages: "nav.route_3",
+  tables: "nav.route_3",
+  files: "nav.route_3",
+  memory: "nav.route_4",
+  bots: "nav.route_5",
+  meetings: "nav.route_6",
+  approvals: "nav.route_7",
+  plugins: "nav.route_8",
+  settings: "nav.preferences",
 };
 
-/** Returns platform-formatted shortcut hint from `WORKBENCH_COMMANDS` via `keymap.label()`. */
+/** Returns the NSH `keymap` chord string for a registered workbench command. */
+export function getWorkbenchShortcutCombo(id: WorkbenchCommandId): string {
+  return WORKBENCH_COMMAND_MAP[id].combo;
+}
+
+/** Returns the platform-formatted keycap hint (`⌘K`, `⇧⌘[`, `Ctrl+K`, etc.) for a command. */
 export function getWorkbenchShortcutLabel(id: WorkbenchCommandId): string {
-  const spec = WORKBENCH_COMMANDS[id];
+  const spec = WORKBENCH_COMMAND_MAP[id];
   try {
     return keymap.label(spec.combo) || spec.fallbackLabel;
   } catch {
@@ -117,172 +236,103 @@ export function getWorkbenchShortcutLabel(id: WorkbenchCommandId): string {
   }
 }
 
-/** Reactive bus for view-scoped workbench commands (session switch, find, mute, terminal, model). */
-export const workbenchCommandEvent = signal<{ id: WorkbenchCommandId; seq: number } | null>(null);
-let commandSeq = 0;
-
-export function emitWorkbenchCommand(id: WorkbenchCommandId): void {
-  commandSeq += 1;
-  workbenchCommandEvent.set({ id, seq: commandSeq });
+/** Returns the NSH `keymap` chord string for a primary navigation route, if assigned. */
+export function getRouteShortcutCombo(route: WorkbenchRoute): string | undefined {
+  const cmdId = ROUTE_TO_COMMAND_ID[route];
+  return cmdId ? getWorkbenchShortcutCombo(cmdId) : undefined;
 }
 
-/* ── ZC-08: 5-Layer EscapeDismissStack ────────────────────────────────── */
-
-/**
- * 1: Modals (Dialog / Sheet / CommandPalette / QuickCapture / QuitConfirm / ProfileEditor)
- * 2: Anchored popovers / inline search / rename / in-page find
- * 3: Active edit / citations / multi-selection
- * 4: Active stream abort (Agent / Bot streaming generation)
- * 5: Exit zenMode
- */
-export type EscapeDismissLayer = 1 | 2 | 3 | 4 | 5;
-
-interface EscapeDismissEntry {
-  key: string;
-  layer: EscapeDismissLayer;
-  order: number;
-  handler: () => boolean | void;
-}
-
-const escapeEntries = new Map<string, EscapeDismissEntry>();
-let escapeOrderSeq = 0;
-
-export function registerEscapeDismiss(
-  layer: EscapeDismissLayer,
-  handler: () => boolean | void,
-  id?: string,
-): () => void {
-  escapeOrderSeq += 1;
-  const key = id ?? `esc-${layer}-${escapeOrderSeq}`;
-  escapeEntries.set(key, { key, layer, order: escapeOrderSeq, handler });
-  return () => {
-    const existing = escapeEntries.get(key);
-    if (existing && existing.handler === handler) {
-      escapeEntries.delete(key);
-    }
-  };
-}
-
-export function resetEscapeDismissStackForTest(): void {
-  escapeEntries.clear();
-}
-
-function runRegisteredLayer(layer: EscapeDismissLayer): boolean {
-  const candidates = Array.from(escapeEntries.values())
-    .filter((entry) => entry.layer === layer)
-    .sort((a, b) => b.order - a.order);
-  for (const entry of candidates) {
-    const handled = entry.handler();
-    if (handled === true) return true;
-  }
-  return false;
+/** Returns the platform-formatted keycap hint for a primary navigation route, if assigned. */
+export function getRouteShortcutLabel(route: WorkbenchRoute): string | undefined {
+  const cmdId = ROUTE_TO_COMMAND_ID[route];
+  return cmdId ? getWorkbenchShortcutLabel(cmdId) : undefined;
 }
 
 /**
- * Dispatches one Escape key press through the 5-layer stack.
- * Strictly consumes only the single innermost active layer per press.
- */
-export function dispatchEscapeDismiss(): boolean {
-  // Layer 1: Modals (registered handlers first, then core shell modal signals)
-  if (runRegisteredLayer(1)) return true;
-  if (quitConfirmOpen()) {
-    quitConfirmOpen.set(false);
-    return true;
-  }
-  if (profileEditorOpen()) {
-    profileEditorOpen.set(false);
-    return true;
-  }
-  if (commandPaletteOpen()) {
-    commandPaletteOpen.set(false);
-    return true;
-  }
-  if (quickCaptureOpen()) {
-    quickCaptureOpen.set(false);
-    return true;
-  }
-  if (notificationsOpen()) {
-    notificationsOpen.set(false);
-    return true;
-  }
-
-  // Layer 2: Anchored popovers / inline search / rename / find bar
-  if (runRegisteredLayer(2)) return true;
-
-  // Layer 3: Edit mode / citations / multi-selection
-  if (runRegisteredLayer(3)) return true;
-
-  // Layer 4: Active stream abort
-  if (runRegisteredLayer(4)) return true;
-
-  // Layer 5: Exit zenMode
-  if (runRegisteredLayer(5)) return true;
-  if (zenMode()) {
-    zenMode.set(false);
-    return true;
-  }
-
-  return false;
-}
-
-const NUMBERED_ROUTES: { route: WorkbenchRoute; cmd: WorkbenchCommandId }[] = [
-  { route: "agent", cmd: "navAgent" },
-  { route: "home", cmd: "navHomeSlot" },
-  { route: "workspace", cmd: "navWorkspace" },
-  { route: "memory", cmd: "navMemory" },
-  { route: "bots", cmd: "navBots" },
-  { route: "meetings", cmd: "navMeetings" },
-  { route: "approvals", cmd: "navApprovals" },
-  { route: "plugins", cmd: "navPlugins" },
-  { route: "settings", cmd: "navSettingsSlot" },
-];
-
-/**
- * Binds all primary workbench shortcuts from `WORKBENCH_COMMANDS` and returns a single unbind function.
+ * Binds all primary workbench shortcuts and registers the shell's default Escape layers,
+ * returning a single cleanup function.
  * Note: `mod+q` is system-reserved on macOS (cannot be passed to `keymap.bind`);
- * Quit with active-work guard is handled by `Application.on("quitRequest")` and `Menu.setApplicationMenu`.
+ * Quit with active-recording / active-run guard is handled by `Application.on("quitRequest")`
+ * and `Menu.setApplicationMenu`.
  */
 export function registerWorkbenchShortcuts(): () => void {
+  const unregisterShellEscapes: Array<() => void> = [
+    // Priority 5: Notification sheet / Popovers
+    registerEscapeLayer(ESCAPE_PRIORITY.POPOVER, () => {
+      if (!notificationsOpen()) return false;
+      notificationsOpen.set(false);
+      return true;
+    }),
+    // Priority 4: Modal dialogs (one layer per Escape press)
+    registerEscapeLayer(ESCAPE_PRIORITY.DIALOG, () => {
+      if (quitConfirmOpen()) {
+        quitConfirmOpen.set(false);
+        return true;
+      }
+      if (profileEditorOpen()) {
+        profileEditorOpen.set(false);
+        return true;
+      }
+      if (quickCaptureOpen()) {
+        quickCaptureOpen.set(false);
+        return true;
+      }
+      if (commandPaletteOpen()) {
+        commandPaletteOpen.set(false);
+        return true;
+      }
+      return false;
+    }),
+    // Priority 2: Expanded inspector full-view or Zen mode
+    registerEscapeLayer(ESCAPE_PRIORITY.ZEN_OR_PREVIEW, () => {
+      if (inspectorFullView()) {
+        inspectorFullView.set(false);
+        return true;
+      }
+      if (zenMode()) {
+        zenMode.set(false);
+        return true;
+      }
+      return false;
+    }),
+  ];
+
   const bindings: Record<string, () => void> = {
-    [WORKBENCH_COMMANDS.commandPalette.combo]: () => {
+    [getWorkbenchShortcutCombo("command_palette.toggle")]: () => {
       notificationsOpen.set(false);
       commandPaletteOpen.update((v) => !v);
     },
-    [WORKBENCH_COMMANDS.openSettings.combo]: () => navigate("settings"),
-    [WORKBENCH_COMMANDS.toggleSidebar.combo]: () => toggleSidebarCollapsed(),
+    [getWorkbenchShortcutCombo("nav.preferences")]: () => navigate("settings"),
+    [getWorkbenchShortcutCombo("sidebar.cycle")]: () => toggleSidebarCollapsed(),
     "mod+shift+s": () => toggleSidebarCollapsed(),
-    [WORKBENCH_COMMANDS.toggleInspector.combo]: () => toggleInspector(),
-    [WORKBENCH_COMMANDS.newItem.combo]: () => requestNewItem(),
-    [WORKBENCH_COMMANDS.navHome.combo]: () => navigate("home"),
-    [WORKBENCH_COMMANDS.toggleZen.combo]: () => zenMode.update((v) => !v),
-    [WORKBENCH_COMMANDS.navBack.combo]: () => goBack(),
-    [WORKBENCH_COMMANDS.navForward.combo]: () => goForward(),
-    [WORKBENCH_COMMANDS.prevSession.combo]: () => emitWorkbenchCommand("prevSession"),
-    [WORKBENCH_COMMANDS.nextSession.combo]: () => emitWorkbenchCommand("nextSession"),
-    [WORKBENCH_COMMANDS.globalSearch.combo]: () => {
-      notificationsOpen.set(false);
-      commandPaletteOpen.set(true);
-      emitWorkbenchCommand("globalSearch");
-    },
-    [WORKBENCH_COMMANDS.findInPage.combo]: () => emitWorkbenchCommand("findInPage"),
-    [WORKBENCH_COMMANDS.toggleMute.combo]: () => emitWorkbenchCommand("toggleMute"),
-    [WORKBENCH_COMMANDS.toggleTerminal.combo]: () => emitWorkbenchCommand("toggleTerminal"),
-    [WORKBENCH_COMMANDS.cycleModel.combo]: () => emitWorkbenchCommand("cycleModel"),
-    [WORKBENCH_COMMANDS.shortcutsHelp.combo]: () => {
-      notificationsOpen.set(false);
-      commandPaletteOpen.set(true);
-      emitWorkbenchCommand("shortcutsHelp");
-    },
+    [getWorkbenchShortcutCombo("inspector.toggle")]: () => toggleInspector(),
+    [getWorkbenchShortcutCombo("inspector.full_view")]: () => toggleInspectorFullView(),
+    [getWorkbenchShortcutCombo("item.new")]: () => requestNewItem(),
+    [getWorkbenchShortcutCombo("nav.home")]: () => navigate("home"),
+    [getWorkbenchShortcutCombo("zen.toggle")]: () => zenMode.update((v) => !v),
+    [getWorkbenchShortcutCombo("nav.back")]: () => goBack(),
+    [getWorkbenchShortcutCombo("nav.forward")]: () => goForward(),
+    [getWorkbenchShortcutCombo("thread.prev")]: () => requestThreadSwitch("prev"),
+    [getWorkbenchShortcutCombo("thread.next")]: () => requestThreadSwitch("next"),
+    [getWorkbenchShortcutCombo("notifications.toggle")]: () =>
+      notificationsOpen.update((v) => !v),
     escape: () => {
-      dispatchEscapeDismiss();
+      dispatchEscape();
     },
   };
 
-  for (const item of NUMBERED_ROUTES) {
-    bindings[WORKBENCH_COMMANDS[item.cmd].combo] = () => navigate(item.route);
-  }
+  NUMBERED_ROUTES.forEach((route, idx) => {
+    bindings[`mod+${idx + 1}`] = () => navigate(route);
+  });
 
-  return keymap.bind(bindings, { scope: "app" });
+  const unbindKeys = keymap.bind(bindings, { scope: "app" });
+
+  return () => {
+    unbindKeys();
+    for (const unreg of unregisterShellEscapes) {
+      unreg();
+    }
+  };
 }
 
 /* ── W12: Workspace Navigation & Editing Shortcut Specs & Matchers ────── */

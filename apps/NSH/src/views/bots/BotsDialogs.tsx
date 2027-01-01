@@ -1,13 +1,15 @@
 /**
  * BotsDialogs — 30-second minimal creation & confirmation modals:
  * - `CreateBotDialog`: 3 role presets (ZeroClaw pinned first), pre-checked recommended capability
- *   chips, collapsible Advanced section (emoji, slug, system_prompt, model override, harness engine).
+ *   chips, collapsible Advanced section (emoji, slug, system_prompt, dedicated `bot.model` override
+ *   [`ZC-22`], harness engine).
  * - `CreateRoomDialog`: multi-colleague room creation with optional deterministic summarizer picker
  *   when >=2 colleagues are selected.
  * - `ConfirmDangerDialog`: ToneDialog-based destructive confirmation modal (replaces native confirm).
  *
- * Strictly adheres to NSH v0.12 rules: no props destructuring, per-field `signal("")`,
- * IME-guarded `ToneInput`, and `<If when={props.open}>` conditional mounting.
+ * Aligns with `ZC-14` (zero `text-[11px]`/`text-[10px]`, semantic radii, `resolveMotionStyle`),
+ * and NSH v0.12 rules: no props destructuring, per-field `signal("")`, IME-guarded `ToneInput`,
+ * and `<If when={props.open}>` conditional mounting.
  */
 import { computed, type JSX, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
@@ -20,6 +22,7 @@ import type {
 import {
   EngineIcon,
   MOTION,
+  resolveMotionStyle,
   ToneBadge,
   ToneButton,
   ToneDialog,
@@ -257,9 +260,9 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
                   <Button
                     selected={active()}
                     testID={`bots-preset-${preset().id}`}
-                    style={MOTION.press}
+                    style={resolveMotionStyle(MOTION.press)}
                     onPress={() => applyPreset(preset())}
-                    class={`flex-1 rounded-[10px] border px-2.5 py-2 items-start gap-0.5 active:scale-[0.98] ${
+                    class={`flex-1 rounded-lg border px-2.5 py-2 items-start gap-0.5 active:scale-[0.98] ${
                       active()
                         ? "bg-tint-strong border-outline"
                         : "bg-tint-field border-border hover:bg-tint-strong"
@@ -275,7 +278,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
                         {preset().label}
                       </Text>
                     </View>
-                    <Text class="text-[11px] text-ink-tertiary">
+                    <Text class="text-xs text-ink-tertiary truncate">
                       {formatHarnessEngineLabel(preset().defaultEngine, "recommended")}
                     </Text>
                   </Button>
@@ -315,7 +318,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
             <Text class="text-xs font-medium text-ink-secondary">
               {bt("wizard.recommendedCaps")}
             </Text>
-            <Text class="text-[11px] text-ink-tertiary tabular-nums">
+            <Text class="text-xs text-ink-tertiary tabular-nums">
               {`已选 ${selectedCapIds().length} 项`}
             </Text>
           </View>
@@ -331,7 +334,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
                   <Button
                     selected={picked()}
                     testID={`bots-create-cap-${cap().pluginId}`}
-                    style={MOTION.press}
+                    style={resolveMotionStyle(MOTION.press)}
                     onPress={() => toggleCapability(cap().pluginId)}
                     class={`rounded-full border px-2.5 py-1 flex-row items-center gap-1 ${
                       picked()
@@ -350,7 +353,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
                       {cap().label}
                     </Text>
                     <If when={picked() && hitlHint()}>
-                      <Text class="text-[10px] text-ink-tertiary">·审批</Text>
+                      <Text class="text-xs text-ink-tertiary">·审批</Text>
                     </If>
                   </Button>
                 );
@@ -466,9 +469,9 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
         <View class="gap-2">
           <Button
             testID="bots-create-advanced-toggle"
-            style={MOTION.hover}
+            style={resolveMotionStyle(MOTION.hover)}
             onPress={() => showAdvanced.update((v) => !v)}
-            class="flex-row items-center gap-1.5 self-start rounded-[8px] px-1.5 py-1 hover:bg-tint-field"
+            class="flex-row items-center gap-1.5 self-start rounded-md px-1.5 py-1 hover:bg-tint-field"
           >
             <ToneIcon
               name={showAdvanced() ? "chevron-down" : "chevron-right"}
@@ -483,7 +486,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
           <If when={showAdvanced()}>
             <View
               testID="bots-create-advanced-section"
-              class="gap-3 rounded-[10px] bg-tint-group p-3"
+              class="gap-3 rounded-lg bg-tint-group p-3"
             >
               {/* Quick Avatar Emoji Picker */}
               <View class="gap-1.5">
@@ -494,11 +497,11 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
                   <If when={avatarEmoji().length > 0}>
                     <Button
                       testID="bots-create-emoji-clear"
-                      style={MOTION.press}
+                      style={resolveMotionStyle(MOTION.press)}
                       onPress={() => avatarEmoji.set("")}
-                      class="px-1.5 py-0.5 rounded-[6px] hover:bg-tint-strong"
+                      class="px-1.5 py-0.5 rounded-sm hover:bg-tint-strong"
                     >
-                      <Text class="text-[11px] text-ink-tertiary">使用首字</Text>
+                      <Text class="text-xs text-ink-tertiary">使用首字</Text>
                     </Button>
                   </If>
                 </View>
@@ -510,9 +513,9 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
                         <Button
                           selected={active()}
                           testID={`bots-create-emoji-${em()}`}
-                          style={MOTION.press}
+                          style={resolveMotionStyle(MOTION.press)}
                           onPress={() => avatarEmoji.set(em())}
-                          class={`h-7 w-7 rounded-[8px] border items-center justify-center ${
+                          class={`h-7 w-7 rounded-md border items-center justify-center ${
                             active()
                               ? "bg-tint-strong border-outline"
                               : "bg-surface border-border hover:bg-tint-field"
@@ -547,7 +550,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
                 onChange={(v) => systemPrompt.set(v)}
               />
 
-              {/* Optional Default Model Override */}
+              {/* Optional Dedicated Model Override (ZC-22) */}
               <If when={Boolean(props.gatewayModels && props.gatewayModels.length > 0)}>
                 <View class="gap-1.5" testID="bots-create-model-section">
                   <Text class="text-xs font-medium text-ink-secondary">
@@ -562,7 +565,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
                       testID="bots-create-model-default"
                       onPress={() => selectedModelId.set(null)}
                     />
-                    <Each of={props.gatewayModels ?? []} key={(m) => m.id}>
+                    <Each of={(props.gatewayModels ?? []).slice(0, 8)} key={(m) => m.id}>
                       {(model) => (
                         <ToneButton
                           size="sm"
@@ -761,9 +764,9 @@ function CreateRoomDialogInner(props: CreateRoomDialogInnerProps): JSX.Element {
                   <Button
                     selected={picked()}
                     testID={`bots-room-pick-${bot().id}`}
-                    style={MOTION.press}
+                    style={resolveMotionStyle(MOTION.press)}
                     onPress={() => toggleBot(bot().id)}
-                    class={`w-full flex-row items-center justify-between rounded-[10px] border px-3 py-2 ${
+                    class={`w-full flex-row items-center justify-between rounded-lg border px-3 py-2 ${
                       picked()
                         ? "bg-tint-strong border-outline"
                         : "bg-tint-field border-border hover:bg-tint-strong"
@@ -780,7 +783,7 @@ function CreateRoomDialogInner(props: CreateRoomDialogInnerProps): JSX.Element {
                         {`@${bot().slug}`}
                       </Text>
                       <If when={!bot().enabled}>
-                        <Text class="text-[11px] text-ink-tertiary shrink-0">
+                        <Text class="text-xs text-ink-tertiary shrink-0">
                           {bt("roster.disabledBadge")}
                         </Text>
                       </If>
@@ -806,11 +809,11 @@ function CreateRoomDialogInner(props: CreateRoomDialogInnerProps): JSX.Element {
       <If when={selectedIds().length >= 2}>
         <View
           testID="bots-room-summarizer-section"
-          class="gap-1.5 rounded-[10px] bg-tint-group p-2.5"
+          class="gap-1.5 rounded-lg bg-tint-group p-2.5"
         >
           <View class="gap-0.5">
             <Text class="text-xs font-medium text-ink-secondary">总结官（可选）</Text>
-            <Text class="text-[11px] text-ink-tertiary">
+            <Text class="text-xs text-ink-tertiary">
               多位同事并行回复后，由指定同事自动输出确定性结论摘要。
             </Text>
           </View>

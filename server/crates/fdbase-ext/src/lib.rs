@@ -6,7 +6,6 @@ pub mod fitout;
 pub mod manifest;
 pub mod manifest_constitution;
 pub mod mcp;
-pub mod mcp_controls;
 mod mcp_stdio;
 pub mod media_plugins;
 pub mod memory;
@@ -43,10 +42,6 @@ pub use manifest::{
 pub use mcp::{
     MCP_CIRCUIT_FAILURE_THRESHOLD, MCP_CIRCUIT_OPEN_DURATION_SECS, MCP_PROTOCOL_VERSION,
     MCP_RPC_TIMEOUT_SECS, McpService, is_circuit_open,
-};
-pub use mcp_controls::{
-    compute_updated_tool_stats, enabled_tools_for_server, filter_enabled_tools, is_tool_disabled,
-    merge_disabled_tools, normalize_disabled_tools, parse_import_entries, plan_mcp_import,
 };
 pub use media_plugins::{
     EditorEmbedSlotDecl, MEDIA_FALLBACK_EMBED_MODE, MEDIA_FALLBACK_ICON, MEDIA_FALLBACK_NODE_KIND,

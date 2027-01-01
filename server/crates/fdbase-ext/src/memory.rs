@@ -437,7 +437,7 @@ impl MemoryHub {
 
         if matches!(
             author_kind,
-            MemoryAuthorKind::Dream | MemoryAuthorKind::System
+            MemoryAuthorKind::Dream | MemoryAuthorKind::System | MemoryAuthorKind::Import
         ) && is_tombstoned(
             &self.pool,
             org_id,

@@ -8,13 +8,13 @@ pub mod claude_byok;
 pub mod codex_app_server;
 pub mod own_memory;
 pub mod pi_rpc;
-pub mod runtime_inspector;
 pub mod sandbox;
 pub mod spool;
 pub mod sync_replayer;
 pub mod types;
 pub mod zeroclaw_local;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,11 +30,23 @@ use crate::harness::claude_byok::ClaudeByokAdapter;
 use crate::harness::codex_app_server::CodexAppServerAdapter;
 use crate::harness::pi_rpc::PiRpcAdapter;
 use crate::harness::types::{
-    AdapterStartContext, DEFAULT_KILL_GRACE_MS, LocalHarnessEvent, LocalHarnessProtocol,
-    LocalHarnessRunRequest, LocalHarnessSession, resolve_sandboxed_cwd,
+    AdapterStartContext, DEFAULT_KILL_GRACE_MS, EffectiveExecutionPolicy, LocalHarnessEvent,
+    LocalHarnessProtocol, LocalHarnessRunRequest, LocalHarnessSession, resolve_sandboxed_cwd,
 };
-use crate::harness::zeroclaw_local::ZeroClawLocalAdapter;
-use crate::permission_rules::PermissionRulesStore;
+use crate::harness::zeroclaw_local::{ZeroClawLocalAdapter, ZeroClawStartOptions};
+use crate::tls::{build_trusted_proxy_env, get_active_network_proxy_config};
+
+/// Runtime options injected by the IPC control plane when starting a local harness session
+/// (`ZC-11`/`ZC-12`/`ZC-23`/`ZC-28`).
+#[derive(Clone, Default)]
+pub struct HarnessStartOptions {
+    pub trust_store: Option<Arc<FolderTrustStore>>,
+    pub policy: EffectiveExecutionPolicy,
+    pub reasoning_effort: Option<String>,
+    pub trusted_proxy_env: HashMap<String, String>,
+    pub data_dir: Option<PathBuf>,
+    pub offline_mode: bool,
+}
 
 /// Resolves the canonical protocol and binary name for any supported local harness engine ID.
 pub fn resolve_engine_protocol_and_binary(
@@ -94,17 +106,23 @@ pub async fn start_harness_session(
     allowed_roots: &[PathBuf],
     event_tx: mpsc::Sender<LocalHarnessEvent>,
 ) -> EdgeResult<LocalHarnessSession> {
-    start_harness_session_with_context(request, allowed_roots, None, None, event_tx).await
+    start_harness_session_with_options(
+        request,
+        allowed_roots,
+        event_tx,
+        HarnessStartOptions::default(),
+    )
+    .await
 }
 
-/// Starts a sandboxed local harness session with explicit `FolderTrustStore` and
-/// `PermissionRulesStore` injection (enforcing `ReadOnly` folder trust and workspace allowlists).
-pub async fn start_harness_session_with_context(
-    request: LocalHarnessRunRequest,
+/// Starts a sandboxed local harness session with injected [`HarnessStartOptions`]
+/// (`FolderTrustStore`, [`EffectiveExecutionPolicy`], `reasoning_effort`, trusted proxy env,
+/// and data directory).
+pub async fn start_harness_session_with_options(
+    mut request: LocalHarnessRunRequest,
     allowed_roots: &[PathBuf],
-    folder_trust: Option<Arc<FolderTrustStore>>,
-    permission_rules: Option<Arc<PermissionRulesStore>>,
     event_tx: mpsc::Sender<LocalHarnessEvent>,
+    options: HarnessStartOptions,
 ) -> EdgeResult<LocalHarnessSession> {
     let (protocol, binary_name) = resolve_engine_protocol_and_binary_owned(&request.engine)?;
     let raw_cwd = request.cwd.clone();
@@ -126,6 +144,28 @@ pub async fn start_harness_session_with_context(
         message: format!("harness preflight task failed: {e}"),
     })??;
 
+    // Propagate non-secret execution metadata into request env for adapters that inspect it.
+    request.env.insert(
+        "FDBASE_PERMISSION_MODE".to_string(),
+        options.policy.effective_mode().as_str().to_string(),
+    );
+    if options.policy.is_plan_only() {
+        request
+            .env
+            .insert("FDBASE_PLAN_MODE".to_string(), "1".to_string());
+    }
+    if let Some(ref effort) = options.reasoning_effort {
+        request
+            .env
+            .insert("FDBASE_REASONING_EFFORT".to_string(), effort.clone());
+    }
+
+    let trusted_proxy_env = if options.trusted_proxy_env.is_empty() {
+        build_trusted_proxy_env(&get_active_network_proxy_config())
+    } else {
+        options.trusted_proxy_env.clone()
+    };
+
     let ctx = AdapterStartContext {
         env: request.env.clone(),
         request,
@@ -139,8 +179,16 @@ pub async fn start_harness_session_with_context(
 
     match protocol {
         LocalHarnessProtocol::ZeroClawBuiltin => {
-            ZeroClawLocalAdapter::start_with_trust_and_rules(ctx, folder_trust, permission_rules)
-                .await
+            let bg_shell_dir = options.data_dir.as_ref().map(|d| d.join("bg-shells"));
+            let zc_opts = ZeroClawStartOptions {
+                trust_store: options.trust_store,
+                policy: options.policy,
+                reasoning_effort: options.reasoning_effort,
+                trusted_proxy_env,
+                bg_shell_dir,
+                offline_mode: options.offline_mode,
+            };
+            ZeroClawLocalAdapter::start_with_options(ctx, zc_opts).await
         }
         LocalHarnessProtocol::PiRpc => PiRpcAdapter::start(ctx).await,
         LocalHarnessProtocol::CodexAppServer => CodexAppServerAdapter::start(ctx).await,

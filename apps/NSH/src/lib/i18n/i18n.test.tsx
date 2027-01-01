@@ -10,6 +10,30 @@ import {
   SUPPORTED_LOCALES,
   t,
 } from "./index";
+import { en } from "./locales/en";
+import { zhCN } from "./locales/zh-CN";
+
+function extractPlaceholders(template: string): string[] {
+  const found = new Set<string>();
+  for (const match of template.matchAll(/\{(\w+)\}/g)) {
+    found.add(match[1]);
+  }
+  return [...found].sort();
+}
+
+test("zh-CN and en catalogs have 100% symmetrical keys, non-empty values, and identical placeholders", () => {
+  const zhKeys = Object.keys(zhCN).sort();
+  const enKeys = Object.keys(en).sort();
+  expect(enKeys).toEqual(zhKeys);
+
+  for (const key of zhKeys as (keyof typeof zhCN)[]) {
+    const zhVal = zhCN[key];
+    const enVal = en[key];
+    expect(zhVal.trim().length).toBeGreaterThan(0);
+    expect(enVal.trim().length).toBeGreaterThan(0);
+    expect(extractPlaceholders(enVal)).toEqual(extractPlaceholders(zhVal));
+  }
+});
 
 test("resolves BCP 47 locale tags and falls back cleanly for unknown locales", () => {
   expect(SUPPORTED_LOCALES.map((l) => l.id)).toEqual(["zh-CN", "en"]);
@@ -78,6 +102,8 @@ test("switches language live from Settings language selector without reload", as
   await app.press("id:harness-tab-settings");
   await app.waitFor("id:settings-view");
   expect(app.texts()).toContain("通用与外观");
+  await app.press("id:settings-nav-appearance");
+  await app.waitFor("id:language-select");
   expect(app.texts()).toContain("语言");
 
   await app.press("id:language-select");

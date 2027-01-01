@@ -161,7 +161,7 @@ export function MemorySidebarRail(props: MemorySidebarRailProps): JSX.Element {
   return (
     <View
       testID="memory-sidebar-rail"
-      class="w-[228px] shrink-0 border-r border-border bg-surface flex-col justify-between select-none"
+      class="w-[244px] shrink-0 border-r border-border bg-surface flex-col justify-between select-none"
     >
       <Scroll class="flex-1 min-h-0" contentClass="px-2.5 py-3 gap-4">
         {/* 1. Scope & Tier Navigation */}
@@ -549,20 +549,20 @@ export function MemorySidebarRail(props: MemorySidebarRailProps): JSX.Element {
           accessibilityLabel={t("memory.config.open")}
           style={MOTION.press}
           onPress={props.onOpenConfig}
-          class="w-full px-2.5 py-2 flex-row items-center justify-between gap-2 rounded-[10px] border border-border bg-tint-field/50 hover:bg-tint-field active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring"
+          class="w-full px-2.5 py-2 flex-col gap-1 rounded-[10px] border border-border bg-tint-field/50 hover:bg-tint-field active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring"
         >
-          <View class="flex-row items-center gap-2 min-w-0 flex-1">
-            <ToneIcon name="lock" size={14} class="tint-ink-secondary shrink-0" />
-            <View class="min-w-0 flex-1 gap-0.5">
+          <View class="w-full flex-row items-center justify-between gap-2">
+            <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
+              <ToneIcon name="lock" size={13} class="tint-ink-secondary shrink-0" />
               <Text class="text-xs font-medium text-foreground truncate">
                 {driverLabel()}
               </Text>
-              <Text class="text-[11px] font-mono text-ink-tertiary truncate">
-                {props.strategySlug}
-              </Text>
             </View>
+            <ToneIcon name="settings" size={13} class="tint-ink-secondary shrink-0" />
           </View>
-          <ToneIcon name="settings" size={14} class="tint-ink-secondary shrink-0" />
+          <Text class="w-full text-[11px] font-mono text-ink-tertiary leading-tight">
+            {props.strategySlug}
+          </Text>
         </Button>
       </View>
     </View>

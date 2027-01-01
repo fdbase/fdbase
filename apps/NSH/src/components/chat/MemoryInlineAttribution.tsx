@@ -90,9 +90,6 @@ export function MemoryInlineAttribution(props: MemoryInlineAttributionProps): JS
                 >
                   <View class="flex-1 min-w-0 gap-0.5">
                     <View class="flex-row items-center gap-1.5 flex-wrap">
-                      <Text class="text-[11px] font-mono text-ink-tertiary">
-                        {item().entry_id}
-                      </Text>
                       <If when={Boolean(item().tier)}>
                         <ToneBadge
                           label={
@@ -104,7 +101,7 @@ export function MemoryInlineAttribution(props: MemoryInlineAttributionProps): JS
                         />
                       </If>
                       <If when={Boolean(item().topic_path)}>
-                        <Text class="text-[11px] font-mono text-ink-tertiary">
+                        <Text class="text-[11px] font-mono text-ink-secondary">
                           {item().topic_path ?? ""}
                         </Text>
                       </If>

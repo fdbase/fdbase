@@ -526,7 +526,8 @@ pub async fn import_local_providers(
             is_default: candidate.is_default,
             enabled: Some(true),
             extra_headers: None,
-            model_configs: None,
+            extra_body: None,
+            model_overrides: None,
             sort_order: None,
         };
 

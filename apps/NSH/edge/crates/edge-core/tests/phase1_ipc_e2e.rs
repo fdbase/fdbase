@@ -176,7 +176,7 @@ async fn harness_registry_returns_l1_engines_and_acp_catalog_and_resolves_dynami
 
     let l1 = body["l1Engines"].as_array().expect("l1Engines array");
     let l1_names: Vec<&str> = l1.iter().filter_map(|v| v.as_str()).collect();
-    assert_eq!(l1_names, vec!["claude", "codex", "pi"]);
+    assert_eq!(l1_names, vec!["zeroclaw", "claude", "codex", "pi"]);
 
     let acp_agents = body["acpAgents"].as_array().expect("acpAgents array");
     assert!(

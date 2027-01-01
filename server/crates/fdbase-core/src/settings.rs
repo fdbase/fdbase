@@ -1,10 +1,12 @@
-//! Instance-wide and organization-scoped system settings backed by `system_settings`.
+//! Instance-wide and organization-scoped system settings backed by `system_settings`,
+//! including role-based model routing (`default`/`title`/`compact`/`subagent`).
 
 use fdbase_platform::db::DbPool;
 use fdbase_platform::netsec;
-use fdbase_proto::dto::gateway::GatewayModelsResponse;
+use fdbase_proto::dto::gateway::{GatewayModelEntry, GatewayModelsResponse};
 use fdbase_proto::dto::settings::{
-    ModelRoleBinding, ModelRolesConfig, SystemSettingsView, UpdateSystemSettingsRequest,
+    ModelRoleAssignments, ModelRoleKind, ModelRoleTarget, SystemSettingsView,
+    UpdateSystemSettingsRequest,
 };
 use fdbase_proto::{AppError, OrgId, Principal, Role, UserId};
 use serde_json::json;
@@ -16,97 +18,103 @@ pub const DEFAULT_SITE_NAME: &str = "FDBase";
 pub const DEFAULT_THEME: &str = "system";
 pub const DEFAULT_UPDATE_CHANNEL: &str = "stable";
 
-/// Resolves the effective `(provider_id, model_id)` for a functional role (`default_chat`,
-/// `fast_auxiliary`, `compaction`, `subagent`), gracefully falling back if the bound provider
-/// or model has been deleted or disabled.
-#[must_use]
-pub fn resolve_model_role(
-    roles: &ModelRolesConfig,
-    role: &str,
-    catalog: &GatewayModelsResponse,
-) -> Option<(String, String)> {
-    let active_models: Vec<_> = catalog.models.iter().filter(|m| !m.disabled).collect();
-    if active_models.is_empty() {
-        return None;
-    }
-
-    let match_binding = |binding: &ModelRoleBinding| -> Option<(String, String)> {
-        let target_model = binding
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())?;
-        let target_provider = binding
-            .provider_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-
-        active_models
-            .iter()
-            .find(|entry| {
-                entry.id == target_model
-                    && target_provider.is_none_or(|pid| entry.provider_id == pid)
-            })
-            .map(|entry| (entry.provider_id.clone(), entry.id.clone()))
-    };
-
-    let requested_binding = match role.trim().to_ascii_lowercase().as_str() {
-        "default_chat" => roles.default_chat.as_ref(),
-        "fast_auxiliary" => roles.fast_auxiliary.as_ref(),
-        "compaction" => roles.compaction.as_ref(),
-        "subagent" => roles.subagent.as_ref(),
-        _ => None,
-    };
-
-    if let Some(binding) = requested_binding
-        && let Some(resolved) = match_binding(binding)
-    {
-        return Some(resolved);
-    }
-
-    // Fallback 1: default_chat role binding (when a specialized role points to a deleted model).
-    if let Some(default_chat) = roles.default_chat.as_ref()
-        && let Some(resolved) = match_binding(default_chat)
-    {
-        return Some(resolved);
-    }
-
-    // Fallback 2: catalog default model, or first active model.
-    active_models
-        .iter()
-        .find(|m| m.is_default)
-        .or_else(|| active_models.first())
-        .map(|entry| (entry.provider_id.clone(), entry.id.clone()))
+/// Validates and normalizes role-based model routing assignments.
+pub fn sanitize_model_roles(roles: ModelRoleAssignments) -> Result<ModelRoleAssignments, AppError> {
+    Ok(ModelRoleAssignments {
+        default: sanitize_role_target(roles.default)?,
+        title: sanitize_role_target(roles.title)?,
+        compact: sanitize_role_target(roles.compact)?,
+        subagent: sanitize_role_target(roles.subagent)?,
+    })
 }
 
-fn sanitize_role_binding(binding: Option<ModelRoleBinding>) -> Option<ModelRoleBinding> {
-    let b = binding?;
-    let provider_id = b
-        .provider_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let model = b
+fn sanitize_role_target(
+    target: Option<ModelRoleTarget>,
+) -> Result<Option<ModelRoleTarget>, AppError> {
+    let Some(mut t) = target else {
+        return Ok(None);
+    };
+    t.model = t
+        .model
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty());
+    if let Some(ref eff) = t.reasoning_effort {
+        let normalized = eff.trim().to_ascii_lowercase();
+        if normalized.is_empty() {
+            t.reasoning_effort = None;
+        } else if !matches!(
+            normalized.as_str(),
+            "off" | "low" | "medium" | "high" | "auto"
+        ) {
+            return Err(AppError::BadRequest(format!(
+                "invalid reasoning_effort '{normalized}' in model_roles"
+            )));
+        } else {
+            t.reasoning_effort = Some(normalized);
+        }
+    }
+    if t.is_empty() { Ok(None) } else { Ok(Some(t)) }
+}
+
+/// Resolves the effective model entry for `role` against the active enabled catalog,
+/// gracefully falling back to `default` role, catalog default model, or first available model
+/// if the assigned provider/model was deleted or disabled.
+#[must_use]
+pub fn resolve_role_model<'a>(
+    assignments: &ModelRoleAssignments,
+    role: ModelRoleKind,
+    catalog: &'a GatewayModelsResponse,
+) -> Option<&'a GatewayModelEntry> {
+    let primary = match role {
+        ModelRoleKind::Default => assignments.default.as_ref(),
+        ModelRoleKind::Title => assignments.title.as_ref(),
+        ModelRoleKind::Compact => assignments.compact.as_ref(),
+        ModelRoleKind::Subagent => assignments.subagent.as_ref(),
+    };
+
+    if let Some(found) = primary.and_then(|t| find_matching_catalog_entry(t, catalog)) {
+        return Some(found);
+    }
+
+    if role != ModelRoleKind::Default
+        && let Some(found) = assignments
+            .default
+            .as_ref()
+            .and_then(|t| find_matching_catalog_entry(t, catalog))
+    {
+        return Some(found);
+    }
+
+    catalog
+        .models
+        .iter()
+        .find(|m| m.is_default)
+        .or_else(|| catalog.models.first())
+}
+
+fn find_matching_catalog_entry<'a>(
+    target: &ModelRoleTarget,
+    catalog: &'a GatewayModelsResponse,
+) -> Option<&'a GatewayModelEntry> {
+    let pid_str = target.provider_id.map(|id| id.to_string());
+    let model_str = target
         .model
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    if provider_id.is_none() && model.is_none() {
-        None
-    } else {
-        Some(ModelRoleBinding { provider_id, model })
-    }
-}
+        .filter(|s| !s.is_empty());
 
-fn sanitize_model_roles(roles: ModelRolesConfig) -> ModelRolesConfig {
-    ModelRolesConfig {
-        default_chat: sanitize_role_binding(roles.default_chat),
-        fast_auxiliary: sanitize_role_binding(roles.fast_auxiliary),
-        compaction: sanitize_role_binding(roles.compaction),
-        subagent: sanitize_role_binding(roles.subagent),
+    match (pid_str.as_deref(), model_str) {
+        (Some(pid), Some(mid)) => catalog
+            .models
+            .iter()
+            .find(|m| m.provider_id == pid && m.id == mid),
+        (Some(pid), None) => catalog
+            .models
+            .iter()
+            .find(|m| m.provider_id == pid && m.is_default)
+            .or_else(|| catalog.models.iter().find(|m| m.provider_id == pid)),
+        (None, Some(mid)) => catalog.models.iter().find(|m| m.id == mid),
+        (None, None) => None,
     }
 }
 
@@ -145,7 +153,6 @@ impl SettingsService {
             }
         }
 
-        // Fall back to global site_name key if present.
         let global_site: Option<String> = sqlx::query_scalar(
             "SELECT value_json #>> '{}' FROM system_settings WHERE key = 'site_name'",
         )
@@ -161,7 +168,7 @@ impl SettingsService {
             default_theme: DEFAULT_THEME.to_string(),
             update_channel: DEFAULT_UPDATE_CHANNEL.to_string(),
             update_manifest_url: None,
-            model_roles: ModelRolesConfig::default(),
+            model_roles: ModelRoleAssignments::default(),
         })
     }
 
@@ -217,8 +224,8 @@ impl SettingsService {
             }
         }
 
-        if let Some(model_roles) = req.model_roles {
-            current.model_roles = sanitize_model_roles(model_roles);
+        if let Some(roles) = req.model_roles {
+            current.model_roles = sanitize_model_roles(roles)?;
         }
 
         let value_json = serde_json::to_value(&current).map_err(|err| {
@@ -243,7 +250,6 @@ impl SettingsService {
         .await
         .map_err(|err| AppError::Internal(format!("failed to save system_settings: {err}")))?;
 
-        // Keep global site_name key synchronized for unauthenticated setup status checks.
         sqlx::query(
             r#"
             INSERT INTO system_settings (key, value_json, updated_by, updated_at)
@@ -288,7 +294,7 @@ impl SettingsService {
             default_theme: DEFAULT_THEME.to_string(),
             update_channel: DEFAULT_UPDATE_CHANNEL.to_string(),
             update_manifest_url: None,
-            model_roles: ModelRolesConfig::default(),
+            model_roles: ModelRoleAssignments::default(),
         };
         let value_json = serde_json::to_value(&view).map_err(|err| {
             AppError::Internal(format!("failed serializing initial settings: {err}"))
@@ -334,17 +340,18 @@ impl SettingsService {
 
 #[cfg(test)]
 mod tests {
-    use fdbase_proto::dto::gateway::{GatewayModelEntry, ModelCapabilities};
+    use fdbase_proto::ProviderId;
+    use fdbase_proto::dto::gateway::ModelCapabilities;
 
     use super::*;
 
-    fn sample_catalog() -> GatewayModelsResponse {
+    fn sample_catalog(p1: ProviderId, p2: ProviderId) -> GatewayModelsResponse {
         GatewayModelsResponse {
             models: vec![
                 GatewayModelEntry {
                     id: "claude-sonnet-4-5".to_string(),
                     display_name: "Claude Sonnet 4.5".to_string(),
-                    provider_id: "prov-1".to_string(),
+                    provider_id: p1.to_string(),
                     provider_name: "Anthropic".to_string(),
                     provider_kind: "anthropic".to_string(),
                     capabilities: ModelCapabilities {
@@ -353,16 +360,21 @@ mod tests {
                         tool_use: true,
                     },
                     context_window: 200_000,
-                    supported_effort_levels: vec![],
-                    default_effort: None,
+                    max_output_tokens: None,
+                    supported_effort_levels: vec![
+                        "off".into(),
+                        "low".into(),
+                        "medium".into(),
+                        "high".into(),
+                    ],
+                    default_effort: Some("medium".into()),
                     is_default: true,
-                    disabled: false,
                     has_override: false,
                 },
                 GatewayModelEntry {
                     id: "gpt-4o-mini".to_string(),
                     display_name: "GPT-4o mini".to_string(),
-                    provider_id: "prov-2".to_string(),
+                    provider_id: p2.to_string(),
                     provider_name: "OpenAI".to_string(),
                     provider_kind: "openai".to_string(),
                     capabilities: ModelCapabilities {
@@ -371,10 +383,10 @@ mod tests {
                         tool_use: true,
                     },
                     context_window: 128_000,
-                    supported_effort_levels: vec![],
+                    max_output_tokens: None,
+                    supported_effort_levels: Vec::new(),
                     default_effort: None,
                     is_default: false,
-                    disabled: false,
                     has_override: false,
                 },
             ],
@@ -382,45 +394,61 @@ mod tests {
     }
 
     #[test]
-    fn resolve_model_role_gracefully_falls_back_when_model_deleted() {
-        let catalog = sample_catalog();
-        let roles = ModelRolesConfig {
-            default_chat: Some(ModelRoleBinding {
-                provider_id: Some("prov-2".to_string()),
-                model: Some("gpt-4o-mini".to_string()),
-            }),
-            fast_auxiliary: Some(ModelRoleBinding {
-                provider_id: Some("prov-deleted".to_string()),
-                model: Some("deleted-model".to_string()),
-            }),
-            compaction: None,
-            subagent: Some(ModelRoleBinding {
-                provider_id: Some("prov-1".to_string()),
+    fn resolves_role_models_and_falls_back_gracefully_when_deleted() {
+        let p1 = ProviderId::new();
+        let p2 = ProviderId::new();
+        let deleted_provider = ProviderId::new();
+        let catalog = sample_catalog(p1, p2);
+
+        let assignments = ModelRoleAssignments {
+            default: Some(ModelRoleTarget {
+                provider_id: Some(p1),
                 model: Some("claude-sonnet-4-5".to_string()),
+                reasoning_effort: Some("medium".to_string()),
             }),
+            title: Some(ModelRoleTarget {
+                provider_id: Some(p2),
+                model: Some("gpt-4o-mini".to_string()),
+                reasoning_effort: None,
+            }),
+            compact: Some(ModelRoleTarget {
+                provider_id: Some(deleted_provider),
+                model: Some("removed-model".to_string()),
+                reasoning_effort: None,
+            }),
+            subagent: None,
         };
 
-        // Direct hit
         assert_eq!(
-            resolve_model_role(&roles, "subagent", &catalog),
-            Some(("prov-1".to_string(), "claude-sonnet-4-5".to_string()))
+            resolve_role_model(&assignments, ModelRoleKind::Title, &catalog).map(|m| m.id.as_str()),
+            Some("gpt-4o-mini")
         );
-        // Deleted model in fast_auxiliary falls back to valid default_chat
+        // Deleted provider/model falls back cleanly to default role -> catalog default
         assert_eq!(
-            resolve_model_role(&roles, "fast_auxiliary", &catalog),
-            Some(("prov-2".to_string(), "gpt-4o-mini".to_string()))
+            resolve_role_model(&assignments, ModelRoleKind::Compact, &catalog)
+                .map(|m| m.id.as_str()),
+            Some("claude-sonnet-4-5")
         );
-        // When default_chat is also deleted, falls back to catalog default model
-        let broken_roles = ModelRolesConfig {
-            default_chat: Some(ModelRoleBinding {
-                provider_id: Some("gone".to_string()),
-                model: Some("gone".to_string()),
+        assert_eq!(
+            resolve_role_model(&assignments, ModelRoleKind::Subagent, &catalog)
+                .map(|m| m.id.as_str()),
+            Some("claude-sonnet-4-5")
+        );
+    }
+
+    #[test]
+    fn sanitize_model_roles_rejects_invalid_effort() {
+        let bad = ModelRoleAssignments {
+            default: Some(ModelRoleTarget {
+                provider_id: None,
+                model: Some("gpt-5".to_string()),
+                reasoning_effort: Some("ultra".to_string()),
             }),
-            ..ModelRolesConfig::default()
+            ..ModelRoleAssignments::default()
         };
-        assert_eq!(
-            resolve_model_role(&broken_roles, "compaction", &catalog),
-            Some(("prov-1".to_string(), "claude-sonnet-4-5".to_string()))
-        );
+        assert!(matches!(
+            sanitize_model_roles(bad),
+            Err(AppError::BadRequest(_))
+        ));
     }
 }

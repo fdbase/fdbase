@@ -1286,7 +1286,6 @@ mod unix_ipc_tests {
             ActiveLocalRun {
                 session: sess,
                 server_id: Some("srv-alpha".to_string()),
-                cwd: dir.path().to_path_buf(),
             },
         );
 

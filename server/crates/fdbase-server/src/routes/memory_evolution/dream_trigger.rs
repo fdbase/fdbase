@@ -171,7 +171,7 @@ pub async fn trigger_dream_run(
 
     let tombstone_rows = sqlx::query(
         r#"
-        SELECT content_fingerprint, source_uri
+        SELECT fingerprint, source_uri
         FROM memory_tombstones
         WHERE org_id = $1 AND space_id = $2
         "#,
@@ -184,7 +184,7 @@ pub async fn trigger_dream_run(
     let tombstones: Vec<TombstoneEntry> = tombstone_rows
         .into_iter()
         .map(|row| TombstoneEntry {
-            fingerprint: row.try_get("content_fingerprint").unwrap_or_default(),
+            fingerprint: row.try_get("fingerprint").unwrap_or_default(),
             source_uri: row.try_get("source_uri").unwrap_or_default(),
         })
         .collect();

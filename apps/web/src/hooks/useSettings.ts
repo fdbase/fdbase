@@ -7,7 +7,6 @@ import {
   createSpace,
   deleteProvider,
   deleteSpace,
-  fetchDraftProviderModels,
   fetchProviderModels,
   fetchSettings,
   fetchUsage,
@@ -27,22 +26,14 @@ import {
   updateSpace,
   upsertSpaceMember,
 } from '../api/endpoints';
-import {
-  analyzeSmartPasteBaseUrl,
-  buildDesensitizedProviderDiagnostic,
-  detectApiKeyProtocolMismatch,
-  findProviderPreset,
-  mergeModelsSelection,
-  parseModelsText,
-  resolveProviderEndpointPreview,
-  sanitizeApiKeyInput,
-  type SmartPasteAssist,
-} from './providerPresets';
 import type {
   ApiTokenScope,
   ApiTokenSummary,
   AuditLogEntry,
   DocumentSummary,
+  ModelRoleAssignments,
+  ModelRoleTarget,
+  ModelRoleValue,
   OidcProviderSummary,
   PluginSummary,
   ProviderKind,
@@ -164,7 +155,6 @@ export interface InviteMemberDialogState {
 export interface ProviderEditorState {
   mode: 'closed' | 'create' | 'edit';
   editingProvider: ProviderSummary | null;
-  selectedPresetId: string | null;
   name: string;
   kind: ProviderKind;
   baseUrl: string;
@@ -173,12 +163,30 @@ export interface ProviderEditorState {
   apiKey: string;
   isDefault: boolean;
   enabled: boolean;
-  smartPasteAssist: SmartPasteAssist | null;
-  keySanitizeNotice: string | null;
-  fetchedModels: string[];
-  selectedFetchedModels: string[];
-  modelsFetchState: 'idle' | 'loading' | 'error';
-  modelsFetchError: string | null;
+}
+
+export type ProvidersAsyncPhase =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'saving' }
+  | { status: 'deleting' }
+  | { status: 'testing'; providerId: string }
+  | { status: 'fetching_models'; providerId: string }
+  | { status: 'toggling'; providerId: string }
+  | { status: 'saving_roles' };
+
+export interface FetchedModelsState {
+  models: string[];
+  selected: string[];
+  resolvedUrl: string | null;
+  latencyMs: number | null;
+}
+
+export interface ModelRoleFormState {
+  default: string;
+  title: string;
+  compact: string;
+  subagent: string;
 }
 
 export interface ShareResourcesState {
@@ -740,7 +748,6 @@ export function useSettingsMembers() {
 const EMPTY_PROVIDER_EDITOR: ProviderEditorState = {
   mode: 'closed',
   editingProvider: null,
-  selectedPresetId: null,
   name: '',
   kind: 'openai_compatible',
   baseUrl: '',
@@ -749,25 +756,82 @@ const EMPTY_PROVIDER_EDITOR: ProviderEditorState = {
   apiKey: '',
   isDefault: false,
   enabled: true,
-  smartPasteAssist: null,
-  keySanitizeNotice: null,
-  fetchedModels: [],
-  selectedFetchedModels: [],
-  modelsFetchState: 'idle',
-  modelsFetchError: null,
 };
+
+const EMPTY_MODEL_ROLES: ModelRoleFormState = {
+  default: '',
+  title: '',
+  compact: '',
+  subagent: '',
+};
+
+function encodeRoleSelection(
+  target: ModelRoleValue | undefined,
+  providers: readonly ProviderSummary[],
+): string {
+  if (!target) return '';
+  if (typeof target === 'string') {
+    const trimmed = target.trim();
+    if (!trimmed) return '';
+    if (trimmed.includes('::')) return trimmed;
+    const matched = providers.find(
+      (p) => p.default_model === trimmed || p.models.includes(trimmed),
+    );
+    return matched ? `${matched.id}::${trimmed}` : trimmed;
+  }
+  const model = target.model?.trim() ?? '';
+  const providerId = target.provider_id?.trim() ?? '';
+  if (providerId && model) {
+    return `${providerId}::${model}`;
+  }
+  if (model) {
+    const matched = providers.find(
+      (p) => p.default_model === model || p.models.includes(model),
+    );
+    return matched ? `${matched.id}::${model}` : model;
+  }
+  return '';
+}
+
+function decodeRoleSelection(raw: string): ModelRoleTarget | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const sep = trimmed.indexOf('::');
+  if (sep > 0 && sep < trimmed.length - 2) {
+    return {
+      provider_id: trimmed.slice(0, sep),
+      model: trimmed.slice(sep + 2),
+    };
+  }
+  return { model: trimmed };
+}
+
+function extractRoleFormState(
+  roles: ModelRoleAssignments | null | undefined,
+  providers: readonly ProviderSummary[],
+): ModelRoleFormState {
+  if (!roles) return EMPTY_MODEL_ROLES;
+  return {
+    default: encodeRoleSelection(roles.default ?? roles.default_chat, providers),
+    title: encodeRoleSelection(roles.title ?? roles.fast_auxiliary, providers),
+    compact: encodeRoleSelection(roles.compact ?? roles.compaction, providers),
+    subagent: encodeRoleSelection(roles.subagent, providers),
+  };
+}
 
 export function useSettingsProviders() {
   const [providers, setProviders] = useState<ProviderSummary[]>([]);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
-  const [phase, setPhase] = useState<SettingsAsyncState>({ status: 'loading' });
+  const [phase, setPhase] = useState<ProvidersAsyncPhase>({ status: 'loading' });
   const [feedback, setFeedback] = useState<SettingsFeedback>({ kind: 'none' });
   const [testResults, setTestResults] = useState<
     Record<string, ProviderTestResponse>
   >({});
-  const [copiedDiagnosticId, setCopiedDiagnosticId] = useState<string | null>(
-    null,
-  );
+  const [fetchedModelsMap, setFetchedModelsMap] = useState<
+    Record<string, FetchedModelsState>
+  >({});
+  const [roleForm, setRoleForm] =
+    useState<ModelRoleFormState>(EMPTY_MODEL_ROLES);
   const [editor, setEditor] =
     useState<ProviderEditorState>(EMPTY_PROVIDER_EDITOR);
   const [deleteTarget, setDeleteTarget] = useState<ProviderSummary | null>(
@@ -778,13 +842,15 @@ export function useSettingsProviders() {
     setPhase({ status: 'loading' });
     setFeedback((prev) => (prev.kind === 'error' ? { kind: 'none' } : prev));
     try {
-      const [providerList, usageSummary] = await Promise.all([
+      const [providerList, usageSummary, settingsRes] = await Promise.all([
         listProviders(signal),
         fetchUsage(30, signal).catch(() => null),
+        fetchSettings(signal).catch(() => null),
       ]);
       if (signal?.aborted) return;
       setProviders(providerList);
       setUsage(usageSummary);
+      setRoleForm(extractRoleFormState(settingsRes?.model_roles, providerList));
       setPhase({ status: 'idle' });
     } catch (err) {
       if (signal?.aborted) return;
@@ -801,15 +867,21 @@ export function useSettingsProviders() {
 
   const openCreateDialog = useCallback(() => {
     setEditor({
-      ...EMPTY_PROVIDER_EDITOR,
       mode: 'create',
+      editingProvider: null,
+      name: '',
+      kind: 'openai_compatible',
+      baseUrl: '',
+      defaultModel: '',
+      modelsText: '',
+      apiKey: '',
       isDefault: providers.length === 0,
+      enabled: true,
     });
   }, [providers.length]);
 
   const openEditDialog = useCallback((provider: ProviderSummary) => {
     setEditor({
-      ...EMPTY_PROVIDER_EDITOR,
       mode: 'edit',
       editingProvider: provider,
       name: provider.name,
@@ -837,192 +909,23 @@ export function useSettingsProviders() {
     [],
   );
 
-  const applyPreset = useCallback((presetId: string) => {
-    const preset = findProviderPreset(presetId);
-    if (!preset) return;
-    setEditor((prev) => ({
-      ...prev,
-      selectedPresetId: preset.id,
-      name: preset.label,
-      kind: preset.kind,
-      baseUrl: preset.baseUrl,
-      defaultModel: preset.defaultModel,
-      modelsText: preset.suggestedModels.join(', '),
-      smartPasteAssist: null,
-      fetchedModels: [],
-      selectedFetchedModels: [],
-      modelsFetchState: 'idle',
-      modelsFetchError: null,
-    }));
-  }, []);
-
-  const handleBaseUrlChange = useCallback((rawValue: string) => {
-    setEditor((prev) => {
-      const assist = analyzeSmartPasteBaseUrl(rawValue, prev.kind);
-      if (assist.didStrip) {
-        return {
-          ...prev,
-          baseUrl: assist.cleanedBaseUrl,
-          smartPasteAssist: assist,
-        };
-      }
-      return {
-        ...prev,
-        baseUrl: rawValue,
-        smartPasteAssist:
-          prev.smartPasteAssist && rawValue === prev.smartPasteAssist.originalUrl
-            ? { ...prev.smartPasteAssist, restored: true }
-            : null,
-      };
-    });
-  }, []);
-
-  const restoreOriginalBaseUrl = useCallback(() => {
-    setEditor((prev) => {
-      if (!prev.smartPasteAssist) return prev;
-      const rawOriginal = prev.smartPasteAssist.originalUrl;
-      const restoredValue = rawOriginal.endsWith('#')
-        ? rawOriginal
-        : `${rawOriginal}#`;
-      return {
-        ...prev,
-        baseUrl: restoredValue,
-        smartPasteAssist: { ...prev.smartPasteAssist, restored: true },
-      };
-    });
-  }, []);
-
-  const applySuggestedKind = useCallback((nextKind: ProviderKind) => {
-    setEditor((prev) => ({
-      ...prev,
-      kind: nextKind,
-      smartPasteAssist: prev.smartPasteAssist
-        ? { ...prev.smartPasteAssist, suggestedKind: null }
-        : null,
-    }));
-  }, []);
-
-  const handleApiKeyChange = useCallback((rawValue: string) => {
-    const sanitized = sanitizeApiKeyInput(rawValue);
-    setEditor((prev) => ({
-      ...prev,
-      apiKey: sanitized.cleaned,
-      keySanitizeNotice: sanitized.wasSanitized
-        ? `已本地清洗 ${sanitized.reasons.join('、')}（零外发）。`
-        : null,
-    }));
-  }, []);
-
-  const handleFetchModels = useCallback(async () => {
-    const trimmedUrl = editor.baseUrl.trim();
-    if (!trimmedUrl) {
+  const applyPresetToEditor = useCallback(
+    (preset: {
+      name: string;
+      kind: ProviderKind;
+      baseUrl: string;
+      defaultModel: string;
+    }) => {
       setEditor((prev) => ({
         ...prev,
-        modelsFetchState: 'error',
-        modelsFetchError: '请先填写 Base URL 再拉取模型列表。',
+        name: preset.name,
+        kind: preset.kind,
+        baseUrl: preset.baseUrl,
+        defaultModel: preset.defaultModel,
+        modelsText: preset.defaultModel,
       }));
-      return;
-    }
-
-    setEditor((prev) => ({
-      ...prev,
-      modelsFetchState: 'loading',
-      modelsFetchError: null,
-    }));
-
-    try {
-      const canUseSavedProvider =
-        Boolean(editor.editingProvider) &&
-        !editor.apiKey.trim() &&
-        editor.editingProvider?.base_url === trimmedUrl &&
-        editor.editingProvider?.kind === editor.kind;
-
-      const res =
-        canUseSavedProvider && editor.editingProvider
-          ? await fetchProviderModels(editor.editingProvider.id)
-          : await fetchDraftProviderModels({
-              kind: editor.kind,
-              base_url: trimmedUrl,
-              api_key: editor.apiKey.trim() || null,
-              provider_id: editor.editingProvider?.id ?? null,
-            });
-
-      const uniqueModels = Array.from(
-        new Set(res.models.map((m) => m.trim()).filter(Boolean)),
-      );
-
-      setEditor((prev) => {
-        const existing = parseModelsText(prev.modelsText);
-        const existingSet = new Set(existing);
-        const preselected = uniqueModels.filter(
-          (m) => existingSet.has(m) || m === prev.defaultModel.trim(),
-        );
-        const nextSelected =
-          preselected.length > 0
-            ? preselected
-            : uniqueModels.slice(0, Math.min(3, uniqueModels.length));
-        const nextDefault =
-          prev.defaultModel.trim() || nextSelected[0] || uniqueModels[0] || '';
-        return {
-          ...prev,
-          fetchedModels: uniqueModels,
-          selectedFetchedModels: nextSelected,
-          defaultModel: nextDefault,
-          modelsText:
-            nextSelected.length > 0
-              ? mergeModelsSelection(nextSelected, nextDefault)
-              : prev.modelsText,
-          modelsFetchState: 'idle',
-          modelsFetchError:
-            uniqueModels.length === 0 ? '远端未返回可用模型列表。' : null,
-        };
-      });
-    } catch (err) {
-      setEditor((prev) => ({
-        ...prev,
-        modelsFetchState: 'error',
-        modelsFetchError: humanizeApiError(err),
-      }));
-    }
-  }, [
-    editor.apiKey,
-    editor.baseUrl,
-    editor.editingProvider,
-    editor.kind,
-  ]);
-
-  const toggleFetchedModel = useCallback((modelId: string) => {
-    setEditor((prev) => {
-      const exists = prev.selectedFetchedModels.includes(modelId);
-      const nextSelected = exists
-        ? prev.selectedFetchedModels.filter((m) => m !== modelId)
-        : [...prev.selectedFetchedModels, modelId];
-      const nextDefault =
-        !prev.defaultModel.trim() && nextSelected.length > 0
-          ? nextSelected[0]
-          : prev.defaultModel;
-      return {
-        ...prev,
-        selectedFetchedModels: nextSelected,
-        defaultModel: nextDefault,
-        modelsText: mergeModelsSelection(nextSelected, nextDefault),
-      };
-    });
-  }, []);
-
-  const endpointPreview = useMemo(
-    () =>
-      resolveProviderEndpointPreview(
-        editor.baseUrl,
-        editor.kind,
-        editor.defaultModel,
-      ),
-    [editor.baseUrl, editor.defaultModel, editor.kind],
-  );
-
-  const keyMismatchWarning = useMemo(
-    () => detectApiKeyProtocolMismatch(editor.apiKey, editor.kind),
-    [editor.apiKey, editor.kind],
+    },
+    [],
   );
 
   const showDevMockHint = import.meta.env.DEV;
@@ -1031,15 +934,12 @@ export function useSettingsProviders() {
     if (!import.meta.env.DEV) return;
     setEditor((prev) => ({
       ...prev,
-      selectedPresetId: null,
       name: prev.name.trim() || '本地模拟网关',
       kind: 'openai_compatible',
       baseUrl: 'mock://local',
       defaultModel: 'mock-echo-v1',
       modelsText: 'mock-echo-v1',
       apiKey: '',
-      smartPasteAssist: null,
-      keySanitizeNotice: null,
     }));
   }, []);
 
@@ -1054,10 +954,12 @@ export function useSettingsProviders() {
         return;
       }
 
-      const parsedModels = parseModelsText(editor.modelsText);
+      const parsedModels = editor.modelsText
+        .split(',')
+        .map((m) => m.trim())
+        .filter(Boolean);
       const models =
         parsedModels.length > 0 ? parsedModels : [editor.defaultModel.trim()];
-      const cleanedKey = sanitizeApiKeyInput(editor.apiKey).cleaned;
 
       setPhase({ status: 'saving' });
       setFeedback({ kind: 'none' });
@@ -1069,7 +971,7 @@ export function useSettingsProviders() {
             base_url: editor.baseUrl.trim(),
             default_model: editor.defaultModel.trim(),
             models,
-            api_key: cleanedKey ? cleanedKey : null,
+            api_key: editor.apiKey.trim() ? editor.apiKey.trim() : null,
             is_default: editor.isDefault,
             enabled: editor.enabled,
           });
@@ -1084,7 +986,7 @@ export function useSettingsProviders() {
             base_url: editor.baseUrl.trim(),
             default_model: editor.defaultModel.trim(),
             models,
-            api_key: cleanedKey ? cleanedKey : null,
+            api_key: editor.apiKey.trim() ? editor.apiKey.trim() : null,
             is_default: editor.isDefault,
             enabled: editor.enabled,
           });
@@ -1103,8 +1005,35 @@ export function useSettingsProviders() {
     [editor, loadData],
   );
 
+  const handleToggleProviderEnabled = useCallback(
+    async (provider: ProviderSummary) => {
+      const nextEnabled = !provider.enabled;
+      setPhase({ status: 'toggling', providerId: provider.id });
+      setFeedback({ kind: 'none' });
+      try {
+        const updated = await updateProvider(provider.id, {
+          enabled: nextEnabled,
+        });
+        setProviders((prev) =>
+          prev.map((item) => (item.id === updated.id ? updated : item)),
+        );
+        setFeedback({
+          kind: 'notice',
+          message: nextEnabled
+            ? `已启用供应商「${provider.name}」。`
+            : `已停用供应商「${provider.name}」，已保存的密钥与模型配置将保持不变。`,
+        });
+      } catch (err) {
+        setFeedback({ kind: 'error', message: humanizeApiError(err) });
+      } finally {
+        setPhase({ status: 'idle' });
+      }
+    },
+    [],
+  );
+
   const handleTestProvider = useCallback(async (provider: ProviderSummary) => {
-    setPhase({ status: 'busy', targetId: provider.id });
+    setPhase({ status: 'testing', providerId: provider.id });
     setFeedback((prev) => (prev.kind === 'error' ? { kind: 'none' } : prev));
     try {
       const res = await testProvider(provider.id);
@@ -1123,20 +1052,144 @@ export function useSettingsProviders() {
     }
   }, []);
 
-  const handleCopyDiagnostic = useCallback(
+  const handleFetchProviderModels = useCallback(
     async (provider: ProviderSummary) => {
-      const result = testResults[provider.id];
-      if (!result) return;
-      const text = buildDesensitizedProviderDiagnostic(provider, result);
-      const ok = await copyTextToClipboard(text);
-      if (ok) {
-        setCopiedDiagnosticId(provider.id);
-        window.setTimeout(() => {
-          setCopiedDiagnosticId((prev) => (prev === provider.id ? null : prev));
-        }, 1800);
+      setPhase({ status: 'fetching_models', providerId: provider.id });
+      setFeedback({ kind: 'none' });
+      try {
+        const res = await fetchProviderModels(provider.id);
+        if (!res.ok) {
+          const codePrefix = res.error_code ? `[${res.error_code}] ` : '';
+          setFeedback({
+            kind: 'error',
+            message: `${codePrefix}${res.message ?? `从「${provider.name}」拉取模型列表失败。`}`,
+          });
+          return;
+        }
+        const existingSet = new Set(provider.models);
+        const matched = res.models.filter((m) => existingSet.has(m));
+        const initialSelected =
+          matched.length > 0
+            ? matched
+            : res.models.includes(provider.default_model)
+              ? [provider.default_model]
+              : res.models.slice(0, 6);
+        setFetchedModelsMap((prev) => ({
+          ...prev,
+          [provider.id]: {
+            models: res.models,
+            selected: initialSelected,
+            resolvedUrl: res.resolved_url ?? null,
+            latencyMs: res.latency_ms ?? null,
+          },
+        }));
+        setFeedback({
+          kind: 'notice',
+          message:
+            res.models.length > 0
+              ? `已从「${provider.name}」拉取 ${res.models.length} 个可用模型。`
+              : `已连通「${provider.name}」，但上游未返回可用模型列表。`,
+        });
+      } catch (err) {
+        setFeedback({ kind: 'error', message: humanizeApiError(err) });
+      } finally {
+        setPhase({ status: 'idle' });
       }
     },
-    [testResults],
+    [],
+  );
+
+  const toggleFetchedModelSelection = useCallback(
+    (providerId: string, modelId: string) => {
+      setFetchedModelsMap((prev) => {
+        const entry = prev[providerId];
+        if (!entry) return prev;
+        const exists = entry.selected.includes(modelId);
+        const nextSelected = exists
+          ? entry.selected.filter((item) => item !== modelId)
+          : [...entry.selected, modelId];
+        return {
+          ...prev,
+          [providerId]: { ...entry, selected: nextSelected },
+        };
+      });
+    },
+    [],
+  );
+
+  const dismissFetchedModels = useCallback((providerId: string) => {
+    setFetchedModelsMap((prev) => {
+      const next = { ...prev };
+      delete next[providerId];
+      return next;
+    });
+  }, []);
+
+  const handleApplyFetchedModels = useCallback(
+    async (provider: ProviderSummary) => {
+      const entry = fetchedModelsMap[provider.id];
+      if (!entry || entry.selected.length === 0) return;
+
+      const nextDefault = entry.selected.includes(provider.default_model)
+        ? provider.default_model
+        : entry.selected[0];
+
+      setPhase({ status: 'saving' });
+      setFeedback({ kind: 'none' });
+      try {
+        const updated = await updateProvider(provider.id, {
+          models: entry.selected,
+          default_model: nextDefault,
+        });
+        setProviders((prev) =>
+          prev.map((item) => (item.id === updated.id ? updated : item)),
+        );
+        dismissFetchedModels(provider.id);
+        setFeedback({
+          kind: 'notice',
+          message: `已将 ${entry.selected.length} 个模型应用至「${provider.name}」。`,
+        });
+      } catch (err) {
+        setFeedback({ kind: 'error', message: humanizeApiError(err) });
+      } finally {
+        setPhase({ status: 'idle' });
+      }
+    },
+    [dismissFetchedModels, fetchedModelsMap],
+  );
+
+  const updateRoleFormField = useCallback(
+    (field: keyof ModelRoleFormState, value: string) => {
+      setRoleForm((prev) => ({ ...prev, [field]: value }));
+    },
+    [],
+  );
+
+  const handleSaveRoleRouting = useCallback(
+    async (event: FormEvent) => {
+      event.preventDefault();
+      setPhase({ status: 'saving_roles' });
+      setFeedback({ kind: 'none' });
+      try {
+        const updated = await updateSettings({
+          model_roles: {
+            default: decodeRoleSelection(roleForm.default),
+            title: decodeRoleSelection(roleForm.title),
+            compact: decodeRoleSelection(roleForm.compact),
+            subagent: decodeRoleSelection(roleForm.subagent),
+          },
+        });
+        if (updated.model_roles) {
+          setRoleForm(extractRoleFormState(updated.model_roles, providers));
+        }
+        setFeedback({ kind: 'notice', message: '已保存按角色模型分派配置。' });
+      } catch (err) {
+        setFeedback({ kind: 'error', message: humanizeApiError(err) });
+      } finally {
+        setPhase({ status: 'idle' });
+      }
+    },
+    [providers, roleForm],
   );
 
   const handleConfirmDelete = useCallback(async () => {
@@ -1168,10 +1221,9 @@ export function useSettingsProviders() {
     phase,
     feedback,
     testResults,
-    copiedDiagnosticId,
+    fetchedModelsMap,
+    roleForm,
     editor,
-    endpointPreview,
-    keyMismatchWarning,
     deleteTarget,
     loadData,
     openCreateDialog,
@@ -1179,17 +1231,17 @@ export function useSettingsProviders() {
     showDevMockHint,
     setEditorOpen,
     updateEditorField,
-    applyPreset,
-    handleBaseUrlChange,
-    restoreOriginalBaseUrl,
-    applySuggestedKind,
-    handleApiKeyChange,
-    handleFetchModels,
-    toggleFetchedModel,
+    applyPresetToEditor,
     fillMockLocal,
     handleSaveProvider,
+    handleToggleProviderEnabled,
     handleTestProvider,
-    handleCopyDiagnostic,
+    handleFetchProviderModels,
+    toggleFetchedModelSelection,
+    dismissFetchedModels,
+    handleApplyFetchedModels,
+    updateRoleFormField,
+    handleSaveRoleRouting,
     setDeleteTarget,
     handleConfirmDelete,
   };

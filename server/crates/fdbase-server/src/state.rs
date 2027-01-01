@@ -210,7 +210,6 @@ impl AppState {
             }
         };
         bot_executor.attach_tool_registry(Arc::clone(&tools));
-        bot_executor.attach_mcp_service(Arc::clone(&mcp));
         let search = match build_default_search_hub(
             Arc::clone(&core),
             Arc::clone(&chat),

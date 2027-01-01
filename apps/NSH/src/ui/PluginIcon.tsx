@@ -117,9 +117,9 @@ const CORE_MODULE_ICON_MAP: Record<string, PluginIconKey> = {
 };
 
 const SIZE_SPECS: Record<PluginIconSize, { box: number; radiusClass: string; innerIcon: number }> = {
-  sm: { box: 32, radiusClass: "rounded-[8px]", innerIcon: 16 },
-  md: { box: 40, radiusClass: "rounded-[10px]", innerIcon: 20 },
-  lg: { box: 64, radiusClass: "rounded-[15px]", innerIcon: 32 },
+  sm: { box: 32, radiusClass: "rounded-sm", innerIcon: 16 },
+  md: { box: 40, radiusClass: "rounded-md", innerIcon: 20 },
+  lg: { box: 64, radiusClass: "rounded-xl", innerIcon: 32 },
 };
 
 function normalizeCandidate(raw: string | null | undefined): PluginIconKey | null {

@@ -286,6 +286,20 @@ async fn pg17_e2e_memory_evolution_m1_to_m7_and_e4_e5_e7() -> Result<(), Box<dyn
     //    personal auto-apply + 1-click undo, 1/4 circuit breaker,
     //    and team Space batch HITL partial merge
     // ------------------------------------------------------------------
+    // Enable at org level first (default_enabled=false at org overrides space overrides) then space
+    let _: PluginSummary = send_json(
+        &app,
+        Method::PATCH,
+        "/api/v1/plugins",
+        Some(token),
+        Some(&UpdatePluginStateRequest {
+            plugin_id: CORE_PLUGIN_MEMORY_DREAMER.to_string(),
+            enabled: Some(true),
+            space_id: None,
+        }),
+        StatusCode::OK,
+    )
+    .await?;
     let _: PluginSummary = send_json(
         &app,
         Method::PATCH,

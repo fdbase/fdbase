@@ -36,6 +36,7 @@ import {
 import { BaseSwitch, Select, Sheet } from '../primitives';
 import { MemoryConflictBox } from './MemoryConflictBox';
 import { MemoryVersionsPanel } from './MemoryVersionsPanel';
+import { humanizeDreamTriggerReason } from './chat/memoryInlineHelpers';
 import './memory-inspector-drawer.css';
 
 export interface MemoryInspectorDrawerProps {
@@ -221,6 +222,7 @@ export function MemoryInspectorDrawer({
   const [expandedOverview, setExpandedOverview] =
     useState<ExpandedOverviewPanel>('none');
   const [searchInput, setSearchInput] = useState('');
+  const [staleOnly, setStaleOnly] = useState(false);
   const [showIngestForm, setShowIngestForm] = useState(false);
 
   // Ingest form state
@@ -262,6 +264,7 @@ export function MemoryInspectorDrawer({
     setConfirmForgetId(null);
     setConfirmUndoRunId(null);
     setVersionsEntryId(null);
+    setStaleOnly(false);
   }, [spaceId]);
 
   useEffect(() => {
@@ -426,7 +429,7 @@ export function MemoryInspectorDrawer({
     }
   };
 
-  const displayItems: Array<{
+  const baseDisplayItems: Array<{
     entry: MemoryEntryWithStaleView;
     score?: number;
     matchedVia?: string;
@@ -442,6 +445,10 @@ export function MemoryInspectorDrawer({
           matchedVia: hit.matched_via,
         }))
     : hub.entries.map((entry) => ({ entry }));
+
+  const displayItems = staleOnly
+    ? baseDisplayItems.filter(({ entry }) => isMemoryEntryStale(entry))
+    : baseDisplayItems;
 
   const isSavingIngest =
     hub.phase.kind === 'saving' && hub.phase.action === 'ingest';
@@ -500,7 +507,10 @@ export function MemoryInspectorDrawer({
             role="tab"
             aria-selected={activeTab === 'config'}
             className={`mem-tab-btn tone-focus${activeTab === 'config' ? ' is-active' : ''}`}
-            onClick={() => setActiveTab('config')}
+            onClick={() => {
+              setActiveTab('config');
+              setExpandedOverview('none');
+            }}
           >
             驱动与策略
           </button>
@@ -682,49 +692,50 @@ export function MemoryInspectorDrawer({
                             合入 {run.applied_count}/{run.proposed_count}
                           </span>
                         </div>
-                        <span className="mem-timestamp tabular-nums">
-                          {formatMemoryTime(run.created_at)}
-                        </span>
-                      </div>
-                      <p className="mem-dream-run-meta">
-                        触发：{run.trigger_reason || '定时整理'}
-                        {run.trip_reason ? ` · 熔断：${run.trip_reason}` : ''}
-                      </p>
-                      {canUndo ? (
-                        <div className="mem-dream-run-footer">
-                          {isConfirmingUndo ? (
-                            <div className="mem-version-confirm">
-                              <span className="mem-version-confirm-prompt">
-                                确认整轮回滚本轮整理变更？
-                              </span>
-                              <button
-                                type="button"
-                                className="mem-ghost-btn tone-focus"
-                                disabled={isUndoing}
-                                onClick={() => setConfirmUndoRunId(null)}
-                              >
-                                取消
-                              </button>
-                              <button
-                                type="button"
-                                className="mem-danger-btn tone-focus"
-                                disabled={isUndoing}
-                                onClick={() => void handleConfirmUndoRun(run.id)}
-                              >
-                                {isUndoing ? '撤销中…' : '确认撤销'}
-                              </button>
-                            </div>
-                          ) : (
+                        <div className="mem-dream-run-head-right">
+                          <span className="mem-timestamp tabular-nums">
+                            {formatMemoryTime(run.created_at)}
+                          </span>
+                          {canUndo && !isConfirmingUndo ? (
                             <button
                               type="button"
-                              className="mem-action-pill tone-focus"
+                              className="mem-dream-undo-btn tone-focus"
                               disabled={isUndoing}
                               onClick={() => setConfirmUndoRunId(run.id)}
                             >
-                              <RotateCcw size={11} strokeWidth={1.8} />
+                              <RotateCcw size={11} strokeWidth={1.8} aria-hidden="true" />
                               <span>一键撤销</span>
                             </button>
-                          )}
+                          ) : null}
+                        </div>
+                      </div>
+                      <p className="mem-dream-run-meta">
+                        触发：{humanizeDreamTriggerReason(run.trigger_reason)}
+                        {run.trip_reason ? ` · 熔断：${run.trip_reason}` : ''}
+                      </p>
+                      {canUndo && isConfirmingUndo ? (
+                        <div className="mem-dream-run-footer">
+                          <div className="mem-version-confirm">
+                            <span className="mem-version-confirm-prompt">
+                              确认整轮回滚本轮整理变更？
+                            </span>
+                            <button
+                              type="button"
+                              className="mem-ghost-btn tone-focus"
+                              disabled={isUndoing}
+                              onClick={() => setConfirmUndoRunId(null)}
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              className="mem-danger-btn tone-focus"
+                              disabled={isUndoing}
+                              onClick={() => void handleConfirmUndoRun(run.id)}
+                            >
+                              {isUndoing ? '撤销中…' : '确认撤销'}
+                            </button>
+                          </div>
                         </div>
                       ) : null}
                     </li>
@@ -863,6 +874,15 @@ export function MemoryInspectorDrawer({
                   {opt.label}
                 </button>
               ))}
+              <button
+                type="button"
+                aria-pressed={staleOnly}
+                className={`mem-chip mem-chip-stale tone-focus tabular-nums${staleOnly ? ' is-active' : ''}`}
+                onClick={() => setStaleOnly((prev) => !prev)}
+              >
+                <AlertTriangle size={11} strokeWidth={1.9} aria-hidden="true" />
+                <span>仅看标脏 ({hub.staleCount})</span>
+              </button>
             </div>
 
             {/* Collapsible Ingest Form */}
@@ -1028,9 +1048,11 @@ export function MemoryInspectorDrawer({
                 </div>
               ) : displayItems.length === 0 ? (
                 <div className="mem-empty-state">
-                  {hub.recallHits
-                    ? '未召回匹配的记忆条目，请尝试调整关键词。'
-                    : '当前筛选下暂无记忆条目，点击上方「记录新记忆」即可沉淀。'}
+                  {staleOnly
+                    ? '当前筛选下暂无已标脏待复核的记忆条目。'
+                    : hub.recallHits
+                      ? '未召回匹配的记忆条目，请尝试调整关键词。'
+                      : '当前筛选下暂无记忆条目，点击上方「记录新记忆」即可沉淀。'}
                 </div>
               ) : (
                 displayItems.map(({ entry, score, matchedVia }) => {
@@ -1038,6 +1060,11 @@ export function MemoryInspectorDrawer({
                   const isConfirmingForget = confirmForgetId === entry.id;
                   const isShowingVersions = versionsEntryId === entry.id;
                   const isStale = isMemoryEntryStale(entry);
+                  const visibleTags = isStale
+                    ? entry.tags.filter(
+                        (tag) => tag.trim().toLowerCase() !== 'stale',
+                      )
+                    : entry.tags;
                   const isBusy =
                     hub.phase.kind === 'saving' &&
                     hub.phase.targetId === entry.id;
@@ -1081,7 +1108,7 @@ export function MemoryInspectorDrawer({
                                 strokeWidth={1.9}
                                 aria-hidden="true"
                               />
-                              <span>源已变更</span>
+                              <span>已标脏 · 待复核</span>
                             </span>
                           ) : null}
                           {entry.topic_path ? (
@@ -1217,6 +1244,14 @@ export function MemoryInspectorDrawer({
                           entry.source_uri,
                           Boolean(onNavigateFdbUri),
                         );
+                        const trimmedLabel = entry.source_label?.trim() ?? '';
+                        const hasSourceLabel = trimmedLabel.length > 0;
+                        const displaySourceText = hasSourceLabel
+                          ? trimmedLabel
+                          : entry.source_uri;
+                        const sourceTextClass = hasSourceLabel
+                          ? 'mem-provenance-label'
+                          : 'mem-provenance-uri mem-mono';
                         return (
                           <div className="mem-provenance-row">
                             {uriAction.kind === 'fdb' ? (
@@ -1224,14 +1259,14 @@ export function MemoryInspectorDrawer({
                                 <button
                                   type="button"
                                   className="mem-provenance-pill is-link tone-focus"
-                                  title={`跳转到来源：${entry.source_uri}`}
-                                  aria-label={`跳转到来源 ${entry.source_uri}`}
+                                  title={entry.source_uri}
+                                  aria-label={`跳转到来源 ${displaySourceText}`}
                                   onClick={() =>
                                     onNavigateFdbUri?.(entry.source_uri)
                                   }
                                 >
-                                  <span className="mem-provenance-uri mem-mono">
-                                    {entry.source_uri}
+                                  <span className={sourceTextClass}>
+                                    {displaySourceText}
                                   </span>
                                   <ArrowUpRight
                                     size={12}
@@ -1246,7 +1281,7 @@ export function MemoryInspectorDrawer({
                                   title={
                                     copiedId === entry.id
                                       ? '已复制'
-                                      : '复制来源链接'
+                                      : `复制来源链接：${entry.source_uri}`
                                   }
                                   onClick={() =>
                                     void handleCopyProvenance(
@@ -1275,8 +1310,8 @@ export function MemoryInspectorDrawer({
                                 <button
                                   type="button"
                                   className="mem-provenance-pill is-link tone-focus"
-                                  title={`在新标签页打开：${entry.source_uri}`}
-                                  aria-label={`在新标签页打开 ${entry.source_uri}`}
+                                  title={entry.source_uri}
+                                  aria-label={`在新标签页打开 ${displaySourceText}`}
                                   onClick={() =>
                                     window.open(
                                       uriAction.url,
@@ -1285,8 +1320,8 @@ export function MemoryInspectorDrawer({
                                     )
                                   }
                                 >
-                                  <span className="mem-provenance-uri mem-mono">
-                                    {entry.source_uri}
+                                  <span className={sourceTextClass}>
+                                    {displaySourceText}
                                   </span>
                                   <ExternalLink
                                     size={12}
@@ -1301,7 +1336,7 @@ export function MemoryInspectorDrawer({
                                   title={
                                     copiedId === entry.id
                                       ? '已复制'
-                                      : '复制来源链接'
+                                      : `复制来源链接：${entry.source_uri}`
                                   }
                                   onClick={() =>
                                     void handleCopyProvenance(
@@ -1329,7 +1364,7 @@ export function MemoryInspectorDrawer({
                               <button
                                 type="button"
                                 className="mem-provenance-pill tone-focus"
-                                title={`点击复制溯源门牌：${entry.source_uri}`}
+                                title={entry.source_uri}
                                 onClick={() =>
                                   void handleCopyProvenance(
                                     entry.id,
@@ -1337,8 +1372,8 @@ export function MemoryInspectorDrawer({
                                   )
                                 }
                               >
-                                <span className="mem-provenance-uri mem-mono">
-                                  {entry.source_uri}
+                                <span className={sourceTextClass}>
+                                  {displaySourceText}
                                 </span>
                                 {copiedId === entry.id ? (
                                   <Check
@@ -1355,18 +1390,13 @@ export function MemoryInspectorDrawer({
                                 )}
                               </button>
                             )}
-                            {entry.source_label ? (
-                              <span className="mem-source-label">
-                                {entry.source_label}
-                              </span>
-                            ) : null}
                           </div>
                         );
                       })()}
 
-                      {entry.tags.length > 0 && !isEditing ? (
+                      {visibleTags.length > 0 && !isEditing ? (
                         <div className="mem-tags-row">
-                          {entry.tags.map((tag) => (
+                          {visibleTags.map((tag) => (
                             <span key={tag} className="mem-tag-pill">
                               #{tag}
                             </span>

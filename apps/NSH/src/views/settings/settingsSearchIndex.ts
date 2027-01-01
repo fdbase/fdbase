@@ -1,217 +1,487 @@
 /**
- * settingsSearchIndex — Global bilingual fuzzy search index for SettingsView (`⌘/`).
- * Supports Chinese & English keyword/synonym matching and 2s target highlight signaling.
+ * Global fuzzy search index & 2-second highlight anchor for SettingsView (ZC-27).
+ * Matches localized titles, section names, bilingual synonyms, and field labels across
+ * all three settings scopes (`instance`, `edge`, `app`).
  */
 import { signal } from "nsh";
+import { type MessageKey, t } from "../../lib/i18n";
 import type { SettingsSection } from "../../lib/types";
 
-export type ExtendedSettingsSection = SettingsSection | "harness";
-
-export type SettingsScopeGroup = "instance" | "edge" | "prefs";
+export type SettingsScopeId = "instance" | "edge" | "app";
 
 export interface SettingsSearchEntry {
   id: string;
-  section: ExtendedSettingsSection;
-  group: SettingsScopeGroup;
-  anchorId: string;
-  titleZh: string;
-  titleEn: string;
+  section: SettingsSection;
+  scope: SettingsScopeId;
+  titleKey: MessageKey;
+  sectionLabelKey: MessageKey;
+  anchor?: string;
   keywords: readonly string[];
 }
 
+export interface SettingsSearchResult {
+  entry: SettingsSearchEntry;
+  title: string;
+  sectionLabel: string;
+  score: number;
+}
+
 export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
-  // Current Instance
   {
-    id: "ai-providers",
-    section: "ai",
-    group: "instance",
-    anchorId: "ai-settings-pane",
-    titleZh: "模型与供应商",
-    titleEn: "AI Models & Providers",
-    keywords: ["ai", "model", "provider", "llm", "api key", "openai", "anthropic", "deepseek", "ollama", "模型", "供应商", "测速", "覆写", "override"],
+    id: "providers-main",
+    section: "providers",
+    scope: "instance",
+    titleKey: "settings.providers.title",
+    sectionLabelKey: "settings.nav.providers",
+    anchor: "providers-list",
+    keywords: [
+      "provider",
+      "providers",
+      "model",
+      "models",
+      "llm",
+      "openai",
+      "responses",
+      "anthropic",
+      "claude",
+      "gemini",
+      "deepseek",
+      "ollama",
+      "openrouter",
+      "api key",
+      "base url",
+      "ttft",
+      "clone",
+      "override",
+      "供应商",
+      "模型",
+      "密钥",
+      "测速",
+      "覆写",
+      "克隆",
+      "导入",
+      "模板",
+    ],
   },
   {
-    id: "ai-roles",
-    section: "ai",
-    group: "instance",
-    anchorId: "ai-model-roles-section",
-    titleZh: "按角色分派模型",
-    titleEn: "Model Role Assignment",
-    keywords: ["role", "default_chat", "fast_auxiliary", "compaction", "subagent", "角色", "分派", "压缩", "子智能体"],
+    id: "providers-roles",
+    section: "providers",
+    scope: "instance",
+    titleKey: "settings.modelRoles.title",
+    sectionLabelKey: "settings.nav.providers",
+    anchor: "model-roles",
+    keywords: [
+      "role",
+      "roles",
+      "default model",
+      "title",
+      "compact",
+      "subagent",
+      "角色",
+      "分派",
+      "压缩",
+      "子代理",
+      "标题",
+    ],
   },
   {
-    id: "ai-template",
-    section: "ai",
-    group: "instance",
-    anchorId: "ai-template-toolbar",
-    titleZh: "零密钥配置模板与跨实例复制",
-    titleEn: "Zero-Secret Template & Cross-Instance Copy",
-    keywords: ["template", "export", "import", "secret", "dry-run", "模板", "导出", "导入", "零密钥", "跨实例"],
+    id: "providers-import",
+    section: "providers",
+    scope: "instance",
+    titleKey: "settings.import.title",
+    sectionLabelKey: "settings.nav.providers",
+    anchor: "providers-import",
+    keywords: [
+      "import",
+      "dry run",
+      "template",
+      "ollama",
+      "lm studio",
+      "env",
+      "导入",
+      "扫描",
+      "零密钥",
+      "跨实例",
+    ],
   },
   {
-    id: "ai-fallback",
-    section: "ai",
-    group: "instance",
-    anchorId: "ai-fallback-subpane",
-    titleZh: "自动故障转移与冷却重置",
-    titleEn: "Fallback Chain & Cooldown Reset",
-    keywords: ["fallback", "failover", "cooldown", "故障转移", "回退", "冷却"],
+    id: "mcp-servers",
+    section: "mcp",
+    scope: "instance",
+    titleKey: "settings.mcp.title",
+    sectionLabelKey: "settings.nav.mcp",
+    anchor: "mcp-list",
+    keywords: [
+      "mcp",
+      "stdio",
+      "http",
+      "sse",
+      "tool",
+      "tools",
+      "circuit",
+      "schema",
+      "工具",
+      "熔断",
+      "同步",
+      "裁剪",
+    ],
   },
   {
-    id: "ai-usage",
-    section: "ai",
-    group: "instance",
-    anchorId: "ai-usage-subpane",
-    titleZh: "Token 用量账本与配额",
-    titleEn: "Token Usage Ledger & Quota",
-    keywords: ["usage", "token", "quota", "ledger", "用量", "账本", "配额", "统计"],
+    id: "skills-main",
+    section: "skills",
+    scope: "instance",
+    titleKey: "settings.skills.title",
+    sectionLabelKey: "settings.nav.skills",
+    anchor: "skills-list",
+    keywords: [
+      "skill",
+      "skills",
+      "skill.md",
+      "scan",
+      "security",
+      "trigger",
+      "技能",
+      "触发词",
+      "安全扫描",
+    ],
   },
   {
-    id: "plugins-mcp",
-    section: "plugins",
-    group: "instance",
-    anchorId: "plugins-store-pane",
-    titleZh: "插件市场、MCP 服务器与 Skills",
-    titleEn: "Plugins, MCP Servers & Skills",
-    keywords: ["plugin", "mcp", "mcpServers", "skill", "tool", "circuit", "插件", "技能", "工具", "熔断", "只读"],
+    id: "usage-stats",
+    section: "usage",
+    scope: "instance",
+    titleKey: "settings.usage.title",
+    sectionLabelKey: "settings.nav.usage",
+    anchor: "usage-summary",
+    keywords: [
+      "usage",
+      "token",
+      "tokens",
+      "quota",
+      "limit",
+      "cost",
+      "stats",
+      "用量",
+      "额度",
+      "配额",
+      "统计",
+      "按日",
+    ],
+  },
+  {
+    id: "usage-fallback",
+    section: "usage",
+    scope: "instance",
+    titleKey: "settings.fallback.title",
+    sectionLabelKey: "settings.nav.usage",
+    anchor: "fallback-chain",
+    keywords: [
+      "fallback",
+      "cooldown",
+      "failover",
+      "health",
+      "priority",
+      "容灾",
+      "切换链",
+      "冷却",
+      "备用",
+    ],
   },
   {
     id: "servers-main",
     section: "servers",
-    group: "instance",
-    anchorId: "servers-settings-pane",
-    titleZh: "服务器实例与便携 PG17",
-    titleEn: "Servers & Portable PG17",
-    keywords: ["server", "pg17", "postgres", "oidc", "pair", "spki", "服务器", "实例", "数据库", "登录"],
+    scope: "instance",
+    titleKey: "settings.servers.title",
+    sectionLabelKey: "settings.nav.servers",
+    anchor: "servers-list",
+    keywords: [
+      "server",
+      "servers",
+      "pg17",
+      "postgres",
+      "local",
+      "lan",
+      "oidc",
+      "pair",
+      "spki",
+      "tls",
+      "cert",
+      "服务器",
+      "多实例",
+      "便携",
+      "局域网",
+      "证书",
+      "配对码",
+    ],
   },
   {
-    id: "servers-proxy",
+    id: "servers-network-proxy",
     section: "servers",
-    group: "instance",
-    anchorId: "servers-proxy-card",
-    titleZh: "受信任网络代理与自定义 CA 证书",
-    titleEn: "Trusted Network Proxy & Custom CA",
-    keywords: ["proxy", "http_proxy", "https_proxy", "no_proxy", "ca", "pem", "tls", "cert", "代理", "证书", "内网"],
+    scope: "instance",
+    titleKey: "settings.network.title",
+    sectionLabelKey: "settings.nav.servers",
+    anchor: "network-proxy",
+    keywords: [
+      "proxy",
+      "http_proxy",
+      "https_proxy",
+      "no_proxy",
+      "ca",
+      "pem",
+      "certificate",
+      "network",
+      "代理",
+      "自签",
+      "企业证书",
+      "网络",
+    ],
   },
-
-  // Local Edge
+  {
+    id: "plugins-main",
+    section: "plugins",
+    scope: "instance",
+    titleKey: "settings.plugins.title",
+    sectionLabelKey: "settings.nav.plugins",
+    anchor: "plugins-store",
+    keywords: [
+      "plugin",
+      "plugins",
+      "extension",
+      "marketplace",
+      "template",
+      "插件",
+      "扩展",
+      "商店",
+      "市场",
+    ],
+  },
   {
     id: "harness-main",
     section: "harness",
-    group: "edge",
-    anchorId: "harness-settings-pane",
-    titleZh: "本地 Harness 引擎与 ACP 注册",
-    titleEn: "Local CLI Harness & Custom ACP",
-    keywords: ["harness", "cli", "claude", "codex", "gemini", "acp", "byok", "semver", "own_memory", "自有记忆", "引擎", "探测"],
+    scope: "edge",
+    titleKey: "settings.harness.title",
+    sectionLabelKey: "settings.nav.harness",
+    anchor: "harness-list",
+    keywords: [
+      "harness",
+      "zeroclaw",
+      "claude",
+      "codex",
+      "pi",
+      "acp",
+      "cli",
+      "byok",
+      "semver",
+      "memory",
+      "own memory",
+      "runtime",
+      "引擎",
+      "本地",
+      "诊断",
+      "记忆隔离",
+      "生效环境",
+    ],
   },
   {
-    id: "trust-folders",
+    id: "trust-main",
     section: "trust",
-    group: "edge",
-    anchorId: "trust-settings-pane",
-    titleZh: "工作区目录授权与权限白名单",
-    titleEn: "Workspace Trust & Permission Whitelist",
-    keywords: ["trust", "folder", "cap-std", "permission", "whitelist", "rules", "授权", "目录", "信任", "白名单", "权限"],
+    scope: "edge",
+    titleKey: "settings.trust.title",
+    sectionLabelKey: "settings.nav.trust",
+    anchor: "trust-folders",
+    keywords: [
+      "trust",
+      "folder",
+      "workspace",
+      "permission",
+      "plan",
+      "ask",
+      "guarded",
+      "auto",
+      "whitelist",
+      "allowlist",
+      "sandbox",
+      "信任",
+      "目录",
+      "权限",
+      "白名单",
+      "沙箱",
+    ],
   },
   {
-    id: "compute-node",
+    id: "compute-main",
     section: "compute",
-    group: "edge",
-    anchorId: "compute-settings-pane",
-    titleZh: "本机算力节点与 SSH 远程主机",
-    titleEn: "Compute Node & SSH Hosts",
-    keywords: ["compute", "node", "ssh", "worktree", "算力", "节点", "远程"],
+    scope: "edge",
+    titleKey: "settings.compute.title",
+    sectionLabelKey: "settings.nav.compute",
+    anchor: "compute-node",
+    keywords: [
+      "compute",
+      "node",
+      "ssh",
+      "gpu",
+      "proxy",
+      "算力",
+      "节点",
+      "主机",
+      "代理",
+    ],
   },
   {
-    id: "diagnostics-airgap",
-    section: "diagnostics",
-    group: "edge",
-    anchorId: "diag-offline-mode-row",
-    titleZh: "气隙离线模式、崩溃上报与诊断快照",
-    titleEn: "Air-Gap Offline Mode, Crash Reports & Diagnostics",
-    keywords: ["airgap", "offline", "offline_mode", "crash", "telemetry", "install_id", "snapshot", "气隙", "离线", "诊断", "崩溃", "遥测", "快照"],
-  },
-
-  // App Preferences
-  {
-    id: "appearance-theme",
-    section: "appearance",
-    group: "prefs",
-    anchorId: "appearance-settings-pane",
-    titleZh: "外观主题、语言与排版字体",
-    titleEn: "Appearance, Language & Typography",
-    keywords: ["appearance", "theme", "dark", "light", "language", "font", "typography", "外观", "主题", "深色", "浅色", "语言", "字体", "排版"],
-  },
-  {
-    id: "audio-capture",
+    id: "audio-main",
     section: "audio",
-    group: "prefs",
-    anchorId: "audio-settings-pane",
-    titleZh: "音频设备与会议录音合规",
-    titleEn: "Audio Devices & Meeting Recording",
-    keywords: ["audio", "mic", "recording", "pipl", "voice", "音频", "麦克风", "录音", "会议"],
+    scope: "edge",
+    titleKey: "settings.audio.title",
+    sectionLabelKey: "settings.nav.audio",
+    anchor: "audio-capture",
+    keywords: [
+      "audio",
+      "mic",
+      "meeting",
+      "record",
+      "watch",
+      "tencent",
+      "voiceprint",
+      "录音",
+      "会议",
+      "麦克风",
+      "监听目录",
+      "腾讯会议",
+    ],
+  },
+  {
+    id: "appearance-main",
+    section: "appearance",
+    scope: "app",
+    titleKey: "settings.nav.appearance",
+    sectionLabelKey: "settings.nav.appearance",
+    anchor: "appearance-theme",
+    keywords: [
+      "appearance",
+      "theme",
+      "dark",
+      "light",
+      "language",
+      "locale",
+      "font",
+      "typography",
+      "size",
+      "weight",
+      "外观",
+      "深色",
+      "浅色",
+      "语言",
+      "字体",
+      "字号",
+      "字重",
+      "排版",
+    ],
+  },
+  {
+    id: "diagnostics-main",
+    section: "diagnostics",
+    scope: "app",
+    titleKey: "settings.diag.title",
+    sectionLabelKey: "settings.nav.diagnostics",
+    anchor: "diagnostics-prefs",
+    keywords: [
+      "diagnostics",
+      "offline",
+      "airgap",
+      "telemetry",
+      "crash",
+      "installid",
+      "snapshot",
+      "version",
+      "诊断",
+      "气隙",
+      "离线",
+      "遥测",
+      "崩溃",
+      "快照",
+      "版本",
+    ],
   },
 ];
 
-export interface SettingsSearchMatch {
-  entry: SettingsSearchEntry;
-  score: number;
+function isSubsequence(needle: string, haystack: string): boolean {
+  let ni = 0;
+  for (let hi = 0; hi < haystack.length && ni < needle.length; hi += 1) {
+    if (haystack[hi] === needle[ni]) ni += 1;
+  }
+  return ni === needle.length;
 }
 
-export function searchSettingsIndex(query: string): SettingsSearchMatch[] {
-  const normalized = query.trim().toLowerCase();
-  if (!normalized) return [];
+/** Searches settings entries using bilingual title/keyword substring & fuzzy scoring. */
+export function searchSettings(rawQuery: string): SettingsSearchResult[] {
+  const query = rawQuery.trim().toLowerCase();
+  if (!query) return [];
+  const tokens = query.split(/\s+/).filter(Boolean);
 
-  const tokens = normalized.split(/\s+/).filter(Boolean);
-  const results: SettingsSearchMatch[] = [];
-
+  const results: SettingsSearchResult[] = [];
   for (const entry of SETTINGS_SEARCH_INDEX) {
-    const titleZh = entry.titleZh.toLowerCase();
-    const titleEn = entry.titleEn.toLowerCase();
-    const kwJoined = entry.keywords.join(" ").toLowerCase();
-    const haystack = `${titleZh} ${titleEn} ${kwJoined}`;
+    const title = t(entry.titleKey);
+    const sectionLabel = t(entry.sectionLabelKey);
+    const titleLower = title.toLowerCase();
+    const sectionLower = sectionLabel.toLowerCase();
+    const keywordList = entry.keywords.map((k) => k.toLowerCase());
 
-    let matchedAll = true;
-    let score = 0;
+    let totalScore = 0;
+    let allTokensMatched = true;
 
-    for (const token of tokens) {
-      if (titleZh.includes(token) || titleEn.includes(token)) {
-        score += 10;
-      } else if (entry.keywords.some((kw) => kw.toLowerCase() === token)) {
-        score += 12;
-      } else if (kwJoined.includes(token)) {
-        score += 6;
-      } else if (haystack.includes(token)) {
-        score += 3;
-      } else {
-        matchedAll = false;
+    for (const tok of tokens) {
+      let tokenBest = 0;
+      if (titleLower === tok) tokenBest = Math.max(tokenBest, 120);
+      else if (titleLower.startsWith(tok)) tokenBest = Math.max(tokenBest, 100);
+      else if (titleLower.includes(tok)) tokenBest = Math.max(tokenBest, 85);
+
+      if (sectionLower === tok) tokenBest = Math.max(tokenBest, 95);
+      else if (sectionLower.includes(tok)) tokenBest = Math.max(tokenBest, 75);
+
+      for (const kw of keywordList) {
+        if (kw === tok) tokenBest = Math.max(tokenBest, 90);
+        else if (kw.startsWith(tok)) tokenBest = Math.max(tokenBest, 72);
+        else if (kw.includes(tok)) tokenBest = Math.max(tokenBest, 60);
+        else if (tok.length >= 2 && isSubsequence(tok, kw)) {
+          tokenBest = Math.max(tokenBest, 32);
+        }
+      }
+
+      if (tokenBest === 0 && tok.length >= 2 && isSubsequence(tok, titleLower)) {
+        tokenBest = 28;
+      }
+
+      if (tokenBest === 0) {
+        allTokensMatched = false;
         break;
       }
+      totalScore += tokenBest;
     }
 
-    if (matchedAll && score > 0) {
-      results.push({ entry, score });
+    if (allTokensMatched && totalScore > 0) {
+      results.push({ entry, title, sectionLabel, score: totalScore });
     }
   }
 
-  results.sort((a, b) => b.score - a.score);
-  return results.slice(0, 8);
+  return results.sort((a, b) => b.score - a.score);
 }
 
-/** Reactive anchor ID currently highlighted for 2 seconds after a fuzzy-search jump. */
-export const highlightedSettingAnchor = signal<string | null>(null);
-
+/** Reactive anchor highlighted for 2 seconds after jumping from settings search (`ZC-27`). */
+export const settingsHighlightAnchor = signal<string | null>(null);
 let highlightTimer: ReturnType<typeof setTimeout> | null = null;
 
-export function triggerSettingHighlight(anchorId: string, durationMs = 2000): void {
-  highlightedSettingAnchor.set(anchorId);
+export function triggerSettingsHighlight(anchor?: string | null): void {
   if (highlightTimer) {
     clearTimeout(highlightTimer);
-  }
-  highlightTimer = setTimeout(() => {
-    if (highlightedSettingAnchor() === anchorId) {
-      highlightedSettingAnchor.set(null);
-    }
     highlightTimer = null;
-  }, durationMs);
+  }
+  const clean = anchor?.trim() || null;
+  settingsHighlightAnchor.set(clean);
+  if (clean) {
+    highlightTimer = setTimeout(() => {
+      if (settingsHighlightAnchor() === clean) {
+        settingsHighlightAnchor.set(null);
+      }
+      highlightTimer = null;
+    }, 2000);
+  }
 }

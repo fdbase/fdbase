@@ -121,7 +121,8 @@ export function MemoryVersionModal(props: MemoryVersionModalProps): JSX.Element 
       open={props.open}
       title={t("memory.versions.title")}
       description={t("memory.versions.retentionNotice")}
-      widthClass="w-[600px]"
+      widthClass="w-[620px]"
+      showCloseButton={true}
       testID="memory-version-dialog"
       onClose={props.onClose}
       footer={
@@ -162,7 +163,7 @@ export function MemoryVersionModal(props: MemoryVersionModalProps): JSX.Element 
       </If>
 
       <If when={!loading() && !loadError() && versions().length > 0}>
-        <Scroll class="max-h-[420px]" contentClass="gap-2">
+        <Scroll class="max-h-[420px]" contentClass="gap-2.5 pb-2">
           <Each of={versions()} key={(ver) => ver.id}>
             {(ver) => {
               const isCurrent = () =>
@@ -174,9 +175,9 @@ export function MemoryVersionModal(props: MemoryVersionModalProps): JSX.Element 
                 estimateTextTokens(props.entry?.content ?? "");
               const tokenDeltaClass = () => {
                 const delta = tokenDelta();
-                if (delta > 0) return "text-xs font-mono text-added tabular-nums";
-                if (delta < 0) return "text-xs font-mono text-destructive tabular-nums";
-                return "text-xs font-mono text-ink-tertiary tabular-nums";
+                if (delta > 0) return "text-xs font-mono text-added tabular-nums shrink-0";
+                if (delta < 0) return "text-xs font-mono text-destructive tabular-nums shrink-0";
+                return "text-xs font-mono text-ink-tertiary tabular-nums shrink-0";
               };
               const diffLines = () =>
                 buildIndexedDiff(ver().content, props.entry?.content ?? "");
@@ -186,11 +187,11 @@ export function MemoryVersionModal(props: MemoryVersionModalProps): JSX.Element 
               return (
                 <View
                   style={G2}
-                  class="rounded-[12px] bg-surface border border-border px-3.5 py-2.5 gap-1.5"
+                  class="rounded-[12px] bg-surface border border-border px-3.5 py-3 gap-1.5"
                   testID={`memory-version-item-v${ver().version_rev}`}
                 >
                   <View class="flex-row items-center justify-between gap-2">
-                    <View class="flex-row items-center gap-1.5 flex-wrap flex-1">
+                    <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
                       <ToneBadge
                         label={`v${ver().version_rev}`}
                         tone={isCurrent() ? "accent" : "neutral"}
@@ -210,12 +211,12 @@ export function MemoryVersionModal(props: MemoryVersionModalProps): JSX.Element 
                         </Text>
                       </If>
                       <If when={Boolean(ver().topic_path)}>
-                        <Text class="text-xs font-mono text-ink-tertiary">
+                        <Text class="text-xs font-mono text-ink-tertiary truncate">
                           {ver().topic_path}
                         </Text>
                       </If>
                     </View>
-                    <View class="flex-row items-center gap-1.5">
+                    <View class="flex-row items-center gap-1.5 shrink-0">
                       <Text class="text-xs text-ink-tertiary tabular-nums">
                         {formatShortDateTime(ver().created_at)}
                       </Text>
@@ -258,7 +259,7 @@ export function MemoryVersionModal(props: MemoryVersionModalProps): JSX.Element 
                   <If when={isDiffOpen()}>
                     <View
                       style={G2}
-                      class="mt-1 rounded-[10px] bg-tint-field border border-border overflow-hidden py-1"
+                      class="mt-1 mb-0.5 rounded-[10px] bg-tint-field border border-border overflow-hidden pt-1.5 pb-2.5"
                       testID={`memory-version-diff-v${ver().version_rev}`}
                     >
                       <If

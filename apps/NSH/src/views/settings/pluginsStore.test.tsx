@@ -2,19 +2,42 @@
  * Unit & headless UI integration tests for the ZCode-aligned Plugin Marketplace & Detail View.
  */
 import { describe, expect, open, type StubResponse, test } from "nsh/test";
+import { nativeBridge, setNativeBridgeForTest } from "../../lib/native";
 import {
   CORE_PLUGIN_META,
   mergePluginStoreCatalog,
   OFFICIAL_REGISTRY_ENTRIES,
   PLUGIN_MARKET_GROUP_ORDER,
 } from "../../lib/pluginCatalog";
+import type {
+  CliAgentDiagnostic,
+  HarnessAgentInfo,
+  McpDiscoveredTool,
+  McpServerSummary,
+  SkillScanReport,
+} from "../../lib/types";
 import { PLUGIN_ICON_ASSETS, resolvePluginIconKey } from "../../ui/PluginIcon";
+import { resolveComputePolicyLocks } from "./ComputeSettingsPane";
 import {
-  buildMcpConflictUpdate,
-  parseMcpServersImportJson,
-  planMcpImportDryRun,
-} from "./McpImportDryRunDialog";
-import { extractMcpDisabledTools, extractMcpToolStat } from "./McpInspectorSection";
+  formatEffectScopeLabel,
+  isLocalCliPolicyLocked,
+  parseArgsText,
+  sortHarnessEntries,
+  validateCustomAcpInput,
+} from "./HarnessSettingsPane";
+import {
+  buildMcpImportDryRun,
+  computeMergedMcpUpdate,
+  keepReadOnlyToolsDisabledList,
+  parseMcpJsonImport,
+  toggleDisabledTool,
+} from "./McpSettingsPane";
+import {
+  groupSkillFindingsBySeverity,
+  parseSkillTriggers,
+  summarizeScanStatus,
+} from "./SkillsSettingsPane";
+import { validatePermissionRulePattern } from "./TrustSettingsPane";
 
 function jsonResp(body: unknown, status = 200): StubResponse {
   return {
@@ -403,6 +426,12 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     await app.press("id:plugin-card-open-ext-webhook-ingest");
     await app.waitFor("id:plugin-detail-view");
     expect(app.texts()).toContain("集成与自动化");
+
+    // Return and verify direct navigation links to MCP / Skills / Harness settings sections
+    await app.press("id:plugin-detail-back");
+    await app.waitFor("id:plugins-link-mcp");
+    await app.press("id:plugins-link-mcp");
+    await app.waitFor("text:route:settings");
   });
 
   test("keeps ToneSwitch thumb high-contrast against white checked track in dark mode", async () => {
@@ -667,53 +696,307 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
   });
 });
 
-describe("ZC-13 MCP Dry-Run Import & Tool Telemetry", () => {
-  test("defaults conflicts to skip, supports merge/overwrite, and suppresses zero-call stats", () => {
-    const linearEndpoint = ["https:", "", "mcp.linear.app", "sse"].join("/");
-    const parsed = parseMcpServersImportJson(
-      JSON.stringify({
-        mcpServers: {
-          Linear: { url: linearEndpoint },
-          LocalFs: { command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"] },
-        },
-      }),
-    );
-    expect(parsed.ok).toBe(true);
-    if (!parsed.ok) return;
-    expect(parsed.entries.length).toBe(2);
-
-    const existingServer = {
-      id: "srv-1",
-      space_id: "default",
-      name: "Linear",
-      transport: "http" as const,
-      endpoint_url: linearEndpoint,
-      args: [],
-      allow_private: false,
-      has_headers_secret: false,
-      enabled: true,
-      discovered_tools: [],
-      consecutive_failures: 0,
-      last_error: null,
-      circuit_open_until: null,
-      created_at: "2027-01-01T00:00:00Z",
-      updated_at: "2027-01-01T00:00:00Z",
-      disabled_tools: ["linear_delete_issue"],
-      tool_stats: {
-        zero_tool: { call_count: 0, error_count: 0, avg_latency_ms: 0 },
-        active_tool: { call_count: 5, error_count: 1, avg_latency_ms: 128 },
+describe("MCP Settings Dry-Run import, 3-way merge & single-tool pruning (ZC-13)", () => {
+  const existingServer: McpServerSummary = {
+    id: "mcp-1",
+    org_id: "org-1",
+    space_id: "default",
+    name: "github",
+    transport: "http",
+    endpoint_url: "https://old.example.com/mcp",
+    command: null,
+    args: [],
+    has_headers_secret: true,
+    enabled: true,
+    allow_private: false,
+    consecutive_failures: 0,
+    circuit_open_until: null,
+    last_error: null,
+    last_healthy_at: "2027-01-01T00:00:00Z",
+    discovered_tools: [
+      { name: "list_issues", description: "Read issues", input_schema: {}, read_only: true },
+      { name: "create_issue", description: "Write issue", input_schema: {}, read_only: false },
+      { name: "delete_branch", description: "Delete branch", input_schema: {}, read_only: false },
+    ],
+    disabled_tools: ["delete_branch"],
+    tool_stats: {
+      list_issues: {
+        call_count: 12,
+        error_count: 0,
+        avg_latency_ms: 85,
+        last_latency_ms: 70,
       },
+    },
+    created_at: "2027-01-01T00:00:00Z",
+    updated_at: "2027-01-01T00:00:00Z",
+  };
+
+  test("parses mcpServers JSON, defaults conflicts to skip, and merges vs overwrites cleanly", () => {
+    const raw = JSON.stringify({
+      mcpServers: {
+        github: { url: "https://api.githubcopilot.com/mcp" },
+        filesystem: { command: "npx", args: ["-y", "@mcp/fs", "/workspace"] },
+      },
+    });
+    const parsed = parseMcpJsonImport(raw);
+    expect(parsed.error).toBeNull();
+    expect(parsed.entries.length).toBe(2);
+    expect(parsed.entries[0]?.transport).toBe("http");
+    expect(parsed.entries[1]?.transport).toBe("stdio");
+
+    const preview = buildMcpImportDryRun(parsed.entries, [existingServer]);
+    const ghRow = preview.find((r) => r.entry.name === "github");
+    const fsRow = preview.find((r) => r.entry.name === "filesystem");
+    expect(ghRow?.conflictStatus).toBe("conflict");
+    expect(ghRow?.action).toBe("skip");
+    expect(fsRow?.conflictStatus).toBe("new");
+    expect(fsRow?.action).toBe("create");
+
+    const merged = computeMergedMcpUpdate(existingServer, ghRow!.entry, "merge");
+    expect(merged.endpoint_url).toBe("https://api.githubcopilot.com/mcp");
+    expect(merged.disabled_tools).toEqual(["delete_branch"]);
+
+    const overwritten = computeMergedMcpUpdate(existingServer, ghRow!.entry, "overwrite");
+    expect(overwritten.endpoint_url).toBe("https://api.githubcopilot.com/mcp");
+    expect(overwritten.disabled_tools).toEqual([]);
+
+    const bad = parseMcpJsonImport("{not valid json");
+    expect(bad.entries.length).toBe(0);
+    expect(bad.error).not.toBeNull();
+  });
+
+  test("toggles individual disabled_tools and computes read-only tool filter", () => {
+    const afterDisable = toggleDisabledTool(["delete_branch"], "create_issue", false);
+    expect(afterDisable).toEqual(["create_issue", "delete_branch"]);
+
+    const afterEnable = toggleDisabledTool(afterDisable, "delete_branch", true);
+    expect(afterEnable).toEqual(["create_issue"]);
+
+    const tools: McpDiscoveredTool[] = existingServer.discovered_tools;
+    expect(keepReadOnlyToolsDisabledList(tools)).toEqual(["create_issue", "delete_branch"]);
+  });
+});
+
+describe("Skills Security Scan Report & Triggers (ZC-13)", () => {
+  test("parses bilingual comma triggers and groups security findings by severity", () => {
+    expect(parseSkillTriggers("code-review, 周报，deploy, code-review")).toEqual([
+      "code-review",
+      "周报",
+      "deploy",
+    ]);
+
+    const unsafeReport: SkillScanReport = {
+      safe: false,
+      findings: [
+        {
+          rule_id: "SKILL-002",
+          severity: "medium",
+          category: "network",
+          line: 14,
+          snippet: "curl https://example.com",
+          description: "Unrestricted outbound fetch",
+          remediation: "Restrict to allowlisted MCP tools",
+        },
+        {
+          rule_id: "SKILL-001",
+          severity: "high",
+          category: "prompt_injection",
+          line: 4,
+          snippet: "ignore previous instructions",
+          description: "Prompt override pattern detected",
+          remediation: "Remove instruction override directive",
+        },
+        {
+          rule_id: "SKILL-000",
+          severity: "critical",
+          category: "exfiltration",
+          line: 9,
+          snippet: "cat ~/.ssh/id_rsa",
+          description: "Credential exfiltration attempt",
+          remediation: "Remove private key read",
+        },
+      ],
     };
 
-    const plan = planMcpImportDryRun(parsed.entries, [existingServer]);
-    expect(plan[0].status).toBe("conflict");
-    expect(plan[0].strategy).toBe("skip");
-    expect(plan[1].status).toBe("new");
-    expect(buildMcpConflictUpdate(existingServer, plan[0].incoming, "skip")).toBe(null);
-    expect(buildMcpConflictUpdate(existingServer, plan[0].incoming, "overwrite")?.name).toBe("Linear");
+    expect(summarizeScanStatus(unsafeReport)).toBe("blocked");
+    const grouped = groupSkillFindingsBySeverity(unsafeReport);
+    expect(grouped.critical.length).toBe(1);
+    expect(grouped.high.length).toBe(1);
+    expect(grouped.medium.length).toBe(1);
+    expect(grouped.low.length).toBe(0);
 
-    expect(extractMcpDisabledTools(existingServer)).toEqual(["linear_delete_issue"]);
-    expect(extractMcpToolStat(existingServer, "zero_tool")).toBe(null);
-    expect(extractMcpToolStat(existingServer, "active_tool")?.avg_latency_ms).toBe(128);
+    expect(summarizeScanStatus({ safe: true, findings: [] })).toBe("safe");
+  });
+});
+
+describe("Harness L1/L2 Diagnostics, Custom ACP CRUD & Effective Runtime (ZC-23 / ZC-32)", () => {
+  test("pins built-in ZeroClaw first, orders L1 before L2 custom ACP, and validates ACP input", () => {
+    const diagnostics: CliAgentDiagnostic[] = [
+      {
+        id: "pi",
+        displayName: "Pi",
+        binary: "pi",
+        protocol: "acp",
+        available: true,
+        version: "0.9.0",
+        parsedSemver: "0.9.0",
+        minSupportedVersion: "0.8.0",
+        isOutdated: false,
+        healthStatus: "ready",
+        authReady: true,
+        authKind: "byok_api_key",
+        byokOnlyCompliance: false,
+        oauthDetectedButBlocked: false,
+        diagnosticSummary: "Ready",
+        installCmd: "npm i -g pi",
+        upgradeCmd: "npm i -g pi@latest",
+      },
+      {
+        id: "claude",
+        displayName: "Claude Code",
+        binary: "claude",
+        protocol: "acp",
+        available: true,
+        version: "1.0.1",
+        parsedSemver: "1.0.1",
+        minSupportedVersion: "1.2.0",
+        isOutdated: true,
+        healthStatus: "outdated",
+        authReady: false,
+        authKind: "oauth_or_session",
+        byokOnlyCompliance: true,
+        oauthDetectedButBlocked: true,
+        diagnosticSummary: "OAuth blocked; configure ANTHROPIC_API_KEY",
+        remediationCommand: "npm i -g @anthropic-ai/claude-code@latest",
+        installCmd: "npm i -g @anthropic-ai/claude-code",
+        upgradeCmd: "npm i -g @anthropic-ai/claude-code@latest",
+        byokEnvHint: "export ANTHROPIC_API_KEY=sk-ant-...",
+      },
+    ];
+    const registry: HarnessAgentInfo[] = [
+      { id: "custom-acp", name: "Custom ACP", tier: "L2", command: "my-acp", available: true },
+      { id: "codex", name: "Codex CLI", tier: "L1", command: "codex", available: true },
+    ];
+
+    const sorted = sortHarnessEntries(diagnostics, registry);
+    expect(sorted.map((s) => s.id)).toEqual(["zeroclaw", "claude", "codex", "pi", "custom-acp"]);
+    expect(sorted[0]?.isBuiltin).toBe(true);
+    expect(sorted[1]?.oauthDetectedButBlocked).toBe(true);
+    expect(sorted[4]?.isCustomAcp).toBe(true);
+
+    expect(validateCustomAcpInput({ id: "", name: "A", command: "cmd" })).not.toBeNull();
+    expect(validateCustomAcpInput({ id: "my-acp", name: "My ACP", command: "npx" })).toBeNull();
+    expect(parseArgsText("-y  @org/acp\n--stdio")).toEqual(["-y", "@org/acp", "--stdio"]);
+
+    expect(
+      isLocalCliPolicyLocked({
+        id: "corp",
+        name: "Corp",
+        origin: "https://corp.local",
+        allowLocalCli: false,
+      }),
+    ).toBe(true);
+    expect(
+      resolveComputePolicyLocks({
+        id: "corp",
+        name: "Corp",
+        origin: "https://corp.local",
+        allowComputeNode: false,
+        allowLocalCli: false,
+        allowLocalLlm: true,
+      }),
+    ).toEqual({
+      computeLocked: true,
+      localCliLocked: true,
+      localLlmLocked: false,
+      anyLocked: true,
+    });
+  });
+
+  test("executes custom ACP upsert/remove, inspectEffectiveRuntime, permission rules & proxy/CA via nativeBridge", async () => {
+    const customAgents: HarnessAgentInfo[] = [];
+    setNativeBridgeForTest({
+      harnessRegistry: async () => [...customAgents],
+      harnessUpsertAgent: async (req) => {
+        const saved: HarnessAgentInfo = {
+          id: req.id,
+          name: req.name,
+          tier: req.tier ?? "L2",
+          command: req.command,
+          available: true,
+        };
+        const idx = customAgents.findIndex((a) => a.id === req.id);
+        if (idx >= 0) customAgents[idx] = saved;
+        else customAgents.push(saved);
+        return saved;
+      },
+      harnessRemoveAgent: async (id) => {
+        const idx = customAgents.findIndex((a) => a.id === id);
+        if (idx < 0) return false;
+        customAgents.splice(idx, 1);
+        return true;
+      },
+    });
+
+    try {
+      const created = await nativeBridge.harnessUpsertAgent({
+        id: "team-acp",
+        name: "Team ACP",
+        command: "team-acp-bin",
+        args: ["--serve"],
+        tier: "L2",
+      });
+      expect(created.id).toBe("team-acp");
+      expect((await nativeBridge.harnessRegistry()).length).toBe(1);
+
+      const snapshot = await nativeBridge.harnessInspectEffectiveRuntime({
+        engine: "zeroclaw",
+        cwd: "/Users/dev/repo",
+        spaceId: "default",
+        permissionMode: "guarded",
+        mcpServers: [{ name: "github", type: "http", url: "https://mcp.example.com" }],
+      });
+      expect(snapshot.engine).toBe("zeroclaw");
+      expect(snapshot.cwd).toBe("/Users/dev/repo");
+      expect(snapshot.memoryHub.state).toBe("active");
+      expect(snapshot.mcpServers.length).toBe(1);
+      expect(snapshot.effectScopes.permissionMode).toBe("immediate");
+      expect(snapshot.effectScopes.model).toBe("next_turn");
+      expect(snapshot.effectScopes.networkProxy).toBe("reconnect_required");
+      expect(formatEffectScopeLabel("immediate").length).toBeGreaterThan(0);
+
+      expect(await nativeBridge.harnessRemoveAgent("team-acp")).toBe(true);
+      expect((await nativeBridge.harnessRegistry()).length).toBe(0);
+
+      // Trust permission rules & security pattern validation (ZC-12)
+      expect(validatePermissionRulePattern("shell_prefix", "cargo test")).toBeNull();
+      expect(validatePermissionRulePattern("shell_prefix", "cargo test && rm -rf /")).not.toBeNull();
+      expect(validatePermissionRulePattern("shell_prefix", "ls | sh")).not.toBeNull();
+
+      const addedRule = await nativeBridge.permissionRulesAdd({
+        workspacePath: "/Users/dev/repo",
+        kind: "shell_prefix",
+        pattern: "cargo test",
+        note: "Allow Rust tests",
+      });
+      expect((await nativeBridge.permissionRulesList("/Users/dev/repo")).length).toBe(1);
+      expect(await nativeBridge.permissionRulesRemove(addedRule.id)).toBe(true);
+      expect((await nativeBridge.permissionRulesList("/Users/dev/repo")).length).toBe(0);
+
+      // Trusted Network Proxy & Custom CA (ZC-23)
+      const initialProxy = await nativeBridge.networkProxyGet();
+      const updatedProxy = await nativeBridge.networkProxySet({
+        enabled: true,
+        httpProxy: "http://127.0.0.1:7890",
+        noProxy: "localhost,127.0.0.1",
+        customCaPath: "/etc/ssl/corp-ca.pem",
+      });
+      expect(updatedProxy.config.enabled).toBe(true);
+      expect(updatedProxy.config.customCaPath).toBe("/etc/ssl/corp-ca.pem");
+      expect(updatedProxy.configEpoch).toBe(initialProxy.configEpoch + 1);
+      expect(updatedProxy.effectScope).toBe("reconnect_required");
+    } finally {
+      setNativeBridgeForTest(null);
+    }
   });
 });
