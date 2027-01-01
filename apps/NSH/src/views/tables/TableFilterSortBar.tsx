@@ -8,7 +8,7 @@
 import { computed, type JSX, Text, View } from "nsh";
 import { Button, type SelectItem } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
-import type { TableField, TableRecord, TableSavedView } from "../../lib/types";
+import type { TableField, TableRecord } from "../../lib/types";
 import { MOTION, ToneButton, ToneIcon, ToneInput } from "../../ui";
 import { StyledSelect } from "../workspace/StyledSelect";
 import {
@@ -19,14 +19,12 @@ import {
   type TableGroupByConfig,
   type TableSortRule,
 } from "../workspace/workspaceData";
+import {
+  type ExtendedTableSavedView,
+  normalizeSavedView,
+} from "./tableContract";
 
-export interface ExtendedTableSavedView extends TableSavedView {
-  filter_group?: TableFilterGroup | null;
-  sorts?: TableSortRule[];
-  group_by?: TableGroupByConfig | null;
-  frozen_columns?: string[];
-  hidden_columns?: string[];
-}
+export type { ExtendedTableSavedView };
 
 export interface TableGroupedSection {
   key: string;
@@ -165,80 +163,12 @@ export function groupRecordsByConfig(
   return sections;
 }
 
-/** Merges server/local advanced view fields cleanly without losing base TableSavedView properties. */
-export function normalizeExtendedSavedView(raw: unknown, fallbackIndex = 0): ExtendedTableSavedView | null {
-  if (!raw || typeof raw !== "object") return null;
-  const obj = raw as Record<string, unknown>;
-  const name = typeof obj.name === "string" ? obj.name.trim() : "";
-  if (!name) return null;
-  const id = typeof obj.id === "string" && obj.id.trim() ? obj.id : `sv-${fallbackIndex}`;
-  const rawMode = obj.viewMode ?? obj.kind;
-  const viewMode: TableSavedView["viewMode"] =
-    rawMode === "grid" || rawMode === "kanban" || rawMode === "gallery" || rawMode === "calendar"
-      ? rawMode
-      : "grid";
-  const filterField =
-    typeof obj.filterField === "string"
-      ? obj.filterField
-      : typeof obj.filter_field === "string"
-        ? obj.filter_field
-        : "__all__";
-  const filterValue =
-    typeof obj.filterValue === "string"
-      ? obj.filterValue
-      : typeof obj.filter_value === "string"
-        ? obj.filter_value
-        : "";
-  const searchQuery = typeof obj.searchQuery === "string" ? obj.searchQuery : "";
-  const sortKey =
-    typeof obj.sortKey === "string"
-      ? obj.sortKey
-      : typeof obj.sort_field === "string"
-        ? obj.sort_field
-        : null;
-  const rawDir = obj.sortDirection ?? obj.sort_dir;
-  const sortDirection: TableSavedView["sortDirection"] =
-    rawDir === "ascending" || rawDir === "asc"
-      ? "ascending"
-      : rawDir === "descending" || rawDir === "desc"
-        ? "descending"
-        : null;
-
-  const filter_group =
-    obj.filter_group && typeof obj.filter_group === "object"
-      ? (obj.filter_group as TableFilterGroup)
-      : null;
-  const sorts = Array.isArray(obj.sorts)
-    ? (obj.sorts as TableSortRule[]).filter(
-        (s) => s && typeof s.field === "string" && (s.dir === "asc" || s.dir === "desc"),
-      )
-    : [];
-  const group_by =
-    obj.group_by && typeof obj.group_by === "object" && typeof (obj.group_by as TableGroupByConfig).field === "string"
-      ? (obj.group_by as TableGroupByConfig)
-      : null;
-  const frozen_columns = Array.isArray(obj.frozen_columns)
-    ? obj.frozen_columns.filter((k): k is string => typeof k === "string")
-    : undefined;
-  const hidden_columns = Array.isArray(obj.hidden_columns)
-    ? obj.hidden_columns.filter((k): k is string => typeof k === "string")
-    : undefined;
-
-  return {
-    id,
-    name,
-    viewMode,
-    filterField,
-    filterValue,
-    searchQuery,
-    sortKey,
-    sortDirection,
-    filter_group,
-    sorts,
-    group_by,
-    frozen_columns,
-    hidden_columns,
-  };
+/** Delegates to single canonical saved-view normalizer in `tableContract.ts` (supports `dashboard`). */
+export function normalizeExtendedSavedView(
+  raw: unknown,
+  fallbackIndex = 0,
+): ExtendedTableSavedView | null {
+  return normalizeSavedView(raw, fallbackIndex);
 }
 
 function operatorLabel(op: TableFilterOperator): string {

@@ -8320,6 +8320,32 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum number of table records to return (1..=500, default 500).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Pagination offset for shared table records (default 0).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
           }
         ],
         "requestBody": {
@@ -14162,8 +14188,28 @@
               }
             }
           },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Space not found or core.tables plugin disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -14216,6 +14262,16 @@
               }
             }
           },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "Forbidden",
             "content": {
@@ -14227,7 +14283,7 @@
             }
           },
           "404": {
-            "description": "Space not found",
+            "description": "Space not found or core.tables plugin disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -14273,6 +14329,16 @@
               }
             }
           },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "Forbidden",
             "content": {
@@ -14284,7 +14350,7 @@
             }
           },
           "404": {
-            "description": "Table not found",
+            "description": "Table not found or core.tables plugin disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -14321,6 +14387,16 @@
           "204": {
             "description": "Table deleted"
           },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "Forbidden",
             "content": {
@@ -14332,7 +14408,7 @@
             }
           },
           "404": {
-            "description": "Table not found",
+            "description": "Table not found or core.tables plugin disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -14396,6 +14472,16 @@
               }
             }
           },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "Forbidden",
             "content": {
@@ -14407,7 +14493,7 @@
             }
           },
           "404": {
-            "description": "Table not found",
+            "description": "Table not found or core.tables plugin disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -14526,6 +14612,16 @@
               "text/csv; charset=utf-8": {}
             }
           },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "Forbidden",
             "content": {
@@ -14537,7 +14633,7 @@
             }
           },
           "404": {
-            "description": "Table not found",
+            "description": "Table not found or core.tables plugin disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -14583,6 +14679,16 @@
               }
             }
           },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "Forbidden",
             "content": {
@@ -14594,7 +14700,7 @@
             }
           },
           "404": {
-            "description": "Table not found",
+            "description": "Table not found or core.tables plugin disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -14660,6 +14766,16 @@
               }
             }
           },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "Forbidden",
             "content": {
@@ -14671,7 +14787,7 @@
             }
           },
           "404": {
-            "description": "Table not found",
+            "description": "Table not found or core.tables plugin disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -14728,6 +14844,16 @@
         "responses": {
           "204": {
             "description": "Field deleted"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "403": {
             "description": "Forbidden",
@@ -14805,6 +14931,16 @@
           },
           "400": {
             "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -15002,6 +15138,16 @@
               }
             }
           },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "Forbidden",
             "content": {
@@ -15013,7 +15159,7 @@
             }
           },
           "404": {
-            "description": "Table not found",
+            "description": "Table not found or core.tables plugin disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -15077,6 +15223,16 @@
               }
             }
           },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "Forbidden",
             "content": {
@@ -15088,7 +15244,7 @@
             }
           },
           "404": {
-            "description": "Table not found",
+            "description": "Table not found or core.tables plugin disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -15154,6 +15310,16 @@
               }
             }
           },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "Forbidden",
             "content": {
@@ -15165,7 +15331,7 @@
             }
           },
           "404": {
-            "description": "Table not found",
+            "description": "Table not found or core.tables plugin disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -15183,6 +15349,80 @@
       }
     },
     "/api/v1/tables/{id}/records/{record_id}": {
+      "get": {
+        "tags": [
+          "Tables"
+        ],
+        "summary": "Fetches a single record from a structured table with computed formula/rollup values.",
+        "operationId": "get_record",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Table ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TableId"
+            }
+          },
+          {
+            "name": "record_id",
+            "in": "path",
+            "description": "Record ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RecordId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Single table record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TableRecordView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Table or record not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
       "delete": {
         "tags": [
           "Tables"
@@ -15212,6 +15452,16 @@
         "responses": {
           "204": {
             "description": "Record deleted"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "403": {
             "description": "Forbidden",
@@ -15297,6 +15547,16 @@
               }
             }
           },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "Forbidden",
             "content": {
@@ -15359,6 +15619,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/RecordMarkdownProjection"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -17069,6 +17339,20 @@
         "type": "object",
         "description": "Request payload submitted by an anonymous viewer to unlock a passcode-protected share link.",
         "properties": {
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "offset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
           "passcode": {
             "type": [
               "string",
@@ -21737,6 +22021,94 @@
           "multi_select",
           "url",
           "email"
+        ]
+      },
+      "FilterCondition": {
+        "type": "object",
+        "description": "OpenAPI 3.1 schema mirror for `fdbase_mod_tables::FilterCondition`.",
+        "required": [
+          "field",
+          "op"
+        ],
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "op": {
+            "$ref": "#/components/schemas/FilterOperator"
+          },
+          "value": {}
+        }
+      },
+      "FilterGroup": {
+        "type": "object",
+        "description": "OpenAPI 3.1 schema mirror for `fdbase_mod_tables::FilterGroup`.",
+        "required": [
+          "op",
+          "conditions"
+        ],
+        "properties": {
+          "conditions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FilterNode"
+            }
+          },
+          "op": {
+            "$ref": "#/components/schemas/FilterLogicOp"
+          }
+        }
+      },
+      "FilterLogicOp": {
+        "type": "string",
+        "description": "OpenAPI 3.1 schema mirror for `fdbase_mod_tables::FilterLogicOp`.",
+        "enum": [
+          "and",
+          "or"
+        ]
+      },
+      "FilterNode": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "Group"
+            ],
+            "properties": {
+              "Group": {
+                "$ref": "#/components/schemas/FilterGroup"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "Condition"
+            ],
+            "properties": {
+              "Condition": {
+                "$ref": "#/components/schemas/FilterCondition"
+              }
+            }
+          }
+        ],
+        "description": "OpenAPI 3.1 schema mirror for `fdbase_mod_tables::FilterNode`."
+      },
+      "FilterOperator": {
+        "type": "string",
+        "description": "OpenAPI 3.1 schema mirror for `fdbase_mod_tables::FilterOperator`.",
+        "enum": [
+          "eq",
+          "neq",
+          "contains",
+          "not_contains",
+          "gt",
+          "gte",
+          "lt",
+          "lte",
+          "is_empty",
+          "is_not_empty",
+          "in"
         ]
       },
       "FindFreeSlotsResponse": {
@@ -26431,6 +26803,10 @@
             "items": {
               "$ref": "#/components/schemas/TableRecordView"
             }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -26501,6 +26877,9 @@
           "total": {
             "type": "integer",
             "format": "int64"
+          },
+          "truncated": {
+            "type": "boolean"
           }
         }
       },
@@ -27653,6 +28032,30 @@
           }
         }
       },
+      "SortDir": {
+        "type": "string",
+        "description": "OpenAPI 3.1 schema mirror for `fdbase_mod_tables::SortDir`.",
+        "enum": [
+          "asc",
+          "desc"
+        ]
+      },
+      "SortRule": {
+        "type": "object",
+        "description": "OpenAPI 3.1 schema mirror for `fdbase_mod_tables::SortRule`.",
+        "required": [
+          "field",
+          "dir"
+        ],
+        "properties": {
+          "dir": {
+            "$ref": "#/components/schemas/SortDir"
+          },
+          "field": {
+            "type": "string"
+          }
+        }
+      },
       "SourceExtractionSummary": {
         "type": "object",
         "required": [
@@ -27965,6 +28368,56 @@
                 "type": "string",
                 "enum": [
                   "workspace_tree_updated"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "org_id",
+              "space_id",
+              "table_id",
+              "action",
+              "type"
+            ],
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "field_id": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FieldId"
+                  }
+                ]
+              },
+              "org_id": {
+                "$ref": "#/components/schemas/OrgId"
+              },
+              "record_id": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/RecordId"
+                  }
+                ]
+              },
+              "space_id": {
+                "$ref": "#/components/schemas/SpaceId"
+              },
+              "table_id": {
+                "$ref": "#/components/schemas/TableId"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "table_updated"
                 ]
               }
             }
@@ -28618,6 +29071,10 @@
                 "$ref": "#/components/schemas/UserId"
               }
             ]
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -28763,7 +29220,8 @@
           "grid",
           "kanban",
           "calendar",
-          "gallery"
+          "gallery",
+          "dashboard"
         ]
       },
       "TableWidgetSource": {
@@ -30293,7 +30751,14 @@
               "null"
             ]
           },
-          "data": {}
+          "data": {},
+          "expected_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
         }
       },
       "UpdateSkillRequest": {

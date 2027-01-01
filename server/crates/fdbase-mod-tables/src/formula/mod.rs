@@ -1,16 +1,24 @@
 //! Pure Rust safe formula parser and evaluator for Structured Tables (`W20`).
 //!
 //! Supports `{Field}` references, arithmetic (`+ - * /`), parentheses, comparisons
-//! (`== != > >= < <=`), boolean/null/string/number literals, and built-in functions
-//! (`IF`, `ROUND`, `LEN`, `CONCAT`, `COALESCE`, `SUM`, `ABS`).
+//! (`== != > >= < <=`), boolean/null/string/number literals (including scientific notation),
+//! and built-in functions (`IF`, `AND`, `OR`, `NOT`, `ROUND`, `LEN`, `LOWER`, `UPPER`, `TRIM`,
+//! `CONTAINS`, `CONCAT`, `COALESCE`, `SUM`, `MIN`, `MAX`, `AVG`, `ABS`, `TODAY`,
+//! `DAYS_BETWEEN`).
 //!
 //! Strictly guards against division by zero, non-finite IEEE-754 values, expression length,
 //! token count, and recursion depth. Contains zero `.unwrap()` / `.expect()` calls.
 
+use std::collections::HashSet;
 use std::fmt;
 
 use fdbase_proto::AppError;
-use serde_json::{Number, Value};
+use serde_json::Value;
+
+mod eval;
+
+use eval::eval_expr;
+pub(crate) use eval::f64_to_json_number;
 
 /// Maximum accepted formula source length in bytes.
 pub const MAX_FORMULA_LEN: usize = 2048;
@@ -36,6 +44,7 @@ pub enum FormulaError {
         expected: &'static str,
         got: usize,
     },
+    InvalidArgument(String),
     DivisionByZero,
     NonFiniteNumber,
 }
@@ -69,6 +78,7 @@ impl fmt::Display for FormulaError {
                 f,
                 "formula function '{func}' expects {expected} argument(s), got {got}"
             ),
+            Self::InvalidArgument(msg) => write!(f, "invalid formula argument: {msg}"),
             Self::DivisionByZero => write!(f, "division by zero in formula"),
             Self::NonFiniteNumber => write!(f, "formula produced non-finite number"),
         }
@@ -83,10 +93,63 @@ impl From<FormulaError> for AppError {
     }
 }
 
+/// Pre-compiled and validated formula AST suitable for reuse across all rows in a query.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledFormula {
+    ast: Expr,
+    referenced_fields: Vec<String>,
+}
+
+impl CompiledFormula {
+    /// Parses, validates, and compiles a formula expression into a reusable AST.
+    pub fn compile(expr: &str) -> Result<Self, FormulaError> {
+        let ast = parse_formula(expr)?;
+        validate_ast(&ast, 0)?;
+        let mut refs = Vec::new();
+        let mut seen = HashSet::new();
+        collect_field_refs(&ast, &mut refs, &mut seen);
+        Ok(Self {
+            ast,
+            referenced_fields: refs,
+        })
+    }
+
+    /// Evaluates the compiled formula against a row JSON object (`Value::Object`).
+    pub fn evaluate(&self, row_values: &Value) -> Result<Value, FormulaError> {
+        eval_expr(&self.ast, row_values, 0)
+    }
+
+    /// Evaluates the compiled formula for cell display, returning a structured `#ERR: ...`
+    /// string instead of silently swallowing runtime errors to `null`.
+    #[must_use]
+    pub fn evaluate_for_cell(&self, row_values: &Value) -> Value {
+        match self.evaluate(row_values) {
+            Ok(val) => val,
+            Err(err) => Value::String(format!("#ERR: {err}")),
+        }
+    }
+
+    /// Returns the deduplicated list of `{Field}` references used by this formula.
+    #[must_use]
+    pub fn referenced_fields(&self) -> &[String] {
+        &self.referenced_fields
+    }
+}
+
+/// Parses and compiles a formula expression into a reusable [`CompiledFormula`].
+pub fn compile_formula(expr: &str) -> Result<CompiledFormula, FormulaError> {
+    CompiledFormula::compile(expr)
+}
+
+/// Extracts all unique `{Field}` references declared in a formula expression.
+pub fn extract_formula_field_refs(expr: &str) -> Result<Vec<String>, FormulaError> {
+    Ok(CompiledFormula::compile(expr)?.referenced_fields)
+}
+
 /// Validates formula syntax, function names, arity, and nesting depth without evaluating.
 pub fn validate_formula_syntax(expr: &str) -> Result<(), FormulaError> {
-    let ast = parse_formula(expr)?;
-    validate_ast(&ast, 0)
+    let _ = CompiledFormula::compile(expr)?;
+    Ok(())
 }
 
 /// Safely evaluates a formula expression against a row JSON object (`Value::Object`).
@@ -94,12 +157,21 @@ pub fn validate_formula_syntax(expr: &str) -> Result<(), FormulaError> {
 /// Missing `{Field}` references evaluate to `Value::Null`. Division by zero, invalid syntax,
 /// and excessive nesting return typed [`FormulaError`] variants without panicking.
 pub fn evaluate_formula(expr: &str, row_values: &Value) -> Result<Value, FormulaError> {
-    let ast = parse_formula(expr)?;
-    eval_expr(&ast, row_values, 0)
+    let compiled = CompiledFormula::compile(expr)?;
+    compiled.evaluate(row_values)
+}
+
+/// Evaluates a formula and returns a structured `#ERR: ...` string on syntax/runtime errors.
+#[must_use]
+pub fn evaluate_formula_display(expr: &str, row_values: &Value) -> Value {
+    match CompiledFormula::compile(expr) {
+        Ok(compiled) => compiled.evaluate_for_cell(row_values),
+        Err(err) => Value::String(format!("#ERR: {err}")),
+    }
 }
 
 /// Evaluates a formula and gracefully falls back to `Value::Null` on runtime errors
-/// (e.g., division by zero on an incomplete row during table listing).
+/// (kept for backward compatibility; table enrichment uses [`CompiledFormula::evaluate_for_cell`]).
 #[must_use]
 pub fn evaluate_formula_lossy(expr: &str, row_values: &Value) -> Value {
     evaluate_formula(expr, row_values).unwrap_or(Value::Null)
@@ -282,6 +354,34 @@ fn tokenize(input: &str) -> Result<Vec<Token>, FormulaError> {
                         break;
                     }
                 }
+                // Optional scientific notation exponent: e.g. `1e5`, `2.5E-3`, `1e+2`
+                if let Some(&exp_ch) = chars.get(i)
+                    && matches!(exp_ch, 'e' | 'E')
+                {
+                    let next_after_e = chars.get(i + 1).copied();
+                    let next_after_sign = chars.get(i + 2).copied();
+                    let has_exp_digits = next_after_e.is_some_and(|ch| ch.is_ascii_digit())
+                        || (matches!(next_after_e, Some('+' | '-'))
+                            && next_after_sign.is_some_and(|ch| ch.is_ascii_digit()));
+                    if has_exp_digits {
+                        raw.push(exp_ch);
+                        i += 1;
+                        if let Some(&sign) = chars.get(i)
+                            && matches!(sign, '+' | '-')
+                        {
+                            raw.push(sign);
+                            i += 1;
+                        }
+                        while let Some(&d) = chars.get(i) {
+                            if d.is_ascii_digit() {
+                                raw.push(d);
+                                i += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                }
                 let parsed: f64 = raw
                     .parse()
                     .map_err(|_| FormulaError::InvalidNumber(raw.clone()))?;
@@ -326,7 +426,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, FormulaError> {
 // ============================================================================
 
 #[derive(Debug, Clone, PartialEq)]
-enum Expr {
+pub(super) enum Expr {
     Literal(Value),
     FieldRef(String),
     Unary {
@@ -345,14 +445,14 @@ enum Expr {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UnaryOp {
+pub(super) enum UnaryOp {
     Neg,
     Pos,
     Not,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BinaryOp {
+pub(super) enum BinaryOp {
     Add,
     Sub,
     Mul,
@@ -389,7 +489,7 @@ impl<'a> Parser<'a> {
         if depth > MAX_FORMULA_DEPTH {
             return Err(FormulaError::MaxDepthExceeded);
         }
-        let mut left = self.parse_additive(depth + 1)?;
+        let mut left = self.parse_additive(depth)?;
         while let Some(tok) = self.peek() {
             let op = match tok {
                 Token::EqEq => BinaryOp::Eq,
@@ -401,7 +501,7 @@ impl<'a> Parser<'a> {
                 _ => break,
             };
             self.pos += 1;
-            let right = self.parse_additive(depth + 1)?;
+            let right = self.parse_additive(depth)?;
             left = Expr::Binary {
                 op,
                 left: Box::new(left),
@@ -415,7 +515,7 @@ impl<'a> Parser<'a> {
         if depth > MAX_FORMULA_DEPTH {
             return Err(FormulaError::MaxDepthExceeded);
         }
-        let mut left = self.parse_multiplicative(depth + 1)?;
+        let mut left = self.parse_multiplicative(depth)?;
         while let Some(tok) = self.peek() {
             let op = match tok {
                 Token::Plus => BinaryOp::Add,
@@ -423,7 +523,7 @@ impl<'a> Parser<'a> {
                 _ => break,
             };
             self.pos += 1;
-            let right = self.parse_multiplicative(depth + 1)?;
+            let right = self.parse_multiplicative(depth)?;
             left = Expr::Binary {
                 op,
                 left: Box::new(left),
@@ -437,7 +537,7 @@ impl<'a> Parser<'a> {
         if depth > MAX_FORMULA_DEPTH {
             return Err(FormulaError::MaxDepthExceeded);
         }
-        let mut left = self.parse_unary(depth + 1)?;
+        let mut left = self.parse_unary(depth)?;
         while let Some(tok) = self.peek() {
             let op = match tok {
                 Token::Star => BinaryOp::Mul,
@@ -445,7 +545,7 @@ impl<'a> Parser<'a> {
                 _ => break,
             };
             self.pos += 1;
-            let right = self.parse_unary(depth + 1)?;
+            let right = self.parse_unary(depth)?;
             left = Expr::Binary {
                 op,
                 left: Box::new(left),
@@ -484,7 +584,7 @@ impl<'a> Parser<'a> {
                     expr: Box::new(expr),
                 })
             }
-            _ => self.parse_primary(depth + 1),
+            _ => self.parse_primary(depth),
         }
     }
 
@@ -555,6 +655,27 @@ fn parse_formula(expr: &str) -> Result<Expr, FormulaError> {
     Ok(ast)
 }
 
+fn collect_field_refs(expr: &Expr, out: &mut Vec<String>, seen: &mut HashSet<String>) {
+    match expr {
+        Expr::Literal(_) => {}
+        Expr::FieldRef(name) => {
+            if seen.insert(name.clone()) {
+                out.push(name.clone());
+            }
+        }
+        Expr::Unary { expr, .. } => collect_field_refs(expr, out, seen),
+        Expr::Binary { left, right, .. } => {
+            collect_field_refs(left, out, seen);
+            collect_field_refs(right, out, seen);
+        }
+        Expr::Call { args, .. } => {
+            for arg in args {
+                collect_field_refs(arg, out, seen);
+            }
+        }
+    }
+}
+
 fn validate_ast(expr: &Expr, depth: usize) -> Result<(), FormulaError> {
     if depth > MAX_FORMULA_DEPTH {
         return Err(FormulaError::MaxDepthExceeded);
@@ -563,8 +684,8 @@ fn validate_ast(expr: &Expr, depth: usize) -> Result<(), FormulaError> {
         Expr::Literal(_) | Expr::FieldRef(_) => Ok(()),
         Expr::Unary { expr, .. } => validate_ast(expr, depth + 1),
         Expr::Binary { left, right, .. } => {
-            validate_ast(left, depth + 1)?;
-            validate_ast(right, depth + 1)
+            validate_ast(left, depth)?;
+            validate_ast(right, depth)
         }
         Expr::Call { name, args } => {
             validate_function_signature(name, args.len())?;
@@ -576,7 +697,7 @@ fn validate_ast(expr: &Expr, depth: usize) -> Result<(), FormulaError> {
     }
 }
 
-fn validate_function_signature(name: &str, argc: usize) -> Result<(), FormulaError> {
+pub(super) fn validate_function_signature(name: &str, argc: usize) -> Result<(), FormulaError> {
     match name.to_ascii_uppercase().as_str() {
         "IF" => {
             if argc != 3 {
@@ -596,7 +717,7 @@ fn validate_function_signature(name: &str, argc: usize) -> Result<(), FormulaErr
                 });
             }
         }
-        "LEN" | "ABS" => {
+        "LEN" | "ABS" | "NOT" | "LOWER" | "UPPER" | "TRIM" => {
             if argc != 1 {
                 return Err(FormulaError::InvalidArity {
                     func: name.to_string(),
@@ -605,8 +726,26 @@ fn validate_function_signature(name: &str, argc: usize) -> Result<(), FormulaErr
                 });
             }
         }
+        "CONTAINS" | "DAYS_BETWEEN" => {
+            if argc != 2 {
+                return Err(FormulaError::InvalidArity {
+                    func: name.to_string(),
+                    expected: "2",
+                    got: argc,
+                });
+            }
+        }
+        "TODAY" => {
+            if argc != 0 {
+                return Err(FormulaError::InvalidArity {
+                    func: name.to_string(),
+                    expected: "0",
+                    got: argc,
+                });
+            }
+        }
         "CONCAT" => {}
-        "COALESCE" | "SUM" => {
+        "COALESCE" | "SUM" | "AND" | "OR" | "MIN" | "MAX" | "AVG" => {
             if argc == 0 {
                 return Err(FormulaError::InvalidArity {
                     func: name.to_string(),
@@ -618,269 +757,6 @@ fn validate_function_signature(name: &str, argc: usize) -> Result<(), FormulaErr
         _ => return Err(FormulaError::UnknownFunction(name.to_string())),
     }
     Ok(())
-}
-
-// ============================================================================
-// Evaluator
-// ============================================================================
-
-fn eval_expr(expr: &Expr, row: &Value, depth: usize) -> Result<Value, FormulaError> {
-    if depth > MAX_FORMULA_DEPTH {
-        return Err(FormulaError::MaxDepthExceeded);
-    }
-    match expr {
-        Expr::Literal(v) => Ok(v.clone()),
-        Expr::FieldRef(name) => Ok(row
-            .as_object()
-            .and_then(|map| map.get(name))
-            .cloned()
-            .unwrap_or(Value::Null)),
-        Expr::Unary { op, expr } => {
-            let val = eval_expr(expr, row, depth + 1)?;
-            match op {
-                UnaryOp::Neg => f64_to_json_number(-to_number(&val)),
-                UnaryOp::Pos => f64_to_json_number(to_number(&val)),
-                UnaryOp::Not => Ok(Value::Bool(!is_truthy(&val))),
-            }
-        }
-        Expr::Binary { op, left, right } => {
-            let lhs = eval_expr(left, row, depth + 1)?;
-            let rhs = eval_expr(right, row, depth + 1)?;
-            eval_binary(*op, &lhs, &rhs)
-        }
-        Expr::Call { name, args } => eval_call(name, args, row, depth + 1),
-    }
-}
-
-fn eval_binary(op: BinaryOp, lhs: &Value, rhs: &Value) -> Result<Value, FormulaError> {
-    match op {
-        BinaryOp::Add => {
-            if let (Value::String(a), Value::String(b)) = (lhs, rhs) {
-                return Ok(Value::String(format!("{a}{b}")));
-            }
-            f64_to_json_number(to_number(lhs) + to_number(rhs))
-        }
-        BinaryOp::Sub => f64_to_json_number(to_number(lhs) - to_number(rhs)),
-        BinaryOp::Mul => f64_to_json_number(to_number(lhs) * to_number(rhs)),
-        BinaryOp::Div => {
-            let denom = to_number(rhs);
-            if denom == 0.0 || !denom.is_finite() {
-                return Err(FormulaError::DivisionByZero);
-            }
-            f64_to_json_number(to_number(lhs) / denom)
-        }
-        BinaryOp::Eq => Ok(Value::Bool(values_equal(lhs, rhs))),
-        BinaryOp::Neq => Ok(Value::Bool(!values_equal(lhs, rhs))),
-        BinaryOp::Gt => Ok(Value::Bool(
-            compare_ordered(lhs, rhs).is_some_and(|o| o.is_gt()),
-        )),
-        BinaryOp::Gte => Ok(Value::Bool(
-            compare_ordered(lhs, rhs).is_some_and(|o| o.is_ge()),
-        )),
-        BinaryOp::Lt => Ok(Value::Bool(
-            compare_ordered(lhs, rhs).is_some_and(|o| o.is_lt()),
-        )),
-        BinaryOp::Lte => Ok(Value::Bool(
-            compare_ordered(lhs, rhs).is_some_and(|o| o.is_le()),
-        )),
-    }
-}
-
-fn eval_call(name: &str, args: &[Expr], row: &Value, depth: usize) -> Result<Value, FormulaError> {
-    validate_function_signature(name, args.len())?;
-    let upper = name.to_ascii_uppercase();
-    match upper.as_str() {
-        "IF" => {
-            let cond_expr = args.first().ok_or_else(|| FormulaError::InvalidArity {
-                func: name.to_string(),
-                expected: "3",
-                got: args.len(),
-            })?;
-            let then_expr = args.get(1).ok_or_else(|| FormulaError::InvalidArity {
-                func: name.to_string(),
-                expected: "3",
-                got: args.len(),
-            })?;
-            let else_expr = args.get(2).ok_or_else(|| FormulaError::InvalidArity {
-                func: name.to_string(),
-                expected: "3",
-                got: args.len(),
-            })?;
-            let cond = eval_expr(cond_expr, row, depth)?;
-            if is_truthy(&cond) {
-                eval_expr(then_expr, row, depth)
-            } else {
-                eval_expr(else_expr, row, depth)
-            }
-        }
-        "ROUND" => {
-            let first = args.first().ok_or_else(|| FormulaError::InvalidArity {
-                func: name.to_string(),
-                expected: "1 or 2",
-                got: args.len(),
-            })?;
-            let n = to_number(&eval_expr(first, row, depth)?);
-            let digits = match args.get(1) {
-                Some(d_expr) => to_number(&eval_expr(d_expr, row, depth)?).trunc() as i32,
-                None => 0,
-            };
-            let clamped = digits.clamp(0, 12);
-            let factor = 10_f64.powi(clamped);
-            let rounded = (n * factor).round() / factor;
-            f64_to_json_number(rounded)
-        }
-        "LEN" => {
-            let first = args.first().ok_or_else(|| FormulaError::InvalidArity {
-                func: name.to_string(),
-                expected: "1",
-                got: args.len(),
-            })?;
-            let val = eval_expr(first, row, depth)?;
-            let len = match val {
-                Value::Null => 0_usize,
-                Value::String(s) => s.chars().count(),
-                Value::Array(arr) => arr.len(),
-                other => value_to_display_string(&other).chars().count(),
-            };
-            Ok(Value::from(len as i64))
-        }
-        "CONCAT" => {
-            let mut out = String::new();
-            for arg in args {
-                let val = eval_expr(arg, row, depth)?;
-                out.push_str(&value_to_display_string(&val));
-            }
-            Ok(Value::String(out))
-        }
-        "COALESCE" => {
-            for arg in args {
-                let val = eval_expr(arg, row, depth)?;
-                if !val.is_null() {
-                    return Ok(val);
-                }
-            }
-            Ok(Value::Null)
-        }
-        "SUM" => {
-            let mut total = 0.0_f64;
-            for arg in args {
-                let val = eval_expr(arg, row, depth)?;
-                accumulate_sum(&val, &mut total);
-            }
-            f64_to_json_number(total)
-        }
-        "ABS" => {
-            let first = args.first().ok_or_else(|| FormulaError::InvalidArity {
-                func: name.to_string(),
-                expected: "1",
-                got: args.len(),
-            })?;
-            let val = eval_expr(first, row, depth)?;
-            f64_to_json_number(to_number(&val).abs())
-        }
-        _ => Err(FormulaError::UnknownFunction(name.to_string())),
-    }
-}
-
-fn accumulate_sum(val: &Value, total: &mut f64) {
-    match val {
-        Value::Array(items) => {
-            for item in items {
-                accumulate_sum(item, total);
-            }
-        }
-        Value::Null => {}
-        other => {
-            *total += to_number(other);
-        }
-    }
-}
-
-fn to_number(val: &Value) -> f64 {
-    match val {
-        Value::Number(n) => n.as_f64().unwrap_or(0.0),
-        Value::Bool(b) => {
-            if *b {
-                1.0
-            } else {
-                0.0
-            }
-        }
-        Value::String(s) => s
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|n| n.is_finite())
-            .unwrap_or(0.0),
-        Value::Null | Value::Array(_) | Value::Object(_) => 0.0,
-    }
-}
-
-fn as_strict_f64(val: &Value) -> Option<f64> {
-    val.as_f64().filter(|n| n.is_finite())
-}
-
-fn is_truthy(val: &Value) -> bool {
-    match val {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|v| v != 0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(arr) => !arr.is_empty(),
-        Value::Object(map) => !map.is_empty(),
-    }
-}
-
-fn values_equal(lhs: &Value, rhs: &Value) -> bool {
-    if let (Some(a), Some(b)) = (as_strict_f64(lhs), as_strict_f64(rhs)) {
-        return (a - b).abs() <= f64::EPSILON;
-    }
-    lhs == rhs
-}
-
-fn compare_ordered(lhs: &Value, rhs: &Value) -> Option<std::cmp::Ordering> {
-    if lhs.is_null() || rhs.is_null() {
-        return None;
-    }
-    if let (Some(a), Some(b)) = (as_strict_f64(lhs), as_strict_f64(rhs)) {
-        return a.partial_cmp(&b);
-    }
-    if let (Value::String(a), Value::String(b)) = (lhs, rhs) {
-        return Some(a.cmp(b));
-    }
-    None
-}
-
-fn value_to_display_string(val: &Value) -> String {
-    match val {
-        Value::Null => String::new(),
-        Value::Bool(b) => b.to_string(),
-        Value::Number(n) => n.to_string(),
-        Value::String(s) => s.clone(),
-        Value::Array(arr) => arr
-            .iter()
-            .map(value_to_display_string)
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(", "),
-        Value::Object(_) => val.to_string(),
-    }
-}
-
-pub(crate) fn f64_to_json_number(n: f64) -> Result<Value, FormulaError> {
-    if !n.is_finite() {
-        return Err(FormulaError::NonFiniteNumber);
-    }
-    let normalized = if n == 0.0 { 0.0 } else { n };
-    if normalized.fract() == 0.0
-        && normalized >= (i64::MIN as f64)
-        && normalized <= (i64::MAX as f64)
-    {
-        return Ok(Value::from(normalized as i64));
-    }
-    Number::from_f64(normalized)
-        .map(Value::Number)
-        .ok_or(FormulaError::NonFiniteNumber)
 }
 
 #[cfg(test)]
@@ -1023,5 +899,104 @@ mod tests {
             evaluate_formula("ABS(SUM(-10, -5, 3))", &row),
             Ok(json!(12))
         );
+    }
+
+    #[test]
+    fn formula_supports_logic_string_aggregate_date_functions_and_deep_nesting() {
+        let row = json!({
+            "a": true,
+            "b": false,
+            "name": "  Hello World  ",
+            "tags": ["P0", "Backend"],
+            "nums": [10, 20, 30],
+            "start_date": "2026-05-01",
+            "end_date": "2026-05-15",
+            "schedule": { "start": "2026-05-01", "end": "2026-05-10" },
+            "sci": 1.5e2
+        });
+
+        assert_eq!(
+            evaluate_formula("AND({a}, 1, \"ok\")", &row),
+            Ok(json!(true))
+        );
+        assert_eq!(evaluate_formula("AND({a}, {b})", &row), Ok(json!(false)));
+        assert_eq!(evaluate_formula("OR({b}, {a})", &row), Ok(json!(true)));
+        assert_eq!(evaluate_formula("OR({b}, 0, null)", &row), Ok(json!(false)));
+        assert_eq!(evaluate_formula("NOT({b})", &row), Ok(json!(true)));
+        // Short-circuit prevents division by zero on untaken branch
+        assert_eq!(
+            evaluate_formula("AND(false, 1 / 0)", &row),
+            Ok(json!(false))
+        );
+        assert_eq!(evaluate_formula("OR(true, 1 / 0)", &row), Ok(json!(true)));
+
+        assert_eq!(
+            evaluate_formula("LOWER(TRIM({name}))", &row),
+            Ok(json!("hello world"))
+        );
+        assert_eq!(
+            evaluate_formula("UPPER(TRIM({name}))", &row),
+            Ok(json!("HELLO WORLD"))
+        );
+        assert_eq!(
+            evaluate_formula("CONTAINS({name}, \"World\")", &row),
+            Ok(json!(true))
+        );
+        assert_eq!(
+            evaluate_formula("CONTAINS({tags}, \"P0\")", &row),
+            Ok(json!(true))
+        );
+        assert_eq!(
+            evaluate_formula("CONTAINS({tags}, \"Missing\")", &row),
+            Ok(json!(false))
+        );
+
+        assert_eq!(evaluate_formula("MIN({nums}, 5)", &row), Ok(json!(5)));
+        assert_eq!(evaluate_formula("MAX({nums}, 45)", &row), Ok(json!(45)));
+        assert_eq!(evaluate_formula("AVG({nums})", &row), Ok(json!(20)));
+        assert_eq!(evaluate_formula("MIN(null)", &row), Ok(Value::Null));
+
+        assert_eq!(
+            evaluate_formula("DAYS_BETWEEN({start_date}, {end_date})", &row),
+            Ok(json!(14))
+        );
+        assert_eq!(
+            evaluate_formula("DAYS_BETWEEN({schedule}, \"2026-05-06\")", &row),
+            Ok(json!(5))
+        );
+        assert!(matches!(
+            evaluate_formula("DAYS_BETWEEN(\"2026-02-30\", \"2026-03-01\")", &row),
+            Err(FormulaError::InvalidArgument(_))
+        ));
+
+        let today = evaluate_formula("TODAY()", &row);
+        assert!(today.is_ok());
+        if let Ok(Value::String(s)) = today {
+            assert_eq!(s.len(), 10);
+            assert_eq!(&s[4..5], "-");
+            assert_eq!(&s[7..8], "-");
+        }
+
+        // Scientific notation literal support
+        assert_eq!(evaluate_formula("1e3 + 2.5e-1", &row), Ok(json!(1000.25)));
+
+        // Depth tracking allows > 5 levels of real nesting (e.g. 12 nested IFs)
+        let mut nested_if = "99".to_string();
+        for i in (0..12).rev() {
+            nested_if = format!("IF(false, {i}, {nested_if})");
+        }
+        assert_eq!(evaluate_formula(&nested_if, &row), Ok(json!(99)));
+
+        // Compiled AST reuse & structured #ERR display string
+        let compiled = compile_formula("10 / 0");
+        assert!(compiled.is_ok());
+        if let Ok(cf) = compiled {
+            let err_val = cf.evaluate_for_cell(&row);
+            assert!(
+                err_val
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("#ERR:") && s.contains("division by zero"))
+            );
+        }
     }
 }

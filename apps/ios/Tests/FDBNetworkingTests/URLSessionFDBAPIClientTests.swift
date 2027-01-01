@@ -1327,6 +1327,54 @@ struct URLSessionFDBAPIClientTests {
         #expect(slotsQuery.contains(URLQueryItem(name: "timezone", value: "Asia/Shanghai")))
     }
 
+    @Test("Tables networking uses Rust wire contract: space_id query, records/total, key/field_type/options_json, expected_version, and DELETE 204")
+    func rustTablesWireContract() async throws {
+        let captured = OSAllocatedUnfairLock<[CapturedHTTPRequest]>(initialState: [])
+        let spaceUUID = "33333333-3333-3333-3333-333333333333"
+        let h = Self.makeHarness { req in
+            captured.withLock { $0.append(req) }
+            switch (req.method, req.url.path) {
+            case ("GET", "/api/v1/tables"):
+                return StubHTTPResponse(statusCode: 200, json: #"[{"id":"tbl_rust","org_id":"org_1","space_id":"33333333-3333-3333-3333-333333333333","slug":"deals","name":"商机表","description":"","icon":"table","views":[{"id":"v1","name":"主视图","kind":"grid"}],"views_json":[],"record_count":3,"field_count":1,"created_at":"2026-05-01T00:00:00Z","updated_at":"2026-05-01T00:00:00Z"}]"#)
+            case ("GET", "/api/v1/tables/tbl_rust"):
+                return StubHTTPResponse(statusCode: 200, json: #"{"table":{"id":"tbl_rust","org_id":"org_1","space_id":"33333333-3333-3333-3333-333333333333","slug":"deals","name":"商机表","description":"","icon":"table","views":[{"id":"v1","name":"主视图","kind":"grid"}],"views_json":[],"record_count":3,"field_count":1,"created_at":"2026-05-01T00:00:00Z","updated_at":"2026-05-01T00:00:00Z"},"fields":[{"id":"f_uuid","table_id":"tbl_rust","key":"status","name":"状态","field_type":"select","required":true,"options_json":{"options":[{"label":"进行中","color":"blue"}]},"position":1,"width_px":140}]}"#)
+            case ("GET", "/api/v1/tables/tbl_rust/records"):
+                return StubHTTPResponse(statusCode: 200, json: #"{"records":[{"id":"rec_1","table_id":"tbl_rust","space_id":"33333333-3333-3333-3333-333333333333","data":{"status":"进行中"},"body_markdown":"备注正文","version":2,"created_at":"2026-05-01T00:00:00Z","updated_at":"2026-05-01T00:00:00Z"}],"total":3}"#)
+            case ("PATCH", "/api/v1/tables/tbl_rust/records/rec_1"):
+                return StubHTTPResponse(statusCode: 200, json: #"{"id":"rec_1","table_id":"tbl_rust","space_id":"33333333-3333-3333-3333-333333333333","data":{"status":"已完成"},"body_markdown":"更新备注","version":3,"created_at":"2026-05-01T00:00:00Z","updated_at":"2026-05-02T00:00:00Z"}"#)
+            case ("DELETE", "/api/v1/tables/tbl_rust/records/rec_1"):
+                return StubHTTPResponse(statusCode: 204, json: "")
+            default:
+                return StubHTTPResponse(statusCode: 404, json: #"{"detail":"not found"}"#)
+            }
+        }
+        defer { StubURLProtocol.unregister(host: h.host) }
+        try await h.vault.saveBearerToken("fdb_tok_rust_tables", for: h.endpoint.serverID)
+
+        let tables = try await h.client.listTables(endpoint: h.endpoint, spaceSlug: spaceUUID, limit: 50, offset: 0)
+        #expect(tables.count == 1 && tables.first?.recordCount == 3)
+
+        let schema = try await h.client.fetchTableSchema(endpoint: h.endpoint, tableID: "tbl_rust")
+        #expect(schema.views.first?.id == "v1" && schema.fields.first?.fieldKey == "status" && schema.fields.first?.selectChoices == ["进行中"])
+
+        let query = try await h.client.queryTableRecords(endpoint: h.endpoint, tableID: "tbl_rust", request: TableQueryRequest(limit: 20, offset: 10, search: "进行", sorts: [TableQuerySort(field: "status", desc: true)]))
+        #expect(query.records.count == 1 && query.total == 3 && query.records.first?.version == 2 && query.records.first?.bodyMarkdown == "备注正文")
+
+        let updated = try await h.client.updateTableRecord(endpoint: h.endpoint, tableID: "tbl_rust", recordID: "rec_1", request: UpdateTableRecordRequest(data: ["status": .string("已完成")], bodyMarkdown: "更新备注", expectedVersion: 2))
+        #expect(updated.version == 3)
+        #expect(try await h.client.deleteTableRecord(endpoint: h.endpoint, tableID: "tbl_rust", recordID: "rec_1"))
+
+        let reqs = captured.withLock { $0 }
+        let listReq = try #require(reqs.first { $0.method == "GET" && $0.url.path == "/api/v1/tables" })
+        let listItems = URLComponents(url: listReq.url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        #expect(listItems.contains(URLQueryItem(name: "space_id", value: spaceUUID)) && !listItems.contains { $0.name == "space" })
+
+        let queryReq = try #require(reqs.first { $0.method == "GET" && $0.url.path == "/api/v1/tables/tbl_rust/records" })
+        let queryItems = URLComponents(url: queryReq.url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        #expect(queryItems.contains(URLQueryItem(name: "limit", value: "20")) && queryItems.contains(URLQueryItem(name: "offset", value: "10")))
+        #expect(queryItems.contains(URLQueryItem(name: "q", value: "进行")) && queryItems.contains(URLQueryItem(name: "sort_field", value: "status")) && queryItems.contains(URLQueryItem(name: "sort_dir", value: "desc")))
+    }
+
     @Test("Native /api/v1/calendar/calendars surfaces 404 when calendar plugin is disabled")
     func workspaceCalendarPluginUnavailableMapping() async throws {
         let h = Self.makeHarness { _ in

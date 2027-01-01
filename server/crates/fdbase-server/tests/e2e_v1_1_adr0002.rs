@@ -253,6 +253,7 @@ async fn e2e_adr0002_tables_row_page_views_and_obsidian_projection()
                 "amount": 18800
             }),
             body_markdown: None,
+            expected_version: None,
         }),
         StatusCode::OK,
     )
@@ -278,6 +279,7 @@ async fn e2e_adr0002_tables_row_page_views_and_obsidian_projection()
         Some(&UpdateRecordRequest {
             data: json!({ "stage": "done" }),
             body_markdown: Some(updated_body.to_string()),
+            expected_version: None,
         }),
         StatusCode::OK,
     )

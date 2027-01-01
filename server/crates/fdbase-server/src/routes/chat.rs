@@ -21,7 +21,7 @@ use fdbase_proto::dto::chat::{
     UpdateConversationRequest,
 };
 use fdbase_proto::dto::events::SystemEvent;
-use fdbase_proto::dto::plugins::CORE_PLUGIN_CHAT;
+use fdbase_proto::dto::plugins::{CORE_PLUGIN_CHAT, CORE_PLUGIN_TABLES};
 use fdbase_proto::dto::tables::QueryRecordsRequest;
 use fdbase_proto::{
     AppError, ConversationId, DocumentId, ErrorBody, MessageRole, Principal, SpaceId, SpaceRole,
@@ -200,6 +200,15 @@ pub(super) async fn resolve_workspace_refs(
                 });
             }
             WorkspaceRefKind::Table => {
+                services
+                    .core
+                    .plugins
+                    .require_plugin_enabled(
+                        principal.org_id,
+                        Some(expected_space_id),
+                        CORE_PLUGIN_TABLES,
+                    )
+                    .await?;
                 let table_id = TableId::from_uuid(parsed.resource_id);
                 let detail = services.tables.get_table(principal, table_id).await?;
                 if detail.table.space_id != expected_space_id {

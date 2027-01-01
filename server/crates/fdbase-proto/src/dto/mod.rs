@@ -693,6 +693,8 @@ mod tests {
 
         let access_req = shares::AccessPublicShareRequest {
             passcode: Some("2468".to_string()),
+            limit: None,
+            offset: None,
         };
         let decoded_access: shares::AccessPublicShareRequest =
             serde_json::from_str(&serde_json::to_string(&access_req)?)?;
@@ -740,11 +742,13 @@ mod tests {
                     space_id,
                     data: json!({"name": "Acme"}),
                     body_markdown: String::new(),
+                    version: 1,
                     created_by: Some(user_id),
                     updated_by: None,
                     created_at: now,
                     updated_at: now,
                 }],
+                total: 1,
             },
             expires_at: None,
         };

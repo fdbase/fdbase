@@ -1,26 +1,34 @@
 //! Structured Multi-Dimensional Tables HTTP routes:
 //! table CRUD, typed field schema CRUD, record CRUD/query/bulk-import, and CSV export.
 
+#[path = "tables_lifecycle.rs"]
+mod lifecycle;
+
+use std::sync::Arc;
+
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::IntoResponse;
+use axum::http::StatusCode;
+use fdbase_mod_tables::{FilterGroup, SortRule};
 use fdbase_proto::dto::events::SystemEvent;
 use fdbase_proto::dto::plugins::CORE_PLUGIN_TABLES;
 use fdbase_proto::dto::tables::{
-    BulkImportRecordsRequest, BulkImportRecordsResponse, CreateFieldRequest, CreateRecordRequest,
-    CreateTableRequest, QueryRecordsRequest, QueryRecordsResponse, TableDetail, TableFieldView,
-    TableRecordView, TableSummary, UpdateFieldRequest, UpdateRecordRequest, UpdateTableRequest,
+    CreateFieldRequest, CreateRecordRequest, CreateTableRequest, QueryRecordsRequest,
+    QueryRecordsResponse, TableDetail, TableFieldView, TableRecordView, TableSummary,
+    UpdateFieldRequest, UpdateRecordRequest, UpdateTableRequest,
 };
-use std::sync::Arc;
-
-use fdbase_mod_tables::{FilterGroup, SortRule};
 use fdbase_proto::{
     AppError, ErrorBody, FieldId, Principal, RecordId, SpaceId, SpaceRole, TableId,
 };
 use serde::Deserialize;
 use serde_json::json;
 use utoipa::IntoParams;
+
+pub use self::lifecycle::{
+    __path_bulk_import_records, __path_export_csv, __path_get_record, bulk_import_records,
+    export_csv, get_record,
+};
+use self::lifecycle::{archive_workspace_table_nodes, sync_workspace_table_nodes_metadata};
 
 pub use super::tables_aggregate::aggregate_table;
 use crate::auth::AuthPrincipal;
@@ -61,6 +69,14 @@ pub struct QueryRecordsParams {
     pub offset: Option<i64>,
 }
 
+const fn space_role_rank(role: SpaceRole) -> u8 {
+    match role {
+        SpaceRole::Viewer => 1,
+        SpaceRole::Editor => 2,
+        SpaceRole::Admin => 3,
+    }
+}
+
 async fn audit_table_op(
     services: &RuntimeServices,
     principal: &Principal,
@@ -98,6 +114,20 @@ pub(super) async fn authorize_table_access(
         .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_TABLES)
         .await?;
     let existing = services.tables.get_table_summary(principal, id).await?;
+    // Verify space membership before exposing existence or plugin state so callers lacking access
+    // to the table's space always receive 404 (eliminating cross-space 403-vs-404 existence oracle).
+    let caller_role = match services
+        .core
+        .spaces
+        .effective_space_role(principal, existing.space_id)
+        .await
+    {
+        Ok(r) => r,
+        Err(AppError::Forbidden(_) | AppError::NotFound(_)) => {
+            return Err(AppError::NotFound(format!("table '{id}' not found")));
+        }
+        Err(err) => return Err(err),
+    };
     services
         .core
         .plugins
@@ -107,12 +137,33 @@ pub(super) async fn authorize_table_access(
             CORE_PLUGIN_TABLES,
         )
         .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(principal, existing.space_id, role)
-        .await?;
+    if space_role_rank(caller_role) < space_role_rank(role) {
+        return Err(AppError::Forbidden(format!(
+            "space role '{}' is required (current role: '{}')",
+            role.as_str(),
+            caller_role.as_str()
+        )));
+    }
     Ok(existing)
+}
+
+pub(super) fn publish_table_updated(
+    services: &RuntimeServices,
+    principal: &Principal,
+    space_id: SpaceId,
+    table_id: TableId,
+    action: &str,
+    record_id: Option<RecordId>,
+    field_id: Option<FieldId>,
+) {
+    services.core.events.publish(SystemEvent::TableUpdated {
+        org_id: principal.org_id,
+        space_id,
+        table_id,
+        action: action.to_string(),
+        record_id,
+        field_id,
+    });
 }
 
 /// Lists structured tables in the caller's organization, optionally filtered by space.
@@ -124,7 +175,9 @@ pub(super) async fn authorize_table_access(
     params(ListTablesQuery),
     responses(
         (status = 200, description = "Structured tables list", body = [TableSummary]),
-        (status = 403, description = "Forbidden", body = ErrorBody)
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Space not found or core.tables plugin disabled", body = ErrorBody)
     )
 )]
 pub async fn list_tables(
@@ -172,8 +225,9 @@ pub async fn list_tables(
     responses(
         (status = 201, description = "Table created", body = TableDetail),
         (status = 400, description = "Invalid input", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
         (status = 403, description = "Forbidden", body = ErrorBody),
-        (status = 404, description = "Space not found", body = ErrorBody)
+        (status = 404, description = "Space not found or core.tables plugin disabled", body = ErrorBody)
     )
 )]
 pub async fn create_table(
@@ -194,6 +248,16 @@ pub async fn create_table(
         .await?;
 
     let detail = services.tables.create_table(&principal, req).await?;
+
+    publish_table_updated(
+        services,
+        &principal,
+        detail.table.space_id,
+        detail.table.id,
+        "table_created",
+        None,
+        None,
+    );
 
     let target_id = detail.table.id.to_string();
     audit_table_op(
@@ -219,8 +283,9 @@ pub async fn create_table(
     params(("id" = TableId, Path, description = "Table ID")),
     responses(
         (status = 200, description = "Table detail with fields", body = TableDetail),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
         (status = 403, description = "Forbidden", body = ErrorBody),
-        (status = 404, description = "Table not found", body = ErrorBody)
+        (status = 404, description = "Table not found or core.tables plugin disabled", body = ErrorBody)
     )
 )]
 pub async fn get_table(
@@ -229,26 +294,8 @@ pub async fn get_table(
     Path(id): Path<TableId>,
 ) -> ApiResult<Json<TableDetail>> {
     let services = state.require_services()?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_TABLES)
-        .await?;
+    authorize_table_access(services, &principal, id, SpaceRole::Viewer).await?;
     let detail = services.tables.get_table(&principal, id).await?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(
-            principal.org_id,
-            Some(detail.table.space_id),
-            CORE_PLUGIN_TABLES,
-        )
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, detail.table.space_id, SpaceRole::Viewer)
-        .await?;
     Ok(Json(detail))
 }
 
@@ -263,8 +310,9 @@ pub async fn get_table(
     responses(
         (status = 200, description = "Table updated", body = TableSummary),
         (status = 400, description = "Invalid input", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
         (status = 403, description = "Forbidden", body = ErrorBody),
-        (status = 404, description = "Table not found", body = ErrorBody)
+        (status = 404, description = "Table not found or core.tables plugin disabled", body = ErrorBody)
     )
 )]
 pub async fn update_table(
@@ -274,28 +322,19 @@ pub async fn update_table(
     Json(req): Json<UpdateTableRequest>,
 ) -> ApiResult<Json<TableSummary>> {
     let services = state.require_services()?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_TABLES)
-        .await?;
-    let existing = services.tables.get_table_summary(&principal, id).await?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(
-            principal.org_id,
-            Some(existing.space_id),
-            CORE_PLUGIN_TABLES,
-        )
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, existing.space_id, SpaceRole::Editor)
-        .await?;
+    authorize_table_access(services, &principal, id, SpaceRole::Editor).await?;
 
     let updated = services.tables.update_table(&principal, id, req).await?;
+    sync_workspace_table_nodes_metadata(services, &principal, &updated).await;
+    publish_table_updated(
+        services,
+        &principal,
+        updated.space_id,
+        updated.id,
+        "table_updated",
+        None,
+        None,
+    );
 
     let target_id = updated.id.to_string();
     audit_table_op(
@@ -321,8 +360,9 @@ pub async fn update_table(
     params(("id" = TableId, Path, description = "Table ID")),
     responses(
         (status = 204, description = "Table deleted"),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
         (status = 403, description = "Forbidden", body = ErrorBody),
-        (status = 404, description = "Table not found", body = ErrorBody)
+        (status = 404, description = "Table not found or core.tables plugin disabled", body = ErrorBody)
     )
 )]
 pub async fn delete_table(
@@ -331,28 +371,10 @@ pub async fn delete_table(
     Path(id): Path<TableId>,
 ) -> ApiResult<StatusCode> {
     let services = state.require_services()?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_TABLES)
-        .await?;
-    let existing = services.tables.get_table_summary(&principal, id).await?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(
-            principal.org_id,
-            Some(existing.space_id),
-            CORE_PLUGIN_TABLES,
-        )
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, existing.space_id, SpaceRole::Editor)
-        .await?;
+    let existing = authorize_table_access(services, &principal, id, SpaceRole::Editor).await?;
 
     services.tables.delete_table(&principal, id).await?;
+    archive_workspace_table_nodes(services, &principal, existing.space_id, id).await;
     services.core.events.publish(SystemEvent::Removed {
         org_id: principal.org_id,
         space_id: Some(existing.space_id),
@@ -386,8 +408,9 @@ pub async fn delete_table(
     responses(
         (status = 201, description = "Field created", body = TableFieldView),
         (status = 400, description = "Invalid input", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
         (status = 403, description = "Forbidden", body = ErrorBody),
-        (status = 404, description = "Table not found", body = ErrorBody),
+        (status = 404, description = "Table not found or core.tables plugin disabled", body = ErrorBody),
         (status = 409, description = "Duplicate field key", body = ErrorBody)
     )
 )]
@@ -398,28 +421,18 @@ pub async fn create_field(
     Json(req): Json<CreateFieldRequest>,
 ) -> ApiResult<(StatusCode, Json<TableFieldView>)> {
     let services = state.require_services()?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_TABLES)
-        .await?;
-    let existing = services.tables.get_table_summary(&principal, id).await?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(
-            principal.org_id,
-            Some(existing.space_id),
-            CORE_PLUGIN_TABLES,
-        )
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, existing.space_id, SpaceRole::Editor)
-        .await?;
+    let existing = authorize_table_access(services, &principal, id, SpaceRole::Editor).await?;
 
     let field = services.tables.create_field(&principal, id, req).await?;
+    publish_table_updated(
+        services,
+        &principal,
+        existing.space_id,
+        id,
+        "field_created",
+        None,
+        Some(field.id),
+    );
 
     let target_id = field.id.to_string();
     audit_table_op(
@@ -450,6 +463,7 @@ pub async fn create_field(
     responses(
         (status = 200, description = "Field updated", body = TableFieldView),
         (status = 400, description = "Invalid input", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
         (status = 403, description = "Forbidden", body = ErrorBody),
         (status = 404, description = "Table or field not found", body = ErrorBody)
     )
@@ -461,31 +475,21 @@ pub async fn update_field(
     Json(req): Json<UpdateFieldRequest>,
 ) -> ApiResult<Json<TableFieldView>> {
     let services = state.require_services()?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_TABLES)
-        .await?;
-    let existing = services.tables.get_table_summary(&principal, id).await?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(
-            principal.org_id,
-            Some(existing.space_id),
-            CORE_PLUGIN_TABLES,
-        )
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, existing.space_id, SpaceRole::Editor)
-        .await?;
+    let existing = authorize_table_access(services, &principal, id, SpaceRole::Editor).await?;
 
     let updated = services
         .tables
         .update_field(&principal, id, field_id, req)
         .await?;
+    publish_table_updated(
+        services,
+        &principal,
+        existing.space_id,
+        id,
+        "field_updated",
+        None,
+        Some(updated.id),
+    );
 
     let target_id = updated.id.to_string();
     audit_table_op(
@@ -514,6 +518,7 @@ pub async fn update_field(
     ),
     responses(
         (status = 204, description = "Field deleted"),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
         (status = 403, description = "Forbidden", body = ErrorBody),
         (status = 404, description = "Table or field not found", body = ErrorBody)
     )
@@ -524,31 +529,21 @@ pub async fn delete_field(
     Path((id, field_id)): Path<(TableId, FieldId)>,
 ) -> ApiResult<StatusCode> {
     let services = state.require_services()?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_TABLES)
-        .await?;
-    let existing = services.tables.get_table_summary(&principal, id).await?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(
-            principal.org_id,
-            Some(existing.space_id),
-            CORE_PLUGIN_TABLES,
-        )
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, existing.space_id, SpaceRole::Editor)
-        .await?;
+    let existing = authorize_table_access(services, &principal, id, SpaceRole::Editor).await?;
 
     services
         .tables
         .delete_field(&principal, id, field_id)
         .await?;
+    publish_table_updated(
+        services,
+        &principal,
+        existing.space_id,
+        id,
+        "field_deleted",
+        None,
+        Some(field_id),
+    );
 
     let target_id = field_id.to_string();
     audit_table_op(
@@ -578,8 +573,9 @@ pub async fn delete_field(
     responses(
         (status = 200, description = "Paginated records", body = QueryRecordsResponse),
         (status = 400, description = "Invalid filter or sort field", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
         (status = 403, description = "Forbidden", body = ErrorBody),
-        (status = 404, description = "Table not found", body = ErrorBody)
+        (status = 404, description = "Table not found or core.tables plugin disabled", body = ErrorBody)
     )
 )]
 pub async fn query_records(
@@ -646,8 +642,9 @@ pub async fn query_records(
     responses(
         (status = 201, description = "Record created", body = TableRecordView),
         (status = 400, description = "Validation error", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
         (status = 403, description = "Forbidden", body = ErrorBody),
-        (status = 404, description = "Table not found", body = ErrorBody)
+        (status = 404, description = "Table not found or core.tables plugin disabled", body = ErrorBody)
     )
 )]
 pub async fn create_record(
@@ -660,6 +657,15 @@ pub async fn create_record(
     let existing = authorize_table_access(services, &principal, id, SpaceRole::Editor).await?;
 
     let record = services.tables.create_record(&principal, id, req).await?;
+    publish_table_updated(
+        services,
+        &principal,
+        existing.space_id,
+        id,
+        "record_created",
+        Some(record.id),
+        None,
+    );
 
     let target_id = record.id.to_string();
     audit_table_op(
@@ -707,6 +713,7 @@ pub async fn create_record(
     responses(
         (status = 200, description = "Record updated", body = TableRecordView),
         (status = 400, description = "Validation error", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
         (status = 403, description = "Forbidden", body = ErrorBody),
         (status = 404, description = "Table or record not found", body = ErrorBody)
     )
@@ -724,6 +731,15 @@ pub async fn update_record(
         .tables
         .update_record(&principal, id, record_id, req)
         .await?;
+    publish_table_updated(
+        services,
+        &principal,
+        existing.space_id,
+        id,
+        "record_updated",
+        Some(updated.id),
+        None,
+    );
 
     let target_id = updated.id.to_string();
     audit_table_op(
@@ -738,10 +754,21 @@ pub async fn update_record(
     .await;
     fire_table_row_workflow_event(
         Arc::clone(services),
-        principal,
+        principal.clone(),
         &existing,
         "tables.row.updated",
         &updated,
+    );
+
+    fire_bot_event_triggers_async(
+        Arc::clone(services),
+        principal,
+        existing.space_id,
+        "table.row_updated",
+        format!(
+            "Table '{}' ({}) row updated: {}",
+            existing.name, id, updated.id
+        ),
     );
 
     Ok(Json(updated))
@@ -759,6 +786,7 @@ pub async fn update_record(
     ),
     responses(
         (status = 204, description = "Record deleted"),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
         (status = 403, description = "Forbidden", body = ErrorBody),
         (status = 404, description = "Table or record not found", body = ErrorBody)
     )
@@ -775,6 +803,15 @@ pub async fn delete_record(
         .tables
         .delete_record(&principal, id, record_id)
         .await?;
+    publish_table_updated(
+        services,
+        &principal,
+        existing.space_id,
+        id,
+        "record_deleted",
+        Some(record_id),
+        None,
+    );
 
     let target_id = record_id.to_string();
     audit_table_op(
@@ -788,118 +825,16 @@ pub async fn delete_record(
     )
     .await;
 
-    Ok(StatusCode::NO_CONTENT)
-}
-
-/// Atomically validates and bulk-imports up to 500 records into a structured table.
-#[utoipa::path(
-    post,
-    path = "/api/v1/tables/{id}/records/import",
-    tag = "Tables",
-    security(("bearer_auth" = [])),
-    params(("id" = TableId, Path, description = "Table ID")),
-    request_body = BulkImportRecordsRequest,
-    responses(
-        (status = 201, description = "Records imported", body = BulkImportRecordsResponse),
-        (status = 400, description = "Validation error or batch limit exceeded", body = ErrorBody),
-        (status = 403, description = "Forbidden", body = ErrorBody),
-        (status = 404, description = "Table not found", body = ErrorBody)
-    )
-)]
-pub async fn bulk_import_records(
-    State(state): State<AppState>,
-    AuthPrincipal(principal): AuthPrincipal,
-    Path(id): Path<TableId>,
-    Json(req): Json<BulkImportRecordsRequest>,
-) -> ApiResult<(StatusCode, Json<BulkImportRecordsResponse>)> {
-    let services = state.require_services()?;
-    let existing = authorize_table_access(services, &principal, id, SpaceRole::Editor).await?;
-
-    let res = services
-        .tables
-        .bulk_import_records(&principal, id, req)
-        .await?;
-
-    let target_id = id.to_string();
-    let _ = services
-        .core
-        .audit
-        .record(
-            principal.org_id,
-            Some(existing.space_id),
-            Some(principal.user_id),
-            "tables.record.bulk_import",
-            "data_table",
-            Some(&target_id),
-            json!({ "inserted": res.inserted }),
-            None,
-        )
-        .await;
-
-    Ok((StatusCode::CREATED, Json(res)))
-}
-
-/// Exports all records in a structured table as RFC 4180 CSV.
-#[utoipa::path(
-    get,
-    path = "/api/v1/tables/{id}/export.csv",
-    tag = "Tables",
-    security(("bearer_auth" = [])),
-    params(("id" = TableId, Path, description = "Table ID")),
-    responses(
-        (status = 200, description = "CSV export", content_type = "text/csv; charset=utf-8"),
-        (status = 403, description = "Forbidden", body = ErrorBody),
-        (status = 404, description = "Table not found", body = ErrorBody)
-    )
-)]
-pub async fn export_csv(
-    State(state): State<AppState>,
-    AuthPrincipal(principal): AuthPrincipal,
-    Path(id): Path<TableId>,
-) -> ApiResult<impl IntoResponse> {
-    let services = state.require_services()?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_TABLES)
-        .await?;
-    let existing = services.tables.get_table_summary(&principal, id).await?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(
-            principal.org_id,
-            Some(existing.space_id),
-            CORE_PLUGIN_TABLES,
-        )
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, existing.space_id, SpaceRole::Viewer)
-        .await?;
-
-    let (filename, csv) = services.tables.export_csv(&principal, id).await?;
-
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/csv; charset=utf-8"),
+    fire_bot_event_triggers_async(
+        Arc::clone(services),
+        principal,
+        existing.space_id,
+        "table.row_deleted",
+        format!(
+            "Table '{}' ({}) row deleted: {}",
+            existing.name, id, record_id
+        ),
     );
-    let safe_name: String = filename
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if let Ok(disposition) = HeaderValue::from_str(&format!("attachment; filename=\"{safe_name}\""))
-    {
-        headers.insert(header::CONTENT_DISPOSITION, disposition);
-    }
 
-    Ok((headers, csv))
+    Ok(StatusCode::NO_CONTENT)
 }

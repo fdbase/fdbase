@@ -10,33 +10,40 @@ use std::sync::Arc;
 use fdbase_core::CoreServices;
 use fdbase_mod_kb::KbService;
 use fdbase_mod_tables::TablesService;
-use fdbase_proto::dto::approvals::CreateApprovalRequest;
 use fdbase_proto::dto::bots::{BotPluginBindingDto, BotSummary};
 use fdbase_proto::dto::plugins::{CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKSPACE};
-use fdbase_proto::dto::tables::{CreateRecordRequest, QueryRecordsRequest};
 use fdbase_proto::{
-    AppError, ApprovalRiskLevel, DocumentId, Principal, SpaceId, TableId, ToolDescriptor,
-    ToolExecutionOutput, ToolRiskLevel,
+    AppError, DocumentId, Principal, SpaceId, ToolDescriptor, ToolExecutionOutput, ToolRiskLevel,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::bot_tools_tables::{
+    exec_tables_aggregate, exec_tables_create_row, exec_tables_create_table,
+    exec_tables_delete_row, exec_tables_get_schema, exec_tables_list, exec_tables_query_rows,
+    exec_tables_update_row,
+};
 pub use crate::tools::node_dispatch::TOOL_NODE_RUN_TASK;
+use crate::tools::tables::{aggregate_tool_parameters_schema, query_tool_parameters_schema};
 
 /// Maximum Markdown characters returned from `kb_read_document` to keep LLM context bounded.
 pub const MAX_KB_READ_CHARS: usize = 8_000;
 const DEFAULT_KB_SEARCH_LIMIT: i64 = 10;
 const MAX_KB_SEARCH_LIMIT: i64 = 50;
-const DEFAULT_TABLES_QUERY_LIMIT: i64 = 20;
 const MAX_TABLES_QUERY_LIMIT: i64 = 100;
 
 /// Canonical tool names exposed to bots according to their plugin RBAC bindings.
 pub const TOOL_KB_SEARCH_DOCUMENTS: &str = "kb_search_documents";
 pub const TOOL_KB_READ_DOCUMENT: &str = "kb_read_document";
 pub const TOOL_TABLES_LIST: &str = "tables_list";
+pub const TOOL_TABLES_GET_SCHEMA: &str = "tables_get_schema";
 pub const TOOL_TABLES_QUERY_ROWS: &str = "tables_query_rows";
+pub const TOOL_TABLES_AGGREGATE: &str = "tables_aggregate";
 pub const TOOL_TABLES_CREATE_ROW: &str = "tables_create_row";
+pub const TOOL_TABLES_UPDATE_ROW: &str = "tables_update_row";
+pub const TOOL_TABLES_DELETE_ROW: &str = "tables_delete_row";
+pub const TOOL_TABLES_CREATE_TABLE: &str = "tables_create_table";
 
 /// Lightweight bundle of L3 module service references injected into `GatewayBotReplyExecutor`.
 #[derive(Clone)]
@@ -84,100 +91,93 @@ pub enum WritePolicyDecision {
     DirectWrite,
 }
 
-fn capability_matches(cap: &str, allowed: &[&str]) -> bool {
-    let normalized = cap.trim().to_ascii_lowercase();
-    if normalized.is_empty() {
-        return false;
-    }
-    if allowed.contains(&normalized.as_str()) {
-        return true;
-    }
-    if let Some((_, suffix)) = normalized.rsplit_once('.') {
-        return allowed.contains(&suffix);
-    }
-    false
+fn capability_verb(raw: &str) -> String {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    trimmed
+        .rsplit(['.', ':'])
+        .next()
+        .unwrap_or(&trimmed)
+        .to_string()
 }
 
-/// Returns whether a plugin binding grants read-level access (`enabled` + read/write/wildcard cap),
-/// supporting plain tokens (`"read"`, `"list"`), dotted capability names
-/// (`"calendar.events.list"`, `"tables.records.list"`), and registered tool names
-/// (`"workspace_list"`, `"kb_search"`, `"kb_read"`).
+fn is_write_capability(raw: &str) -> bool {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    matches!(
+        trimmed.as_str(),
+        "workspace_create_page"
+            | "workspace_update_page"
+            | "table_create_record"
+            | "table_update_record"
+            | "table_delete_record"
+            | "table_create"
+            | "tables_create_row"
+            | "tables_update_row"
+            | "tables_delete_row"
+            | "tables_create_table"
+            | "calendar_create_event"
+            | "meetings_create_action_item"
+    ) || matches!(
+        capability_verb(&trimmed).as_str(),
+        "*" | "write"
+            | "create"
+            | "insert"
+            | "append"
+            | "edit"
+            | "update"
+            | "patch"
+            | "delete"
+            | "remove"
+            | "mutate"
+    )
+}
+
+fn is_read_capability(raw: &str) -> bool {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    matches!(
+        trimmed.as_str(),
+        "workspace_list"
+            | "kb_search"
+            | "kb_read"
+            | "kb_search_documents"
+            | "kb_read_document"
+            | "table_list"
+            | "table_get_schema"
+            | "table_query"
+            | "table_aggregate"
+            | "tables_list"
+            | "tables_get_schema"
+            | "tables_query_rows"
+            | "tables_aggregate"
+            | "calendar_list_events"
+            | "meetings_search"
+    ) || matches!(
+        capability_verb(&trimmed).as_str(),
+        "*" | "read" | "search" | "list" | "query" | "get" | "view" | "aggregate" | "schema"
+    ) || is_write_capability(&trimmed)
+}
+
+/// Returns whether a plugin binding grants read-level access (`enabled` + short, dotted, or registered tool cap).
 #[must_use]
 pub fn binding_allows_read(binding: &BotPluginBindingDto) -> bool {
-    const READ_TOKENS: &[&str] = &[
-        "*",
-        "read",
-        "search",
-        "list",
-        "query",
-        "get",
-        "write",
-        "create",
-        "update",
-        "edit",
-        "insert",
-        "append",
-        "mutate",
-        "delete",
-        "workspace_list",
-        "workspace_create_page",
-        "workspace_update_page",
-        "kb_search",
-        "kb_read",
-        "kb_search_documents",
-        "kb_read_document",
-        "table_list",
-        "table_query",
-        "table_create_record",
-        "tables_list",
-        "tables_query_rows",
-        "tables_create_row",
-        "calendar_list_events",
-        "calendar_create_event",
-        "meetings_search",
-        "meetings_create_action_item",
-    ];
     if !binding.enabled {
         return false;
     }
     binding
         .allowed_capabilities
         .iter()
-        .any(|cap| capability_matches(cap, READ_TOKENS))
+        .any(|cap| is_read_capability(cap))
 }
 
-/// Returns whether a plugin binding grants write-level access (`enabled` + write/create/update/wildcard cap),
-/// supporting plain tokens (`"write"`, `"create"`), dotted capability names
-/// (`"tables.records.update"`, `"calendar.events.create"`), and registered write tool names
-/// (`"workspace_create_page"`, `"workspace_update_page"`, `"table_create_record"`).
+/// Returns whether a plugin binding grants write-level access (`enabled` + short, dotted, or registered write tool cap).
 #[must_use]
 pub fn binding_allows_write(binding: &BotPluginBindingDto) -> bool {
-    const WRITE_TOKENS: &[&str] = &[
-        "*",
-        "write",
-        "create",
-        "insert",
-        "append",
-        "edit",
-        "mutate",
-        "update",
-        "delete",
-        "patch",
-        "remove",
-        "workspace_create_page",
-        "workspace_update_page",
-        "table_create_record",
-        "tables_create_row",
-        "calendar_create_event",
-        "meetings_create_action_item",
-    ];
     if !binding.enabled {
         return false;
     }
     binding
         .allowed_capabilities
         .iter()
-        .any(|cap| capability_matches(cap, WRITE_TOKENS))
+        .any(|cap| is_write_capability(cap))
 }
 
 /// Resolves the write policy for `plugin_id` from a bot's allowed plugin bindings.
@@ -199,7 +199,7 @@ pub fn evaluate_write_policy(
     }
 }
 
-fn has_plugin_read(allowed_plugins: &[BotPluginBindingDto], plugin_id: &str) -> bool {
+pub(crate) fn has_plugin_read(allowed_plugins: &[BotPluginBindingDto], plugin_id: &str) -> bool {
     allowed_plugins
         .iter()
         .any(|b| b.plugin_id == plugin_id && binding_allows_read(b))
@@ -254,19 +254,36 @@ pub fn build_bot_tool_descriptors(allowed_plugins: &[BotPluginBindingDto]) -> Ve
             }),
         });
         tools.push(ToolDescriptor {
-            name: TOOL_TABLES_QUERY_ROWS.to_string(),
+            name: TOOL_TABLES_GET_SCHEMA.to_string(),
             module_id: "tables".to_string(),
-            description: "查询当前空间指定多维表的前 N 条记录，支持关键词筛选。".to_string(),
+            description: "获取指定多维表的完整字段定义、枚举选项、计算列与已保存视图配置。"
+                .to_string(),
             risk_level: ToolRiskLevel::ReadOnly,
             parameters_schema: json!({
                 "type": "object",
                 "required": ["table_id"],
                 "properties": {
-                    "table_id": { "type": "string", "format": "uuid", "description": "多维表 UUID" },
-                    "q": { "type": "string", "description": "可选全文子串筛选关键词" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "返回记录数上限（默认 20）" }
+                    "table_id": { "type": "string", "format": "uuid", "description": "多维表 UUID" }
                 }
             }),
+        });
+        tools.push(ToolDescriptor {
+            name: TOOL_TABLES_QUERY_ROWS.to_string(),
+            module_id: "tables".to_string(),
+            description:
+                "查询当前空间指定多维表记录，支持 view_id、filter_group、sorts、fields 投影与分页（自动预算截断）。"
+                    .to_string(),
+            risk_level: ToolRiskLevel::ReadOnly,
+            parameters_schema: query_tool_parameters_schema(MAX_TABLES_QUERY_LIMIT),
+        });
+        tools.push(ToolDescriptor {
+            name: TOOL_TABLES_AGGREGATE.to_string(),
+            module_id: "tables".to_string(),
+            description:
+                "对当前空间指定多维表执行 PostgreSQL 分组聚合统计（count/sum/avg/min/max）。"
+                    .to_string(),
+            risk_level: ToolRiskLevel::ReadOnly,
+            parameters_schema: aggregate_tool_parameters_schema(),
         });
     }
 
@@ -275,7 +292,7 @@ pub fn build_bot_tool_descriptors(allowed_plugins: &[BotPluginBindingDto]) -> Ve
             name: TOOL_TABLES_CREATE_ROW.to_string(),
             module_id: "tables".to_string(),
             description:
-                "向当前空间指定多维表新增一行记录（若启用 HITL 审批则提交人工审批单等待确认）。"
+                "向当前空间指定多维表新增一行记录（支持可选 body_markdown；启用 HITL 时提交人工审批）。"
                     .to_string(),
             risk_level: ToolRiskLevel::WriteRequiresApproval,
             parameters_schema: json!({
@@ -283,7 +300,57 @@ pub fn build_bot_tool_descriptors(allowed_plugins: &[BotPluginBindingDto]) -> Ve
                 "required": ["table_id", "data"],
                 "properties": {
                     "table_id": { "type": "string", "format": "uuid", "description": "目标多维表 UUID" },
-                    "data": { "type": "object", "description": "新记录的字段键值对 JSON 对象" }
+                    "data": { "type": "object", "description": "新记录的字段键值对 JSON 对象" },
+                    "body_markdown": { "type": "string", "description": "可选行级详情 Markdown 正文" }
+                }
+            }),
+        });
+        tools.push(ToolDescriptor {
+            name: TOOL_TABLES_UPDATE_ROW.to_string(),
+            module_id: "tables".to_string(),
+            description:
+                "局部更新多维表已有记录的字段值或 body_markdown（启用 HITL 时提交人工审批）。"
+                    .to_string(),
+            risk_level: ToolRiskLevel::WriteRequiresApproval,
+            parameters_schema: json!({
+                "type": "object",
+                "required": ["table_id", "record_id"],
+                "properties": {
+                    "table_id": { "type": "string", "format": "uuid" },
+                    "record_id": { "type": "string", "format": "uuid" },
+                    "data": { "type": "object", "description": "待更新字段键值对" },
+                    "body_markdown": { "type": "string", "description": "可选替换的 Markdown 正文" }
+                }
+            }),
+        });
+        tools.push(ToolDescriptor {
+            name: TOOL_TABLES_DELETE_ROW.to_string(),
+            module_id: "tables".to_string(),
+            description: "删除多维表中的指定记录（启用 HITL 时提交人工审批）。".to_string(),
+            risk_level: ToolRiskLevel::WriteRequiresApproval,
+            parameters_schema: json!({
+                "type": "object",
+                "required": ["table_id", "record_id"],
+                "properties": {
+                    "table_id": { "type": "string", "format": "uuid" },
+                    "record_id": { "type": "string", "format": "uuid" }
+                }
+            }),
+        });
+        tools.push(ToolDescriptor {
+            name: TOOL_TABLES_CREATE_TABLE.to_string(),
+            module_id: "tables".to_string(),
+            description: "在当前空间新建多维表及其初始字段定义（启用 HITL 时提交人工审批）。"
+                .to_string(),
+            risk_level: ToolRiskLevel::WriteRequiresApproval,
+            parameters_schema: json!({
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": { "type": "string", "description": "多维表名称" },
+                    "description": { "type": "string" },
+                    "icon": { "type": "string" },
+                    "fields": { "type": "array", "description": "可选初始字段数组" }
                 }
             }),
         });
@@ -321,8 +388,13 @@ pub fn running_summary_for_tool(tool_name: &str, args: &Value) -> String {
             format!("正在读取知识库文档「{}」", truncate_chars(doc_id, 24))
         }
         TOOL_TABLES_LIST => "正在列出当前空间多维表".to_string(),
+        TOOL_TABLES_GET_SCHEMA => "正在读取多维表结构定义".to_string(),
         TOOL_TABLES_QUERY_ROWS => "正在查询多维表记录".to_string(),
+        TOOL_TABLES_AGGREGATE => "正在聚合统计多维表数据".to_string(),
         TOOL_TABLES_CREATE_ROW => "正在准备向多维表新增记录".to_string(),
+        TOOL_TABLES_UPDATE_ROW => "正在准备更新多维表记录".to_string(),
+        TOOL_TABLES_DELETE_ROW => "正在准备删除多维表记录".to_string(),
+        TOOL_TABLES_CREATE_TABLE => "正在准备新建多维表".to_string(),
         TOOL_NODE_RUN_TASK => {
             let node = args
                 .get("node_slug")
@@ -367,12 +439,59 @@ pub async fn execute_bot_tool(
         TOOL_KB_READ_DOCUMENT => {
             exec_kb_read(services, principal, space_id, allowed_plugins, args).await
         }
-        TOOL_TABLES_LIST => exec_tables_list(services, principal, space_id, allowed_plugins).await,
+        TOOL_TABLES_LIST => {
+            exec_tables_list(core, services, principal, space_id, allowed_plugins).await
+        }
+        TOOL_TABLES_GET_SCHEMA => {
+            exec_tables_get_schema(core, services, principal, space_id, allowed_plugins, args).await
+        }
         TOOL_TABLES_QUERY_ROWS => {
-            exec_tables_query_rows(services, principal, space_id, allowed_plugins, args).await
+            exec_tables_query_rows(core, services, principal, space_id, allowed_plugins, args).await
+        }
+        TOOL_TABLES_AGGREGATE => {
+            exec_tables_aggregate(core, services, principal, space_id, allowed_plugins, args).await
         }
         TOOL_TABLES_CREATE_ROW => {
             exec_tables_create_row(
+                core,
+                services,
+                principal,
+                space_id,
+                thread_id,
+                bot,
+                allowed_plugins,
+                args,
+            )
+            .await
+        }
+        TOOL_TABLES_UPDATE_ROW => {
+            exec_tables_update_row(
+                core,
+                services,
+                principal,
+                space_id,
+                thread_id,
+                bot,
+                allowed_plugins,
+                args,
+            )
+            .await
+        }
+        TOOL_TABLES_DELETE_ROW => {
+            exec_tables_delete_row(
+                core,
+                services,
+                principal,
+                space_id,
+                thread_id,
+                bot,
+                allowed_plugins,
+                args,
+            )
+            .await
+        }
+        TOOL_TABLES_CREATE_TABLE => {
+            exec_tables_create_table(
                 core,
                 services,
                 principal,
@@ -499,242 +618,6 @@ async fn exec_kb_read(
             "title": doc.title,
             "truncated": truncated,
             "content_md": content_md,
-        }),
-    })
-}
-
-async fn exec_tables_list(
-    services: &BotToolServices,
-    principal: &Principal,
-    space_id: SpaceId,
-    allowed_plugins: &[BotPluginBindingDto],
-) -> Result<BotToolOutcome, AppError> {
-    if !has_plugin_read(allowed_plugins, CORE_PLUGIN_TABLES) {
-        return Err(AppError::Forbidden(
-            "bot does not have read permission for core.tables".into(),
-        ));
-    }
-    let list = services
-        .tables
-        .list_tables(principal, Some(space_id))
-        .await?;
-    let items: Vec<Value> = list
-        .iter()
-        .map(|tbl| {
-            json!({
-                "table_id": tbl.id,
-                "name": tbl.name,
-                "slug": tbl.slug,
-                "description": tbl.description,
-                "field_count": tbl.field_count,
-                "record_count": tbl.record_count,
-            })
-        })
-        .collect();
-    let count = items.len();
-
-    Ok(BotToolOutcome {
-        status: "succeeded",
-        summary: format!("已列出当前空间 {count} 张多维表"),
-        approval_id: None,
-        result_json: json!({
-            "count": count,
-            "tables": items,
-        }),
-    })
-}
-
-async fn exec_tables_query_rows(
-    services: &BotToolServices,
-    principal: &Principal,
-    space_id: SpaceId,
-    allowed_plugins: &[BotPluginBindingDto],
-    args: &Value,
-) -> Result<BotToolOutcome, AppError> {
-    if !has_plugin_read(allowed_plugins, CORE_PLUGIN_TABLES) {
-        return Err(AppError::Forbidden(
-            "bot does not have read permission for core.tables".into(),
-        ));
-    }
-    let table_id_raw = args
-        .get("table_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| AppError::BadRequest("tables_query_rows requires 'table_id'".into()))?;
-    let table_id = TableId::from_str(table_id_raw)
-        .map_err(|err| AppError::BadRequest(format!("invalid table_id: {err}")))?;
-
-    let summary = services
-        .tables
-        .get_table_summary(principal, table_id)
-        .await?;
-    if summary.space_id != space_id {
-        return Err(AppError::Forbidden(format!(
-            "table '{table_id}' does not belong to current space"
-        )));
-    }
-
-    let q = args
-        .get("q")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let limit = args
-        .get("limit")
-        .and_then(Value::as_i64)
-        .unwrap_or(DEFAULT_TABLES_QUERY_LIMIT)
-        .clamp(1, MAX_TABLES_QUERY_LIMIT);
-
-    let res = services
-        .tables
-        .query_records(
-            principal,
-            table_id,
-            QueryRecordsRequest {
-                q,
-                limit: Some(limit),
-                ..Default::default()
-            },
-        )
-        .await?;
-
-    Ok(BotToolOutcome {
-        status: "succeeded",
-        summary: format!(
-            "已查询多维表「{}」，返回 {}/{} 条记录",
-            truncate_chars(&summary.name, 32),
-            res.records.len(),
-            res.total
-        ),
-        approval_id: None,
-        result_json: json!({
-            "table_id": table_id,
-            "table_name": summary.name,
-            "total": res.total,
-            "records": res.records,
-        }),
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-// reason: requires core approval service, tables service, principal, space/thread/bot identity, bindings, and args
-async fn exec_tables_create_row(
-    core: &CoreServices,
-    services: &BotToolServices,
-    principal: &Principal,
-    space_id: SpaceId,
-    thread_id: Uuid,
-    bot: &BotSummary,
-    allowed_plugins: &[BotPluginBindingDto],
-    args: &Value,
-) -> Result<BotToolOutcome, AppError> {
-    let policy = evaluate_write_policy(allowed_plugins, CORE_PLUGIN_TABLES);
-    if policy == WritePolicyDecision::Denied {
-        return Err(AppError::Forbidden(
-            "bot does not have write permission for core.tables".into(),
-        ));
-    }
-
-    let table_id_raw = args
-        .get("table_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| AppError::BadRequest("tables_create_row requires 'table_id'".into()))?;
-    let table_id = TableId::from_str(table_id_raw)
-        .map_err(|err| AppError::BadRequest(format!("invalid table_id: {err}")))?;
-    let data = args
-        .get("data")
-        .filter(|v| v.is_object())
-        .cloned()
-        .ok_or_else(|| {
-            AppError::BadRequest("tables_create_row requires a JSON object 'data'".into())
-        })?;
-
-    let summary = services
-        .tables
-        .get_table_summary(principal, table_id)
-        .await?;
-    if summary.space_id != space_id {
-        return Err(AppError::Forbidden(format!(
-            "table '{table_id}' does not belong to current space"
-        )));
-    }
-
-    if policy == WritePolicyDecision::RequireHitl {
-        // L1 HITL interception: never write directly to DB; create a real pending approval
-        // (which also publishes SystemEvent::ApprovalCreated with AttentionDot::PendingApproval).
-        let approval = core
-            .approvals
-            .create_approval(
-                principal,
-                CreateApprovalRequest {
-                    space_id,
-                    conversation_id: None,
-                    action_kind: "bot.tables_create_row".to_string(),
-                    title: format!(
-                        "Bot @{} 请求向多维表「{}」新增记录",
-                        bot.slug,
-                        truncate_chars(&summary.name, 32)
-                    ),
-                    summary: format!(
-                        "Bot @{} ({}) 申请在多维表「{}」新增 1 条记录，等待人工确认后执行。",
-                        bot.slug, bot.name, summary.name
-                    ),
-                    payload_json: Some(json!({
-                        "bot_id": bot.id,
-                        "bot_slug": bot.slug,
-                        "thread_id": thread_id,
-                        "table_id": table_id,
-                        "table_name": summary.name,
-                        "data": data,
-                    })),
-                    risk_level: Some(ApprovalRiskLevel::Medium),
-                    expires_at: None,
-                },
-            )
-            .await?;
-
-        let approval_uuid = approval.id.as_uuid();
-        return Ok(BotToolOutcome {
-            status: "pending_approval",
-            summary: format!(
-                "创建多维表「{}」记录已提交人工审批",
-                truncate_chars(&summary.name, 32)
-            ),
-            approval_id: Some(approval_uuid),
-            result_json: json!({
-                "status": "pending_approval",
-                "approval_id": approval_uuid,
-                "message": "已提交人工审批，等待用户确认后执行",
-            }),
-        });
-    }
-
-    // HITL disabled for this bot's core.tables binding: write directly.
-    let record = services
-        .tables
-        .create_record(
-            principal,
-            table_id,
-            CreateRecordRequest {
-                data,
-                body_markdown: None,
-            },
-        )
-        .await?;
-
-    Ok(BotToolOutcome {
-        status: "succeeded",
-        summary: format!(
-            "已向多维表「{}」新增 1 条记录",
-            truncate_chars(&summary.name, 32)
-        ),
-        approval_id: None,
-        result_json: json!({
-            "status": "succeeded",
-            "table_id": table_id,
-            "table_name": summary.name,
-            "record_id": record.id,
-            "record": record,
         }),
     })
 }
@@ -900,11 +783,19 @@ mod tests {
             .into_iter()
             .map(|t| t.name)
             .collect();
-        assert_eq!(names, vec![TOOL_TABLES_LIST, TOOL_TABLES_QUERY_ROWS]);
+        assert_eq!(
+            names,
+            vec![
+                TOOL_TABLES_LIST,
+                TOOL_TABLES_GET_SCHEMA,
+                TOOL_TABLES_QUERY_ROWS,
+                TOOL_TABLES_AGGREGATE,
+            ]
+        );
         assert!(!names.contains(&TOOL_TABLES_CREATE_ROW.to_string()));
         assert!(!names.contains(&TOOL_KB_SEARCH_DOCUMENTS.to_string()));
 
-        // Full read+write bindings expose all 5 tools (and never any memory tool).
+        // Full read+write bindings expose all 10 tools (and never any memory tool).
         let full = vec![
             binding(CORE_PLUGIN_WORKSPACE, &["read"], false, true),
             binding(CORE_PLUGIN_TABLES, &["read", "write"], true, true),
@@ -919,11 +810,70 @@ mod tests {
                 TOOL_KB_SEARCH_DOCUMENTS,
                 TOOL_KB_READ_DOCUMENT,
                 TOOL_TABLES_LIST,
+                TOOL_TABLES_GET_SCHEMA,
                 TOOL_TABLES_QUERY_ROWS,
+                TOOL_TABLES_AGGREGATE,
                 TOOL_TABLES_CREATE_ROW,
+                TOOL_TABLES_UPDATE_ROW,
+                TOOL_TABLES_DELETE_ROW,
+                TOOL_TABLES_CREATE_TABLE,
             ]
         );
         assert!(full_names.iter().all(|n| !n.contains("memory")));
+    }
+
+    #[test]
+    fn dotted_capabilities_from_setup_templates_match_read_and_write_policies() {
+        let ro_dotted = vec![
+            binding(
+                CORE_PLUGIN_WORKSPACE,
+                &["kb.documents.list", "kb.documents.search"],
+                false,
+                true,
+            ),
+            binding(
+                CORE_PLUGIN_TABLES,
+                &[
+                    "tables.records.list",
+                    "tables.records.query",
+                    "tables.schema.read",
+                ],
+                false,
+                true,
+            ),
+            binding("core.calendar", &["calendar.events.list"], false, true),
+        ];
+        assert!(binding_allows_read(&ro_dotted[0]));
+        assert!(!binding_allows_write(&ro_dotted[0]));
+        assert!(binding_allows_read(&ro_dotted[1]));
+        assert!(!binding_allows_write(&ro_dotted[1]));
+        assert!(binding_allows_read(&ro_dotted[2]));
+        assert!(!binding_allows_write(&ro_dotted[2]));
+        assert_eq!(
+            evaluate_write_policy(&ro_dotted, CORE_PLUGIN_TABLES),
+            WritePolicyDecision::Denied
+        );
+
+        let rw_dotted = vec![binding(
+            CORE_PLUGIN_TABLES,
+            &["tables.records.list", "tables.records.update"],
+            true,
+            true,
+        )];
+        assert!(binding_allows_read(&rw_dotted[0]));
+        assert!(binding_allows_write(&rw_dotted[0]));
+        assert_eq!(
+            evaluate_write_policy(&rw_dotted, CORE_PLUGIN_TABLES),
+            WritePolicyDecision::RequireHitl
+        );
+
+        let del_dotted = binding(CORE_PLUGIN_TABLES, &["tables.records.delete"], false, true);
+        assert!(binding_allows_write(&del_dotted));
+        let create_dotted = binding(CORE_PLUGIN_TABLES, &["tables.records.create"], false, true);
+        assert!(binding_allows_write(&create_dotted));
+        let invalid_dotted = binding(CORE_PLUGIN_TABLES, &["tables.records.noop"], false, true);
+        assert!(!binding_allows_read(&invalid_dotted));
+        assert!(!binding_allows_write(&invalid_dotted));
     }
 
     #[test]

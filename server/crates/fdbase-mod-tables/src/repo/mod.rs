@@ -4,16 +4,21 @@
 use chrono::{DateTime, Utc};
 use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::tables::{
-    QueryRecordsResponse, TableDetail, TableFieldView, TableRecordView, TableSummary,
-    TableViewConfig,
+    TableDetail, TableFieldView, TableRecordView, TableSummary, TableViewConfig,
 };
 use fdbase_proto::{AppError, FieldId, OrgId, RecordId, SpaceId, TableId, UserId};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
-use sqlx::{Executor, Postgres, QueryBuilder, Row};
+use sqlx::{Executor, Postgres, Row};
 use uuid::Uuid;
 
-use crate::domain::{NewFieldParams, SortSpec, UpdateFieldParams, ValidatedRecordQuery};
+use crate::aggregate::PG_NUMERIC_REGEX;
+use crate::domain::{NewFieldParams, UpdateFieldParams};
+use crate::fields::StrongFieldType;
+use crate::query_eval::prune_field_from_views_json;
+
+mod records;
+mod sql_query;
 
 const TABLE_COLS: &str = "id, org_id, space_id, slug, name, description, icon, views_json, created_by, created_at, updated_at";
 const TABLE_SUMMARY_SELECT: &str = "\
@@ -23,12 +28,20 @@ SELECT t.id, t.org_id, t.space_id, t.slug, t.name, t.description, t.icon, t.view
        (SELECT COUNT(*)::BIGINT FROM table_fields f WHERE f.table_id = t.id) AS field_count \
 FROM data_tables t";
 const FIELD_COLS: &str = "id, table_id, org_id, space_id, key, name, field_type, required, options_json, position, width_px, created_at";
-const RECORD_COLS: &str = "id, table_id, space_id, data_json, body_markdown, created_by, updated_by, created_at, updated_at";
+pub(super) const RECORD_COLS: &str = "id, table_id, space_id, data_json, body_markdown, version, created_by, updated_by, created_at, updated_at";
+
+/// Validated single-record patch for atomic batch update execution.
+pub(crate) struct ValidatedBatchUpdateItem {
+    pub record_id: RecordId,
+    pub patch_map: Map<String, Value>,
+    pub body_markdown: Option<String>,
+    pub expected_version: Option<i64>,
+}
 
 /// PostgreSQL 17 data access layer for Structured Multi-Dimensional Tables.
 #[derive(Debug, Clone)]
 pub(crate) struct TablesRepo {
-    db: DbPool,
+    pub(super) db: DbPool,
 }
 
 impl TablesRepo {
@@ -239,6 +252,23 @@ impl TablesRepo {
         Ok(())
     }
 
+    pub(crate) async fn table_exists_in_space(
+        &self,
+        org_id: OrgId,
+        space_id: SpaceId,
+        table_id: TableId,
+    ) -> Result<bool, AppError> {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM data_tables WHERE id = $1 AND org_id = $2 AND space_id = $3)",
+        )
+        .bind(table_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .bind(space_id.as_uuid())
+        .fetch_one(self.db.pool())
+        .await
+        .map_err(internal_err("failed checking target table space ownership"))
+    }
+
     pub(crate) async fn table_slug_exists(
         &self,
         space_id: SpaceId,
@@ -255,12 +285,20 @@ impl TablesRepo {
     }
 
     pub(crate) async fn touch_table_updated_at(&self, table_id: TableId, org_id: OrgId) {
-        let _ =
+        if let Err(err) =
             sqlx::query("UPDATE data_tables SET updated_at = now() WHERE id = $1 AND org_id = $2")
                 .bind(table_id.as_uuid())
                 .bind(org_id.as_uuid())
                 .execute(self.db.pool())
-                .await;
+                .await
+        {
+            tracing::warn!(
+                table_id = %table_id,
+                org_id = %org_id,
+                error = format!("{err:#}"),
+                "failed updating data_tables.updated_at timestamp"
+            );
+        }
     }
 
     pub(crate) async fn list_fields(
@@ -322,9 +360,19 @@ impl TablesRepo {
         &self,
         org_id: OrgId,
         table_id: TableId,
-        field_id: FieldId,
+        existing: &TableFieldView,
         params: &UpdateFieldParams,
     ) -> Result<TableFieldView, AppError> {
+        let old_strong = StrongFieldType::from_field(existing);
+        let new_strong = StrongFieldType::resolve(params.field_type, &params.options_json);
+
+        let mut tx = self
+            .db
+            .pool()
+            .begin()
+            .await
+            .map_err(internal_err("failed starting update_field transaction"))?;
+
         let sql = format!(
             "UPDATE table_fields \
              SET name = $1, field_type = $2, required = $3, options_json = $4, position = $5, width_px = $6 \
@@ -337,234 +385,33 @@ impl TablesRepo {
             .bind(&params.options_json)
             .bind(params.position)
             .bind(params.width_px)
-            .bind(field_id.as_uuid())
+            .bind(existing.id.as_uuid())
             .bind(table_id.as_uuid())
             .bind(org_id.as_uuid())
-            .fetch_optional(self.db.pool())
+            .fetch_optional(&mut *tx)
             .await
             .map_err(internal_err("failed updating table field"))?;
 
-        row.as_ref()
+        let updated = row
+            .as_ref()
             .map(row_to_field_view)
             .transpose()?
             .ok_or_else(|| {
                 AppError::NotFound(format!(
-                    "field '{field_id}' not found in table '{table_id}'"
+                    "field '{}' not found in table '{table_id}'",
+                    existing.id
                 ))
-            })
-    }
+            })?;
 
-    pub(crate) async fn delete_field(
-        &self,
-        org_id: OrgId,
-        table_id: TableId,
-        field_id: FieldId,
-    ) -> Result<(), AppError> {
-        let result =
-            sqlx::query("DELETE FROM table_fields WHERE id = $1 AND table_id = $2 AND org_id = $3")
-                .bind(field_id.as_uuid())
-                .bind(table_id.as_uuid())
-                .bind(org_id.as_uuid())
-                .execute(self.db.pool())
-                .await
-                .map_err(internal_err("failed deleting table field"))?;
-
-        if result.rows_affected() == 0 {
-            return Err(AppError::NotFound(format!(
-                "field '{field_id}' not found in table '{table_id}'"
-            )));
-        }
-        Ok(())
-    }
-
-    pub(crate) async fn query_records(
-        &self,
-        org_id: OrgId,
-        table_id: TableId,
-        query: &ValidatedRecordQuery,
-    ) -> Result<QueryRecordsResponse, AppError> {
-        let mut count_qb = QueryBuilder::<Postgres>::new(
-            "SELECT COUNT(*)::BIGINT FROM table_records WHERE table_id = ",
-        );
-        count_qb.push_bind(table_id.as_uuid());
-        count_qb.push(" AND org_id = ");
-        count_qb.push_bind(org_id.as_uuid());
-        push_record_filters(&mut count_qb, query);
-
-        let total: i64 = count_qb
-            .build_query_scalar()
-            .fetch_one(self.db.pool())
-            .await
-            .map_err(internal_err("failed counting table records"))?;
-
-        let mut select_qb = QueryBuilder::<Postgres>::new(format!(
-            "SELECT {RECORD_COLS} FROM table_records WHERE table_id = "
-        ));
-        select_qb.push_bind(table_id.as_uuid());
-        select_qb.push(" AND org_id = ");
-        select_qb.push_bind(org_id.as_uuid());
-        push_record_filters(&mut select_qb, query);
-        push_record_sort(&mut select_qb, query);
-        select_qb.push(" LIMIT ");
-        select_qb.push_bind(query.limit);
-        select_qb.push(" OFFSET ");
-        select_qb.push_bind(query.offset);
-
-        let rows = select_qb
-            .build()
-            .fetch_all(self.db.pool())
-            .await
-            .map_err(internal_err("failed querying table records"))?;
-
-        let records = rows
-            .iter()
-            .map(row_to_record_view)
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(QueryRecordsResponse { records, total })
-    }
-
-    pub(crate) async fn create_record(
-        &self,
-        org_id: OrgId,
-        space_id: SpaceId,
-        table_id: TableId,
-        user_id: UserId,
-        data_json: &Value,
-        body_markdown: &str,
-    ) -> Result<TableRecordView, AppError> {
-        let sql = format!(
-            "INSERT INTO table_records (table_id, org_id, space_id, data_json, body_markdown, created_by, updated_by) \
-             VALUES ($1, $2, $3, $4, $5, $6, $6) RETURNING {RECORD_COLS}"
-        );
-        let row = sqlx::query(&sql)
-            .bind(table_id.as_uuid())
-            .bind(org_id.as_uuid())
-            .bind(space_id.as_uuid())
-            .bind(data_json)
-            .bind(body_markdown)
-            .bind(user_id.as_uuid())
-            .fetch_one(self.db.pool())
-            .await
-            .map_err(internal_err("failed creating table record"))?;
-
-        row_to_record_view(&row)
-    }
-
-    pub(crate) async fn get_record(
-        &self,
-        org_id: OrgId,
-        table_id: TableId,
-        record_id: RecordId,
-    ) -> Result<TableRecordView, AppError> {
-        let sql = format!(
-            "SELECT {RECORD_COLS} FROM table_records WHERE id = $1 AND table_id = $2 AND org_id = $3"
-        );
-        let row = sqlx::query(&sql)
-            .bind(record_id.as_uuid())
-            .bind(table_id.as_uuid())
-            .bind(org_id.as_uuid())
-            .fetch_optional(self.db.pool())
-            .await
-            .map_err(internal_err("failed fetching table record"))?;
-
-        row.as_ref()
-            .map(row_to_record_view)
-            .transpose()?
-            .ok_or_else(|| {
-                AppError::NotFound(format!(
-                    "record '{record_id}' not found in table '{table_id}'"
-                ))
-            })
-    }
-
-    pub(crate) async fn update_record(
-        &self,
-        org_id: OrgId,
-        table_id: TableId,
-        record_id: RecordId,
-        user_id: UserId,
-        data_json: &Value,
-        body_markdown: &str,
-    ) -> Result<TableRecordView, AppError> {
-        let sql = format!(
-            "UPDATE table_records SET data_json = $1, body_markdown = $2, updated_by = $3, updated_at = now() \
-             WHERE id = $4 AND table_id = $5 AND org_id = $6 RETURNING {RECORD_COLS}"
-        );
-        let row = sqlx::query(&sql)
-            .bind(data_json)
-            .bind(body_markdown)
-            .bind(user_id.as_uuid())
-            .bind(record_id.as_uuid())
-            .bind(table_id.as_uuid())
-            .bind(org_id.as_uuid())
-            .fetch_optional(self.db.pool())
-            .await
-            .map_err(internal_err("failed updating table record"))?;
-
-        row.as_ref()
-            .map(row_to_record_view)
-            .transpose()?
-            .ok_or_else(|| {
-                AppError::NotFound(format!(
-                    "record '{record_id}' not found in table '{table_id}'"
-                ))
-            })
-    }
-
-    pub(crate) async fn delete_record(
-        &self,
-        org_id: OrgId,
-        table_id: TableId,
-        record_id: RecordId,
-    ) -> Result<(), AppError> {
-        let result = sqlx::query(
-            "DELETE FROM table_records WHERE id = $1 AND table_id = $2 AND org_id = $3",
-        )
-        .bind(record_id.as_uuid())
-        .bind(table_id.as_uuid())
-        .bind(org_id.as_uuid())
-        .execute(self.db.pool())
-        .await
-        .map_err(internal_err("failed deleting table record"))?;
-
-        if result.rows_affected() == 0 {
-            return Err(AppError::NotFound(format!(
-                "record '{record_id}' not found in table '{table_id}'"
-            )));
-        }
-        Ok(())
-    }
-
-    pub(crate) async fn bulk_insert_records(
-        &self,
-        org_id: OrgId,
-        space_id: SpaceId,
-        table_id: TableId,
-        user_id: UserId,
-        validated_rows: &[Value],
-    ) -> Result<i64, AppError> {
-        let mut tx = self
-            .db
-            .pool()
-            .begin()
-            .await
-            .map_err(internal_err("failed starting bulk_import transaction"))?;
-
-        let mut inserted: i64 = 0;
-        for row_json in validated_rows {
-            sqlx::query(
-                "INSERT INTO table_records (table_id, org_id, space_id, data_json, created_by, updated_by) \
-                 VALUES ($1, $2, $3, $4, $5, $5)",
+        if old_strong != new_strong {
+            coerce_existing_cells_on_type_change(
+                &mut tx,
+                org_id,
+                table_id,
+                &existing.key,
+                new_strong,
             )
-            .bind(table_id.as_uuid())
-            .bind(org_id.as_uuid())
-            .bind(space_id.as_uuid())
-            .bind(row_json)
-            .bind(user_id.as_uuid())
-            .execute(&mut *tx)
-            .await
-            .map_err(internal_err("failed inserting bulk record"))?;
-            inserted += 1;
+            .await?;
         }
 
         sqlx::query("UPDATE data_tables SET updated_at = now() WHERE id = $1 AND org_id = $2")
@@ -576,51 +423,171 @@ impl TablesRepo {
 
         tx.commit()
             .await
-            .map_err(internal_err("failed committing bulk_import transaction"))?;
+            .map_err(internal_err("failed committing update_field transaction"))?;
 
-        Ok(inserted)
+        Ok(updated)
     }
 
-    pub(crate) async fn list_all_records_for_export(
+    pub(crate) async fn delete_field(
         &self,
         org_id: OrgId,
         table_id: TableId,
-    ) -> Result<Vec<TableRecordView>, AppError> {
-        let sql = format!(
-            "SELECT {RECORD_COLS} FROM table_records WHERE table_id = $1 AND org_id = $2 ORDER BY created_at ASC, id ASC"
-        );
-        let rows = sqlx::query(&sql)
+        field_id: FieldId,
+    ) -> Result<String, AppError> {
+        let mut tx = self
+            .db
+            .pool()
+            .begin()
+            .await
+            .map_err(internal_err("failed starting delete_field transaction"))?;
+
+        let deleted_key: Option<String> = sqlx::query_scalar(
+            "DELETE FROM table_fields WHERE id = $1 AND table_id = $2 AND org_id = $3 RETURNING key",
+        )
+        .bind(field_id.as_uuid())
+        .bind(table_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal_err("failed deleting table field"))?;
+
+        let Some(deleted_key) = deleted_key else {
+            return Err(AppError::NotFound(format!(
+                "field '{field_id}' not found in table '{table_id}'"
+            )));
+        };
+
+        // Strip deleted key from all records in this table so rows are never bricked.
+        sqlx::query(
+            "UPDATE table_records SET data_json = data_json - $1, updated_at = now() \
+             WHERE table_id = $2 AND org_id = $3 AND data_json ? $1",
+        )
+        .bind(&deleted_key)
+        .bind(table_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .execute(&mut *tx)
+        .await
+        .map_err(internal_err("failed stripping deleted field from records"))?;
+
+        // Prune dangling references from data_tables.views_json atomically.
+        let views_row: Option<Value> = sqlx::query_scalar(
+            "SELECT views_json FROM data_tables WHERE id = $1 AND org_id = $2 FOR UPDATE",
+        )
+        .bind(table_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal_err("failed locking data_tables for view pruning"))?;
+
+        if let Some(current_views) = views_row {
+            let pruned_views = prune_field_from_views_json(&current_views, &deleted_key);
+            sqlx::query(
+                "UPDATE data_tables SET views_json = $1, updated_at = now() \
+                 WHERE id = $2 AND org_id = $3",
+            )
+            .bind(&pruned_views)
             .bind(table_id.as_uuid())
             .bind(org_id.as_uuid())
-            .fetch_all(self.db.pool())
+            .execute(&mut *tx)
             .await
-            .map_err(internal_err("failed exporting table records"))?;
-
-        rows.iter().map(row_to_record_view).collect()
-    }
-
-    pub(crate) async fn list_records_by_ids(
-        &self,
-        org_id: OrgId,
-        table_id: TableId,
-        ids: &[Uuid],
-    ) -> Result<Vec<TableRecordView>, AppError> {
-        if ids.is_empty() {
-            return Ok(Vec::new());
+            .map_err(internal_err("failed updating pruned views_json"))?;
         }
-        let sql = format!(
-            "SELECT {RECORD_COLS} FROM table_records WHERE table_id = $1 AND org_id = $2 AND id = ANY($3)"
-        );
-        let rows = sqlx::query(&sql)
+
+        tx.commit()
+            .await
+            .map_err(internal_err("failed committing delete_field transaction"))?;
+
+        Ok(deleted_key)
+    }
+}
+
+/// Safely coerces compatible existing JSONB cell values when a field's strong type changes,
+/// leaving incompatible historical cells untouched (never bricking rows).
+async fn coerce_existing_cells_on_type_change(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    org_id: OrgId,
+    table_id: TableId,
+    field_key: &str,
+    new_strong: StrongFieldType,
+) -> Result<(), AppError> {
+    match new_strong {
+        StrongFieldType::Number => {
+            let sql = format!(
+                "UPDATE table_records \
+                 SET data_json = jsonb_set(data_json, ARRAY[$1::text], to_jsonb((data_json ->> $1)::double precision)) \
+                 WHERE table_id = $2 AND org_id = $3 \
+                   AND jsonb_typeof(data_json -> $1) = 'string' \
+                   AND (data_json ->> $1) ~ '{PG_NUMERIC_REGEX}'"
+            );
+            sqlx::query(&sql)
+                .bind(field_key)
+                .bind(table_id.as_uuid())
+                .bind(org_id.as_uuid())
+                .execute(&mut **tx)
+                .await
+                .map_err(internal_err("failed coercing text cells to number"))?;
+        }
+        StrongFieldType::Text => {
+            sqlx::query(
+                "UPDATE table_records \
+                 SET data_json = jsonb_set(data_json, ARRAY[$1::text], to_jsonb(data_json ->> $1)) \
+                 WHERE table_id = $2 AND org_id = $3 \
+                   AND jsonb_typeof(data_json -> $1) IN ('number', 'boolean')",
+            )
+            .bind(field_key)
             .bind(table_id.as_uuid())
             .bind(org_id.as_uuid())
-            .bind(ids)
-            .fetch_all(self.db.pool())
+            .execute(&mut **tx)
             .await
-            .map_err(internal_err("failed fetching linked table records"))?;
-
-        rows.iter().map(row_to_record_view).collect()
+            .map_err(internal_err("failed coercing scalar cells to text"))?;
+        }
+        StrongFieldType::MultiSelect => {
+            sqlx::query(
+                "UPDATE table_records \
+                 SET data_json = jsonb_set(data_json, ARRAY[$1::text], jsonb_build_array(data_json -> $1)) \
+                 WHERE table_id = $2 AND org_id = $3 \
+                   AND jsonb_typeof(data_json -> $1) = 'string' \
+                   AND btrim(data_json ->> $1) != ''",
+            )
+            .bind(field_key)
+            .bind(table_id.as_uuid())
+            .bind(org_id.as_uuid())
+            .execute(&mut **tx)
+            .await
+            .map_err(internal_err("failed coercing select cells to multi_select"))?;
+        }
+        StrongFieldType::Select => {
+            sqlx::query(
+                "UPDATE table_records \
+                 SET data_json = jsonb_set(data_json, ARRAY[$1::text], data_json -> $1 -> 0) \
+                 WHERE table_id = $2 AND org_id = $3 \
+                   AND jsonb_typeof(data_json -> $1) = 'array' \
+                   AND jsonb_array_length(data_json -> $1) > 0",
+            )
+            .bind(field_key)
+            .bind(table_id.as_uuid())
+            .bind(org_id.as_uuid())
+            .execute(&mut **tx)
+            .await
+            .map_err(internal_err("failed coercing multi_select cells to select"))?;
+        }
+        StrongFieldType::Rollup | StrongFieldType::Formula => {
+            sqlx::query(
+                "UPDATE table_records SET data_json = data_json - $1 \
+                 WHERE table_id = $2 AND org_id = $3 AND data_json ? $1",
+            )
+            .bind(field_key)
+            .bind(table_id.as_uuid())
+            .bind(org_id.as_uuid())
+            .execute(&mut **tx)
+            .await
+            .map_err(internal_err(
+                "failed clearing stored cells for computed field",
+            ))?;
+        }
+        _ => {}
     }
+    Ok(())
 }
 
 async fn insert_field_row<'e, E>(
@@ -655,54 +622,7 @@ where
     row_to_field_view(&row)
 }
 
-fn push_record_filters(qb: &mut QueryBuilder<'_, Postgres>, query: &ValidatedRecordQuery) {
-    if let Some(ref q) = query.search_q {
-        qb.push(" AND (data_json::text ILIKE '%' || ");
-        qb.push_bind(q.clone());
-        qb.push(" || '%' OR body_markdown ILIKE '%' || ");
-        qb.push_bind(q.clone());
-        qb.push(" || '%')");
-    }
-    if let Some((ref f_key, ref f_val)) = query.filter_pair {
-        qb.push(" AND (data_json ->> ");
-        qb.push_bind(f_key.clone());
-        qb.push(") = ");
-        qb.push_bind(f_val.clone());
-    }
-}
-
-fn push_record_sort(qb: &mut QueryBuilder<'_, Postgres>, query: &ValidatedRecordQuery) {
-    match &query.sort_spec {
-        SortSpec::CreatedAt => {
-            qb.push(" ORDER BY created_at ");
-            qb.push(query.sort_dir_sql);
-            qb.push(", id ASC");
-        }
-        SortSpec::UpdatedAt => {
-            qb.push(" ORDER BY updated_at ");
-            qb.push(query.sort_dir_sql);
-            qb.push(", id ASC");
-        }
-        SortSpec::FieldText(key) => {
-            qb.push(" ORDER BY (data_json ->> ");
-            qb.push_bind(key.clone());
-            qb.push(") ");
-            qb.push(query.sort_dir_sql);
-            qb.push(" NULLS LAST, created_at DESC, id ASC");
-        }
-        SortSpec::FieldNumber(key) => {
-            qb.push(" ORDER BY (CASE WHEN (data_json ->> ");
-            qb.push_bind(key.clone());
-            qb.push(") ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN (data_json ->> ");
-            qb.push_bind(key.clone());
-            qb.push(")::double precision END) ");
-            qb.push(query.sort_dir_sql);
-            qb.push(" NULLS LAST, created_at DESC, id ASC");
-        }
-    }
-}
-
-fn internal_err(context: &'static str) -> impl FnOnce(sqlx::Error) -> AppError {
+pub(super) fn internal_err(context: &'static str) -> impl FnOnce(sqlx::Error) -> AppError {
     move |err| AppError::Internal(format!("{context}: {err}"))
 }
 
@@ -781,13 +701,14 @@ fn row_to_field_view(row: &PgRow) -> Result<TableFieldView, AppError> {
     })
 }
 
-fn row_to_record_view(row: &PgRow) -> Result<TableRecordView, AppError> {
+pub(super) fn row_to_record_view(row: &PgRow) -> Result<TableRecordView, AppError> {
     Ok(TableRecordView {
         id: RecordId::from_uuid(get_col(row, "id", "table_records")?),
         table_id: TableId::from_uuid(get_col(row, "table_id", "table_records")?),
         space_id: SpaceId::from_uuid(get_col(row, "space_id", "table_records")?),
         data: get_col(row, "data_json", "table_records")?,
         body_markdown: get_col(row, "body_markdown", "table_records")?,
+        version: get_col(row, "version", "table_records")?,
         created_by: get_col::<Option<Uuid>>(row, "created_by", "table_records")?
             .map(UserId::from_uuid),
         updated_by: get_col::<Option<Uuid>>(row, "updated_by", "table_records")?

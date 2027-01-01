@@ -689,6 +689,7 @@ async fn pg17_http_e2e_tables_full_lifecycle_when_database_url_set()
         Some(&UpdateRecordRequest {
             data: serde_json::json!({ "status": "Done" }),
             body_markdown: None,
+            expected_version: None,
         }),
         StatusCode::OK,
     )

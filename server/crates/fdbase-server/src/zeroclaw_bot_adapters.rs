@@ -27,8 +27,10 @@ use uuid::Uuid;
 
 use crate::bot_tools::{
     BotToolServices, TOOL_KB_READ_DOCUMENT, TOOL_KB_SEARCH_DOCUMENTS, TOOL_NODE_RUN_TASK,
-    TOOL_TABLES_CREATE_ROW, TOOL_TABLES_LIST, TOOL_TABLES_QUERY_ROWS, WritePolicyDecision,
-    binding_allows_read, evaluate_write_policy, execute_bot_tool,
+    TOOL_TABLES_AGGREGATE, TOOL_TABLES_CREATE_ROW, TOOL_TABLES_CREATE_TABLE,
+    TOOL_TABLES_DELETE_ROW, TOOL_TABLES_GET_SCHEMA, TOOL_TABLES_LIST, TOOL_TABLES_QUERY_ROWS,
+    TOOL_TABLES_UPDATE_ROW, WritePolicyDecision, binding_allows_read, evaluate_write_policy,
+    execute_bot_tool,
 };
 use crate::bot_tools_node::apply_local_harness_defaults_with_compat;
 use crate::compat_state::CompatRuntimeState;
@@ -39,8 +41,13 @@ const CANONICAL_BOT_TOOLS: &[&str] = &[
     TOOL_KB_SEARCH_DOCUMENTS,
     TOOL_KB_READ_DOCUMENT,
     TOOL_TABLES_LIST,
+    TOOL_TABLES_GET_SCHEMA,
     TOOL_TABLES_QUERY_ROWS,
+    TOOL_TABLES_AGGREGATE,
     TOOL_TABLES_CREATE_ROW,
+    TOOL_TABLES_UPDATE_ROW,
+    TOOL_TABLES_DELETE_ROW,
+    TOOL_TABLES_CREATE_TABLE,
     TOOL_NODE_RUN_TASK,
 ];
 
@@ -695,13 +702,46 @@ impl AgentApprovalHandler for BotHitlApprovalHandler {
                 });
             };
 
+            let plugin_enabled = core
+                .plugins
+                .is_plugin_enabled(principal.org_id, Some(space_id), plugin_id)
+                .await
+                .map_err(|err| AgentError::Approval(err.to_string()))?;
+            if !plugin_enabled {
+                return Ok(ApprovalDecision::Deny {
+                    reason: format!("plugin '{plugin_id}' is disabled in space '{space_id}'"),
+                });
+            }
+            let space_role = match core.spaces.effective_space_role(&principal, space_id).await {
+                Ok(role) => role,
+                Err(err) => {
+                    return Ok(ApprovalDecision::Deny {
+                        reason: err.to_string(),
+                    });
+                }
+            };
+            if space_role == SpaceRole::Viewer {
+                return Ok(ApprovalDecision::Deny {
+                    reason: format!(
+                        "space viewer role cannot execute write tool '{}' in space '{space_id}'",
+                        request.tool_name
+                    ),
+                });
+            }
+
             match evaluate_write_policy(&allowed_plugins, plugin_id) {
                 WritePolicyDecision::Denied => Ok(ApprovalDecision::Deny {
                     reason: format!("bot does not have write permission for '{plugin_id}'"),
                 }),
                 WritePolicyDecision::DirectWrite => Ok(ApprovalDecision::Allow),
                 WritePolicyDecision::RequireHitl => {
-                    if request.tool_name == TOOL_TABLES_CREATE_ROW {
+                    if matches!(
+                        request.tool_name.as_str(),
+                        TOOL_TABLES_CREATE_ROW
+                            | TOOL_TABLES_UPDATE_ROW
+                            | TOOL_TABLES_DELETE_ROW
+                            | TOOL_TABLES_CREATE_TABLE
+                    ) {
                         let outcome = execute_bot_tool(
                             &core,
                             &tool_services,

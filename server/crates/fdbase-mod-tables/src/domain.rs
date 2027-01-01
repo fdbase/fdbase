@@ -11,7 +11,9 @@ use fdbase_proto::{AppError, FieldType};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::fields::{StrongFieldType, validate_field_options, validate_strong_cell_value};
+use crate::fields::{
+    StrongFieldType, canonicalize_field_options, validate_field_options, validate_strong_cell_value,
+};
 use crate::query_eval::{MAX_VIEWS_PER_TABLE, validate_views_json as validate_views_json_impl};
 
 /// Maximum rows allowed in a single atomic bulk import request.
@@ -142,6 +144,47 @@ pub(crate) fn validate_views(
     Ok(normalized)
 }
 
+/// Non-destructively merges simplified [`TableViewConfig`] entries into existing `views_json`,
+/// preserving W21 properties (`filter_group`, `sorts`, `group_by`, `filters`, `widgets`,
+/// column visibility/widths, etc.) on views matching by `id`.
+pub(crate) fn merge_table_views_non_destructively(
+    existing_views_json: &Value,
+    incoming_views: Vec<TableViewConfig>,
+) -> Result<Value, AppError> {
+    let validated = validate_views(incoming_views)?;
+    let mut existing_by_id: HashMap<&str, &Map<String, Value>> = HashMap::new();
+    if let Some(arr) = existing_views_json.as_array() {
+        for item in arr {
+            if let Some(obj) = item.as_object()
+                && let Some(id) = obj.get("id").and_then(Value::as_str)
+            {
+                existing_by_id.insert(id, obj);
+            }
+        }
+    }
+
+    let mut merged_views = Vec::with_capacity(validated.len());
+    for view in validated {
+        let serialized = serde_json::to_value(&view)
+            .map_err(|err| AppError::Internal(format!("failed serializing table view: {err}")))?;
+        let Some(incoming_map) = serialized.as_object() else {
+            continue;
+        };
+
+        let mut merged_obj = existing_by_id
+            .get(view.id.as_str())
+            .map(|existing| (*existing).clone())
+            .unwrap_or_default();
+
+        for (k, v) in incoming_map {
+            merged_obj.insert(k.clone(), v.clone());
+        }
+        merged_views.push(Value::Object(merged_obj));
+    }
+
+    Ok(Value::Array(merged_views))
+}
+
 /// Validates raw JSON saved view configurations persisted to `data_tables.views_json`.
 ///
 /// Must be a JSON array with at most [`MAX_VIEWS_PER_TABLE`] entries; validates W21
@@ -196,8 +239,9 @@ pub(crate) fn prepare_new_field(
     }
 
     let key = resolve_field_key(req.key.as_deref(), field_name, used_keys)?;
-    let options_json = normalize_options_json(req.options_json)?;
-    validate_field_options(req.field_type, &options_json)?;
+    let raw_options_json = normalize_options_json(req.options_json)?;
+    validate_field_options(req.field_type, &raw_options_json)?;
+    let options_json = canonicalize_field_options(req.field_type, raw_options_json);
     let position = req.position.unwrap_or(default_position);
     let width_px = validate_width_px(req.width_px.unwrap_or(DEFAULT_WIDTH_PX))?;
     let required = req.required.unwrap_or(false);
@@ -231,11 +275,12 @@ pub(crate) fn prepare_updated_field(
 
     let field_type = req.field_type.unwrap_or(existing.field_type);
     let required = req.required.unwrap_or(existing.required);
-    let options_json = match req.options_json {
+    let raw_options_json = match req.options_json {
         Some(val) => normalize_options_json(Some(val))?,
         None => existing.options_json,
     };
-    validate_field_options(field_type, &options_json)?;
+    validate_field_options(field_type, &raw_options_json)?;
+    let options_json = canonicalize_field_options(field_type, raw_options_json);
     let position = req.position.unwrap_or(existing.position);
     let width_px = validate_width_px(req.width_px.unwrap_or(existing.width_px))?;
 
@@ -339,23 +384,65 @@ pub(crate) fn validate_record_query(
     })
 }
 
-/// Patch-merges validated cell updates onto an existing record payload and re-validates
-/// required fields so required values cannot be cleared.
+/// Patch-merges validated cell updates onto an existing record payload without bricking
+/// historical rows whose untouched columns hold legacy/stale values after schema mutations.
+///
+/// - Every key present in `patch_map` was already strictly validated against `fields`.
+/// - Patched keys belonging to `required` fields cannot be cleared to null/empty.
+/// - Untouched keys that no longer exist in `fields` or belong to computed fields are cleanly
+///   dropped so legacy data never blocks unrelated updates.
 pub(crate) fn merge_and_validate_record(
     fields: &[TableFieldView],
     existing_data: Value,
     patch_map: Map<String, Value>,
 ) -> Result<Value, AppError> {
-    let mut merged = match existing_data {
-        Value::Object(map) => map,
-        _ => Map::new(),
-    };
-    for (k, v) in patch_map {
-        merged.insert(k, v);
+    let fields_by_key: HashMap<&str, &TableFieldView> =
+        fields.iter().map(|f| (f.key.as_str(), f)).collect();
+
+    for (key, value) in &patch_map {
+        let Some(field) = fields_by_key.get(key.as_str()) else {
+            return Err(AppError::BadRequest(format!("unknown field '{key}'")));
+        };
+        let strong_type = StrongFieldType::from_field(field);
+        if strong_type.is_computed() {
+            return Err(AppError::BadRequest(format!(
+                "field '{key}' is a computed {strong_type} field and cannot be written directly"
+            )));
+        }
+        if field.required && is_cell_value_empty(value) {
+            return Err(AppError::BadRequest(format!(
+                "required field '{}' ({}) cannot be empty",
+                field.name, field.key
+            )));
+        }
     }
 
-    let validated_merged = validate_record_data(fields, &Value::Object(merged), true)?;
-    Ok(Value::Object(validated_merged))
+    let mut merged = Map::new();
+    if let Value::Object(existing_map) = existing_data {
+        for (key, value) in existing_map {
+            if let Some(field) = fields_by_key.get(key.as_str())
+                && !StrongFieldType::from_field(field).is_computed()
+            {
+                merged.insert(key, value);
+            }
+        }
+    }
+
+    for (key, value) in patch_map {
+        merged.insert(key, value);
+    }
+
+    Ok(Value::Object(merged))
+}
+
+fn is_cell_value_empty(val: &Value) -> bool {
+    match val {
+        Value::Null => true,
+        Value::String(s) => s.trim().is_empty(),
+        Value::Array(arr) => arr.is_empty(),
+        Value::Object(obj) => obj.is_empty(),
+        _ => false,
+    }
 }
 
 /// Validates a batch of records for atomic bulk import.
@@ -375,9 +462,10 @@ pub(crate) fn validate_bulk_records(
 
 /// Strictly validates a JSON object against `fields` schema.
 ///
-/// - Rejects non-object payloads and unknown keys (`AppError::BadRequest`).
+/// - Rejects non-object payloads, unknown keys, and writes to computed (`formula`/`rollup`)
+///   fields (`AppError::BadRequest`).
 /// - Enforces `required` non-null/non-empty checks when `check_required` is `true`.
-/// - Enforces exact JSON types per [`FieldType`] and `options_json.choices` membership.
+/// - Enforces exact JSON types per [`FieldType`] / [`StrongFieldType`] and allowed choices.
 pub fn validate_record_data(
     fields: &[TableFieldView],
     data: &Value,
@@ -394,6 +482,13 @@ pub fn validate_record_data(
         let field = fields_by_key
             .get(key.as_str())
             .ok_or_else(|| AppError::BadRequest(format!("unknown field '{key}'")))?;
+
+        let strong_type = StrongFieldType::from_field(field);
+        if strong_type.is_computed() {
+            return Err(AppError::BadRequest(format!(
+                "field '{key}' is a computed {strong_type} field and cannot be written directly"
+            )));
+        }
 
         if value.is_null() {
             continue;
@@ -413,14 +508,7 @@ pub fn validate_record_data(
                     field.name, field.key
                 )));
             };
-            let is_empty = match val {
-                Value::Null => true,
-                Value::String(s) => s.trim().is_empty(),
-                Value::Array(arr) => arr.is_empty(),
-                Value::Object(obj) => obj.is_empty(),
-                _ => false,
-            };
-            if is_empty {
+            if is_cell_value_empty(val) {
                 return Err(AppError::BadRequest(format!(
                     "required field '{}' ({}) cannot be empty",
                     field.name, field.key
@@ -758,5 +846,117 @@ mod tests {
             validate_views_json(Value::Array(fifty_one)),
             Err(AppError::BadRequest(_))
         ));
+    }
+
+    #[test]
+    fn merge_and_validate_record_never_bricks_historical_rows_and_blocks_computed_writes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut status = sample_field("status", FieldType::Select, false);
+        status.options_json = json!({ "options": [{ "label": "Active" }] });
+        let mut score = sample_field("score", FieldType::Number, false);
+        score.options_json = json!({});
+        let mut formula = sample_field("double_score", FieldType::Text, false);
+        formula.options_json = json!({ "semantic_type": "formula", "expression": "{score} * 2" });
+        let fields = vec![
+            sample_field("title", FieldType::Text, true),
+            status,
+            score,
+            formula,
+        ];
+
+        // Historical row has stale removed choice, legacy non-numeric score, orphaned key, and stale computed key
+        let historical = json!({
+            "title": "Legacy Row",
+            "status": "RemovedChoice",
+            "score": "not-a-number-from-before",
+            "deleted_col": "orphan",
+            "double_score": 999
+        });
+
+        // Patching unrelated field `title` succeeds without bricking the historical row
+        let patch = validate_record_data(&fields, &json!({ "title": "Updated Row" }), false)?;
+        let merged = merge_and_validate_record(&fields, historical.clone(), patch)?;
+        assert_eq!(merged["title"], json!("Updated Row"));
+        assert_eq!(merged["status"], json!("RemovedChoice"));
+        assert!(merged.get("deleted_col").is_none());
+        assert!(merged.get("double_score").is_none());
+
+        // Clearing a required field via patch is still rejected
+        let clear_patch = validate_record_data(&fields, &json!({ "title": "   " }), false)?;
+        assert!(matches!(
+            merge_and_validate_record(&fields, historical, clear_patch),
+            Err(AppError::BadRequest(_))
+        ));
+
+        // Direct client write to computed formula field is rejected (even when null)
+        assert!(matches!(
+            validate_record_data(&fields, &json!({ "double_score": 10 }), false),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            validate_record_data(&fields, &json!({ "double_score": null }), false),
+            Err(AppError::BadRequest(_))
+        ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn merge_table_views_non_destructively_preserves_w21_views_json_and_supports_dashboard()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use fdbase_proto::dto::tables::TableViewKind;
+
+        let existing = json!([
+            {
+                "id": "v_grid",
+                "name": "All Tasks",
+                "kind": "grid",
+                "filter_group": {
+                    "op": "and",
+                    "conditions": [{ "field": "status", "op": "neq", "value": "archived" }]
+                },
+                "sorts": [{ "field": "score", "dir": "desc" }],
+                "hidden_fields": ["internal_id"]
+            }
+        ]);
+
+        let incoming = vec![
+            TableViewConfig {
+                id: "v_grid".to_string(),
+                name: "Renamed Tasks".to_string(),
+                kind: TableViewKind::Grid,
+                group_by_field: None,
+                date_field: None,
+                cover_field: None,
+                sort_field: None,
+                sort_dir: None,
+                filter_field: None,
+                filter_value: None,
+            },
+            TableViewConfig {
+                id: "v_dash".to_string(),
+                name: "Executive Dashboard".to_string(),
+                kind: TableViewKind::Dashboard,
+                group_by_field: None,
+                date_field: None,
+                cover_field: None,
+                sort_field: None,
+                sort_dir: None,
+                filter_field: None,
+                filter_value: None,
+            },
+        ];
+
+        let merged = merge_table_views_non_destructively(&existing, incoming)?;
+        assert_eq!(merged[0]["name"], json!("Renamed Tasks"));
+        assert!(merged[0].get("filter_group").is_some());
+        assert_eq!(
+            merged[0]["sorts"],
+            json!([{ "field": "score", "dir": "desc" }])
+        );
+        assert_eq!(merged[0]["hidden_fields"], json!(["internal_id"]));
+        assert_eq!(merged[1]["kind"], json!("dashboard"));
+
+        Ok(())
     }
 }

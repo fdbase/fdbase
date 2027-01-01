@@ -3,6 +3,7 @@ import {
   BookOpen, Check, ChevronDown, ChevronRight, Copy, Download, File, FilePlus2, FileText,
   Folder, History, MoreHorizontal, Pencil, Plus, Save, Search, Table2, Trash2, Upload, X,
 } from 'lucide-react';
+import { humanizeApiError } from '../api/client';
 import { createTable } from '../api/endpoints';
 import type { DocumentId, DocumentSummary, FolderId, TableId } from '../api/types';
 import { WorkspaceTablesTreeSection } from '../components/kb/WorkspaceTablesTreeSection';
@@ -36,20 +37,19 @@ export function KbView({
 }: KbViewProps) {
   const { isPluginEnabled } = useAppWorkspace();
   const kb = useKb({ selectedDocumentId, onSelectDocument });
-  const [creatingTable, setCreatingTable] = useState(false);
+  const [quickTable, setQuickTable] = useState<{ phase: 'idle' | 'creating'; error: string | null }>({ phase: 'idle', error: null });
+  const creatingTable = quickTable.phase === 'creating';
 
   const handleCreateQuickTable = useCallback(async () => {
     if (!kb.effectiveSpaceId || !onSelectTable || creatingTable) return;
-    setCreatingTable(true);
+    setQuickTable({ phase: 'creating', error: null });
     kb.setAddMenuOpen(false);
     try {
-      const created = await createTable({
-        space_id: kb.effectiveSpaceId,
-        name: '未命名数据表',
-      });
+      const created = await createTable({ space_id: kb.effectiveSpaceId, name: '未命名数据表' });
+      setQuickTable({ phase: 'idle', error: null });
       onSelectTable(created.table.id);
-    } finally {
-      setCreatingTable(false);
+    } catch (err) {
+      setQuickTable({ phase: 'idle', error: humanizeApiError(err) });
     }
   }, [creatingTable, kb, onSelectTable]);
 
@@ -377,9 +377,9 @@ export function KbView({
           ) : null}
 
           <div className="kb-roster-scroll">
-            {kb.treeError ? (
+            {kb.treeError || quickTable.error ? (
               <div className="kb-roster-error" role="alert">
-                <span>{kb.treeError}</span>
+                <span>{kb.treeError || quickTable.error}</span>
               </div>
             ) : null}
 

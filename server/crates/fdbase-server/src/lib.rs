@@ -6,6 +6,7 @@ mod bot_executor_harness;
 pub mod bot_team_worker;
 pub mod bot_tools;
 mod bot_tools_node;
+mod bot_tools_tables;
 pub mod bot_trigger_scheduler;
 pub mod canvas_service;
 pub mod chat_bridge;
@@ -393,7 +394,9 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/v1/tables/{id}/records/{record_id}",
-            patch(routes::tables::update_record).delete(routes::tables::delete_record),
+            get(routes::tables::get_record)
+                .patch(routes::tables::update_record)
+                .delete(routes::tables::delete_record),
         )
         .route(
             "/api/v1/tables/{id}/aggregate",

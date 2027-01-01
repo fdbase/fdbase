@@ -1,7 +1,52 @@
 /* ==========================================================================
-   TableMultiViews — Kanban, Calendar & Gallery Views (ADR-0002 Step 2)
+   TableMultiViews & TableDashboardView
+   Kanban (DnD), Calendar (Month Grid), Gallery (Cover Preview), Dashboard
    Strictly theme.css tokens. Fill OR border, never both. Zero raw hex.
    ========================================================================== */
+
+.tmv-view-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--background);
+}
+
+.tmv-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-10);
+  padding: var(--space-8) var(--space-16);
+  border-bottom: 1px solid var(--border);
+  background-color: var(--surface);
+  flex-wrap: wrap;
+}
+
+.tmv-subbar-left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+}
+
+.tmv-subbar-label {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  font-weight: 500;
+}
+
+.tmv-subbar-hint {
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.tmv-subbar-select {
+  min-width: 120px;
+  height: 28px;
+  min-height: 28px;
+  font-size: var(--text-caption);
+}
 
 .tmv-scroll {
   flex: 1;
@@ -21,14 +66,6 @@
   text-align: center;
 }
 
-.tmv-view-hint {
-  display: flex;
-  align-items: center;
-  gap: var(--space-6);
-  font-size: var(--text-caption);
-  color: var(--tertiary);
-}
-
 .tmv-count-pill {
   display: inline-flex;
   align-items: center;
@@ -43,7 +80,10 @@
   font-weight: 500;
 }
 
-/* Kanban View */
+/* ==========================================================================
+   Kanban View (Drag & Drop + In-Column Add)
+   ========================================================================== */
+
 .tmv-kanban-scroll {
   padding: var(--space-16);
 }
@@ -58,7 +98,7 @@
 }
 
 .tmv-kanban-col {
-  width: 276px;
+  width: 280px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -66,6 +106,11 @@
   padding: var(--space-12);
   border-radius: var(--radius-l);
   background-color: var(--surface);
+  transition: background-color var(--hover);
+}
+
+.tmv-kanban-col.is-drop-target {
+  background-color: var(--field-strong);
 }
 
 .tmv-kanban-col-head {
@@ -98,6 +143,24 @@
   color: var(--tertiary);
 }
 
+.tmv-kanban-add-btn {
+  height: 30px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-s);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.tmv-kanban-add-btn:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
 /* Shared Solid-Paper Card (Fill only, zero outer border) */
 .tmv-card {
   width: 100%;
@@ -108,11 +171,15 @@
   flex-direction: column;
   gap: var(--space-8);
   text-align: left;
-  transition: background-color var(--hover), transform var(--press);
+  transition: background-color var(--hover), transform var(--press), opacity var(--fade);
 }
 
 .tmv-card:hover {
   background-color: var(--field);
+}
+
+.tmv-card.is-dragging {
+  opacity: 0.45;
 }
 
 .tmv-card-title {
@@ -164,22 +231,156 @@
   text-overflow: ellipsis;
 }
 
-/* Calendar View */
-.tmv-calendar-list {
-  max-width: 840px;
-  padding: var(--space-20) var(--space-24);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-20);
+/* ==========================================================================
+   Calendar Interactive Month Grid
+   ========================================================================== */
+
+.tmv-cal-month-title {
+  font-size: var(--text-callout);
+  font-weight: 600;
+  color: var(--text);
 }
 
-.tmv-calendar-group {
+.tmv-cal-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.tmv-cal-scroll {
+  padding: var(--space-16);
+}
+
+.tmv-cal-layout {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  min-width: 720px;
+}
+
+.tmv-cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: var(--space-6);
+}
+
+.tmv-cal-weekday {
+  padding: var(--space-4) var(--space-8);
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--secondary);
+  text-align: center;
+}
+
+.tmv-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: var(--space-6);
+}
+
+.tmv-cal-cell {
+  min-height: 108px;
+  padding: var(--space-8);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.tmv-cal-cell.is-outside {
+  background-color: var(--surface);
+}
+
+.tmv-cal-cell.is-today {
+  background-color: var(--field-strong);
+}
+
+.tmv-cal-cell-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.tmv-cal-day-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-pill);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--secondary);
+}
+
+.tmv-cal-cell.is-outside .tmv-cal-day-num {
+  color: var(--tertiary);
+}
+
+.tmv-cal-day-num.is-today {
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.tmv-cal-day-count {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+}
+
+.tmv-cal-cell-items {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.tmv-cal-event {
+  width: 100%;
+  padding: var(--space-4) var(--space-6);
+  border-radius: var(--radius-xs);
+  background-color: var(--background);
+  color: var(--text);
+  font-size: var(--badge-text);
+  font-weight: 500;
+  text-align: left;
+  transition: background-color var(--hover);
+}
+
+.tmv-cal-event:hover {
+  background-color: var(--field-strong);
+}
+
+.tmv-cal-event.is-multiday {
+  background-color: var(--field);
+}
+
+.tmv-cal-event-title {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tmv-cal-more {
+  padding: 0 var(--space-4);
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+}
+
+.tmv-cal-undated {
   display: flex;
   flex-direction: column;
   gap: var(--space-8);
+  padding: var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--surface);
 }
 
-.tmv-calendar-group-head {
+.tmv-cal-undated-head {
   display: flex;
   align-items: center;
   gap: var(--space-8);
@@ -191,68 +392,36 @@
   color: var(--text);
 }
 
-.tmv-calendar-cards {
+.tmv-cal-undated-list {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
   gap: var(--space-6);
-}
-
-.tmv-calendar-row {
-  width: 100%;
-  padding: var(--space-10) var(--space-14);
-  border-radius: var(--radius-m);
-  background-color: var(--group);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-12);
-  text-align: left;
-  transition: background-color var(--hover), transform var(--press);
-}
-
-.tmv-calendar-row:hover {
-  background-color: var(--field);
-}
-
-.tmv-calendar-row-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.tmv-calendar-row-snippet {
-  font-size: var(--text-caption);
-  color: var(--tertiary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.tmv-calendar-row-tags {
-  display: flex;
-  align-items: center;
-  gap: var(--space-6);
-  flex-shrink: 0;
 }
 
 .tmv-inline-tag {
-  height: 22px;
-  padding: 0 var(--space-8);
+  height: 26px;
+  padding: 0 var(--space-10);
   border-radius: var(--radius-pill);
   background-color: var(--field);
-  color: var(--secondary);
-  font-size: var(--badge-text);
+  color: var(--text);
+  font-size: var(--text-caption);
   display: inline-flex;
   align-items: center;
-  max-width: 140px;
+  max-width: 220px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  transition: background-color var(--hover);
 }
 
-/* Gallery View */
+.tmv-inline-tag:hover {
+  background-color: var(--field-strong);
+}
+
+/* ==========================================================================
+   Gallery View (Cover Image Preview)
+   ========================================================================== */
+
 .tmv-gallery-wrap {
   padding: var(--space-20) var(--space-24);
   display: flex;
@@ -267,18 +436,39 @@
 }
 
 .tmv-gallery-card {
-  padding: var(--space-14);
   border-radius: var(--radius-l);
   background-color: var(--group);
   display: flex;
   flex-direction: column;
-  gap: var(--space-10);
+  overflow: hidden;
   text-align: left;
   transition: background-color var(--hover), transform var(--press);
 }
 
 .tmv-gallery-card:hover {
   background-color: var(--field);
+}
+
+.tmv-gallery-cover {
+  width: 100%;
+  height: 148px;
+  background-color: var(--surface);
+  overflow: hidden;
+}
+
+.tmv-gallery-cover-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.tmv-gallery-body {
+  padding: var(--space-14);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  flex: 1;
 }
 
 .tmv-gallery-title {
@@ -314,4 +504,141 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+}
+
+/* ==========================================================================
+   Dashboard Aggregate View (KPI Cards + Distribution Bars)
+   ========================================================================== */
+
+.tmv-dash-scroll {
+  padding: var(--space-20) var(--space-24);
+}
+
+.tmv-dash-wrap {
+  max-width: 960px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-16);
+}
+
+.tmv-dash-error {
+  padding: var(--space-10) var(--space-14);
+  border-radius: var(--radius-m);
+  background-color: var(--danger-tint);
+  color: var(--danger);
+  font-size: var(--text-caption);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-10);
+}
+
+.tmv-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--space-12);
+}
+
+.tmv-kpi-card {
+  padding: var(--space-16);
+  border-radius: var(--radius-l);
+  background-color: var(--group);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.tmv-kpi-label {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.tmv-kpi-value {
+  font-size: var(--text-title);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.tmv-chart-card {
+  padding: var(--space-16);
+  border-radius: var(--radius-l);
+  background-color: var(--group);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-14);
+}
+
+.tmv-chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.tmv-chart-title {
+  margin: 0;
+  font-size: var(--text-title3);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.tmv-chart-empty {
+  padding: var(--space-24) var(--space-12);
+  text-align: center;
+  font-size: var(--text-callout);
+  color: var(--tertiary);
+}
+
+.tmv-bar-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+}
+
+.tmv-bar-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 160px) minmax(0, 1fr) minmax(60px, auto);
+  align-items: center;
+  gap: var(--space-12);
+}
+
+.tmv-bar-label {
+  font-size: var(--text-callout);
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tmv-bar-track {
+  height: 12px;
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  overflow: hidden;
+}
+
+.tmv-bar-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-fill);
+  transition: width var(--layout);
+}
+
+.tmv-bar-value {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  text-align: right;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tmv-kanban-col,
+  .tmv-kanban-add-btn,
+  .tmv-card,
+  .tmv-cal-event,
+  .tmv-inline-tag,
+  .tmv-gallery-card,
+  .tmv-bar-fill {
+    transition: none;
+  }
 }

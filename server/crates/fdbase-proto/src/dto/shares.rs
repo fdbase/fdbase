@@ -93,9 +93,13 @@ pub struct CreatedShareLinkResponse {
 }
 
 /// Request payload submitted by an anonymous viewer to unlock a passcode-protected share link.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct AccessPublicShareRequest {
     pub passcode: Option<String>,
+    #[serde(default)]
+    pub limit: Option<i64>,
+    #[serde(default)]
+    pub offset: Option<i64>,
 }
 
 /// Sanitized read-only knowledge base document payload served through a public share link.
@@ -115,6 +119,8 @@ pub struct PublicSharedTable {
     pub description: String,
     pub fields: Vec<TableFieldView>,
     pub records: Vec<TableRecordView>,
+    #[serde(default)]
+    pub total: i64,
 }
 
 /// Discriminated read-only content envelope returned for a valid public share link.

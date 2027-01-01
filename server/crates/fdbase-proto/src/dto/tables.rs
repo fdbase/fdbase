@@ -14,6 +14,7 @@ pub enum TableViewKind {
     Kanban,
     Calendar,
     Gallery,
+    Dashboard,
 }
 
 /// Persisted multi-view configuration on a structured table.
@@ -145,6 +146,14 @@ pub struct UpdateTableViewsResponse {
     pub views: serde_json::Value,
 }
 
+const fn default_record_version() -> i64 {
+    1
+}
+
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// Single persisted record (row) in a structured table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct TableRecordView {
@@ -154,6 +163,8 @@ pub struct TableRecordView {
     pub data: serde_json::Value,
     #[serde(default)]
     pub body_markdown: String,
+    #[serde(default = "default_record_version")]
+    pub version: i64,
     pub created_by: Option<UserId>,
     pub updated_by: Option<UserId>,
     pub created_at: DateTime<Utc>,
@@ -174,6 +185,43 @@ pub struct UpdateRecordRequest {
     pub data: serde_json::Value,
     #[serde(default)]
     pub body_markdown: Option<String>,
+    #[serde(default)]
+    pub expected_version: Option<i64>,
+}
+
+/// Single record update entry inside [`BatchUpdateRecordsRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BatchUpdateRecordItem {
+    pub record_id: RecordId,
+    pub data: serde_json::Value,
+    #[serde(default)]
+    pub body_markdown: Option<String>,
+    #[serde(default)]
+    pub expected_version: Option<i64>,
+}
+
+/// Request payload for atomic batch record updates (up to 500 rows per batch).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BatchUpdateRecordsRequest {
+    pub records: Vec<BatchUpdateRecordItem>,
+}
+
+/// Result payload for an atomic batch record update operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BatchUpdateRecordsResponse {
+    pub records: Vec<TableRecordView>,
+}
+
+/// Request payload for atomic batch record deletion (up to 500 rows per batch).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BatchDeleteRecordsRequest {
+    pub record_ids: Vec<RecordId>,
+}
+
+/// Result summary for an atomic batch record deletion operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BatchDeleteRecordsResponse {
+    pub deleted: i64,
 }
 
 /// Lossless Obsidian-compatible Markdown + YAML Frontmatter projection for a single table record.
@@ -211,6 +259,8 @@ pub struct QueryRecordsRequest {
 pub struct QueryRecordsResponse {
     pub records: Vec<TableRecordView>,
     pub total: i64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
 }
 
 /// Request payload for atomic bulk record import (up to 500 rows per batch).
@@ -328,4 +378,57 @@ pub struct TableAggregateResponse {
     pub table_id: TableId,
     pub rows: Vec<TableAggregateRow>,
     pub total_groups: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn table_dtos_preserve_wire_defaults_dashboard_kind_version_and_truncated()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Dashboard view kind serializes/deserializes as snake_case
+        let kind: TableViewKind = serde_json::from_value(json!("dashboard"))?;
+        assert_eq!(kind, TableViewKind::Dashboard);
+        assert_eq!(serde_json::to_value(kind)?, json!("dashboard"));
+
+        // Older TableRecordView JSON without `version` defaults to 1
+        let now = Utc::now();
+        let rec: TableRecordView = serde_json::from_value(json!({
+            "id": RecordId::new(),
+            "table_id": TableId::new(),
+            "space_id": SpaceId::new(),
+            "data": { "title": "Legacy" },
+            "created_by": null,
+            "updated_by": null,
+            "created_at": now,
+            "updated_at": now
+        }))?;
+        assert_eq!(rec.version, 1);
+
+        // UpdateRecordRequest omits expected_version cleanly
+        let upd: UpdateRecordRequest = serde_json::from_value(json!({
+            "data": { "title": "Updated" }
+        }))?;
+        assert_eq!(upd.expected_version, None);
+
+        // QueryRecordsResponse omits `truncated` when false, includes when true
+        let not_trunc = serde_json::to_value(QueryRecordsResponse {
+            records: Vec::new(),
+            total: 0,
+            truncated: false,
+        })?;
+        assert!(not_trunc.get("truncated").is_none());
+
+        let trunc = serde_json::to_value(QueryRecordsResponse {
+            records: Vec::new(),
+            total: 5000,
+            truncated: true,
+        })?;
+        assert_eq!(trunc.get("truncated"), Some(&json!(true)));
+
+        Ok(())
+    }
 }

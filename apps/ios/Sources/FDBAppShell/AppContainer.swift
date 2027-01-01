@@ -386,21 +386,6 @@ struct ShellBootstrapDeduplicatingAPIClient: FDBAPIClientProtocol, Sendable {
     func invokeExtensionRoute(endpoint: ServerEndpoint, slug: String, path: String, method: String, queryItems: [URLQueryItem], bodyData: Data?, idempotencyKey: String?, extraHeaders: [String: String]) async throws -> Data {
         try await underlying.invokeExtensionRoute(endpoint: endpoint, slug: slug, path: path, method: method, queryItems: queryItems, bodyData: bodyData, idempotencyKey: idempotencyKey, extraHeaders: extraHeaders)
     }
-    func listTables(endpoint: ServerEndpoint, spaceSlug: String?, limit: Int?, offset: Int?) async throws -> [TableSummary] {
-        try await underlying.listTables(endpoint: endpoint, spaceSlug: spaceSlug, limit: limit, offset: offset)
-    }
-    func fetchTableSchema(endpoint: ServerEndpoint, tableID: String) async throws -> TableWithSchema {
-        try await underlying.fetchTableSchema(endpoint: endpoint, tableID: tableID)
-    }
-    func queryTableRecords(endpoint: ServerEndpoint, tableID: String, request: TableQueryRequest) async throws -> TableQueryResult {
-        try await underlying.queryTableRecords(endpoint: endpoint, tableID: tableID, request: request)
-    }
-    func createTableRecord(endpoint: ServerEndpoint, tableID: String, request: CreateTableRecordRequest) async throws -> TableRecord {
-        try await underlying.createTableRecord(endpoint: endpoint, tableID: tableID, request: request)
-    }
-    func updateTableRecord(endpoint: ServerEndpoint, tableID: String, recordID: String, request: UpdateTableRecordRequest) async throws -> TableRecord {
-        try await underlying.updateTableRecord(endpoint: endpoint, tableID: tableID, recordID: recordID, request: request)
-    }
     func listBots(endpoint: ServerEndpoint, spaceID: String) async throws -> [BotSummary] {
         try await underlying.listBots(endpoint: endpoint, spaceID: spaceID)
     }

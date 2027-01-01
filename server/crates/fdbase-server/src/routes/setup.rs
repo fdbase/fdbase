@@ -196,7 +196,11 @@ pub fn preset_bot_templates() -> Vec<PresetBotTemplate> {
             harness_engine: "zeroclaw".to_string(),
             permission_matrix: vec![
                 builtin_binding("core.calendar", &["calendar_list_events"], false),
-                builtin_binding("core.tables", &["table_list", "table_query"], false),
+                builtin_binding(
+                    "core.tables",
+                    &["table_list", "table_get_schema", "table_query"],
+                    false,
+                ),
                 builtin_binding(
                     "core.workspace",
                     &["workspace_list", "kb_search", "kb_read"],
@@ -228,7 +232,13 @@ pub fn preset_bot_templates() -> Vec<PresetBotTemplate> {
                 ),
                 builtin_binding(
                     "core.tables",
-                    &["table_list", "table_query", "table_create_record"],
+                    &[
+                        "table_list",
+                        "table_get_schema",
+                        "table_query",
+                        "table_create_record",
+                        "table_update_record",
+                    ],
                     true,
                 ),
             ],
@@ -842,6 +852,49 @@ mod tests {
             "patrol bot write capability must require HITL approval"
         );
 
+        // Verify setup template capabilities unlock bot tools via bot_tools.
+        let to_dto =
+            |p: &PresetBotPermissionBinding| fdbase_proto::dto::bots::BotPluginBindingDto {
+                id: uuid::Uuid::new_v4(),
+                org_id: OrgId::new(),
+                bot_id: uuid::Uuid::new_v4(),
+                plugin_id: p.plugin_id.clone(),
+                plugin_driver: p.plugin_driver.clone(),
+                allowed_capabilities: p.allowed_capabilities.clone(),
+                required_role: p.required_role.clone(),
+                hitl_required: p.hitl_required,
+                enabled: true,
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+            };
+        let briefing_bindings: Vec<_> = briefing.permission_matrix.iter().map(to_dto).collect();
+        let briefing_tools: Vec<String> =
+            crate::bot_tools::build_bot_tool_descriptors(&briefing_bindings)
+                .into_iter()
+                .map(|t| t.name)
+                .collect();
+        assert!(briefing_tools.contains(&crate::bot_tools::TOOL_TABLES_LIST.to_string()));
+        assert!(briefing_tools.contains(&crate::bot_tools::TOOL_TABLES_GET_SCHEMA.to_string()));
+        assert!(briefing_tools.contains(&crate::bot_tools::TOOL_TABLES_QUERY_ROWS.to_string()));
+        assert!(briefing_tools.contains(&crate::bot_tools::TOOL_KB_SEARCH_DOCUMENTS.to_string()));
+        assert!(!briefing_tools.contains(&crate::bot_tools::TOOL_TABLES_CREATE_ROW.to_string()));
+        assert_eq!(
+            crate::bot_tools::evaluate_write_policy(&briefing_bindings, "core.tables"),
+            crate::bot_tools::WritePolicyDecision::Denied
+        );
+
+        let patrol_bindings: Vec<_> = patrol.permission_matrix.iter().map(to_dto).collect();
+        let patrol_tools: Vec<String> =
+            crate::bot_tools::build_bot_tool_descriptors(&patrol_bindings)
+                .into_iter()
+                .map(|t| t.name)
+                .collect();
+        assert!(patrol_tools.contains(&crate::bot_tools::TOOL_TABLES_UPDATE_ROW.to_string()));
+        assert_eq!(
+            crate::bot_tools::evaluate_write_policy(&patrol_bindings, "core.tables"),
+            crate::bot_tools::WritePolicyDecision::RequireHitl
+        );
+
         let registered_workspace_tools = [
             "workspace_list",
             "workspace_create_page",
@@ -873,19 +926,7 @@ mod tests {
                 );
                 assert!(ws.allowed_capabilities.contains(&"kb_search".to_string()));
 
-                let dto = fdbase_proto::dto::bots::BotPluginBindingDto {
-                    id: uuid::Uuid::new_v4(),
-                    org_id: OrgId::new(),
-                    bot_id: uuid::Uuid::new_v4(),
-                    plugin_id: ws.plugin_id.clone(),
-                    plugin_driver: ws.plugin_driver.clone(),
-                    allowed_capabilities: ws.allowed_capabilities.clone(),
-                    required_role: ws.required_role.clone(),
-                    hitl_required: ws.hitl_required,
-                    enabled: true,
-                    created_at: chrono::Utc::now(),
-                    updated_at: chrono::Utc::now(),
-                };
+                let dto = to_dto(ws);
                 assert!(
                     crate::bot_tools::binding_allows_read(&dto),
                     "preset workspace binding must grant read access"

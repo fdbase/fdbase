@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight, Table2 } from 'lucide-react';
+import { humanizeApiError } from '../../api/client';
 import { listTables } from '../../api/endpoints';
 import type { SpaceId, TableId, TableSummary } from '../../api/types';
+import { useAppRealtime } from '../../state/app-store';
 import './workspace-tables-tree.css';
 
 export interface WorkspaceTablesTreeSectionProps {
@@ -9,39 +11,54 @@ export interface WorkspaceTablesTreeSectionProps {
   onSelectTable: (tableId: TableId) => void;
 }
 
+type TreeLoadState =
+  | { kind: 'idle'; tables: TableSummary[] }
+  | { kind: 'loading'; tables: TableSummary[] }
+  | { kind: 'error'; tables: TableSummary[]; message: string };
+
 export function WorkspaceTablesTreeSection({
   spaceId,
   onSelectTable,
 }: WorkspaceTablesTreeSectionProps) {
-  const [tables, setTables] = useState<TableSummary[]>([]);
-  const [loading, setLoading] = useState(false);
+  const { resyncEpoch } = useAppRealtime();
+  const [loadState, setLoadState] = useState<TreeLoadState>({
+    kind: 'idle',
+    tables: [],
+  });
   const [expanded, setExpanded] = useState(true);
+  const [reloadTick, setReloadTick] = useState(0);
 
   useEffect(() => {
     if (!spaceId) {
-      setTables([]);
-      setLoading(false);
+      setLoadState({ kind: 'idle', tables: [] });
       return;
     }
     const controller = new AbortController();
-    setLoading(true);
+    setLoadState((prev) => ({ kind: 'loading', tables: prev.tables }));
     listTables(spaceId, controller.signal)
       .then((list) => {
         if (!controller.signal.aborted) {
-          setTables(Array.isArray(list) ? list : []);
-          setLoading(false);
+          setLoadState({
+            kind: 'idle',
+            tables: Array.isArray(list) ? list : [],
+          });
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (!controller.signal.aborted) {
-          setTables([]);
-          setLoading(false);
+          setLoadState((prev) => ({
+            kind: 'error',
+            tables: prev.tables,
+            message: humanizeApiError(err),
+          }));
         }
       });
     return () => controller.abort();
-  }, [spaceId]);
+  }, [reloadTick, resyncEpoch, spaceId]);
 
   if (!spaceId) return null;
+
+  const { tables } = loadState;
 
   return (
     <section className="wst-section" aria-label="空间数据表">
@@ -67,7 +84,18 @@ export function WorkspaceTablesTreeSection({
       </button>
 
       {expanded ? (
-        loading && tables.length === 0 ? (
+        loadState.kind === 'error' ? (
+          <div className="kb-roster-error" role="alert">
+            <span>{loadState.message}</span>
+            <button
+              type="button"
+              className="wst-row"
+              onClick={() => setReloadTick((prev) => prev + 1)}
+            >
+              重试加载数据表
+            </button>
+          </div>
+        ) : loadState.kind === 'loading' && tables.length === 0 ? (
           <div className="wst-empty">正在加载数据表…</div>
         ) : tables.length === 0 ? (
           <div className="wst-empty">当前空间暂无数据表</div>

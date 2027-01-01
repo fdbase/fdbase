@@ -48,25 +48,15 @@ export interface TableStarterPreset {
 }
 
 export function getTableStarterPresets(): ReadonlyArray<TableStarterPreset> {
+  const opt = (label: string, color: string) => ({ label, color });
   return [
-    {
-      key: "blank",
-      label: t("tables.tpl.blank"),
-      fields: [{ key: "title", name: t("tables.tpl.blankTitle"), field_type: "text" }],
-    },
+    { key: "blank", label: t("tables.tpl.blank"), fields: [{ key: "title", name: t("tables.tpl.blankTitle"), field_type: "text" }] },
     {
       key: "tasks",
       label: t("tables.tpl.kanban"),
       fields: [
         { key: "title", name: t("tables.tpl.task"), field_type: "text" },
-        {
-          key: "status",
-          name: t("tables.tpl.status"),
-          field_type: "select",
-          options_json: {
-            options: [t("tables.tpl.todo"), t("tables.tpl.inProgress"), t("tables.tpl.done")],
-          },
-        },
+        { key: "status", name: t("tables.tpl.status"), field_type: "select", options_json: { options: [opt(t("tables.tpl.todo"), "gray"), opt(t("tables.tpl.inProgress"), "blue"), opt(t("tables.tpl.done"), "green")] } },
         { key: "due_date", name: t("tables.tpl.dueDate"), field_type: "date" },
         { key: "done", name: t("tables.tpl.archived"), field_type: "boolean" },
       ],
@@ -76,14 +66,7 @@ export function getTableStarterPresets(): ReadonlyArray<TableStarterPreset> {
       label: t("tables.tpl.resources"),
       fields: [
         { key: "title", name: t("tables.tpl.name"), field_type: "text" },
-        {
-          key: "topic",
-          name: t("tables.tpl.category"),
-          field_type: "select",
-          options_json: {
-            options: [t("tables.tpl.catTech"), t("tables.tpl.catProduct"), t("tables.tpl.catRef")],
-          },
-        },
+        { key: "topic", name: t("tables.tpl.category"), field_type: "select", options_json: { options: [opt(t("tables.tpl.catTech"), "blue"), opt(t("tables.tpl.catProduct"), "amber"), opt(t("tables.tpl.catRef"), "slate")] } },
         { key: "url", name: t("tables.tpl.link"), field_type: "url" },
         { key: "date", name: t("tables.tpl.date"), field_type: "date" },
       ],
@@ -968,15 +951,18 @@ export function computeTableAggregations(
 export function formatCellValue(field: TableField, raw: unknown): string {
   if (raw === null || raw === undefined || raw === "") return "";
   if (field.type === "boolean") return raw ? t("common.yes") : t("common.no");
-  if (field.type === "number" && typeof raw === "number") {
-    return raw.toLocaleString(resolvedBcp47());
-  }
-  if (field.type === "relation") {
-    const links = parseRelationLinks(raw);
-    return links.map((l) => l.label).join(" · ");
-  }
+  if (field.type === "number" && typeof raw === "number") return raw.toLocaleString(resolvedBcp47());
+  if (field.type === "relation") return parseRelationLinks(raw).map((l) => l.label).join(" · ");
   if (Array.isArray(raw)) {
-    return raw.map((item) => String(item)).filter(Boolean).join(" · ");
+    return raw
+      .map((item) => (item && typeof item === "object" ? String((item as Record<string, unknown>).label ?? (item as Record<string, unknown>).name ?? (item as Record<string, unknown>).id ?? "") : String(item)))
+      .filter(Boolean)
+      .join(" · ");
+  }
+  if (typeof raw === "object") {
+    const o = raw as Record<string, unknown>;
+    if (typeof o.start === "string") return o.end ? `${o.start} ~ ${String(o.end)}` : o.start;
+    return String(o.label ?? o.name ?? o.id ?? JSON.stringify(o));
   }
   return String(raw);
 }
@@ -1043,8 +1029,10 @@ export function sortAndFilterRecords(
 export function groupRecordsByKanban(
   fields: TableField[],
   records: TableRecord[],
+  preferredGroupFieldKey?: string | null,
 ): { groupField: TableField | null; columns: KanbanColumnGroup[] } {
   const groupField =
+    (preferredGroupFieldKey ? fields.find((f) => f.key === preferredGroupFieldKey) : null) ??
     fields.find((f) => f.type === "select") ??
     fields.find((f) => f.type === "text") ??
     null;
@@ -1093,8 +1081,12 @@ export function groupRecordsByKanban(
 export function groupRecordsByCalendar(
   fields: TableField[],
   records: TableRecord[],
+  preferredDateFieldKey?: string | null,
 ): { dateField: TableField | null; groups: CalendarDateGroup[] } {
-  const dateField = fields.find((f) => f.type === "date") ?? null;
+  const dateField =
+    (preferredDateFieldKey ? fields.find((f) => f.key === preferredDateFieldKey) : null) ??
+    fields.find((f) => f.type === "date" || f.semantic_type === "date_range") ??
+    null;
   const dated = new Map<string, TableRecord[]>();
   const undated: TableRecord[] = [];
 
@@ -1102,8 +1094,9 @@ export function groupRecordsByCalendar(
     let dayKey = "";
     if (dateField) {
       const raw = rec.cells[dateField.key];
-      if (typeof raw === "string" && raw.trim()) {
-        dayKey = raw.trim().slice(0, 10);
+      if (typeof raw === "string" && raw.trim()) dayKey = raw.trim().slice(0, 10);
+      else if (raw && typeof raw === "object" && !Array.isArray(raw) && typeof (raw as Record<string, unknown>).start === "string") {
+        dayKey = String((raw as Record<string, unknown>).start).trim().slice(0, 10);
       }
     } else if (rec.updated_at) {
       dayKey = rec.updated_at.slice(0, 10);

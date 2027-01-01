@@ -67,7 +67,103 @@ use fdbase_updater::{
     RemoteSyncReceipt, RestoreBackupReceipt, SignedReleaseManifest, UpdatePhase,
     UpdateProgressSnapshot, UpdateStatus,
 };
-use utoipa::{Modify, OpenApi};
+use utoipa::{Modify, OpenApi, ToSchema};
+
+/// OpenAPI 3.1 schema mirror for `fdbase_mod_tables::FilterLogicOp`.
+#[derive(ToSchema)]
+#[schema(as = FilterLogicOp)]
+#[allow(dead_code)]
+// reason: OpenAPI schema registration mirror for fdbase_mod_tables::FilterLogicOp
+enum FilterLogicOpSchema {
+    #[schema(rename = "and")]
+    And,
+    #[schema(rename = "or")]
+    Or,
+}
+
+/// OpenAPI 3.1 schema mirror for `fdbase_mod_tables::FilterOperator`.
+#[derive(ToSchema)]
+#[schema(as = FilterOperator)]
+#[allow(dead_code)]
+// reason: OpenAPI schema registration mirror for fdbase_mod_tables::FilterOperator
+enum FilterOperatorSchema {
+    #[schema(rename = "eq")]
+    Eq,
+    #[schema(rename = "neq")]
+    Neq,
+    #[schema(rename = "contains")]
+    Contains,
+    #[schema(rename = "not_contains")]
+    NotContains,
+    #[schema(rename = "gt")]
+    Gt,
+    #[schema(rename = "gte")]
+    Gte,
+    #[schema(rename = "lt")]
+    Lt,
+    #[schema(rename = "lte")]
+    Lte,
+    #[schema(rename = "is_empty")]
+    IsEmpty,
+    #[schema(rename = "is_not_empty")]
+    IsNotEmpty,
+    #[schema(rename = "in")]
+    In,
+}
+
+/// OpenAPI 3.1 schema mirror for `fdbase_mod_tables::FilterCondition`.
+#[derive(ToSchema)]
+#[schema(as = FilterCondition)]
+#[allow(dead_code)]
+// reason: OpenAPI schema registration mirror for fdbase_mod_tables::FilterCondition
+struct FilterConditionSchema {
+    field: String,
+    op: FilterOperatorSchema,
+    value: Option<serde_json::Value>,
+}
+
+/// OpenAPI 3.1 schema mirror for `fdbase_mod_tables::FilterNode`.
+#[derive(ToSchema)]
+#[schema(as = FilterNode)]
+#[allow(dead_code)]
+// reason: OpenAPI schema registration mirror for fdbase_mod_tables::FilterNode
+enum FilterNodeSchema {
+    Group(Box<FilterGroupSchema>),
+    Condition(FilterConditionSchema),
+}
+
+/// OpenAPI 3.1 schema mirror for `fdbase_mod_tables::FilterGroup`.
+#[derive(ToSchema)]
+#[schema(as = FilterGroup)]
+#[allow(dead_code)]
+// reason: OpenAPI schema registration mirror for fdbase_mod_tables::FilterGroup
+struct FilterGroupSchema {
+    op: FilterLogicOpSchema,
+    #[schema(no_recursion)]
+    conditions: Vec<FilterNodeSchema>,
+}
+
+/// OpenAPI 3.1 schema mirror for `fdbase_mod_tables::SortDir`.
+#[derive(ToSchema)]
+#[schema(as = SortDir)]
+#[allow(dead_code)]
+// reason: OpenAPI schema registration mirror for fdbase_mod_tables::SortDir
+enum SortDirSchema {
+    #[schema(rename = "asc")]
+    Asc,
+    #[schema(rename = "desc")]
+    Desc,
+}
+
+/// OpenAPI 3.1 schema mirror for `fdbase_mod_tables::SortRule`.
+#[derive(ToSchema)]
+#[schema(as = SortRule)]
+#[allow(dead_code)]
+// reason: OpenAPI schema registration mirror for fdbase_mod_tables::SortRule
+struct SortRuleSchema {
+    field: String,
+    dir: SortDirSchema,
+}
 
 use crate::routes::chat::{
     AutoTitleRequest, ChatAttachmentInput, ChatAttachmentKindDto, ChatMessageSearchHitDto,
@@ -102,6 +198,14 @@ use crate::routes::updater::{
 
 #[derive(OpenApi)]
 #[openapi(components(schemas(
+    // Structured Tables query DSL (W21)
+    FilterLogicOpSchema,
+    FilterOperatorSchema,
+    FilterConditionSchema,
+    FilterNodeSchema,
+    FilterGroupSchema,
+    SortDirSchema,
+    SortRuleSchema,
     // Composable Widget Canvases
     CanvasScopeType,
     WidgetSize,
