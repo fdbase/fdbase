@@ -117,6 +117,9 @@ mod tests {
             has_api_key: true,
             is_default: true,
             enabled: true,
+            extra_headers: std::collections::BTreeMap::new(),
+            model_configs: std::collections::BTreeMap::new(),
+            sort_order: 0,
             created_at: now,
             updated_at: now,
         };
