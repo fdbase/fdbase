@@ -11,13 +11,15 @@
 //! - **3-second Offboarding Kill Switch** on terminal close codes `4401` / `4403` / `4495`
 
 use std::collections::HashMap;
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
+use mdns_sd::{ServiceDaemon, ServiceInfo};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, RwLock, Semaphore, mpsc, oneshot};
@@ -46,10 +48,11 @@ use crate::harness::types::{
     sanitize_extra_args,
 };
 use crate::task_executor::{
-    DEFAULT_NODE_TASK_TIMEOUT_SECS, HostHardwareInfo, LocalFileReadInput, LocalTaskExecutor,
-    LocalTaskRequest, MAX_NODE_TASK_DIFF_BYTES, MAX_NODE_TASK_OUTPUT_BYTES,
-    MAX_NODE_TASK_TIMEOUT_SECS, NodeRunTaskDiffPatch, NodeRunTaskInput, NodeRunTaskOutput,
-    assert_loopback_url, collect_host_hardware_info, truncate_node_task_diffs,
+    BACKGROUND_JOB_PROMOTE_SECS, DEFAULT_NODE_TASK_TIMEOUT_SECS, HostHardwareInfo,
+    LocalFileReadInput, LocalTaskExecutor, LocalTaskRequest, MAX_NODE_TASK_DIFF_BYTES,
+    MAX_NODE_TASK_OUTPUT_BYTES, MAX_NODE_TASK_TIMEOUT_SECS, NodeBackgroundJobRegistry,
+    NodeJobCancelRequest, NodeJobStatusRequest, NodeRunTaskDiffPatch, NodeRunTaskInput,
+    NodeRunTaskOutput, assert_loopback_url, collect_host_hardware_info, truncate_node_task_diffs,
     truncate_node_task_output, validate_node_run_task_dir, validate_path_in_allowed_roots,
 };
 use crate::tls::{build_http_client, build_ws_connector};
@@ -114,9 +117,17 @@ pub const METHOD_LOCAL_LLM_STREAM_DELTA: &str = "local_llm.stream_delta";
 pub const METHOD_LOCAL_ASR_TRANSCRIBE: &str = "local_asr.transcribe";
 pub const METHOD_LOCAL_FILE_READ: &str = "local_file.read";
 pub const METHOD_NODE_RUN_TASK: &str = "node.run_task";
+pub const METHOD_NODE_JOB_STATUS: &str = "node.job_status";
+pub const METHOD_NODE_JOB_CANCEL: &str = "node.job_cancel";
 pub const RPC_ERR_VOICEPRINT_FORBIDDEN: i32 = -32019;
 pub const DEFAULT_WS_PING_INTERVAL_MS: u64 = 25_000;
 pub const DEFAULT_WS_IDLE_TIMEOUT_MS: u64 = 60_000;
+/// 5-second wall-clock Pulse sampling interval for sleep/wake zombie WS detection (Z-04).
+pub const DEFAULT_WALL_CLOCK_PULSE_INTERVAL_MS: u64 = 5_000;
+/// Wall-clock jump tolerance beyond the expected tick interval before triggering fast WS reconnect.
+pub const DEFAULT_WALL_CLOCK_JUMP_THRESHOLD_MS: u64 = 10_000;
+/// Canonical mDNS-SD service type advertised when LAN direct mobile connection is enabled.
+pub const LAN_MDNS_SERVICE_TYPE: &str = "_fdbase._tcp.local.";
 
 const ALLOWED_LOCAL_LLM_PROXY_PATHS: &[&str] = &[
     "/api/tags",
@@ -1025,6 +1036,10 @@ pub struct ComputeNodeConfig {
     pub ws_ping_interval_ms: u64,
     #[serde(default = "default_ws_idle_timeout_ms")]
     pub ws_idle_timeout_ms: u64,
+    #[serde(default = "default_wall_clock_pulse_interval_ms")]
+    pub wall_clock_pulse_interval_ms: u64,
+    #[serde(default = "default_wall_clock_jump_threshold_ms")]
+    pub wall_clock_jump_threshold_ms: u64,
     pub allow_insecure_remote_ws: bool,
     pub pinned_cert_spki_sha256: Option<String>,
 }
@@ -1035,6 +1050,226 @@ fn default_ws_ping_interval_ms() -> u64 {
 
 fn default_ws_idle_timeout_ms() -> u64 {
     DEFAULT_WS_IDLE_TIMEOUT_MS
+}
+
+fn default_wall_clock_pulse_interval_ms() -> u64 {
+    DEFAULT_WALL_CLOCK_PULSE_INTERVAL_MS
+}
+
+fn default_wall_clock_jump_threshold_ms() -> u64 {
+    DEFAULT_WALL_CLOCK_JUMP_THRESHOLD_MS
+}
+
+/// Detected wall-clock discontinuity (e.g. laptop sleep/wake or NTP jump) triggering fast WS reset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WallClockJump {
+    pub delta_secs: i64,
+    pub forward: bool,
+}
+
+/// Tracks wall-clock ticks every `pulse_interval` (default 5s) to detect sleep/wake jumps and
+/// rebuild the Reverse WebSocket within `< 10s` instead of waiting 60s for idle timeout.
+#[derive(Debug, Clone)]
+pub struct WallClockPulseDetector {
+    last_wall: SystemTime,
+    jump_threshold: Duration,
+}
+
+impl WallClockPulseDetector {
+    #[must_use]
+    pub fn new(initial_wall: SystemTime, jump_threshold: Duration) -> Self {
+        Self {
+            last_wall: initial_wall,
+            jump_threshold,
+        }
+    }
+
+    /// Evaluates a wall-clock sample taken after `expected_interval` and returns `Some(WallClockJump)`
+    /// if the wall clock jumped forward or backward beyond `jump_threshold`.
+    pub fn check_at(
+        &mut self,
+        now: SystemTime,
+        expected_interval: Duration,
+    ) -> Option<WallClockJump> {
+        let prev = self.last_wall;
+        self.last_wall = now;
+        match now.duration_since(prev) {
+            Ok(elapsed) => {
+                let ceiling = expected_interval.saturating_add(self.jump_threshold);
+                if elapsed > ceiling {
+                    Some(WallClockJump {
+                        delta_secs: i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX),
+                        forward: true,
+                    })
+                } else {
+                    None
+                }
+            }
+            Err(err) => {
+                let backward = err.duration();
+                if backward > self.jump_threshold {
+                    Some(WallClockJump {
+                        delta_secs: -i64::try_from(backward.as_secs()).unwrap_or(i64::MAX),
+                        forward: false,
+                    })
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+/// Pluggable wall-clock source for deterministic sleep/wake testing.
+pub type WallClockSource = Arc<dyn Fn() -> SystemTime + Send + Sync>;
+
+/// Returns true for common container/VM bridge IPv4 ranges that must not be advertised as LAN endpoints.
+#[must_use]
+pub fn is_container_bridge_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    if ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() {
+        return true;
+    }
+    // Docker/Podman/Colima/Lima/VirtualBox default virtual bridge ranges
+    (a == 172 && (17..=31).contains(&b))
+        || (a == 192 && b == 168 && (c == 64 || c == 65))
+        || (a == 10 && b == 0 && c == 2)
+        || (a == 198 && (b == 18 || b == 19))
+}
+
+/// Controlled configuration for advertising `_fdbase._tcp.local.` on the local LAN.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanMdnsBroadcastConfig {
+    /// Strictly opt-in: only broadcasts when the user explicitly enables LAN direct mobile access.
+    pub enabled: bool,
+    pub instance_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_name: Option<String>,
+    pub port: u16,
+    pub scheme: String,
+    pub node_slug: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spki_pin: Option<String>,
+    pub protocol_version: String,
+}
+
+impl Default for LanMdnsBroadcastConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            instance_name: "fdbase-edge".to_string(),
+            host_name: None,
+            port: 8443,
+            scheme: "https".to_string(),
+            node_slug: "desktop-local".to_string(),
+            spki_pin: None,
+            protocol_version: "1.0".to_string(),
+        }
+    }
+}
+
+/// Builds bounded, credential-free TXT key/value metadata for `_fdbase._tcp.local.` advertising.
+#[must_use]
+pub fn build_mdns_txt_properties(config: &LanMdnsBroadcastConfig) -> HashMap<String, String> {
+    let mut props = HashMap::new();
+    let scheme = if config.scheme.eq_ignore_ascii_case("http") {
+        "http"
+    } else {
+        "https"
+    };
+    props.insert("scheme".to_string(), scheme.to_string());
+    props.insert("proto".to_string(), scheme.to_string());
+    props.insert(
+        "slug".to_string(),
+        normalize_node_slug(&config.node_slug, "desktop"),
+    );
+    props.insert("v".to_string(), config.protocol_version.trim().to_string());
+    if let Some(pin) = config
+        .spki_pin
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        props.insert("spki".to_string(), pin.to_string());
+    }
+    props
+}
+
+/// Active mDNS `_fdbase._tcp.local.` broadcaster handle; unregisters cleanly on `stop()` or `Drop`.
+pub struct LanMdnsBroadcaster {
+    daemon: ServiceDaemon,
+    fullname: String,
+}
+
+impl LanMdnsBroadcaster {
+    /// Starts advertising `_fdbase._tcp.local.` if `config.enabled` is `true`; returns `Ok(None)`
+    /// when LAN direct broadcast is disabled (default fail-closed).
+    pub fn start_if_enabled(config: &LanMdnsBroadcastConfig) -> EdgeResult<Option<Self>> {
+        if !config.enabled {
+            return Ok(None);
+        }
+        if config.port == 0 {
+            return Err(EdgeError::InvalidConfig(
+                "mDNS broadcast port must be non-zero".to_string(),
+            ));
+        }
+        let instance = config.instance_name.trim();
+        if instance.is_empty() {
+            return Err(EdgeError::InvalidConfig(
+                "mDNS broadcast instance_name must not be empty".to_string(),
+            ));
+        }
+        let raw_host = config
+            .host_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("{}.local.", collect_host_hardware_info().hostname));
+        let host_fqdn = if raw_host.ends_with(".local.") {
+            raw_host
+        } else {
+            format!("{}.local.", raw_host.trim_end_matches('.'))
+        };
+
+        let daemon = ServiceDaemon::new()
+            .map_err(|e| EdgeError::Discovery(format!("mDNS broadcaster init failed: {e}")))?;
+        let props = build_mdns_txt_properties(config);
+        let service_info = ServiceInfo::new(
+            LAN_MDNS_SERVICE_TYPE,
+            instance,
+            &host_fqdn,
+            "",
+            config.port,
+            props,
+        )
+        .map_err(|e| EdgeError::Discovery(format!("mDNS ServiceInfo build failed: {e}")))?
+        .enable_addr_auto();
+        let fullname = service_info.get_fullname().to_string();
+        daemon
+            .register(service_info)
+            .map_err(|e| EdgeError::Discovery(format!("mDNS register failed: {e}")))?;
+        info!(%fullname, port = config.port, "started controlled LAN mDNS _fdbase._tcp broadcast");
+        Ok(Some(Self { daemon, fullname }))
+    }
+
+    #[must_use]
+    pub fn fullname(&self) -> &str {
+        &self.fullname
+    }
+
+    pub fn stop(self) {
+        let _ = self.daemon.unregister(&self.fullname);
+        let _ = self.daemon.shutdown();
+    }
+}
+
+impl Drop for LanMdnsBroadcaster {
+    fn drop(&mut self) {
+        let _ = self.daemon.unregister(&self.fullname);
+        let _ = self.daemon.shutdown();
+    }
 }
 
 impl ComputeNodeConfig {
@@ -1059,6 +1294,8 @@ impl ComputeNodeConfig {
             max_backoff_ms: 30_000,
             ws_ping_interval_ms: DEFAULT_WS_PING_INTERVAL_MS,
             ws_idle_timeout_ms: DEFAULT_WS_IDLE_TIMEOUT_MS,
+            wall_clock_pulse_interval_ms: DEFAULT_WALL_CLOCK_PULSE_INTERVAL_MS,
+            wall_clock_jump_threshold_ms: DEFAULT_WALL_CLOCK_JUMP_THRESHOLD_MS,
             allow_insecure_remote_ws: false,
             pinned_cert_spki_sha256: None,
         }
@@ -1136,6 +1373,9 @@ pub struct ComputeNodeClient {
     run_durability: RwLock<Option<AttachedRunDurability>>,
     task_executor: RwLock<Option<Arc<LocalTaskExecutor>>>,
     node_task_runner: RwLock<Option<NodeTaskRunner>>,
+    node_jobs: Arc<NodeBackgroundJobRegistry>,
+    wall_clock: RwLock<WallClockSource>,
+    pulse_reconnect_count: AtomicU64,
     pending_outbound: Mutex<HashMap<String, oneshot::Sender<NodeRpcFrame>>>,
     ws_outbound_tx: RwLock<Option<mpsc::Sender<NodeRpcFrame>>>,
     ws_state: RwLock<String>,
@@ -1171,6 +1411,9 @@ impl ComputeNodeClient {
             run_durability: RwLock::new(None),
             task_executor: RwLock::new(None),
             node_task_runner: RwLock::new(None),
+            node_jobs: Arc::new(NodeBackgroundJobRegistry::default()),
+            wall_clock: RwLock::new(Arc::new(SystemTime::now)),
+            pulse_reconnect_count: AtomicU64::new(0),
             pending_outbound: Mutex::new(HashMap::new()),
             ws_outbound_tx: RwLock::new(None),
             ws_state: RwLock::new("disconnected".to_string()),
@@ -1263,6 +1506,28 @@ impl ComputeNodeClient {
     /// Sets a custom task runner for `node.run_task` (used for specialized executors or tests).
     pub async fn set_node_task_runner(&self, runner: NodeTaskRunner) {
         *self.node_task_runner.write().await = Some(runner);
+    }
+
+    /// Overrides the wall-clock source used by the 5s `Pulse` sleep/wake detector (for tests).
+    pub async fn set_wall_clock_source(&self, source: WallClockSource) {
+        *self.wall_clock.write().await = source;
+    }
+
+    /// Returns the number of fast WS reconnects triggered by wall-clock `Pulse` jumps.
+    #[must_use]
+    pub fn pulse_reconnect_count(&self) -> u64 {
+        self.pulse_reconnect_count.load(Ordering::Relaxed)
+    }
+
+    /// Returns the background job & 10-minute idempotency registry for `node.run_task`.
+    #[must_use]
+    pub fn node_jobs(&self) -> Arc<NodeBackgroundJobRegistry> {
+        Arc::clone(&self.node_jobs)
+    }
+
+    async fn current_wall_time(&self) -> SystemTime {
+        let clock = self.wall_clock.read().await.clone();
+        clock()
     }
 
     async fn emit_or_buffer_run_event(&self, ev: WsRunEventParams) {
@@ -1958,11 +2223,18 @@ impl ComputeNodeClient {
         warn!(code, reason, "executing 3s Offboarding Kill Switch");
         tokio::time::timeout(OFFBOARDING_KILL_SWITCH_TIMEOUT, async {
             let mut runs = self.active_runs.lock().await;
-            let count = runs.len();
+            let mut count = runs.len();
             for (_, tok) in runs.drain() {
                 tok.cancel();
             }
             drop(runs);
+
+            // Cascade-kill all background node.run_task jobs within the 3s offboarding budget.
+            count = count.saturating_add(
+                self.node_jobs
+                    .cancel_all_cascade(OFFBOARDING_KILL_SWITCH_TIMEOUT)
+                    .await,
+            );
 
             // Wipe in-memory bearer token (dropping old Zeroizing<String> overwrites memory)
             *self.node_token.write().await = Zeroizing::new(String::new());
@@ -2044,6 +2316,8 @@ impl ComputeNodeClient {
                 self.handle_local_file_read(&params).await
             }
             METHOD_NODE_RUN_TASK => self.handle_node_run_task(&params).await,
+            METHOD_NODE_JOB_STATUS => self.handle_node_job_status(&params).await,
+            METHOD_NODE_JOB_CANCEL => self.handle_node_job_cancel(&params).await,
             other => Err(EdgeError::ComputeNodeRpc {
                 rpc_code: -32601,
                 error_code: "METHOD_NOT_FOUND",
@@ -2283,85 +2557,262 @@ impl ComputeNodeClient {
                     self.req_seq.fetch_add(1, Ordering::Relaxed) + 1
                 )
             });
+
+        // 1. 10-minute `task_id` idempotency cache replay (prevents duplicate local side effects).
+        if let Some(cached) = self
+            .node_jobs
+            .lookup_idempotent(&task_id, std::time::Instant::now())
+            .await
+        {
+            return Ok(serde_json::to_value(cached)?);
+        }
+
+        // 2. If the same `task_id` is already executing in background, return its running handle.
+        if let Some(active) = self.node_jobs.active_job_for_task(&task_id).await {
+            return Ok(serde_json::to_value(NodeRunTaskOutput {
+                task_id: active.task_id,
+                harness: active.harness,
+                working_dir: active.working_dir,
+                status: "backgrounded".to_string(),
+                exit_code: 0,
+                summary: active.summary,
+                stdout: String::new(),
+                truncated: false,
+                diff_patches: Vec::new(),
+                duration_ms: active.duration_ms,
+                backgrounded: true,
+                job_id: Some(active.job_id),
+            })?);
+        }
+
         let cancel_token = CancellationToken::new();
         {
-            let mut runs = self.active_runs.lock().await;
-            if runs.contains_key(&task_id) {
-                return Err(EdgeError::ComputeNodeRpc {
-                    rpc_code: -32016,
-                    error_code: "DUPLICATE_RUN_ID",
-                    message: format!("task '{task_id}' is already active"),
-                });
-            }
-            if runs.len() >= self.config.max_slots {
+            let runs = self.active_runs.lock().await;
+            let bg_running = self.node_jobs.running_count().await;
+            if runs.len().saturating_add(bg_running) >= self.config.max_slots {
                 return Err(EdgeError::ComputeNodeRpc {
                     rpc_code: -32017,
                     error_code: "SLOTS_EXHAUSTED",
                     message: format!("max_slots ({}) exhausted", self.config.max_slots),
                 });
             }
-            runs.insert(task_id.clone(), cancel_token.clone());
         }
+
+        let done_notify = self
+            .node_jobs
+            .register_running_job(
+                task_id.clone(),
+                task_id.clone(),
+                harness.clone(),
+                canonical_dir.to_string_lossy().to_string(),
+                cancel_token.clone(),
+            )
+            .await
+            .map_err(|e| EdgeError::ComputeNodeRpc {
+                rpc_code: -32016,
+                error_code: "DUPLICATE_RUN_ID",
+                message: e.to_string(),
+            })?;
 
         let started = std::time::Instant::now();
+        let sync_wait = input
+            .sync_wait_ms
+            .map(|ms| Duration::from_millis(ms.clamp(20, BACKGROUND_JOB_PROMOTE_SECS * 1000)))
+            .unwrap_or_else(|| Duration::from_secs(BACKGROUND_JOB_PROMOTE_SECS));
         let custom_runner = self.node_task_runner.read().await.clone();
-        let exec_res = if let Some(runner) = custom_runner {
-            tokio::time::timeout(
-                Duration::from_secs(timeout_secs),
-                runner(input, canonical_dir.clone(), cancel_token.clone()),
-            )
-            .await
-        } else {
-            let roots_for_run = self.allowed_roots.read().await.clone();
-            tokio::time::timeout(
-                Duration::from_secs(timeout_secs),
-                run_node_task_via_harness(
-                    task_id.clone(),
-                    harness.clone(),
-                    input.task_prompt.clone(),
-                    canonical_dir.clone(),
-                    roots_for_run,
-                    timeout_secs,
-                    cancel_token.clone(),
-                ),
-            )
-            .await
+        let roots_for_run = self.allowed_roots.read().await.clone();
+        let jobs_registry = Arc::clone(&self.node_jobs);
+        let bg_task_id = task_id.clone();
+        let bg_harness = harness.clone();
+        let bg_dir = canonical_dir.clone();
+        let bg_cancel = cancel_token.clone();
+
+        // Spawn onto an independent task so transient WS drops never kill an in-flight job.
+        tokio::spawn(async move {
+            let exec_res = if let Some(runner) = custom_runner {
+                tokio::time::timeout(
+                    Duration::from_secs(timeout_secs),
+                    runner(input, bg_dir.clone(), bg_cancel.clone()),
+                )
+                .await
+            } else {
+                tokio::time::timeout(
+                    Duration::from_secs(timeout_secs),
+                    run_node_task_via_harness(
+                        bg_task_id.clone(),
+                        bg_harness.clone(),
+                        input.task_prompt.clone(),
+                        bg_dir.clone(),
+                        roots_for_run,
+                        timeout_secs,
+                        bg_cancel.clone(),
+                    ),
+                )
+                .await
+            };
+
+            match exec_res {
+                Ok(Ok(mut out)) => {
+                    let (stdout, stdout_cut) =
+                        truncate_node_task_output(&out.stdout, MAX_NODE_TASK_OUTPUT_BYTES);
+                    let (summary, summary_cut) = truncate_node_task_output(&out.summary, 4096);
+                    let (diffs, diffs_cut) =
+                        truncate_node_task_diffs(out.diff_patches, MAX_NODE_TASK_DIFF_BYTES);
+                    out.stdout = stdout;
+                    out.summary = summary;
+                    out.diff_patches = diffs;
+                    out.truncated = out.truncated || stdout_cut || summary_cut || diffs_cut;
+                    if out.duration_ms == 0 {
+                        out.duration_ms = started.elapsed().as_millis() as u64;
+                    }
+                    jobs_registry.complete_job(&bg_task_id, out).await;
+                }
+                Ok(Err(err)) => {
+                    jobs_registry.fail_job(&bg_task_id, err.to_string()).await;
+                }
+                Err(_) => {
+                    bg_cancel.cancel();
+                    jobs_registry
+                        .fail_job(
+                            &bg_task_id,
+                            format!("node.run_task '{bg_task_id}' timed out after {timeout_secs}s"),
+                        )
+                        .await;
+                }
+            }
+        });
+
+        // Wait up to `sync_wait` (default 60s) synchronously; if still running, promote to background Job.
+        let wait_fut = async {
+            loop {
+                if let Some(snap) = self.node_jobs.get_job_status(&task_id).await
+                    && snap.status != "running"
+                {
+                    return snap;
+                }
+                done_notify.notified().await;
+            }
         };
 
-        self.active_runs.lock().await.remove(&task_id);
-
-        let mut out = match exec_res {
-            Ok(Ok(out)) => out,
-            Ok(Err(err)) => {
-                return Err(EdgeError::ComputeNodeRpc {
-                    rpc_code: -32000,
-                    error_code: "NODE_TASK_FAILED",
-                    message: err.to_string(),
-                });
+        match tokio::time::timeout(sync_wait, wait_fut).await {
+            Ok(snap) => {
+                if snap.status == "completed" {
+                    let out = self
+                        .node_jobs
+                        .lookup_idempotent(&task_id, std::time::Instant::now())
+                        .await
+                        .unwrap_or_else(|| NodeRunTaskOutput {
+                            task_id: snap.task_id,
+                            harness: snap.harness,
+                            working_dir: snap.working_dir,
+                            status: snap.status,
+                            exit_code: snap.exit_code.unwrap_or(0),
+                            summary: snap.summary,
+                            stdout: snap.stdout,
+                            truncated: snap.truncated,
+                            diff_patches: snap.diff_patches,
+                            duration_ms: snap.duration_ms,
+                            backgrounded: false,
+                            job_id: Some(snap.job_id),
+                        });
+                    Ok(serde_json::to_value(out)?)
+                } else {
+                    let message = snap
+                        .error
+                        .unwrap_or_else(|| format!("node.run_task '{task_id}' {}", snap.status));
+                    let (rpc_code, error_code) = if message.contains("timed out") {
+                        (-32008, "TASK_TIMEOUT")
+                    } else {
+                        (-32000, "NODE_TASK_FAILED")
+                    };
+                    Err(EdgeError::ComputeNodeRpc {
+                        rpc_code,
+                        error_code,
+                        message,
+                    })
+                }
             }
             Err(_) => {
-                cancel_token.cancel();
-                return Err(EdgeError::ComputeNodeRpc {
-                    rpc_code: -32008,
-                    error_code: "TASK_TIMEOUT",
-                    message: format!("node.run_task '{task_id}' timed out after {timeout_secs}s"),
-                });
+                let _ = self.node_jobs.mark_backgrounded(&task_id).await;
+                Ok(serde_json::to_value(NodeRunTaskOutput {
+                    task_id: task_id.clone(),
+                    harness,
+                    working_dir: canonical_dir.to_string_lossy().to_string(),
+                    status: "backgrounded".to_string(),
+                    exit_code: 0,
+                    summary: format!(
+                        "Task '{task_id}' exceeded {}s synchronous window and promoted to background job; poll via node.job_status",
+                        sync_wait.as_secs()
+                    ),
+                    stdout: String::new(),
+                    truncated: false,
+                    diff_patches: Vec::new(),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    backgrounded: true,
+                    job_id: Some(task_id),
+                })?)
             }
-        };
-
-        let (stdout, stdout_cut) =
-            truncate_node_task_output(&out.stdout, MAX_NODE_TASK_OUTPUT_BYTES);
-        let (summary, summary_cut) = truncate_node_task_output(&out.summary, 4096);
-        let (diffs, diffs_cut) =
-            truncate_node_task_diffs(out.diff_patches, MAX_NODE_TASK_DIFF_BYTES);
-        out.stdout = stdout;
-        out.summary = summary;
-        out.diff_patches = diffs;
-        out.truncated = out.truncated || stdout_cut || summary_cut || diffs_cut;
-        if out.duration_ms == 0 {
-            out.duration_ms = started.elapsed().as_millis() as u64;
         }
-        Ok(serde_json::to_value(out)?)
+    }
+
+    async fn handle_node_job_status(
+        &self,
+        params: &serde_json::Value,
+    ) -> EdgeResult<serde_json::Value> {
+        let parsed =
+            NodeJobStatusRequest::deserialize(params).map_err(|e| EdgeError::ComputeNodeRpc {
+                rpc_code: -32602,
+                error_code: "INVALID_PARAMS",
+                message: format!("invalid node.job_status params: {e}"),
+            })?;
+        let job_id = parsed.job_id.trim();
+        if job_id.is_empty() {
+            return Err(EdgeError::ComputeNodeRpc {
+                rpc_code: -32602,
+                error_code: "INVALID_PARAMS",
+                message: "node.job_status requires a non-empty job_id".to_string(),
+            });
+        }
+        let Some(snap) = self.node_jobs.get_job_status(job_id).await else {
+            return Err(EdgeError::ComputeNodeRpc {
+                rpc_code: -32004,
+                error_code: "JOB_NOT_FOUND",
+                message: format!("background job '{job_id}' not found"),
+            });
+        };
+        Ok(serde_json::to_value(snap)?)
+    }
+
+    async fn handle_node_job_cancel(
+        &self,
+        params: &serde_json::Value,
+    ) -> EdgeResult<serde_json::Value> {
+        let parsed =
+            NodeJobCancelRequest::deserialize(params).map_err(|e| EdgeError::ComputeNodeRpc {
+                rpc_code: -32602,
+                error_code: "INVALID_PARAMS",
+                message: format!("invalid node.job_cancel params: {e}"),
+            })?;
+        let job_id = parsed.job_id.trim();
+        if job_id.is_empty() {
+            return Err(EdgeError::ComputeNodeRpc {
+                rpc_code: -32602,
+                error_code: "INVALID_PARAMS",
+                message: "node.job_cancel requires a non-empty job_id".to_string(),
+            });
+        }
+        let Some(snap) = self
+            .node_jobs
+            .cancel_job(job_id, parsed.reason.as_deref())
+            .await
+        else {
+            return Err(EdgeError::ComputeNodeRpc {
+                rpc_code: -32004,
+                error_code: "JOB_NOT_FOUND",
+                message: format!("background job '{job_id}' not found"),
+            });
+        };
+        Ok(serde_json::to_value(snap)?)
     }
 
     async fn handle_run_cancel(&self, params: &serde_json::Value) -> EdgeResult<serde_json::Value> {
@@ -2640,6 +3091,7 @@ impl ComputeNodeClient {
             if token.is_empty() {
                 break;
             }
+            let mut fast_reconnect_after_pulse = false;
 
             *self.ws_state.write().await = "connecting".to_string();
             let mut req = ws_url
@@ -2812,12 +3264,35 @@ impl ComputeNodeClient {
                     let mut ping_ticker = tokio::time::interval(ping_interval);
                     ping_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                     let _ = ping_ticker.tick().await;
+                    let pulse_interval =
+                        Duration::from_millis(self.config.wall_clock_pulse_interval_ms.max(50));
+                    let jump_threshold =
+                        Duration::from_millis(self.config.wall_clock_jump_threshold_ms.max(100));
+                    let mut pulse_detector =
+                        WallClockPulseDetector::new(self.current_wall_time().await, jump_threshold);
+                    let mut pulse_ticker = tokio::time::interval(pulse_interval);
+                    pulse_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    let _ = pulse_ticker.tick().await;
                     let mut last_inbound_at = tokio::time::Instant::now();
 
                     loop {
                         tokio::select! {
                             _ = shutdown.cancelled() => break,
                             _ = conn_cancel.cancelled() => break,
+                            _ = pulse_ticker.tick() => {
+                                let wall_now = self.current_wall_time().await;
+                                if let Some(jump) = pulse_detector.check_at(wall_now, pulse_interval) {
+                                    let msg = format!(
+                                        "wall-clock Pulse detected {}s jump (sleep/wake); rebuilding Reverse WS immediately",
+                                        jump.delta_secs
+                                    );
+                                    warn!(%ws_url, delta_secs = jump.delta_secs, "sleep/wake Pulse triggered fast WS rebuild");
+                                    self.pulse_reconnect_count.fetch_add(1, Ordering::Relaxed);
+                                    *self.last_error.write().await = Some(msg);
+                                    fast_reconnect_after_pulse = true;
+                                    break;
+                                }
+                            }
                             _ = ping_ticker.tick() => {
                                 if last_inbound_at.elapsed() >= idle_timeout {
                                     let msg = format!(
@@ -2936,6 +3411,10 @@ impl ComputeNodeClient {
 
             if shutdown.is_cancelled() {
                 break;
+            }
+            if fast_reconnect_after_pulse {
+                attempt = 0;
+                continue;
             }
             attempt = attempt.saturating_add(1);
             *self.ws_state.write().await = "backoff".to_string();
@@ -3197,6 +3676,8 @@ async fn run_node_task_via_harness(
         truncated: false,
         diff_patches,
         duration_ms: started.elapsed().as_millis() as u64,
+        backgrounded: false,
+        job_id: None,
     })
 }
 
@@ -3713,6 +4194,8 @@ mod tests {
                             worktree_id: None,
                         }],
                         duration_ms: 42,
+                        backgrounded: false,
+                        job_id: None,
                     })
                 })
             }))
@@ -3736,5 +4219,245 @@ mod tests {
             MAX_NODE_TASK_OUTPUT_BYTES
         );
         assert_eq!(res["diff_patches"][0]["path"], "src/lib.rs");
+    }
+
+    #[test]
+    fn wall_clock_pulse_detector_catches_8h_sleep_jump_and_ignores_normal_5s_ticks() {
+        let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_750_000_000);
+        let interval = Duration::from_millis(DEFAULT_WALL_CLOCK_PULSE_INTERVAL_MS);
+        let threshold = Duration::from_millis(DEFAULT_WALL_CLOCK_JUMP_THRESHOLD_MS);
+        let mut detector = WallClockPulseDetector::new(base, threshold);
+
+        // Normal 5s tick -> no jump
+        assert_eq!(
+            detector.check_at(base + Duration::from_secs(5), interval),
+            None
+        );
+        // Slightly jittered 12s tick (< 5s + 10s) -> no jump
+        assert_eq!(
+            detector.check_at(base + Duration::from_secs(17), interval),
+            None
+        );
+        // 8-hour laptop sleep jump -> detected immediately!
+        let jump = detector
+            .check_at(base + Duration::from_secs(17 + 8 * 3600), interval)
+            .expect("8h wall-clock jump must trigger Pulse");
+        assert!(jump.forward);
+        assert_eq!(jump.delta_secs, 8 * 3600);
+    }
+
+    #[tokio::test]
+    async fn node_run_task_idempotency_background_promotion_survives_ws_and_3s_revoke_kills() {
+        let workspace = tempdir().unwrap();
+        let repo = workspace.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+
+        let mut cfg =
+            ComputeNodeConfig::default_for_server("http://127.0.0.1:8080", "desktop_local");
+        cfg.slug = "mac-bg-node".into();
+        let client = ComputeNodeClient::new(cfg, "tok-bg".into()).unwrap();
+        client
+            .set_allowed_roots(vec![workspace.path().to_path_buf()])
+            .await;
+        client
+            .set_local_capabilities(LocalCapabilities {
+                local_cli_agents: true,
+                local_model_bridge: false,
+                local_files: true,
+                browser_automation: false,
+            })
+            .await;
+
+        let invocations = Arc::new(AtomicU64::new(0));
+        let inv_clone = Arc::clone(&invocations);
+        client
+            .set_node_task_runner(Arc::new(move |input, dir, cancel| {
+                let count = inv_clone.fetch_add(1, Ordering::SeqCst) + 1;
+                Box::pin(async move {
+                    if input.task_prompt.contains("slow-bg") {
+                        tokio::select! {
+                            _ = cancel.cancelled() => {
+                                return Err(EdgeError::TaskExecutor {
+                                    code: "CANCELLED",
+                                    message: "cancelled".into(),
+                                });
+                            }
+                            _ = tokio::time::sleep(Duration::from_millis(120)) => {}
+                        }
+                    }
+                    Ok(NodeRunTaskOutput {
+                        task_id: input.task_id.unwrap_or_else(|| "t".into()),
+                        harness: input.harness.unwrap_or_else(|| "zeroclaw".into()),
+                        working_dir: dir.to_string_lossy().to_string(),
+                        status: "completed".to_string(),
+                        exit_code: 0,
+                        summary: format!("run #{count}"),
+                        stdout: format!("stdout #{count}"),
+                        truncated: false,
+                        diff_patches: vec![NodeRunTaskDiffPatch {
+                            path: "src/app.rs".to_string(),
+                            diff: "@@ -1 +1 @@\n-old\n+bg_new\n".to_string(),
+                            language: Some("rust".to_string()),
+                            worktree_id: None,
+                        }],
+                        duration_ms: 120,
+                        backgrounded: false,
+                        job_id: None,
+                    })
+                })
+            }))
+            .await;
+
+        // 1. Idempotent fast task: calling twice with same task_id only runs runner once.
+        let fast_frame = serde_json::to_string(&NodeRpcFrame::request(
+            serde_json::json!("f1"),
+            METHOD_NODE_RUN_TASK,
+            serde_json::json!({
+                "task_id": "idem-fast-1",
+                "task_prompt": "quick lint",
+                "working_dir": "repo",
+                "harness": "zeroclaw"
+            }),
+        ))
+        .unwrap();
+        let r1 = client.handle_raw_frame(&fast_frame).await.unwrap();
+        let r2 = client.handle_raw_frame(&fast_frame).await.unwrap();
+        assert_eq!(r1.result.as_ref().unwrap()["summary"], "run #1");
+        assert_eq!(r2.result.as_ref().unwrap()["summary"], "run #1");
+        assert_eq!(invocations.load(Ordering::SeqCst), 1);
+
+        // 2. Slow task exceeds sync window -> promotes to background Job, survives, returns DiffPatch via node.job_status.
+        let slow_frame = serde_json::to_string(&NodeRpcFrame::request(
+            serde_json::json!("s1"),
+            METHOD_NODE_RUN_TASK,
+            serde_json::json!({
+                "task_id": "bg-job-1",
+                "task_prompt": "slow-bg refactor",
+                "working_dir": "repo",
+                "harness": "zeroclaw",
+                "sync_wait_ms": 30
+            }),
+        ))
+        .unwrap();
+        let bg_resp = client.handle_raw_frame(&slow_frame).await.unwrap();
+        let bg_res = bg_resp.result.unwrap();
+        assert_eq!(bg_res["status"], "backgrounded");
+        assert_eq!(bg_res["backgrounded"], true);
+        assert_eq!(bg_res["job_id"], "bg-job-1");
+
+        // Wait for background job to finish, then poll node.job_status.
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        let status_frame = serde_json::to_string(&NodeRpcFrame::request(
+            serde_json::json!("st1"),
+            METHOD_NODE_JOB_STATUS,
+            serde_json::json!({ "job_id": "bg-job-1" }),
+        ))
+        .unwrap();
+        let st_resp = client.handle_raw_frame(&status_frame).await.unwrap();
+        let st_res = st_resp.result.unwrap();
+        assert_eq!(st_res["status"], "completed");
+        assert_eq!(st_res["diff_patches"][0]["path"], "src/app.rs");
+        assert!(
+            st_res["diff_patches"][0]["diff"]
+                .as_str()
+                .unwrap()
+                .contains("+bg_new")
+        );
+
+        // 3. Controlled mDNS broadcaster stays off when disabled & filters container bridges.
+        let disabled_cfg = LanMdnsBroadcastConfig::default();
+        assert!(
+            LanMdnsBroadcaster::start_if_enabled(&disabled_cfg)
+                .unwrap()
+                .is_none()
+        );
+        assert!(is_container_bridge_ipv4(Ipv4Addr::new(172, 17, 0, 1)));
+        assert!(is_container_bridge_ipv4(Ipv4Addr::new(169, 254, 1, 2)));
+        assert!(!is_container_bridge_ipv4(Ipv4Addr::new(192, 168, 1, 42)));
+        let props = build_mdns_txt_properties(&LanMdnsBroadcastConfig {
+            enabled: true,
+            node_slug: "Mac Studio".to_string(),
+            spki_pin: Some("sha256/TESTPIN".to_string()),
+            ..LanMdnsBroadcastConfig::default()
+        });
+        assert_eq!(props.get("slug").map(String::as_str), Some("mac-studio"));
+        assert_eq!(
+            props.get("spki").map(String::as_str),
+            Some("sha256/TESTPIN")
+        );
+    }
+
+    #[tokio::test]
+    async fn wall_clock_8h_sleep_jump_rebuilds_reverse_ws_within_10s() {
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::accept_async;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let conn_count = Arc::new(AtomicU64::new(0));
+        let conn_count_srv = Arc::clone(&conn_count);
+
+        let srv_handle = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let c = Arc::clone(&conn_count_srv);
+                tokio::spawn(async move {
+                    if let Ok(mut ws) = accept_async(stream).await {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        while let Some(Ok(msg)) = ws.next().await {
+                            if msg.is_close() {
+                                break;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let mut cfg =
+            ComputeNodeConfig::default_for_server(format!("http://{addr}"), "desktop_local");
+        cfg.slug = "mac-pulse-test".into();
+        cfg.allow_insecure_remote_ws = true;
+        cfg.wall_clock_pulse_interval_ms = 60;
+        cfg.wall_clock_jump_threshold_ms = 500;
+        cfg.ws_idle_timeout_ms = 60_000;
+        let client = ComputeNodeClient::new(cfg, "tok-pulse".into()).unwrap();
+
+        let wall_secs = Arc::new(AtomicU64::new(1_750_000_000));
+        let wall_secs_reader = Arc::clone(&wall_secs);
+        client
+            .set_wall_clock_source(Arc::new(move || {
+                SystemTime::UNIX_EPOCH
+                    + Duration::from_secs(wall_secs_reader.load(Ordering::SeqCst))
+            }))
+            .await;
+
+        let shutdown = CancellationToken::new();
+        let ws_task = tokio::spawn(Arc::clone(&client).run_ws_loop(shutdown.clone()));
+
+        // Wait for initial WS connection
+        let wait_start = std::time::Instant::now();
+        while conn_count.load(Ordering::SeqCst) < 1 && wait_start.elapsed() < Duration::from_secs(3)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(conn_count.load(Ordering::SeqCst), 1);
+
+        // Simulate 8-hour laptop sleep jump on wall clock -> must rebuild WS well under 10s
+        let jump_start = std::time::Instant::now();
+        wall_secs.fetch_add(8 * 3600, Ordering::SeqCst);
+        while conn_count.load(Ordering::SeqCst) < 2 && jump_start.elapsed() < Duration::from_secs(5)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            conn_count.load(Ordering::SeqCst) >= 2,
+            "expected WS reconnect after 8h wall-clock Pulse jump"
+        );
+        assert!(client.pulse_reconnect_count() >= 1);
+        assert!(jump_start.elapsed() < Duration::from_secs(10));
+
+        shutdown.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(2), ws_task).await;
+        srv_handle.abort();
     }
 }
