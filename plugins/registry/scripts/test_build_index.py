@@ -1063,12 +1063,38 @@ class BuildIndexTest(unittest.TestCase):
                 [],
             )
 
-        # Forbidden SSRF/local/metadata egress domains must be rejected.
-        for bad_dom in ("metadata.google.internal", "metadata.goog", "foo.localhost", "*.localhost", "169.254.169.254", "*.com"):
+        # Forbidden SSRF/local/metadata/non-standard IP literal egress domains must be rejected.
+        for bad_dom in (
+            "metadata.google.internal",
+            "metadata.goog",
+            "foo.localhost",
+            "*.localhost",
+            "svc.local",
+            "db.internal",
+            "home.arpa",
+            "printer.home.arpa",
+            "169.254.169.254",
+            "1.1.1.1",
+            "0177.0.0.1",
+            "0x7f.0.0.1",
+            "127.1",
+            "169.254.43518",
+            "0x7f.0x0.0x0.0x1",
+            "127.0x1",
+            "2130706433",
+            "*.com",
+        ):
             bad = copy.deepcopy(base)
             bad["egressDomains"] = [bad_dom]
             errs = build_index.validate_entry(bad, "plugin", bad["slug"], "entries/plugins/ext-office-refinery-pro.json")
             self.assertTrue(errs, f"expected egress domain {bad_dom!r} to be rejected")
+
+        # Valid FQDNs, scoped subdomain wildcards, and punycode TLDs must be accepted.
+        for good_dom in ("api.example.com", "*.atlassian.net", "example.xn--fiqs8s"):
+            good = copy.deepcopy(base)
+            good["egressDomains"] = [good_dom]
+            errs = build_index.validate_entry(good, "plugin", good["slug"], "entries/plugins/ext-office-refinery-pro.json")
+            self.assertEqual(errs, [], f"expected egress domain {good_dom!r} to be accepted")
 
     def test_26_source_to_registry_consistency_detects_missing_id_and_egress_drift(self) -> None:
         doc = build_index.build_index_document(REPO_ROOT)

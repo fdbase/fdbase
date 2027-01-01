@@ -89,6 +89,10 @@ jobs:
           else
             VERSION="${INPUT_VERSION:-${CARGO_VER}}"
             VERSION="${VERSION#v}"
+            if [[ "${VERSION}" != "${CARGO_VER}" ]]; then
+              echo "ERROR: workflow_dispatch inputs.version (${VERSION}) does not match server/Cargo.toml version (${CARGO_VER})" >&2
+              exit 1
+            fi
             PUBLISH="${INPUT_PUBLISH:-true}"
           fi
 
@@ -251,12 +255,13 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           CHANNEL: ${{ needs.prepare.outputs.channel }}
           PUBLISH: ${{ needs.prepare.outputs.publish }}
-          R2_PUBLIC_URL: ${{ vars.CF_R2_PUBLIC_URL || 'https://releases.fdbase.com' }}
+          R2_PUBLIC_URL: ${{ vars.CF_R2_PUBLIC_URL || 'https://fdbase.com/releases' }}
           FDBASE_RELEASE_ED25519_KEY: ${{ secrets.FDBASE_RELEASE_ED25519_KEY }}
           FDBASE_RELEASE_ED25519_PUB: ${{ vars.FDBASE_RELEASE_ED25519_PUB || '' }}
           FDBASE_RELEASE_SEQ: ${{ github.run_number }}
         run: |
           set -euo pipefail
+          trap 'rm -rf dist/keys' EXIT
           UPDATER="dist/release/fdbase-updater-bin-linux-amd64"
           chmod 0755 "${UPDATER}"
 
@@ -369,6 +374,8 @@ jobs:
           ALLOW_SKIP_R2: ${{ inputs.allow_skip_r2 || vars.ALLOW_SKIP_R2_PUBLISH || 'false' }}
           AWS_ACCESS_KEY_ID: ${{ secrets.CF_R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CF_R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REGION: auto
           CF_R2_ENDPOINT: ${{ secrets.CF_R2_ENDPOINT }}
           CF_R2_BUCKET: ${{ vars.CF_R2_BUCKET || 'fdbase-releases' }}
         run: |
@@ -385,25 +392,67 @@ jobs:
             exit 1
           fi
 
+          VERIFY_DIR="$(mktemp -d)"
+          trap 'rm -rf "${VERIFY_DIR}"' EXIT
+
+          # Step 0: Anti-rollback guard — enforce new_seq > current_seq against the live R2 manifest.json
+          # before uploading versioned artifacts or updating manifest pointers.
+          HEAD_ERR_FILE="${VERIFY_DIR}/head.err"
+          if aws s3api head-object \
+            --bucket "${CF_R2_BUCKET}" \
+            --key "manifest.json" \
+            --endpoint-url "${CF_R2_ENDPOINT}" \
+            --region auto >/dev/null 2>"${HEAD_ERR_FILE}"; then
+            aws s3 cp "s3://${CF_R2_BUCKET}/manifest.json" "${VERIFY_DIR}/current-manifest.json" \
+              --endpoint-url "${CF_R2_ENDPOINT}" \
+              --region auto
+            python3 - "${VERIFY_DIR}/current-manifest.json" "dist/manifest/manifest.json" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          current = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          proposed = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
+          current_seq = current.get("seq")
+          new_seq = proposed.get("seq")
+          if not isinstance(current_seq, int) or isinstance(current_seq, bool):
+              sys.exit(f"ERROR: current R2 manifest.json has invalid seq: {current_seq!r}")
+          if not isinstance(new_seq, int) or isinstance(new_seq, bool):
+              sys.exit(f"ERROR: proposed manifest.json has invalid seq: {new_seq!r}")
+          if new_seq <= current_seq:
+              sys.exit(
+                  f"ERROR: anti-rollback guard failed: new_seq ({new_seq}) must be strictly greater than current_seq ({current_seq})"
+              )
+          print(f"Verified monotonic manifest sequence: {new_seq} > {current_seq}")
+          PY
+          elif grep -Eiq '(404|Not Found|NoSuchKey)' "${HEAD_ERR_FILE}"; then
+            echo "No existing manifest.json in R2 (initial publish); skipping current_seq comparison."
+          else
+            echo "ERROR: failed to query existing R2 manifest.json for anti-rollback check:" >&2
+            cat "${HEAD_ERR_FILE}" >&2
+            exit 1
+          fi
+
           # Step 1: Upload immutable versioned artifacts to v<ver>/* FIRST.
           for f in dist/release/fdbase-v"${VERSION}"-*.tar.gz dist/release/fdbase-v"${VERSION}"-*.tar.gz.sha256 dist/release/SHA256SUMS dist/release/install.sh; do
             [[ -f "${f}" ]] || continue
             base="$(basename "${f}")"
             aws s3 cp "${f}" "s3://${CF_R2_BUCKET}/v${VERSION}/${base}" \
               --endpoint-url "${CF_R2_ENDPOINT}" \
+              --region auto \
               --cache-control "public, max-age=31536000, immutable"
           done
 
           # Step 2: Re-fetch uploaded v<ver>/* from R2 and strictly verify every SHA-256 checksum
           # BEFORE touching manifest.json (prevents dangling or corrupted release pointers).
-          VERIFY_DIR="$(mktemp -d)"
-          trap 'rm -rf "${VERIFY_DIR}"' EXIT
           for f in dist/release/fdbase-v"${VERSION}"-*.tar.gz; do
             base="$(basename "${f}")"
             aws s3 cp "s3://${CF_R2_BUCKET}/v${VERSION}/${base}" "${VERIFY_DIR}/${base}" \
-              --endpoint-url "${CF_R2_ENDPOINT}"
+              --endpoint-url "${CF_R2_ENDPOINT}" \
+              --region auto
             aws s3 cp "s3://${CF_R2_BUCKET}/v${VERSION}/${base}.sha256" "${VERIFY_DIR}/${base}.sha256" \
-              --endpoint-url "${CF_R2_ENDPOINT}"
+              --endpoint-url "${CF_R2_ENDPOINT}" \
+              --region auto
             expected_local="$(awk '{print tolower($1); exit}' "${f}.sha256")"
             expected_remote="$(awk '{print tolower($1); exit}' "${VERIFY_DIR}/${base}.sha256")"
             actual_remote="$(sha256sum "${VERIFY_DIR}/${base}" | awk '{print tolower($1)}')"
@@ -418,14 +467,17 @@ jobs:
           # so one-line installs resolve at /install.sh and clients never observe a manifest without its matching .sig.
           aws s3 cp dist/release/install.sh "s3://${CF_R2_BUCKET}/install.sh" \
             --endpoint-url "${CF_R2_ENDPOINT}" \
+            --region auto \
             --content-type "text/x-shellscript; charset=utf-8" \
             --cache-control "public, max-age=300"
           aws s3 cp dist/manifest/manifest.json.sig "s3://${CF_R2_BUCKET}/manifest.json.sig" \
             --endpoint-url "${CF_R2_ENDPOINT}" \
+            --region auto \
             --content-type "text/plain; charset=utf-8" \
             --cache-control "public, max-age=300, stale-while-revalidate=86400"
           aws s3 cp dist/manifest/manifest.json "s3://${CF_R2_BUCKET}/manifest.json" \
             --endpoint-url "${CF_R2_ENDPOINT}" \
+            --region auto \
             --content-type "application/json; charset=utf-8" \
             --cache-control "public, max-age=300, stale-while-revalidate=86400"
 

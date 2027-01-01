@@ -69,6 +69,30 @@
       "label": "Generic Webhook Endpoint URL",
       "required": false,
       "description": "Optional generic webhook target URL for custom IM bridges."
+    },
+    {
+      "key": "GENERIC_WEBHOOK_HEADER_VALUE",
+      "label": "Generic Webhook Auth Header Value",
+      "required": false,
+      "description": "Optional secret header value injected only at outbound webhook dispatch time."
+    },
+    {
+      "key": "TELEGRAM_WEBHOOK_SECRET_TOKEN",
+      "label": "Telegram Webhook Secret Token",
+      "required": false,
+      "description": "Secret token verified against X-Telegram-Bot-Api-Secret-Token on /im/callback/telegram."
+    },
+    {
+      "key": "SLACK_SIGNING_SECRET",
+      "label": "Slack Signing Secret",
+      "required": false,
+      "description": "Slack app signing secret verified via HMAC-SHA256 on /im/callback/slack."
+    },
+    {
+      "key": "GENERIC_CALLBACK_SIGNING_SECRET",
+      "label": "Generic Callback HMAC Secret",
+      "required": false,
+      "description": "Shared HMAC-SHA256 secret verified on /im/callback/generic."
     }
   ],
   "events": {

@@ -3,11 +3,11 @@
 # FDBase Rust Installer — Atomic, SHA-256 Verified, Non-Disruptive Upgrade
 # ==============================================================================
 # Usage:
-#   curl -fsSL https://releases.fdbase.com/install.sh | bash
+#   curl -fsSL https://fdbase.com/releases/install.sh | bash
 #   ./deploy/install.sh [options]
 #
 # Options:
-#   --base-url <url>   Release mirror base URL (default: https://releases.fdbase.com)
+#   --base-url <url>   Release mirror base URL (default: https://fdbase.com/releases)
 #   --version <ver>    Release SemVer to install (default: 1.0.0)
 #   --bin-dir <dir>    Target binary directory (default: /usr/local/bin as root, else ~/.local/bin)
 #   --no-service       Skip systemd / launchd reload after binary replacement
@@ -20,7 +20,7 @@
 set -euo pipefail
 
 DEFAULT_VERSION="1.0.0"
-BASE_URL="${FDBASE_BASE_URL:-https://releases.fdbase.com}"
+BASE_URL="${FDBASE_BASE_URL:-https://fdbase.com/releases}"
 VERSION="${FDBASE_VERSION:-${DEFAULT_VERSION}}"
 BIN_DIR="${FDBASE_BIN_DIR:-}"
 NO_SERVICE="${FDBASE_NO_SERVICE:-0}"

@@ -24,7 +24,7 @@ Per [ADR-0002](../docs/adr/0002-unified-workspace-and-plugin-constitution.md) (Â
    - Incoming `rpc.cancel` MUST cancel the matching in-flight task via its `CancellationToken`.
 4. **Manifest v2 Security Invariants (`fdbase.ext/v2`)**:
    - Reject wildcard event subscriptions (`*`) and event depth > 3.
-   - Reject wildcard/IP/localhost/internal/metadata `egress_domains`.
+   - Reject blanket/TLD wildcards (`*`, `*.*`, `*.com`), all raw/non-standard IP literals (standard IPv4/IPv6, octal, hex, shorthand), and localhost/local/internal/metadata `egress_domains` (only valid FQDNs and scoped `*.example.com` subdomain wildcards with alphabetic/punycode TLDs are permitted).
    - Reject duplicate `vault_secrets` keys and invalid/traversal `public_routes`.
    - Enforce bounded `resource_quota` limits.
 

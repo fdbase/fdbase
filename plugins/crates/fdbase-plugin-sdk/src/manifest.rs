@@ -3,7 +3,7 @@
 //! Aligned 100% with `fdbase`'s `fdbase_ext::manifest` SSOT.
 
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
@@ -541,6 +541,10 @@ fn validate_egress_domain(raw: &str) -> Result<(), SdkError> {
         || host.ends_with(".local")
         || host.ends_with(".internal")
         || host == "metadata.google.internal"
+        || host == "metadata.goog"
+        || host == "instance-data"
+        || host == "home.arpa"
+        || host.ends_with(".home.arpa")
     {
         return Err(SdkError::InvalidManifest(format!(
             "egress domain '{raw}' targets forbidden internal or local host"
@@ -548,13 +552,10 @@ fn validate_egress_domain(raw: &str) -> Result<(), SdkError> {
     }
 
     let ip_candidate = host.trim_start_matches('[').trim_end_matches(']');
-    if let Ok(ip) = IpAddr::from_str(ip_candidate) {
-        if is_forbidden_ip(ip) {
-            return Err(SdkError::InvalidManifest(format!(
-                "egress domain '{raw}' targets forbidden private, loopback, IMDS, or NAT64 IP"
-            )));
-        }
-        return Ok(());
+    if IpAddr::from_str(ip_candidate).is_ok() {
+        return Err(SdkError::InvalidManifest(format!(
+            "egress domain '{raw}' must be a DNS hostname; raw IP literals are forbidden"
+        )));
     }
 
     if host.contains(':') || host.len() > 253 {
@@ -569,7 +570,7 @@ fn validate_egress_domain(raw: &str) -> Result<(), SdkError> {
             "invalid egress domain '{raw}': must be a fully qualified domain"
         )));
     }
-    for label in labels {
+    for label in &labels {
         let bytes = label.as_bytes();
         if bytes.is_empty()
             || bytes.len() > 63
@@ -585,53 +586,30 @@ fn validate_egress_domain(raw: &str) -> Result<(), SdkError> {
         }
     }
 
+    if let Some(tld) = labels.last()
+        && !is_valid_dns_tld(tld)
+    {
+        return Err(SdkError::InvalidManifest(format!(
+            "invalid egress domain '{raw}': TLD must be alphabetic or punycode and non-standard IP literals are forbidden"
+        )));
+    }
+
     Ok(())
 }
 
-fn is_forbidden_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_forbidden_ipv4(v4),
-        IpAddr::V6(v6) => is_forbidden_ipv6(v6),
+/// Validates that a DNS TLD is either an ASCII alphabetic label (`>= 2` letters) or a valid IDN
+/// punycode label (`xn--...`). This prevents non-standard `inet_aton` / WHATWG numeric, octal,
+/// hex, and shorthand IP literals (`0177.0.0.1`, `0x7f.0.0.1`, `127.1`, `169.254.43518`,
+/// `0x7f.0x0.0x0.0x1`, `127.0x1`) from bypassing IP literal rejection.
+fn is_valid_dns_tld(tld: &str) -> bool {
+    let bytes = tld.as_bytes();
+    if bytes.len() < 2 {
+        return false;
     }
-}
-
-fn is_forbidden_ipv4(ip: Ipv4Addr) -> bool {
-    let octets = ip.octets();
-    let is_cgnat = octets[0] == 100 && (64..=127).contains(&octets[1]);
-    let is_current_net = octets[0] == 0;
-    ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_unspecified()
-        || ip.is_broadcast()
-        || ip.is_multicast()
-        || ip.is_documentation()
-        || is_cgnat
-        || is_current_net
-}
-
-fn is_forbidden_ipv6(ip: Ipv6Addr) -> bool {
-    if let Some(v4) = ip.to_ipv4_mapped() {
-        return is_forbidden_ipv4(v4);
+    if bytes.iter().all(u8::is_ascii_lowercase) {
+        return true;
     }
-    let segs = ip.segments();
-    let is_unique_local = (segs[0] & 0xfe00) == 0xfc00;
-    let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
-    // RFC 6052 well-known NAT64 prefix `64:ff9b::/96` and RFC 8215 local-use `64:ff9b:1::/48`
-    let is_nat64_well_known = segs[0] == 0x0064
-        && segs[1] == 0xff9b
-        && segs[2] == 0
-        && segs[3] == 0
-        && segs[4] == 0
-        && segs[5] == 0;
-    let is_nat64_local = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001;
-    ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || is_unique_local
-        || is_link_local
-        || is_nat64_well_known
-        || is_nat64_local
+    tld.starts_with("xn--") && bytes.len() > 4
 }
 
 fn validate_vault_secrets(secrets: &[VaultSecretDecl]) -> Result<(), SdkError> {
@@ -890,12 +868,26 @@ mod tests {
             "svc.local",
             "db.internal",
             "metadata.google.internal",
+            "metadata.goog",
+            "instance-data",
+            "home.arpa",
+            "printer.home.arpa",
             "127.0.0.1",
             "10.0.0.1",
             "172.16.0.5",
             "192.168.1.10",
             "169.254.169.254",
+            "1.1.1.1",
+            "8.8.8.8",
+            "0177.0.0.1",
+            "0x7f.0.0.1",
+            "127.1",
+            "169.254.43518",
+            "0x7f.0x0.0x0.0x1",
+            "127.0x1",
+            "2130706433",
             "::1",
+            "[::1]",
             "fc00::1",
             "fe80::1",
             "64:ff9b::169.254.169.254",
@@ -914,7 +906,7 @@ mod tests {
         m.permissions.egress_domains = vec![
             "open.feishu.cn".to_string(),
             "*.github.com".to_string(),
-            "1.1.1.1".to_string(),
+            "example.xn--fiqs8s".to_string(),
         ];
         assert!(m.validate().is_ok());
     }

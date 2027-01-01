@@ -137,7 +137,6 @@ pub fn validate_callback_token(raw: &str) -> Result<String, CardError> {
 }
 
 /// Constant-time byte-slice equality check.
-#[cfg(test)]
 #[must_use]
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {

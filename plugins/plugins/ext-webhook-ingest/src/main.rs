@@ -260,11 +260,45 @@ fn extract_webhook_source(path: &str) -> Option<&str> {
     Some(rest)
 }
 
+trait HostIngestForwarder: Send + Sync {
+    fn forward_webhook_ingested(
+        &self,
+        event_value: Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, SdkError>> + Send + '_>>;
+}
+
+impl HostIngestForwarder for WireHandle {
+    fn forward_webhook_ingested(
+        &self,
+        event_value: Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, SdkError>> + Send + '_>>
+    {
+        Box::pin(async move { self.call_host("webhook.ingested", event_value, None).await })
+    }
+}
+
 async fn handle_http_request(
     req: WireHttpInvokeParams,
     verifier: Arc<WebhookVerifier>,
     routing: Arc<SourceRoutingTable>,
     wire_handle: Option<WireHandle>,
+    now_secs: i64,
+) -> WireHttpInvokeResult {
+    handle_http_request_with_forwarder(
+        req,
+        verifier,
+        routing,
+        wire_handle.as_ref().map(|h| h as &dyn HostIngestForwarder),
+        now_secs,
+    )
+    .await
+}
+
+async fn handle_http_request_with_forwarder(
+    req: WireHttpInvokeParams,
+    verifier: Arc<WebhookVerifier>,
+    routing: Arc<SourceRoutingTable>,
+    forwarder: Option<&dyn HostIngestForwarder>,
     now_secs: i64,
 ) -> WireHttpInvokeResult {
     if req.path == "/healthz" {
@@ -377,22 +411,48 @@ async fn handle_http_request(
     };
 
     let mut forwarded = false;
-    if let Some(handle) = wire_handle
-        && let Ok(event_value) = serde_json::to_value(&transformed)
-    {
-        match handle
-            .call_host("webhook.ingested", event_value, None)
-            .await
-        {
+    if let Some(forwarder) = forwarder {
+        let event_value = match serde_json::to_value(&transformed) {
+            Ok(v) => v,
+            Err(err) => {
+                verifier.release_delivery_id(&verified.delivery_id).await;
+                return json_http_response(
+                    500,
+                    json!({
+                        "accepted": false,
+                        "forwarded": false,
+                        "source": transformed.source,
+                        "delivery_id": transformed.delivery_id,
+                        "error": format!("serialize transformed webhook event: {err}"),
+                    }),
+                );
+            }
+        };
+        match forwarder.forward_webhook_ingested(event_value).await {
             Ok(_) => {
                 forwarded = true;
             }
             Err(err) => {
+                verifier.release_delivery_id(&verified.delivery_id).await;
                 tracing::warn!(
                     source,
                     delivery_id = %verified.delivery_id,
                     error = %err,
-                    "webhook verified and transformed, but host webhook.ingested RPC failed"
+                    "host webhook.ingested RPC failed; rolled back replay guard for upstream retry"
+                );
+                let status = match &err {
+                    SdkError::Transport(_) | SdkError::Timeout(_) | SdkError::Cancelled => 503,
+                    _ => 502,
+                };
+                return json_http_response(
+                    status,
+                    json!({
+                        "accepted": false,
+                        "forwarded": false,
+                        "source": transformed.source,
+                        "delivery_id": transformed.delivery_id,
+                        "error": format!("host webhook.ingested RPC failed: {err}"),
+                    }),
                 );
             }
         }
@@ -828,6 +888,142 @@ mod tests {
         assert!(!disconnected.ok);
         assert_eq!(disconnected.result_json["dispatched"], json!(false));
         assert_eq!(disconnected.result_json["workflow_id"], json!("wf_sync"));
+        Ok(())
+    }
+
+    struct FlakyHostForwarder {
+        attempts: std::sync::atomic::AtomicUsize,
+    }
+
+    impl HostIngestForwarder for FlakyHostForwarder {
+        fn forward_webhook_ingested(
+            &self,
+            _event_value: Value,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, SdkError>> + Send + '_>>
+        {
+            let attempt = self
+                .attempts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move {
+                match attempt {
+                    0 => Err(SdkError::Transport("transient wire disconnect".into())),
+                    1 => Err(SdkError::Rpc {
+                        code: -32000,
+                        message: "host ingest temporarily unavailable".into(),
+                    }),
+                    _ => Ok(json!({ "ok": true })),
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn http_ingest_rolls_back_replay_guard_on_host_failure_and_accepts_retry()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let secret = b"retry-test-secret";
+        let verifier = Arc::new(WebhookVerifier::new(secret.to_vec()));
+        let routing = Arc::new(SourceRoutingTable::default());
+        let now = 1_750_000_000;
+        let body = r#"{"event":"order.paid","id":"ord_99"}"#;
+        let sig = compute_signature(secret, now, body.as_bytes())?;
+
+        let mut headers = HashMap::new();
+        headers.insert("X-FDBase-Signature".to_string(), sig);
+        headers.insert("X-FDBase-Timestamp".to_string(), now.to_string());
+        headers.insert(
+            "X-FDBase-Delivery-Id".to_string(),
+            "deliv-retry-1".to_string(),
+        );
+
+        let req = WireHttpInvokeParams {
+            method: "POST".to_string(),
+            path: "/webhook/ingest/billing".to_string(),
+            query: HashMap::new(),
+            headers,
+            body: Some(body.to_string()),
+        };
+
+        let forwarder = FlakyHostForwarder {
+            attempts: std::sync::atomic::AtomicUsize::new(0),
+        };
+
+        // Attempt 1: transport error -> 503 with accepted=false and ReplayGuard rolled back.
+        let r1 = handle_http_request_with_forwarder(
+            req.clone(),
+            Arc::clone(&verifier),
+            Arc::clone(&routing),
+            Some(&forwarder),
+            now,
+        )
+        .await;
+        assert_eq!(r1.status, 503);
+        let j1: Value = serde_json::from_str(&r1.body)?;
+        assert_eq!(j1["accepted"], json!(false));
+        assert_eq!(j1["forwarded"], json!(false));
+        assert_eq!(verifier.replay_cache_len().await, 0);
+
+        // Attempt 2: RPC error on same delivery_id -> 502 (NOT 409) and rolled back again.
+        let r2 = handle_http_request_with_forwarder(
+            req.clone(),
+            Arc::clone(&verifier),
+            Arc::clone(&routing),
+            Some(&forwarder),
+            now,
+        )
+        .await;
+        assert_eq!(r2.status, 502);
+        let j2: Value = serde_json::from_str(&r2.body)?;
+        assert_eq!(j2["accepted"], json!(false));
+        assert_eq!(j2["forwarded"], json!(false));
+        assert_eq!(verifier.replay_cache_len().await, 0);
+
+        // Attempt 3: host recovers -> retry with identical delivery_id succeeds with 202.
+        let r3 = handle_http_request_with_forwarder(
+            req.clone(),
+            Arc::clone(&verifier),
+            Arc::clone(&routing),
+            Some(&forwarder),
+            now + 1,
+        )
+        .await;
+        assert_eq!(r3.status, 202);
+        let j3: Value = serde_json::from_str(&r3.body)?;
+        assert_eq!(j3["accepted"], json!(true));
+        assert_eq!(j3["forwarded"], json!(true));
+        assert_eq!(verifier.replay_cache_len().await, 1);
+
+        // Attempt 4: replay after confirmed host delivery MUST be blocked with 409 Conflict.
+        let r4 = handle_http_request_with_forwarder(
+            req.clone(),
+            Arc::clone(&verifier),
+            Arc::clone(&routing),
+            Some(&forwarder),
+            now + 2,
+        )
+        .await;
+        assert_eq!(r4.status, 409);
+
+        // Also verify real disconnected WireHandle fails with 503 and leaves replay cache clean.
+        let verifier2 = Arc::new(WebhookVerifier::new(secret.to_vec()));
+        let client = WireClient::builder(WireClientConfig::new(
+            "ws://127.0.0.1:9999/api/v1/ext/wire/ws",
+            "tok",
+            PLUGIN_ID,
+            PLUGIN_VERSION,
+        ))
+        .build()?;
+        let r_wire = handle_http_request(
+            req,
+            Arc::clone(&verifier2),
+            Arc::clone(&routing),
+            Some(client.handle()),
+            now,
+        )
+        .await;
+        assert_eq!(r_wire.status, 503);
+        let j_wire: Value = serde_json::from_str(&r_wire.body)?;
+        assert_eq!(j_wire["accepted"], json!(false));
+        assert_eq!(verifier2.replay_cache_len().await, 0);
         Ok(())
     }
 }

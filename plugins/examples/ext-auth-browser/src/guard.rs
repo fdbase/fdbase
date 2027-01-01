@@ -1,6 +1,6 @@
 //! Strict URL scheme, SSRF, and domain allowlist guardrail for `ext-auth-browser`.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 use std::str::FromStr;
 
 use thiserror::Error;
@@ -190,22 +190,25 @@ fn validate_host_safety(host: &str) -> Result<(), GuardError> {
         || host.ends_with(".local")
         || host.ends_with(".internal")
         || host == "metadata.google.internal"
+        || host == "metadata.goog"
+        || host == "instance-data"
+        || host == "home.arpa"
+        || host.ends_with(".home.arpa")
     {
         return Err(GuardError::ForbiddenHost(host.to_string()));
     }
 
-    if let Ok(ip) = IpAddr::from_str(host) {
-        if is_forbidden_ip(ip) {
-            return Err(GuardError::ForbiddenHost(host.to_string()));
-        }
-        return Ok(());
-    }
-
-    if host.len() > 253 || !host.contains('.') {
+    let ip_candidate = host.trim_start_matches('[').trim_end_matches(']');
+    if IpAddr::from_str(ip_candidate).is_ok() {
         return Err(GuardError::ForbiddenHost(host.to_string()));
     }
 
-    for label in host.split('.') {
+    if host.contains(':') || host.len() > 253 || !host.contains('.') {
+        return Err(GuardError::ForbiddenHost(host.to_string()));
+    }
+
+    let labels: Vec<&str> = host.split('.').collect();
+    for label in &labels {
         let bytes = label.as_bytes();
         if bytes.is_empty()
             || bytes.len() > 63
@@ -222,43 +225,30 @@ fn validate_host_safety(host: &str) -> Result<(), GuardError> {
         }
     }
 
+    if let Some(tld) = labels.last()
+        && !is_valid_dns_tld(tld)
+    {
+        return Err(GuardError::ForbiddenHost(host.to_string()));
+    }
+
     Ok(())
 }
 
-fn is_forbidden_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_forbidden_ipv4(v4),
-        IpAddr::V6(v6) => is_forbidden_ipv6(v6),
+fn is_valid_dns_tld(tld: &str) -> bool {
+    let bytes = tld.as_bytes();
+    if bytes.len() < 2 {
+        return false;
     }
-}
-
-fn is_forbidden_ipv4(ip: Ipv4Addr) -> bool {
-    let octets = ip.octets();
-    let is_cgnat = octets[0] == 100 && (64..=127).contains(&octets[1]);
-    let is_current_net = octets[0] == 0;
-    ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_unspecified()
-        || ip.is_broadcast()
-        || ip.is_multicast()
-        || ip.is_documentation()
-        || is_cgnat
-        || is_current_net
-}
-
-fn is_forbidden_ipv6(ip: Ipv6Addr) -> bool {
-    if let Some(v4) = ip.to_ipv4_mapped() {
-        return is_forbidden_ipv4(v4);
+    if bytes.iter().all(u8::is_ascii_lowercase) {
+        return true;
     }
-    let segs = ip.segments();
-    let is_unique_local = (segs[0] & 0xfe00) == 0xfc00;
-    let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
-    ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || is_unique_local || is_link_local
+    tld.starts_with("xn--") && bytes.len() > 4
 }
 
 #[cfg(test)]
 mod tests {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
     use super::*;
 
     fn mk_url(scheme: &str, host: &str, path: &str) -> String {
@@ -302,6 +292,13 @@ mod tests {
             mk_url("http", &format!("{loopback}:9222"), "/json"),
             mk_url("http", &imds, "/latest/meta-data/"),
             mk_url("http", &v6_loop, "/"),
+            mk_url("http", "0177.0.0.1", "/admin"),
+            mk_url("http", "0x7f.0.0.1", "/admin"),
+            mk_url("http", "127.1", "/admin"),
+            mk_url("http", "169.254.43518", "/latest/meta-data/"),
+            mk_url("http", "0x7f.0x0.0x0.0x1", "/admin"),
+            mk_url("http", "127.0x1", "/admin"),
+            mk_url("http", "1.1.1.1", "/"),
             mk_url("https", "user:pass@github.com", "/"),
         ] {
             assert!(
@@ -317,6 +314,14 @@ mod tests {
             "*.com",
             "localhost",
             loopback.as_str(),
+            "1.1.1.1",
+            "0177.0.0.1",
+            "0x7f.0.0.1",
+            "127.1",
+            "169.254.43518",
+            "0x7f.0x0.0x0.0x1",
+            "127.0x1",
+            "2130706433",
             scheme_entry.as_str(),
         ] {
             assert!(

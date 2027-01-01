@@ -161,6 +161,14 @@ impl ReplayGuard {
         Ok(())
     }
 
+    /// Removes a previously recorded `delivery_id` so upstream retries are not rejected with
+    /// `409 Conflict` when downstream host delivery fails transiently.
+    pub async fn release(&self, delivery_id: &str) {
+        let mut state = self.state.lock().await;
+        state.entries.remove(delivery_id);
+        state.order.retain(|(id, _)| id != delivery_id);
+    }
+
     /// Returns the current number of active entries tracked in the replay cache.
     pub async fn len(&self) -> usize {
         self.state.lock().await.entries.len()
@@ -210,6 +218,11 @@ impl WebhookVerifier {
     /// Returns current active replay-cache entry count for health diagnostics.
     pub async fn replay_cache_len(&self) -> usize {
         self.replay_guard.len().await
+    }
+
+    /// Rolls back a recorded `delivery_id` after transient host RPC failure so retries succeed.
+    pub async fn release_delivery_id(&self, delivery_id: &str) {
+        self.replay_guard.release(delivery_id).await;
     }
 
     /// Verifies an inbound webhook request in fail-closed order:

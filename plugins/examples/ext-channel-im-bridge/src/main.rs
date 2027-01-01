@@ -15,8 +15,10 @@ use fdbase_plugin_sdk::{
     WireHandle, WireHttpInvokeParams, WireHttpInvokeResult, WireToolInvokeParams,
     WireToolResultParams, validate_manifest_str,
 };
+use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::Sha256;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
@@ -24,12 +26,28 @@ use crate::adapters::{
     ImBridgeConfig, ImProviderKind, dispatch_rendered_message, parse_inbound_callback,
     render_approval_card,
 };
-use crate::card::{OutboundApprovalCard, build_signed_callback};
+use crate::card::{OutboundApprovalCard, build_signed_callback, constant_time_eq};
+
+type HmacSha256 = Hmac<Sha256>;
 
 const MANIFEST_JSON: &str = include_str!("../fdbase-extension.json");
 const PLUGIN_ID: &str = "ext-channel-im-bridge";
 const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CALLBACK_ROUTE_PREFIX: &str = "/im/callback/";
+const MAX_CALLBACK_SKEW_SECS: u64 = 300;
+const HEADER_TELEGRAM_SECRET: &str = "x-telegram-bot-api-secret-token";
+const HEADER_SLACK_TIMESTAMP: &str = "x-slack-request-timestamp";
+const HEADER_SLACK_SIGNATURE: &str = "x-slack-signature";
+const HEADER_GENERIC_TIMESTAMP: &str = "x-fdbase-timestamp";
+const HEADER_GENERIC_SIGNATURE: &str = "x-fdbase-signature";
+
+/// Fail-closed inbound authentication secrets for public `/im/callback/{provider}` routes.
+#[derive(Debug, Clone, Default)]
+struct InboundAuthConfig {
+    telegram_webhook_secret: Option<String>,
+    slack_signing_secret: Option<String>,
+    generic_callback_secret: Option<String>,
+}
 
 #[derive(Debug, Deserialize)]
 struct RenderCardArgs {
@@ -213,9 +231,126 @@ async fn handle_channel_outbound(
     }
 }
 
+fn get_header_ci<'a>(headers: &'a HashMap<String, String>, target: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(target))
+        .map(|(_, v)| v.trim())
+        .filter(|v| !v.is_empty())
+}
+
+fn decode_hex_digest(hex_str: &str) -> Option<[u8; 32]> {
+    if hex_str.len() != 64 {
+        return None;
+    }
+    let mut digest = [0u8; 32];
+    hex::decode_to_slice(hex_str, &mut digest).ok()?;
+    Some(digest)
+}
+
+fn verify_hmac_sha256_bytes(secret: &[u8], payload: &[u8], provided_digest: &[u8; 32]) -> bool {
+    let Ok(mut mac) = HmacSha256::new_from_slice(secret) else {
+        return false;
+    };
+    mac.update(payload);
+    mac.verify_slice(provided_digest).is_ok()
+}
+
+fn verify_inbound_callback_auth(
+    provider: ImProviderKind,
+    headers: &HashMap<String, String>,
+    raw_body: &str,
+    auth: &InboundAuthConfig,
+    now_secs: i64,
+) -> Result<(), (u16, &'static str)> {
+    match provider {
+        ImProviderKind::Telegram => {
+            let expected = auth
+                .telegram_webhook_secret
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or((503, "telegram inbound webhook secret not configured"))?;
+            let provided = get_header_ci(headers, HEADER_TELEGRAM_SECRET)
+                .ok_or((401, "missing telegram webhook secret token header"))?;
+            if !constant_time_eq(expected.as_bytes(), provided.as_bytes()) {
+                return Err((401, "invalid telegram webhook secret token"));
+            }
+            Ok(())
+        }
+        ImProviderKind::Slack => {
+            let secret = auth
+                .slack_signing_secret
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or((503, "slack inbound signing secret not configured"))?;
+            let ts_raw = get_header_ci(headers, HEADER_SLACK_TIMESTAMP)
+                .ok_or((401, "missing slack request timestamp header"))?;
+            let ts = ts_raw
+                .parse::<i64>()
+                .ok()
+                .filter(|&v| v > 0)
+                .ok_or((401, "invalid slack request timestamp"))?;
+            if ts.abs_diff(now_secs) > MAX_CALLBACK_SKEW_SECS {
+                return Err((401, "slack request timestamp outside allowed skew window"));
+            }
+            let sig_header = get_header_ci(headers, HEADER_SLACK_SIGNATURE)
+                .ok_or((401, "missing slack signature header"))?;
+            let hex_part = sig_header
+                .strip_prefix("v0=")
+                .ok_or((401, "malformed slack signature header"))?;
+            let provided_digest =
+                decode_hex_digest(hex_part).ok_or((401, "malformed slack signature digest"))?;
+            let basestring = format!("v0:{ts}:{raw_body}");
+            if !verify_hmac_sha256_bytes(secret.as_bytes(), basestring.as_bytes(), &provided_digest)
+            {
+                return Err((401, "slack signature verification failed"));
+            }
+            Ok(())
+        }
+        ImProviderKind::GenericWebhook => {
+            let secret = auth
+                .generic_callback_secret
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or((503, "generic callback signing secret not configured"))?;
+            let ts_raw = get_header_ci(headers, HEADER_GENERIC_TIMESTAMP)
+                .ok_or((401, "missing generic callback timestamp header"))?;
+            let ts = ts_raw
+                .parse::<i64>()
+                .ok()
+                .filter(|&v| v > 0)
+                .ok_or((401, "invalid generic callback timestamp"))?;
+            if ts.abs_diff(now_secs) > MAX_CALLBACK_SKEW_SECS {
+                return Err((
+                    401,
+                    "generic callback timestamp outside allowed skew window",
+                ));
+            }
+            let sig_header = get_header_ci(headers, HEADER_GENERIC_SIGNATURE)
+                .ok_or((401, "missing generic callback signature header"))?;
+            let hex_part = sig_header
+                .strip_prefix("sha256=")
+                .or_else(|| sig_header.strip_prefix("SHA256="))
+                .ok_or((401, "malformed generic callback signature header"))?;
+            let provided_digest = decode_hex_digest(hex_part)
+                .ok_or((401, "malformed generic callback signature digest"))?;
+            let basestring = format!("{ts}.{raw_body}");
+            if !verify_hmac_sha256_bytes(secret.as_bytes(), basestring.as_bytes(), &provided_digest)
+            {
+                return Err((401, "generic callback signature verification failed"));
+            }
+            Ok(())
+        }
+    }
+}
+
 async fn handle_http_callback(
     req: WireHttpInvokeParams,
     signing_secret: &[u8],
+    inbound_auth: &InboundAuthConfig,
     wire_handle: Option<WireHandle>,
     now_secs: i64,
 ) -> WireHttpInvokeResult {
@@ -247,6 +382,18 @@ async fn handle_http_callback(
     };
 
     let body_str = req.body.as_deref().unwrap_or("");
+    if let Err((status, msg)) =
+        verify_inbound_callback_auth(provider, &req.headers, body_str, inbound_auth, now_secs)
+    {
+        return json_http_response(
+            status,
+            json!({
+                "accepted": false,
+                "error": msg,
+            }),
+        );
+    }
+
     let payload: Value = match serde_json::from_str(body_str) {
         Ok(v) => v,
         Err(err) => {
@@ -291,7 +438,7 @@ async fn handle_http_callback(
             channel: provider.as_str().to_string(),
             action_id: format!("imcard:{}", signed.decision.as_str()),
             actor_id: signed.actor_external_id.clone(),
-            payload: signed_json.clone(),
+            payload: signed_json,
         };
         match handle.send_channel_card_action(card_action).await {
             Ok(ack) if ack.ok => forwarded = true,
@@ -312,13 +459,13 @@ async fn handle_http_callback(
         }
     }
 
+    // Never echo `signed_callback` or HMAC signatures in HTTP responses.
     json_http_response(
         200,
         json!({
             "accepted": true,
             "forwarded": forwarded,
             "provider": provider.as_str(),
-            "signed_callback": signed_json,
         }),
     )
 }
@@ -364,10 +511,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         generic_header_name: env::var("GENERIC_WEBHOOK_HEADER_NAME").ok(),
         generic_header_value: env::var("GENERIC_WEBHOOK_HEADER_VALUE").ok(),
     });
+    let inbound_auth = Arc::new(InboundAuthConfig {
+        telegram_webhook_secret: env::var("TELEGRAM_WEBHOOK_SECRET_TOKEN").ok(),
+        slack_signing_secret: env::var("SLACK_SIGNING_SECRET").ok(),
+        generic_callback_secret: env::var("GENERIC_CALLBACK_SIGNING_SECRET").ok(),
+    });
     let signing_secret_bytes = Arc::new(signing_secret.into_bytes());
     let http_client = Arc::new(
         reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|err| SdkError::Transport(format!("build HTTP client: {err}")))?,
     );
@@ -396,6 +549,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let outbound_cfg = Arc::clone(&bridge_config);
     let outbound_http = Arc::clone(&http_client);
     let callback_secret = Arc::clone(&signing_secret_bytes);
+    let callback_auth = Arc::clone(&inbound_auth);
     let callback_slot = Arc::clone(&handle_slot);
 
     let client = WireClient::builder(wire_cfg)
@@ -421,10 +575,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }))
         .on_http(Arc::new(move |req, _cancel| {
             let secret = Arc::clone(&callback_secret);
+            let auth = Arc::clone(&callback_auth);
             let slot = Arc::clone(&callback_slot);
             Box::pin(async move {
                 let handle = slot.read().await.clone();
-                Ok(handle_http_callback(req, &secret, handle, Utc::now().timestamp()).await)
+                Ok(handle_http_callback(req, &secret, &auth, handle, Utc::now().timestamp()).await)
             })
         }))
         .build()?;
@@ -450,7 +605,30 @@ mod tests {
     use fdbase_plugin_sdk::{MANIFEST_SCHEMA_VERSION_V2, PluginDriver, PluginGrade};
 
     use super::*;
-    use crate::card::{ApprovalDecision, verify_card_callback_signature};
+
+    fn compute_hmac_hex(secret: &str, payload: &str) -> Result<String, Box<dyn std::error::Error>> {
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes())?;
+        mac.update(payload.as_bytes());
+        Ok(hex::encode(mac.finalize().into_bytes()))
+    }
+
+    fn http_req(
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<String>,
+    ) -> WireHttpInvokeParams {
+        WireHttpInvokeParams {
+            method: method.to_string(),
+            path: path.to_string(),
+            query: HashMap::new(),
+            headers: headers
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect(),
+            body,
+        }
+    }
 
     #[test]
     fn embedded_manifest_is_valid_manifest_v2() -> Result<(), Box<dyn std::error::Error>> {
@@ -464,53 +642,268 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn http_callback_signs_telegram_and_slack_actions_with_hmac_sha256()
+    async fn render_and_dry_run_tools_never_leak_live_credentials()
     -> Result<(), Box<dyn std::error::Error>> {
-        let secret = b"super-secret-callback-key";
-        let now = 1_750_000_000;
-
-        let tg_req = WireHttpInvokeParams {
-            method: "POST".to_string(),
-            path: "/im/callback/telegram".to_string(),
-            query: HashMap::new(),
-            headers: HashMap::new(),
-            body: Some(
-                json!({
-                    "callback_query": {
-                        "id": "cb1",
-                        "from": { "id": 424242 },
-                        "data": "fdb:approve:00112233445566778899aabb"
-                    }
-                })
-                .to_string(),
-            ),
+        let secrets = [
+            "999888777:AAH-LIVE-TELEGRAM-SECRET",
+            "https://hooks.slack.com/services/TSECRET/BSECRET/LIVEWEBHOOK",
+            "TSECRET/BSECRET/LIVEWEBHOOK",
+            "https://hooks.example.com/private/LIVE-PATH-TOKEN",
+            "LIVE-PATH-TOKEN",
+            "Bearer LIVE-GENERIC-HEADER-SECRET",
+        ];
+        let cfg = ImBridgeConfig {
+            default_provider: Some(ImProviderKind::Telegram),
+            telegram_bot_token: Some(secrets[0].to_string()),
+            slack_webhook_url: Some(secrets[1].to_string()),
+            generic_webhook_url: Some(secrets[3].to_string()),
+            generic_header_name: Some("Authorization".to_string()),
+            generic_header_value: Some(secrets[5].to_string()),
         };
-        let tg_resp = handle_http_callback(tg_req, secret, None, now).await;
-        assert_eq!(tg_resp.status, 200);
-        let parsed: Value = serde_json::from_str(&tg_resp.body)?;
-        assert_eq!(parsed["accepted"], json!(true));
-        let cb = &parsed["signed_callback"];
-        let sig = cb["signature"].as_str().ok_or("missing signature")?;
-        let nonce = cb["nonce"].as_str().ok_or("missing nonce")?;
-        assert!(verify_card_callback_signature(
-            secret,
-            "00112233445566778899aabb",
-            ApprovalDecision::Approve,
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        let card_json = json!({
+            "approval_id": "apr_42",
+            "callback_token": "00112233445566778899aabb",
+            "space_id": "spc_1",
+            "external_chat_id": "-10012345",
+            "title": "Approve prod change",
+            "summary": "Run migration"
+        });
+
+        for provider in ["telegram", "slack", "generic_webhook"] {
+            let rendered = handle_render_card_tool(
+                WireToolInvokeParams {
+                    tool_name: "im_render_approval_card".to_string(),
+                    space_id: "spc_1".to_string(),
+                    arguments: json!({ "provider": provider, "card": card_json }),
+                },
+                &cfg,
+            )?;
+            assert!(rendered.ok);
+            let dry_run = handle_dispatch_card_tool(
+                WireToolInvokeParams {
+                    tool_name: "im_dispatch_approval_card".to_string(),
+                    space_id: "spc_1".to_string(),
+                    arguments: json!({ "provider": provider, "card": card_json, "dry_run": true }),
+                },
+                &cfg,
+                &http,
+            )
+            .await?;
+            assert!(dry_run.ok);
+
+            for output in [
+                rendered.result_json.to_string(),
+                dry_run.result_json.to_string(),
+            ] {
+                for secret in secrets {
+                    assert!(!output.contains(secret), "{provider} leaked '{secret}'");
+                }
+            }
+        }
+
+        // SSRF webhook URL must fail without echoing the secret URL.
+        let ssrf_cfg = ImBridgeConfig {
+            slack_webhook_url: Some("https://169.254.43518/secret-token".to_string()),
+            ..Default::default()
+        };
+        let ssrf_res = handle_dispatch_card_tool(
+            WireToolInvokeParams {
+                tool_name: "im_dispatch_approval_card".to_string(),
+                space_id: "spc_1".to_string(),
+                arguments: json!({ "provider": "slack", "card": card_json, "dry_run": false }),
+            },
+            &ssrf_cfg,
+            &http,
+        )
+        .await?;
+        assert!(!ssrf_res.ok);
+        assert!(!ssrf_res.summary.contains("secret-token"));
+        assert!(!ssrf_res.result_json.to_string().contains("secret-token"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn http_callback_enforces_fail_closed_inbound_auth_and_never_echoes_signed_callback()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let host_secret = b"super-secret-callback-key";
+        let now = 1_750_000_000;
+        let auth_cfg = InboundAuthConfig {
+            telegram_webhook_secret: Some("tg-secret-token-xyz".to_string()),
+            slack_signing_secret: Some("slack-signing-secret-xyz".to_string()),
+            generic_callback_secret: Some("generic-hmac-secret-xyz".to_string()),
+        };
+
+        let tg_body = json!({
+            "callback_query": {
+                "id": "cb1",
+                "from": { "id": 424242 },
+                "data": "fdb:approve:00112233445566778899aabb"
+            }
+        })
+        .to_string();
+        let slack_body = json!({
+            "user": { "id": "U0123ABCD" },
+            "actions": [{ "action_id": "fdb_reject", "value": "fdb:reject:00112233445566778899aabb" }]
+        })
+        .to_string();
+        let generic_body = json!({
+            "callback_token": "00112233445566778899aabb",
+            "decision": "approve",
+            "actor_external_id": "custom:alice"
+        })
+        .to_string();
+
+        // 1. Unconfigured secrets fail closed (503); missing headers fail (401).
+        let empty_auth = InboundAuthConfig::default();
+        for (path, body) in [
+            ("/im/callback/telegram", &tg_body),
+            ("/im/callback/slack", &slack_body),
+            ("/im/callback/generic", &generic_body),
+        ] {
+            let r503 = handle_http_callback(
+                http_req("POST", path, &[], Some(body.clone())),
+                host_secret,
+                &empty_auth,
+                None,
+                now,
+            )
+            .await;
+            assert_eq!(r503.status, 503, "expected 503 fail-closed on {path}");
+            assert!(!r503.body.contains("signed_callback"));
+
+            let r401 = handle_http_callback(
+                http_req("POST", path, &[], Some(body.clone())),
+                host_secret,
+                &auth_cfg,
+                None,
+                now,
+            )
+            .await;
+            assert_eq!(r401.status, 401, "expected 401 missing auth on {path}");
+        }
+
+        // 2. Invalid secret / stale timestamp / bad HMAC all rejected with 401.
+        let bad_tg = handle_http_callback(
+            http_req(
+                "POST",
+                "/im/callback/telegram",
+                &[("X-Telegram-Bot-Api-Secret-Token", "wrong-token")],
+                Some(tg_body.clone()),
+            ),
+            host_secret,
+            &auth_cfg,
+            None,
             now,
-            nonce,
-            "telegram:424242",
-            sig,
-        )?);
+        )
+        .await;
+        assert_eq!(bad_tg.status, 401);
+
+        let stale_ts = now - 301;
+        let stale_ts_str = stale_ts.to_string();
+        let stale_slack_sig = format!(
+            "v0={}",
+            compute_hmac_hex(
+                "slack-signing-secret-xyz",
+                &format!("v0:{stale_ts}:{slack_body}")
+            )?
+        );
+        let stale_slack = handle_http_callback(
+            http_req(
+                "POST",
+                "/im/callback/slack",
+                &[
+                    ("X-Slack-Request-Timestamp", &stale_ts_str),
+                    ("X-Slack-Signature", &stale_slack_sig),
+                ],
+                Some(slack_body.clone()),
+            ),
+            host_secret,
+            &auth_cfg,
+            None,
+            now,
+        )
+        .await;
+        assert_eq!(stale_slack.status, 401);
+
+        let now_str = now.to_string();
+        let bad_gen_sig = format!("sha256={}", "0".repeat(64));
+        let bad_gen = handle_http_callback(
+            http_req(
+                "POST",
+                "/im/callback/generic",
+                &[
+                    ("X-FDBase-Timestamp", &now_str),
+                    ("X-FDBase-Signature", &bad_gen_sig),
+                ],
+                Some(generic_body.clone()),
+            ),
+            host_secret,
+            &auth_cfg,
+            None,
+            now,
+        )
+        .await;
+        assert_eq!(bad_gen.status, 401);
+
+        // 3. Valid inbound auth for all 3 providers succeeds and NEVER echoes signed_callback.
+        let slack_sig = format!(
+            "v0={}",
+            compute_hmac_hex(
+                "slack-signing-secret-xyz",
+                &format!("v0:{now}:{slack_body}")
+            )?
+        );
+        let gen_sig = format!(
+            "sha256={}",
+            compute_hmac_hex("generic-hmac-secret-xyz", &format!("{now}.{generic_body}"))?
+        );
+        let valid_cases = [
+            (
+                "/im/callback/telegram",
+                vec![("X-Telegram-Bot-Api-Secret-Token", "tg-secret-token-xyz")],
+                tg_body,
+            ),
+            (
+                "/im/callback/slack",
+                vec![
+                    ("X-Slack-Request-Timestamp", now_str.as_str()),
+                    ("X-Slack-Signature", slack_sig.as_str()),
+                ],
+                slack_body,
+            ),
+            (
+                "/im/callback/generic",
+                vec![
+                    ("X-FDBase-Timestamp", now_str.as_str()),
+                    ("X-FDBase-Signature", gen_sig.as_str()),
+                ],
+                generic_body,
+            ),
+        ];
+        for (path, headers, body) in valid_cases {
+            let resp = handle_http_callback(
+                http_req("POST", path, &headers, Some(body)),
+                host_secret,
+                &auth_cfg,
+                None,
+                now,
+            )
+            .await;
+            assert_eq!(resp.status, 200, "expected 200 on {path}");
+            let parsed: Value = serde_json::from_str(&resp.body)?;
+            assert_eq!(parsed["accepted"], json!(true));
+            assert!(parsed.get("signed_callback").is_none());
+            assert!(!resp.body.contains("signature"));
+            assert!(!resp.body.contains("00112233445566778899aabb"));
+        }
 
         let health = handle_http_callback(
-            WireHttpInvokeParams {
-                method: "GET".to_string(),
-                path: "/healthz".to_string(),
-                query: HashMap::new(),
-                headers: HashMap::new(),
-                body: None,
-            },
-            secret,
+            http_req("GET", "/healthz", &[], None),
+            host_secret,
+            &auth_cfg,
             None,
             now,
         )

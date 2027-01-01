@@ -137,8 +137,17 @@ FORBIDDEN_EGRESS_HOSTS = frozenset(
         "metadata.google.internal",
         "metadata.goog",
         "instance-data",
+        "home.arpa",
     }
 )
+
+
+def _is_valid_dns_tld(tld: str) -> bool:
+    if len(tld) < 2:
+        return False
+    if tld.isascii() and tld.isalpha():
+        return True
+    return tld.startswith("xn--") and len(tld) > 4
 
 
 def _validate_egress_domain(value: Any, field: str, errors: list[str]) -> None:
@@ -150,16 +159,30 @@ def _validate_egress_domain(value: Any, field: str, errors: list[str]) -> None:
     if lower.startswith("*.") and "." not in host:
         errors.append(f"{field}: overly broad wildcard domain '{value}'")
         return
+    if len(host) > 253:
+        errors.append(f"{field}: hostname exceeds 253 characters '{value}'")
+        return
     try:
         ipaddress.ip_address(host)
         errors.append(f"{field}: raw IP literal '{value}' is forbidden")
         return
     except ValueError:
         pass
+    labels = host.split(".")
+    if any(len(lbl) > 63 for lbl in labels):
+        errors.append(f"{field}: hostname label exceeds 63 characters '{value}'")
+        return
+    if not _is_valid_dns_tld(labels[-1]):
+        errors.append(
+            f"{field}: invalid TLD or non-standard IP literal '{value}' is forbidden"
+        )
+        return
     if (
         host in FORBIDDEN_EGRESS_HOSTS
         or host.endswith(".localhost")
-        or (host.startswith("metadata.") and host.endswith(".internal"))
+        or host.endswith(".local")
+        or host.endswith(".internal")
+        or host.endswith(".home.arpa")
     ):
         errors.append(f"{field}: forbidden local/cloud-metadata egress domain '{value}'")
 
