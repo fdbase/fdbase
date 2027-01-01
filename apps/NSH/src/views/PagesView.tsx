@@ -9,32 +9,25 @@
  * - One-click instant create & write (`+` / `⌘N` creates "未命名文档" and auto-focuses title input; Enter jumps to body)
  * - Top-bar breadcrumbs, width-locked save status, clickable outline scroll-to-section, `onPasteFiles` upload/insert
  */
-import { cleanup, Clipboard, computed, effect, type InputRef, type JSX, keymap, signal, View } from "nsh";
+import { cleanup, computed, effect, type InputRef, type JSX, keymap, signal, View } from "nsh";
 import {
   exitSuggestion,
   findNext,
   findPrev,
   Input,
-  insertContentAt,
   replaceAll,
   replaceNext,
   RichEditor,
-  type RichEditorPastedFiles,
-  RichEditorPlugin,
   type RichEditorRef,
-  type RichEditorSelection,
   type RichNodeJSON,
-  type RichRange,
   setLink,
   setNode,
   setSearchState,
-  setSuggestionOpen,
   toggleMark,
   toggleNode,
   type TreeItem,
   unsetLink,
 } from "nsh/base";
-import { FileDialog } from "nsh/desktop";
 import { apiClient } from "../lib/api";
 import { t } from "../lib/i18n";
 import {
@@ -47,35 +40,25 @@ import {
   typographyPrefs,
 } from "../lib/store";
 import type { KbNode } from "../lib/types";
-import { resolveMonoFontFamily } from "../lib/typography";
 import {
   animateLayout,
   ToneEmpty,
 } from "../ui";
 import {
-  applyWikiLinkCompletion,
   type BlockTurnIntoTarget,
   type BreadcrumbSegment,
   buildNodeBreadcrumbs,
-  buildPastedFileMarkdown,
   deleteBlock,
-  detectWikiLinkInSession,
   type DocHeadingPosition,
   duplicateBlock,
   EMPTY_SELECTION_FORMAT,
-  executeSlashCommand,
   extractFdbEmbeds,
   extractHeadingPositionsFromDoc,
   extractImageDirectives,
   extractLatexMathBlocks,
   extractMermaidBlocks,
   type FdbEmbedItem,
-  filterSlashCommands,
-  filterWikiLinkCandidates,
-  formatImageDirective,
   getSessionMarkdown,
-  getStarterTemplateMarkdown,
-  isImageMime,
   jumpToHeadingPosition,
   type LatexMathBlockItem,
   type MarkdownImageDirective,
@@ -84,15 +67,7 @@ import {
   moveBlockUp,
   type ParsedFdbEmbedBlock,
   parseFdbEmbedBlocks,
-  parseLocalFileUri,
-  readSelectionFormatState,
-  type SelectionFormatState,
-  shouldShowBubbleMenu,
-  type SlashCommandDef,
-  type SlashCommandId,
   turnBlockInto,
-  type WikiLinkCandidate,
-  type WikiLinkTriggerMatch,
 } from "./workspace/editor/editorHelpers";
 import { PagesFindBar } from "./pages/PagesFindBar";
 import { PagesInlineCards } from "./pages/PagesInlineCards";
@@ -105,7 +80,13 @@ import {
   createPageRichSession,
   SLASH_SUGGESTION_KEY,
 } from "./pages/pagesEditorHelpers";
+import {
+  buildPageEditorClasses,
+  buildPageEditorStyles,
+} from "./pages/pagesEditorTheme";
 import { hydratePageEmbeds } from "./pages/pagesEmbedHydration";
+import { createPageOverlays } from "./pages/pagesOverlays";
+import { createPageStarterAndActions } from "./pages/pagesStarterAndActions";
 import { chromeCopy } from "./workspace/chrome/chromeI18n";
 import {
   type ChromeBreadcrumb,
@@ -113,27 +94,23 @@ import {
   WorkspacePageChrome,
 } from "./workspace/chrome/WorkspacePageChrome";
 import { BlockSideHandles } from "./workspace/editor/BlockSideHandles";
-import { editorCopy, formatEditorText } from "./workspace/editor/editorI18n";
+import { editorCopy } from "./workspace/editor/editorI18n";
 import {
   type EmbedFileData,
   type EmbedTableData,
 } from "./workspace/editor/EmbedNodeView";
 import {
   EmptyPageStarter,
-  type PageTemplateDef,
-  type StarterTemplateId,
 } from "./workspace/editor/EmptyPageStarter";
 import {
   type ImageAlignment,
   ImageLightboxModal,
-  type ImageLightboxValue,
   type ImageWidthPreset,
 } from "./workspace/editor/ImageLightboxModal";
 import {
-  type PageVersionDetail,
   PageVersionHistoryModal,
 } from "./workspace/editor/PageVersionHistoryModal";
-import { type SelectionAiAction, SelectionBubbleBar } from "./workspace/editor/SelectionBubbleBar";
+import { SelectionBubbleBar } from "./workspace/editor/SelectionBubbleBar";
 import { SlashMenu } from "./workspace/editor/SlashMenu";
 import { WikiLinkPopup } from "./workspace/editor/WikiLinkPopup";
 import {
@@ -199,24 +176,6 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
   const outlineDrawerOpen = signal<boolean>(false);
   const creatingPage = signal<boolean>(false);
 
-  // Slash command menu signals
-  const slashActive = signal<boolean>(false);
-  const slashQuery = signal<string>("");
-  const slashRange = signal<RichRange | null>(null);
-  const slashActiveIndex = signal<number>(0);
-  const slashPosition = signal<{ top: number; left: number }>({ top: 44, left: 16 });
-
-  // WikiLink `[[` autocomplete signals
-  const wikiTrigger = signal<WikiLinkTriggerMatch | null>(null);
-  const wikiActiveIndex = signal<number>(0);
-  const wikiPosition = signal<{ top: number; left: number }>({ top: 44, left: 16 });
-
-  // Selection bubble bar format state & selected plain text (W27)
-  const selectionFormat = signal<SelectionFormatState>(EMPTY_SELECTION_FORMAT);
-  const selectedPlainText = signal<string>("");
-  const selectedRange = signal<RichRange | null>(null);
-
-
   // W17 Image Lightbox & W18 Find/Replace + Version History state
   const lightboxImage = signal<MarkdownImageDirective | null>(null);
   const versionHistoryOpen = signal<boolean>(false);
@@ -254,68 +213,7 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
   let lastSavedMarkdown = "";
   let titleComposing = false;
   let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
-  let lastSlashDecoId: string | null = null;
-  let lastSlashKeyCount = 0;
-  let wikiDismissedRangeKey: string | null = null;
   const pendingDeleteTimers = new Map<string, ReturnType<typeof setTimeout>>();
-
-  const wikiKeyPlugin = new RichEditorPlugin("wikilink-keys").captureKeys(
-    ["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"],
-    (key) => {
-      const trigger = wikiTrigger();
-      if (!trigger) return false;
-      if (key === "Escape") {
-        wikiDismissedRangeKey = `${trigger.from}:${trigger.to}`;
-        wikiTrigger.set(null);
-        wikiKeyPlugin.capturing = false;
-        return true;
-      }
-      const list = wikiCandidates();
-      if (list.length === 0) return false;
-      if (key === "ArrowDown") {
-        wikiActiveIndex.update((i) => (i + 1) % list.length);
-        return true;
-      }
-      if (key === "ArrowUp") {
-        wikiActiveIndex.update((i) => (i - 1 + list.length) % list.length);
-        return true;
-      }
-      if (key === "Enter" || key === "Tab") {
-        const chosen = list[wikiActiveIndex()] ?? list[0];
-        if (chosen) {
-          handleSelectWikiCandidate(chosen);
-        }
-        return true;
-      }
-      return false;
-    },
-  );
-
-  const editorSession = createPageRichSession("", [wikiKeyPlugin]);
-
-  const computeFloatingCoords = (pos: number): { top: number; left: number } => {
-    try {
-      const rect = editorSession.coordsAtPos(pos) as {
-        x?: number;
-        y?: number;
-        height?: number;
-      } | null;
-      if (rect && typeof rect.x === "number" && typeof rect.y === "number") {
-        const relY = rect.y - editorScrollY();
-        const lineH = typeof rect.height === "number" && rect.height > 0 ? rect.height : 22;
-        let top = relY + lineH + 6;
-        const viewportH = editorViewportHeight();
-        if (top + 260 > viewportH && relY > 220) {
-          top = Math.max(8, relY - 256);
-        }
-        const left = Math.max(8, Math.min(rect.x, 420));
-        return { top: Math.max(8, top), left };
-      }
-    } catch {
-      // Fallback before view layout completes
-    }
-    return { top: 44, left: 16 };
-  };
 
   const pagesOnly = computed<KbNode[]>(() =>
     allNodes().filter((n) => n.kind === "page"),
@@ -326,6 +224,30 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
     if (!id) return null;
     return allNodes().find((n) => n.id === id && n.kind === "page") ?? null;
   });
+
+  const {
+    wikiKeyPlugin, slashActive, slashQuery, slashActiveIndex, slashPosition, slashCommands,
+    wikiTrigger, wikiActiveIndex, wikiPosition, wikiCandidates, selectionFormat,
+    selectedPlainText, selectedRange, bubbleMenuVisible, syncSelectionFormat, closeSlashMenu,
+    openSlashAtRange, closeWikiPopup, dismissWikiPopup, handleExecuteSlashCommand,
+    handleSelectWikiCandidate, syncOverlaysFromSession,
+  } = createPageOverlays({
+    getSession: () => editorSession,
+    getAllNodes: () => allNodes(),
+    getSelectedPageId: () => selectedPageId(),
+    hasSelectedPage: () => Boolean(selectedPage()),
+    isComposing: () => editorComposing(),
+    isDisposed: () => disposed,
+    isSessionSyncSuppressed: () => suppressSessionSync,
+    getScrollY: () => editorScrollY(),
+    getViewportHeight: () => editorViewportHeight(),
+    refreshDocMirrors: () => refreshDocMirrors(),
+    syncActiveBlockHandle: () => syncActiveBlockHandle(),
+    scheduleAutoSave: () => scheduleAutoSave(),
+    focusEditor: () => editorRef?.focus(),
+  });
+
+  const editorSession = createPageRichSession("", [wikiKeyPlugin]);
 
   const selectedFolder = computed<KbNode | null>(() => {
     const id = selectedFolderId();
@@ -381,25 +303,6 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
       )
       .map((n) => ({ id: n.id, label: n.title }));
   });
-
-  const slashCommands = computed<SlashCommandDef[]>(() =>
-    filterSlashCommands(slashQuery(), editorCopy()),
-  );
-
-  const wikiCandidates = computed<WikiLinkCandidate[]>(() => {
-    const trigger = wikiTrigger();
-    if (!trigger) return [];
-    return filterWikiLinkCandidates(allNodes(), trigger.query, selectedPageId());
-  });
-
-  const bubbleMenuVisible = computed<boolean>(() =>
-    shouldShowBubbleMenu(selectionFormat(), {
-      editable: Boolean(selectedPage()),
-      composing: editorComposing(),
-      slashOpen: slashActive(),
-      wikiOpen: Boolean(wikiTrigger()),
-    }),
-  );
 
   const headings = computed<DocHeadingPosition[]>(() => {
     const fromDoc = extractHeadingPositionsFromDoc(docSnapshot());
@@ -487,33 +390,6 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
     }
   };
 
-  const syncSelectionFormat = (sel?: RichEditorSelection) => {
-    try {
-      selectionFormat.set(readSelectionFormatState(editorSession, sel));
-      const rawSel = sel ?? (() => {
-        const s = editorSession.selection;
-        const anchor = typeof s.anchor === "number" ? s.anchor : 0;
-        const head = typeof s.head === "number" ? s.head : anchor;
-        return {
-          from: Math.min(anchor, head),
-          to: Math.max(anchor, head),
-          empty: anchor === head,
-        };
-      })();
-      if (!rawSel.empty && rawSel.to > rawSel.from) {
-        selectedRange.set({ from: rawSel.from, to: rawSel.to });
-        selectedPlainText.set(editorSession.textBetween(rawSel.from, rawSel.to, "\n"));
-      } else {
-        selectedRange.set(null);
-        selectedPlainText.set("");
-      }
-    } catch {
-      selectionFormat.set(EMPTY_SELECTION_FORMAT);
-      selectedRange.set(null);
-      selectedPlainText.set("");
-    }
-  };
-
   const {
     activeBlock,
     totalBlocks,
@@ -533,97 +409,9 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
     refreshDocMirrors,
     syncSelectionFormat,
     scheduleAutoSave: () => scheduleAutoSave(),
-    openSlashAtRange: (range) => {
-      slashQuery.set("");
-      slashRange.set(range);
-      slashActiveIndex.set(0);
-      slashPosition.set(computeFloatingCoords(range.from));
-      slashActive.set(true);
-    },
+    openSlashAtRange,
     focusEditor: () => editorRef?.focus(),
   });
-
-  // W4: EmptyPageStarter handlers
-  const handleStarterConvertToTable = async () => {
-    const current = selectedPage();
-    if (!current) return;
-    if (props.onConvertToTable) {
-      await props.onConvertToTable();
-      return;
-    }
-    if (props.onConvertPageToTable) {
-      await props.onConvertPageToTable(current.id);
-      return;
-    }
-    try {
-      const created = await apiClient.createTable(activeSpaceId(), {
-        name: pageTitle().trim() || current.title || editorCopy().untitledDoc,
-      });
-      pushToast({ title: created.name, severity: "success", timeout: 2200 });
-      props.onOpenEmbedUri?.(`fdb://${activeSpaceId()}/table/${created.id}`);
-    } catch (err) {
-      pushToast({
-        title: err instanceof Error ? err.message : t("common.createFailed"),
-        severity: "danger",
-      });
-    }
-  };
-
-  const handleStarterUploadFile = async () => {
-    if (props.onUploadFile) {
-      await props.onUploadFile();
-      return;
-    }
-    try {
-      const picked = await FileDialog.openFile();
-      if (!picked) return;
-      const filename = picked.split("/").pop() ?? "file";
-      const uploaded = await apiClient.uploadKbLocalFile(
-        activeSpaceId(),
-        picked,
-        selectedFolderId(),
-        { filename },
-      );
-      const url = apiClient.getKbDownloadUrl(uploaded.id);
-      editorSession.setContent(buildPastedFileMarkdown(filename, url, uploaded.mime_type), "markdown");
-      refreshDocMirrors();
-      scheduleAutoSave();
-      pushToast({
-        title: formatEditorText(editorCopy().pasteUploaded, { name: filename }),
-        severity: "success",
-      });
-    } catch (err) {
-      pushToast({
-        title: err instanceof Error ? err.message : editorCopy().pasteFailed,
-        severity: "danger",
-      });
-    }
-  };
-
-  const handleApplyStarterTemplate = (tpl: PageTemplateDef | StarterTemplateId) => {
-    const isZh = editorCopy().untitledDoc === "未命名文档";
-    const resolved =
-      typeof tpl === "string"
-        ? (() => {
-            const generated = getStarterTemplateMarkdown(tpl, isZh);
-            return { suggestedTitle: generated.title, markdown: generated.content };
-          })()
-        : { suggestedTitle: tpl.suggestedTitle, markdown: tpl.markdown };
-    const currentTitle = pageTitle().trim();
-    if (
-      !currentTitle ||
-      currentTitle === editorCopy().untitledDoc ||
-      currentTitle === t("pages.untitled")
-    ) {
-      pageTitle.set(resolved.suggestedTitle);
-      syncLiveTitleToWorkspace(resolved.suggestedTitle);
-    }
-    editorSession.setContent(resolved.markdown, "markdown");
-    refreshDocMirrors();
-    syncActiveBlockHandle(null);
-    scheduleAutoSave();
-    editorRef?.focus();
-  };
 
   // W5: Real-time title sync to WorkspaceView tree, breadcrumbs & favorites
   const syncLiveTitleToWorkspace = (nextTitle: string) => {
@@ -635,52 +423,6 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
       );
     }
     props.onUpdateNodeMeta?.({ title_cache: clean });
-  };
-
-  // W17: Apply image lightbox alignment / width / caption back to Markdown
-  const handleApplyImageLightbox = (next: ImageLightboxValue) => {
-    const target = lightboxImage();
-    if (!target) return;
-    const currentMd = getSessionMarkdown(editorSession);
-    const replacement = formatImageDirective({
-      url: next.url,
-      caption: next.caption,
-      widthPercent: next.widthPercent,
-      align: next.align,
-    });
-    if (currentMd.includes(target.raw)) {
-      editorSession.setContent(currentMd.replace(target.raw, replacement), "markdown");
-      refreshDocMirrors();
-      scheduleAutoSave();
-    }
-    lightboxImage.set(null);
-  };
-
-  // W18: Restore document version from PageVersionHistoryModal (strictly via apiClient; never overwrite on error)
-  const handleRestorePageVersion = async (ver: PageVersionDetail) => {
-    const current = selectedPage();
-    if (!current) return;
-    try {
-      await apiClient.restorePageVersion(activeSpaceId(), current.id, ver.id);
-    } catch (err) {
-      pushToast({
-        title: err instanceof Error ? err.message : editorCopy().versionHistoryError,
-        severity: "danger",
-        timeout: 3000,
-      });
-      return;
-    }
-    const nextTitle = ver.title?.trim() || pageTitle();
-    pageTitle.set(nextTitle);
-    syncLiveTitleToWorkspace(nextTitle);
-    editorSession.setContent(ver.content_md, "markdown");
-    refreshDocMirrors();
-    await handleSaveCurrentPage(true);
-    pushToast({
-      title: `${editorCopy().versionHistoryRestore} (v${ver.version_num})`,
-      severity: "success",
-      timeout: 2400,
-    });
   };
 
   // W18: In-page `⌘F` Find & Replace helpers
@@ -713,175 +455,33 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
     scheduleAutoSave();
   };
 
-  // W27: SelectionBubbleBar Ask AI deterministic local text transform (no ghost server route)
-  const handleSelectionAskAi = async function* (
-    action: SelectionAiAction,
-    text: string,
-  ): AsyncIterable<string> {
-    const cleaned = text.trim();
-    if (action === "extract_tasks") {
-      const lines = cleaned
-        .split(/[。\n；;]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      yield lines.map((s) => `- [ ] ${s}`).join("\n");
-    } else if (action === "shorten") {
-      yield cleaned.length > 60 ? `${cleaned.slice(0, 56)}…` : cleaned;
-    } else {
-      yield cleaned;
-    }
-  };
-
-  const handleAiReplaceSelection = (nextText: string) => {
-    const range = selectedRange();
-    if (!range) return;
-    runBubbleCommand(() => {
-      editorSession.run(insertContentAt(range, nextText));
-    });
-  };
-
-  const handleAiInsertBelowSelection = (nextText: string) => {
-    const range = selectedRange();
-    const insertPos = range ? range.to : Math.max(1, editorSession.selection.anchor ?? 1);
-    runBubbleCommand(() => {
-      editorSession.run(
-        insertContentAt(
-          { from: insertPos, to: insertPos },
-          [{ type: "paragraph", content: [{ type: "text", text: nextText }] }],
-        ),
-      );
-    });
-  };
-
-  const closeSlashMenu = () => {
-    slashActive.set(false);
-    slashQuery.set("");
-    slashRange.set(null);
-    slashActiveIndex.set(0);
-    lastSlashDecoId = null;
-    lastSlashKeyCount = 0;
-  };
-
-  const closeWikiPopup = () => {
-    wikiTrigger.set(null);
-    wikiActiveIndex.set(0);
-    if (!disposed) {
-      wikiKeyPlugin.capturing = false;
-    }
-  };
-
-  const handleExecuteSlashCommand = (cmdId: SlashCommandId) => {
-    const range = slashRange();
-    closeSlashMenu();
-    try {
-      editorSession.run(exitSuggestion(SLASH_SUGGESTION_KEY));
-    } catch {
-      // ignore if already inactive
-    }
-    executeSlashCommand(editorSession, cmdId, range, { spaceId: activeSpaceId() });
-    refreshDocMirrors();
-    syncSelectionFormat();
-    syncActiveBlockHandle();
-    scheduleAutoSave();
-    editorRef?.focus();
-  };
-
-  const handleSelectWikiCandidate = (candidate: WikiLinkCandidate) => {
-    const trigger = wikiTrigger();
-    if (!trigger) return;
-    closeWikiPopup();
-    wikiDismissedRangeKey = null;
-    applyWikiLinkCompletion(editorSession, trigger, candidate.title);
-    refreshDocMirrors();
-    syncSelectionFormat();
-    syncActiveBlockHandle();
-    scheduleAutoSave();
-    editorRef?.focus();
-  };
-
-  const syncOverlaysFromSession = () => {
-    if (disposed || suppressSessionSync || editorComposing()) {
-      return;
-    }
-
-    syncSelectionFormat();
-    syncActiveBlockHandle();
-
-    // 1. Sync `/` slash command suggestion state
-    const slashState = editorSession.suggestion(SLASH_SUGGESTION_KEY);
-    if (slashState?.active && !editorSession.isActive("codeBlock")) {
-      const nextQuery = slashState.query ?? "";
-      const nextDecoId = slashState.decorationId ?? null;
-      const isNewSession = nextDecoId !== lastSlashDecoId || !slashActive();
-
-      if (isNewSession) {
-        lastSlashDecoId = nextDecoId;
-        lastSlashKeyCount = slashState.keyCount;
-        slashActiveIndex.set(0);
-      } else if (nextQuery !== slashQuery()) {
-        slashActiveIndex.set(0);
-      }
-
-      slashQuery.set(nextQuery);
-      slashRange.set(slashState.range);
-      slashPosition.set(computeFloatingCoords(slashState.range.from));
-      slashActive.set(true);
-
-      const cmds = filterSlashCommands(nextQuery, editorCopy());
-      const shouldCapture = cmds.length > 0;
-      if (slashState.open !== shouldCapture) {
-        editorSession.run(setSuggestionOpen(shouldCapture, SLASH_SUGGESTION_KEY));
-      }
-
-      // Process newly captured navigation / confirm keys from Rust suggestion plugin
-      if (!isNewSession && slashState.keyCount > lastSlashKeyCount) {
-        lastSlashKeyCount = slashState.keyCount;
-        const key = slashState.lastKey;
-        if (cmds.length > 0) {
-          if (key === "ArrowDown") {
-            slashActiveIndex.update((i) => (i + 1) % cmds.length);
-          } else if (key === "ArrowUp") {
-            slashActiveIndex.update((i) => (i - 1 + cmds.length) % cmds.length);
-          } else if (key === "Enter" || key === "Tab") {
-            const target = cmds[slashActiveIndex()] ?? cmds[0];
-            if (target) {
-              handleExecuteSlashCommand(target.id);
-              return;
-            }
-          }
-        }
-      }
-
-      closeWikiPopup();
-      return;
-    }
-
-    if (slashActive()) {
-      closeSlashMenu();
-    }
-
-    // 2. Sync `[[` WikiLink autocomplete trigger
-    const wikiMatch = detectWikiLinkInSession(editorSession);
-    if (wikiMatch) {
-      const rangeKey = `${wikiMatch.from}:${wikiMatch.to}`;
-      if (rangeKey === wikiDismissedRangeKey) {
-        closeWikiPopup();
-        return;
-      }
-      const prev = wikiTrigger();
-      if (!prev || prev.query !== wikiMatch.query) {
-        wikiActiveIndex.set(0);
-      }
-      wikiTrigger.set(wikiMatch);
-      wikiPosition.set(computeFloatingCoords(wikiMatch.from));
-      wikiKeyPlugin.capturing = true;
-    } else {
-      wikiDismissedRangeKey = null;
-      if (wikiTrigger()) {
-        closeWikiPopup();
-      }
-    }
-  };
+  const {
+    handleStarterConvertToTable, handleStarterUploadFile, handleApplyStarterTemplate,
+    handleApplyImageLightbox, handleRestorePageVersion, handleSelectionAskAi,
+    handleAiReplaceSelection, handleAiInsertBelowSelection, handlePasteFiles,
+    handleDuplicateCurrentPage, handleExportCurrentMarkdown,
+  } = createPageStarterAndActions({
+    editorSession,
+    getSelectedPage: () => selectedPage(),
+    getSelectedFolderId: () => selectedFolderId(),
+    getPageTitle: () => pageTitle(),
+    setPageTitle: (next) => pageTitle.set(next),
+    getLightboxImage: () => lightboxImage(),
+    setLightboxImage: (next) => lightboxImage.set(next),
+    getSelectedRange: () => selectedRange(),
+    appendNode: (created) => allNodes.update((list) => [created, ...list]),
+    selectPageById: (pageId, selectOpts) => selectPageById(pageId, selectOpts),
+    syncLiveTitleToWorkspace, refreshDocMirrors, syncActiveBlockHandle,
+    scheduleAutoSave: () => scheduleAutoSave(),
+    saveCurrentPageSilent: () => handleSaveCurrentPage(true),
+    runBubbleCommand: (fn) => runBubbleCommand(fn),
+    focusEditor: () => editorRef?.focus(),
+    getOnConvertToTable: () => props.onConvertToTable,
+    getOnConvertPageToTable: () => props.onConvertPageToTable,
+    getOnUploadFile: () => props.onUploadFile,
+    getOnOpenEmbedUri: () => props.onOpenEmbedUri,
+    getOnDuplicatePage: () => props.onDuplicatePage,
+  });
 
   const stopTransactionListener = editorSession.on("transaction", () => {
     syncOverlaysFromSession();
@@ -1188,11 +788,7 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
         return;
       }
       if (wikiTrigger()) {
-        const trigger = wikiTrigger();
-        if (trigger) {
-          wikiDismissedRangeKey = `${trigger.from}:${trigger.to}`;
-        }
-        closeWikiPopup();
+        dismissWikiPopup();
         return;
       }
       if (searchOpen()) {
@@ -1342,73 +938,6 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
     editorRef?.focus();
   };
 
-  const handlePasteFiles = async (paste: RichEditorPastedFiles) => {
-    if (paste.tooLarge.length > 0) {
-      const names = paste.tooLarge.map((f) => f.name).join(", ");
-      pushToast({
-        title: formatEditorText(editorCopy().pasteTooLarge, { names }),
-        severity: "warning",
-      });
-    }
-
-    const spaceId = activeSpaceId();
-    const folderId = selectedFolderId();
-
-    const insertUploadedNode = (name: string, uploadedId: string, mime?: string | null) => {
-      const url = apiClient.getKbDownloadUrl(uploadedId);
-      if (isImageMime(mime, name)) {
-        editorSession.insertContent({
-          type: "image",
-          attrs: { src: url, alt: name },
-        });
-      } else {
-        editorSession.insertContent(buildPastedFileMarkdown(name, url, mime), "markdown");
-      }
-      refreshDocMirrors();
-      scheduleAutoSave();
-      pushToast({
-        title: formatEditorText(editorCopy().pasteUploaded, { name }),
-        severity: "success",
-      });
-    };
-
-    if (paste.files.length > 0) {
-      for (const file of paste.files) {
-        try {
-          const blobPart = new Uint8Array(file.data);
-          const uploadObj = new File([blobPart], file.name, {
-            type: file.mime || "application/octet-stream",
-          });
-          const uploaded = await apiClient.uploadKbFile(spaceId, uploadObj, folderId);
-          insertUploadedNode(file.name, uploaded.id, file.mime);
-        } catch (err) {
-          pushToast({
-            title: err instanceof Error ? err.message : editorCopy().pasteFailed,
-            severity: "danger",
-          });
-        }
-      }
-      return;
-    }
-
-    for (const uri of paste.uris) {
-      const localPath = parseLocalFileUri(uri);
-      if (!localPath) continue;
-      const filename = localPath.split("/").pop() ?? "file";
-      try {
-        const uploaded = await apiClient.uploadKbLocalFile(spaceId, localPath, folderId, {
-          filename,
-        });
-        insertUploadedNode(filename, uploaded.id, uploaded.mime_type);
-      } catch (err) {
-        pushToast({
-          title: err instanceof Error ? err.message : editorCopy().pasteFailed,
-          severity: "danger",
-        });
-      }
-    }
-  };
-
   const runBubbleCommand = (fn: () => void) => {
     fn();
     refreshDocMirrors();
@@ -1416,45 +945,6 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
     syncActiveBlockHandle();
     scheduleAutoSave();
     editorRef?.focus();
-  };
-
-  const handleDuplicateCurrentPage = async () => {
-    if (props.onDuplicatePage) {
-      props.onDuplicatePage();
-      return;
-    }
-    const current = selectedPage();
-    if (!current) return;
-    const nextTitle = `${pageTitle().trim() || current.title} (副本)`;
-    const nextMd = getSessionMarkdown(editorSession);
-    try {
-      const created = await apiClient.createKbNode(activeSpaceId(), {
-        title: nextTitle,
-        kind: "page",
-        parent_id: current.parent_id ?? current.folder_id ?? null,
-        content_markdown: nextMd,
-      });
-      animateLayout(160);
-      allNodes.update((list) => [created, ...list]);
-      selectPageById(created.id, { notifyParent: true });
-      pushToast({ title: chromeCopy().duplicate, severity: "success", timeout: 2200 });
-    } catch (err) {
-      pushToast({
-        title: err instanceof Error ? err.message : editorCopy().createDocFailed,
-        severity: "danger",
-      });
-    }
-  };
-
-  const handleExportCurrentMarkdown = async () => {
-    const title = pageTitle().trim() || selectedPage()?.title || editorCopy().untitledDoc;
-    const md = `# ${title}\n\n${getSessionMarkdown(editorSession)}`;
-    try {
-      await Clipboard.writeText(md);
-      pushToast({ title: chromeCopy().exportMarkdown, severity: "success", timeout: 2200 });
-    } catch {
-      pushToast({ title: chromeCopy().copyLinkFailed, severity: "danger" });
-    }
   };
 
   return (
@@ -1761,81 +1251,8 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
                       />
                     </If>
                   }
-                  classes={{
-                    root: "text-foreground",
-                    content: "text-foreground pl-12 pr-2 pb-24",
-                    caret: "bg-foreground",
-                    placeholder: "text-ink-tertiary",
-                    selection: "bg-tint-strong",
-                    gapCursor: "bg-foreground",
-                    dropCursor: "bg-cobalt",
-                    bulletMarker: "text-ink-tertiary",
-                    orderedMarker: "text-ink-tertiary tabular-nums",
-                    taskCheckbox:
-                      "h-4 w-4 rounded-[4px] border border-outline bg-background checked:bg-primary checked:border-primary mr-2 mt-0.5",
-                    taskCheckmark: "text-primary-foreground",
-                    selectedCell: "bg-tint-strong",
-                    tableGrip: "bg-tint-strong rounded-xs",
-                    tableResizeHandle: "bg-cobalt",
-                    tableDropIndicator: "bg-cobalt",
-                    nodes: {
-                      "heading[level=1]": "text-2xl font-semibold text-foreground mt-5 mb-2",
-                      "heading[level=2]": "text-xl font-semibold text-foreground mt-4 mb-1.5",
-                      "heading[level=3]": "text-lg font-medium text-foreground mt-3 mb-1",
-                      paragraph:
-                        fontSize() === "large"
-                          ? "text-lg text-foreground my-1.5"
-                          : fontSize() === "small"
-                            ? "text-sm text-foreground my-1"
-                            : "text-base text-foreground my-1",
-                      blockquote: "border-l-2 border-outline pl-3.5 py-0.5 my-2 text-ink-secondary",
-                      bulletList: "pl-5 my-1.5 gap-0.5",
-                      orderedList: "pl-5 my-1.5 gap-0.5",
-                      listItem: "my-0.5",
-                      taskList: "pl-1 my-1.5 gap-1",
-                      taskItem: "my-0.5",
-                      codeBlock:
-                        "bg-code-bg border border-border rounded-[8px] px-3.5 py-2.5 my-2 font-mono text-sm text-foreground",
-                      horizontalRule: "h-[1px] bg-border my-4",
-                      table: "my-3 border border-border rounded-[8px] overflow-hidden",
-                      tableRow: "border-b border-border",
-                      tableHeader:
-                        "bg-surface px-3 py-2 text-xs font-medium text-ink-secondary border-r border-border",
-                      tableCell: "px-3 py-2 text-sm text-foreground border-r border-border",
-                      image: "rounded-[8px] my-2 max-w-full",
-                    },
-                    marks: {
-                      bold: "font-semibold text-foreground",
-                      italic: "italic text-foreground",
-                      strike: "line-through text-ink-tertiary",
-                      underline: "underline text-foreground",
-                      code: "bg-code-bg px-1.5 py-0.5 rounded-[4px] font-mono text-sm text-foreground",
-                      link: "text-cobalt underline",
-                    },
-                  }}
-                  styles={{
-                    root: {
-                      fontWeight: typographyPrefs().uiFontWeight,
-                      fontSize: fontSize() === "large" ? 17 : fontSize() === "small" ? 14 : 15,
-                      lineHeight: fontSize() === "large" ? 30 : fontSize() === "small" ? 24 : 26,
-                      letterSpacing: fontSize() === "large" ? 0.25 : fontSize() === "small" ? 0.1 : 0.2,
-                    },
-                    content: {
-                      fontWeight: typographyPrefs().uiFontWeight,
-                      fontSize: fontSize() === "large" ? 17 : fontSize() === "small" ? 14 : 15,
-                      lineHeight: fontSize() === "large" ? 30 : fontSize() === "small" ? 24 : 26,
-                      letterSpacing: fontSize() === "large" ? 0.25 : fontSize() === "small" ? 0.1 : 0.2,
-                    },
-                    nodes: {
-                      "heading[level=1]": { fontWeight: typographyPrefs().headingFontWeight },
-                      "heading[level=2]": { fontWeight: typographyPrefs().headingFontWeight },
-                      "heading[level=3]": { fontWeight: typographyPrefs().headingFontWeight },
-                      codeBlock: {
-                        fontSize: typographyPrefs().codeFontSize,
-                        fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily),
-                      },
-                    },
-                  }}
+                  classes={buildPageEditorClasses(fontSize())}
+                  styles={buildPageEditorStyles(fontSize(), typographyPrefs())}
                   onMouseMove={(e) => {
                     try {
                       const pos = editorSession.posAtPageCoords(e.pagePosition);
@@ -1904,13 +1321,7 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
                     query={wikiTrigger()?.query ?? ""}
                     position={wikiPosition()}
                     onSelect={handleSelectWikiCandidate}
-                    onDismiss={() => {
-                      const trigger = wikiTrigger();
-                      if (trigger) {
-                        wikiDismissedRangeKey = `${trigger.from}:${trigger.to}`;
-                      }
-                      closeWikiPopup();
-                    }}
+                    onDismiss={dismissWikiPopup}
                   />
                 </If>
               </View>
