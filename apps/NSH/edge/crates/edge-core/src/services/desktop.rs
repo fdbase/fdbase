@@ -20,7 +20,11 @@ use crate::discovery::{
 };
 use crate::folder_trust::FolderTrustLevel;
 use crate::harness::types::ConfigEffectScope;
-use crate::ipc::IpcAppState;
+use crate::ipc::{IPC_PROTOCOL_VERSION, IpcAppState};
+use crate::quick_ask::{
+    QuickAskClarifyRequest, QuickAskContextPreview, QuickAskContextRequest, QuickAskEmitFn,
+    QuickAskSnapshot, QuickAskStreamRequest, QuickAskStreamResponse,
+};
 use crate::services::{ServiceError, ServiceResult};
 use crate::tls::{
     TrustedNetworkProxyConfig, bump_runtime_config_epoch, current_runtime_config_epoch,
@@ -41,6 +45,96 @@ pub struct VoiceDictationDispatchRequest {
     pub thread_id: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+}
+
+pub fn health(state: &IpcAppState) -> Value {
+    json!({
+        "status": "ok",
+        "protocol_version": IPC_PROTOCOL_VERSION,
+        "app_version": state.app_version,
+        "sidecar_version": env!("CARGO_PKG_VERSION"),
+        "tls_provider": "ring",
+        "credential_backend": state.credentials.backend_name(),
+    })
+}
+
+pub async fn quick_ask_context(
+    state: &IpcAppState,
+    req: QuickAskContextRequest,
+) -> QuickAskContextPreview {
+    state.quick_ask.capture_context(req).await
+}
+
+pub async fn quick_ask_stream(
+    state: &Arc<IpcAppState>,
+    req: QuickAskStreamRequest,
+) -> QuickAskStreamResponse {
+    let server = state
+        .servers
+        .read()
+        .await
+        .iter()
+        .find(|s| s.id == req.server_id)
+        .cloned();
+    let Some(server) = server else {
+        return QuickAskStreamResponse::err("NO_ACTIVE_SERVER", None);
+    };
+    let bearer = lookup_server_bearer_async(&state.credentials, &server.id).await;
+    let st_emit = state.clone();
+    let emit_fn: QuickAskEmitFn = Arc::new(move |kind, val| {
+        st_emit.emit_event(kind, val);
+    });
+    state
+        .quick_ask
+        .start_or_steer_stream(&server, bearer.as_deref(), req, emit_fn)
+        .await
+}
+
+pub async fn quick_ask_snapshot(
+    state: &IpcAppState,
+    server_id: Option<String>,
+) -> QuickAskSnapshot {
+    let sid = match server_id {
+        Some(s) if !s.trim().is_empty() => s,
+        _ => state
+            .servers
+            .read()
+            .await
+            .first()
+            .map(|s| s.id.clone())
+            .unwrap_or_default(),
+    };
+    state.quick_ask.snapshot(&sid).await
+}
+
+pub async fn quick_ask_clarify(state: &Arc<IpcAppState>, req: QuickAskClarifyRequest) -> Value {
+    let server = state
+        .servers
+        .read()
+        .await
+        .iter()
+        .find(|s| s.id == req.server_id)
+        .cloned();
+    let Some(server) = server else {
+        return json!({ "ok": false, "errorCode": "NO_ACTIVE_SERVER" });
+    };
+    let bearer = lookup_server_bearer_async(&state.credentials, &server.id).await;
+    let st_emit = state.clone();
+    let emit_fn: QuickAskEmitFn = Arc::new(move |kind, val| {
+        st_emit.emit_event(kind, val);
+    });
+    serde_json::to_value(
+        state
+            .quick_ask
+            .submit_clarify(&server, bearer.as_deref(), req, emit_fn)
+            .await,
+    )
+    .unwrap_or_else(|_| json!({ "ok": false, "errorCode": "SERIALIZE_ERROR" }))
+}
+
+pub async fn quick_ask_clear(state: &IpcAppState, server_id: &str) -> Value {
+    state.quick_ask.clear_server(server_id).await;
+    json!({ "ok": true, "cleared": true })
 }
 
 fn cache_dir_or_err(state: &IpcAppState) -> ServiceResult<std::path::PathBuf> {

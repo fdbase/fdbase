@@ -61,9 +61,9 @@ use crate::diagnostics::{
 };
 use crate::discovery::{
     LocalImportDryRunRequest, apply_sanitized_extra_env, build_sanitized_env,
-    cached_local_intelligence_snapshot, discover_cli_diagnostics,
-    discover_local_intelligence_with_options, home_dir_fallback, is_forbidden_env_key,
-    is_scrubbed_secret_env_key, redact_secret_preview, resolve_binary_in_path,
+    cached_local_intelligence_snapshot, discover_local_intelligence_with_options,
+    home_dir_fallback, is_forbidden_env_key, is_scrubbed_secret_env_key, redact_secret_preview,
+    resolve_binary_in_path,
 };
 use crate::fallback::{
     FailureClass, FallbackAttemptRecord, FallbackDecision, FallbackProfile, FallbackRouter,
@@ -75,6 +75,11 @@ use crate::services::desktop::VoiceDictationDispatchRequest;
 use crate::services::fallback_usage::{
     ClearFallbackHealthRequest, RecordUsageRequest, SetFallbackProfilesRequest,
 };
+use crate::services::harness_mgmt::{BackgroundShellTailQuery, HarnessDiagnosticsQuery};
+use crate::services::pty_shim::{
+    PtyInputRequest, PtyResizeRequest, PtySpawnRequest, ShimResolveHitlRequest, ShimSignalRequest,
+    ShimSpawnRequest,
+};
 use crate::services::ssh::SshProbeRequest;
 pub use crate::services::watch_folders::ToggleWatchFolderRequest;
 use crate::services::worktrees_trust::{
@@ -85,19 +90,14 @@ use crate::services::worktrees_trust::{
 use crate::services::{self, ServiceError};
 use crate::ssh_node::{SshNodeRegistry, SshNodeTarget};
 use crate::usage_limits::{UsageLedger, UsageLedgerRecord, UsageLimitsCollector};
-use base64::Engine as _;
 
-use crate::agent_shim::{AgentShimHost, ShimRegistry, ShimSignalKind, ShimSpawnConfig};
+use crate::agent_shim::{AgentShimHost, ShimRegistry, ShimSpawnConfig};
 use crate::error::{EdgeError, EdgeResult};
 use crate::folder_trust::{FolderTrustLevel, FolderTrustStore};
-use crate::harness::acp_registry::{
-    UpsertCustomHarnessRequest, acp_registry_path_for,
-    discover_unified_harness_agents_for_data_dir, probe_custom_harness_agent,
-    remove_custom_acp_agent_in_path, upsert_custom_acp_agent_in_path,
-};
+use crate::harness::acp_registry::UpsertCustomHarnessRequest;
 use crate::harness::own_memory::{
-    MemoryHubMcpBridgeConfig, OwnMemoryMode, describe_harness_own_memory, merge_acp_mcp_servers,
-    plan_own_memory_isolation, resolve_default_memory_hub_bridge,
+    MemoryHubMcpBridgeConfig, OwnMemoryMode, merge_acp_mcp_servers, plan_own_memory_isolation,
+    resolve_default_memory_hub_bridge,
 };
 use crate::harness::sandbox::{SandboxConfig, plan_confined_command};
 use crate::harness::types::{
@@ -107,18 +107,15 @@ use crate::harness::types::{
     LocalHarnessUsage, PermissionDecision, SanitizedEnvEntry, default_runtime_effect_scopes,
     normalize_reasoning_effort, resolve_sandboxed_cwd, sanitize_extra_args,
 };
-use crate::harness::zeroclaw_local::{
-    cancel_background_shell, list_background_shells, read_background_shell_tail,
-};
 use crate::harness::{
     HarnessStartOptions, resolve_engine_protocol_and_binary_owned,
     start_harness_session_with_options,
 };
 use crate::lifecycle::{ShutdownController, ShutdownReason};
-use crate::pty::{PtyManager, PtySpawnConfig};
+use crate::pty::PtyManager;
 use crate::quick_ask::{
-    QuickAskClarifyRequest, QuickAskClearRequest, QuickAskContextRequest, QuickAskEmitFn,
-    QuickAskManager, QuickAskSnapshotQuery, QuickAskStreamRequest, QuickAskStreamResponse,
+    QuickAskClarifyRequest, QuickAskClearRequest, QuickAskContextRequest, QuickAskManager,
+    QuickAskSnapshotQuery, QuickAskStreamRequest,
 };
 use crate::task_executor::{
     LocalTaskExecutor, LocalTaskRequest, normalize_and_validate_allowed_root,
@@ -1187,14 +1184,7 @@ fn extract_ipc_token(headers: &HeaderMap) -> Option<&str> {
 }
 
 async fn handle_health(State(state): State<Arc<IpcAppState>>) -> impl IntoResponse {
-    Json(serde_json::json!({
-        "status": "ok",
-        "protocol_version": IPC_PROTOCOL_VERSION,
-        "app_version": state.app_version,
-        "sidecar_version": env!("CARGO_PKG_VERSION"),
-        "tls_provider": "ring",
-        "credential_backend": state.credentials.backend_name(),
-    }))
+    Json(services::desktop::health(&state))
 }
 
 async fn handle_shutdown(State(state): State<Arc<IpcAppState>>) -> impl IntoResponse {
@@ -4017,92 +4007,35 @@ async fn handle_quick_ask_context(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<QuickAskContextRequest>,
 ) -> Response {
-    Json(state.quick_ask.capture_context(req).await).into_response()
+    Json(services::desktop::quick_ask_context(&state, req).await).into_response()
 }
 
 async fn handle_quick_ask_stream(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<QuickAskStreamRequest>,
 ) -> Response {
-    let server = state
-        .servers
-        .read()
-        .await
-        .iter()
-        .find(|s| s.id == req.server_id)
-        .cloned();
-    let Some(server) = server else {
-        return Json(QuickAskStreamResponse::err("NO_ACTIVE_SERVER", None)).into_response();
-    };
-    let bearer = lookup_server_bearer_async(&state.credentials, &server.id).await;
-    let st_emit = state.clone();
-    let emit_fn: QuickAskEmitFn = Arc::new(move |kind, val| {
-        st_emit.emit_event(kind, val);
-    });
-    Json(
-        state
-            .quick_ask
-            .start_or_steer_stream(&server, bearer.as_deref(), req, emit_fn)
-            .await,
-    )
-    .into_response()
+    Json(services::desktop::quick_ask_stream(&state, req).await).into_response()
 }
 
 async fn handle_quick_ask_snapshot(
     State(state): State<Arc<IpcAppState>>,
     Query(query): Query<QuickAskSnapshotQuery>,
 ) -> Response {
-    let sid = match query.server_id {
-        Some(s) if !s.trim().is_empty() => s,
-        _ => state
-            .servers
-            .read()
-            .await
-            .first()
-            .map(|s| s.id.clone())
-            .unwrap_or_default(),
-    };
-    Json(state.quick_ask.snapshot(&sid).await).into_response()
+    Json(services::desktop::quick_ask_snapshot(&state, query.server_id).await).into_response()
 }
 
 async fn handle_quick_ask_clarify(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<QuickAskClarifyRequest>,
 ) -> Response {
-    let server = state
-        .servers
-        .read()
-        .await
-        .iter()
-        .find(|s| s.id == req.server_id)
-        .cloned();
-    let Some(server) = server else {
-        return Json(serde_json::json!({
-            "ok": false,
-            "errorCode": "NO_ACTIVE_SERVER",
-        }))
-        .into_response();
-    };
-    let bearer = lookup_server_bearer_async(&state.credentials, &server.id).await;
-    let st_emit = state.clone();
-    let emit_fn: QuickAskEmitFn = Arc::new(move |kind, val| {
-        st_emit.emit_event(kind, val);
-    });
-    Json(
-        state
-            .quick_ask
-            .submit_clarify(&server, bearer.as_deref(), req, emit_fn)
-            .await,
-    )
-    .into_response()
+    Json(services::desktop::quick_ask_clarify(&state, req).await).into_response()
 }
 
 async fn handle_quick_ask_clear(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<QuickAskClearRequest>,
 ) -> Response {
-    state.quick_ask.clear_server(&req.server_id).await;
-    Json(serde_json::json!({ "ok": true, "cleared": true })).into_response()
+    Json(services::desktop::quick_ask_clear(&state, &req.server_id).await).into_response()
 }
 
 async fn handle_file_cache_stats(
@@ -4971,134 +4904,15 @@ where
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct HarnessDiagnosticsQuery {
-    #[serde(default, alias = "force_refresh")]
-    force_refresh: bool,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BackgroundShellTailQuery {
-    #[serde(default, alias = "max_bytes")]
-    max_bytes: Option<usize>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PtySpawnRequest {
-    cwd: String,
-    #[serde(default)]
-    command: Option<String>,
-    #[serde(default)]
-    args: Vec<String>,
-    #[serde(default)]
-    cols: Option<u16>,
-    #[serde(default)]
-    rows: Option<u16>,
-    #[serde(default)]
-    env: HashMap<String, String>,
-    #[serde(default)]
-    worktree_id: Option<String>,
-    #[serde(default)]
-    session_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PtyInputRequest {
-    #[serde(default)]
-    data_b64: Option<String>,
-    #[serde(default)]
-    text: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PtyResizeRequest {
-    cols: u16,
-    rows: u16,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ShimSpawnRequest {
-    #[serde(default, alias = "session_id")]
-    session_id: Option<String>,
-    command: String,
-    #[serde(default)]
-    args: Vec<String>,
-    cwd: String,
-    #[serde(default)]
-    env: BTreeMap<String, String>,
-    #[serde(default, alias = "socket_path")]
-    socket_path: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ShimResolveHitlRequest {
-    request_id: String,
-    decision: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ShimSignalRequest {
-    signal: ShimSignalKind,
-}
-
-fn phase1_edge_error_response(err: EdgeError) -> Response {
-    ServiceError::from_phase1_edge_error(err).into_response()
-}
-
 async fn handle_harness_registry(State(state): State<Arc<IpcAppState>>) -> Response {
-    let data_dir = state.data_dir.clone();
-    match tokio::task::spawn_blocking(move || {
-        discover_unified_harness_agents_for_data_dir(data_dir.as_deref())
-    })
-    .await
-    {
-        Ok((agents, acp_agents)) => {
-            let installed_count = agents.iter().filter(|a| a.available).count();
-            let total_count = agents.len();
-            let own_memory_descriptors: Vec<_> = agents
-                .iter()
-                .map(|a| describe_harness_own_memory(&a.id))
-                .collect();
-            Json(serde_json::json!({
-                "updatedAt": Utc::now().to_rfc3339(),
-                "source": "edge-registry",
-                "l1Engines": ["zeroclaw", "claude", "codex", "pi"],
-                "acpAgents": acp_agents,
-                "agents": agents,
-                "ownMemoryDescriptors": own_memory_descriptors,
-                "installedCount": installed_count,
-                "totalCount": total_count,
-            }))
-            .into_response()
-        }
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": format!("failed to discover harness registry: {err}") })),
-        )
-            .into_response(),
+    match services::harness_mgmt::harness_registry(&state).await {
+        Ok(payload) => Json(payload).into_response(),
+        Err(err) => err.into_response(),
     }
 }
 
 async fn handle_harness_diagnostics(Query(query): Query<HarnessDiagnosticsQuery>) -> Response {
-    let diagnostics = discover_cli_diagnostics(query.force_refresh).await;
-    let own_memory_descriptors: Vec<_> = diagnostics
-        .iter()
-        .map(|d| describe_harness_own_memory(&d.id))
-        .collect();
-    Json(serde_json::json!({
-        "updatedAt": Utc::now().to_rfc3339(),
-        "diagnostics": diagnostics,
-        "ownMemoryDescriptors": own_memory_descriptors,
-    }))
-    .into_response()
+    Json(services::harness_mgmt::harness_diagnostics(query.force_refresh).await).into_response()
 }
 
 async fn handle_get_network_proxy(State(state): State<Arc<IpcAppState>>) -> Response {
@@ -5134,49 +4948,26 @@ async fn handle_discovery_import_probe(body: bytes::Bytes) -> Response {
 }
 
 async fn handle_background_shells_list() -> Response {
-    Json(serde_json::json!({ "tasks": list_background_shells() })).into_response()
+    Json(serde_json::json!({ "tasks": services::harness_mgmt::background_shells_list() }))
+        .into_response()
 }
 
 async fn handle_background_shell_tail(
     AxumPath(task_id): AxumPath<String>,
     Query(query): Query<BackgroundShellTailQuery>,
 ) -> Response {
-    match tokio::task::spawn_blocking(move || read_background_shell_tail(&task_id, query.max_bytes))
-        .await
-    {
-        Ok(Ok(tail)) => Json(tail).into_response(),
-        Ok(Err(err)) => {
-            let status = if matches!(
-                &err,
-                EdgeError::Harness {
-                    code: "TASK_NOT_FOUND",
-                    ..
-                }
-            ) {
-                StatusCode::NOT_FOUND
-            } else {
-                StatusCode::BAD_REQUEST
-            };
-            (
-                status,
-                Json(serde_json::json!({ "error": err.to_string() })),
-            )
-                .into_response()
-        }
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": format!("tail read task failed: {err}") })),
-        )
-            .into_response(),
+    match services::harness_mgmt::background_shell_tail(task_id, query.max_bytes).await {
+        Ok(tail) => Json(tail).into_response(),
+        Err(err) => err.into_response(),
     }
 }
 
 async fn handle_background_shell_cancel(AxumPath(task_id): AxumPath<String>) -> Response {
-    match cancel_background_shell(&task_id).await {
+    match services::harness_mgmt::background_shell_cancel(&task_id).await {
         Ok(cancelled) => {
             Json(serde_json::json!({ "ok": true, "cancelled": cancelled })).into_response()
         }
-        Err(err) => phase1_edge_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -5213,20 +5004,9 @@ async fn handle_upsert_harness_agent(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<UpsertCustomHarnessRequest>,
 ) -> Response {
-    let reg_path = acp_registry_path_for(state.data_dir.as_deref());
-    match tokio::task::spawn_blocking(move || {
-        let entry = upsert_custom_acp_agent_in_path(&reg_path, req)?;
-        Ok::<_, EdgeError>(probe_custom_harness_agent(entry))
-    })
-    .await
-    {
-        Ok(Ok(agent)) => (StatusCode::CREATED, Json(agent)).into_response(),
-        Ok(Err(err)) => harness_registry_error_response(err),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": format!("failed saving custom agent: {err}") })),
-        )
-            .into_response(),
+    match services::harness_mgmt::upsert_harness_agent(&state, req).await {
+        Ok(agent) => (StatusCode::CREATED, Json(agent)).into_response(),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -5234,36 +5014,10 @@ async fn handle_delete_harness_agent(
     State(state): State<Arc<IpcAppState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
-    let reg_path = acp_registry_path_for(state.data_dir.as_deref());
-    match tokio::task::spawn_blocking(move || remove_custom_acp_agent_in_path(&reg_path, &id)).await
-    {
-        Ok(Ok(deleted)) => Json(serde_json::json!({ "deleted": deleted })).into_response(),
-        Ok(Err(err)) => harness_registry_error_response(err),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": format!("failed removing custom agent: {err}") })),
-        )
-            .into_response(),
+    match services::harness_mgmt::delete_harness_agent(&state, id).await {
+        Ok(deleted) => Json(serde_json::json!({ "deleted": deleted })).into_response(),
+        Err(err) => err.into_response(),
     }
-}
-
-fn harness_registry_error_response(err: EdgeError) -> Response {
-    let status = match &err {
-        EdgeError::Harness { code, .. }
-            if matches!(
-                *code,
-                "INVALID_REGISTRY" | "INJECTION_BLOCKED" | "BUILTIN_IMMUTABLE"
-            ) =>
-        {
-            StatusCode::BAD_REQUEST
-        }
-        _ => StatusCode::INTERNAL_SERVER_ERROR,
-    };
-    (
-        status,
-        Json(serde_json::json!({ "error": err.to_string() })),
-    )
-        .into_response()
 }
 
 async fn handle_list_trusted_folders(State(state): State<Arc<IpcAppState>>) -> Response {
@@ -5362,31 +5116,14 @@ async fn handle_pty_spawn(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<PtySpawnRequest>,
 ) -> Response {
-    let config = PtySpawnConfig {
-        session_id: req.session_id,
-        cwd: PathBuf::from(req.cwd),
-        command: req.command,
-        args: req.args,
-        cols: req.cols.unwrap_or(120),
-        rows: req.rows.unwrap_or(36),
-        env: req.env,
-        worktree_id: req.worktree_id,
-    };
-    let pty_manager = state.pty_manager.clone();
-    let folder_trust = state.folder_trust.clone();
-    match tokio::task::spawn_blocking(move || pty_manager.spawn(config, &folder_trust)).await {
-        Ok(Ok(info)) => (StatusCode::CREATED, Json(info)).into_response(),
-        Ok(Err(err)) => phase1_edge_error_response(err),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": format!("failed to spawn PTY task: {err}") })),
-        )
-            .into_response(),
+    match services::pty_shim::pty_spawn(&state, req).await {
+        Ok(info) => (StatusCode::CREATED, Json(info)).into_response(),
+        Err(err) => err.into_response(),
     }
 }
 
 async fn handle_pty_list_sessions(State(state): State<Arc<IpcAppState>>) -> Response {
-    let sessions = state.pty_manager.list_sessions();
+    let sessions = services::pty_shim::pty_list_sessions(&state);
     Json(serde_json::json!({ "sessions": sessions })).into_response()
 }
 
@@ -5395,34 +5132,13 @@ async fn handle_pty_input(
     axum::extract::Path(session_id): axum::extract::Path<String>,
     Json(req): Json<PtyInputRequest>,
 ) -> Response {
-    let bytes = if let Some(b64) = req.data_b64 {
-        match base64::engine::general_purpose::STANDARD.decode(&b64) {
-            Ok(decoded) => decoded,
-            Err(err) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({ "error": format!("invalid base64 payload: {err}") })),
-                )
-                    .into_response();
-            }
-        }
-    } else if let Some(text) = req.text {
-        text.into_bytes()
-    } else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "either 'dataB64' or 'text' must be provided" })),
-        )
-            .into_response();
-    };
-
-    match state.pty_manager.write_input(&session_id, &bytes) {
-        Ok(()) => Json(serde_json::json!({
+    match services::pty_shim::pty_input(&state, &session_id, req) {
+        Ok(bytes_written) => Json(serde_json::json!({
             "ok": true,
-            "bytesWritten": bytes.len(),
+            "bytesWritten": bytes_written,
         }))
         .into_response(),
-        Err(err) => phase1_edge_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -5431,14 +5147,15 @@ async fn handle_pty_resize(
     axum::extract::Path(session_id): axum::extract::Path<String>,
     Json(req): Json<PtyResizeRequest>,
 ) -> Response {
-    match state.pty_manager.resize(&session_id, req.cols, req.rows) {
+    let (cols, rows) = (req.cols, req.rows);
+    match services::pty_shim::pty_resize(&state, &session_id, req) {
         Ok(()) => Json(serde_json::json!({
             "ok": true,
-            "cols": req.cols,
-            "rows": req.rows,
+            "cols": cols,
+            "rows": rows,
         }))
         .into_response(),
-        Err(err) => phase1_edge_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -5446,117 +5163,24 @@ async fn handle_pty_close(
     State(state): State<Arc<IpcAppState>>,
     axum::extract::Path(session_id): axum::extract::Path<String>,
 ) -> Response {
-    match state.pty_manager.close(&session_id) {
+    match services::pty_shim::pty_close(&state, &session_id) {
         Ok(closed) => Json(serde_json::json!({ "closed": closed })).into_response(),
-        Err(err) => phase1_edge_error_response(err),
+        Err(err) => err.into_response(),
     }
-}
-
-fn resolve_shim_socket_path(
-    state: &IpcAppState,
-    session_id: &str,
-    explicit: Option<&str>,
-) -> PathBuf {
-    if let Some(path) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-        let pb = PathBuf::from(path);
-        #[cfg(unix)]
-        if let Some(parent) = pb.parent() {
-            let _ = ensure_private_dir(parent);
-        }
-        return pb;
-    }
-    let base_dir = state
-        .data_dir
-        .clone()
-        .unwrap_or_else(|| std::env::temp_dir().join("fdbase-edge"));
-    let candidate = base_dir.join("shims").join(format!("{session_id}.sock"));
-    #[cfg(unix)]
-    {
-        if candidate.as_os_str().len() >= 96 {
-            use std::fmt::Write as _;
-            use std::os::unix::fs::MetadataExt;
-            let scope_id = std::fs::metadata(&base_dir)
-                .map(|m| m.uid())
-                .unwrap_or_else(|_| std::process::id());
-            let mut hasher = Sha256::new();
-            hasher.update(base_dir.to_string_lossy().as_bytes());
-            hasher.update(b":");
-            hasher.update(session_id.as_bytes());
-            let digest = hasher.finalize();
-            let mut short_hash = String::with_capacity(16);
-            for b in &digest[..8] {
-                let _ = write!(&mut short_hash, "{b:02x}");
-            }
-            let short_dir = PathBuf::from(format!("/tmp/fdbase-shims-{scope_id}"));
-            let _ = ensure_private_dir(&short_dir);
-            return short_dir.join(format!("{short_hash}.sock"));
-        }
-        if let Some(parent) = candidate.parent() {
-            let _ = ensure_private_dir(parent);
-        }
-    }
-    candidate
 }
 
 async fn handle_shim_spawn(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<ShimSpawnRequest>,
 ) -> Response {
-    let command = req.command.trim();
-    let cwd = req.cwd.trim();
-    if command.is_empty() || cwd.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": "shim spawn requires non-empty command and cwd"
-            })),
-        )
-            .into_response();
-    }
-    if let Err(err) = state
-        .folder_trust
-        .check_access(std::path::Path::new(cwd), FolderTrustLevel::Standard)
-    {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "error": err.to_string(),
-                "code": "FOLDER_UNTRUSTED",
-            })),
-        )
-            .into_response();
-    }
-    let session_id = req
-        .session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let socket_path = resolve_shim_socket_path(&state, &session_id, req.socket_path.as_deref());
-    let mut cfg = ShimSpawnConfig::new(command.to_string(), req.args, socket_path);
-    cfg.session_id = session_id;
-    cfg.cwd = Some(PathBuf::from(cwd));
-    cfg.env = req.env;
-    match AgentShimHost::spawn(cfg).await {
-        Ok(host) => {
-            let host = Arc::new(host);
-            let info = host.info();
-            if let Err(err) = state.shim_registry.register(host.clone()) {
-                let _ = host.send_signal(ShimSignalKind::Kill);
-                return phase1_edge_error_response(err);
-            }
-            if let Ok(payload) = serde_json::to_value(&info) {
-                state.emit_event("shim_session_started", payload);
-            }
-            (StatusCode::CREATED, Json(info)).into_response()
-        }
-        Err(err) => phase1_edge_error_response(err),
+    match services::pty_shim::shim_spawn(&state, req).await {
+        Ok(info) => (StatusCode::CREATED, Json(info)).into_response(),
+        Err(err) => err.into_response(),
     }
 }
 
 async fn handle_shim_list_sessions(State(state): State<Arc<IpcAppState>>) -> Response {
-    let sessions = state.shim_registry.list_sessions();
+    let sessions = services::pty_shim::shim_list_sessions(&state);
     Json(serde_json::json!({ "sessions": sessions })).into_response()
 }
 
@@ -5565,16 +5189,9 @@ async fn handle_shim_resolve_hitl(
     axum::extract::Path(session_id): axum::extract::Path<String>,
     Json(req): Json<ShimResolveHitlRequest>,
 ) -> Response {
-    let Some(host) = state.shim_registry.get_session(&session_id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": format!("shim session '{session_id}' not found") })),
-        )
-            .into_response();
-    };
-    match host.resolve_hitl(&req.request_id, &req.decision) {
+    match services::pty_shim::shim_resolve_hitl(&state, &session_id, req) {
         Ok(resolved) => Json(serde_json::json!({ "resolved": resolved })).into_response(),
-        Err(err) => phase1_edge_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -5583,16 +5200,9 @@ async fn handle_shim_signal(
     axum::extract::Path(session_id): axum::extract::Path<String>,
     Json(req): Json<ShimSignalRequest>,
 ) -> Response {
-    let Some(host) = state.shim_registry.get_session(&session_id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": format!("shim session '{session_id}' not found") })),
-        )
-            .into_response();
-    };
-    match host.send_signal(req.signal) {
+    match services::pty_shim::shim_signal(&state, &session_id, req.signal) {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
-        Err(err) => phase1_edge_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 

@@ -38,8 +38,8 @@ use edge_core::ipc::PersistedServerPolicy;
 use edge_core::pty::{PtyEvent, PtySpawnConfig};
 use edge_core::services::{
     ServiceError, desktop as desk_svc, diagnostics as diag_svc, fallback_usage as fb_svc,
-    probe_pair as probe_svc, servers as srv_svc, ssh as ssh_svc, watch_folders as watch_svc,
-    worktrees_trust as wt_svc,
+    harness_mgmt as hm_svc, probe_pair as probe_svc, pty_shim as shim_svc, servers as srv_svc,
+    ssh as ssh_svc, watch_folders as watch_svc, worktrees_trust as wt_svc,
 };
 use edge_core::ssh_node::SshNodeTarget;
 use edge_core::tls::build_http_client;
@@ -157,7 +157,7 @@ impl Edge {
                     .init_context(opts)
                     .await
                     .map_err(|e| ("RUNTIME_INIT_FAILED".to_string(), e))?;
-                ctx.dispatch_in_memory(Method::GET, "/health", None).await
+                Ok::<_, (String, String)>(desk_svc::health(&ctx.state))
             })
             .await
             .map_err(|e| js_err("RUNTIME_TASK_FAILED", e))?
@@ -1026,11 +1026,9 @@ impl Edge {
     /// Returns SemVer floor diagnostics, Claude BYOK vs OAuth distinction, copyable remediation
     /// commands, and own-memory isolation descriptors for local CLI/ACP harnesses (`ZC-23`).
     pub async fn harness_diagnostics(force_refresh: Option<bool>) -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
         let force = force_refresh.unwrap_or(false);
-        let val = with_ctx(dirs, move |ctx| async move {
-            let path = format!("/v1/harness/diagnostics?forceRefresh={force}");
-            ctx.dispatch_in_memory(Method::GET, &path, None).await
+        let val = with_ctx(capture_nsh_dirs(), move |_| async move {
+            Ok(hm_svc::harness_diagnostics(force).await)
         })
         .await?;
         to_json_string(&val)
@@ -1078,18 +1076,11 @@ impl Edge {
 
     /// Lists disk-spooled ZeroClaw background shell tasks (`ZC-28`).
     pub async fn background_shell_list() -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
-        let val = with_ctx(dirs, |ctx| async move {
-            let res = ctx
-                .dispatch_in_memory(Method::GET, "/v1/shells/background", None)
-                .await?;
-            Ok(res
-                .get("tasks")
-                .cloned()
-                .unwrap_or_else(|| Value::Array(Vec::new())))
+        let tasks = with_ctx(capture_nsh_dirs(), |_| async move {
+            Ok(hm_svc::background_shells_list())
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&tasks)
     }
 
     /// Performs a bounded 8 KiB read-only tail read of a disk-spooled background shell log (`ZC-28`).
@@ -1097,42 +1088,31 @@ impl Edge {
         task_id: String,
         max_bytes: Option<u32>,
     ) -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
-        let val = with_ctx(dirs, move |ctx| async move {
-            let path = match max_bytes {
-                Some(n) => format!(
-                    "/v1/shells/background/{}/tail?maxBytes={n}",
-                    encode_seg(&task_id)
-                ),
-                None => format!("/v1/shells/background/{}/tail", encode_seg(&task_id)),
-            };
-            ctx.dispatch_in_memory(Method::GET, &path, None).await
+        let tail = with_ctx(capture_nsh_dirs(), move |_| async move {
+            hm_svc::background_shell_tail(task_id, max_bytes.map(|n| n as usize))
+                .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&tail)
     }
 
     /// Cancels a running disk-spooled background shell task (`ZC-28`).
     pub async fn background_shell_cancel(task_id: String) -> Result<bool, JsError> {
-        let dirs = capture_nsh_dirs();
-        let val = with_ctx(dirs, move |ctx| async move {
-            let path = format!("/v1/shells/background/{}/cancel", encode_seg(&task_id));
-            ctx.dispatch_in_memory(Method::POST, &path, None).await
+        with_ctx(capture_nsh_dirs(), move |_| async move {
+            hm_svc::background_shell_cancel(&task_id)
+                .await
+                .map_err(ServiceError::into_code_message)
         })
-        .await?;
-        Ok(val
-            .get("cancelled")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false))
+        .await
     }
 
     /// Returns the unified discovered local CLI/ACP harness agent registry as a JSON array.
     pub async fn harness_registry() -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
-        let val = with_ctx(dirs, |ctx| async move {
-            let snap = ctx
-                .dispatch_in_memory(Method::GET, "/v1/harness/registry", None)
-                .await?;
+        let val = with_ctx(capture_nsh_dirs(), |ctx| async move {
+            let snap = hm_svc::harness_registry(&ctx.state)
+                .await
+                .map_err(ServiceError::into_code_message)?;
             Ok(snap
                 .get("agents")
                 .cloned()
@@ -1144,25 +1124,25 @@ impl Edge {
 
     /// Registers or updates a custom ACP harness agent in the local registry.
     pub async fn harness_upsert_agent(req_json: String) -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
-        let body: Value = parse_json_arg(&req_json)?;
-        let val = with_ctx(dirs, move |ctx| async move {
-            ctx.dispatch_in_memory(Method::POST, "/v1/harness/registry/agents", Some(body))
+        let req: edge_core::harness::acp_registry::UpsertCustomHarnessRequest =
+            parse_json_arg(&req_json)?;
+        let agent = with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            hm_svc::upsert_harness_agent(&ctx.state, req)
                 .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&agent)
     }
 
     /// Removes a custom ACP harness agent by ID.
     pub async fn harness_remove_agent(id: String) -> Result<bool, JsError> {
-        let dirs = capture_nsh_dirs();
-        let val = with_ctx(dirs, move |ctx| async move {
-            let path = format!("/v1/harness/registry/agents/{}", encode_seg(&id));
-            ctx.dispatch_in_memory(Method::DELETE, &path, None).await
+        with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            hm_svc::delete_harness_agent(&ctx.state, id)
+                .await
+                .map_err(ServiceError::into_code_message)
         })
-        .await?;
-        Ok(val.get("deleted").and_then(|v| v.as_bool()).unwrap_or(true))
+        .await
     }
 
     /// Starts a local agent harness run and emits streaming `local_run_event` frames on `onEvent`.
@@ -1551,18 +1531,11 @@ impl Edge {
 
     /// Lists active supervised agent shim sessions.
     pub async fn shim_list() -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
-        let val = with_ctx(dirs, |ctx| async move {
-            let res = ctx
-                .dispatch_in_memory(Method::GET, "/v1/shim/sessions", None)
-                .await?;
-            Ok(res
-                .get("sessions")
-                .cloned()
-                .unwrap_or_else(|| Value::Array(Vec::new())))
+        let sessions = with_ctx(capture_nsh_dirs(), |ctx| async move {
+            Ok(shim_svc::shim_list_sessions(&ctx.state))
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&sessions)
     }
 
     /// Resolves a HITL prompt on a supervised agent shim session.
@@ -1571,26 +1544,26 @@ impl Edge {
         request_id: String,
         decision: String,
     ) -> Result<(), JsError> {
-        let dirs = capture_nsh_dirs();
-        let body = serde_json::json!({ "requestId": request_id, "decision": decision });
-        with_ctx(dirs, move |ctx| async move {
-            let path = format!("/v1/shim/{}/hitl/resolve", encode_seg(&session_id));
-            ctx.dispatch_in_memory(Method::POST, &path, Some(body))
-                .await
+        let req = shim_svc::ShimResolveHitlRequest {
+            request_id,
+            decision,
+        };
+        with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            shim_svc::shim_resolve_hitl(&ctx.state, &session_id, req)
                 .map(|_| ())
+                .map_err(ServiceError::into_code_message)
         })
         .await
     }
 
     /// Sends a POSIX/Windows termination signal (`SIGINT` | `SIGTERM` | `SIGKILL`) to a shim session.
     pub async fn shim_signal(session_id: String, signal: String) -> Result<(), JsError> {
-        let dirs = capture_nsh_dirs();
-        let body = serde_json::json!({ "signal": signal });
-        with_ctx(dirs, move |ctx| async move {
-            let path = format!("/v1/shim/{}/signal", encode_seg(&session_id));
-            ctx.dispatch_in_memory(Method::POST, &path, Some(body))
-                .await
-                .map(|_| ())
+        let sig: edge_core::agent_shim::ShimSignalKind =
+            serde_json::from_value(Value::String(signal))
+                .map_err(|e| js_err("INVALID_INPUT", format!("invalid signal: {e}")))?;
+        with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            shim_svc::shim_signal(&ctx.state, &session_id, sig)
+                .map_err(ServiceError::into_code_message)
         })
         .await
     }
@@ -2799,8 +2772,41 @@ impl Edge {
 
     /// Executes a Quick Ask operation (`context` | `stream` | `clarify` | `clear`) in-process.
     pub async fn quick_ask(op: String, req_json: Option<String>) -> Result<String, JsError> {
-        let clean_op = match op.trim() {
-            "context" | "stream" | "clarify" | "clear" => op.trim().to_string(),
+        let raw = req_json
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("{}");
+        let dirs = capture_nsh_dirs();
+        let val = match op.trim() {
+            "context" => {
+                let req: edge_core::quick_ask::QuickAskContextRequest = parse_json_arg(raw)?;
+                with_ctx(dirs, move |ctx| async move {
+                    to_json_val(&desk_svc::quick_ask_context(&ctx.state, req).await)
+                })
+                .await?
+            }
+            "stream" => {
+                let req: edge_core::quick_ask::QuickAskStreamRequest = parse_json_arg(raw)?;
+                with_ctx(dirs, move |ctx| async move {
+                    to_json_val(&desk_svc::quick_ask_stream(&ctx.state, req).await)
+                })
+                .await?
+            }
+            "clarify" => {
+                let req: edge_core::quick_ask::QuickAskClarifyRequest = parse_json_arg(raw)?;
+                with_ctx(dirs, move |ctx| async move {
+                    Ok(desk_svc::quick_ask_clarify(&ctx.state, req).await)
+                })
+                .await?
+            }
+            "clear" => {
+                let req: edge_core::quick_ask::QuickAskClearRequest = parse_json_arg(raw)?;
+                with_ctx(dirs, move |ctx| async move {
+                    Ok(desk_svc::quick_ask_clear(&ctx.state, &req.server_id).await)
+                })
+                .await?
+            }
             other => {
                 return Err(js_err(
                     "INVALID_INPUT",
@@ -2808,17 +2814,6 @@ impl Edge {
                 ));
             }
         };
-        let dirs = capture_nsh_dirs();
-        let body: Value = match req_json.as_deref().map(str::trim) {
-            Some(s) if !s.is_empty() => parse_json_arg(s)?,
-            _ => serde_json::json!({}),
-        };
-        let val = with_ctx(dirs, move |ctx| async move {
-            let path = format!("/v1/desktop/quick-ask/{clean_op}");
-            ctx.dispatch_in_memory(Method::POST, &path, Some(body))
-                .await
-        })
-        .await?;
         to_json_string(&val)
     }
 

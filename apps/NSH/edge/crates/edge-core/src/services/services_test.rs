@@ -8,7 +8,7 @@ use tempfile::tempdir;
 use tokio::sync::{Mutex, RwLock, broadcast};
 use zeroize::Zeroizing;
 
-use crate::agent_shim::ShimRegistry;
+use crate::agent_shim::{ShimRegistry, ShimSignalKind};
 use crate::compute_node::LocalCapabilities;
 use crate::credentials::EncryptedFileCredentialStore;
 use crate::desktop_ops::DesktopDropIngestRequest;
@@ -20,10 +20,10 @@ use crate::ipc::{AddServerRequest, EdgeEventReplayRing, IpcAppState, PersistedSe
 use crate::ipc::{PreviewPairRequest, ProbeServerRequest};
 use crate::lifecycle::ShutdownController;
 use crate::pty::{PtyManager, PtySpawnConfig};
-use crate::quick_ask::QuickAskManager;
+use crate::quick_ask::{QuickAskClarifyRequest, QuickAskManager, QuickAskStreamRequest};
 use crate::services::{
-    ServiceError, desktop, diagnostics, fallback_usage, probe_pair, servers, ssh, watch_folders,
-    worktrees_trust,
+    ServiceError, desktop, diagnostics, fallback_usage, harness_mgmt, probe_pair, pty_shim,
+    servers, ssh, watch_folders, worktrees_trust,
 };
 use crate::ssh_node::{SshHostKeyPolicy, SshNodeRegistry, SshNodeTarget};
 use crate::task_executor::LocalTaskExecutor;
@@ -566,5 +566,121 @@ async fn zero_ipc_probe_pair_service_rejects_invalid_origin_and_empty_pair_code(
     )
     .await;
     assert_eq!(empty_code["previewError"], "INVALID_INPUT");
+    Ok(())
+}
+
+#[tokio::test]
+async fn zero_ipc_pty_shim_harness_mgmt_and_quick_ask_preserve_error_contracts()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempdir()?;
+    let state = make_test_state(dir.path())?;
+
+    // 1. Health & QuickAsk missing-server error contracts.
+    let h = desktop::health(&state);
+    assert_eq!(h["status"], "ok");
+    assert_eq!(h["tls_provider"], "ring");
+    let qa_stream = desktop::quick_ask_stream(
+        &state,
+        QuickAskStreamRequest {
+            server_id: "missing-srv".into(),
+            prompt: "hi".into(),
+            run_id: None,
+            conversation_id: None,
+            space_id: None,
+            steer: false,
+            context: None,
+            cookie_header: None,
+        },
+    )
+    .await;
+    assert!(!qa_stream.ok);
+    assert_eq!(qa_stream.error_code.as_deref(), Some("NO_ACTIVE_SERVER"));
+    let qa_clarify = desktop::quick_ask_clarify(
+        &state,
+        QuickAskClarifyRequest {
+            server_id: "missing-srv".into(),
+            run_id: "run-1".into(),
+            question_id: "q-1".into(),
+            answer: "yes".into(),
+            option_id: None,
+            cookie_header: None,
+        },
+    )
+    .await;
+    assert_eq!(qa_clarify["ok"], false);
+    assert_eq!(qa_clarify["errorCode"], "NO_ACTIVE_SERVER");
+    let qa_clear = desktop::quick_ask_clear(&state, "missing-srv").await;
+    assert_eq!(qa_clear["cleared"], true);
+
+    // 2. PTY input validation + Shim untrusted folder 403 JSON + missing session 404.
+    let bad_b64 = pty_shim::pty_input(
+        &state,
+        "no-pty",
+        pty_shim::PtyInputRequest {
+            data_b64: Some("%%%not-base64%%%".into()),
+            text: None,
+        },
+    );
+    assert!(matches!(bad_b64, Err(ref e) if e.status == StatusCode::BAD_REQUEST));
+    let missing_payload = pty_shim::pty_input(
+        &state,
+        "no-pty",
+        pty_shim::PtyInputRequest {
+            data_b64: None,
+            text: None,
+        },
+    );
+    assert!(matches!(missing_payload, Err(ref e) if e.status == StatusCode::BAD_REQUEST));
+
+    let untrusted_dir = dir.path().join("untrusted-shim");
+    std::fs::create_dir_all(&untrusted_dir)?;
+    let shim_denied = pty_shim::shim_spawn(
+        &state,
+        pty_shim::ShimSpawnRequest {
+            session_id: None,
+            command: "echo".into(),
+            args: Vec::new(),
+            cwd: untrusted_dir.to_string_lossy().to_string(),
+            env: std::collections::BTreeMap::new(),
+            socket_path: None,
+        },
+    )
+    .await;
+    let err = match shim_denied {
+        Err(e) => e,
+        Ok(_) => return Err("expected FOLDER_UNTRUSTED 403".into()),
+    };
+    assert_eq!(err.status, StatusCode::FORBIDDEN);
+    assert_eq!(err.code, "FOLDER_UNTRUSTED");
+    assert_eq!(
+        err.body.as_ref().and_then(|v| v.get("code")),
+        Some(&serde_json::json!("FOLDER_UNTRUSTED"))
+    );
+    let missing_hitl = pty_shim::shim_resolve_hitl(
+        &state,
+        "no-shim",
+        pty_shim::ShimResolveHitlRequest {
+            request_id: "req-1".into(),
+            decision: "approve".into(),
+        },
+    );
+    assert!(matches!(missing_hitl, Err(ref e) if e.status == StatusCode::NOT_FOUND));
+    let missing_sig = pty_shim::shim_signal(&state, "no-shim", ShimSignalKind::Terminate);
+    assert!(matches!(missing_sig, Err(ref e) if e.status == StatusCode::NOT_FOUND));
+
+    // 3. Harness management & background shell tail 404.
+    let reg = harness_mgmt::harness_registry(&state)
+        .await
+        .map_err(|e| e.message)?;
+    assert_eq!(reg["source"], "edge-registry");
+    assert!(reg["agents"].is_array());
+    let missing_tail =
+        harness_mgmt::background_shell_tail("nonexistent-bg-task".into(), Some(1024)).await;
+    assert!(matches!(missing_tail, Err(ref e) if e.status == StatusCode::NOT_FOUND));
+    assert!(
+        !harness_mgmt::delete_harness_agent(&state, "no-such-agent".into())
+            .await
+            .map_err(|e| e.message)?
+    );
     Ok(())
 }
