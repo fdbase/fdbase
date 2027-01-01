@@ -15,6 +15,7 @@ import type {
 } from "../../lib/types";
 import { ToneBadge, type ToneBadgeTone, ToneButton } from "../../ui";
 import { animateAgentLayout, G2 } from "../agent/motionPresets";
+import { SettingsRowIconBadge } from "./SettingsPrimitives";
 
 export type SignatureVerifyState = "idle" | "pending" | "verified" | "failed";
 
@@ -260,28 +261,31 @@ export function UpdaterSection(): JSX.Element {
       <View style={G2} class="rounded-[12px] bg-surface overflow-hidden">
         {/* Current version + check button */}
         <View class="min-h-[52px] px-4 py-3 flex-row items-center justify-between gap-3">
-          <View class="flex-1 min-w-0 gap-0.5">
-            <View class="flex-row items-center gap-2">
-              <Text class="text-sm font-medium text-foreground">
-                {isEn() ? "Current Version" : "当前版本"}
-              </Text>
-              <Text
-                testID="updater-current-version"
-                class="text-xs font-mono tabular-nums text-ink-secondary"
-              >
-                {`v${status().currentVersion}`}
-              </Text>
-              <If when={Boolean(status().channel)}>
-                <ToneBadge label={status().channel ?? "stable"} tone="neutral" />
+          <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+            <SettingsRowIconBadge name="refresh-cw" />
+            <View class="flex-1 min-w-0 gap-0.5">
+              <View class="flex-row items-center gap-2">
+                <Text class="text-sm font-medium text-foreground">
+                  {isEn() ? "Current Version" : "当前版本"}
+                </Text>
+                <Text
+                  testID="updater-current-version"
+                  class="text-xs font-mono tabular-nums text-ink-secondary"
+                >
+                  {`v${status().currentVersion}`}
+                </Text>
+                <If when={Boolean(status().channel)}>
+                  <ToneBadge label={status().channel ?? "stable"} tone="neutral" />
+                </If>
+              </View>
+              <If when={Boolean(status().lastCheckedAt)}>
+                <Text class="text-xs text-ink-tertiary tabular-nums">
+                  {isEn()
+                    ? `Last checked: ${status().lastCheckedAt}`
+                    : `上次检查：${status().lastCheckedAt}`}
+                </Text>
               </If>
             </View>
-            <If when={Boolean(status().lastCheckedAt)}>
-              <Text class="text-xs text-ink-tertiary tabular-nums">
-                {isEn()
-                  ? `Last checked: ${status().lastCheckedAt}`
-                  : `上次检查：${status().lastCheckedAt}`}
-              </Text>
-            </If>
           </View>
           <ToneButton
             variant="secondary"

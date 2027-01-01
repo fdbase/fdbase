@@ -17,6 +17,7 @@ import {
   ToneIcon,
   ToneInput,
 } from "../../ui";
+import { SettingsHiddenDetail } from "./SettingsVisualCards";
 
 export interface McpInspectorSectionProps {
   server: McpServerSummary;
@@ -298,9 +299,16 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
             <Text class="text-xs text-ink-tertiary">
               {t("settings.plugins.mcp.target")}
             </Text>
-            <Text class="flex-1 text-right text-xs font-mono text-foreground truncate">
-              {serverTarget()}
-            </Text>
+            <SettingsHiddenDetail
+              label={
+                props.server.transport === "stdio"
+                  ? t("settings.detail.localTool")
+                  : t("settings.detail.remoteService")
+              }
+              value={serverTarget() === "—" ? "" : serverTarget()}
+              icon={props.server.transport === "stdio" ? "terminal" : "globe"}
+              testID="mcp-inspector-target-detail"
+            />
           </View>
 
           {/* Managed Encrypted Headers */}

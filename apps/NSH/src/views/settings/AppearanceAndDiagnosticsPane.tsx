@@ -8,7 +8,6 @@
  * (Language, macOS menu bar icon, Network Proxy, and Updater now live in `GeneralSettingsPane`.)
  */
 import { cleanup, Clipboard, type JSX, signal, Storage, Text, View } from "nsh";
-import type { SelectItem } from "nsh/base";
 import { localePreference, type MessageKey, resolvedLocale, t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
 import {
@@ -48,23 +47,21 @@ import {
   UI_FONT_WEIGHT_MIN,
   type UiFontPreset,
 } from "../../lib/typography";
-import {
-  ToneBadge,
-  ToneButton,
-  ToneInput,
-  ToneSegmented,
-  type ToneSegmentedItem,
-  ToneSlider,
-  ToneSwitch,
-} from "../../ui";
+import { ToneBadge, ToneButton, ToneInput, ToneSlider, ToneSwitch } from "../../ui";
 import { animateAgentLayout, G2 } from "../agent/motionPresets";
-import { StyledSelect } from "../workspace/StyledSelect";
 import {
   SettingsGroupCard,
   SettingsPageHeader,
   SettingsRow,
+  SettingsRowIconBadge,
   SettingsSectionHeading,
 } from "./SettingsPrimitives";
+import {
+  SETTINGS_THEME_ASSETS,
+  SettingsHiddenDetail,
+  type SettingsOptionCardItem,
+  SettingsOptionCards,
+} from "./SettingsVisualCards";
 import { settingsHighlightAnchor } from "./settingsSearchIndex";
 
 const PREF_SHOW_MENU_BAR_ICON = "fdbase.nsh.showMenuBarIcon";
@@ -96,64 +93,43 @@ function weightLabel(weight: number): string {
 }
 
 export function AppearanceSettingsPane(): JSX.Element {
-  const appearanceOptions = (): readonly ToneSegmentedItem<AppearanceMode>[] => [
-    { value: "system", label: t("settings.appearance.system"), testID: "appearance-mode-system" },
-    { value: "light", label: t("settings.appearance.light"), testID: "appearance-mode-light" },
-    { value: "dark", label: t("settings.appearance.dark"), testID: "appearance-mode-dark" },
+  const appearanceOptions = (): readonly SettingsOptionCardItem<AppearanceMode>[] => [
+    { value: "system", title: t("settings.appearance.system"), image: SETTINGS_THEME_ASSETS.system, imageVariant: "preview", icon: "laptop", testID: "appearance-mode-system" },
+    { value: "light", title: t("settings.appearance.light"), image: SETTINGS_THEME_ASSETS.light, imageVariant: "preview", icon: "sun", testID: "appearance-mode-light" },
+    { value: "dark", title: t("settings.appearance.dark"), image: SETTINGS_THEME_ASSETS.dark, imageVariant: "preview", icon: "moon", testID: "appearance-mode-dark" },
   ];
 
-  const sansFamilyItems = (): SelectItem[] => [
-    { value: "bundled", title: t("settings.typography.sans.bundled") },
-    { value: "system", title: t("settings.typography.sans.system") },
-    { value: "mono", title: t("settings.typography.sans.mono") },
+  const sansFamilyOptions = (): readonly SettingsOptionCardItem<UiFontPreset>[] => [
+    { value: "bundled", title: t("settings.typography.sans.bundled"), glyph: "Aa", glyphFontFamily: resolveSansFontFamily("bundled"), testID: "typography-sans-opt-bundled" },
+    { value: "system", title: t("settings.typography.sans.system"), glyph: "Aa", glyphFontFamily: resolveSansFontFamily("system"), testID: "typography-sans-opt-system" },
+    { value: "mono", title: t("settings.typography.sans.mono"), glyph: "Aa", glyphFontFamily: resolveSansFontFamily("mono"), testID: "typography-sans-opt-mono" },
   ];
 
-  const monoFamilyItems = (): SelectItem[] => [
-    { value: "bundled", title: t("settings.typography.mono.bundled") },
-    { value: "system", title: t("settings.typography.mono.system") },
+  const monoFamilyOptions = (): readonly SettingsOptionCardItem<MonoFontPreset>[] => [
+    { value: "bundled", title: t("settings.typography.mono.bundled"), glyph: "</>", glyphFontFamily: resolveMonoFontFamily("bundled"), testID: "typography-mono-opt-bundled" },
+    { value: "system", title: t("settings.typography.mono.system"), glyph: "</>", glyphFontFamily: resolveMonoFontFamily("system"), testID: "typography-mono-opt-system" },
   ];
 
-  const lineHeightOptions = (): readonly ToneSegmentedItem<LineHeightPreset>[] => [
-    {
-      value: "compact",
-      label: t("settings.typography.lineHeight.compact"),
-      testID: "typography-lh-compact",
-    },
-    {
-      value: "normal",
-      label: t("settings.typography.lineHeight.normal"),
-      testID: "typography-lh-normal",
-    },
-    {
-      value: "relaxed",
-      label: t("settings.typography.lineHeight.relaxed"),
-      testID: "typography-lh-relaxed",
-    },
-    {
-      value: "loose",
-      label: t("settings.typography.lineHeight.loose"),
-      testID: "typography-lh-loose",
-    },
+  const lineHeightOptions = (): readonly SettingsOptionCardItem<LineHeightPreset>[] => [
+    { value: "compact", title: t("settings.typography.lineHeight.compact"), icon: "align-left", testID: "typography-lh-compact" },
+    { value: "normal", title: t("settings.typography.lineHeight.normal"), icon: "align-left", testID: "typography-lh-normal" },
+    { value: "relaxed", title: t("settings.typography.lineHeight.relaxed"), icon: "align-left", testID: "typography-lh-relaxed" },
+    { value: "loose", title: t("settings.typography.lineHeight.loose"), icon: "align-left", testID: "typography-lh-loose" },
   ];
-
-  const currentLineHeight = () => typographyPrefs().lineHeight;
 
   return (
     <View testID="appearance-settings-pane" class="gap-6">
       <SettingsPageHeader title={t("settings.nav.appearance")} />
 
       <SettingsGroupCard highlighted={settingsHighlightAnchor() === "appearance-theme"}>
-        <SettingsRow
-          title={t("settings.appearance.label")}
-          control={
-            <ToneSegmented
-              items={appearanceOptions()}
-              value={appearanceMode}
-              accessibilityLabel={t("settings.appearance.a11y")}
-              onChange={(mode) => setAppearanceMode(mode)}
-            />
-          }
-        />
+        <SettingsRow icon="palette" title={t("settings.appearance.label")}>
+          <SettingsOptionCards
+            items={appearanceOptions()}
+            value={appearanceMode}
+            accessibilityLabel={t("settings.appearance.a11y")}
+            onChange={(mode) => setAppearanceMode(mode)}
+          />
+        </SettingsRow>
       </SettingsGroupCard>
 
       {/* Typography Section */}
@@ -174,46 +150,41 @@ export function AppearanceSettingsPane(): JSX.Element {
         />
 
         <SettingsGroupCard>
-          <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-            <Text class="text-sm font-medium text-foreground">
-              {t("settings.typography.sansFamily")}
-            </Text>
-            <StyledSelect
-              items={sansFamilyItems()}
-              value={typographyPrefs().sansFamily}
+          <SettingsRow
+            icon="type"
+            title={t("settings.typography.sansFamily")}
+            borderBottom={true}
+          >
+            <SettingsOptionCards
+              items={sansFamilyOptions()}
+              value={() => typographyPrefs().sansFamily}
               accessibilityLabel={t("settings.typography.sansFamilyA11y")}
               testID="typography-sans-select"
-              class="w-[232px]"
-              onChange={(val) => {
-                if (val === "bundled" || val === "system" || val === "mono") {
-                  setTypographyPrefs({ sansFamily: val as UiFontPreset });
-                }
-              }}
+              onChange={(val) => setTypographyPrefs({ sansFamily: val })}
             />
-          </View>
+          </SettingsRow>
 
-          <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-            <Text class="text-sm font-medium text-foreground">
-              {t("settings.typography.monoFamily")}
-            </Text>
-            <StyledSelect
-              items={monoFamilyItems()}
-              value={typographyPrefs().monoFamily}
+          <SettingsRow
+            icon="code"
+            title={t("settings.typography.monoFamily")}
+            borderBottom={true}
+          >
+            <SettingsOptionCards
+              items={monoFamilyOptions()}
+              value={() => typographyPrefs().monoFamily}
               accessibilityLabel={t("settings.typography.monoFamilyA11y")}
               testID="typography-mono-select"
-              class="w-[232px]"
-              onChange={(val) => {
-                if (val === "bundled" || val === "system") {
-                  setTypographyPrefs({ monoFamily: val as MonoFontPreset });
-                }
-              }}
+              onChange={(val) => setTypographyPrefs({ monoFamily: val })}
             />
-          </View>
+          </SettingsRow>
 
           <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-            <Text class="text-sm font-medium text-foreground">
-              {t("settings.typography.uiFontSize")}
-            </Text>
+            <View class="flex-row items-center gap-2.5">
+              <SettingsRowIconBadge name="sliders-horizontal" />
+              <Text class="text-sm font-medium text-foreground">
+                {t("settings.typography.uiFontSize")}
+              </Text>
+            </View>
             <ToneSlider
               value={typographyPrefs().uiFontSize}
               min={UI_FONT_SIZE_MIN}
@@ -227,9 +198,12 @@ export function AppearanceSettingsPane(): JSX.Element {
           </View>
 
           <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-            <Text class="text-sm font-medium text-foreground">
-              {t("settings.typography.bodyWeight")}
-            </Text>
+            <View class="flex-row items-center gap-2.5">
+              <SettingsRowIconBadge name="heading-2" />
+              <Text class="text-sm font-medium text-foreground">
+                {t("settings.typography.bodyWeight")}
+              </Text>
+            </View>
             <ToneSlider
               value={typographyPrefs().uiFontWeight}
               min={UI_FONT_WEIGHT_MIN}
@@ -243,9 +217,12 @@ export function AppearanceSettingsPane(): JSX.Element {
           </View>
 
           <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-            <Text class="text-sm font-medium text-foreground">
-              {t("settings.typography.headingWeight")}
-            </Text>
+            <View class="flex-row items-center gap-2.5">
+              <SettingsRowIconBadge name="heading-1" />
+              <Text class="text-sm font-medium text-foreground">
+                {t("settings.typography.headingWeight")}
+              </Text>
+            </View>
             <ToneSlider
               value={typographyPrefs().headingFontWeight}
               min={HEADING_FONT_WEIGHT_MIN}
@@ -258,22 +235,27 @@ export function AppearanceSettingsPane(): JSX.Element {
             />
           </View>
 
-          <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-            <Text class="text-sm font-medium text-foreground">
-              {t("settings.typography.lineHeight")}
-            </Text>
-            <ToneSegmented
+          <SettingsRow
+            icon="align-left"
+            title={t("settings.typography.lineHeight")}
+            borderBottom={true}
+          >
+            <SettingsOptionCards
               items={lineHeightOptions()}
-              value={currentLineHeight}
+              value={() => typographyPrefs().lineHeight}
+              compact={true}
               accessibilityLabel={t("settings.typography.lineHeightA11y")}
               onChange={(preset) => setTypographyPrefs({ lineHeight: preset })}
             />
-          </View>
+          </SettingsRow>
 
           <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-            <Text class="text-sm font-medium text-foreground">
-              {t("settings.typography.codeFontSize")}
-            </Text>
+            <View class="flex-row items-center gap-2.5">
+              <SettingsRowIconBadge name="code" />
+              <Text class="text-sm font-medium text-foreground">
+                {t("settings.typography.codeFontSize")}
+              </Text>
+            </View>
             <ToneSlider
               value={typographyPrefs().codeFontSize}
               min={CODE_FONT_SIZE_MIN}
@@ -287,9 +269,12 @@ export function AppearanceSettingsPane(): JSX.Element {
           </View>
 
           <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-            <Text class="text-sm font-medium text-foreground">
-              {t("settings.typography.terminalFontSize")}
-            </Text>
+            <View class="flex-row items-center gap-2.5">
+              <SettingsRowIconBadge name="terminal" />
+              <Text class="text-sm font-medium text-foreground">
+                {t("settings.typography.terminalFontSize")}
+              </Text>
+            </View>
             <ToneSlider
               value={typographyPrefs().terminalFontSize}
               min={TERMINAL_FONT_SIZE_MIN}
@@ -568,13 +553,19 @@ export function DiagnosticsSettingsPane(): JSX.Element {
       {/* Runtime & Snapshot Card */}
       <SettingsGroupCard>
         <View class="min-h-[48px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-          <Text class="text-sm font-medium text-foreground">{t("settings.diag.appVersion")}</Text>
+          <View class="flex-row items-center gap-2.5">
+            <SettingsRowIconBadge name="info" />
+            <Text class="text-sm font-medium text-foreground">{t("settings.diag.appVersion")}</Text>
+          </View>
           <Text class="text-sm text-ink-secondary font-mono tabular-nums" testID="diag-app-version">
             {snapshotData()?.appVersion || t("settings.diag.unknownVersion")}
           </Text>
         </View>
         <View class="min-h-[48px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-          <Text class="text-sm font-medium text-foreground">{t("settings.diag.serverVersion")}</Text>
+          <View class="flex-row items-center gap-2.5">
+            <SettingsRowIconBadge name="server" />
+            <Text class="text-sm font-medium text-foreground">{t("settings.diag.serverVersion")}</Text>
+          </View>
           <Text
             class="text-sm text-ink-secondary font-mono tabular-nums"
             testID="diag-server-version"
@@ -583,17 +574,34 @@ export function DiagnosticsSettingsPane(): JSX.Element {
           </Text>
         </View>
         <View class="min-h-[48px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-          <Text class="text-sm font-medium text-foreground">{t("settings.diag.currentServer")}</Text>
-          <Text class="text-xs text-ink-secondary font-mono">
-            {activeServer()?.origin ?? t("settings.diag.disconnected")}
-          </Text>
+          <View class="flex-row items-center gap-2.5">
+            <SettingsRowIconBadge name="globe" />
+            <Text class="text-sm font-medium text-foreground">{t("settings.diag.currentServer")}</Text>
+          </View>
+          <If
+            when={Boolean(activeServer()?.origin)}
+            else={<Text class="text-xs text-ink-tertiary">{t("settings.diag.disconnected")}</Text>}
+          >
+            <SettingsHiddenDetail
+              label={activeServer()?.name || t("settings.detail.serverAddress")}
+              value={activeServer()?.origin ?? ""}
+              icon="server"
+              testID="diag-server-origin-detail"
+            />
+          </If>
         </View>
         <View class="min-h-[48px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-          <Text class="text-sm font-medium text-foreground">{t("settings.diag.localPg")}</Text>
+          <View class="flex-row items-center gap-2.5">
+            <SettingsRowIconBadge name="database" />
+            <Text class="text-sm font-medium text-foreground">{t("settings.diag.localPg")}</Text>
+          </View>
           <Text class="text-sm text-ink-secondary">{localServerStatus().phase}</Text>
         </View>
         <View class="min-h-[48px] px-4 py-3 flex-row items-center justify-between gap-4">
-          <Text class="text-sm font-medium text-foreground">{t("settings.diag.snapshot")}</Text>
+          <View class="flex-row items-center gap-2.5">
+            <SettingsRowIconBadge name="activity" />
+            <Text class="text-sm font-medium text-foreground">{t("settings.diag.snapshot")}</Text>
+          </View>
           <View class="flex-row items-center gap-1.5">
             <ToneButton
               variant="ghost"
@@ -622,9 +630,12 @@ export function DiagnosticsSettingsPane(): JSX.Element {
         highlighted={settingsHighlightAnchor() === "diagnostics-prefs"}
       >
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-          <Text class="text-sm font-medium text-foreground flex-1">
-            {t("settings.diag.offlineMode")}
-          </Text>
+          <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+            <SettingsRowIconBadge name="shield" />
+            <Text class="text-sm font-medium text-foreground flex-1">
+              {t("settings.diag.offlineMode")}
+            </Text>
+          </View>
           <ToneSwitch
             size="sm"
             checked={isOffline()}
@@ -641,9 +652,12 @@ export function DiagnosticsSettingsPane(): JSX.Element {
         </View>
 
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-          <Text class="text-sm font-medium text-foreground flex-1">
-            {t("settings.diag.telemetryToggle")}
-          </Text>
+          <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+            <SettingsRowIconBadge name="bar-chart-3" />
+            <Text class="text-sm font-medium text-foreground flex-1">
+              {t("settings.diag.telemetryToggle")}
+            </Text>
+          </View>
           <ToneSwitch
             size="sm"
             checked={Boolean(diagPrefs()?.telemetryEnabled) && !isOffline()}
@@ -655,9 +669,12 @@ export function DiagnosticsSettingsPane(): JSX.Element {
         </View>
 
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-          <Text class="text-sm font-medium text-foreground flex-1">
-            {t("settings.diag.crashToggle")}
-          </Text>
+          <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+            <SettingsRowIconBadge name="alert-circle" />
+            <Text class="text-sm font-medium text-foreground flex-1">
+              {t("settings.diag.crashToggle")}
+            </Text>
+          </View>
           <ToneSwitch
             size="sm"
             checked={Boolean(diagPrefs()?.crashReportingEnabled) && !isOffline()}
@@ -669,25 +686,28 @@ export function DiagnosticsSettingsPane(): JSX.Element {
         </View>
 
         <View class="min-h-[52px] px-4 py-3 flex-row items-center justify-between gap-4">
-          <View class="flex-1 min-w-0 gap-0.5">
+          <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+            <SettingsRowIconBadge name="hash" />
             <Text class="text-sm font-medium text-foreground">
               {t("settings.diag.installIdLabel")}
             </Text>
-            <Text
-              testID="diag-install-id"
-              class="text-xs font-mono text-ink-tertiary tabular-nums truncate"
-            >
-              {diagPrefs()?.installId ?? "—"}
-            </Text>
           </View>
-          <ToneButton
-            variant="secondary"
-            size="sm"
-            label={t("settings.diag.resetInstallId")}
-            busy={resettingInstallId()}
-            testID="diag-reset-install-id-btn"
-            onPress={() => void handleResetInstallId()}
-          />
+          <View class="flex-row items-center gap-2 shrink-0">
+            <SettingsHiddenDetail
+              label={t("settings.detail.generated")}
+              value={diagPrefs()?.installId ?? ""}
+              icon="hash"
+              testID="diag-install-id"
+            />
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              label={t("settings.diag.resetInstallId")}
+              busy={resettingInstallId()}
+              testID="diag-reset-install-id-btn"
+              onPress={() => void handleResetInstallId()}
+            />
+          </View>
         </View>
       </SettingsGroupCard>
 
