@@ -79,6 +79,19 @@ export function discoverToolTests(rootDir) {
   return found.sort();
 }
 
+export function discoverScriptTests(rootDir) {
+  const scriptsDir = path.join(rootDir, 'scripts');
+  if (!fs.existsSync(scriptsDir)) return [];
+
+  const found = [];
+  for (const name of fs.readdirSync(scriptsDir)) {
+    if (name.endsWith('.test.mjs')) {
+      found.push(`scripts/${name}`);
+    }
+  }
+  return found.sort();
+}
+
 export function detectChangedFiles(rootDir = process.cwd()) {
   const files = new Set();
 
@@ -107,7 +120,7 @@ export function detectChangedFiles(rootDir = process.cwd()) {
     .sort();
 }
 
-export function planGates(changedFiles, { toolTestFiles = null } = {}) {
+export function planGates(changedFiles, { toolTestFiles = null, scriptTestFiles = null } = {}) {
   const normalized = changedFiles.map(toPosix);
 
   /** @type {Array<{ name: string, cmd: string, args: string[], cwd?: string }>} */
@@ -116,6 +129,7 @@ export function planGates(changedFiles, { toolTestFiles = null } = {}) {
   ];
 
   let hasTools = false;
+  let hasScripts = false;
   let hasWeb = false;
   let hasPlugins = false;
   let hasDesktop = false;
@@ -129,6 +143,8 @@ export function planGates(changedFiles, { toolTestFiles = null } = {}) {
     if (file.endsWith('.md')) continue;
     if (file.startsWith('tools/')) {
       hasTools = true;
+    } else if (file.startsWith('scripts/')) {
+      hasScripts = true;
     }
     if (file.startsWith('apps/web/')) {
       hasWeb = true;
@@ -173,6 +189,12 @@ export function planGates(changedFiles, { toolTestFiles = null } = {}) {
         args: [pyTest],
       });
     }
+  }
+
+  if (hasScripts) {
+    const provided = Array.isArray(scriptTestFiles) ? scriptTestFiles : [];
+    const tests = provided.length > 0 ? provided : ['scripts/*.test.mjs'];
+    gates.push({ name: 'scripts-test', cmd: 'node', args: ['--test', ...tests] });
   }
 
   if (hasGlobalRust) {
@@ -226,6 +248,11 @@ export function planGates(changedFiles, { toolTestFiles = null } = {}) {
       args: ['test', '--workspace'],
       cwd: 'plugins',
     });
+    gates.push({
+      name: 'plugins-registry-test',
+      cmd: 'python3',
+      args: ['-m', 'unittest', 'discover', '-s', 'plugins/registry/scripts'],
+    });
   }
 
   if (hasWeb) {
@@ -238,6 +265,11 @@ export function planGates(changedFiles, { toolTestFiles = null } = {}) {
       name: 'web-lint',
       cmd: 'pnpm',
       args: ['--dir', 'apps/web', 'lint'],
+    });
+    gates.push({
+      name: 'web-test',
+      cmd: 'pnpm',
+      args: ['--dir', 'apps/web', 'exec', 'vitest', 'run'],
     });
     gates.push({
       name: 'web-build',
@@ -259,6 +291,16 @@ export function planGates(changedFiles, { toolTestFiles = null } = {}) {
       name: 'ios-fast',
       cmd: 'make',
       args: ['-C', 'apps/ios', 'fast'],
+    });
+    gates.push({
+      name: 'ios-constitution',
+      cmd: 'python3',
+      args: ['apps/ios/scripts/check-ios-constitution.py'],
+    });
+    gates.push({
+      name: 'ios-openapi-parity',
+      cmd: 'python3',
+      args: ['apps/ios/scripts/check-ios-openapi-parity.py'],
     });
   }
 
@@ -398,7 +440,8 @@ export async function runSmartTest({
 } = {}) {
   const changed = files ?? detectChangedFiles(rootDir);
   const toolTestFiles = discoverToolTests(rootDir);
-  const gates = planGates(changed, { toolTestFiles });
+  const scriptTestFiles = discoverScriptTests(rootDir);
+  const gates = planGates(changed, { toolTestFiles, scriptTestFiles });
 
   if (dryRun) {
     for (const gate of gates) {

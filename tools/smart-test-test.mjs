@@ -5,6 +5,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 
 import {
+  discoverScriptTests,
   discoverToolTests,
   isHeavyGate,
   parseCliArgs,
@@ -45,13 +46,14 @@ test('tools changes run repo-lint and node --test on tools/*-test.mjs', () => {
   ]);
 });
 
-test('web changes run repo-lint plus apps/web typecheck, lint, and build without cargo', () => {
+test('web changes run repo-lint plus apps/web typecheck, lint, vitest, and build without cargo', () => {
   const gates = planGates(['apps/web/src/views/ChatCanvas.tsx']);
   assert.deepEqual(
     gates.map((g) => g.name),
-    ['repo-lint', 'web-typecheck', 'web-lint', 'web-build'],
+    ['repo-lint', 'web-typecheck', 'web-lint', 'web-test', 'web-build'],
   );
   assert.deepEqual(gates[1].args, ['--dir', 'apps/web', 'typecheck']);
+  assert.deepEqual(gates[3].args, ['--dir', 'apps/web', 'exec', 'vitest', 'run']);
 });
 
 test('leaf server crate change runs scoped cargo fmt, clippy -p <pkg>, and test -p <pkg> in server/', () => {
@@ -102,22 +104,30 @@ test('shared server crate, server/Cargo.toml, migrations, or bins changes trigge
   }
 });
 
-test('monorepo subprojects (plugins, desktop, ios, android, site) route to scoped gates', () => {
+test('monorepo subprojects (plugins, desktop, ios, android, site, scripts) route to scoped gates', () => {
   const pluginGates = planGates(['plugins/crates/fdbase-plugin-sdk/src/lib.rs']);
   assert.deepEqual(
     pluginGates.map((g) => g.name),
-    ['repo-lint', 'plugins-fmt', 'plugins-clippy', 'plugins-test'],
+    ['repo-lint', 'plugins-fmt', 'plugins-clippy', 'plugins-test', 'plugins-registry-test'],
   );
   assert.equal(pluginGates[1].cwd, 'plugins');
+  assert.deepEqual(pluginGates[4], {
+    name: 'plugins-registry-test',
+    cmd: 'python3',
+    args: ['-m', 'unittest', 'discover', '-s', 'plugins/registry/scripts'],
+  });
 
   assert.deepEqual(
     planGates(['apps/NSH/src/main.tsx']).map((g) => g.name),
     ['repo-lint', 'desktop-fast'],
   );
+  const iosGates = planGates(['apps/ios/Sources/FDBaseKit/Client.swift']);
   assert.deepEqual(
-    planGates(['apps/ios/Sources/FDBaseKit/Client.swift']).map((g) => g.name),
-    ['repo-lint', 'ios-fast'],
+    iosGates.map((g) => g.name),
+    ['repo-lint', 'ios-fast', 'ios-constitution', 'ios-openapi-parity'],
   );
+  assert.deepEqual(iosGates[2].args, ['apps/ios/scripts/check-ios-constitution.py']);
+  assert.deepEqual(iosGates[3].args, ['apps/ios/scripts/check-ios-openapi-parity.py']);
   assert.deepEqual(
     planGates(['apps/android/app/src/main/kotlin/App.kt']).map((g) => g.name),
     ['repo-lint', 'android-fast'],
@@ -126,6 +136,17 @@ test('monorepo subprojects (plugins, desktop, ios, android, site) route to scope
     planGates(['site/src/App.tsx']).map((g) => g.name),
     ['repo-lint', 'site-fast'],
   );
+  const scriptsRoot = path.join(tmpDir, 'scripts-repo');
+  fs.mkdirSync(path.join(scriptsRoot, 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(scriptsRoot, 'scripts', 'seed-demo.test.mjs'), '');
+  const discoveredScripts = discoverScriptTests(scriptsRoot);
+  assert.deepEqual(discoveredScripts, ['scripts/seed-demo.test.mjs']);
+  const scriptGates = planGates(['scripts/seed-demo.mjs'], { scriptTestFiles: discoveredScripts });
+  assert.deepEqual(
+    scriptGates.map((g) => g.name),
+    ['repo-lint', 'scripts-test'],
+  );
+  assert.deepEqual(scriptGates[1].args, ['--test', 'scripts/seed-demo.test.mjs']);
 });
 
 test('discoverToolTests finds tools/*-test.mjs, tools/hooks/*-test.mjs, and tools/*-test.py', () => {

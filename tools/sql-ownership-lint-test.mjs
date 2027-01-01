@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -23,6 +25,9 @@ test('MODULE_TABLE_OWNERSHIP and CORE_ONLY_MIGRATIONS expose expected contracts'
   ]);
   assert.deepEqual(MODULE_TABLE_OWNERSHIP['fdbase-mod-calendar'], ['calendar_*']);
   assert.deepEqual(MODULE_TABLE_OWNERSHIP['fdbase-mod-workflows'], ['workflow_*']);
+  assert.ok(MODULE_TABLE_OWNERSHIP['fdbase-mod-bots'].includes('bots'));
+  assert.ok(MODULE_TABLE_OWNERSHIP['fdbase-mod-bots'].includes('bot_triggers'));
+  assert.ok(MODULE_TABLE_OWNERSHIP['fdbase-mod-memory-dreamer'].includes('memory_dream_*'));
   assert.deepEqual(CORE_ONLY_MIGRATIONS, ['0001', '0002', '0003', '0004', '0005']);
 });
 
@@ -126,6 +131,46 @@ CREATE TABLE IF NOT EXISTS workflow_runs (id UUID PRIMARY KEY);
   assert.equal(hits[1].rule, 'sql-ownership-core-purity');
   assert.equal(hits[1].table, 'workflow_runs');
   assert.equal(hits[1].line, 4);
+});
+
+test('lintRustSourceSql enforces ownership for fdbase-mod-bots and fdbase-mod-memory-dreamer', () => {
+  const src = [
+    'pub async fn bad() {',
+    '    let _ = "SELECT * FROM bots WHERE id = $1";',
+    '    let _ = "SELECT * FROM bot_triggers WHERE enabled = true";',
+    '    let _ = "SELECT * FROM memory_dream_runs WHERE org_id = $1";',
+    '    let _ = "SELECT * FROM user_memory_preferences WHERE user_id = $1";',
+    '}',
+  ].join('\n');
+
+  const hits = lintRustSourceSql('server/crates/fdbase-mod-kb/src/repo.rs', src, 'fdbase-mod-kb');
+  assert.equal(hits.length, 4);
+  assert.deepEqual(
+    hits.map((h) => [h.table, h.owner]),
+    [
+      ['bots', 'fdbase-mod-bots'],
+      ['bot_triggers', 'fdbase-mod-bots'],
+      ['memory_dream_runs', 'fdbase-mod-memory-dreamer'],
+      ['user_memory_preferences', 'fdbase-mod-memory-dreamer'],
+    ],
+  );
+});
+
+test('lintSqlOwnership fails when a server/crates/fdbase-mod-* directory is not registered', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdbase-sql-unreg-'));
+  try {
+    const modDir = path.join(dir, 'server', 'crates', 'fdbase-mod-unregistered', 'src');
+    fs.mkdirSync(modDir, { recursive: true });
+    fs.writeFileSync(path.join(modDir, 'lib.rs'), 'pub fn ok() {}\n', 'utf8');
+
+    const findings = lintSqlOwnership({ rootDir: dir });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].rule, 'sql-ownership-unregistered-module');
+    assert.equal(findings[0].module, 'fdbase-mod-unregistered');
+    assert.match(findings[0].message, /MODULE_TABLE_OWNERSHIP/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('lintSqlOwnership passes with zero violations on the real repository', () => {

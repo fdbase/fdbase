@@ -1077,3 +1077,33 @@ test('repo-lint flags raw prompt envelopes pasted into public docs', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('lintRepo --staged also runs architecture gates (SQL ownership, migrate-lint, file-size-ratchet)', () => {
+  const dir = makeTempDir();
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: dir });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir });
+
+    writeFile(
+      dir,
+      'server/crates/fdbase-mod-tables/src/repo.rs',
+      'pub fn leak() { let _ = "SELECT * FROM kb_documents"; }\n',
+    );
+    writeFile(
+      dir,
+      'server/migrations/0041_bad_rename.sql',
+      'ALTER TABLE data_tables RENAME COLUMN a TO b;\n',
+    );
+    writeFile(dir, 'apps/web/src/Huge.tsx', 'export const x = 1;\n'.repeat(405));
+    execFileSync('git', ['add', '.'], { cwd: dir });
+
+    const stagedFindings = lintRepo({ rootDir: dir, staged: true });
+    const rules = new Set(stagedFindings.map((f) => f.rule));
+    assert.ok(rules.has('sql-ownership-cross-module'), `expected sql-ownership-cross-module, got: ${[...rules]}`);
+    assert.ok(rules.has('migrate-no-destructive'), `expected migrate-no-destructive, got: ${[...rules]}`);
+    assert.ok(rules.has('file-size-ratchet'), `expected file-size-ratchet, got: ${[...rules]}`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

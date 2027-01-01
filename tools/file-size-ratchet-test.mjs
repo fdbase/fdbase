@@ -47,6 +47,11 @@ test('countRustProdLines counts lines before top-level #[cfg(test)] and trims tr
 
 test('LEGACY_BASELINES has zero exemptions for T25 refactored modules and gateway', () => {
   assert.equal(DEFAULT_MAX_PROD_LINES, 900);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(LEGACY_BASELINES, 'server/crates/fdbase-ext/src/wire.rs'),
+    false,
+    'wire.rs is <= 900 prod lines and must not remain in LEGACY_BASELINES',
+  );
   for (const key of Object.keys(LEGACY_BASELINES)) {
     assert.ok(!key.includes('fdbase-mod-chat'), `unexpected exemption: ${key}`);
     assert.ok(!key.includes('fdbase-mod-tables'), `unexpected exemption: ${key}`);
@@ -111,6 +116,75 @@ test('lintFileSizeRatchet enforces maxProdLines and shrink-only legacy baselines
     assert.ok(bridgeOversize);
     assert.equal(bridgeOversize.prodLines, 35);
     assert.equal(bridgeOversize.limit, 30);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('countRustProdLines keeps counting prod lines after mid-file #[cfg(test)] items and handles strings/chars/lifetimes/comments', () => {
+  const src = [
+    'pub fn before<\'a>(x: &\'a str) -> &\'a str { x }',
+    '',
+    '#[cfg(test)]',
+    'use crate::test_support::{alpha, beta};',
+    '',
+    '#[cfg(test)]',
+    '#[allow(dead_code)]',
+    'fn helper() {',
+    '    let _a = "}";',
+    '    let _b = r#"not a closing brace }"#;',
+    '    let _c = \'}\';',
+    '    let _d = b\'{\';',
+    '    /* nested /* comment } */ still comment } */',
+    '}',
+    '',
+    '#[cfg(test)]',
+    'const FIXTURE: Sample = Sample { count: 1 };',
+    '',
+    'pub fn after_one() {}',
+    'pub fn after_two() {}',
+    '',
+    '#[cfg(test)]',
+    'mod tests {',
+    '    #[test]',
+    '    fn works() {}',
+    '}',
+    '',
+  ].join('\n');
+
+  // Kept lines: line 1 (before), blank 2, blank 5, blank 15, blank 18, after_one, after_two => 7
+  assert.equal(countRustProdLines(src), 7);
+});
+
+test('lintFileSizeRatchet enforces per-scope monorepo caps, shrink-only baselines, and test exclusions', () => {
+  const dir = makeTempDir();
+  try {
+    // apps/web/src cap = 400
+    writeFile(dir, 'apps/web/src/BigView.tsx', 'export const x = 1;\n'.repeat(405));
+    writeFile(dir, 'apps/web/src/LegacyView.tsx', 'export const x = 1;\n'.repeat(420));
+    writeFile(dir, 'apps/web/src/BigView.test.tsx', 'export const t = 1;\n'.repeat(500));
+    // apps/ios/Sources cap = 800
+    writeFile(dir, 'apps/ios/Sources/Big.swift', 'let x = 1\n'.repeat(805));
+    // site/src cap = 600
+    writeFile(dir, 'site/src/Big.tsx', 'export const s = 1;\n'.repeat(605));
+    // tools cap = 900 (tests excluded)
+    writeFile(dir, 'tools/big-script.mjs', 'const a = 1;\n'.repeat(905));
+    writeFile(dir, 'tools/big-script-test.mjs', 'const a = 1;\n'.repeat(1200));
+
+    const findings = lintFileSizeRatchet({
+      rootDir: dir,
+      baselines: {
+        'apps/web/src/LegacyView.tsx': 420,
+      },
+    });
+
+    const files = findings.map((f) => f.file).sort();
+    assert.deepEqual(files, [
+      'apps/ios/Sources/Big.swift',
+      'apps/web/src/BigView.tsx',
+      'site/src/Big.tsx',
+      'tools/big-script.mjs',
+    ]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

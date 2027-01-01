@@ -13,8 +13,23 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const MODULE_TABLE_OWNERSHIP = Object.freeze({
+  // `bot_team_tasks` is a shared work-capsule table co-used by fdbase-mod-bots and fdbase-mod-chat.
+  'fdbase-mod-bots': Object.freeze([
+    'bots',
+    'bot_plugin_bindings',
+    'bot_threads',
+    'bot_thread_messages',
+    'bot_triggers',
+    'bot_trigger_runs',
+  ]),
   'fdbase-mod-chat': Object.freeze(['conversations', 'messages']),
   'fdbase-mod-kb': Object.freeze(['kb_folders', 'kb_documents']),
+  // Core memory-hub tables (`memory_entries`, `memory_provider_bindings`, `memory_tombstones`) belong to fdbase-core.
+  'fdbase-mod-memory-dreamer': Object.freeze([
+    'memory_dream_*',
+    'user_memory_preferences',
+    'memory_telemetry_events',
+  ]),
   'fdbase-mod-tables': Object.freeze(['data_tables', 'table_fields', 'table_records']),
   'fdbase-mod-calendar': Object.freeze(['calendar_*']),
   'fdbase-mod-meetings': Object.freeze(['meeting_*']),
@@ -353,11 +368,14 @@ export function lintMigrationSqlOwnership(filePath, content) {
     const refOwner = findOwningModule(refTable);
     if (!refOwner) continue; // Kernel tables (orgs, spaces, users, secrets, etc.) are allowed
 
-    // Find the nearest preceding CREATE TABLE / ALTER TABLE context
+    // Find the nearest preceding CREATE TABLE / ALTER TABLE context.
+    // If an enclosing table is unowned (`owner === null`), only fall back to
+    // `filenameOwner` (for module-scoped migrations like `0012_tables_*.sql`),
+    // never to a different table owned by another module later in the same file.
     let activeOwner = fallbackOwner;
     for (let j = tableContexts.length - 1; j >= 0; j--) {
       if (tableContexts[j].index <= m.index) {
-        activeOwner = tableContexts[j].owner ?? fallbackOwner;
+        activeOwner = tableContexts[j].owner ?? filenameOwner;
         break;
       }
     }
@@ -406,6 +424,15 @@ export function lintSqlOwnership({ rootDir = process.cwd() } = {}) {
       .sort();
 
     for (const modName of modDirs) {
+      if (!Object.prototype.hasOwnProperty.call(MODULE_TABLE_OWNERSHIP, modName)) {
+        findings.push({
+          rule: 'sql-ownership-unregistered-module',
+          file: toPosix(path.join('server', 'crates', modName, 'Cargo.toml')),
+          line: 1,
+          module: modName,
+          message: `Module directory "server/crates/${modName}" is not registered in MODULE_TABLE_OWNERSHIP in tools/sql-ownership-lint.mjs. Fix: register its owned table patterns (or [] if stateless) in MODULE_TABLE_OWNERSHIP so L3 SQL data isolation cannot be bypassed.`,
+        });
+      }
       const srcDir = path.join(cratesDir, modName, 'src');
       const rsFiles = walkRustFiles(srcDir).sort();
       for (const fullPath of rsFiles) {

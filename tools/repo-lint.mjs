@@ -2240,13 +2240,13 @@ export function lintRepo({
       // Fallback to all staged files outside git or on error.
     }
     findings.push(...checkOpenApiSync(openApiCheckFiles));
-  } else {
-    findings.push(...lintSqlOwnership({ rootDir }));
-    findings.push(...lintMigrationsDir(path.join(rootDir, 'server', 'migrations'), { rootDir }));
-    findings.push(...lintFileSizeRatchet({ rootDir }));
-    findings.push(...checkOfficialPluginBoundary(rootDir));
-    findings.push(...runIosDesignLint({ rootDir, checkTokenLiterals: false }).findings);
   }
+
+  findings.push(...lintSqlOwnership({ rootDir }));
+  findings.push(...lintMigrationsDir(path.join(rootDir, 'server', 'migrations'), { rootDir }));
+  findings.push(...lintFileSizeRatchet({ rootDir }));
+  findings.push(...checkOfficialPluginBoundary(rootDir));
+  findings.push(...runIosDesignLint({ rootDir, checkTokenLiterals: false }).findings);
 
   if (diffBase) {
     findings.push(
