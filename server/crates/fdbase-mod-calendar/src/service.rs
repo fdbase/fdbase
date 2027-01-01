@@ -5,14 +5,16 @@
 use chrono::{DateTime, Utc};
 use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::calendar::{
-    CalendarEventOccurrence, CalendarEventSummary, CalendarEventTransparency, CalendarSummary,
-    CreateCalendarEventRequest, CreateCalendarRequest, FindFreeSlotsResponse, FreeBusyResponse,
-    ImportIcsRequest, ImportIcsResponse, UpdateCalendarEventRequest, UpdateCalendarRequest,
+    CalendarDensityGranularity, CalendarDensityResponse, CalendarEventOccurrence,
+    CalendarEventSummary, CalendarEventTransparency, CalendarSummary, CreateCalendarEventRequest,
+    CreateCalendarRequest, FindFreeSlotsResponse, FreeBusyResponse, ImportIcsRequest,
+    ImportIcsResponse, UpdateCalendarEventRequest, UpdateCalendarRequest,
 };
 use fdbase_proto::{
     AppError, CalendarEventId, CalendarEventStatus, CalendarId, Principal, Role, SpaceId,
 };
 
+use crate::density::{compute_density_buckets, validate_density_window};
 use crate::domain::{
     DEFAULT_CALENDAR_COLOR, DEFAULT_TIMEZONE, MAX_OCCURRENCES_PER_EVENT, MAX_TOTAL_OCCURRENCES,
     normalize_search_limit, normalize_search_query, parse_timezone, validate_attendees,
@@ -566,6 +568,59 @@ impl CalendarService {
             timezone: resolved_tz_name,
             duration_minutes,
             slots,
+        })
+    }
+
+    /// Aggregates expanded event density into sparse daily or hourly buckets for heatmaps
+    /// and external schedule-rhythm consumers.
+    #[allow(clippy::too_many_arguments)]
+    // reason: mirrors HTTP / tool calendar density query parameters
+    pub async fn compute_density(
+        &self,
+        principal: &Principal,
+        space_id: SpaceId,
+        calendar_id: Option<CalendarId>,
+        range_start: DateTime<Utc>,
+        range_end: DateTime<Utc>,
+        granularity: CalendarDensityGranularity,
+        timezone: Option<&str>,
+    ) -> Result<CalendarDensityResponse, AppError> {
+        validate_density_window(range_start, range_end, granularity)?;
+
+        let resolved_tz_name = if let Some(tz_raw) = timezone.filter(|s| !s.trim().is_empty()) {
+            validate_timezone(Some(tz_raw))?
+        } else if let Some(cal_id) = calendar_id {
+            let cal = self.get_calendar(principal, cal_id).await?;
+            if cal.space_id != space_id {
+                return Err(AppError::Forbidden(format!(
+                    "calendar '{cal_id}' does not belong to space '{space_id}'"
+                )));
+            }
+            cal.timezone
+        } else {
+            let cals = self.list_calendars(principal, space_id).await?;
+            cals.first()
+                .map(|c| c.timezone.clone())
+                .unwrap_or_else(|| DEFAULT_TIMEZONE.to_string())
+        };
+        let tz = parse_timezone(&resolved_tz_name)?;
+
+        let fb = self
+            .freebusy_and_conflicts(principal, space_id, calendar_id, range_start, range_end)
+            .await?;
+        let computed =
+            compute_density_buckets(&fb.occurrences, range_start, range_end, tz, granularity);
+
+        Ok(CalendarDensityResponse {
+            space_id,
+            timezone: resolved_tz_name,
+            granularity,
+            range_start,
+            range_end,
+            total_occurrences: computed.total_occurrences,
+            active_days: computed.active_days,
+            buckets: computed.buckets,
+            truncated: fb.truncated,
         })
     }
 

@@ -3,6 +3,7 @@
 //!
 //! `fdbase-mod-calendar` depends strictly on `fdbase-proto` and `fdbase-platform`.
 
+pub mod density;
 pub mod domain;
 pub mod ics;
 mod repo;
@@ -11,9 +12,14 @@ pub mod rrule;
 mod rrule_expand;
 pub mod service;
 
+pub use density::{
+    ComputedDensity, MAX_DAY_DENSITY_WINDOW_DAYS, MAX_HOUR_DENSITY_WINDOW_DAYS,
+    compute_density_buckets, validate_density_window,
+};
 pub use fdbase_proto::dto::calendar::{
-    CalendarConflict, CalendarEventOccurrence, CalendarEventSummary, CalendarEventTransparency,
-    CalendarFreeSlot, CalendarSummary, CreateCalendarEventRequest, CreateCalendarRequest,
+    CalendarConflict, CalendarDensityBucket, CalendarDensityGranularity, CalendarDensityResponse,
+    CalendarEventOccurrence, CalendarEventSummary, CalendarEventTransparency, CalendarFreeSlot,
+    CalendarSummary, CreateCalendarEventRequest, CreateCalendarRequest,
     EnsureDefaultCalendarRequest, FindFreeSlotsResponse, FreeBusyResponse, ImportIcsRequest,
     ImportIcsResponse, UpdateCalendarEventRequest, UpdateCalendarRequest,
 };

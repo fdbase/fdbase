@@ -7,6 +7,7 @@
 pub mod bots;
 pub mod bots_c12;
 mod calendar;
+mod calendar_density;
 mod calendar_meetings;
 mod canvas;
 mod meetings_extra;
@@ -41,6 +42,7 @@ use self::calendar::{
     CalendarListCalendarsTool, CalendarListEventsTool, CalendarSearchEventsTool,
     CalendarUpdateEventTool,
 };
+use self::calendar_density::CalendarGetDensityTool;
 use self::calendar_meetings::{MeetingsCreateActionItemTool, MeetingsSearchTool};
 use self::meetings_extra::{MeetingsCreateTool, MeetingsGenerateMinutesTool, MeetingsGetTool};
 use self::memory::{MemoryForgetTool, MemoryIngestTool, MemoryRecallTool};
@@ -92,6 +94,7 @@ pub fn build_default_tool_registry(
     registry.register(Arc::new(CalendarFindFreeSlotsTool::new(Arc::clone(
         &calendar,
     ))))?;
+    registry.register(Arc::new(CalendarGetDensityTool::new(Arc::clone(&calendar))))?;
     registry.register(Arc::new(CalendarCreateEventTool::new(Arc::clone(
         &calendar,
     ))))?;

@@ -487,6 +487,10 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::calendar::find_free_slots),
         )
         .route(
+            "/api/v1/calendar/density",
+            get(routes::calendar_density::get_density),
+        )
+        .route(
             "/api/v1/calendar/import.ics",
             post(routes::calendar::import_ics),
         )

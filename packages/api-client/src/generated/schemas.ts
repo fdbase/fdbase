@@ -53,6 +53,9 @@ export interface BootstrappedPresetBot { bindings_applied: number; bot: BotSumma
 /** Request payload for atomic bulk record import (up to 500 rows per batch). */ export interface BulkImportRecordsRequest { records: unknown[] }
 /** Result summary for a bulk record import operation. */ export interface BulkImportRecordsResponse { inserted: number }
 /** Detected overlapping interval between two calendar event occurrences. */ export interface CalendarConflict { event_a: CalendarEventOccurrence; event_b: CalendarEventOccurrence; overlap_end: string; overlap_start: string }
+/** Single sparse non-zero density bucket for heatmap and schedule rhythm visualizations. */ export interface CalendarDensityBucket { busy_minutes: number; date: string; event_count: number; hour?: number | null }
+/** Aggregation granularity for calendar density / heatmap queries. */ export type CalendarDensityGranularity = 'day' | 'hour';
+/** Aggregated calendar density report over a time window for heatmaps and external modules. */ export interface CalendarDensityResponse { active_days: number; buckets: CalendarDensityBucket[]; granularity: CalendarDensityGranularity; range_end: string; range_start: string; space_id: SpaceId; timezone: string; total_occurrences: number; truncated?: boolean }
 /** Unique identifier for a calendar event. */ export type CalendarEventId = string;
 /** Expanded concrete occurrence of a single or recurring calendar event within a query window. */ export interface CalendarEventOccurrence { all_day: boolean; calendar_id: CalendarId; ends_at: string; event_id: CalendarEventId; is_recurring: boolean; location: string; rrule?: string | null; space_id: SpaceId; starts_at: string; status: CalendarEventStatus; title: string; transparency?: CalendarEventTransparency }
 /** Lifecycle status of a calendar event. */ export type CalendarEventStatus = 'confirmed' | 'tentative' | 'cancelled';

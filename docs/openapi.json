@@ -1527,6 +1527,137 @@
         ]
       }
     },
+    "/api/v1/calendar/density": {
+      "get": {
+        "tags": [
+          "Calendar"
+        ],
+        "summary": "Aggregates expanded event density into sparse daily or hourly buckets for heatmaps\nand external schedule-rhythm consumers.",
+        "operationId": "get_density",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "query",
+            "description": "Target space ID.",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "description": "Inclusive window start timestamp (RFC 3339).",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "description": "Exclusive window end timestamp (RFC 3339).",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "granularity",
+            "in": "query",
+            "description": "Aggregation granularity (`day` or `hour`, default `day`).",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/CalendarDensityGranularity"
+                }
+              ]
+            }
+          },
+          {
+            "name": "calendar_id",
+            "in": "query",
+            "description": "Optional calendar ID filter.",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/CalendarId"
+                }
+              ]
+            }
+          },
+          {
+            "name": "timezone",
+            "in": "query",
+            "description": "Optional IANA timezone or fixed UTC offset (e.g. `Asia/Shanghai`, `+08:00`).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Aggregated daily or hourly schedule density buckets",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarDensityResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid time window or parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/calendar/events": {
       "get": {
         "tags": [
@@ -20165,6 +20296,102 @@
           "overlap_start": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "CalendarDensityBucket": {
+        "type": "object",
+        "description": "Single sparse non-zero density bucket for heatmap and schedule rhythm visualizations.",
+        "required": [
+          "date",
+          "event_count",
+          "busy_minutes"
+        ],
+        "properties": {
+          "busy_minutes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Total opaque busy minutes within this bucket (capped at 1440/day or 60/hour).",
+            "minimum": 0
+          },
+          "date": {
+            "type": "string",
+            "description": "Local calendar date (`YYYY-MM-DD`) in the resolved query timezone."
+          },
+          "event_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of non-cancelled event occurrences touching this bucket.",
+            "minimum": 0
+          },
+          "hour": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Local hour (`0..=23`) when granularity is `hour`; omitted for `day`.",
+            "minimum": 0
+          }
+        }
+      },
+      "CalendarDensityGranularity": {
+        "type": "string",
+        "description": "Aggregation granularity for calendar density / heatmap queries.",
+        "enum": [
+          "day",
+          "hour"
+        ]
+      },
+      "CalendarDensityResponse": {
+        "type": "object",
+        "description": "Aggregated calendar density report over a time window for heatmaps and external modules.",
+        "required": [
+          "space_id",
+          "timezone",
+          "granularity",
+          "range_start",
+          "range_end",
+          "total_occurrences",
+          "active_days",
+          "buckets"
+        ],
+        "properties": {
+          "active_days": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "buckets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CalendarDensityBucket"
+            }
+          },
+          "granularity": {
+            "$ref": "#/components/schemas/CalendarDensityGranularity"
+          },
+          "range_end": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "range_start": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "total_occurrences": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "boolean"
           }
         }
       },

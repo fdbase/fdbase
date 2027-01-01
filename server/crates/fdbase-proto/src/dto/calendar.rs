@@ -244,3 +244,74 @@ pub struct ImportIcsResponse {
     pub updated_count: usize,
     pub events: Vec<CalendarEventSummary>,
 }
+
+/// Aggregation granularity for calendar density / heatmap queries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CalendarDensityGranularity {
+    /// Aggregate occurrences per local calendar date (`YYYY-MM-DD`).
+    #[default]
+    Day,
+    /// Aggregate timed occurrences per local calendar date and hour (`0..=23`).
+    Hour,
+}
+
+impl CalendarDensityGranularity {
+    /// Returns the canonical snake_case string representation.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Day => "day",
+            Self::Hour => "hour",
+        }
+    }
+}
+
+impl fmt::Display for CalendarDensityGranularity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for CalendarDensityGranularity {
+    type Err = AppError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "day" => Ok(Self::Day),
+            "hour" => Ok(Self::Hour),
+            other => Err(AppError::BadRequest(format!(
+                "invalid CalendarDensityGranularity value '{other}'"
+            ))),
+        }
+    }
+}
+
+/// Single sparse non-zero density bucket for heatmap and schedule rhythm visualizations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CalendarDensityBucket {
+    /// Local calendar date (`YYYY-MM-DD`) in the resolved query timezone.
+    pub date: String,
+    /// Local hour (`0..=23`) when granularity is `hour`; omitted for `day`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hour: Option<u8>,
+    /// Number of non-cancelled event occurrences touching this bucket.
+    pub event_count: u32,
+    /// Total opaque busy minutes within this bucket (capped at 1440/day or 60/hour).
+    pub busy_minutes: u32,
+}
+
+/// Aggregated calendar density report over a time window for heatmaps and external modules.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CalendarDensityResponse {
+    pub space_id: SpaceId,
+    pub timezone: String,
+    pub granularity: CalendarDensityGranularity,
+    pub range_start: DateTime<Utc>,
+    pub range_end: DateTime<Utc>,
+    pub total_occurrences: u32,
+    pub active_days: u32,
+    pub buckets: Vec<CalendarDensityBucket>,
+    #[serde(default)]
+    pub truncated: bool,
+}

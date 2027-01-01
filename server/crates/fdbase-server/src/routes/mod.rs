@@ -8,6 +8,7 @@ pub mod bot_triggers;
 pub mod bots;
 pub mod bots_harness;
 pub mod calendar;
+pub mod calendar_density;
 pub mod canvases;
 pub mod chat;
 pub mod chat_p02;
