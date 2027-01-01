@@ -1,53 +1,41 @@
 /**
- * DiffInspectorPane — Native `<DiffView>` wired to real zero-IPC Git operations:
- * - `gitStatus` / `gitDiff` / `worktreeDiff` with staged / unstaged / untracked grouping
- * - Single-file & All Stage (`gitStage`), Unstage (`gitUnstage`), Discard (`gitDiscard` via `ToneDialog`),
- *   and Commit (`gitCommit` with IME-safe message input) (ZC-19)
- * - One-click Copy Patch (1.8s feedback), optional Accept / Discard decision footer with
- *   inline irreversible confirmation strip (zero native alert/confirm), large diff guard,
- *   `split`/`unified` switch, `tabular-nums` stats, zero `text-[11px]`.
+ * DiffInspectorPane — ZCode-grade Git Diff Review with strict Empty-State Purification:
+ * - Zero dead chrome when `repoRoot` is empty or working tree is clean (no `+0 -0`,
+ *   no disabled Copy Patch, no `[分栏|统一]` bar, no secondary toolbars — only calm `ToneEmpty`).
+ * - Compact top repo bar (Git repos only): branch chip, `+A -D` stats, and `Commit / Stage` popover.
+ * - Compact source filter bar (`全部变更` / `本轮变更` / `未暂存` / `已暂存` / `未跟踪`) +
+ *   Split/Unified switch + Copy Patch (1.8s feedback) + Refresh.
+ * - Vertical accordion file list (`DiffFileAccordionCard`) with lazy per-file inline `<DiffView>`,
+ *   large-diff guard, and preserved Accept/Discard decision footer + irreversible confirm dialog.
  */
-import { cleanup, Clipboard, computed, type JSX, Scroll, signal, Text, View } from "nsh";
-import { Button, DiffView } from "nsh/base";
+import { cleanup, computed, effect, type JSX, Scroll, signal, View } from "nsh";
+import { DiffView } from "nsh/base";
 import { FileDialog } from "nsh/desktop";
 import { resolvedLocale, t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
 import { pushToast, typographyPrefs } from "../../lib/store";
 import { resolveDiffLineHeight, resolveMonoFontFamily } from "../../lib/typography";
-import {
-  FileTypeIcon,
-  ToneButton,
-  ToneDialog,
-  ToneEmpty,
-  ToneIcon,
-  ToneInput,
-  ToneSegmented,
-  type ToneSegmentedItem,
-  ToneTooltip,
-} from "../../ui";
+import { ToneButton, ToneDialog, ToneEmpty } from "../../ui";
 import type { AgentWorkbenchStore, DiffFileEntry } from "./agentState";
-import { AGENT_MOTION, resolveMotionStyle } from "./motionPresets";
+import {
+  countPatchLineStats,
+  DiffFileAccordionCard,
+  diffFileKey,
+  filterDiffFilesBySource,
+  LARGE_DIFF_CHAR_THRESHOLD,
+  splitUnifiedDiffByFile,
+} from "./DiffFileAccordionCard";
+import {
+  buildSourceFilterTabs,
+  copyPatchSafe,
+  DiffDecisionFooter,
+  DiffFilterBar,
+  DiffRepoBar,
+  type DiffSourceFilter,
+  resolveAcceptButtonLabel,
+} from "./DiffInspectorChrome";
 
-const diffLayoutItems = (): readonly ToneSegmentedItem<"split" | "unified">[] => [
-  { value: "split", label: t("agent.diff.split"), testID: "diff-layout-split" },
-  { value: "unified", label: t("agent.diff.unified"), testID: "diff-layout-unified" },
-];
-
-const LARGE_DIFF_CHAR_THRESHOLD = 180_000;
-
-async function copyPatchSafe(patch: string): Promise<void> {
-  try {
-    if (typeof Clipboard.writeText === "function") {
-      await Clipboard.writeText(patch);
-      return;
-    }
-    if (typeof Clipboard.write === "function") {
-      await Clipboard.write({ text: patch });
-    }
-  } catch {
-    // keep UI feedback intact in headless test runners without OS clipboard
-  }
-}
+export type { DiffSourceFilter } from "./DiffInspectorChrome";
 
 export interface DiffInspectorPaneProps {
   store: AgentWorkbenchStore;
@@ -56,6 +44,8 @@ export interface DiffInspectorPaneProps {
 }
 
 export function DiffInspectorPane(props: DiffInspectorPaneProps): JSX.Element {
+  const sourceFilter = signal<DiffSourceFilter>("all");
+  const gitActionsOpen = signal(false);
   const commitMsg = signal("");
   const committing = signal(false);
   const discardTarget = signal<DiffFileEntry | null>(null);
@@ -64,77 +54,106 @@ export function DiffInspectorPane(props: DiffInspectorPaneProps): JSX.Element {
   const copiedPatch = signal(false);
   const confirmingReject = signal(false);
   const submitting = signal<"accept" | "reject" | null>(null);
+  const expandedKeys = signal<Record<string, boolean>>({});
+  const filePatchCache = signal<Record<string, string>>({});
+  const loadingFileKeys = signal<Record<string, boolean>>({});
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
   cleanup(() => {
-    if (copyTimer !== null) {
-      clearTimeout(copyTimer);
-      copyTimer = null;
-    }
+    if (copyTimer !== null) { clearTimeout(copyTimer); copyTimer = null; }
   });
 
   const isEn = () => resolvedLocale() === "en";
+  const hasRepoRoot = () => Boolean(props.store.repoRoot().trim());
   const hasPatch = () => Boolean(props.store.diffPatch().trim());
+  const isEmptyState = computed(
+    () => !hasRepoRoot() || (props.store.diffFiles().length === 0 && !hasPatch()),
+  );
   const hasDecisionBar = () => Boolean(props.onAcceptDiff || props.onRejectDiff);
+  const isGitRepoBound = () => Boolean(props.store.gitStatus()?.isGitRepo);
+  const stagedFiles = computed(() => props.store.diffFiles().filter((f) => f.kind === "staged"));
+  const unstagedFiles = computed(() => props.store.diffFiles().filter((f) => f.kind === "modified"));
+  const untrackedFiles = computed(() => props.store.diffFiles().filter((f) => f.kind === "untracked"));
+  const turnChangedPaths = computed<Set<string>>(() => {
+    const paths = new Set<string>();
+    for (const cp of Object.values(props.store.turnCheckpoints())) {
+      for (const f of cp.files) paths.add(f.path);
+    }
+    return paths;
+  });
+  const hasTurnSource = computed(() => Boolean(props.store.diffThreadId()) || turnChangedPaths().size > 0);
+  const parsedPatchMap = computed(() => splitUnifiedDiffByFile(props.store.diffPatch()));
+  const filteredFiles = computed<DiffFileEntry[]>(() =>
+    filterDiffFilesBySource(props.store.diffFiles(), sourceFilter(), turnChangedPaths()),
+  );
 
-  const stagedFiles = computed(() =>
-    props.store.diffFiles().filter((f) => f.kind === "staged"),
-  );
-  const unstagedFiles = computed(() =>
-    props.store.diffFiles().filter((f) => f.kind === "modified"),
-  );
-  const untrackedFiles = computed(() =>
-    props.store.diffFiles().filter((f) => f.kind === "untracked"),
-  );
-
-  const selectedEntry = computed<DiffFileEntry | null>(() => {
-    const sel = props.store.selectedDiffPath();
-    if (!sel) return null;
+  // Auto-expand when externally targeted via `selectedDiffPath` (e.g., AssetPreviewPane -> Open in Diff)
+  effect(() => {
+    const selPath = props.store.selectedDiffPath();
     const selKind = props.store.selectedDiffKind();
-    if (selKind) {
-      const exact = props.store.diffFiles().find((f) => f.path === sel && f.kind === selKind);
-      if (exact) return exact;
+    const files = props.store.diffFiles();
+    if (!selPath) return;
+    const match =
+      (selKind ? files.find((f) => f.path === selPath && f.kind === selKind) : null) ??
+      files.find((f) => f.path === selPath);
+    if (match) {
+      const key = diffFileKey(match);
+      queueMicrotask(() => {
+        if (!expandedKeys()[key]) expandedKeys.update((m) => ({ ...m, [key]: true }));
+      });
     }
-    return props.store.diffFiles().find((f) => f.path === sel) ?? null;
   });
 
-  const acceptButtonLabel = computed<string>(() => {
-    if (props.store.diffThreadId() !== null) {
-      return isEn() ? "Refresh worktree diff" : "刷新 Worktree 差异";
-    }
-    const sel = selectedEntry();
-    if (sel) {
-      if (sel.kind !== "staged") return isEn() ? "Stage file" : "暂存此文件";
-      return isEn() ? "Refresh diff" : "刷新差异";
-    }
-    const hasUnstagedOrUntracked = props.store.diffFiles().some((f) => f.kind !== "staged");
-    if (hasUnstagedOrUntracked) {
-      return isEn() ? "Stage changes" : "暂存变更";
-    }
-    return isEn() ? "Refresh diff" : "刷新差异";
-  });
+  const resolvePatchForFile = (file: DiffFileEntry): string => {
+    const cached = filePatchCache()[diffFileKey(file)];
+    if (cached !== undefined) return cached;
+    return file.kind === "staged" ? "" : (parsedPatchMap().get(file.path)?.patch ?? "");
+  };
 
-  const isLargeDiff = computed(
+  const resolveStatsForFile = (file: DiffFileEntry): { added: number; deleted: number } => {
+    const cached = filePatchCache()[diffFileKey(file)];
+    if (cached !== undefined) return countPatchLineStats(cached);
+    const slice = parsedPatchMap().get(file.path);
+    return slice ? { added: slice.added, deleted: slice.deleted } : { added: 0, deleted: 0 };
+  };
+
+  const toggleFileExpanded = (file: DiffFileEntry) => {
+    const key = diffFileKey(file);
+    const nextOpen = !expandedKeys()[key];
+    expandedKeys.update((m) => ({ ...m, [key]: nextOpen }));
+    if (!nextOpen) return;
+    const root = props.store.repoRoot().trim();
+    if (!root || loadingFileKeys()[key]) return;
+    const hasExisting = Boolean(resolvePatchForFile(file).trim());
+    if (!hasExisting) loadingFileKeys.update((m) => ({ ...m, [key]: true }));
+    const opts = file.kind === "staged" ? { path: file.path, staged: true } : { path: file.path };
+    void nativeBridge
+      .gitDiff(root, opts)
+      .then((res) => {
+        if (res.patch !== undefined) {
+          const sliced = splitUnifiedDiffByFile(res.patch).get(file.path)?.patch ?? res.patch;
+          filePatchCache.update((m) => ({ ...m, [key]: sliced }));
+        }
+      })
+      .catch(() => {
+        if (!hasExisting) filePatchCache.update((m) => ({ ...m, [key]: "" }));
+      })
+      .finally(() => {
+        if (!hasExisting) loadingFileKeys.update((m) => ({ ...m, [key]: false }));
+      });
+  };
+
+  const acceptButtonLabel = computed<string>(() =>
+    resolveAcceptButtonLabel({
+      diffThreadId: props.store.diffThreadId(),
+      selectedPath: props.store.selectedDiffPath(),
+      files: props.store.diffFiles(),
+      isEn: isEn(),
+    }),
+  );
+  const isLargeRawDiff = computed(
     () => props.store.diffPatch().length > LARGE_DIFF_CHAR_THRESHOLD && !expandLargeDiff(),
   );
-
-  const tooltipForFile = (file: DiffFileEntry): string => {
-    const tag =
-      file.kind === "staged"
-        ? isEn() ? "staged" : "已暂存"
-        : file.kind === "untracked"
-          ? isEn() ? "untracked" : "未跟踪"
-          : isEn() ? "unstaged" : "未暂存";
-    return `${file.path} (${tag})`;
-  };
-
-  const badgeClassForFile = (kind: DiffFileEntry["kind"]): string =>
-    kind === "staged" ? "text-added" : kind === "untracked" ? "text-ink-tertiary" : "text-attention";
-
-  const copyPatchLabel = () => {
-    if (copiedPatch()) return isEn() ? "Copied" : "已复制";
-    return isEn() ? "Copy Patch" : "复制 Patch";
-  };
 
   const handleCopyPatch = async () => {
     const patch = props.store.diffPatch();
@@ -142,33 +161,17 @@ export function DiffInspectorPane(props: DiffInspectorPaneProps): JSX.Element {
     await copyPatchSafe(patch);
     copiedPatch.set(true);
     if (copyTimer !== null) clearTimeout(copyTimer);
-    copyTimer = setTimeout(() => {
-      copiedPatch.set(false);
-      copyTimer = null;
-    }, 1800);
+    copyTimer = setTimeout(() => { copiedPatch.set(false); copyTimer = null; }, 1800);
   };
 
-  const handleAccept = async () => {
-    if (!props.onAcceptDiff || submitting() !== null) return;
-    confirmingReject.set(false);
-    submitting.set("accept");
+  const handleDecision = async (kind: "accept" | "reject") => {
+    const fn = kind === "accept" ? props.onAcceptDiff : props.onRejectDiff;
+    if (!fn || submitting() !== null) return;
+    if (kind === "accept") confirmingReject.set(false);
+    submitting.set(kind);
     try {
-      await Promise.resolve(
-        props.onAcceptDiff(props.store.diffPatch(), props.store.selectedDiffPath()),
-      );
-    } finally {
-      submitting.set(null);
-    }
-  };
-
-  const handleConfirmReject = async () => {
-    if (!props.onRejectDiff || submitting() !== null) return;
-    submitting.set("reject");
-    try {
-      await Promise.resolve(
-        props.onRejectDiff(props.store.diffPatch(), props.store.selectedDiffPath()),
-      );
-      confirmingReject.set(false);
+      await Promise.resolve(fn(props.store.diffPatch(), props.store.selectedDiffPath()));
+      if (kind === "reject") confirmingReject.set(false);
     } finally {
       submitting.set(null);
     }
@@ -196,8 +199,11 @@ export function DiffInspectorPane(props: DiffInspectorPaneProps): JSX.Element {
     if (!msg || committing()) return;
     committing.set(true);
     try {
-      const ok = await props.store.commitStaged(msg);
-      if (ok) commitMsg.set("");
+      if (await props.store.commitStaged(msg)) {
+        commitMsg.set("");
+        filePatchCache.set({});
+        gitActionsOpen.set(false);
+      }
     } finally {
       committing.set(false);
     }
@@ -208,10 +214,8 @@ export function DiffInspectorPane(props: DiffInspectorPaneProps): JSX.Element {
     const isAll = discardAllPending();
     discardTarget.set(null);
     discardAllPending.set(false);
-    if (isAll) {
-      await props.store.discardFiles({ includeUntracked: false });
-      return;
-    }
+    filePatchCache.set({});
+    if (isAll) { await props.store.discardFiles({ includeUntracked: false }); return; }
     if (target) {
       await props.store.discardFiles({
         paths: [target.path],
@@ -220,346 +224,148 @@ export function DiffInspectorPane(props: DiffInspectorPaneProps): JSX.Element {
     }
   };
 
+  const sourceFilterTabs = () =>
+    buildSourceFilterTabs({
+      allCount: props.store.diffFiles().length,
+      unstagedCount: unstagedFiles().length,
+      stagedCount: stagedFiles().length,
+      untrackedCount: untrackedFiles().length,
+      hasTurnSource: hasTurnSource(),
+      turnCount: turnChangedPaths().size,
+      isEn: isEn(),
+    });
+
   return (
-    <View class="flex-1 bg-background flex-col min-h-0">
-      {/* Header: Branch, Stats, Copy Patch, Split/Unified & Refresh */}
-      <View class="px-3 py-2 border-b border-border flex-row items-center justify-between gap-2 flex-wrap">
-        <View class="flex-row items-center gap-2 min-w-0">
-          <If when={Boolean(props.store.gitStatus()?.branch)}>
-            <Text class="text-xs font-mono text-ink-secondary truncate">
-              {props.store.gitStatus()?.branch}
-            </Text>
-          </If>
-          <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
-            {`+${props.store.diffStats().added} -${props.store.diffStats().deleted}`}
-          </Text>
-        </View>
-
-        <View class="flex-row items-center gap-1.5 shrink-0">
-          <Button
-            testID="diff-copy-patch-btn"
-            disabled={!hasPatch()}
-            accessibilityLabel={copyPatchLabel()}
-            style={resolveMotionStyle(AGENT_MOTION.press)}
-            onPress={() => void handleCopyPatch()}
-            class="px-2 py-1 rounded-md bg-transparent hover:bg-tint-field active:scale-[0.98] flex-row items-center gap-1"
-          >
-            <ToneIcon
-              name={copiedPatch() ? "check" : "copy"}
-              size={12}
-              class={copiedPatch() ? "tint-added shrink-0" : "tint-ink-secondary shrink-0"}
+    <View testID="diff-inspector-pane" class="flex-1 bg-background flex-col min-h-0">
+      <If
+        when={!isEmptyState()}
+        else={
+          <View testID={hasRepoRoot() ? "diff-empty-clean" : "diff-empty-no-dir"} class="flex-1">
+            <ToneEmpty
+              title={hasRepoRoot() ? t("agent.diff.noChanges") : t("agent.diff.pickDirPrompt")}
+              actionLabel={hasRepoRoot() ? t("agent.diff.refresh") : t("agent.diff.pickDir")}
+              onAction={() => void (hasRepoRoot() ? props.store.loadDiff() : pickAndTrustWorkspace())}
             />
-            <Text
-              class={`text-xs ${copiedPatch() ? "text-added font-medium" : "text-ink-secondary"}`}
-            >
-              {copyPatchLabel()}
-            </Text>
-          </Button>
-          <ToneSegmented
-            items={diffLayoutItems()}
-            value={props.store.diffLayout}
-            accessibilityLabel={t("agent.diff.layoutA11y")}
-            onChange={(layout) => props.store.diffLayout.set(layout)}
+          </View>
+        }
+      >
+        <If when={isGitRepoBound()}>
+          <DiffRepoBar
+            branch={props.store.gitStatus()?.branch || "HEAD"}
+            added={props.store.diffStats().added}
+            deleted={props.store.diffStats().deleted}
+            stagedCount={stagedFiles().length}
+            unstagedCount={unstagedFiles().length}
+            gitActionsOpen={gitActionsOpen()}
+            commitMsg={commitMsg()}
+            committing={committing()}
+            onGitActionsOpenChange={(open) => gitActionsOpen.set(open)}
+            onCommitMsgChange={(val) => commitMsg.set(val)}
+            onStageAll={() => { filePatchCache.set({}); void props.store.stageFiles(); }}
+            onUnstageAll={() => { filePatchCache.set({}); void props.store.unstageFiles(); }}
+            onDiscardAll={() => { gitActionsOpen.set(false); discardAllPending.set(true); }}
+            onCommit={() => void handleCommit()}
           />
-          <Button
-            testID="diff-refresh-btn"
-            disabled={props.store.loadingDiff()}
-            style={resolveMotionStyle(AGENT_MOTION.press)}
-            onPress={() => void props.store.loadDiff()}
-            class="px-2.5 py-1 rounded-md bg-tint-field hover:bg-tint-strong active:scale-[0.98]"
-          >
-            <Text class="text-xs text-foreground">{t("common.refresh")}</Text>
-          </Button>
-        </View>
-      </View>
+        </If>
 
-      {/* Changed-Files Strip + Bulk Stage / Unstage / Selected File Actions */}
-      <If when={props.store.diffFiles().length > 0}>
-        <View class="border-b border-border bg-surface gap-1.5 py-1.5">
-          <Scroll horizontal={true} contentClass="px-3 flex-row items-center gap-1.5">
-            <Button
-              selected={props.store.selectedDiffPath() === null}
-              style={resolveMotionStyle(AGENT_MOTION.hover)}
-              onPress={() => void props.store.loadDiff(null, null, null)}
-              class={`px-2 py-0.5 rounded-sm ${
-                props.store.selectedDiffPath() === null
-                  ? "bg-tint-strong"
-                  : "bg-transparent hover:bg-tint-field"
-              }`}
-            >
-              <Text class="text-xs font-medium text-foreground">{t("agent.diff.allChanges")}</Text>
-            </Button>
-            <Each of={props.store.diffFiles()} key={(f) => `${f.kind}:${f.path}`}>
-              {(file) => {
-                const isSelected = () =>
-                  props.store.selectedDiffPath() === file().path &&
-                  (props.store.selectedDiffKind() === null || props.store.selectedDiffKind() === file().kind);
-                const badgeChar = () =>
-                  file().kind === "staged" ? "S" : file().kind === "untracked" ? "U" : file().status || "M";
-                const shortName = () => file().path.split("/").pop() || file().path;
-                const tip = () => tooltipForFile(file());
-                return (
-                  <Button
-                    testID={`diff-file-chip-${file().kind}-${file().path}`}
-                    selected={isSelected()}
-                    accessibilityLabel={tip()}
-                    tooltip={<ToneTooltip label={tip()} placement="top" />}
-                    style={resolveMotionStyle(AGENT_MOTION.hover)}
-                    onPress={() => void props.store.loadDiff(null, file().path, file().kind)}
-                    class={`px-2 py-0.5 rounded-sm flex-row items-center gap-1.5 max-w-[200px] shrink-0 ${
-                      isSelected() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
-                    }`}
-                  >
-                    <FileTypeIcon name={file().path} size={13} />
-                    <Text class={`text-xs font-mono shrink-0 ${badgeClassForFile(file().kind)}`}>{badgeChar()}</Text>
-                    <Text class="text-xs font-mono text-foreground truncate min-w-0">{shortName()}</Text>
-                  </Button>
-                );
-              }}
-            </Each>
-          </Scroll>
+        <DiffFilterBar
+          tabs={sourceFilterTabs()}
+          activeFilter={sourceFilter()}
+          layout={props.store.diffLayout}
+          hasPatch={hasPatch()}
+          copiedPatch={copiedPatch()}
+          loadingDiff={props.store.loadingDiff()}
+          onFilterChange={(next) => sourceFilter.set(next)}
+          onCopyPatch={() => void handleCopyPatch()}
+          onRefresh={() => { filePatchCache.set({}); void props.store.loadDiff(); }}
+        />
 
-          {/* Stage / Unstage / Discard Action Bar */}
-          <View class="px-3 flex-row items-center justify-between gap-2 flex-wrap">
-            <View class="flex-row items-center gap-2">
-              <If when={stagedFiles().length > 0}>
-                <Text class="text-xs text-added tabular-nums">
-                  {t("agent.diff.stagedSection", { count: stagedFiles().length })}
-                </Text>
-              </If>
-              <If when={unstagedFiles().length > 0}>
-                <Text class="text-xs text-ink-secondary tabular-nums">
-                  {t("agent.diff.unstagedSection", { count: unstagedFiles().length })}
-                </Text>
-              </If>
-              <If when={untrackedFiles().length > 0}>
-                <Text class="text-xs text-ink-tertiary tabular-nums">
-                  {t("agent.diff.untrackedSection", { count: untrackedFiles().length })}
-                </Text>
-              </If>
-            </View>
-
-            <View class="flex-row items-center gap-1.5 flex-wrap">
+        <View class="flex-1 min-h-0">
+          <If
+            when={props.store.diffFiles().length > 0}
+            else={
               <If
-                when={Boolean(selectedEntry())}
+                when={!isLargeRawDiff()}
                 else={
-                  <>
-                    <ToneButton
-                      variant="secondary"
-                      size="sm"
-                      label={t("agent.diff.stageAll")}
-                      testID="diff-stage-all-btn"
-                      onPress={() => void props.store.stageFiles()}
-                    />
-                    <If when={stagedFiles().length > 0}>
-                      <ToneButton
-                        variant="ghost"
-                        size="sm"
-                        label={t("agent.diff.unstageAll")}
-                        testID="diff-unstage-all-btn"
-                        onPress={() => void props.store.unstageFiles()}
-                      />
-                    </If>
-                    <If when={unstagedFiles().length > 0}>
-                      <ToneButton
-                        variant="ghost"
-                        size="sm"
-                        label={t("agent.diff.discard")}
-                        testID="diff-discard-all-btn"
-                        onPress={() => discardAllPending.set(true)}
-                      />
-                    </If>
-                  </>
+                  <ToneEmpty
+                    title={t("agent.code.expand")}
+                    actionLabel={t("agent.code.expand")}
+                    onAction={() => expandLargeDiff.set(true)}
+                  />
                 }
               >
-                <If when={selectedEntry()?.kind !== "staged"}>
-                  <ToneButton
-                    variant="secondary"
-                    size="sm"
-                    label={t("agent.diff.stage")}
-                    testID="diff-stage-file-btn"
-                    onPress={() => {
-                      const entry = selectedEntry();
-                      if (entry) void props.store.stageFiles([entry.path]);
-                    }}
-                  />
-                </If>
-                <If when={selectedEntry()?.kind === "staged"}>
-                  <ToneButton
-                    variant="ghost"
-                    size="sm"
-                    label={t("agent.diff.unstage")}
-                    testID="diff-unstage-file-btn"
-                    onPress={() => {
-                      const entry = selectedEntry();
-                      if (entry) void props.store.unstageFiles([entry.path]);
-                    }}
-                  />
-                </If>
-                <If when={selectedEntry()?.kind !== "staged"}>
-                  <ToneButton
-                    variant="ghost"
-                    size="sm"
-                    label={t("agent.diff.discard")}
-                    testID="diff-discard-file-btn"
-                    onPress={() => {
-                      const entry = selectedEntry();
-                      if (entry) discardTarget.set(entry);
-                    }}
-                  />
-                </If>
-              </If>
-            </View>
-          </View>
-
-          {/* Commit Strip (shown when staged changes exist) */}
-          <If when={stagedFiles().length > 0}>
-            <View class="px-3 pt-1 flex-row items-center gap-1.5">
-              <ToneInput
-                value={commitMsg()}
-                placeholder={t("agent.diff.commitPlaceholder")}
-                accessibilityLabel={t("agent.diff.commitPlaceholder")}
-                testID="diff-commit-input"
-                class="flex-1"
-                onChange={(val) => commitMsg.set(val)}
-                onSubmit={() => void handleCommit()}
-              />
-              <ToneButton
-                variant="primary"
-                size="sm"
-                label={t("agent.diff.commit")}
-                busy={committing()}
-                disabled={!commitMsg().trim()}
-                testID="diff-commit-btn"
-                onPress={() => void handleCommit()}
-              />
-            </View>
-          </If>
-        </View>
-      </If>
-
-      {/* Main Diff Surface with Large-Diff Protection */}
-      <View class="flex-1 min-h-0">
-        <If
-          when={hasPatch()}
-          else={
-            <If
-              when={Boolean(props.store.repoRoot().trim())}
-              else={
-                <ToneEmpty
-                  title={t("agent.diff.pickDirPrompt")}
-                  actionLabel={t("agent.diff.pickDir")}
-                  onAction={() => void pickAndTrustWorkspace()}
+                <DiffView
+                  patch={props.store.diffPatch()}
+                  layout={props.store.diffLayout()}
+                  inline="wordAlt"
+                  lineNumbers={true}
+                  background={true}
+                  fontSize={typographyPrefs().codeFontSize}
+                  lineHeight={resolveDiffLineHeight(typographyPrefs())}
+                  fontFamily={resolveMonoFontFamily(typographyPrefs().monoFamily)}
+                  class="flex-1"
                 />
+              </If>
+            }
+          >
+            <If
+              when={filteredFiles().length > 0}
+              else={
+                <View testID="diff-filter-empty" class="flex-1">
+                  <ToneEmpty
+                    title={isEn() ? "No files in this category" : "当前筛选下暂无变更文件"}
+                    actionLabel={t("agent.diff.allChanges")}
+                    onAction={() => sourceFilter.set("all")}
+                  />
+                </View>
               }
             >
-              <ToneEmpty
-                title={t("agent.diff.noChanges")}
-                actionLabel={t("agent.diff.refresh")}
-                onAction={() => void props.store.loadDiff()}
-              />
+              <Scroll testID="diff-accordion-list" class="flex-1">
+                <Each of={filteredFiles()} key={(f) => diffFileKey(f)}>
+                  {(file) => {
+                    const key = () => diffFileKey(file());
+                    const stats = () => resolveStatsForFile(file());
+                    return (
+                      <DiffFileAccordionCard
+                        file={file()}
+                        expanded={Boolean(expandedKeys()[key()])}
+                        loadingPatch={Boolean(loadingFileKeys()[key()])}
+                        patch={resolvePatchForFile(file())}
+                        added={stats().added}
+                        deleted={stats().deleted}
+                        layout={props.store.diffLayout()}
+                        onToggleExpand={() => toggleFileExpanded(file())}
+                        onStage={() => { filePatchCache.set({}); void props.store.stageFiles([file().path]); }}
+                        onUnstage={() => { filePatchCache.set({}); void props.store.unstageFiles([file().path]); }}
+                        onDiscard={() => discardTarget.set(file())}
+                      />
+                    );
+                  }}
+                </Each>
+              </Scroll>
             </If>
-          }
-        >
-          <If
-            when={!isLargeDiff()}
-            else={
-              <ToneEmpty
-                title={t("agent.code.expand")}
-                actionLabel={t("agent.code.expand")}
-                onAction={() => expandLargeDiff.set(true)}
-              />
-            }
-          >
-            <DiffView
-              patch={props.store.diffPatch()}
-              layout={props.store.diffLayout()}
-              inline="wordAlt"
-              lineNumbers={true}
-              background={true}
-              fontSize={typographyPrefs().codeFontSize}
-              lineHeight={resolveDiffLineHeight(typographyPrefs())}
-              fontFamily={resolveMonoFontFamily(typographyPrefs().monoFamily)}
-              class="flex-1"
-            />
-          </If>
-        </If>
-      </View>
-
-      {/* Optional Accept / Discard decision footer + inline irreversible confirmation strip */}
-      <If when={hasPatch() && hasDecisionBar()}>
-        <View testID="diff-decision-footer" class="border-t border-border bg-surface shrink-0">
-          <If
-            when={confirmingReject()}
-            else={
-              <View
-                testID="diff-decision-bar"
-                class="px-3 py-2 flex-row items-center justify-between gap-2"
-              >
-                <Text class="text-xs font-mono text-ink-tertiary tabular-nums truncate">
-                  {props.store.selectedDiffPath() ??
-                    `+${props.store.diffStats().added} -${props.store.diffStats().deleted}`}
-                </Text>
-                <View class="flex-row items-center gap-2 shrink-0">
-                  <If when={Boolean(props.onRejectDiff)}>
-                    <ToneButton
-                      variant="ghost"
-                      size="sm"
-                      testID="diff-reject-btn"
-                      disabled={submitting() !== null}
-                      label={isEn() ? "Discard changes" : "撤销变更"}
-                      onPress={() => confirmingReject.set(true)}
-                    />
-                  </If>
-                  <If when={Boolean(props.onAcceptDiff)}>
-                    <ToneButton
-                      variant="primary"
-                      size="sm"
-                      testID="diff-accept-btn"
-                      busy={submitting() === "accept"}
-                      disabled={submitting() !== null}
-                      label={acceptButtonLabel()}
-                      onPress={() => void handleAccept()}
-                    />
-                  </If>
-                </View>
-              </View>
-            }
-          >
-            <View testID="diff-reject-confirm-bar" class="px-3 py-2.5 bg-panel gap-2">
-              <View class="flex-row items-center gap-2">
-                <ToneIcon name="alert-circle" size={14} class="tint-destructive shrink-0" />
-                <Text class="text-xs text-destructive flex-1">
-                  {isEn()
-                    ? "Discarding changes permanently reverts uncommitted workspace edits and cannot be undone."
-                    : "撤销变更将永久丢弃当前未提交的工作区修改，且无法恢复。"}
-                </Text>
-              </View>
-              <View class="flex-row items-center justify-end gap-2">
-                <ToneButton
-                  variant="ghost"
-                  size="sm"
-                  testID="diff-reject-cancel-btn"
-                  disabled={submitting() !== null}
-                  label={isEn() ? "Cancel" : "取消"}
-                  onPress={() => confirmingReject.set(false)}
-                />
-                <ToneButton
-                  variant="danger"
-                  size="sm"
-                  testID="diff-reject-confirm-btn"
-                  busy={submitting() === "reject"}
-                  disabled={submitting() !== null}
-                  label={isEn() ? "Confirm discard" : "确认撤销"}
-                  onPress={() => void handleConfirmReject()}
-                />
-              </View>
-            </View>
           </If>
         </View>
+
+        <If when={hasPatch() && hasDecisionBar()}>
+          <DiffDecisionFooter
+            summaryLabel={
+              props.store.selectedDiffPath() ??
+              `+${props.store.diffStats().added} -${props.store.diffStats().deleted}`
+            }
+            acceptLabel={acceptButtonLabel()}
+            hasAccept={Boolean(props.onAcceptDiff)}
+            hasReject={Boolean(props.onRejectDiff)}
+            confirmingReject={confirmingReject()}
+            submitting={submitting()}
+            onAccept={() => void handleDecision("accept")}
+            onRequestReject={() => confirmingReject.set(true)}
+            onCancelReject={() => confirmingReject.set(false)}
+            onConfirmReject={() => void handleDecision("reject")}
+          />
+        </If>
       </If>
 
-      {/* Discard Irreversible Confirmation Dialog */}
       <ToneDialog
         open={Boolean(discardTarget()) || discardAllPending()}
         role="alertdialog"
@@ -567,19 +373,13 @@ export function DiffInspectorPane(props: DiffInspectorPaneProps): JSX.Element {
         description={t("agent.diff.discardDesc", {
           path: discardTarget()?.path ?? t("agent.diff.allChanges"),
         })}
-        onClose={() => {
-          discardTarget.set(null);
-          discardAllPending.set(false);
-        }}
+        onClose={() => { discardTarget.set(null); discardAllPending.set(false); }}
         footer={
           <>
             <ToneButton
               variant="ghost"
               label={t("common.cancel")}
-              onPress={() => {
-                discardTarget.set(null);
-                discardAllPending.set(false);
-              }}
+              onPress={() => { discardTarget.set(null); discardAllPending.set(false); }}
             />
             <ToneButton
               variant="danger"
