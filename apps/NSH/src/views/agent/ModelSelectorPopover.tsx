@@ -1,44 +1,27 @@
 /**
- * ModelSelectorPopover — Direction-aware native `<TonePopover>` model, engine & reasoning
- * effort selector shared by BOTH `ChatStreamPane` and `BotsStreamPane` (ZC-15).
- * - Anchored via native `<TonePopover placement="top">` (0px chat-list layout jump).
- * - Separates `rawQuery` vs `filterQuery` for Chinese IME safety, Fill-OR-Border search field.
- * - Full keyboard navigation (`↑`/`↓`/`Enter`), persisted favorites (pins) & recent history.
- * - Integrated Reasoning Effort slider/stepper ONLY for models that support thinking
- *   (strictly never fabricates fake effort levels for non-thinking models).
- * - Bottom entry to "Manage Providers & Models" (`onOpenProviderSettings`).
- * - Minimum 12px typography (`text-xs`), concentric `rounded-lg` -> `rounded-sm` radii.
+ * ModelSelectorPopover — Unified Single Executor Chip popover (ADR-0008 §5) for
+ * cloud models, local CLI harnesses, reasoning effort, and approval mode.
  */
 import { computed, effect, type JSX, keymap, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { t } from "../../lib/i18n";
 import { navigate } from "../../lib/store";
 import type {
+  ExecutionPermissionMode,
   GatewayModelItem,
   HarnessAgentInfo,
   ReasoningEffortLevel,
 } from "../../lib/types";
 import {
-  EngineIcon,
-  G2,
-  MOTION,
-  resolveMotionStyle,
-  ToneBadge,
-  ToneIcon,
-  TonePopover,
-  TonePopoverContent,
-  ToneSlider,
+  EngineIcon, G2, MOTION, resolveMotionStyle, ToneBadge, ToneIcon,
+  TonePopover, TonePopoverContent, ToneSlider,
 } from "../../ui";
 import { formatHarnessAgentName, resolveAgentEngineIconId } from "./agentState";
 import {
-  composerLocaleText,
-  getCachedPinnedModelIds,
-  getCachedRecentModelIds,
-  loadPinnedModelIds,
-  loadRecentModelIds,
-  recordRecentModelId,
-  togglePinnedModelId,
+  composerLocaleText, getCachedPinnedModelIds, getCachedRecentModelIds,
+  loadPinnedModelIds, loadRecentModelIds, recordRecentModelId, togglePinnedModelId,
 } from "./composerDraftStore";
+import { ExecutorModeStrip } from "./ExecutorModeStrip";
 import { formatCompactTokens, groupGatewayModels } from "./zcodeChatModel";
 
 export interface ModelSelectorPopoverProps {
@@ -57,9 +40,11 @@ export interface ModelSelectorPopoverProps {
   onOpenChange?: (open: boolean) => void;
   /** When provided, wraps the selector inside a direction-aware native `<TonePopover>`. */
   trigger?: JSX.Element;
-  /** Supported effort levels for the active model (empty array => slider strictly hidden). */
   supportedEffortLevels?: ReasoningEffortLevel[];
   reasoningEffort?: ReasoningEffortLevel;
+  permissionMode?: ExecutionPermissionMode;
+  onPermissionModeChange?: (mode: ExecutionPermissionMode) => void;
+  workspaceHint?: string | null;
   onSelectEffort?: (level: ReasoningEffortLevel) => void;
   onSelectModel: (model: GatewayModelItem) => void;
   onSelectEngine?: (engineId: string) => void;
@@ -79,18 +64,11 @@ type FlatSelectableItem =
   | { kind: "model"; key: string; model: GatewayModelItem };
 
 function effortLevelLabel(level: ReasoningEffortLevel): string {
-  switch (level) {
-    case "off":
-      return t("agent.effort.off");
-    case "low":
-      return t("agent.effort.low");
-    case "medium":
-      return t("agent.effort.medium");
-    case "high":
-      return t("agent.effort.high");
-    case "auto":
-      return t("agent.effort.auto");
-  }
+  if (level === "off") return t("agent.effort.off");
+  if (level === "low") return t("agent.effort.low");
+  if (level === "medium") return t("agent.effort.medium");
+  if (level === "high") return t("agent.effort.high");
+  return t("agent.effort.auto");
 }
 
 function ModelOptionRow(props: {
@@ -650,6 +628,16 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
         </View>
       </If>
 
+      {/* Integrated Approval Mode Strip inside Single Executor Chip (ADR-0008 §5) */}
+      <If when={Boolean(props.permissionMode && props.onPermissionModeChange)}>
+        <ExecutorModeStrip
+          mode={props.permissionMode ?? "guarded"}
+          onChange={(nextMode) => props.onPermissionModeChange?.(nextMode)}
+          workspaceHint={props.workspaceHint}
+          testIDPrefix={prefix()}
+        />
+      </If>
+
       {/* Optional usage limit hint */}
       <If when={Boolean(props.usageHint)}>
         <View class="px-2 py-1 rounded-sm bg-tint-field">
@@ -684,6 +672,8 @@ export interface ModelTriggerButtonProps {
   labelTestID: string;
   engineId?: string;
   label: string;
+  effortLabel?: string;
+  modeLabel?: string;
   tight?: boolean;
 }
 
@@ -704,6 +694,14 @@ export function ModelTriggerButton(props: ModelTriggerButtonProps): JSX.Element 
       >
         {props.label}
       </Text>
+      <If when={!props.tight && Boolean(props.effortLabel)}>
+        <Text class="text-xs text-ink-tertiary shrink-0">{props.effortLabel ?? ""}</Text>
+      </If>
+      <If when={!props.tight && Boolean(props.modeLabel)}>
+        <Text class="text-xs text-ink-tertiary truncate max-w-[68px]">
+          {props.modeLabel ?? ""}
+        </Text>
+      </If>
       <ToneIcon name="chevron-down" size={12} class="tint-ink-secondary shrink-0" />
     </Button>
   );

@@ -68,6 +68,7 @@ import {
   sortAvailableHarnesses,
   writePersistedTranscript,
 } from "./agentEdgeReducer";
+import { createAgentHubOps, type AgentHubOps } from "./agentHubOps";
 import { createAgentStreamOps } from "./agentStreamOps";
 import { createAgentThreadOps } from "./agentThreadOps";
 import type {
@@ -162,6 +163,7 @@ export type {
 } from "./agentTypes";
 
 export interface AgentWorkbenchStore extends BaseAgentWorkbenchStore {
+  hub: AgentHubOps;
   attachments: Signal<AgentAttachmentItem[]>;
   workspaceMentions: Signal<MentionCandidate[]>;
   previewAsset: Signal<PreviewAssetItem | null>;
@@ -827,6 +829,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
   };
 
   const cancelActiveRun = async () => {
+    hub.recordStoppedPrompt();
     const cancelledId = activeRunId();
     if (cancelledId) endedRunIds.add(cancelledId);
     try {
@@ -892,6 +895,36 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     workspaceOps.dispose();
   };
 
+  const hub = createAgentHubOps({
+    conversations, activeConversationId, messages, bots, selectedEngineId,
+    selectedModelId, reasoningEffort, permissionMode, serverApprovals,
+    pendingPermissions, timelineMarkers, activeDraft, streaming,
+    runningConversationIds, selectedModel, selectConversation, createNewThread,
+    persistLocalMessages, setActiveDraft,
+  });
+
+  const selectGatewayModelWithHandoff = (model: GatewayModelItem) => {
+    threadOps.selectGatewayModel(model);
+    if (activeConversationId() && messages().length > 0) {
+      void hub.switchExecutorMidSession({
+        engine: "zeroclaw",
+        provider_id: model.provider_id,
+        model: model.id,
+      });
+    }
+  };
+
+  const selectEngineWithHandoff = (engineId: string) => {
+    threadOps.selectEngine(engineId);
+    if (activeConversationId() && messages().length > 0) {
+      const isHarness = engineId.startsWith("harness:");
+      void hub.switchExecutorMidSession({
+        engine: isHarness ? engineId.slice("harness:".length) : "zeroclaw",
+        project_root: isHarness ? repoRoot() || null : null,
+      });
+    }
+  };
+
   const loadAll = async () => {
     void dataRefreshTick();
     await Promise.all([
@@ -899,6 +932,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
       loadGatewayModels(),
       workspaceOps.loadLimitsAndFallback(),
       attachmentOps.loadWorkspaceMentions(),
+      hub.loadHubOverview(),
     ]);
     if (repoRoot()) {
       await Promise.all([
@@ -910,110 +944,38 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
   };
 
   return {
-    conversations,
-    activeConversationId,
-    pinnedConversationIds,
-    pinnedThreadIds: pinnedConversationIds,
-    runningConversationIds,
-    bots,
-    selectedEngineId,
-    harnesses,
-    gatewayModels,
-    selectedModelId,
-    recentModelIds,
-    reasoningEffort,
-    permissionMode,
-    memoryHubEnabled,
-    queuedMessages,
-    queuePaused,
-    selectionReferences,
-    contextUsedTokens,
-    messages,
-    timelineMarkers,
-    turnCheckpoints,
-    turnMetrics,
-    pendingPermissions,
-    pendingQuestions,
-    serverApprovals,
-    editingMessage,
-    streamError,
-    sseConnectionState,
-    sseReconnectAttempt,
-    streaming,
-    activeRunId,
-    effectiveRuntime,
-    loadingRuntime,
-    staleConfigEpoch,
-    repoRoot,
-    terminalCwd,
-    pendingTerminalInsert,
-    gitStatus,
-    selectedDiffPath,
-    selectedDiffKind,
-    diffThreadId,
-    worktrees,
-    worktreeAudit,
-    loadingWorktreeAudit,
-    activeWorktreeThreadId,
-    diffPatch,
-    diffLayout,
-    diffStats,
-    fallbackProfiles,
-    usageLimits,
-    voiceDictationActive,
-    voiceDictationTranscript,
-    threadError,
-    inspectorOpen,
-    inspectorTab,
-    openDynamicTabs,
-    previewTarget,
-    selectedBgTaskId,
-    inspectedSubagent,
-    loadingThreads,
-    loadingOlderMessages,
-    hasMoreMessages,
-    loadingDiff,
-    loadingWorktrees,
-    compacting,
-    pendingJumpMessage,
-    attachments,
-    workspaceMentions,
-    previewAsset,
-    previewLoading,
-    previewError,
-    activeDraft,
-    streamStartedAt,
-    invertedMessages,
-    activeConversation,
-    availableHarnesses,
-    selectedModel,
-    supportedEffortLevels,
-    selectedEngineLabel,
-    diffFiles,
-    compactions,
-    streamStage,
-    activeToolName,
-    loadAll,
-    ...threadOps,
-    ...workspaceOps,
-    ...streamOps,
-    ...attachmentOps,
+    hub,
+    conversations, activeConversationId, pinnedConversationIds,
+    pinnedThreadIds: pinnedConversationIds, runningConversationIds,
+    bots, selectedEngineId, harnesses, gatewayModels, selectedModelId,
+    recentModelIds, reasoningEffort, permissionMode, memoryHubEnabled,
+    queuedMessages, queuePaused, selectionReferences, contextUsedTokens,
+    messages, timelineMarkers, turnCheckpoints, turnMetrics,
+    pendingPermissions, pendingQuestions, serverApprovals, editingMessage,
+    streamError, sseConnectionState, sseReconnectAttempt, streaming,
+    activeRunId, effectiveRuntime, loadingRuntime, staleConfigEpoch,
+    repoRoot, terminalCwd, pendingTerminalInsert, gitStatus,
+    selectedDiffPath, selectedDiffKind, diffThreadId, worktrees,
+    worktreeAudit, loadingWorktreeAudit, activeWorktreeThreadId,
+    diffPatch, diffLayout, diffStats, fallbackProfiles, usageLimits,
+    voiceDictationActive, voiceDictationTranscript, threadError,
+    inspectorOpen, inspectorTab, openDynamicTabs, previewTarget,
+    selectedBgTaskId, inspectedSubagent, loadingThreads, loadingOlderMessages,
+    hasMoreMessages, loadingDiff, loadingWorktrees, compacting,
+    pendingJumpMessage, attachments, workspaceMentions, previewAsset,
+    previewLoading, previewError, activeDraft, streamStartedAt,
+    invertedMessages, activeConversation, availableHarnesses,
+    selectedModel, supportedEffortLevels, selectedEngineLabel,
+    diffFiles, compactions, streamStage, activeToolName,
+    loadAll, ...threadOps, ...workspaceOps, ...streamOps, ...attachmentOps,
     ...diffAndCompactionOps,
-    loadGatewayModels,
-    selectConversation,
-    jumpToConversationMessage,
-    clearPendingJumpMessage,
-    addSelectionReference,
+    selectGatewayModel: selectGatewayModelWithHandoff,
+    selectEngine: selectEngineWithHandoff,
+    loadGatewayModels, selectConversation, jumpToConversationMessage,
+    clearPendingJumpMessage, addSelectionReference,
     removeSelectionReference: removeSelectionReferenceById,
-    clearSelectionReferences,
-    createNewThread,
-    sendPrompt: sendPromptWithMeta,
-    cancelActiveRun,
-    editMessageAndResend,
-    regenerateLastReply,
-    setActiveDraft,
-    searchThreadsAndMessages,
-    exportActiveConversationMarkdown,
-    dispose,
+    clearSelectionReferences, createNewThread, sendPrompt: sendPromptWithMeta,
+    cancelActiveRun, editMessageAndResend, regenerateLastReply, setActiveDraft,
+    searchThreadsAndMessages, exportActiveConversationMarkdown, dispose,
   };
 }

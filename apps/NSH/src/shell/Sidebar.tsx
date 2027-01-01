@@ -36,19 +36,12 @@ interface NavItemSpec {
 }
 
 const PRIMARY_ITEMS: NavItemSpec[] = [
-  { route: "agent", labelKey: "nav.agent", icon: "message-square" },
+  { route: "agent", labelKey: "nav.agent", icon: "message-square", pluginId: "core.chat" },
   { route: "home", labelKey: "nav.home", icon: "home" },
   { route: "workspace", labelKey: "nav.workspace", icon: "book-open" },
   { route: "memory", labelKey: "nav.memory", icon: "brain" },
-  { route: "bots", labelKey: "nav.bots", icon: "users" },
   { route: "calendar", labelKey: "nav.calendar", icon: "calendar", pluginId: "core.calendar" },
   { route: "meetings", labelKey: "nav.meetings", icon: "mic" },
-  {
-    route: "workflows",
-    labelKey: "nav.workflows",
-    icon: "workflow",
-    pluginId: "core.workflows",
-  },
   { route: "plugins", labelKey: "nav.plugins", icon: "blocks" },
 ];
 
@@ -57,6 +50,9 @@ function isNavItemEnabled(item: NavItemSpec): boolean {
 }
 
 function isRouteSelected(itemRoute: WorkbenchRoute, current: WorkbenchRoute): boolean {
+  if (itemRoute === "agent") {
+    return current === "agent" || current === "bots" || current === "workflows";
+  }
   if (itemRoute === "workspace") {
     return (
       current === "workspace" ||
@@ -68,9 +64,15 @@ function isRouteSelected(itemRoute: WorkbenchRoute, current: WorkbenchRoute): bo
   return current === itemRoute;
 }
 
+function mergeNavDots(a: NotificationDot, b: NotificationDot): NotificationDot {
+  if (a === "needs-you" || b === "needs-you") return "needs-you";
+  if (a === "failed" || b === "failed") return "failed";
+  if (a === "unread" || b === "unread") return "unread";
+  return "none";
+}
+
 function resolveRouteDot(route: WorkbenchRoute): NotificationDot {
-  if (route === "agent") return agentNotificationDot();
-  if (route === "bots") return botsNotificationDot();
+  if (route === "agent") return mergeNavDots(agentNotificationDot(), botsNotificationDot());
   if (route === "settings") return settingsNotificationDot();
   return "none";
 }

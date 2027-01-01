@@ -350,17 +350,15 @@ describe("WorkflowsView native desktop integration", () => {
     expect(app.texts()).not.toContain("3 步");
     expect(app.texts()).toContain("每日早报汇总");
 
-    // Verify Sidebar gates nav-workflows strictly by core.workflows enabled_plugins
+    // ADR-0008: workflows converges into unified AI Hub (`route:agent`) with no top-level nav-workflows split
     await app.press("id:harness-toggle-sidebar");
-    await app.waitFor("id:nav-workflows");
+    expect(app.shows("id:nav-workflows")).toBe(false);
 
     await app.press("id:harness-disable-plugin");
-    await app.waitFor("text:route:workflows|wfEnabled:false|runParam:");
-    expect(app.texts().filter((txt) => txt === "工作流").length).toBe(1);
+    await app.waitFor("text:route:agent|wfEnabled:false|runParam:");
 
     await app.press("id:harness-enable-plugin");
-    await app.waitFor("id:nav-workflows");
-    expect(app.texts().filter((txt) => txt === "工作流").length).toBeGreaterThanOrEqual(2);
+    await app.waitFor("text:route:agent|wfEnabled:true|runParam:");
   });
 
   test("creates workflow via editor sheet, triggers with custom JSON, and handles HITL Approve + Retry + Cancel + Delete", async () => {

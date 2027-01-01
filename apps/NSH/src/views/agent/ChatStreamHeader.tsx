@@ -5,7 +5,7 @@
 import { type JSX, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "../../lib/i18n";
-import { ToneBadge, ToneButton, ToneIcon, ToneTooltip } from "../../ui";
+import { ToneButton, ToneIcon, ToneTooltip } from "../../ui";
 import { ConversationFindBar } from "./ConversationFindBar";
 import { AGENT_MOTION, G2, resolveMotionStyle } from "./motionPresets";
 import type { StreamingExitState } from "./zcodeChatModel";
@@ -39,8 +39,12 @@ export function ChatStreamHeader(props: ChatStreamHeaderProps): JSX.Element {
             {props.title}
           </Text>
           <If when={props.streamExit.visible}>
-            <View class={props.streamExit.exiting ? "opacity-40" : ""}>
-              <ToneBadge label={t("agent.status.running")} tone="warning" />
+            <View
+              testID="agent-chat-running-indicator"
+              class={`flex-row items-center gap-1.5 ${props.streamExit.exiting ? "opacity-40" : ""}`}
+            >
+              <View class="w-1.5 h-1.5 rounded-full bg-warning shrink-0" />
+              <Text class="text-xs text-ink-tertiary">{t("agent.status.running")}</Text>
             </View>
           </If>
         </View>

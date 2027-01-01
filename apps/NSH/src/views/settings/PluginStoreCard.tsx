@@ -11,7 +11,7 @@
  */
 import { type JSX, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { t } from "../../lib/i18n";
+import { resolvedLocale, t } from "../../lib/i18n";
 import type { StorePluginItem } from "../../lib/pluginCatalog";
 import { PluginIcon, ToneIcon, ToneSwitch } from "../../ui";
 import { AGENT_MOTION } from "../agent/motionPresets";
@@ -27,7 +27,10 @@ export interface PluginStoreCardProps {
 }
 
 export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
-  const canOpenWorkspace = () => Boolean(props.item.enabled && props.item.openRoute);
+  const isInheritedOff = () => Boolean(props.item.inheritedDisabled);
+  const effectiveOn = () => props.item.effectiveEnabled ?? props.item.enabled;
+  const switchChecked = () => props.item.selfEnabled ?? props.item.enabled;
+  const canOpenWorkspace = () => Boolean(effectiveOn() && props.item.openRoute);
   const hasHealthWarning = () => Boolean(props.item.healthWarning);
   const healthDotClass = () =>
     props.item.mcpServer?.circuit_open_until
@@ -38,7 +41,9 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
     <View
       style={AGENT_MOTION.hover}
       testID={`plugin-card-${props.item.slug}`}
-      class="flex-1 min-w-0 rounded-[12px] bg-transparent hover:bg-tint-field px-3 py-2.5 flex-row items-center gap-3"
+      class={`flex-1 min-w-0 rounded-[12px] bg-transparent hover:bg-tint-field px-3 py-2.5 flex-row items-center gap-3 ${
+        isInheritedOff() ? "opacity-50" : ""
+      }`}
     >
       <Button
         testID={`plugin-card-open-${props.item.slug}`}
@@ -61,6 +66,11 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
             </Text>
             <If when={hasHealthWarning()}>
               <View class={healthDotClass()} />
+            </If>
+            <If when={isInheritedOff()}>
+              <Text class="text-xs text-ink-tertiary shrink-0">
+                {resolvedLocale() === "zh-CN" ? "随父插件停用" : "Inherited off"}
+              </Text>
             </If>
           </View>
           <Text class="text-xs text-ink-tertiary truncate">
@@ -96,8 +106,8 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
         <If when={props.item.toggleable}>
           <ToneSwitch
             size="sm"
-            checked={props.item.enabled}
-            disabled={Boolean(props.busy)}
+            checked={switchChecked()}
+            disabled={Boolean(props.busy) || isInheritedOff()}
             testID={`plugin-switch-${props.item.slug}`}
             accessibilityLabel={t("settings.plugins.toggleA11y", { name: props.item.title })}
             onChange={(checked) => props.onToggle?.(props.item, checked)}

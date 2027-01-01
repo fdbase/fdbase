@@ -46,20 +46,12 @@ export type WorkspaceFilterKind = "all" | "page" | "table" | "file";
 
 export interface RouteParams {
   workspaceKind?: WorkspaceFilterKind;
-  nodeId?: string;
-  pageId?: string;
-  tableId?: string;
-  fileId?: string;
-  conversationId?: string;
-  botId?: string;
-  threadId?: string;
-  eventId?: string;
-  workflowId?: string;
-  runId?: string;
-  openCreateBot?: boolean;
-  initialPrompt?: string;
-  settingsSection?: SettingsSection;
-  anchor?: string;
+  agentSubMode?: "chat" | "needs_you" | "bots" | "workflows";
+  nodeId?: string; pageId?: string; tableId?: string; fileId?: string;
+  conversationId?: string; botId?: string; threadId?: string;
+  eventId?: string; workflowId?: string; runId?: string;
+  openCreateBot?: boolean; initialPrompt?: string;
+  settingsSection?: SettingsSection; anchor?: string;
 }
 
 export type SettingsSection =
@@ -757,13 +749,15 @@ export interface RunBotTriggerResponse {
 }
 
 export interface ConversationItem {
-  id: string;
-  space_id: string;
-  title: string;
+  id: string; space_id: string; title: string;
   bot_id?: string | null;
-  unread?: boolean;
-  needs_approval?: boolean;
-  failed?: boolean;
+  conversation_kind?: "standard" | "supervisor" | "worker" | "automation" | string;
+  parent_conversation_id?: string | null;
+  worker_status?: "running" | "completed" | "blocked" | string | null;
+  batch_id?: string | null;
+  active_executor?: Record<string, unknown> | null;
+  attention_dot?: "needs_you" | "failed" | "unread" | null;
+  unread?: boolean; needs_approval?: boolean; failed?: boolean;
   updated_at: string;
 }
 
@@ -820,14 +814,11 @@ export interface ChatMessage {
 }
 
 export interface ApprovalItem {
-  id: string;
-  conversation_id?: string;
-  run_id?: string;
-  title: string;
-  tool_name: string;
-  payload_preview: string;
+  id: string; conversation_id?: string; run_id?: string;
+  title: string; tool_name: string; payload_preview: string;
   risk_level?: "low" | "medium" | "high";
   status: "pending" | "approved" | "rejected";
+  allow_always_stripped?: boolean;
   created_at: string;
 }
 
@@ -1677,18 +1668,12 @@ export interface VoiceDictationDispatchResult {
 }
 
 export interface PluginItem {
-  id: string;
-  module_id?: string;
-  name: string;
-  description: string;
-  category?: string;
+  id: string; module_id?: string; name: string; description: string; category?: string;
+  parent_id?: string | null; self_enabled?: boolean; effective_enabled?: boolean;
   driver?: "builtin" | "sidecar" | "mcp" | "skill" | "harness" | "wasm";
   tier?: "G0" | "G1" | "G2" | "G3";
-  default_enabled?: boolean;
-  org_enabled?: boolean;
-  space_override?: boolean | null;
-  enabled: boolean;
-  version?: string;
+  default_enabled?: boolean; org_enabled?: boolean; space_override?: boolean | null;
+  enabled: boolean; version?: string;
 }
 
 export interface UnifiedExtensionEntry {

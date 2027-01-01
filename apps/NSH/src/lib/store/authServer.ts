@@ -12,6 +12,12 @@ import {
   saveUserProfileOverride,
   userProfileOverrides,
 } from "../profile";
+import {
+  getPluginAliases,
+  isSamePluginId,
+  normalizePluginAlias,
+  resolvePluginParentId,
+} from "../pluginHierarchy";
 import type {
   BootState,
   LocalServerStatus,
@@ -173,44 +179,61 @@ export const activeSpace = computed<SpaceItem>(
 const CORE_PLUGIN_MODULES = new Set([
   "workspace",
   "chat",
+  "agent",
   "kb",
   "tables",
   "bots",
   "meetings",
   "workflows",
   "calendar",
+  "harness",
 ]);
 
-function normalizePluginModuleId(pluginId: string): string {
-  const trimmed = pluginId.trim();
-  return trimmed.startsWith("core.") ? trimmed.slice(5) : trimmed;
-}
+/** Tracks parent plugins explicitly disabled locally so child plugins cascade-off without losing child self_enabled. */
+const explicitlyDisabledParents = signal<Record<string, string[]>>({});
 
 function canonicalPluginId(pluginId: string): string {
   const trimmed = pluginId.trim();
   if (!trimmed) return "";
-  if (trimmed.includes(".")) return trimmed;
-  return CORE_PLUGIN_MODULES.has(trimmed) ? `core.${trimmed}` : trimmed;
+  const norm = normalizePluginAlias(trimmed);
+  if (norm.includes(".")) return norm;
+  return CORE_PLUGIN_MODULES.has(norm) ? `core.${norm}` : norm;
 }
 
-/** Returns whether `pluginId` (e.g. `"core.workflows"` or `"workflows"`) is enabled in the active space. */
+/** Returns whether `pluginId` (supports legacy & ADR-0008 aliases) is effectively enabled in the active space. */
 export function isSpacePluginEnabled(pluginId: string): boolean {
   const space = activeSpace();
   const enabled = space?.enabled_plugins;
   if (!Array.isArray(enabled)) return true;
-  const targetModule = normalizePluginModuleId(pluginId);
-  return enabled.some((id) => normalizePluginModuleId(id) === targetModule);
+  const targetAliases = getPluginAliases(pluginId);
+  const selfOn = enabled.some((id) => targetAliases.some((alias) => isSamePluginId(id, alias)));
+  if (!selfOn) return false;
+  const parentId = resolvePluginParentId(pluginId);
+  if (!parentId) return true;
+  const disabledParents = explicitlyDisabledParents()[space.id] ?? [];
+  if (disabledParents.some((p) => isSamePluginId(p, parentId))) return false;
+  return true;
 }
 
 export function syncSpacePluginEnabled(spaceId: string, pluginId: string, enabled: boolean): void {
   const canonical = canonicalPluginId(pluginId);
   if (!spaceId || !canonical) return;
-  const targetModule = normalizePluginModuleId(canonical);
+  if (canonical === "core.chat" || canonical === "core.workspace") {
+    explicitlyDisabledParents.update((prev) => {
+      const cur = prev[spaceId] ?? [];
+      const next = enabled
+        ? cur.filter((id) => !isSamePluginId(id, canonical))
+        : cur.some((id) => isSamePluginId(id, canonical))
+          ? cur
+          : [...cur, canonical];
+      return { ...prev, [spaceId]: next };
+    });
+  }
   rawSpaces.update((list) =>
     list.map((sp) => {
       if (sp.id !== spaceId) return sp;
       const current = Array.isArray(sp.enabled_plugins) ? sp.enabled_plugins : [];
-      const filtered = current.filter((id) => normalizePluginModuleId(id) !== targetModule);
+      const filtered = current.filter((id) => !isSamePluginId(id, canonical));
       const nextPlugins = enabled ? [...filtered, canonical] : filtered;
       return { ...sp, enabled_plugins: nextPlugins };
     }),

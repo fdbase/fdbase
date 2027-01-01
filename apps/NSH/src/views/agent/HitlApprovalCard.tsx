@@ -7,8 +7,8 @@
  * - Adaptive padding + `flex-wrap justify-end` prevents clipping at `{ en, 16px, 760px }`.
  */
 import { effect, type JSX, keymap, signal, Text, View } from "nsh";
-import { t } from "../../lib/i18n";
-import { ToneBadge, ToneButton, ToneInput } from "../../ui";
+import { resolvedLocale, t } from "../../lib/i18n";
+import { ToneBadge, ToneButton, ToneIcon, ToneInput } from "../../ui";
 import { createMessageEnterMotion, G2 } from "./motionPresets";
 
 export interface HitlApprovalCardProps {
@@ -27,6 +27,8 @@ export interface HitlApprovalCardProps {
   error?: string | null;
   /** Whether to show the `Allow in Workspace` button (default `true`). */
   showAllowWorkspace?: boolean;
+  /** Trust Ceiling (ADR-0008 §4.3): strips `allow_workspace` / permanent allow when held. */
+  allowAlwaysStripped?: boolean;
   /** Enable `1`/`2`/`3` quick keyboard shortcuts while pending (default `true`). */
   enableShortcuts?: boolean;
   /** Custom settled status badge label override. */
@@ -47,7 +49,8 @@ export function HitlApprovalCard(props: HitlApprovalCardProps): JSX.Element {
   const status = () => props.status ?? "pending";
   const isPending = () => status() === "pending";
   const isSubmitting = () => Boolean(props.submitting) || submittingDecision() !== null;
-  const showWorkspaceBtn = () => props.showAllowWorkspace !== false;
+  const showWorkspaceBtn = () =>
+    props.showAllowWorkspace !== false && !props.allowAlwaysStripped;
 
   const dispatchDecision = async (
     decision: "approve" | "allow_workspace" | "reject",
@@ -119,7 +122,47 @@ export function HitlApprovalCard(props: HitlApprovalCardProps): JSX.Element {
     return raw;
   };
 
+  const settledLineText = () => {
+    const isEn = resolvedLocale() === "en";
+    const prefix =
+      props.settledLabel ??
+      (status() === "approved"
+        ? isEn
+          ? "Allowed"
+          : "已允许"
+        : isEn
+          ? "Denied"
+          : "已拒绝");
+    return `${prefix} · ${props.title}`;
+  };
+
   return (
+    <If
+      when={isPending() || isSubmitting()}
+      else={
+        <View
+          testID={props.testID ?? `hitl-card-${props.approvalId}`}
+          class="w-full py-1 px-2 rounded-sm bg-tint-field/60 flex-row items-center gap-1.5"
+        >
+          <ToneIcon
+            name={status() === "approved" ? "check" : "x"}
+            size={12}
+            class={status() === "approved" ? "tint-ink-tertiary shrink-0" : "tint-destructive shrink-0"}
+          />
+          <Text
+            testID={`hitl-settled-line-${props.approvalId}`}
+            class="text-xs text-ink-tertiary truncate flex-1"
+          >
+            {settledLineText()}
+          </Text>
+          <If when={Boolean(props.toolCode)}>
+            <Text class="text-xs font-mono text-ink-tertiary shrink-0">
+              {props.toolCode ?? ""}
+            </Text>
+          </If>
+        </View>
+      }
+    >
     <View
       testID={props.testID ?? `hitl-card-${props.approvalId}`}
       style={{ ...G2, ...motion.style }}
@@ -243,5 +286,6 @@ export function HitlApprovalCard(props: HitlApprovalCardProps): JSX.Element {
         </View>
       </If>
     </View>
+    </If>
   );
 }
