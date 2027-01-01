@@ -23,6 +23,12 @@ import {
   type StorePluginItem,
 } from "../../lib/pluginCatalog";
 import {
+  isParentContainerPlugin,
+  isSamePluginId,
+  partitionParentChildCorePlugins,
+  resolvePluginParentId,
+} from "../../lib/pluginHierarchy";
+import {
   type AiStarterBundle,
   buildTemplateFitoutManifest,
   pickPresetText,
@@ -48,9 +54,7 @@ import type {
 } from "../../lib/types";
 import {
   MOTION,
-  ToneBadge,
   ToneButton,
-  ToneDialog,
   ToneEmpty,
   ToneIcon,
   ToneInput,
@@ -58,7 +62,9 @@ import {
 } from "../../ui";
 import { animateAgentLayout } from "../agent/motionPresets";
 import { McpServerSheet } from "./McpServerSheet";
+import { ParentChildPluginGroupCard } from "./ParentChildPluginGroupCard";
 import { PluginDetailView } from "./PluginDetailView";
+import { PluginPermissionDialog } from "./PluginPermissionDialog";
 import { PluginStoreCard } from "./PluginStoreCard";
 import { SkillEditorSheet } from "./SkillEditorSheet";
 import { StarterBundlesStrip } from "./StarterBundlesStrip";
@@ -242,6 +248,14 @@ export function PluginsSettingsPane(): JSX.Element {
     return sections;
   });
 
+  const parentChildCoreGroups = computed(() => {
+    if (searchQuery().trim().length > 0) return [];
+    const cat = category();
+    if (cat !== "all" && cat !== "core") return [];
+    const corePool = activeScopeItems().filter((i) => i.kind === "core");
+    return partitionParentChildCorePlugins(corePool).groups;
+  });
+
   const showStarterBundles = computed(
     () => !manageMode() && category() === "all" && searchQuery().trim().length === 0,
   );
@@ -403,33 +417,50 @@ export function PluginsSettingsPane(): JSX.Element {
       const spaceId = activeSpaceId();
       const targetId = item.backendPluginId ?? item.id;
       const prevList = backendPlugins();
-      const exists = prevList.some((p) => p.id === targetId || p.module_id === item.moduleId);
-      if (exists) {
-        backendPlugins.update((list) =>
-          list.map((p) =>
-            p.id === targetId || p.module_id === item.moduleId ? { ...p, enabled } : p,
-          ),
-        );
-      } else {
-        backendPlugins.update((list) => [
-          ...list,
-          {
-            id: targetId,
-            module_id: item.moduleId,
-            name: item.title,
-            description: item.tagline,
-            driver: "builtin",
-            enabled,
-          },
-        ]);
-      }
+      const togglingParent = isParentContainerPlugin(targetId);
+      const applyOptimistic = (list: PluginItem[]): PluginItem[] => {
+        const exists = list.some((p) => isSamePluginId(p.id, targetId) || p.module_id === item.moduleId);
+        const nextList = exists
+          ? list.map((p) =>
+              isSamePluginId(p.id, targetId) || p.module_id === item.moduleId
+                ? { ...p, enabled, self_enabled: enabled, effective_enabled: enabled }
+                : p,
+            )
+          : [
+              ...list,
+              {
+                id: targetId, module_id: item.moduleId, name: item.title, description: item.tagline,
+                driver: "builtin" as const, enabled, self_enabled: enabled, effective_enabled: enabled,
+                parent_id: item.parentId ?? null,
+              },
+            ];
+        if (!togglingParent) return nextList;
+        return nextList.map((p) => {
+          const pid = resolvePluginParentId(p.id, p.parent_id);
+          if (!pid || !isSamePluginId(pid, targetId)) return p;
+          const childSelf = typeof p.self_enabled === "boolean" ? p.self_enabled : p.enabled;
+          const childEff = enabled && childSelf;
+          return { ...p, self_enabled: childSelf, effective_enabled: childEff, enabled: childEff };
+        });
+      };
+      backendPlugins.update(applyOptimistic);
 
       try {
         const updated = await apiClient.togglePlugin(targetId, enabled, spaceId);
         backendPlugins.update((list) => {
-          const hit = list.some((p) => p.id === updated.id || p.id === targetId);
-          if (!hit) return [...list, updated];
-          return list.map((p) => (p.id === updated.id || p.id === targetId ? updated : p));
+          const hit = list.some((p) => isSamePluginId(p.id, updated.id) || isSamePluginId(p.id, targetId));
+          const merged = hit
+            ? list.map((p) => (isSamePluginId(p.id, updated.id) || isSamePluginId(p.id, targetId) ? { ...p, ...updated } : p))
+            : [...list, updated];
+          if (!togglingParent) return merged;
+          const parentEff = updated.effective_enabled ?? updated.enabled;
+          return merged.map((p) => {
+            const pid = resolvePluginParentId(p.id, p.parent_id);
+            if (!pid || !isSamePluginId(pid, targetId)) return p;
+            const childSelf = typeof p.self_enabled === "boolean" ? p.self_enabled : p.enabled;
+            const childEff = parentEff && childSelf;
+            return { ...p, self_enabled: childSelf, effective_enabled: childEff, enabled: childEff };
+          });
         });
         syncSpacePluginEnabled(spaceId, updated.id || targetId, enabled);
         pushToast({
@@ -1038,6 +1069,35 @@ export function PluginsSettingsPane(): JSX.Element {
               />
             </View>
 
+            {/* Two-layer Parent-Child Core Containers (ADR-0008 §2.1) */}
+            <If when={parentChildCoreGroups().length > 0}>
+              <View testID="plugins-parent-child-hierarchy" class="gap-3">
+                <View class="flex-row items-baseline justify-between gap-2 pb-1.5 border-b border-border">
+                  <Text class="text-sm font-medium text-ink-secondary">
+                    {isZh() ? "核心父子插件容器" : "Core Parent-Child Containers"}
+                  </Text>
+                  <Text class="text-xs text-ink-tertiary">
+                    {isZh()
+                      ? "关闭父容器将级联静默其子插件并保留子态"
+                      : "Disabling a parent cascades to children while preserving child state"}
+                  </Text>
+                </View>
+                <View class="gap-3">
+                  <Each of={parentChildCoreGroups()} key={(g) => g.parent.id}>
+                    {(group) => (
+                      <ParentChildPluginGroupCard
+                        group={group()}
+                        isBusy={isBusy}
+                        onSelect={openDetail}
+                        onToggle={(item, enabled) => void handleToggle(item, enabled)}
+                        onOpenRoute={handleOpenRoute}
+                      />
+                    )}
+                  </Each>
+                </View>
+              </View>
+            </If>
+
             {/* Starter Bundles Strip (Marketplace Home only) */}
             <If when={showStarterBundles()}>
               <StarterBundlesStrip
@@ -1137,87 +1197,11 @@ export function PluginsSettingsPane(): JSX.Element {
           onSaved={handleSkillSaved}
         />
       </If>
-      {/* Permission Confirmation Modal for enabling external/non-core plugins */}
-      <ToneDialog
-        open={pendingPermissionItem() !== null}
-        testID="plugin-permission-dialog"
-        title={
-          pendingPermissionItem()
-            ? isZh()
-              ? `权限确认 · ${pendingPermissionItem()!.title}`
-              : `Permission Review · ${pendingPermissionItem()!.title}`
-            : isZh()
-              ? "权限确认"
-              : "Permission Review"
-        }
-        description={
-          isZh()
-            ? "启用前请核对权限范围与声明工具；写操作需人工审批。"
-            : "Review scopes and declared tools before enabling; write actions require approval."
-        }
+      <PluginPermissionDialog
+        item={pendingPermissionItem()}
         onClose={() => pendingPermissionItem.set(null)}
-        footer={
-          <View class="flex-row items-center justify-end gap-2">
-            <ToneButton
-              variant="secondary"
-              size="sm"
-              testID="plugin-permission-cancel-btn"
-              label={isZh() ? "取消" : "Cancel"}
-              onPress={() => pendingPermissionItem.set(null)}
-            />
-            <ToneButton
-              variant="primary"
-              size="sm"
-              testID="plugin-permission-confirm-btn"
-              label={isZh() ? "确认授权并启用" : "Approve & Enable"}
-              onPress={() => {
-                const target = pendingPermissionItem();
-                pendingPermissionItem.set(null);
-                if (target) {
-                  void executeToggle(target, true);
-                }
-              }}
-            />
-          </View>
-        }
-      >
-        <If when={pendingPermissionItem() !== null}>
-          <View class="gap-2.5">
-            <View class="flex-row items-center justify-between">
-              <Text class="text-xs text-ink-tertiary">
-                {isZh() ? "运行时与安全等级" : "Runtime & Security Tier"}
-              </Text>
-              <Text class="text-xs font-mono text-foreground">
-                {pendingPermissionItem()!.runtimeLabel} · {pendingPermissionItem()!.securityLabel}
-              </Text>
-            </View>
-            <View class="flex-row items-center justify-between">
-              <Text class="text-xs text-ink-tertiary">
-                {isZh() ? "空间与文件权限" : "Space & File Scopes"}
-              </Text>
-              <Text class="text-xs font-mono text-foreground">
-                {pendingPermissionItem()!.scopes && pendingPermissionItem()!.scopes!.length > 0
-                  ? pendingPermissionItem()!.scopes!.join(", ")
-                  : isZh()
-                    ? "仅当前 Space 隔离沙箱"
-                    : "Current Space Isolated Sandbox"}
-              </Text>
-            </View>
-            <View class="flex-row items-center justify-between">
-              <Text class="text-xs text-ink-tertiary">
-                {isZh() ? "UI 声明式插槽" : "Declarative UI Slots"}
-              </Text>
-              <Text class="text-xs font-mono text-foreground">
-                {pendingPermissionItem()!.uiSlots && pendingPermissionItem()!.uiSlots!.length > 0
-                  ? pendingPermissionItem()!.uiSlots!.join(", ")
-                  : isZh()
-                    ? "无 UI 插槽声明"
-                    : "No UI slots declared"}
-              </Text>
-            </View>
-          </View>
-        </If>
-      </ToneDialog>
+        onConfirm={(target) => void executeToggle(target, true)}
+      />
     </View>
   );
 }

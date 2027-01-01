@@ -8,6 +8,7 @@
  */
 import type { PluginIconKey } from "../ui/PluginIcon";
 import type { LocaleId, MessageKey } from "./i18n";
+import { isSamePluginId, resolveBackendPluginHierarchy } from "./pluginHierarchy";
 import type {
   FitoutInstallSummary,
   HarnessAgentInfo,
@@ -174,6 +175,10 @@ export interface StorePluginItem {
   platforms: string[];
   status: StorePluginStatus;
   enabled: boolean;
+  parentId?: string | null;
+  selfEnabled?: boolean;
+  effectiveEnabled?: boolean;
+  inheritedDisabled?: boolean;
   toggleable: boolean;
   installCommand?: string;
   backendPluginId?: string;
@@ -676,7 +681,8 @@ function matchBackendPlugin(meta: CorePluginMeta, list: PluginItem[]): PluginIte
       p.id === meta.id ||
       p.id === meta.moduleId ||
       p.module_id === meta.moduleId ||
-      p.id.toLowerCase() === `core.${meta.moduleId}`,
+      p.id.toLowerCase() === `core.${meta.moduleId}` ||
+      isSamePluginId(p.id, meta.id),
   );
 }
 
@@ -755,16 +761,19 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
   const matchedBackendIds = new Set<string>();
   const matchedCatalogIds = new Set<string>();
 
-  // 1. 7 Built-in Core Modules (hydrated with live backend enabled state when available)
+  // 1. 7 Built-in Core Modules (hydrated with live backend enabled & parent-child hierarchy state)
   for (const meta of CORE_PLUGIN_META) {
     const live = matchBackendPlugin(meta, backendPlugins);
     if (live) matchedBackendIds.add(live.id);
     const catalogHit = extensionCatalog.find(
-      (e) => e.id === meta.id || e.id === meta.moduleId,
+      (e) => e.id === meta.id || e.id === meta.moduleId || isSamePluginId(e.id, meta.id),
     );
     if (catalogHit) matchedCatalogIds.add(catalogHit.id);
-
-    const enabled = live ? live.enabled : meta.defaultEnabled;
+    const hierarchy = resolveBackendPluginHierarchy(
+      live ?? { id: meta.id, module_id: meta.moduleId, name: meta.id, description: "", enabled: meta.defaultEnabled },
+      backendPlugins,
+    );
+    const enabled = hierarchy.effectiveEnabled;
     const title = pickLocalized(meta.title, locale);
     const secondaryTitle = isZh ? meta.title.en : meta.title["zh-CN"];
     const tagline = pickLocalized(meta.tagline, locale);
@@ -775,18 +784,10 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
     const uiSlots = catalogHit?.ui_slots?.length ? catalogHit.ui_slots : meta.uiSlots;
 
     items.push({
-      id: meta.id,
-      slug: meta.id,
-      kind: "core",
-      marketGroup: meta.marketGroup,
+      id: meta.id, slug: meta.id, kind: "core", marketGroup: meta.marketGroup,
       developer: isZh ? "FDBase 官方" : "FDBase Official",
-      openRoute: meta.openRoute,
-      iconKey: meta.iconKey,
-      moduleId: meta.moduleId,
-      title,
-      secondaryTitle,
-      tagline,
-      summary,
+      openRoute: meta.openRoute, iconKey: meta.iconKey, moduleId: meta.moduleId,
+      title, secondaryTitle, tagline, summary,
       version: live?.version ? `v${live.version.replace(/^v/, "")}` : isZh ? "内置 v1.0" : "Core v1.0",
       originLabel: isZh ? "空间核心模块" : "Space Core Module",
       runtimeLabel: isZh ? "内置模块" : "Built-in Module",
@@ -794,23 +795,16 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
       platforms: ["desktop", "web", "mobile"],
       status: enabled ? "enabled" : "disabled",
       enabled,
-      toggleable: true,
-      backendPluginId: live?.id ?? meta.id,
-      highlights,
-      capabilities,
-      uiSlots,
-      securityNote,
+      parentId: hierarchy.parentId,
+      selfEnabled: hierarchy.selfEnabled,
+      effectiveEnabled: hierarchy.effectiveEnabled,
+      inheritedDisabled: hierarchy.inheritedDisabled,
+      toggleable: true, backendPluginId: live?.id ?? meta.id,
+      highlights, capabilities, uiSlots, securityNote,
       searchHaystack: buildHaystack([
-        meta.id,
-        meta.moduleId,
-        meta.title.en,
-        meta.title["zh-CN"],
-        meta.tagline.en,
-        meta.tagline["zh-CN"],
-        meta.category,
-        ...capabilities,
-        live?.name,
-        live?.description,
+        meta.id, meta.moduleId, meta.title.en, meta.title["zh-CN"],
+        meta.tagline.en, meta.tagline["zh-CN"], meta.category,
+        ...capabilities, live?.name, live?.description,
       ]),
     });
   }
@@ -1115,39 +1109,40 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
     });
   }
 
-  // 4. Unmatched extra backend plugins (e.g. custom space-level sidecars or skills)
+  // 4. Unmatched extra backend plugins (e.g. core.agent.harness or custom space-level sidecars)
   for (const bp of backendPlugins) {
     if (matchedBackendIds.has(bp.id)) continue;
     const driver = (bp.driver ?? bp.category ?? "sidecar").toLowerCase();
     const lowerBpId = bp.id.toLowerCase();
+    const isCoreSub = lowerBpId.startsWith("core.");
     const kind: StorePluginKind =
-      driver === "builtin" || driver === "core"
+      isCoreSub || driver === "builtin" || driver === "core"
         ? "core"
         : driver === "mcp" || lowerBpId.startsWith("mcp.")
           ? "mcp"
           : driver === "skill" || lowerBpId.startsWith("skill.")
             ? "skill"
             : "plugin";
+    const hierarchy = resolveBackendPluginHierarchy(bp, backendPlugins);
+    const effective = hierarchy.effectiveEnabled;
     items.push({
-      id: bp.id,
-      slug: bp.id,
-      kind,
-      marketGroup: resolveDynamicMarketGroup(driver, bp.id),
-      developer: isZh ? "社区贡献" : "Community",
-      iconKey: null,
-      moduleId: bp.module_id,
-      title: bp.name || bp.id,
-      tagline: bp.description || "",
-      summary: bp.description || "",
+      id: bp.id, slug: bp.id, kind,
+      marketGroup: isCoreSub ? "ai_agents" : resolveDynamicMarketGroup(driver, bp.id),
+      developer: isCoreSub ? (isZh ? "FDBase 官方" : "FDBase Official") : (isZh ? "社区贡献" : "Community"),
+      iconKey: null, moduleId: bp.module_id,
+      title: bp.name || bp.id, tagline: bp.description || "", summary: bp.description || "",
       version: bp.version ? `v${bp.version.replace(/^v/, "")}` : bp.tier ?? "v1.0",
-      originLabel: isZh ? "空间已注册扩展" : "Space Extension",
-      runtimeLabel: runtimeLabelForDriver(driver, locale),
+      originLabel: isCoreSub ? (isZh ? "空间核心子模块" : "Space Core Sub-Module") : (isZh ? "空间已注册扩展" : "Space Extension"),
+      runtimeLabel: isCoreSub ? (isZh ? "内置子模块" : "Built-in Child") : runtimeLabelForDriver(driver, locale),
       securityLabel: isZh ? "PG17 空间隔离" : "PG17 Space ACL",
       platforms: ["desktop", "web"],
-      status: bp.enabled ? "enabled" : "disabled",
-      enabled: bp.enabled,
-      toggleable: true,
-      backendPluginId: bp.id,
+      status: effective ? "enabled" : "disabled",
+      enabled: effective,
+      parentId: hierarchy.parentId,
+      selfEnabled: hierarchy.selfEnabled,
+      effectiveEnabled: hierarchy.effectiveEnabled,
+      inheritedDisabled: hierarchy.inheritedDisabled,
+      toggleable: true, backendPluginId: bp.id,
       searchHaystack: buildHaystack([bp.id, bp.name, bp.description, bp.category, bp.driver]),
     });
   }
