@@ -28,6 +28,7 @@ import type {
   LocalCapabilities,
   LocalFileBase64Result,
   LocalFileUploadRequest,
+  LocalIntelligenceDiscoveryResult,
   LocalServerStatus,
   OidcLoginResult,
   OidcStartResult,
@@ -193,6 +194,7 @@ export interface NativeBridge {
     capabilities?: string[];
     localCapabilities?: Partial<LocalCapabilities>;
   }): Promise<ComputeNodeStatus>;
+  nodeDiscover(forceRefresh?: boolean): Promise<LocalIntelligenceDiscoveryResult>;
   sshList(): Promise<SshNodeInfo[]>;
   sshUpsert(target: SshNodeUpsertInput): Promise<SshNodeInfo>;
   sshDelete(id: string): Promise<boolean>;
@@ -397,6 +399,8 @@ const defaultBridge: NativeBridge = {
   nodeSetCapabilities: (req) =>
     invokeRaw<ComputeNodeStatus>("nodeSetCapabilities", [JSON.stringify(req)]),
   nodeBind: (req) => invokeRaw<ComputeNodeStatus>("nodeBind", [JSON.stringify(req)]),
+  nodeDiscover: (forceRefresh) =>
+    invokeRaw<LocalIntelligenceDiscoveryResult>("nodeDiscover", [forceRefresh ?? false]),
   sshList: () => invokeRaw<SshNodeInfo[]>("sshList", []),
   sshUpsert: (target) => invokeRaw<SshNodeInfo>("sshUpsert", [JSON.stringify(target)]),
   sshDelete: (id) => invokeRaw<boolean>("sshDelete", [id]),

@@ -3,8 +3,14 @@
  * workspace asset preview, attachments, compaction, search & smart thread management
  * for the FDBase NSH Agent Workbench.
  */
-import { type Accessor, batch, Clipboard, computed, type Signal, signal } from "nsh";
+import { type Accessor, batch, Clipboard, computed, effect, type Signal, signal } from "nsh";
 import { FileDialog } from "nsh/desktop";
+import {
+  aiConfigRevision,
+  defaultReasoningEffort,
+  hydrateAiSettingsPrefs,
+  preferredDefaultModelId,
+} from "../../lib/aiSettingsPrefs";
 import { apiClient } from "../../lib/api";
 import { resolvedLocale, t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
@@ -163,7 +169,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
   const bots = signal<BotItem[]>([]), harnesses = signal<HarnessAgentInfo[]>([]);
   const selectedEngineId = signal<string>("space:default"), preferredEngineId = signal<string | null>(null);
   const gatewayModels = signal<GatewayModelItem[]>([]), selectedModelId = signal<string | null>(null);
-  const recentModelIds = signal<string[]>([]), reasoningEffort = signal<ReasoningEffortLevel>("medium");
+  const recentModelIds = signal<string[]>([]), reasoningEffort = signal<ReasoningEffortLevel>(defaultReasoningEffort());
   const queuedMessages = signal<QueuedMessageItem[]>([]), contextUsedTokens = signal<number>(0);
   const messages = signal<ChatMessage[]>([]), pendingPermissions = signal<PendingPermissionRequest[]>([]);
   const serverApprovals = signal<ApprovalItem[]>([]), streaming = signal<boolean>(false);
@@ -272,12 +278,22 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
 
   const loadGatewayModels = async () => {
     try {
+      await hydrateAiSettingsPrefs().catch(() => undefined);
       const list = (await apiClient.listGatewayModels()).models ?? [];
       batch(() => {
         gatewayModels.set(list);
         if (list.length > 0) {
-          const next = (selectedModelId() ? list.find((m) => m.id === selectedModelId()) : null) ?? resolveDefaultGatewayModel(list);
-          if (next) { selectedModelId.set(next.id); reasoningEffort.set(syncEffortForModel(next, reasoningEffort())); }
+          const curId = selectedModelId();
+          const current = curId ? list.find((m) => m.id === curId) : null;
+          const preferredId = preferredDefaultModelId();
+          const preferred =
+            !current && preferredId ? list.find((m) => m.id === preferredId) ?? null : null;
+          const nextModel = current ?? preferred ?? resolveDefaultGatewayModel(list);
+          if (nextModel) {
+            selectedModelId.set(nextModel.id);
+            const baseEffort = current ? reasoningEffort() : defaultReasoningEffort();
+            reasoningEffort.set(syncEffortForModel(nextModel, baseEffort));
+          }
         }
       });
     } catch { /* keep existing catalog if unavailable */ }
@@ -306,6 +322,22 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     for (const tbl of tblRes.tables) add("table", tbl.id, tbl.name, undefined, tbl.description ?? "table");
     workspaceMentions.set(out);
   };
+
+  let disposed = false;
+  let lastAiConfigRev = aiConfigRevision();
+  const stopAiConfigEffect: unknown = effect(() => {
+    const rev = aiConfigRevision();
+    if (disposed || rev === 0 || rev === lastAiConfigRev) {
+      lastAiConfigRev = rev;
+      return;
+    }
+    lastAiConfigRev = rev;
+    queueMicrotask(() => {
+      if (!disposed) {
+        void loadGatewayModels();
+      }
+    });
+  });
 
   const selectGatewayModel = (model: GatewayModelItem) => {
     engineTouched = true; writePreferredEngine("space:default");
@@ -896,7 +928,13 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     } else if (applied.usageUpdated) void loadLimitsAndFallback();
   };
   const dispose = () => {
-    streamAbort?.abort(); streamAbort = null; voiceTranscriptListeners.clear();
+    disposed = true;
+    if (typeof stopAiConfigEffect === "function") {
+      (stopAiConfigEffect as () => void)();
+    }
+    streamAbort?.abort();
+    streamAbort = null;
+    voiceTranscriptListeners.clear();
     for (const timer of pendingDeleteTimers.values()) clearTimeout(timer);
     pendingDeleteTimers.clear();
   };

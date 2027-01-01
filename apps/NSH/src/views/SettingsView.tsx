@@ -1,7 +1,7 @@
 /**
  * SettingsView — Codync / macOS-aligned Settings:
  * - Left 200px sidebar with single-line 32px items grouped under `通用` & `本机` (zero hints)
- * - Right canvas (`max-w-[700px]`, `p-8`) with conditionally mounted `<If>` sections
+ * - Right canvas (`max-w-[720px]` / `max-w-[780px]` for AI / `max-w-[980px]` for Plugins) with conditionally mounted `<If>` sections
  */
 import { type JSX, linkedSignal, Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
@@ -9,6 +9,7 @@ import { type MessageKey, t } from "../lib/i18n";
 import { activeRouteParams } from "../lib/store";
 import type { SettingsSection } from "../lib/types";
 import { AGENT_MOTION, animateAgentLayout } from "./agent/motionPresets";
+import { AiSettingsPane } from "./settings/AiSettingsPane";
 import {
   AppearanceSettingsPane,
   DiagnosticsSettingsPane,
@@ -26,6 +27,7 @@ interface SectionNavItem {
 
 const GENERAL_SECTIONS: SectionNavItem[] = [
   { id: "appearance", labelKey: "settings.nav.appearance" },
+  { id: "ai", labelKey: "settings.nav.ai" },
   { id: "servers", labelKey: "settings.nav.servers" },
   { id: "plugins", labelKey: "settings.nav.plugins" },
 ];
@@ -88,9 +90,20 @@ export function SettingsView(): JSX.Element {
 
       {/* Right Content Canvas */}
       <Scroll class="flex-1 bg-background" contentClass="px-10 py-8 items-center">
-        <View class={`w-full ${activeSection() === "plugins" ? "max-w-[980px]" : "max-w-[720px]"}`}>
+        <View
+          class={`w-full ${
+            activeSection() === "plugins"
+              ? "max-w-[980px]"
+              : activeSection() === "ai"
+                ? "max-w-[780px]"
+                : "max-w-[720px]"
+          }`}
+        >
           <If when={activeSection() === "appearance"}>
             <AppearanceSettingsPane />
+          </If>
+          <If when={activeSection() === "ai"}>
+            <AiSettingsPane />
           </If>
           <If when={activeSection() === "servers"}>
             <ServersSettingsPane />

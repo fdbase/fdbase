@@ -34,6 +34,7 @@ import type {
   CreateBotThreadRequest,
   CreateBotTriggerRequest,
   CreateMcpServerRequest,
+  CreateProviderRequest,
   CreateSkillRequest,
   CreateWorkspaceNodeRequest,
   FitoutInstallSummary,
@@ -57,6 +58,8 @@ import type {
   MemoryVersionView,
   PluginItem,
   PostBotThreadMessageResponse,
+  ProviderSummary,
+  ProviderTestResponse,
   ReasoningEffortLevel,
   RecordMarkdownProjection,
   ReorderWorkspaceNodeItem,
@@ -81,8 +84,10 @@ import type {
   UpdateBotTriggerRequest,
   UpdateMcpServerRequest,
   UpdateMemoryProviderConfigRequest,
+  UpdateProviderRequest,
   UpdateSkillRequest,
   UpdateWorkspaceNodeRequest,
+  UsageSummary,
   WorkspaceNode,
 } from "./types";
 
@@ -1960,7 +1965,40 @@ export const apiClient = {
       body,
     ),
 
-  /* ── ZCode Gateway Models Catalog ─────────────────────────────────── */
+  /* ── ZCode Gateway Models Catalog & Providers ─────────────────────── */
+  listProviders: (signal?: AbortSignal) =>
+    request<ProviderSummary[]>("GET", "/api/v1/providers", undefined, { signal }),
+
+  createProvider: (req: CreateProviderRequest, signal?: AbortSignal) =>
+    request<ProviderSummary>("POST", "/api/v1/providers", req, { signal }),
+
+  updateProvider: (id: string, req: UpdateProviderRequest, signal?: AbortSignal) =>
+    request<ProviderSummary>(
+      "PATCH",
+      `/api/v1/providers/${encodeURIComponent(id)}`,
+      req,
+      { signal },
+    ),
+
+  deleteProvider: (id: string, signal?: AbortSignal) =>
+    request<void>("DELETE", `/api/v1/providers/${encodeURIComponent(id)}`, undefined, { signal }),
+
+  testProvider: (id: string, signal?: AbortSignal) =>
+    request<ProviderTestResponse>(
+      "POST",
+      `/api/v1/providers/${encodeURIComponent(id)}/test`,
+      undefined,
+      { signal },
+    ),
+
+  getUsageSummary: (days = 30, signal?: AbortSignal) =>
+    request<UsageSummary>(
+      "GET",
+      `/api/v1/usage?days=${encodeURIComponent(String(days))}`,
+      undefined,
+      { signal },
+    ),
+
   listGatewayModels: async (signal?: AbortSignal): Promise<GatewayModelsResponse> => {
     try {
       const raw = await request<GatewayModelsResponse | GatewayModelItem[]>(

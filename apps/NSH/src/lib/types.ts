@@ -33,6 +33,7 @@ export interface RouteParams {
 }
 
 export type SettingsSection =
+  | "ai"
   | "servers"
   | "compute"
   | "trust"
@@ -1783,5 +1784,121 @@ export interface GatewayModelItem {
 
 export interface GatewayModelsResponse {
   models: GatewayModelItem[];
+}
+
+/* ── LLM Gateway Providers & Usage ────────────────────────────────────── */
+
+export type ProviderKind = "openai_compatible" | "anthropic" | "gemini" | "ollama";
+
+export interface ProviderSummary {
+  id: string;
+  org_id: string;
+  name: string;
+  kind: ProviderKind;
+  base_url: string;
+  default_model: string;
+  models: string[];
+  has_api_key: boolean;
+  is_default: boolean;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateProviderRequest {
+  name: string;
+  kind: ProviderKind;
+  base_url: string;
+  default_model: string;
+  models?: string[];
+  api_key?: string;
+  is_default?: boolean;
+  enabled?: boolean;
+}
+
+export interface UpdateProviderRequest {
+  name?: string;
+  base_url?: string;
+  default_model?: string;
+  models?: string[];
+  api_key?: string;
+  is_default?: boolean;
+  enabled?: boolean;
+}
+
+export interface ProviderTestResponse {
+  ok: boolean;
+  latency_ms: number;
+  message: string;
+}
+
+export interface ModelUsageBreakdown {
+  model: string;
+  requests: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+}
+
+export interface UsageSummary {
+  total_requests: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  by_model: ModelUsageBreakdown[];
+}
+
+/* ── Local Intelligence Discovery (`edge-core/src/discovery.rs`) ──────── */
+
+export interface DiscoveredCliAgent {
+  id: string;
+  display_name: string;
+  binary: string;
+  resolved_path?: string | null;
+  available: boolean;
+  version?: string | null;
+  protocol: string;
+  auth_ready: boolean;
+  capabilities: string[];
+}
+
+export interface DiscoveredLocalModelDetail {
+  name: string;
+  size_bytes?: number | null;
+  parameter_size?: string | null;
+  quantization?: string | null;
+  family?: string | null;
+  modified_at?: string | null;
+}
+
+export interface DiscoveredLocalModelServer {
+  engine: string;
+  base_url: string;
+  probe_url: string;
+  protocol: string;
+  status: string;
+  latency_ms?: number | null;
+  models: string[];
+  model_details?: DiscoveredLocalModelDetail[] | null;
+}
+
+export interface DiscoveredLocalAsr {
+  engine: string;
+  available: boolean;
+  http_online: boolean;
+  base_url: string;
+  probe_url: string;
+  latency_ms?: number | null;
+  cli_available: boolean;
+  cli_path?: string | null;
+  cli_version?: string | null;
+  models: string[];
+  capabilities: string[];
+}
+
+export interface LocalIntelligenceDiscoveryResult {
+  discovered_at: string;
+  installed_agents: DiscoveredCliAgent[];
+  cli_agents: DiscoveredCliAgent[];
+  local_models: DiscoveredLocalModelServer[];
+  local_asr?: DiscoveredLocalAsr | null;
 }
 
