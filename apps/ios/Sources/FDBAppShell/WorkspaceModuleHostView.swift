@@ -4,10 +4,8 @@ import FeatureCalendar
 import FeatureChat
 import FeatureKB
 import FeatureMemory
-import FeatureOntology
 import FeatureTables
 import SwiftUI
-import ToneIR
 
 struct ChatHostView: View {
     @State private var viewModel: ChatViewModel
@@ -20,7 +18,6 @@ struct ChatHostView: View {
         conversationID: String,
         router: FDBAppShellRouter,
         container: AppContainer,
-        ontologyRuntime: ToneIROntologyRuntime? = nil,
         onNavigateBack: @escaping () -> Void,
         onSessionRevoked: @escaping @MainActor () -> Void,
         onOpenDeepLink: @escaping @MainActor (String) -> Void,
@@ -38,8 +35,7 @@ struct ChatHostView: View {
                 offlineCacheStore: container.offlineCacheStore,
                 onSessionRevoked: onSessionRevoked,
                 onOpenDeepLink: onOpenDeepLink,
-                onOpenExternalURL: onOpenExternalURL,
-                ontologyRuntime: ontologyRuntime
+                onOpenExternalURL: onOpenExternalURL
             )
         )
     }
@@ -123,18 +119,6 @@ struct WorkspaceModuleHostView: View {
                 onNavigateBack: onNavigateBack,
                 onOpenDeepLink: onOpenDeepLink,
                 onOpenExternalURL: onOpenConferenceURL,
-                onSessionExpired: onSessionExpired
-            )
-        case let .ontology(spaceSlug, namespace, objectType, objectID):
-            OntologyHostView(
-                endpoint: endpoint,
-                spaceSlug: spaceSlug,
-                namespace: namespace,
-                objectType: objectType,
-                objectID: objectID,
-                container: container,
-                onNavigateBack: onNavigateBack,
-                onOpenDeepLink: onOpenDeepLink,
                 onSessionExpired: onSessionExpired
             )
         case let .bots(spaceID, threadID, botID):
@@ -268,52 +252,6 @@ private struct CalendarHostView: View {
         CalendarRootView(
             viewModel: viewModel,
             initialEventID: eventID,
-            onNavigateBack: onNavigateBack
-        )
-    }
-}
-
-private struct OntologyHostView: View {
-    @State private var viewModel: OntologyViewModel
-    let spaceSlug: String?
-    let namespace: String?
-    let objectType: String?
-    let objectID: String?
-    let onNavigateBack: () -> Void
-
-    init(
-        endpoint: ServerEndpoint,
-        spaceSlug: String?,
-        namespace: String?,
-        objectType: String?,
-        objectID: String?,
-        container: AppContainer,
-        onNavigateBack: @escaping () -> Void,
-        onOpenDeepLink: @escaping @MainActor (String) -> Void,
-        onSessionExpired: @escaping @MainActor () -> Void
-    ) {
-        self.spaceSlug = spaceSlug
-        self.namespace = namespace
-        self.objectType = objectType
-        self.objectID = objectID
-        self.onNavigateBack = onNavigateBack
-        self._viewModel = State(
-            initialValue: OntologyViewModel(
-                endpoint: endpoint,
-                apiClient: container.apiClient,
-                onOpenDeepLink: onOpenDeepLink,
-                onSessionExpired: onSessionExpired
-            )
-        )
-    }
-
-    var body: some View {
-        OntologyRootView(
-            viewModel: viewModel,
-            initialSpaceSlug: spaceSlug,
-            initialNamespace: namespace,
-            initialObjectType: objectType,
-            initialObjectID: objectID,
             onNavigateBack: onNavigateBack
         )
     }

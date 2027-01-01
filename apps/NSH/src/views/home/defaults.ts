@@ -58,8 +58,6 @@ export function getPluginDisplayLabel(pluginId?: string): string {
       return t("widget.plugin.label.bots");
     case "core.workflows":
       return t("widget.plugin.label.workflows");
-    case "core.projects":
-      return t("widget.plugin.label.projects");
     case "core.meetings":
       return t("widget.plugin.label.meetings");
     case "core.memory":
@@ -183,21 +181,6 @@ export function getCorePluginWidgetSources(
       uri: "fdb://space/plugins",
       open_route: "plugins",
       enabled: isEnabled("core.workflows"),
-    },
-    {
-      source_id: "core.projects.project_progress",
-      category: "plugin",
-      plugin_id: "core.projects",
-      widget_type: "project_progress",
-      title: t("widget.plugin.projectProgress"),
-      description: t("widget.plugin.projectProgressDesc"),
-      icon: "check",
-      default_size: "2x1",
-      supported_sizes: ["1x1", "2x1", "2x2"],
-      default_appearance: { surface: "default" },
-      uri: "fdb://space/tables",
-      open_route: "tables",
-      enabled: isEnabled("core.projects"),
     },
     {
       source_id: "core.meetings.recent_meetings",
@@ -740,22 +723,6 @@ export function resolveWidgetsLocally(
           kind: "list",
           empty_text: t("widget.plugin.emptyWorkflows"),
           items: [],
-        },
-      };
-    } else if (key === "project_progress") {
-      out[w.id] = {
-        widget_id: w.id,
-        status: "ok",
-        title: w.title || t("widget.plugin.projectProgress"),
-        icon: w.icon || "check",
-        uri: "fdb://space/tables",
-        spec: {
-          kind: "progress",
-          label: t("widget.plugin.projectProgress"),
-          current: 0,
-          total: 0,
-          variant: "bar",
-          caption: t("widget.plugin.projectProgressCaption"),
         },
       };
     } else if (key === "recent_meetings") {

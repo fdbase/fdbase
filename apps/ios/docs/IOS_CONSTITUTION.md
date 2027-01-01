@@ -115,7 +115,7 @@ FDBase iOS 客户端是 `github.com/fdbase/ios` 独立仓库中与 `github.com/f
 │   ├── FeatureApprovals/                     # HITL 审批列表与一键决策（ApprovalActionCard + DiffReviewBlock）
 │   ├── FeatureSpaces/                        # 空间切换、动态 ui-manifest 槽位渲染、文件/预览与成员概览
 │   ├── FeatureSettings/                      # 日常管理（主题/账号/通知/离线缓存）+ L2 折叠诊断与服务器管理
-│   │                                         # （注：M2 规划扩展 Feature 目标 KB / Tables / Calendar / Ontology 见第 7.2 节路线图）
+│   │                                         # （注：M2 扩展 Feature 目标 KB / Tables / Calendar / Bots / Memory 见第 7.2 节路线图）
 │   └── FDBAppShell/                          # [Layer 4] 极薄组装根（AppContainer、FDBAppRootView / FDBAppShellRouter、fdb:// 路由）
 ├── Tests/ & UITests/                         # 15 组 Swift Testing 契约单测与 Simulator UI 测试
 └── scripts/                                  # generate-tone-tokens.py、check-ios-constitution.py（DAG + TONE-IOS-001..012）、check-ios-repo.py
@@ -128,7 +128,7 @@ flowchart TD
     App["FDBAppShell + App (Layer 4 · 薄宿主壳与 Composition Root)"]
     F1["Layer 3 现役 Feature: FeatureOnboarding · FeatureHub · FeatureChat"]
     F2["Layer 3 现役 Feature: FeatureApprovals · FeatureSpaces · FeatureSettings"]
-    FM2["M2 规划扩展 Feature (路线图，尚未并入 Package.swift): KB · Tables · Calendar · Ontology"]
+    FM2["M2 扩展 Feature: KB · Tables · Calendar · Bots · Memory"]
     ToneIR["Layer 2: ToneIR (14 积木 + 9 图表 + SlotDegrader)"]
     ToneUI["Layer 0: ToneUI (Tone UI v1.3 设计系统)"]
     Net["Layer 1: FDBNetworking (L2 Client + WHATWG SSE)"]
@@ -462,7 +462,7 @@ struct HumanErrorTests {
 | :--- | :--- | :--- |
 | **M0 · 脚手架与门禁通车** | 建立 `ios/project.yml`、`App/` 极薄壳、`ToneUI`（接入自动生成 `ToneTokens.swift` + 核心原子组件）、`FDBCore`（`HumanError` + `FDBDeepLink`）、`ios/.swiftlint.yml`（`TONE-IOS-001..012`）与 `check-spm-dag.py` | ① `xcodegen generate` 零错产出工程；② `swift test` 在 `FDBCore` 全绿；③ `ToneUI` Light+Dark 首批组件快照全绿；④ `macos-latest` CI 0 警告 0 违规通过 |
 | **M1 · 多服务端认证与核心工作台闭环** | 落地 `FDBSecurity`（Keychain + OIDC PKCE + SPKI Pinning）、`FDBNetworking`（OpenAPI 3.1 + `/api/v1/capabilities` + 原生 `URLSession.bytes` SSE）、`Features/{Onboarding,Hub,Chat,Approvals,Settings}` | ① Simulator (`iPhone 17`) 直连真实 `fdbased` 走通 `fdb://pair` → 能力握手 → 登录 → AI SSE 流式对话 → HITL 审批全链路；② L1 单测覆盖 401 单飞刷新、SSE 断线续传与 Huma 422 字段人话提示；③ HCI v2.0 与 `TONE-IOS-001..012` 0 违例 |
-| **M2 · Tone IR 完整渲染与全核心域** | 落地 `ToneIR`（14 积木 + 9 图表 + `ui-manifest` 移动端降级）与 `Features/{Spaces,KB,Tables,Calendar,Ontology}` | ① `contracts/tone-ir-golden.json` 14 积木 + 9 图表全部通过解析单测与 Light+Dark 快照回归；② 服务端 L2 iframe 槽位在移动端自动优雅降级；③ 冷启 `< 400ms`、120Hz 滚动零掉帧实测达标 |
+| **M2 · Tone IR 完整渲染与全核心域** | 落地 `ToneIR`（14 积木 + 9 图表 + `ui-manifest` 移动端降级）与 `Features/{Spaces,KB,Tables,Calendar,Bots,Memory}` | ① `contracts/tone-ir-golden.json` 14 积木 + 9 图表全部通过解析单测与 Light+Dark 快照回归；② 服务端 L2 iframe 槽位在移动端自动优雅降级；③ 冷启 `< 400ms`、120Hz 滚动零掉帧实测达标 |
 | **M3 · 离线 Outbox、白标与 TestFlight 首发** | 落地 `FDBPersistence`（零依赖 C `sqlite3` `1W+3R` WAL + FTS5 离线快照 + 原子幂等 Outbox，见 [ADR-0001](adr/ADR-0001-zero-dependency-sqlite-wal-fts5.md)）、`BrandPalette` 运行时企业白标与个人皮肤、`BGAppRefreshTask`、APNs 推送与 TestFlight 自动发版流水线 | ① 飞行模式下可浏览与 FTS5 检索缓存空间/会话/审批并将草稿入 Outbox，恢复联网幂等回放零重复；② 企业白标 JSON 动态切换通过 WCAG AA 钳制测试；③ TestFlight 自动构建上传成功并通过 `PrivacyInfo.xcprivacy` 审核检查 |
 
 ---

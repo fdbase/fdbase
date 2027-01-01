@@ -136,7 +136,6 @@ public final class HubViewModel {
 
     public var lastOpenedConversationID: String?
     public private(set) var lastSuccessfulLoadEpochMs: Int64?
-    public let ontologyRuntime: ToneIROntologyRuntime
     public let toneIRActionSession: ToneIRActionSession
 
     public var isPersonalMode: Bool {
@@ -184,8 +183,7 @@ public final class HubViewModel {
         onBrandUpdated: (@MainActor (BrandConfig) -> Void)? = nil,
         onPendingApprovalsCountChanged: (@MainActor (Int) -> Void)? = nil,
         onSessionExpired: (@MainActor () -> Void)? = nil,
-        onOrgModeChanged: (@MainActor (String?) -> Void)? = nil,
-        ontologyRuntime: ToneIROntologyRuntime? = nil
+        onOrgModeChanged: (@MainActor (String?) -> Void)? = nil
     ) {
         self.endpoint = endpoint
         self.apiClient = apiClient
@@ -203,15 +201,9 @@ public final class HubViewModel {
         self.onPendingApprovalsCountChanged = onPendingApprovalsCountChanged
         self.onSessionExpired = onSessionExpired
         self.onOrgModeChanged = onOrgModeChanged
-        let resolvedRuntime = ontologyRuntime ?? ToneIROntologyRuntime(
-            endpoint: endpoint,
-            apiClient: apiClient
-        )
-        self.ontologyRuntime = resolvedRuntime
         self.toneIRActionSession = ToneIRActionSession(
             endpoint: endpoint,
-            apiClient: apiClient,
-            ontologyRuntime: resolvedRuntime
+            apiClient: apiClient
         )
     }
 
@@ -591,15 +583,14 @@ public final class HubViewModel {
         onPendingApprovalsCountChanged?(pendingCount)
     }
 
-    /// Canonical semantic SF Symbol + Tone category color mapping covering all 21 official
-    /// `nav.workspace` plugins (4 `workspace-*` + 17 `ext-*`) aligned with Web `CANONICAL_APP_CATALOG`.
+    /// Canonical semantic SF Symbol + Tone category color mapping covering all 19 official
+    /// `nav.workspace` plugins (3 `workspace-*` + 16 `ext-*`) aligned with Web `CANONICAL_APP_CATALOG`.
     public nonisolated static let canonicalPluginVisuals: [String: HubPluginVisualSpec] = [
-        // 4 core workspace-* plugins
+        // 3 core workspace-* plugins
         "workspace-hub-chat": HubPluginVisualSpec(systemImage: "bubble.left.and.bubble.right", categoryTone: .ai),
         "workspace-calendar": HubPluginVisualSpec(systemImage: "calendar", categoryTone: .danger),
         "workspace-meetings": HubPluginVisualSpec(systemImage: "person.2.wave.2", categoryTone: .info),
-        "workspace-projects": HubPluginVisualSpec(systemImage: "folder.badge.gearshape", categoryTone: .success),
-        // 17 official ext-* nav.workspace plugins
+        // 16 official ext-* nav.workspace plugins
         "ext-ai-exam-bench": HubPluginVisualSpec(systemImage: "graduationcap", categoryTone: .ai),
         "ext-ai-ledger": HubPluginVisualSpec(systemImage: "chart.bar.doc.horizontal", categoryTone: .ai),
         "ext-ambient-capture": HubPluginVisualSpec(systemImage: "waveform.and.mic", categoryTone: .ai),
@@ -610,7 +601,6 @@ public final class HubViewModel {
         "ext-erp-sync": HubPluginVisualSpec(systemImage: "cylinder.split.1x2", categoryTone: .neutral),
         "ext-external-portal": HubPluginVisualSpec(systemImage: "globe", categoryTone: .info),
         "ext-mail-archive": HubPluginVisualSpec(systemImage: "envelope.badge.shield.half.filled", categoryTone: .info),
-        "ext-matrix-extractor": HubPluginVisualSpec(systemImage: "tablecells.badge.ellipsis", categoryTone: .success),
         "ext-pm": HubPluginVisualSpec(systemImage: "checklist", categoryTone: .success),
         "ext-scenario-sandbox": HubPluginVisualSpec(systemImage: "slider.horizontal.below.square.and.square.filled", categoryTone: .ai),
         "ext-sheet": HubPluginVisualSpec(systemImage: "tablecells", categoryTone: .success),
@@ -631,7 +621,7 @@ public final class HubViewModel {
         if lowerSlug.contains("meeting") || lowerIcon.contains("video") || lowerIcon.contains("mic") {
             return HubPluginVisualSpec(systemImage: "person.2.wave.2", categoryTone: .info)
         }
-        if lowerSlug.contains("project") || lowerSlug.contains("pm") || lowerIcon.contains("kanban") || lowerIcon.contains("check") {
+        if lowerSlug.contains("pm") || lowerIcon.contains("kanban") || lowerIcon.contains("check") {
             return HubPluginVisualSpec(systemImage: "checklist", categoryTone: .success)
         }
         if lowerSlug.contains("chat") || lowerIcon.contains("message") || lowerIcon.contains("chat") {

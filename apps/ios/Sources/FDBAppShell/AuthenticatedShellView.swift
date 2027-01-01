@@ -5,20 +5,13 @@ import FeatureHub
 import FeatureSettings
 import FeatureSpaces
 import SwiftUI
-import ToneIR
 import ToneUI
 
 /// Per-server tab ViewModel holder created once per `server.id` so SwiftUI `View.body`
 /// re-evaluations never allocate or reset any of the 4 feature ViewModels.
 @MainActor
-private final class WorkspaceSpaceSlugResolver {
-    var resolve: @MainActor () -> String? = { nil }
-}
-
-@MainActor
 final class WorkspaceTabCoordinator {
     let serverID: String
-    let ontologyRuntime: ToneIROntologyRuntime
     let hubViewModel: HubViewModel
     let approvalsViewModel: ApprovalsViewModel
     let spacesViewModel: SpacesViewModel
@@ -38,14 +31,6 @@ final class WorkspaceTabCoordinator {
         let sessionExpiredHandler: @MainActor () -> Void = {
             Task { await router.handleSessionExpired(using: container) }
         }
-
-        let spaceSlugResolver = WorkspaceSpaceSlugResolver()
-        let sharedOntologyRuntime = ToneIROntologyRuntime(
-            endpoint: endpoint,
-            apiClient: container.apiClient,
-            defaultSpaceSlugProvider: { spaceSlugResolver.resolve() }
-        )
-        self.ontologyRuntime = sharedOntologyRuntime
 
         self.hubViewModel = HubViewModel(
             endpoint: endpoint,
@@ -78,8 +63,7 @@ final class WorkspaceTabCoordinator {
             onSessionExpired: sessionExpiredHandler,
             onOrgModeChanged: { mode in
                 router.updateOrgMode(mode)
-            },
-            ontologyRuntime: sharedOntologyRuntime
+            }
         )
 
         self.approvalsViewModel = ApprovalsViewModel(
@@ -116,13 +100,8 @@ final class WorkspaceTabCoordinator {
                         score: hit.score
                     )
                 }
-            },
-            ontologyRuntime: sharedOntologyRuntime
+            }
         )
-
-        spaceSlugResolver.resolve = { [weak spacesVM = self.spacesViewModel, weak hubVM = self.hubViewModel] in
-            spacesVM?.activeSpace?.slug ?? hubVM?.spaces.first?.slug
-        }
 
         self.settingsViewModel = SettingsViewModel(
             endpoint: endpoint,
@@ -270,7 +249,6 @@ struct AuthenticatedShellView: View {
                             conversationID: conversationID,
                             router: router,
                             container: container,
-                            ontologyRuntime: tabs.ontologyRuntime,
                             onNavigateBack: {
                                 router.activeChatConversationID = nil
                             },
@@ -285,7 +263,6 @@ struct AuthenticatedShellView: View {
                 }
             }
         }
-        .toneIROntologyRuntime(tabs.ontologyRuntime)
         .background(
             WorkspaceKeyboardShortcutsOverlay(
                 router: router,

@@ -74,7 +74,7 @@ struct FDBCoreContractsTests {
           "capabilities": {
             "approvals": true,
             "chat_sse": true,
-            "ontology": false
+            "calendar": false
           },
           "profile": "enterprise",
           "ui_manifest": {
@@ -118,7 +118,7 @@ struct FDBCoreContractsTests {
         #expect(bootstrap.spaces[0].fileCount == 128)
         #expect(bootstrap.pendingApprovalsCount == 3)
         #expect(bootstrap.capabilities["chat_sse"] == true)
-        #expect(bootstrap.capabilities["ontology"] == false)
+        #expect(bootstrap.capabilities["calendar"] == false)
         #expect(bootstrap.profile == "enterprise")
         #expect(bootstrap.uiManifest.slots.count == 1)
         // Verify live fdbased BrandAssets keys (iconLight/markDark/wordmarkLight/favicon),
@@ -551,7 +551,7 @@ struct FDBCoreContractsTests {
         #expect(FDBDeepLinkParser.normalizePairOrigin("http://[::1]:18080/") == "http://[::1]:18080")
         #expect(FDBDeepLinkParser.normalizePairOrigin("http://[2001:db8::1]:8080") == nil)
 
-        // Space-scoped upstream URIs (vfs/file, kb, tables, ontology, chat, and space-name collision safety)
+        // Space-scoped upstream URIs (vfs/file, kb, tables, chat, and space-name collision safety)
         #expect(
             FDBDeepLinkParser.parse("fdb://engineering/vfs/file/docs/arch.md")
                 == .spaceFile(slug: "engineering", path: "docs/arch.md")
@@ -571,10 +571,6 @@ struct FDBCoreContractsTests {
         #expect(
             FDBDeepLinkParser.parse("fdb://sales/tables/tbl_orders")
                 == .spaceTable(slug: "sales", tableID: "tbl_orders")
-        )
-        #expect(
-            FDBDeepLinkParser.parse("fdb://sales/ontology/Order/ord_1")
-                == .spaceOntology(slug: "sales", subpath: "Order/ord_1")
         )
         #expect(
             FDBDeepLinkParser.parse("fdb://sales/chat/conv_77")
@@ -795,7 +791,7 @@ struct FDBCoreContractsTests {
         #expect(nativeUpstreamLabel.displayClientLabel == "FDBase iOS")
     }
 
-    @Test("Parses expanded M2 workspace deep links (kb, tables, calendar, ontology & canonical resource URIs)")
+    @Test("Parses expanded M2 workspace deep links (kb, tables, calendar & canonical resource URIs)")
     func parsesExpandedWorkspaceDeepLinks() {
         #expect(
             FDBDeepLinkParser.parse("fdb://kb/engineering/docs/arch.md")
@@ -812,10 +808,6 @@ struct FDBCoreContractsTests {
         #expect(
             FDBDeepLinkParser.parse("fdb://eng/workspace-calendar/event/ev_99")
                 == .calendar(eventID: "ev_99")
-        )
-        #expect(
-            FDBDeepLinkParser.parse("fdb://supply/ontology/purchase_order/procurement:po_101")
-                == .ontology(spaceSlug: "supply", namespace: "procurement", objectType: "purchase_order", objectID: "po_101")
         )
     }
 

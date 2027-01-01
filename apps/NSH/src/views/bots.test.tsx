@@ -281,7 +281,7 @@ function buildBotsNetwork(overrides?: Record<string, StubResponse>): Record<stri
         id: "bind-1",
         org_id: "org-1",
         bot_id: "bot-dev",
-        plugin_id: "core.kb",
+        plugin_id: "core.workspace",
         plugin_driver: "builtin",
         allowed_capabilities: ["read", "write"],
         required_role: "member",
@@ -297,7 +297,7 @@ function buildBotsNetwork(overrides?: Record<string, StubResponse>): Record<stri
         id: "bind-1",
         org_id: "org-1",
         bot_id: "bot-dev",
-        plugin_id: "core.kb",
+        plugin_id: "core.workspace",
         plugin_driver: "builtin",
         allowed_capabilities: ["read", "write"],
         required_role: "member",
@@ -362,7 +362,7 @@ function buildBotsNetwork(overrides?: Record<string, StubResponse>): Record<stri
         id: "bind-res-1",
         org_id: "org-1",
         bot_id: "bot-researcher",
-        plugin_id: "core.kb",
+        plugin_id: "core.workspace",
         plugin_driver: "builtin",
         allowed_capabilities: ["read", "write"],
         required_role: "member",
@@ -442,7 +442,7 @@ function buildBotsNetwork(overrides?: Record<string, StubResponse>): Record<stri
         sender_user_id: null,
         sender_bot_id: "bot-dev",
         content:
-          "```tool_trace\n[{\"tool_name\":\"core.kb.search\",\"summary\":\"检索空间知识库\",\"status\":\"completed\"},{\"tool_name\":\"core.tables.write\",\"summary\":\"写入数据表待人工审批\",\"status\":\"pending_approval\",\"approval_id\":\"apr-bot-1\"}]\n```\n已核对完毕，所有 core.bots 路由均在契约内。\n```bash\npython3 apps/NSH/scripts/check-client-routes-openapi.py\n```",
+          "```tool_trace\n[{\"tool_name\":\"core.workspace.search\",\"summary\":\"检索空间知识库\",\"status\":\"completed\"},{\"tool_name\":\"core.tables.write\",\"summary\":\"写入数据表待人工审批\",\"status\":\"pending_approval\",\"approval_id\":\"apr-bot-1\"}]\n```\n已核对完毕，所有 core.bots 路由均在契约内。\n```bash\npython3 apps/NSH/scripts/check-client-routes-openapi.py\n```",
         mentioned_bot_slugs: [],
         is_summary: false,
         rev: 2,
@@ -819,13 +819,13 @@ describe("botsData pure helpers", () => {
     expect(matches.map((b) => b.slug)).toEqual(["table-assistant"]);
   });
 
-  test("builds 8-item RBAC capability matrix and serializes enabled bindings", () => {
+  test("builds 6-item RBAC capability matrix and serializes enabled bindings", () => {
     const existing: BotPluginBinding[] = [
       {
         id: "b1",
         org_id: "org-1",
         bot_id: "bot-dev",
-        plugin_id: "core.kb",
+        plugin_id: "core.workspace",
         plugin_driver: "builtin",
         allowed_capabilities: ["read", "write"],
         required_role: "member",
@@ -836,12 +836,10 @@ describe("botsData pure helpers", () => {
       },
     ];
     const draft = buildCapabilityDraft(existing);
-    expect(draft.length).toBe(8);
+    expect(draft.length).toBe(6);
     expect(BOT_CAPABILITY_MATRIX.map((c) => c.pluginId)).toEqual([
-      "core.kb",
+      "core.workspace",
       "core.tables",
-      "core.projects",
-      "core.gitkb",
       "mcp",
       "skill",
       "sidecar",
@@ -850,7 +848,7 @@ describe("botsData pure helpers", () => {
 
     const inputs = toBindingInputs(draft);
     expect(inputs.length).toBe(1);
-    expect(inputs[0].plugin_id).toBe("core.kb");
+    expect(inputs[0].plugin_id).toBe("core.workspace");
     expect(inputs[0].hitl_required).toBe(true);
   });
 
@@ -972,7 +970,7 @@ describe("botsData pure helpers", () => {
   test("splits fenced code blocks and parses tool_trace segments & approval IDs", () => {
     const raw = [
       "```tool_trace",
-      '[{"tool_name":"core.kb.search","summary":"检索空间知识库","status":"completed"},{"tool_name":"core.tables.write","summary":"写入数据表待人工审批","status":"pending_approval","approval_id":"apr-99"}]',
+      '[{"tool_name":"core.workspace.search","summary":"检索空间知识库","status":"completed"},{"tool_name":"core.tables.write","summary":"写入数据表待人工审批","status":"pending_approval","approval_id":"apr-99"}]',
       "```",
       "已完成核查：",
       "```ts",
@@ -1047,7 +1045,7 @@ describe("botsData pure helpers", () => {
       thread_id: "th-1",
       bot_id: "bot-dev",
       bot_slug: "dev-buddy",
-      tool_name: "core.kb.search",
+      tool_name: "core.workspace.search",
       summary: "正在检索空间知识库…",
       status: "running",
     });
@@ -1056,7 +1054,7 @@ describe("botsData pure helpers", () => {
       thread_id: "th-1",
       bot_id: "bot-dev",
       bot_slug: "dev-buddy",
-      tool_name: "core.kb.search",
+      tool_name: "core.workspace.search",
       summary: "已检索 3 篇知识库文档",
       status: "completed",
     });
@@ -1137,7 +1135,7 @@ describe("botsData pure helpers", () => {
     expect(linked).toContain("fdb-file://apps%2FNSH%2Fsrc%2Fui%2Fmotion.ts#L30-L35");
 
     const sections = splitToolTraceSections(
-      "```tool_trace\n[{\"tool_name\":\"core.kb.search\",\"summary\":\"检索文档\",\"status\":\"completed\"}]\n```\n说明：\n```ts\nconst x = 1;\n```",
+      "```tool_trace\n[{\"tool_name\":\"core.workspace.search\",\"summary\":\"检索文档\",\"status\":\"completed\"}]\n```\n说明：\n```ts\nconst x = 1;\n```",
     );
     expect(sections.length).toBe(2);
     expect(sections[0].kind).toBe("tool_trace");
@@ -1454,7 +1452,7 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
 
     await app.press("id:bots-open-settings-btn");
     await app.waitFor("id:bots-settings-drawer");
-    await app.waitFor("id:bots-cap-row-core.kb");
+    await app.waitFor("id:bots-cap-row-core.workspace");
     await app.waitFor("id:bots-cap-row-wasm");
 
     await app.press("id:bots-engine-codex");
@@ -1834,7 +1832,7 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     await app.waitFor("id:bots-create-bot-dialog");
     await app.waitFor("id:bots-create-capabilities-section");
     await app.press("id:bots-preset-researcher");
-    await app.waitFor("id:bots-create-cap-core.kb");
+    await app.waitFor("id:bots-create-cap-core.workspace");
 
     await app.press("id:bots-create-bot-submit");
     await app.waitFor("id:bots-bot-bot-researcher");
@@ -1887,8 +1885,8 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     // Expand prompt & adjust 3-tier RBAC level + HITL toggle
     await app.press("id:bots-settings-prompt-toggle");
     await app.waitFor("id:bots-settings-prompt-input");
-    await app.press("id:bots-cap-level-core.kb-admin");
-    await app.press("id:bots-cap-hitl-core.kb");
+    await app.press("id:bots-cap-level-core.workspace-admin");
+    await app.press("id:bots-cap-hitl-core.workspace");
 
     // Dry-run RBAC evaluator
     await app.press("id:bots-rbac-eval-toggle");

@@ -25,7 +25,6 @@ enum class HubPluginGlyph {
     CHAT,
     CALENDAR,
     MEETINGS,
-    PROJECTS,
     EXAM,
     LEDGER,
     MIC,
@@ -36,7 +35,6 @@ enum class HubPluginGlyph {
     DATABASE,
     PORTAL,
     MAIL,
-    MATRIX,
     CHECKLIST,
     SANDBOX,
     TABLE,
@@ -52,18 +50,17 @@ data class HubPluginVisualSpec(
 )
 
 /**
- * Canonical pure-Compose vector glyph + Tone semantic color mapping covering all 21 official
- * `nav.workspace` plugins (4 `workspace-*` + 17 `ext-*`) aligned with Web `CANONICAL_APP_CATALOG`
+ * Canonical pure-Compose vector glyph + Tone semantic color mapping covering all 19 official
+ * `nav.workspace` plugins (3 `workspace-*` + 16 `ext-*`) aligned with Web `CANONICAL_APP_CATALOG`
  * and iOS `HubViewModel.canonicalPluginVisuals`.
  */
 object HubPluginVisualCatalog {
     val canonicalVisuals: Map<String, HubPluginVisualSpec> = mapOf(
-        // 4 core workspace-* plugins
+        // 3 core workspace-* plugins
         "workspace-hub-chat" to HubPluginVisualSpec(HubPluginGlyph.CHAT, ToneSemanticTone.Ai),
         "workspace-calendar" to HubPluginVisualSpec(HubPluginGlyph.CALENDAR, ToneSemanticTone.Danger),
         "workspace-meetings" to HubPluginVisualSpec(HubPluginGlyph.MEETINGS, ToneSemanticTone.Info),
-        "workspace-projects" to HubPluginVisualSpec(HubPluginGlyph.PROJECTS, ToneSemanticTone.Success),
-        // 17 official ext-* nav.workspace plugins
+        // 16 official ext-* nav.workspace plugins
         "ext-ai-exam-bench" to HubPluginVisualSpec(HubPluginGlyph.EXAM, ToneSemanticTone.Ai),
         "ext-ai-ledger" to HubPluginVisualSpec(HubPluginGlyph.LEDGER, ToneSemanticTone.Ai),
         "ext-ambient-capture" to HubPluginVisualSpec(HubPluginGlyph.MIC, ToneSemanticTone.Ai),
@@ -74,7 +71,6 @@ object HubPluginVisualCatalog {
         "ext-erp-sync" to HubPluginVisualSpec(HubPluginGlyph.DATABASE, ToneSemanticTone.Neutral),
         "ext-external-portal" to HubPluginVisualSpec(HubPluginGlyph.PORTAL, ToneSemanticTone.Info),
         "ext-mail-archive" to HubPluginVisualSpec(HubPluginGlyph.MAIL, ToneSemanticTone.Info),
-        "ext-matrix-extractor" to HubPluginVisualSpec(HubPluginGlyph.MATRIX, ToneSemanticTone.Success),
         "ext-pm" to HubPluginVisualSpec(HubPluginGlyph.CHECKLIST, ToneSemanticTone.Success),
         "ext-scenario-sandbox" to HubPluginVisualSpec(HubPluginGlyph.SANDBOX, ToneSemanticTone.Ai),
         "ext-sheet" to HubPluginVisualSpec(HubPluginGlyph.TABLE, ToneSemanticTone.Success),
@@ -206,19 +202,6 @@ private fun HubPluginGlyphVector(
                 drawPath(lens, color = tint, style = stroke)
             }
 
-            HubPluginGlyph.PROJECTS -> {
-                val folder = Path().apply {
-                    moveTo(w * 0.12f, h * 0.26f)
-                    lineTo(w * 0.42f, h * 0.26f)
-                    lineTo(w * 0.50f, h * 0.36f)
-                    lineTo(w * 0.88f, h * 0.36f)
-                    lineTo(w * 0.88f, h * 0.82f)
-                    lineTo(w * 0.12f, h * 0.82f)
-                    close()
-                }
-                drawPath(folder, color = tint, style = stroke)
-            }
-
             HubPluginGlyph.EXAM -> {
                 val cap = Path().apply {
                     moveTo(w * 0.50f, h * 0.18f)
@@ -334,7 +317,7 @@ private fun HubPluginGlyphVector(
                 drawLine(tint, Offset(w * 0.84f, h * 0.28f), Offset(w * 0.50f, h * 0.54f), stroke.width, StrokeCap.Round)
             }
 
-            HubPluginGlyph.MATRIX, HubPluginGlyph.TABLE -> {
+            HubPluginGlyph.TABLE -> {
                 drawRoundRect(
                     color = tint,
                     topLeft = Offset(w * 0.14f, h * 0.16f),

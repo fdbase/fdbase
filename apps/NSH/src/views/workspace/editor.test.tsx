@@ -729,11 +729,9 @@ describe("New editor polish components headless UI flows (W4, W17, W18, W25, W26
     await app.waitUntil(() => app.count("id:embed-table-row-r1") === 0);
     expect(app.count("id:embed-table-row-r2")).toBe(1);
 
-    // File embed: toggle between Original Preview & Refinery Summary
+    // File embed: renders Original Preview
     await app.waitFor("id:embed-file-preview-pane");
-    await app.press("id:embed-file-side-refinery");
-    await app.waitFor("id:embed-file-refinery-pane");
-    expect(app.texts().some((line) => line.includes("Refinery 摘要"))).toBe(true);
+    expect(app.texts().some((line) => line.includes("Q2 评审纪要.pdf"))).toBe(true);
 
     // Disabled plugin graceful lock fallback
     await app.press("id:harness-toggle-embed-lock");

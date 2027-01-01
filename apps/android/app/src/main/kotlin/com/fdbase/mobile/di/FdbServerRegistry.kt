@@ -38,17 +38,12 @@ import com.fdbase.mobile.core.model.KbProposalDecisionResult
 import com.fdbase.mobile.core.model.KbProposalListResult
 import com.fdbase.mobile.core.model.KbSearchHit
 import com.fdbase.mobile.core.model.KbTaxonomyTerm
-import com.fdbase.mobile.core.model.OntologyActionOutcome
-import com.fdbase.mobile.core.model.OntologyObjectInstance
-import com.fdbase.mobile.core.model.OntologyObjectQueryResult
-import com.fdbase.mobile.core.model.OntologySchemaSummary
 import com.fdbase.mobile.core.model.WorkspaceCalendarEvent
 import com.fdbase.mobile.core.model.WorkspaceCalendarInfo
 import com.fdbase.mobile.core.model.WorkspaceTableDetail
 import com.fdbase.mobile.core.model.WorkspaceTableRecordQueryResult
 import com.fdbase.mobile.core.model.WorkspaceTableSummary
 import com.fdbase.mobile.core.network.DesktopExchangeRequest
-import com.fdbase.mobile.core.network.ExecuteOntologyActionRequest
 import com.fdbase.mobile.core.network.ExpandedWorkspaceApiClient
 import com.fdbase.mobile.core.network.FdbHttpClientFactory
 import com.fdbase.mobile.core.network.FdbSseClient
@@ -62,9 +57,6 @@ import com.fdbase.mobile.core.network.LoginResponse
 import com.fdbase.mobile.core.network.MutableAppForegroundState
 import com.fdbase.mobile.core.network.OkHttpCaptureSessionSyncClient
 import com.fdbase.mobile.core.network.OkHttpFdbaseApiClient
-import com.fdbase.mobile.core.network.OntologyActionExecuteResponse
-import com.fdbase.mobile.core.network.OntologyBatchQueryRequest
-import com.fdbase.mobile.core.network.OntologyBatchQueryResponse
 import com.fdbase.mobile.core.network.PairCodeRedeemRequest
 import com.fdbase.mobile.core.network.PairCodeRedeemResponse
 import com.fdbase.mobile.core.network.SendMessageRequest
@@ -655,29 +647,6 @@ internal class OriginRoutingFdbaseApiClient(
             toneIrEndpoint = toneIrEndpoint,
             expectedPluginSlug = expectedPluginSlug,
         )
-
-    override suspend fun executeOntologyAction(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-        namespace: String,
-        actionType: String,
-        request: ExecuteOntologyActionRequest,
-        idempotencyKey: String?,
-    ): AppResult<OntologyActionExecuteResponse> =
-        clientFor(endpoint.baseUrl).executeOntologyAction(
-            endpoint = endpoint,
-            spaceSlug = spaceSlug,
-            namespace = namespace,
-            actionType = actionType,
-            request = request,
-            idempotencyKey = idempotencyKey,
-        )
-
-    override suspend fun batchQueryOntology(
-        endpoint: ServerEndpoint,
-        request: OntologyBatchQueryRequest,
-    ): AppResult<OntologyBatchQueryResponse> =
-        clientFor(endpoint.baseUrl).batchQueryOntology(endpoint = endpoint, request = request)
 }
 
 internal class OriginRoutingExpandedWorkspaceApiClient(
@@ -750,45 +719,4 @@ internal class OriginRoutingExpandedWorkspaceApiClient(
         timezone: String,
     ): AppResult<CalendarFreeBusyResult> =
         clientFor(endpoint.baseUrl).queryCalendarFreeBusy(endpoint, calendarIds, startIso, endIso, timezone)
-
-    override suspend fun listOntologySchemas(endpoint: ServerEndpoint, spaceSlug: String): AppResult<List<OntologySchemaSummary>> =
-        clientFor(endpoint.baseUrl).listOntologySchemas(endpoint, spaceSlug)
-
-    override suspend fun queryOntologyObjects(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-        namespace: String,
-        objectType: String,
-        limit: Int,
-        offset: Int,
-    ): AppResult<OntologyObjectQueryResult> =
-        clientFor(endpoint.baseUrl).queryOntologyObjects(endpoint, spaceSlug, namespace, objectType, limit, offset)
-
-    override suspend fun getOntologyObject(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-        namespace: String,
-        objectType: String,
-        objectId: String,
-    ): AppResult<OntologyObjectInstance> =
-        clientFor(endpoint.baseUrl).getOntologyObject(endpoint, spaceSlug, namespace, objectType, objectId)
-
-    override suspend fun executeOntologyAction(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-        namespace: String,
-        actionType: String,
-        parameters: Map<String, String>,
-        dryRun: Boolean,
-        idempotencyKey: String?,
-    ): AppResult<OntologyActionOutcome> =
-        clientFor(endpoint.baseUrl).executeOntologyAction(
-            endpoint = endpoint,
-            spaceSlug = spaceSlug,
-            namespace = namespace,
-            actionType = actionType,
-            parameters = parameters,
-            dryRun = dryRun,
-            idempotencyKey = idempotencyKey,
-        )
 }

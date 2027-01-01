@@ -7,11 +7,6 @@ private actor MockToneIRAPIClient: FDBAPIClientProtocol {
     var toneIRResponses: [String: Result<Data, any Error>] = [:]
     var requestedToneIRPaths: [String] = []
 
-    var ontologyResponse: Result<OntologyActionExecuteResponse, any Error> = .success(
-        OntologyActionExecuteResponse(executionID: "exec_1", status: "succeeded")
-    )
-    var ontologyCalls: [(spaceSlug: String, namespace: String, actionType: String, request: OntologyActionExecuteRequest)] = []
-
     var extensionRouteResponse: Result<Data, any Error> = .success(Data(#"{"status":"ok"}"#.utf8))
     var extensionRouteCalls: [(slug: String, path: String, method: String, queryItems: [URLQueryItem], body: Data?, idempotencyKey: String?)] = []
 
@@ -19,10 +14,6 @@ private actor MockToneIRAPIClient: FDBAPIClientProtocol {
 
     func setToneIRResponse(_ result: Result<Data, any Error>, for path: String) {
         toneIRResponses[path] = result
-    }
-
-    func setOntologyResponse(_ result: Result<OntologyActionExecuteResponse, any Error>) {
-        ontologyResponse = result
     }
 
     func setExtensionRouteResponse(_ result: Result<Data, any Error>) {
@@ -91,17 +82,6 @@ private actor MockToneIRAPIClient: FDBAPIClientProtocol {
             return try result.get()
         }
         throw FDBAppError.httpStatus(404, rawBody: "not found")
-    }
-
-    func executeOntologyAction(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-        namespace: String,
-        actionType: String,
-        request: OntologyActionExecuteRequest
-    ) async throws -> OntologyActionExecuteResponse {
-        ontologyCalls.append((spaceSlug, namespace, actionType, request))
-        return try ontologyResponse.get()
     }
 
     func invokeExtensionRoute(
@@ -248,7 +228,7 @@ struct DynamicPluginsAndActionsTests {
             ("/api/v1/auth/me", "ext-pm"),
             ("/apps/ext-pm/index.html", "ext-pm"),
             // Cross-plugin impersonation MUST be blocked
-            ("/api/v1/ext/routes/workspace-projects/mobile/summary", "workspace-calendar"),
+            ("/api/v1/ext/routes/workspace-meetings/mobile/summary", "workspace-calendar"),
             ("/api/v1/ext/routes/ext-pm/mobile/summary", ""),
         ]
 
@@ -367,30 +347,23 @@ struct DynamicPluginsAndActionsTests {
     }
 
     @MainActor
-    @Test("ToneIRActionDispatcher and ToneIRActionSession execute real Ontology action://, controlled plugin routes, HITL approvals, and forms")
+    @Test("ToneIRActionDispatcher and ToneIRActionSession execute controlled plugin routes, HITL approvals, and forms")
     func executesRealToneIRCallbacks() async {
         let api = MockToneIRAPIClient()
         let session = ToneIRActionSession(endpoint: endpoint, apiClient: api)
         var createdApprovalID: String?
 
-        // 1. action:// hitting HITL approval gate
-        await api.setOntologyResponse(
+        // 1. Controlled plugin route returning pending_approval triggers HITL handoff
+        await api.setExtensionRouteResponse(
             .success(
-                OntologyActionExecuteResponse(
-                    executionID: "exec_hitl",
-                    actionURI: "action://pm/reschedule_work_item_cycle",
-                    namespace: "pm",
-                    actionType: "reschedule_work_item_cycle",
-                    status: "pending_approval",
-                    requiresApproval: true,
-                    approvalID: "apv_hitl_77"
-                )
+                Data(#"{"status":"pending_approval","requires_approval":true,"approval_id":"apv_hitl_77"}"#.utf8)
             )
         )
         let hitlOutcome = await session.runAction(
-            actionURI: "action://pm/reschedule_work_item_cycle",
+            actionURI: "/api/v1/ext/routes/ext-pm/cycles/reschedule",
             params: ["cycle_id": "sprint-12"],
             defaultSpaceSlug: "engineering",
+            expectedExtensionID: "ext-pm",
             onPendingApprovalCreated: { createdApprovalID = $0 }
         )
         if case let .pendingApproval(approvalID, message) = hitlOutcome {
@@ -400,12 +373,6 @@ struct DynamicPluginsAndActionsTests {
             Issue.record("Expected .pendingApproval outcome, got \(String(describing: hitlOutcome))")
         }
         #expect(createdApprovalID == "apv_hitl_77")
-        let ontologyCalls = await api.ontologyCalls
-        #expect(ontologyCalls.count == 1)
-        #expect(ontologyCalls[0].spaceSlug == "engineering")
-        #expect(ontologyCalls[0].namespace == "pm")
-        #expect(ontologyCalls[0].actionType == "reschedule_work_item_cycle")
-        #expect(ontologyCalls[0].request.parameters["cycle_id"] == .string("sprint-12"))
 
         // 2. Non-mobile write route /api/v1/ext/routes/<slug>/boards/sync keeps POST + JSON body + Idempotency-Key
         await api.setExtensionRouteResponse(.success(Data(#"{"status":"ok","message":"已同步最新项目状态"}"#.utf8)))
@@ -417,12 +384,12 @@ struct DynamicPluginsAndActionsTests {
         )
         #expect(routeOutcome == .succeeded(message: "已同步最新项目状态"))
         let routeCalls = await api.extensionRouteCalls
-        #expect(routeCalls.count == 1)
-        #expect(routeCalls[0].slug == "ext-pm")
-        #expect(routeCalls[0].path == "boards/sync")
-        #expect(routeCalls[0].method == "POST")
-        #expect(routeCalls[0].body != nil)
-        #expect(routeCalls[0].idempotencyKey != nil)
+        #expect(routeCalls.count == 2)
+        #expect(routeCalls[1].slug == "ext-pm")
+        #expect(routeCalls[1].path == "boards/sync")
+        #expect(routeCalls[1].method == "POST")
+        #expect(routeCalls[1].body != nil)
+        #expect(routeCalls[1].idempotencyKey != nil)
 
         // 3. Cross-plugin action route MUST be blocked without issuing HTTP call
         let crossPluginOutcome = await session.runAction(
@@ -434,7 +401,7 @@ struct DynamicPluginsAndActionsTests {
         } else {
             Issue.record("Expected cross-plugin action route to fail, got \(String(describing: crossPluginOutcome))")
         }
-        #expect(await api.extensionRouteCalls.count == 1)
+        #expect(await api.extensionRouteCalls.count == 2)
 
         // 4. Direct ApprovalActionCard decision without custom URI invokes decideApproval
         let approveOutcome = await session.decideApproval(
@@ -465,7 +432,7 @@ struct DynamicPluginsAndActionsTests {
         )
         #expect(exportOutcome == .succeeded(message: "已生成正式发票 PDF"))
         let exportCalls = await api.extensionRouteCalls
-        #expect(exportCalls.count == 2)
+        #expect(exportCalls.count == 3)
         #expect(exportCalls.last?.slug == "ext-pm")
         #expect(exportCalls.last?.path == "exports/pi")
         #expect(exportCalls.last?.method == "POST")
@@ -482,13 +449,13 @@ struct DynamicPluginsAndActionsTests {
             "A4"
         )
         for _ in 0..<20 {
-            if await api.extensionRouteCalls.count >= 3 {
+            if await api.extensionRouteCalls.count >= 4 {
                 break
             }
             try? await Task.sleep(for: .milliseconds(20))
         }
         let allRouteCalls = await api.extensionRouteCalls
-        #expect(allRouteCalls.count == 3)
+        #expect(allRouteCalls.count == 4)
         #expect(allRouteCalls.last?.path == "exports/summary")
     }
 

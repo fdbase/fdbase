@@ -123,7 +123,6 @@ private struct HubContentView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.colors.bg.color(for: colorScheme))
-        .toneIROntologyRuntime(viewModel.ontologyRuntime)
         .task {
             if viewModel.lastSuccessfulLoadEpochMs == nil
                 && viewModel.conversations.isEmpty
@@ -220,13 +219,6 @@ private struct HubContentView: View {
                     systemImage: "calendar",
                     deepLink: "fdb://calendar",
                     accessibilityID: "hub_module_calendar"
-                )
-                workspaceModuleTile(
-                    title: "关联内容",
-                    subtitle: "实体与操作",
-                    systemImage: "point.3.connected.trianglepath.dotted",
-                    deepLink: "fdb://ontology",
-                    accessibilityID: "hub_module_ontology"
                 )
             }
         }

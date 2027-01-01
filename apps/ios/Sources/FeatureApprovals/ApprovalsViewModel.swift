@@ -485,7 +485,6 @@ public final class ApprovalsViewModel {
             "calendar": "日程",
             "event": "活动",
             "events": "活动",
-            "ontology": "业务模型",
             "action": "操作",
             "actions": "操作",
             "approval": "审批",

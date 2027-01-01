@@ -1,16 +1,14 @@
 /**
- * Focused unit & behavioral tests for Tables Workbench (W3, W19–W24) and Dual-Sided Files (W26):
+ * Focused unit & behavioral tests for Tables Workbench (W3, W19–W24):
  * - W19: Excel-grade cell focus, keyboard traversal (Tab/Shift+Tab/Enter/Arrows), IME guard, TSV copy/paste
  * - W20: Strong-typed fields (multi_select palette, date_range + reminder, member, relation links, rollup, formula)
  * - W21: Advanced AND/OR filter groups, multi-level sorting via `applyAdvancedTableQuery`, collapsible Group-By
  * - W22: Inline tail `+ New row` builder, column hide/restore, column freeze ordering
  * - W23: Row-as-Page 3-mode viewer normalization/cycling & reorderable property order
  * - W24: 5th view "Dashboard" server aggregate payload mapping & local resolution fallback
- * - W26: `FilesView` dual-sided `buildFileRefinerySummary` helper
  */
 import { describe, expect, test } from "nsh/test";
 import type { CanvasWidgetItem, TableField, TableRecord, TableSchema } from "../../lib/types";
-import { buildFileRefinerySummary } from "../FilesView";
 import { applyAdvancedTableQuery, type TableFilterGroup } from "../workspace/workspaceData";
 import {
   buildAggregateRequestForWidget,
@@ -462,26 +460,5 @@ describe("W24 & W26: Dashboard aggregate mapping & Dual-sided File summary helpe
     const resolved = resolveTableDashboardWidgets([summaryWidget, chartWidget], SAMPLE_TABLE, SAMPLE_RECORDS);
     expect(resolved["w-sum"]?.spec?.kind).toBe("stat_grid");
     expect(resolved["w-chart"]?.spec?.kind).toBe("chart");
-  });
-
-  test("builds structured Refinery file summary from excerpt or markdown content", () => {
-    const fromMd = buildFileRefinerySummary({
-      name: "architecture.md",
-      mimeType: "text/markdown",
-      contentText: "# 架构设计\n\n## 核心模块\n\n支持零 IPC 本地桌面融合与多维表。",
-    });
-    expect(fromMd.source).toBe("derived");
-    expect(fromMd.previewKind).toBe("markdown");
-    expect(fromMd.headings.map((h) => h.text)).toEqual(["架构设计", "核心模块"]);
-    expect(fromMd.summary.includes("架构设计")).toBe(true);
-    expect(fromMd.lines).toBe(5);
-
-    const fromExcerpt = buildFileRefinerySummary({
-      name: "contract.pdf",
-      mimeType: "application/pdf",
-      excerpt: "合同总金额 120 万，付款周期 30 天。",
-    });
-    expect(fromExcerpt.source).toBe("excerpt");
-    expect(fromExcerpt.summary).toBe("合同总金额 120 万，付款周期 30 天。");
   });
 });

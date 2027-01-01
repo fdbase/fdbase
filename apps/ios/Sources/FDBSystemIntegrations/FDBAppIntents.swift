@@ -46,11 +46,6 @@ public enum FDBSystemRoute: Sendable, Equatable, Hashable {
                     return "fdb://\(slug)/tables/\(tableID)"
                 }
                 return "fdb://\(slug)/tables"
-            case let .spaceOntology(slug, subpath):
-                if let subpath, !subpath.isEmpty {
-                    return "fdb://\(slug)/ontology/\(subpath)"
-                }
-                return "fdb://\(slug)/ontology"
             case let .spaceMemory(slug, entryID):
                 if let entryID, !entryID.isEmpty {
                     return "fdb://\(slug)/memory/\(entryID)"
@@ -78,17 +73,6 @@ public enum FDBSystemRoute: Sendable, Equatable, Hashable {
                     return "fdb://calendar/\(eventID)"
                 }
                 return "fdb://calendar"
-            case let .ontology(spaceSlug, namespace, objectType, objectID):
-                if let spaceSlug, !spaceSlug.isEmpty,
-                   let namespace, !namespace.isEmpty,
-                   let objectType, !objectType.isEmpty,
-                   let objectID, !objectID.isEmpty {
-                    return "fdb://\(spaceSlug)/ontology/\(objectType)/\(namespace):\(objectID)"
-                }
-                if let spaceSlug, !spaceSlug.isEmpty {
-                    return "fdb://ontology/\(spaceSlug)"
-                }
-                return "fdb://ontology"
             case let .bots(spaceID, threadID, botID):
                 var base = "fdb://bots"
                 if let threadID, !threadID.isEmpty {

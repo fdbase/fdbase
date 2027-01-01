@@ -32,7 +32,6 @@ public final class DynamicToneIRSlotController {
 
     public var state: DynamicToneIRSlotState = .idle
     public let actionSession: ToneIRActionSession
-    public let ontologyRuntime: ToneIROntologyRuntime
 
     private let endpoint: ServerEndpoint
     private let apiClient: any FDBAPIClientProtocol
@@ -74,19 +73,10 @@ public final class DynamicToneIRSlotController {
         self.onOpenExternalURL = onOpenExternalURL
         self.onPendingApprovalCreated = onPendingApprovalCreated
         self.onSessionExpired = onSessionExpired
-        let runtime = ToneIROntologyRuntime(
-            endpoint: endpoint,
-            apiClient: apiClient,
-            defaultSpaceSlugProvider: defaultSpaceSlug,
-            locale: locale
-        )
-        self.ontologyRuntime = runtime
         self.actionSession = ToneIRActionSession(
             endpoint: endpoint,
             apiClient: apiClient,
-            locale: locale,
-            ontologyRuntime: runtime,
-            refreshesOntologyOnSuccess: false
+            locale: locale
         )
     }
 
@@ -170,9 +160,6 @@ public final class DynamicToneIRSlotController {
 
             if let doc = validatedDocument {
                 state = .loaded(document: doc, isRefreshing: false)
-                if ToneIROntologyRuntime.documentHasDynamicBindings(doc) {
-                    await ontologyRuntime.resolveBindings(for: doc, activeFilters: activeFilterQuery)
-                }
             }
         } catch {
             let presented = HumanError.present(anyError: error, locale: locale)
@@ -202,19 +189,9 @@ public final class DynamicToneIRSlotController {
             onDocumentUpdated: { [weak self] updatedDocument in
                 guard let self else { return }
                 self.state = .loaded(document: updatedDocument, isRefreshing: false)
-                if ToneIROntologyRuntime.documentHasDynamicBindings(updatedDocument) {
-                    Task { @MainActor [weak self] in
-                        guard let self else { return }
-                        await self.ontologyRuntime.resolveBindings(
-                            for: updatedDocument,
-                            activeFilters: self.activeFilterQuery
-                        )
-                    }
-                }
             },
             onActionSucceeded: { [weak self] in
                 guard let self else { return }
-                self.ontologyRuntime.invalidateCache()
                 await self.load()
             },
             onPendingApprovalCreated: onPendingApprovalCreated,
@@ -238,19 +215,9 @@ public final class DynamicToneIRSlotController {
             onDocumentUpdated: { [weak self] updatedDocument in
                 guard let self else { return }
                 self.state = .loaded(document: updatedDocument, isRefreshing: false)
-                if ToneIROntologyRuntime.documentHasDynamicBindings(updatedDocument) {
-                    Task { @MainActor [weak self] in
-                        guard let self else { return }
-                        await self.ontologyRuntime.resolveBindings(
-                            for: updatedDocument,
-                            activeFilters: self.activeFilterQuery
-                        )
-                    }
-                }
             },
             onActionSucceeded: { [weak self] in
                 guard let self else { return }
-                self.ontologyRuntime.invalidateCache()
                 await self.load()
             },
             onPendingApprovalCreated: onPendingApprovalCreated,
@@ -345,9 +312,7 @@ public struct DynamicToneIRSlotView: View {
 
                     ToneIRDocumentView(
                         document: document,
-                        callbacks: controller.makeCallbacks(),
-                        ontologyRuntime: controller.ontologyRuntime,
-                        autoResolveOntologyBindings: false
+                        callbacks: controller.makeCallbacks()
                     )
                 }
 
@@ -369,8 +334,7 @@ public struct DynamicToneIRSlotView: View {
                 if let embedded = controller.staticEmbeddedFallbackDocument {
                     ToneIRDocumentView(
                         document: embedded,
-                        callbacks: controller.makeCallbacks(),
-                        ontologyRuntime: controller.ontologyRuntime
+                        callbacks: controller.makeCallbacks()
                     )
                 }
             }

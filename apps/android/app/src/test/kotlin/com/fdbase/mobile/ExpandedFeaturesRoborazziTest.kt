@@ -31,12 +31,6 @@ import com.fdbase.mobile.core.model.KbHealthOverview
 import com.fdbase.mobile.core.model.KbProposal
 import com.fdbase.mobile.core.model.KbSearchHit
 import com.fdbase.mobile.core.model.KbTaxonomyTerm
-import com.fdbase.mobile.core.model.OntologyActionParamDef
-import com.fdbase.mobile.core.model.OntologyActionTypeDef
-import com.fdbase.mobile.core.model.OntologyObjectInstance
-import com.fdbase.mobile.core.model.OntologyObjectTypeDef
-import com.fdbase.mobile.core.model.OntologyPropertyDef
-import com.fdbase.mobile.core.model.OntologySchemaSummary
 import com.fdbase.mobile.core.model.ServerProfile
 import com.fdbase.mobile.core.model.SpaceSummary
 import com.fdbase.mobile.core.model.ThemeMode
@@ -65,8 +59,6 @@ import com.fdbase.mobile.feature.hub.HubScreen
 import com.fdbase.mobile.feature.hub.HubUiState
 import com.fdbase.mobile.feature.kb.KbScreen
 import com.fdbase.mobile.feature.kb.KbUiState
-import com.fdbase.mobile.feature.ontology.OntologyScreen
-import com.fdbase.mobile.feature.ontology.OntologyUiState
 import com.fdbase.mobile.feature.settings.SettingsScreen
 import com.fdbase.mobile.feature.settings.SettingsUiState
 import com.fdbase.mobile.feature.spaces.MarkdownPreviewMode
@@ -91,8 +83,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Expanded Roborazzi visual regression suite completing 11/11 feature module coverage
- * (Chat, Spaces, KB, Tables, Calendar, Ontology, VoiceCapture) plus Tablet `w840dp`
+ * Expanded Roborazzi visual regression suite covering vertical feature modules
+ * (Chat, Spaces, KB, Tables, Calendar, VoiceCapture) plus Tablet `w840dp`
  * landscape `ToneNavigationRail` layouts.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -160,14 +152,7 @@ class ExpandedFeaturesRoborazziTest {
             SampleCalendar()
         }
 
-    // --- 6. Ontology (Namespaces + Object List) ---
-    @Test
-    fun ontologyNamespacesAndObjectsLight() =
-        captureScreen(ThemeMode.LIGHT, 1.0f, "feature_ontology_light.png") {
-            SampleOntology()
-        }
-
-    // --- 7. VoiceCapture (Ready + Recording States) ---
+    // --- 6. VoiceCapture (Ready + Recording States) ---
     @Test
     fun voiceCaptureReadyLight() =
         captureScreen(ThemeMode.LIGHT, 1.0f, "feature_voicecapture_ready_light.png") {
@@ -584,91 +569,6 @@ class ExpandedFeaturesRoborazziTest {
             onSelectCalendar = {},
             onSelectEvent = {},
             onDismissEvent = {},
-            onOpenSpace = {},
-        )
-    }
-
-    @Composable
-    private fun SampleOntology() {
-        val schema = OntologySchemaSummary(
-            id = "sch_supply",
-            namespace = "supply_chain",
-            spaceSlug = "ops",
-            schemaVersion = "2.1.0",
-            version = 2,
-            objectTypes = listOf(
-                OntologyObjectTypeDef(
-                    name = "Warehouse",
-                    displayName = "中心仓",
-                    description = "区域冷链与干线仓储节点",
-                    properties = listOf(
-                        OntologyPropertyDef(name = "region", type = "string", required = true),
-                        OntologyPropertyDef(name = "utilization", type = "percent", required = true),
-                    ),
-                ),
-                OntologyObjectTypeDef(
-                    name = "Carrier",
-                    displayName = "承运商",
-                ),
-            ),
-            actionTypes = listOf(
-                OntologyActionTypeDef(
-                    name = "rebalance_stock",
-                    displayName = "触发跨仓调拨",
-                    riskLevel = "l2",
-                    targetObjectType = "Warehouse",
-                    parameters = listOf(
-                        OntologyActionParamDef(name = "target_warehouse", type = "string", required = true),
-                    ),
-                ),
-            ),
-        )
-        OntologyScreen(
-            state = OntologyUiState(
-                spaceSlug = "ops",
-                schemas = persistentListOf(
-                    schema,
-                    OntologySchemaSummary(id = "sch_fin", namespace = "finance", spaceSlug = "ops", schemaVersion = "1.4.0"),
-                ),
-                selectedNamespace = "supply_chain",
-                selectedObjectType = "Warehouse",
-                objects = persistentListOf(
-                    OntologyObjectInstance(
-                        id = "wh_sh_01",
-                        title = "上海青浦冷链中心仓",
-                        namespace = "supply_chain",
-                        objectType = "Warehouse",
-                        uri = "fdb://ontology/ops/supply_chain/Warehouse/wh_sh_01",
-                        properties = mapOf("region" to "华东", "utilization" to "86%", "status" to "正常"),
-                        updatedAt = "2026-12-26T09:00:00Z",
-                    ),
-                    OntologyObjectInstance(
-                        id = "wh_sz_02",
-                        title = "苏州昆山备用中转仓",
-                        namespace = "supply_chain",
-                        objectType = "Warehouse",
-                        uri = "fdb://ontology/ops/supply_chain/Warehouse/wh_sz_02",
-                        properties = mapOf("region" to "华东", "utilization" to "61%", "status" to "待命"),
-                        updatedAt = "2026-12-26T08:45:00Z",
-                    ),
-                ),
-                totalObjects = 2,
-            ),
-            onBack = {},
-            onRefresh = {},
-            onSelectNamespace = {},
-            onSelectObjectType = {},
-            onSearchQueryChanged = {},
-            onInspectObject = {},
-            onCloseInspector = {},
-            onOpenAction = { _, _ -> },
-            onCloseAction = {},
-            onActionParamChanged = { _, _ -> },
-            onDryRunChanged = {},
-            onRequestExecute = {},
-            onConfirmHighRisk = {},
-            onCancelHighRisk = {},
-            onOpenApproval = {},
             onOpenSpace = {},
         )
     }

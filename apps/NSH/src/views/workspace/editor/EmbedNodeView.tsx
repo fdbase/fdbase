@@ -1,7 +1,7 @@
 /**
  * EmbedNodeView (W25 & W26) — Live native embed card for `fdb-embed` code blocks inside documents:
  * - `kind: "table"`: interactive mini table card (switch saved view, quick search/filter, toggle checkbox, open full)
- * - `kind: "file"`: dual-sided File card (toggle between Original Preview & Refinery Structured Summary)
+ * - `kind: "file"`: native File preview card with open-full action
  * - `kind: "calendar"` / `"meeting"`: compact event/meeting card
  * - Graceful lock/disabled fallback card when `pluginEnabled === false` or `unauthorized === true`
  */
@@ -57,9 +57,6 @@ export interface EmbedFileData {
   sizeBytes?: number;
   previewUrl?: string;
   previewText?: string;
-  refinerySummary?: string;
-  refineryBullets?: readonly string[];
-  refineryTags?: readonly string[];
   updatedAt?: string;
 }
 
@@ -103,9 +100,6 @@ export function EmbedNodeView(props: EmbedNodeViewProps): JSX.Element {
   );
   const rowChecks = signal<Record<string, boolean>>({});
   let searchComposing = false;
-
-  // Dual-sided File card state ("preview" | "refinery")
-  const fileSide = signal<"preview" | "refinery">("preview");
 
   effect(() => {
     const incoming = props.tableData?.activeViewId ?? props.spec.view ?? props.tableData?.views?.[0]?.id ?? "";
@@ -373,7 +367,7 @@ export function EmbedNodeView(props: EmbedNodeViewProps): JSX.Element {
           </View>
         </If>
 
-        {/* W26: Dual-Sided File Card (Original Preview <-> Refinery Structured Summary) */}
+        {/* Native File Preview Card */}
         <If when={props.spec.kind === "file"}>
           <View class="flex-col" testID="embed-file-card">
             <View class="px-3.5 py-2.5 border-b border-border flex-row items-center justify-between gap-2 bg-background">
@@ -390,38 +384,6 @@ export function EmbedNodeView(props: EmbedNodeViewProps): JSX.Element {
               </View>
 
               <View class="flex-row items-center gap-1.5 shrink-0">
-                <View class="flex-row items-center bg-tint-group p-0.5 rounded-[7px] gap-0.5">
-                  <Button
-                    testID="embed-file-side-preview"
-                    accessibilityLabel={editorCopy().embedFileOriginal}
-                    selected={fileSide() === "preview"}
-                    style={MOTION.press}
-                    class={`h-6 px-2 rounded-[5px] items-center justify-center ${
-                      fileSide() === "preview"
-                        ? "bg-background border border-border"
-                        : "bg-transparent hover:bg-tint-field"
-                    }`}
-                    onPress={() => fileSide.set("preview")}
-                  >
-                    <Text class="text-xs text-foreground">{editorCopy().embedFileOriginal}</Text>
-                  </Button>
-                  <Button
-                    testID="embed-file-side-refinery"
-                    accessibilityLabel={editorCopy().embedFileRefinery}
-                    selected={fileSide() === "refinery"}
-                    style={MOTION.press}
-                    class={`h-6 px-2 rounded-[5px] items-center justify-center flex-row gap-1 ${
-                      fileSide() === "refinery"
-                        ? "bg-background border border-border"
-                        : "bg-transparent hover:bg-tint-field"
-                    }`}
-                    onPress={() => fileSide.set("refinery")}
-                  >
-                    <ToneIcon name="sparkles" size={11} class="tint-ink-secondary" />
-                    <Text class="text-xs text-foreground">{editorCopy().embedFileRefinery}</Text>
-                  </Button>
-                </View>
-
                 <If when={Boolean(props.onOpenFull)}>
                   <Button
                     testID="embed-open-full"
@@ -436,88 +398,40 @@ export function EmbedNodeView(props: EmbedNodeViewProps): JSX.Element {
               </View>
             </View>
 
-            {/* Side 1: Original Preview */}
-            <If when={fileSide() === "preview"}>
-              <View class="p-3.5 bg-background flex-col gap-2" testID="embed-file-preview-pane">
-                <If
-                  when={
-                    Boolean(props.fileData?.previewUrl) &&
-                    isImageMime(props.fileData?.mimeType, props.fileData?.name)
-                  }
-                >
-                  <Image
-                    src={props.fileData?.previewUrl ?? ""}
-                    style={{ height: 160 }}
-                    class="w-full rounded-[8px] object-contain bg-surface border border-border"
-                  />
-                </If>
-                <If
-                  when={Boolean(props.fileData?.previewText)}
-                  else={
-                    <If
-                      when={
-                        !(
-                          Boolean(props.fileData?.previewUrl) &&
-                          isImageMime(props.fileData?.mimeType, props.fileData?.name)
-                        )
-                      }
-                    >
-                      <Text class="text-xs text-ink-tertiary">
-                        {editorCopy().embedFileNoPreview}
-                      </Text>
-                    </If>
-                  }
-                >
-                  <Text class="text-xs text-ink-secondary">{props.fileData?.previewText ?? ""}</Text>
-                </If>
-              </View>
-            </If>
-
-            {/* Side 2: Refinery Structured Summary */}
-            <If when={fileSide() === "refinery"}>
-              <View class="p-3.5 bg-background flex-col gap-2" testID="embed-file-refinery-pane">
-                <If
-                  when={
-                    Boolean(props.fileData?.refinerySummary) ||
-                    (props.fileData?.refineryBullets?.length ?? 0) > 0
-                  }
-                  else={
+            {/* Original Preview */}
+            <View class="p-3.5 bg-background flex-col gap-2" testID="embed-file-preview-pane">
+              <If
+                when={
+                  Boolean(props.fileData?.previewUrl) &&
+                  isImageMime(props.fileData?.mimeType, props.fileData?.name)
+                }
+              >
+                <Image
+                  src={props.fileData?.previewUrl ?? ""}
+                  style={{ height: 160 }}
+                  class="w-full rounded-[8px] object-contain bg-surface border border-border"
+                />
+              </If>
+              <If
+                when={Boolean(props.fileData?.previewText)}
+                else={
+                  <If
+                    when={
+                      !(
+                        Boolean(props.fileData?.previewUrl) &&
+                        isImageMime(props.fileData?.mimeType, props.fileData?.name)
+                      )
+                    }
+                  >
                     <Text class="text-xs text-ink-tertiary">
-                      {editorCopy().embedFileNoSummary}
-                    </Text>
-                  }
-                >
-                  <If when={Boolean(props.fileData?.refinerySummary)}>
-                    <Text class="text-sm text-foreground">
-                      {props.fileData?.refinerySummary ?? ""}
+                      {editorCopy().embedFileNoPreview}
                     </Text>
                   </If>
-                  <If when={(props.fileData?.refineryBullets?.length ?? 0) > 0}>
-                    <View class="flex-col gap-1 pl-1">
-                      <Each of={props.fileData?.refineryBullets ?? []} key={(b, i) => `${i}-${b}`}>
-                        {(bullet) => (
-                          <View class="flex-row items-start gap-1.5">
-                            <ToneIcon name="chevron-right" size={12} class="tint-ink-tertiary mt-0.5" />
-                            <Text class="text-xs text-ink-secondary flex-1">{bullet()}</Text>
-                          </View>
-                        )}
-                      </Each>
-                    </View>
-                  </If>
-                  <If when={(props.fileData?.refineryTags?.length ?? 0) > 0}>
-                    <View class="flex-row flex-wrap gap-1 pt-1">
-                      <Each of={props.fileData?.refineryTags ?? []} key={(tag) => tag}>
-                        {(tag) => (
-                          <View class="px-2 py-0.5 rounded-[5px] bg-tint-field">
-                            <Text class="text-xs text-ink-secondary">{tag()}</Text>
-                          </View>
-                        )}
-                      </Each>
-                    </View>
-                  </If>
-                </If>
-              </View>
-            </If>
+                }
+              >
+                <Text class="text-xs text-ink-secondary">{props.fileData?.previewText ?? ""}</Text>
+              </If>
+            </View>
           </View>
         </If>
 

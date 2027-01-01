@@ -172,7 +172,7 @@ describe("botsData presets, harnesses, RBAC, Cron & SopGraph", () => {
         id: "b-1",
         org_id: "org-1",
         bot_id: "bot-dev",
-        plugin_id: "core.kb",
+        plugin_id: "core.workspace",
         plugin_driver: "core",
         allowed_capabilities: ["read"],
         required_role: "member",
@@ -183,13 +183,13 @@ describe("botsData presets, harnesses, RBAC, Cron & SopGraph", () => {
       },
     ];
     const allowed = computeAllowedToolsForBindings(bindings);
-    expect(allowed).toContain("core.kb.search");
+    expect(allowed).toContain("core.workspace.search");
     expect(allowed).not.toContain("core.tables.write");
 
     // 1. Valid DAG
     const validDoc: SopGraphDoc = {
       nodes: [
-        { step: 1, title: "检索文档", tool: "core.kb.search" },
+        { step: 1, title: "检索文档", tool: "core.workspace.search" },
         { step: 2, title: "生成摘要" },
       ],
       wires: [{ from_step: 1, to_step: 2, flow_role: "sequence" }],
@@ -273,7 +273,7 @@ describe("botsRealtimeState reducers, GC, merge, guard & buckets", () => {
         thread_id: "th-1",
         bot_id: "bot-a",
         bot_slug: "alpha",
-        tool_name: "core.kb.search",
+        tool_name: "core.workspace.search",
         summary: "Alpha searching KB",
         status: "running",
       },
@@ -295,7 +295,7 @@ describe("botsRealtimeState reducers, GC, merge, guard & buckets", () => {
 
     expect(drafts[draftKey("th-1", "bot-a")].steps.length).toBe(1);
     expect(drafts[draftKey("th-1", "bot-a")].steps[0].toolName).toBe(
-      "core.kb.search",
+      "core.workspace.search",
     );
     expect(drafts[draftKey("th-1", "bot-b")].steps.length).toBe(1);
     expect(drafts[draftKey("th-1", "bot-b")].steps[0].toolName).toBe(
@@ -440,7 +440,7 @@ describe("botsRichHelpers message parsing, quotes & date dividers", () => {
       "```tool_trace",
       JSON.stringify([
         {
-          tool_name: "core.kb.search",
+          tool_name: "core.workspace.search",
           summary: "检索发布规范",
           status: "completed",
           args: { query: "release" },

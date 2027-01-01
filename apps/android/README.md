@@ -52,7 +52,7 @@ Sibling native mobile client: **[`fdbase/ios`](https://github.com/fdbase/ios)** 
 ├── benchmark/                           # Macrobenchmark suite (com.android.test) enforcing TTID < 400ms & < 1% frame jank budgets
 ├── build-logic/                         # Gradle Convention Plugins (fdbase.android.*, fdbase.kotlin.jvm)
 ├── core/                                # 9 core modules: model, common, tone, toneir, security, network, database, diagnostics, voicecapture
-├── feature/                             # 11 vertical features: onboarding, hub, chat, approvals, spaces, settings, voicecapture, kb, tables, calendar, ontology
+├── feature/                             # 11 vertical features: onboarding, hub, chat, approvals, spaces, settings, voicecapture, kb, tables, calendar, memory
 ├── gradle/                              # Gradle wrapper & libs.versions.toml version catalog
 ├── contracts/
 │   ├── tone-tokens.json                 # Tone UI v1.3 semantic token SSOT (synced from fdbase/fdbase)

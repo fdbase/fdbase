@@ -124,7 +124,6 @@ export function dispatchWidgetAction(
       navigate("pages", id ? { pageId: id } : {});
       break;
     case "tables":
-    case "projects":
       navigate("tables", id ? { tableId: id } : {});
       break;
     case "files":

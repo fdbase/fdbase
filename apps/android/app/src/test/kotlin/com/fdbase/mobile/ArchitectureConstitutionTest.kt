@@ -229,7 +229,7 @@ class ArchitectureConstitutionTest {
             ":feature:kb",
             ":feature:tables",
             ":feature:calendar",
-            ":feature:ontology",
+            ":feature:memory",
             ":baselineprofile",
             ":benchmark",
         )
@@ -330,7 +330,6 @@ class ArchitectureConstitutionTest {
             "feature/kb/src/main/kotlin/com/fdbase/mobile/feature/kb/KbViewModel.kt",
             "feature/tables/src/main/kotlin/com/fdbase/mobile/feature/tables/TablesViewModel.kt",
             "feature/calendar/src/main/kotlin/com/fdbase/mobile/feature/calendar/CalendarViewModel.kt",
-            "feature/ontology/src/main/kotlin/com/fdbase/mobile/feature/ontology/OntologyViewModel.kt",
         )
         for (vmPath in featureViewModels) {
             val file = File(androidRoot, vmPath)
@@ -348,7 +347,7 @@ class ArchitectureConstitutionTest {
         assertTrue(manifest.contains("""android:allowBackup="false""""), "allowBackup must be false")
         assertTrue(manifest.contains("""android:windowSoftInputMode="adjustResize""""), "adjustResize is required for IME")
         assertTrue(manifest.contains("""android:enableOnBackInvokedCallback="true""""), "Predictive Back must be enabled")
-        for (host in listOf("kb", "tables", "calendar", "ontology")) {
+        for (host in listOf("kb", "tables", "calendar")) {
             assertTrue(
                 manifest.contains("""android:scheme="fdb" android:host="$host""""),
                 "AndroidManifest.xml must declare fdb://$host deep link host",

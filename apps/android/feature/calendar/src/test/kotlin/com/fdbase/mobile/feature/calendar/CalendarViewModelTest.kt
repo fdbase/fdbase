@@ -11,10 +11,6 @@ import com.fdbase.mobile.core.model.KbProposalDecisionResult
 import com.fdbase.mobile.core.model.KbProposalListResult
 import com.fdbase.mobile.core.model.KbSearchHit
 import com.fdbase.mobile.core.model.KbTaxonomyTerm
-import com.fdbase.mobile.core.model.OntologyActionOutcome
-import com.fdbase.mobile.core.model.OntologyObjectInstance
-import com.fdbase.mobile.core.model.OntologyObjectQueryResult
-import com.fdbase.mobile.core.model.OntologySchemaSummary
 import com.fdbase.mobile.core.model.WorkspaceCalendarEvent
 import com.fdbase.mobile.core.model.WorkspaceCalendarInfo
 import com.fdbase.mobile.core.model.WorkspaceTableDetail
@@ -313,17 +309,5 @@ private class FakeCalendarApiClient(
         error("unused")
 
     override suspend fun queryTableRecords(endpoint: ServerEndpoint, tableId: String, search: String?, limit: Int, offset: Int): AppResult<WorkspaceTableRecordQueryResult> =
-        error("unused")
-
-    override suspend fun listOntologySchemas(endpoint: ServerEndpoint, spaceSlug: String): AppResult<List<OntologySchemaSummary>> =
-        error("unused")
-
-    override suspend fun queryOntologyObjects(endpoint: ServerEndpoint, spaceSlug: String, namespace: String, objectType: String, limit: Int, offset: Int): AppResult<OntologyObjectQueryResult> =
-        error("unused")
-
-    override suspend fun getOntologyObject(endpoint: ServerEndpoint, spaceSlug: String, namespace: String, objectType: String, objectId: String): AppResult<OntologyObjectInstance> =
-        error("unused")
-
-    override suspend fun executeOntologyAction(endpoint: ServerEndpoint, spaceSlug: String, namespace: String, actionType: String, parameters: Map<String, String>, dryRun: Boolean, idempotencyKey: String?): AppResult<OntologyActionOutcome> =
         error("unused")
 }

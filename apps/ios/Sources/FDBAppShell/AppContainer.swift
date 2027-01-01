@@ -383,9 +383,6 @@ struct ShellBootstrapDeduplicatingAPIClient: FDBAPIClientProtocol, Sendable {
     func fetchToneIRDocument(endpoint: ServerEndpoint, toneIREndpointPath: String, expectedExtensionID: String?) async throws -> Data {
         try await underlying.fetchToneIRDocument(endpoint: endpoint, toneIREndpointPath: toneIREndpointPath, expectedExtensionID: expectedExtensionID)
     }
-    func executeOntologyAction(endpoint: ServerEndpoint, spaceSlug: String, namespace: String, actionType: String, request: OntologyActionExecuteRequest) async throws -> OntologyActionExecuteResponse {
-        try await underlying.executeOntologyAction(endpoint: endpoint, spaceSlug: spaceSlug, namespace: namespace, actionType: actionType, request: request)
-    }
     func invokeExtensionRoute(endpoint: ServerEndpoint, slug: String, path: String, method: String, queryItems: [URLQueryItem], bodyData: Data?, idempotencyKey: String?, extraHeaders: [String: String]) async throws -> Data {
         try await underlying.invokeExtensionRoute(endpoint: endpoint, slug: slug, path: path, method: method, queryItems: queryItems, bodyData: bodyData, idempotencyKey: idempotencyKey, extraHeaders: extraHeaders)
     }
@@ -418,24 +415,6 @@ struct ShellBootstrapDeduplicatingAPIClient: FDBAPIClientProtocol, Sendable {
     }
     func findCalendarSlots(endpoint: ServerEndpoint, request: CalendarFindSlotsRequest) async throws -> CalendarFindSlotsResult {
         try await underlying.findCalendarSlots(endpoint: endpoint, request: request)
-    }
-    func listOntologySchemas(endpoint: ServerEndpoint, spaceSlug: String) async throws -> [OntologySchemaRecord] {
-        try await underlying.listOntologySchemas(endpoint: endpoint, spaceSlug: spaceSlug)
-    }
-    func queryOntologyObjects(endpoint: ServerEndpoint, spaceSlug: String, namespace: String, objectType: String, request: OntologyQueryObjectsRequest) async throws -> OntologyQueryObjectsResult {
-        try await underlying.queryOntologyObjects(endpoint: endpoint, spaceSlug: spaceSlug, namespace: namespace, objectType: objectType, request: request)
-    }
-    func fetchOntologyObject(endpoint: ServerEndpoint, spaceSlug: String, namespace: String, objectType: String, objectID: String) async throws -> OntologyObjectInstance {
-        try await underlying.fetchOntologyObject(endpoint: endpoint, spaceSlug: spaceSlug, namespace: namespace, objectType: objectType, objectID: objectID)
-    }
-    func traverseOntologyLinks(endpoint: ServerEndpoint, spaceSlug: String, namespace: String, linkType: String, request: OntologyTraverseLinksRequest) async throws -> OntologyTraverseLinksResult {
-        try await underlying.traverseOntologyLinks(endpoint: endpoint, spaceSlug: spaceSlug, namespace: namespace, linkType: linkType, request: request)
-    }
-    func listOntologyActionExecutions(endpoint: ServerEndpoint, spaceSlug: String, namespace: String?, limit: Int?) async throws -> [OntologyActionExecutionRecord] {
-        try await underlying.listOntologyActionExecutions(endpoint: endpoint, spaceSlug: spaceSlug, namespace: namespace, limit: limit)
-    }
-    func batchQueryOntologyObjects(endpoint: ServerEndpoint, request: OntologyBatchQueryRequest) async throws -> OntologyBatchQueryResult {
-        try await underlying.batchQueryOntologyObjects(endpoint: endpoint, request: request)
     }
     func listBots(endpoint: ServerEndpoint, spaceID: String) async throws -> [BotSummary] {
         try await underlying.listBots(endpoint: endpoint, spaceID: spaceID)

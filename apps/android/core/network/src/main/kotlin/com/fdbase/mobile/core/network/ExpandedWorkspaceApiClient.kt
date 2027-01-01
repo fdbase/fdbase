@@ -7,10 +7,6 @@ import com.fdbase.mobile.core.model.KbProposalDecisionResult
 import com.fdbase.mobile.core.model.KbProposalListResult
 import com.fdbase.mobile.core.model.KbSearchHit
 import com.fdbase.mobile.core.model.KbTaxonomyTerm
-import com.fdbase.mobile.core.model.OntologyActionOutcome
-import com.fdbase.mobile.core.model.OntologyObjectInstance
-import com.fdbase.mobile.core.model.OntologyObjectQueryResult
-import com.fdbase.mobile.core.model.OntologySchemaSummary
 import com.fdbase.mobile.core.model.WorkspaceCalendarEvent
 import com.fdbase.mobile.core.model.WorkspaceCalendarInfo
 import com.fdbase.mobile.core.model.WorkspaceTableDetail
@@ -18,8 +14,8 @@ import com.fdbase.mobile.core.model.WorkspaceTableRecordQueryResult
 import com.fdbase.mobile.core.model.WorkspaceTableSummary
 
 /**
- * Typed REST client contract for the 4 expanded workspace domains:
- * Knowledge Base (KB), Multi-dimensional Tables, Workspace Calendar & Free-Busy, and Ontology.
+ * Typed REST client contract for the 3 expanded workspace domains:
+ * Knowledge Base (KB), Multi-dimensional Tables, and Workspace Calendar & Free-Busy.
  */
 interface ExpandedWorkspaceApiClient {
 
@@ -100,40 +96,6 @@ interface ExpandedWorkspaceApiClient {
         endIso: String,
         timezone: String = "UTC",
     ): AppResult<CalendarFreeBusyResult>
-
-    // --- Ontology (/api/v1/ontology/spaces/{slug}/*) ---
-
-    suspend fun listOntologySchemas(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-    ): AppResult<List<OntologySchemaSummary>>
-
-    suspend fun queryOntologyObjects(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-        namespace: String,
-        objectType: String,
-        limit: Int = 50,
-        offset: Int = 0,
-    ): AppResult<OntologyObjectQueryResult>
-
-    suspend fun getOntologyObject(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-        namespace: String,
-        objectType: String,
-        objectId: String,
-    ): AppResult<OntologyObjectInstance>
-
-    suspend fun executeOntologyAction(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-        namespace: String,
-        actionType: String,
-        parameters: Map<String, String> = emptyMap(),
-        dryRun: Boolean = false,
-        idempotencyKey: String? = null,
-    ): AppResult<OntologyActionOutcome>
 
     companion object {
         const val CALENDAR_PLUGIN_SLUG = "workspace-calendar"

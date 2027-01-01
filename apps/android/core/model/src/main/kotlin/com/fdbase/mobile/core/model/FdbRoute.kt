@@ -56,12 +56,6 @@ sealed interface FdbRoute {
     ) : FdbRoute
 
     @Serializable
-    data class Ontology(
-        val spaceSlug: String,
-        val namespace: String? = null,
-    ) : FdbRoute
-
-    @Serializable
     data class Memory(
         val spaceSlug: String,
     ) : FdbRoute
@@ -160,10 +154,6 @@ object FdbDeepLinkParser {
             "calendar" -> {
                 if (segments.size > 1) return null
                 FdbRoute.Calendar(spaceSlug = segments.firstOrNull())
-            }
-            "ontology" -> {
-                if (segments.isEmpty() || segments.size > 2) return null
-                FdbRoute.Ontology(spaceSlug = segments[0], namespace = segments.getOrNull(1))
             }
             "memory" -> {
                 if (segments.size != 1) return null

@@ -401,8 +401,7 @@ class OkHttpCaptureSessionSyncClientTest {
                           "rel_path": ".meetings/capture-sessions/cs_01/seg_00001.wav",
                           "name": "seg_00001.wav",
                           "size_bytes": 10,
-                          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                          "refinery_status": "skipped"
+                          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
                         }
                     """.trimIndent(),
                 ),

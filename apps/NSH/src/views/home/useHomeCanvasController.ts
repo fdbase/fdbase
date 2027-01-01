@@ -175,13 +175,6 @@ export function dispatchHomeWidgetUri(uri: string): void {
         severity: "neutral",
       });
       return;
-    case "projects":
-      navigate("tables", id ? { tableId: id } : {});
-      pushToast({
-        title: isZhLocale() ? "已打开项目多维表视图" : "Opened project tables view",
-        severity: "neutral",
-      });
-      return;
     default:
       pushToast({
         title: isZhLocale()

@@ -234,7 +234,6 @@ private struct ChatContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.colors.bg.color(for: colorScheme))
         .toneInteractivePopEnabled()
-        .toneIROntologyRuntime(viewModel.ontologyRuntime)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !viewModel.isChatPluginUnavailable {
                 composerBar

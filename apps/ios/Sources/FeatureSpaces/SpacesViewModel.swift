@@ -112,7 +112,6 @@ public final class SpacesViewModel {
     public var isShowingOfflineSearchResults: Bool = false
     public var error: HumanError?
 
-    public let ontologyRuntime: ToneIROntologyRuntime
     public let toneIRActionSession: ToneIRActionSession
 
     private let endpoint: ServerEndpoint
@@ -136,8 +135,7 @@ public final class SpacesViewModel {
         onOpenExternalURL: (@MainActor (String) -> Void)? = nil,
         onSessionExpired: (@MainActor () -> Void)? = nil,
         onOpenDeepLink: (@MainActor (String) -> Void)? = nil,
-        offlineSearch: (@MainActor (String) async -> [SpaceSearchHit])? = nil,
-        ontologyRuntime: ToneIROntologyRuntime? = nil
+        offlineSearch: (@MainActor (String) async -> [SpaceSearchHit])? = nil
     ) {
         self.endpoint = endpoint
         self.apiClient = apiClient
@@ -146,15 +144,9 @@ public final class SpacesViewModel {
         self.onSessionExpired = onSessionExpired
         self.onOpenDeepLink = onOpenDeepLink
         self.offlineSearch = offlineSearch
-        let resolvedRuntime = ontologyRuntime ?? ToneIROntologyRuntime(
-            endpoint: endpoint,
-            apiClient: apiClient
-        )
-        self.ontologyRuntime = resolvedRuntime
         self.toneIRActionSession = ToneIRActionSession(
             endpoint: endpoint,
-            apiClient: apiClient,
-            ontologyRuntime: resolvedRuntime
+            apiClient: apiClient
         )
     }
 

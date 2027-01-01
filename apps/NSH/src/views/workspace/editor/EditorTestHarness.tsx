@@ -242,7 +242,7 @@ function EditorTestHarness() {
               onEnablePlugin={(pluginId) => lastEvent.set(`enable-plugin:${pluginId}`)}
             />
 
-            {/* W26: Dual-Sided File Embed Card */}
+            {/* Native File Embed Card */}
             <EmbedNodeView
               spec={fileSpec}
               fileData={{
@@ -250,9 +250,6 @@ function EditorTestHarness() {
                 mimeType: "application/pdf",
                 sizeBytes: 245760,
                 previewText: "原文第一页：Q2 聚焦知识工作区打磨。",
-                refinerySummary: "Refinery 摘要：三大目标已确认并排期。",
-                refineryBullets: ["完成 W1-W10 零毛刺交付", "落地文表互嵌卡片"],
-                refineryTags: ["Q2", "评审"],
               }}
               onOpenFull={(spec) => lastEvent.set(`embed-open:${spec.id}`)}
             />

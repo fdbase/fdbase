@@ -885,7 +885,7 @@ struct URLSessionFDBAPIClientTests {
 
         // Cross-plugin and absolute URL MUST throw before touching the network
         let blockedPaths = [
-            "/api/v1/ext/routes/workspace-projects/mobile/summary",
+            "/api/v1/ext/routes/workspace-meetings/mobile/summary",
             "https://evil.example/api/v1/ext/routes/workspace-calendar/mobile/summary",
             "//evil.example/api/v1/ext/routes/workspace-calendar/mobile/summary",
             "/api/v1/ext/routes/workspace-calendar/../secret/summary",
@@ -903,66 +903,6 @@ struct URLSessionFDBAPIClientTests {
             }
         }
         #expect(captured.withLock { $0.count } == 1)
-    }
-
-    @Test("executeOntologyAction calls canonical host execute endpoint and decodes both 200 OK and 202 Accepted HITL responses")
-    func executeOntologyActionWireParityAndHITL() async throws {
-        let captured = OSAllocatedUnfairLock<[CapturedHTTPRequest]>(initialState: [])
-        let h = Self.makeHarness { req in
-            captured.withLock { $0.append(req) }
-            if req.url.path.hasSuffix("/approve_discount/execute") {
-                return StubHTTPResponse(
-                    statusCode: 202,
-                    headers: ["Content-Type": "application/json"],
-                    json: """
-                    {
-                      "execution_id": "exec_202",
-                      "action_uri": "action://crm/approve_discount",
-                      "namespace": "crm",
-                      "action_type": "approve_discount",
-                      "status": "pending_approval",
-                      "requires_approval": true,
-                      "approval_id": "apv_9001"
-                    }
-                    """
-                )
-            }
-            return StubHTTPResponse(
-                statusCode: 200,
-                headers: ["Content-Type": "application/json"],
-                json: #"{"execution_id":"exec_200","status":"succeeded"}"#
-            )
-        }
-        defer { StubURLProtocol.unregister(host: h.host) }
-
-        try await h.vault.saveBearerToken("fdb_tok_ont", for: h.endpoint.serverID)
-
-        let hitlResp = try await h.client.executeOntologyAction(
-            endpoint: h.endpoint,
-            spaceSlug: "sales",
-            namespace: "crm",
-            actionType: "approve_discount",
-            request: OntologyActionExecuteRequest(parameters: ["deal_id": .string("d_1")])
-        )
-        #expect(hitlResp.isPendingApproval == true)
-        #expect(hitlResp.approvalID == "apv_9001")
-        #expect(hitlResp.executionID == "exec_202")
-
-        let okResp = try await h.client.executeOntologyAction(
-            endpoint: h.endpoint,
-            spaceSlug: "sales",
-            namespace: "crm",
-            actionType: "sync_notes",
-            request: OntologyActionExecuteRequest(parameters: ["note": .string("done")])
-        )
-        #expect(okResp.isPendingApproval == false)
-        #expect(okResp.status == "succeeded")
-
-        let reqs = captured.withLock { $0 }
-        #expect(reqs.count == 2)
-        #expect(reqs[0].method == "POST")
-        #expect(reqs[0].url.path == "/api/v1/ontology/action-types/approve_discount/execute")
-        #expect(reqs[0].header("Authorization") == "Bearer fdb_tok_ont")
     }
 
     @Test("All path-interpolated endpoints enforce validateSinglePathSegment with 0 network requests")
@@ -1173,7 +1113,7 @@ struct URLSessionFDBAPIClientTests {
         }
     }
 
-    @Test("Tables, Ontology, KB Governance & workspace-calendar routes match live fdbased / workspace-suite wire contracts")
+    @Test("Tables, KB Governance & workspace-calendar routes match live fdbased / workspace-suite wire contracts")
     func expandedWorkspaceWireParity() async throws {
         let captured = OSAllocatedUnfairLock<[CapturedHTTPRequest]>(initialState: [])
         let h = Self.makeHarness { req in
@@ -1219,31 +1159,6 @@ struct URLSessionFDBAPIClientTests {
                     statusCode: 200,
                     json: #"{"start":"2026-12-26T00:00:00Z","end":"2026-12-27T00:00:00Z","timezone":"Asia/Shanghai","calendars":{"cal_1":[{"start_utc":"2026-12-26T02:00:00Z","end_utc":"2026-12-26T03:00:00Z"}]},"merged_busy":[{"start_utc":"2026-12-26T02:00:00Z","end_utc":"2026-12-26T03:00:00Z"}]}"#
                 )
-            case ("GET", "/api/v1/ontology/object-types"):
-                return StubHTTPResponse(
-                    statusCode: 200,
-                    json: #"{"items":[{"id":"sch_1","namespace":"procurement","version":1,"status":"active","effective_schema":{"namespace":"procurement","objectTypes":[{"id":"purchase_order","displayName":{"zh-CN":"采购订单"}}]}}]}"#
-                )
-            case ("POST", "/api/v1/ontology/objects/query"):
-                return StubHTTPResponse(
-                    statusCode: 200,
-                    json: #"{"namespace":"procurement","object_type":"purchase_order","items":[{"id":"po_1","namespace":"procurement","object_type":"purchase_order","title":"PO-001","properties":{"amount":5000}}],"total":1,"has_more":false}"#
-                )
-            case ("GET", "/api/v1/ontology/objects/po_1"):
-                return StubHTTPResponse(
-                    statusCode: 200,
-                    json: #"{"id":"po_1","namespace":"procurement","object_type":"purchase_order","title":"PO-001","properties":{"amount":5000}}"#
-                )
-            case ("GET", "/api/v1/ontology/links"):
-                return StubHTTPResponse(
-                    statusCode: 200,
-                    json: #"{"namespace":"procurement","link_path":["order_to_supplier"],"from_object_type":"purchase_order","to_object_type":"supplier","items":[{"id":"sup_1","namespace":"procurement","object_type":"supplier","title":"华东制造"}],"edges":[{"link_type":"order_to_supplier","from_id":"po_1","from_uri":"","to_id":"sup_1","to_uri":""}]}"#
-                )
-            case ("GET", "/api/v1/ontology/action-runs"):
-                return StubHTTPResponse(
-                    statusCode: 200,
-                    json: #"{"items":[{"id":"ex_1","namespace":"procurement","action_type":"approve_order","status":"succeeded"}]}"#
-                )
             case ("GET", "/api/v1/kb/documents/arch.md"):
                 return StubHTTPResponse(
                     statusCode: 200,
@@ -1278,18 +1193,6 @@ struct URLSessionFDBAPIClientTests {
         let slots = try await h.client.findCalendarSlots(endpoint: h.endpoint, request: CalendarFindSlotsRequest(calendarIDs: ["cal_1"], start: "2026-12-26T00:00:00Z", end: "2026-12-27T00:00:00Z"))
         #expect(slots.durationMinutes == 30)
 
-        // Ontology
-        let schemas = try await h.client.listOntologySchemas(endpoint: h.endpoint, spaceSlug: "supply")
-        #expect(schemas.first?.namespace == "procurement")
-        let objs = try await h.client.queryOntologyObjects(endpoint: h.endpoint, spaceSlug: "supply", namespace: "procurement", objectType: "purchase_order", request: OntologyQueryObjectsRequest())
-        #expect(objs.items.first?.id == "po_1")
-        let detail = try await h.client.fetchOntologyObject(endpoint: h.endpoint, spaceSlug: "supply", namespace: "procurement", objectType: "purchase_order", objectID: "po_1")
-        #expect(detail.title == "PO-001")
-        let links = try await h.client.traverseOntologyLinks(endpoint: h.endpoint, spaceSlug: "supply", namespace: "procurement", linkType: "order_to_supplier", request: OntologyTraverseLinksRequest(fromIDs: ["po_1"]))
-        #expect(links.items.first?.title == "华东制造")
-        let execs = try await h.client.listOntologyActionExecutions(endpoint: h.endpoint, spaceSlug: "supply", namespace: "procurement", limit: 10)
-        #expect(execs.first?.status == "succeeded")
-
         // KB Governance
         let gov = try await h.client.fetchFileGovernance(endpoint: h.endpoint, spaceSlug: "eng", path: "docs/arch.md")
         #expect(gov?.status == "published")
@@ -1315,97 +1218,6 @@ struct URLSessionFDBAPIClientTests {
         }
     }
 
-    @Test("batchQueryOntologyObjects fans out to POST /api/v1/ontology/objects/query, decodes partial errors, and enforces 1...32 bounds")
-    func batchQueryOntologyObjectsWireParityAndValidation() async throws {
-        let captured = OSAllocatedUnfairLock<[CapturedHTTPRequest]>(initialState: [])
-        let h = Self.makeHarness { req in
-            captured.withLock { $0.append(req) }
-            guard req.method == "POST", req.url.path == "/api/v1/ontology/objects/query" else {
-                return StubHTTPResponse(statusCode: 404)
-            }
-            if req.bodyString.contains("\"object_type_api_name\":\"purchase_order\"") {
-                return StubHTTPResponse(
-                    statusCode: 200,
-                    headers: ["Content-Type": "application/json"],
-                    json: """
-                    {
-                      "ontology_uri": "ontology://supply/procurement/purchase_order",
-                      "namespace": "procurement",
-                      "object_type": "purchase_order",
-                      "items": [
-                        {
-                          "id": "po_1",
-                          "namespace": "procurement",
-                          "object_type": "purchase_order",
-                          "title": "PO-001",
-                          "properties": {"amount": 12500, "status": "open"}
-                        }
-                      ],
-                      "total": 42,
-                      "has_more": true
-                    }
-                    """
-                )
-            }
-            return StubHTTPResponse(statusCode: 404, json: #"{"detail":"object_type not found"}"#)
-        }
-        defer { StubURLProtocol.unregister(host: h.host) }
-        try await h.vault.saveBearerToken("fdb_tok_batch", for: h.endpoint.serverID)
-
-        // 1. Validated batch request fans out to native /api/v1/ontology/objects/query and captures partial errors
-        let req = OntologyBatchQueryRequest(
-            spaceSlug: "supply",
-            queries: [
-                OntologyBatchQueryItem(
-                    key: "kpi_orders",
-                    spaceSlug: "supply",
-                    namespace: "procurement",
-                    objectType: "purchase_order",
-                    limit: 1
-                ),
-                OntologyBatchQueryItem(
-                    key: "kpi_missing",
-                    spaceSlug: "supply",
-                    namespace: "procurement",
-                    objectType: "unknown_type",
-                    limit: 1
-                ),
-            ]
-        )
-
-        let batch = try await h.client.batchQueryOntologyObjects(endpoint: h.endpoint, request: req)
-        #expect(batch.results.count == 2)
-        #expect(batch.results[0].key == "kpi_orders")
-        #expect(batch.results[0].result?.total == 42)
-        #expect(batch.results[1].key == "kpi_missing")
-        #expect(batch.results[1].error != nil)
-
-        let sent = captured.withLock { $0 }
-        #expect(sent.count == 2)
-        #expect(sent[0].method == "POST")
-        #expect(sent[0].url.path == "/api/v1/ontology/objects/query")
-        #expect(sent[0].header("Authorization") == "Bearer fdb_tok_batch")
-        #expect(sent[0].bodyString.contains("\"object_type_api_name\":\"purchase_order\""))
-
-        // 2. Empty and >32 queries are rejected client-side without touching network
-        await #expect(throws: FDBAppError.self) {
-            _ = try await h.client.batchQueryOntologyObjects(
-                endpoint: h.endpoint,
-                request: OntologyBatchQueryRequest(queries: [])
-            )
-        }
-        let oversized = (0..<33).map { idx in
-            OntologyBatchQueryItem(key: "q_\(idx)", namespace: "procurement", objectType: "purchase_order")
-        }
-        await #expect(throws: FDBAppError.self) {
-            _ = try await h.client.batchQueryOntologyObjects(
-                endpoint: h.endpoint,
-                request: OntologyBatchQueryRequest(queries: oversized)
-            )
-        }
-        #expect(captured.withLock { $0.count } == 2)
-    }
-
     @Test("fdbase native /api/v1/kb/*, /api/v1/conversations*, and /api/v1/capabilities dynamic plugin gating")
     func rustNativeKBConversationsAndCapabilitiesGating() async throws {
         let captured = OSAllocatedUnfairLock<[CapturedHTTPRequest]>(initialState: [])
@@ -1425,7 +1237,7 @@ struct URLSessionFDBAPIClientTests {
                         "ios": "0.2.0",
                         "android": "0.2.0"
                       },
-                      "enabled_plugins": ["core.chat", "core.kb", "core.tables"],
+                      "enabled_plugins": ["core.chat", "core.workspace", "core.tables"],
                       "features": ["native_rust", "post_sse", "events_stream"]
                     }
                     """
@@ -1509,10 +1321,10 @@ struct URLSessionFDBAPIClientTests {
         #expect(caps.minMobileVersion == "0.2.0")
         #expect(caps.isPluginEnabled("core.chat") == true)
         #expect(caps.isPluginEnabled("workspace-hub-chat") == true)
-        #expect(caps.isPluginEnabled("core.kb") == true)
+        #expect(caps.isPluginEnabled("core.workspace") == true)
         #expect(caps.isPluginEnabled("core.calendar") == false)
         #expect(VersionSkewEvaluator.evaluate(clientVersion: "0.1.0", capabilities: caps) == .warn(clientVersion: "0.1.0", recommendedMinVersion: "0.2.0"))
-        #expect(try await h.client.isPluginEnabled("core.kb", endpoint: h.endpoint, spaceID: "sp_1") == true)
+        #expect(try await h.client.isPluginEnabled("core.workspace", endpoint: h.endpoint, spaceID: "sp_1") == true)
         #expect(try await h.client.isPluginEnabled("core.meetings", endpoint: h.endpoint, spaceID: "sp_1") == false)
 
         // 2. Native /api/v1/kb/* CRUD + search + bounded download

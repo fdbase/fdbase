@@ -186,43 +186,6 @@ class OpenApiWireParityContractTest {
         )
 
         assertStrictKeys(
-            label = "ExecuteActionHTTPInputBody",
-            encoded = json.encodeToString(
-                ExecuteOntologyActionRequest.serializer(),
-                ExecuteOntologyActionRequest(
-                    parameters = mapOf("milestone_id" to JsonPrimitive("ms-1")),
-                    dryRun = true,
-                ),
-            ),
-            allowed = setOf("dry_run", "parameters"),
-            required = emptySet(),
-        )
-
-        assertStrictKeys(
-            label = "BatchQueryHTTPInputBody",
-            encoded = json.encodeToString(
-                OntologyBatchQueryRequest.serializer(),
-                OntologyBatchQueryRequest(
-                    spaceSlug = "engineering",
-                    queries = listOf(
-                        OntologyBatchQueryItem(
-                            key = "milestones",
-                            namespace = "pm",
-                            objectType = "pm_milestone",
-                            filters = listOf(OntologyFilterClause("status", "eq", JsonPrimitive("at_risk"))),
-                            sort = listOf(OntologySortSpec("target_date", desc = false)),
-                            aggregates = listOf(OntologyAggregateSpec("total", "count")),
-                            limit = 20,
-                            offset = 0,
-                        ),
-                    ),
-                ),
-            ),
-            allowed = setOf("queries", "space_slug"),
-            required = setOf("queries"),
-        )
-
-        assertStrictKeys(
             label = "UploadInitInputBody",
             encoded = json.encodeToString(
                 VfsUploadInitRequest.serializer(),
@@ -257,7 +220,7 @@ class OpenApiWireParityContractTest {
               "setup_token_required": false,
               "password_login_enabled": true,
               "oidc_enabled": true,
-              "features": ["ontology", "kb", "tables", "agent_steer"]
+              "features": ["workspace", "tables", "agent_steer"]
             }
             """.trimIndent(),
         )
@@ -309,7 +272,7 @@ class OpenApiWireParityContractTest {
                 "id": "apr_01",
                 "org_id": "org_1",
                 "space_id": "sp_1",
-                "kind": "ontology_action",
+                "kind": "workflow_action",
                 "status": "approved",
                 "title": "Approve Q4 Discount",
                 "risk_level": "l2",
@@ -391,53 +354,6 @@ class OpenApiWireParityContractTest {
         val tblReq = server.takeRequest()
         assertEquals("GET", tblReq.method)
         assertEquals("/api/v1/tables/tbl_1/records?q=alpha&limit=25&offset=0", tblReq.target)
-
-        // 7. POST /api/v1/ontology/action-types/{id}/execute
-        enqueueJson(
-            """
-            {
-              "execution_id": "exec_99",
-              "action_uri": "action://pm/reschedule_milestone",
-              "namespace": "pm",
-              "action_type": "reschedule_milestone",
-              "status": "pending_approval",
-              "requires_approval": true,
-              "approval_id": "apr_99",
-              "approver_roles": ["admin", "pm_lead"],
-              "exit_code_hint": 0
-            }
-            """.trimIndent(),
-            code = 202,
-        )
-        val actionRes = api.executeOntologyAction(
-            endpoint = endpoint,
-            spaceSlug = "engineering",
-            namespace = "pm",
-            actionType = "reschedule_milestone",
-            request = ExecuteOntologyActionRequest(
-                parameters = mapOf(
-                    "target_object_id" to JsonPrimitive("ms-1"),
-                    "target_date" to JsonPrimitive("2027-01-15"),
-                ),
-                dryRun = false,
-            ),
-            idempotencyKey = "idem-act-99",
-        )
-        assertTrue(actionRes is AppResult.Success, "Expected executeOntologyAction success, got $actionRes")
-        val actionVal = (actionRes as AppResult.Success).value
-        assertEquals("exec_99", actionVal.executionId)
-        assertEquals("action://pm/reschedule_milestone", actionVal.actionUri)
-        assertTrue(actionVal.requiresApproval)
-        assertEquals("apr_99", actionVal.approvalId)
-        assertEquals(listOf("admin", "pm_lead"), actionVal.approverRoles)
-        val actionReq = server.takeRequest()
-        assertEquals("/api/v1/ontology/action-types/reschedule_milestone/execute", actionReq.target)
-        assertStrictKeys(
-            label = "ExecuteOntologyActionRequest",
-            encoded = actionReq.body?.utf8().orEmpty(),
-            allowed = setOf("note", "params_json", "target_object_id"),
-            required = setOf("target_object_id", "params_json"),
-        )
     }
 
     @Test
