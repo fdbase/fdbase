@@ -1,26 +1,25 @@
 /**
- * TableGridCellEditor (W19) — Excel-grade inline cell editing, keyboard traversal,
- * multi-cell range selection, and TSV copy/paste helpers.
- *
- * - Single-click focuses a cell with crisp Tone UI focus ring
- * - Double-click or direct typing enters inline edit mode inside the cell (no modal friction)
- * - Tab moves right, Shift+Tab moves left, Enter commits and moves down, Esc cancels edit
- * - Read-only computed fields (`rollup`, `formula`) render cleanly without editing friction
- * - Pure TSV serialize/parse/patch helpers power Cmd/Ctrl+C and Cmd/Ctrl+V multi-cell copy/paste
+ * TableGridCellEditor (W19) — Excel-grade inline cell editing, in-cell Popover editors,
+ * keyboard traversal, multi-cell range selection, and TSV copy/paste helpers.
  */
 import { effect, type InputRef, type JSX, type KeyEvent, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { t } from "../../lib/i18n";
-import type { TableField, TableRecord } from "../../lib/types";
+import type { TableCellValue, TableField, TableRecord, TableSchema } from "../../lib/types";
 import { MOTION, ToneIcon } from "../../ui";
-import { formatCellValue, type RelationLinkItem } from "../workspace/workspaceData";
+import type { RelationLinkItem } from "../workspace/workspaceData";
+import { isPopoverCellKind, TableCellPopoverEditor } from "./TableCellPopovers";
 import {
+  cellValueToEditableText,
   type ExtendedFieldMeta,
+  formatStrongCellValue,
   getTagToneSpec,
   isReadOnlyFieldKind,
   resolveExtendedFieldKind,
-  TableFieldCellBadge,
-} from "./TableFieldWidgets";
+  type SpaceMemberOption,
+} from "./tableContract";
+import type { ComputedCellCacheEntry } from "./tableFormulaEngine";
+import { TableFieldCellBadge } from "./TableFieldWidgets";
 import {
   type GridCellCoord,
   parseInlineCellInput,
@@ -89,7 +88,7 @@ export function serializeCellsToTsv(
       const field = fields[c];
       if (!field) continue;
       const raw = rec.cells[field.key];
-      const text = rawCellToEditableText(raw).replace(/\t/g, " ").replace(/\r?\n/g, " ");
+      const text = cellValueToEditableText(raw, field).replace(/\t/g, " ").replace(/\r?\n/g, " ");
       cols.push(text);
     }
     lines.push(cols.join("\t"));
@@ -159,11 +158,15 @@ export function computeTsvPastePatches(
 export interface TableGridCellEditorProps {
   row: number;
   column: number;
+  spaceId: string;
   field: TableField;
   record: TableRecord;
   allFields: readonly TableField[];
   fieldMeta?: ExtendedFieldMeta | null;
+  siblingTables?: readonly TableSchema[];
   relatedRecordsByTable?: Readonly<Record<string, readonly TableRecord[]>>;
+  spaceMembers?: readonly SpaceMemberOption[];
+  computedCellMap?: ReadonlyMap<string, ComputedCellCacheEntry>;
   isPrimaryColumn: boolean;
   focusedCell: () => GridCellCoord | null;
   selectionRange?: () => GridCellRange | null;
@@ -174,11 +177,13 @@ export interface TableGridCellEditorProps {
   onCommitEdit: (
     record: TableRecord,
     field: TableField,
-    nextVal: string | number | boolean | string[] | null,
+    nextVal: TableCellValue,
     navAfter?: "commitDown" | "next" | "prev" | "stay",
   ) => void;
   onCancelEdit: (row: number, col: number) => void;
   onToggleBoolean: (record: TableRecord, field: TableField, nextVal: boolean) => void;
+  onEnsureRelatedRecords?: (tableId: string) => void;
+  onEnsureFieldOption?: (field: TableField, optionLabel: string) => Promise<boolean>;
   onOpenRowPage: (record: TableRecord) => void;
   onOpenRelation?: (link: RelationLinkItem) => void;
   onImeChange?: (composing: boolean) => void;
@@ -193,6 +198,7 @@ export function TableGridCellEditor(props: TableGridCellEditorProps): JSX.Elemen
 
   const fieldKind = () => resolveExtendedFieldKind(props.field, props.fieldMeta);
   const isReadOnly = () => isReadOnlyFieldKind(fieldKind());
+  const usesPopoverEditor = () => isPopoverCellKind(fieldKind());
 
   const isFocused = () => {
     const f = props.focusedCell();
@@ -208,11 +214,13 @@ export function TableGridCellEditor(props: TableGridCellEditorProps): JSX.Elemen
   };
 
   effect(() => {
-    if (isEditing()) {
+    if (isEditing() && !usesPopoverEditor()) {
       committedForSession = false;
       const seed = props.editSeedText();
       const nextDraft =
-        seed !== null ? seed : rawCellToEditableText(props.record.cells[props.field.key]);
+        seed !== null
+          ? seed
+          : cellValueToEditableText(props.record.cells[props.field.key], props.field, props.fieldMeta);
       void Promise.resolve().then(() => {
         draft.set(nextDraft);
         inputRef?.focus();
@@ -243,8 +251,14 @@ export function TableGridCellEditor(props: TableGridCellEditorProps): JSX.Elemen
     }
   };
 
-  const formattedText = () => formatCellValue(props.field, props.record.cells[props.field.key]);
+  const formattedText = () =>
+    formatStrongCellValue(props.field, props.record.cells[props.field.key], {
+      meta: props.fieldMeta,
+      spaceMembers: props.spaceMembers,
+      relatedRecordsByTable: props.relatedRecordsByTable,
+    });
   const rawVal = () => props.record.cells[props.field.key];
+  const colorMap = () => props.fieldMeta?.optionColors ?? props.field.option_colors;
   const isNumber = () => fieldKind() === "number";
   const isBool = () => fieldKind() === "boolean";
   const isSelect = () => fieldKind() === "select";
@@ -261,6 +275,99 @@ export function TableGridCellEditor(props: TableGridCellEditorProps): JSX.Elemen
       k === "formula"
     );
   };
+
+  const renderDisplayBody = (): JSX.Element => (
+    <View class="flex-1 flex-row items-center justify-between gap-1.5 min-w-0 h-full">
+      <If when={isBool()}>
+        <Button
+          testID={`tables-cell-bool-${props.row}-${props.field.key}`}
+          accessibilityLabel={props.field.name}
+          style={MOTION.press}
+          class={`h-4 w-4 rounded-[4px] border items-center justify-center active:scale-[0.94] focus-visible:outline-2 focus-visible:outline-ring ${
+            Boolean(rawVal())
+              ? "bg-foreground border-foreground"
+              : "bg-background border-outline hover:border-foreground"
+          }`}
+          onPress={() => {
+            props.onFocusCell(props.row, props.column);
+            props.onToggleBoolean(props.record, props.field, !Boolean(rawVal()));
+          }}
+        >
+          <If when={Boolean(rawVal())}>
+            <ToneIcon name="check" size={11} class="tint-background" />
+          </If>
+        </Button>
+      </If>
+
+      <If when={isSelect()}>
+        <View class="flex-1 flex-row items-center min-w-0">
+          <If
+            when={Boolean(formattedText())}
+            else={<Text class="text-xs text-ink-tertiary"> </Text>}
+          >
+            {(() => {
+              const tone = () => getTagToneSpec(formattedText(), colorMap());
+              return (
+                <View class={`px-2 py-0.5 rounded-[6px] max-w-full ${tone().badgeClass}`}>
+                  <Text class={`text-xs font-medium truncate ${tone().textClass}`}>
+                    {formattedText()}
+                  </Text>
+                </View>
+              );
+            })()}
+          </If>
+        </View>
+      </If>
+
+      <If when={usesRichWidgetBadge()}>
+        <TableFieldCellBadge
+          field={props.field}
+          record={props.record}
+          meta={props.fieldMeta}
+          allFields={props.allFields}
+          siblingTables={props.siblingTables}
+          relatedRecordsByTable={props.relatedRecordsByTable}
+          spaceMembers={props.spaceMembers}
+          computedCellMap={props.computedCellMap}
+          onOpenRelation={props.onOpenRelation}
+        />
+      </If>
+
+      <If when={!isBool() && !isSelect() && !usesRichWidgetBadge()}>
+        <Text
+          class={`flex-1 text-sm truncate ${
+            isNumber()
+              ? "text-right tabular-nums text-foreground"
+              : isDate()
+                ? "tabular-nums text-ink-secondary"
+                : isLink()
+                  ? "text-cobalt"
+                  : props.isPrimaryColumn
+                    ? "font-medium text-foreground"
+                    : "text-foreground"
+          }`}
+        >
+          {formattedText()}
+        </Text>
+      </If>
+
+      {/* Primary-column hover/focus Notion-style Open button for Row-as-Page */}
+      <If when={props.isPrimaryColumn && (hovered() || isFocused())}>
+        <Button
+          testID={`tables-cell-open-row-${props.record.id}`}
+          accessibilityLabel={t("tables.rowAsPage")}
+          style={MOTION.press}
+          class="h-6 px-1.5 rounded-[5px] bg-surface border border-border flex-row items-center gap-1 shrink-0 hover:bg-tint-strong active:scale-[0.95]"
+          onPress={() => props.onOpenRowPage(props.record)}
+        >
+          <ToneIcon name="panel-right" size={11} class="tint-ink-secondary" />
+          <Text class="text-xs font-medium text-ink-secondary">
+            {tablesGridCopy().openRowBtn}
+          </Text>
+        </Button>
+      </If>
+    </View>
+  );
 
   return (
     <View
@@ -279,138 +386,63 @@ export function TableGridCellEditor(props: TableGridCellEditorProps): JSX.Elemen
     >
       <If
         when={isEditing() && !isBool()}
-        else={
-          <View class="flex-1 flex-row items-center justify-between gap-1.5 min-w-0 h-full">
-            <If when={isBool()}>
-              <Button
-                testID={`tables-cell-bool-${props.row}-${props.field.key}`}
-                accessibilityLabel={props.field.name}
-                style={MOTION.press}
-                class={`h-4 w-4 rounded-[4px] border items-center justify-center active:scale-[0.94] focus-visible:outline-2 focus-visible:outline-ring ${
-                  Boolean(rawVal())
-                    ? "bg-foreground border-foreground"
-                    : "bg-background border-outline hover:border-foreground"
-                }`}
-                onPress={() => {
-                  props.onFocusCell(props.row, props.column);
-                  props.onToggleBoolean(props.record, props.field, !Boolean(rawVal()));
-                }}
-              >
-                <If when={Boolean(rawVal())}>
-                  <ToneIcon name="check" size={11} class="tint-background" />
-                </If>
-              </Button>
-            </If>
-
-            <If when={isSelect()}>
-              <View class="flex-1 flex-row items-center min-w-0">
-                <If
-                  when={Boolean(formattedText())}
-                  else={<Text class="text-xs text-ink-tertiary"> </Text>}
-                >
-                  {(() => {
-                    const tone = () =>
-                      getTagToneSpec(formattedText(), props.fieldMeta?.optionColors);
-                    return (
-                      <View class={`px-2 py-0.5 rounded-[6px] max-w-full ${tone().badgeClass}`}>
-                        <Text class={`text-xs font-medium truncate ${tone().textClass}`}>
-                          {formattedText()}
-                        </Text>
-                      </View>
-                    );
-                  })()}
-                </If>
-              </View>
-            </If>
-
-            <If when={usesRichWidgetBadge()}>
-              <TableFieldCellBadge
-                field={props.field}
-                record={props.record}
-                meta={props.fieldMeta}
-                allFields={props.allFields}
-                relatedRecordsByTable={props.relatedRecordsByTable}
-                onOpenRelation={props.onOpenRelation}
-              />
-            </If>
-
-            <If when={!isBool() && !isSelect() && !usesRichWidgetBadge()}>
-              <Text
-                class={`flex-1 text-sm truncate ${
-                  isNumber()
-                    ? "text-right tabular-nums text-foreground"
-                    : isDate()
-                      ? "tabular-nums text-ink-secondary"
-                      : isLink()
-                        ? "text-cobalt"
-                        : props.isPrimaryColumn
-                          ? "font-medium text-foreground"
-                          : "text-foreground"
-                }`}
-              >
-                {formattedText()}
-              </Text>
-            </If>
-
-            {/* Primary-column hover/focus Notion-style Open button for Row-as-Page */}
-            <If when={props.isPrimaryColumn && (hovered() || isFocused())}>
-              <Button
-                testID={`tables-cell-open-row-${props.record.id}`}
-                accessibilityLabel={t("tables.rowAsPage")}
-                style={MOTION.press}
-                class="h-6 px-1.5 rounded-[5px] bg-surface border border-border flex-row items-center gap-1 shrink-0 hover:bg-tint-strong active:scale-[0.95]"
-                onPress={() => props.onOpenRowPage(props.record)}
-              >
-                <ToneIcon name="panel-right" size={11} class="tint-ink-secondary" />
-                <Text class="text-xs font-medium text-ink-secondary">
-                  {tablesGridCopy().openRowBtn}
-                </Text>
-              </Button>
-            </If>
-          </View>
-        }
+        else={renderDisplayBody()}
       >
-        {/* Active Inline Cell Editor */}
-        <View class="flex-1 flex-row items-center gap-1 min-w-0">
-          <Input
-            ref={(node) => {
-              inputRef = node;
-            }}
-            testID={`tables-cell-editor-${props.row}-${props.field.key}`}
-            value={draft()}
-            autoFocus={true}
-            autoCorrect={false}
-            spellCheck={false}
-            submitBehavior="submit"
-            accessibilityLabel={props.field.name}
-            placeholder={
-              fieldKind() === "date"
-                ? "YYYY-MM-DD"
-                : fieldKind() === "date_range"
-                  ? "YYYY-MM-DD ~ YYYY-MM-DD"
-                  : fieldKind() === "select" && (props.field.options?.length ?? 0) > 0
-                    ? (props.field.options ?? []).join(" / ")
-                    : ""
+        {/* Rich Popover Editors for select / multi_select / date / date_range / member / relation */}
+        <If
+          when={usesPopoverEditor()}
+          else={
+            <View class="flex-1 flex-row items-center gap-1 min-w-0">
+              <Input
+                ref={(node) => {
+                  inputRef = node;
+                }}
+                testID={`tables-cell-editor-${props.row}-${props.field.key}`}
+                value={draft()}
+                autoFocus={true}
+                autoCorrect={false}
+                spellCheck={false}
+                submitBehavior="submit"
+                accessibilityLabel={props.field.name}
+                class={`flex-1 text-sm text-foreground placeholder:text-ink-tertiary ${
+                  isNumber() ? "text-right tabular-nums" : ""
+                }`}
+                onCompositionChange={({ composing: isComp }) => {
+                  composing.set(isComp);
+                  props.onImeChange?.(isComp);
+                }}
+                onChange={({ value }) => draft.set(value)}
+                onKeyDown={handleEditorKeyDown}
+                onSubmit={() => {
+                  if (composing()) return;
+                  commitCurrentDraft("commitDown");
+                }}
+                onBlur={() => {
+                  if (composing()) return;
+                  commitCurrentDraft("stay");
+                }}
+              />
+            </View>
+          }
+        >
+          <TableCellPopoverEditor
+            kind={fieldKind()}
+            spaceId={props.spaceId}
+            field={props.field}
+            record={props.record}
+            meta={props.fieldMeta}
+            siblingTables={props.siblingTables}
+            relatedRecordsByTable={props.relatedRecordsByTable}
+            spaceMembers={props.spaceMembers}
+            onEnsureRelatedRecords={props.onEnsureRelatedRecords}
+            onEnsureFieldOption={props.onEnsureFieldOption}
+            onCommit={(nextVal, navAfter) =>
+              props.onCommitEdit(props.record, props.field, nextVal, navAfter)
             }
-            class={`flex-1 text-sm text-foreground placeholder:text-ink-tertiary ${
-              isNumber() ? "text-right tabular-nums" : ""
-            }`}
-            onCompositionChange={({ composing: isComp }) => {
-              composing.set(isComp);
-              props.onImeChange?.(isComp);
-            }}
-            onChange={({ value }) => draft.set(value)}
-            onKeyDown={handleEditorKeyDown}
-            onSubmit={() => {
-              if (composing()) return;
-              commitCurrentDraft("commitDown");
-            }}
-            onBlur={() => {
-              if (composing()) return;
-              commitCurrentDraft("stay");
-            }}
+            onCancel={() => props.onCancelEdit(props.row, props.column)}
+            trigger={renderDisplayBody()}
           />
-        </View>
+        </If>
       </If>
     </View>
   );

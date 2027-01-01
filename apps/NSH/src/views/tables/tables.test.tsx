@@ -7,28 +7,42 @@
  * - W23: Row-as-Page 3-mode viewer normalization/cycling & reorderable property order
  * - W24: 5th view "Dashboard" server aggregate payload mapping & local resolution fallback
  */
-import { describe, expect, test } from "nsh/test";
+import { describe, expect, open, type StubResponse, test } from "nsh/test";
 import type { CanvasWidgetItem, TableField, TableRecord, TableSchema } from "../../lib/types";
 import { applyAdvancedTableQuery, type TableFilterGroup } from "../workspace/workspaceData";
+import { buildCalendarMonthGrid } from "./TableCalendarView";
 import {
   buildAggregateRequestForWidget,
   mapAggregateResponseToPoints,
   resolveTableDashboardWidgets,
+  stringifyAggregateGroupValue,
 } from "./TableDashboardView";
 import {
+  buildCanonicalSelectOptionsJson,
   buildFieldOptionsJson,
+  computeTableDerivedBatch,
   evaluateFormulaExpression,
   evaluateRollupValue,
   type ExtendedFieldMeta,
   extractExtendedFieldMetaFromOptions,
+  extractSelectOptions,
   formatDateRangeValue,
   formatRelationRecordToken,
+  formatStrongCellValue,
   getTagToneSpec,
   isReadOnlyFieldKind,
+  normalizeSavedView,
   parseDateRangeValue,
+  parseImportPayload,
   parseMemberValues,
+  parseRelationEntries,
   resolveExtendedFieldIcon,
   resolveExtendedFieldKind,
+  resolveMemberDisplayName,
+  serializeDateRangeValue,
+  serializeMemberValue,
+  serializeRelationRefs,
+  serializeSavedViewForServer,
   TAG_PALETTE,
 } from "./TableFieldWidgets";
 import {
@@ -326,7 +340,8 @@ describe("W20: Strong-typed field widgets & pure evaluators", () => {
 
     const bad = evaluateFormulaExpression("ROUND({points", SAMPLE_RECORDS[0], SAMPLE_FIELDS);
     expect(bad.ok).toBe(false);
-    expect(bad.display).toBe("#ERR");
+    expect(bad.display).toContain("#ERR:");
+    expect(bad.error).toBeTruthy();
   });
 });
 
@@ -431,7 +446,7 @@ describe("W24 & W26: Dashboard aggregate mapping & Dual-sided File summary helpe
     };
     const req = buildAggregateRequestForWidget(SAMPLE_TABLE, chartWidget);
     expect(req).toEqual({
-      group_by: "status",
+      group_by: { field: "status" },
       metrics: [{ op: "sum", field: "points", alias: "value" }],
       limit: 8,
     });
@@ -460,5 +475,535 @@ describe("W24 & W26: Dashboard aggregate mapping & Dual-sided File summary helpe
     const resolved = resolveTableDashboardWidgets([summaryWidget, chartWidget], SAMPLE_TABLE, SAMPLE_RECORDS);
     expect(resolved["w-sum"]?.spec?.kind).toBe("stat_grid");
     expect(resolved["w-chart"]?.spec?.kind).toBe("chart");
+  });
+});
+
+function jsonResp(body: unknown, status = 200): StubResponse {
+  return {
+    status,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  };
+}
+
+describe("Cross-platform contract: options_json, relation, member, date_range, aggregate, saved views & CSV", () => {
+  test("options_json writes canonical {options:[{label,color}]} and reads {label,color}, string[], choices, and option_colors without [object Object]", () => {
+    const canonical = extractSelectOptions({
+      options: [
+        { label: "进行中", color: "blue" },
+        { label: "已完成", color: "green" },
+      ],
+    });
+    expect(canonical).toEqual([
+      { label: "进行中", color: "blue" },
+      { label: "已完成", color: "green" },
+    ]);
+
+    const fromChoices = extractSelectOptions({
+      choices: ["高", "低"],
+      option_colors: { 高: "destructive", 低: "neutral" },
+    });
+    expect(fromChoices).toEqual([
+      { label: "高", color: "red" },
+      { label: "低", color: "gray" },
+    ]);
+
+    const fromStrings = extractSelectOptions({ options: ["Alpha", "Beta"] });
+    expect(fromStrings.map((i) => i.label)).toEqual(["Alpha", "Beta"]);
+
+    // Canonical write merges non-destructively and strips legacy choices/option_colors
+    const written = buildCanonicalSelectOptionsJson(
+      [{ label: "P0", color: "red" }],
+      { choices: ["old"], option_colors: { old: "blue" }, custom_flag: true },
+    );
+    expect(written).toEqual({
+      custom_flag: true,
+      options: [{ label: "P0", color: "red" }],
+    });
+
+    // formatStrongCellValue NEVER renders "[object Object]"
+    const selectField: TableField = { key: "status", name: "状态", type: "select" };
+    expect(formatStrongCellValue(selectField, { label: "进行中", color: "blue" })).toBe("进行中");
+  });
+
+  test("relation, member, and date_range serialize canonically and read legacy shapes gracefully", () => {
+    // Relation: write {id, label}[], read {id, label}[], string[], AND legacy "Label|fdb://..."
+    const relSerialized = serializeRelationRefs([
+      { id: "rec-a", label: "项目 A" },
+      { id: "rec-a", label: "项目 A" }, // deduplicated
+      { id: "rec-b", label: "项目 B" },
+    ]);
+    expect(relSerialized).toEqual([
+      { id: "rec-a", label: "项目 A" },
+      { id: "rec-b", label: "项目 B" },
+    ]);
+
+    const relFromCanonical = parseRelationEntries(relSerialized, { targetTableId: "tbl-proj" });
+    expect(relFromCanonical.map((r) => ({ id: r.recordId, label: r.label }))).toEqual([
+      { id: "rec-a", label: "项目 A" },
+      { id: "rec-b", label: "项目 B" },
+    ]);
+
+    const relFromLegacy = parseRelationEntries(
+      "核心工作区|fdb://default/tables/tbl-proj/records/proj-1",
+    );
+    expect(relFromLegacy[0].recordId).toBe("proj-1");
+    expect(relFromLegacy[0].label).toBe("核心工作区");
+
+    const relFromUuidList = parseRelationEntries(["proj-1"], {
+      targetTableId: "tbl-proj",
+      targetFields: [{ key: "name", name: "名称", type: "text" }],
+      relatedRecordsByTable: {
+        "tbl-proj": [
+          {
+            id: "proj-1",
+            table_id: "tbl-proj",
+            cells: { name: "知识库引擎" },
+            updated_at: "2027-01-01T00:00:00Z",
+          },
+        ],
+      },
+    });
+    expect(relFromUuidList[0].label).toBe("知识库引擎");
+
+    // Member: write user_id / user_id[], resolve display name via spaceMembers with fallback
+    expect(serializeMemberValue(["u-1"], false)).toBe("u-1");
+    expect(serializeMemberValue(["u-1", "u-2", "u-1"], true)).toEqual(["u-1", "u-2"]);
+    const members = [
+      { id: "u-1", name: "陈达晃" },
+      { id: "u-2", name: "Alice" },
+    ];
+    expect(resolveMemberDisplayName("u-1", members)).toBe("陈达晃");
+    expect(resolveMemberDisplayName("LegacyUser", members)).toBe("LegacyUser");
+
+    // Date range: write canonical {start, end?, reminder_at?}, read both object and legacy string
+    const drObj = serializeDateRangeValue({
+      start: "2027-04-01",
+      end: "2027-04-10",
+      reminder: "2027-04-09 09:00",
+    });
+    expect(drObj).toEqual({
+      start: "2027-04-01",
+      end: "2027-04-10",
+      reminder_at: "2027-04-09 09:00",
+    });
+    expect(parseDateRangeValue(drObj)).toEqual({
+      start: "2027-04-01",
+      end: "2027-04-10",
+      reminder: "2027-04-09 09:00",
+    });
+    expect(parseDateRangeValue("2027-04-01 ~ 2027-04-10 | remind:2027-04-09 09:00")).toEqual({
+      start: "2027-04-01",
+      end: "2027-04-10",
+      reminder: "2027-04-09 09:00",
+    });
+  });
+
+  test("aggregate response safely stringifies arbitrary JSON row.group values without [object Object]", () => {
+    expect(stringifyAggregateGroupValue(null, "Other")).toBe("Other");
+    expect(stringifyAggregateGroupValue(42, "Other")).toBe("42");
+    expect(stringifyAggregateGroupValue({ start: "2027-01-01", end: "2027-01-07" }, "Other")).toBe(
+      "2027-01-01 ~ 2027-01-07",
+    );
+    expect(stringifyAggregateGroupValue(["前端", "设计"], "Other")).toBe("前端, 设计");
+    expect(stringifyAggregateGroupValue({ label: "进行中" }, "Other")).toBe("进行中");
+
+    const pts = mapAggregateResponseToPoints({
+      table_id: "tbl-1",
+      rows: [
+        { group: null, metrics: { value: 3 } },
+        { group: 100, metrics: { value: "12.5" } },
+        { group: { start: "2027-02-01" }, metrics: { value: 4 } },
+      ],
+      total_groups: 3,
+    });
+    expect(pts.map((p) => p.y)).toEqual([3, 12.5, 4]);
+    expect(pts.some((p) => p.x.includes("[object Object]"))).toBe(false);
+  });
+
+  test("saved views support dashboard as first-class viewMode across normalize and serialize", () => {
+    const normalized = normalizeSavedView({
+      id: "sv-dash",
+      name: "团队看板仪表盘",
+      kind: "dashboard",
+      sorts: [{ field: "points", dir: "desc" }],
+    });
+    expect(normalized?.viewMode).toBe("dashboard");
+    expect(normalized?.kind).toBe("dashboard");
+
+    const serialized = serializeSavedViewForServer(normalized) as Record<string, unknown>;
+    expect(serialized.viewMode).toBe("dashboard");
+    expect(serialized.kind).toBe("dashboard");
+  });
+
+  test("RFC 4180 CSV & JSON import parser handles quoted newlines, skips computed columns, and enforces batch limit", () => {
+    const fieldsWithFormula: TableField[] = [
+      ...SAMPLE_FIELDS.slice(0, 4),
+      { id: "f-f", key: "calc", name: "计算", type: "text", semantic_type: "formula" },
+    ];
+    const csv = 'title,points,done,calc\n"第一行\n带换行",12,true,999\n"含""引号""",5,false,888';
+    const parsed = parseImportPayload(csv, fieldsWithFormula, {
+      calc: { semanticType: "formula", formula: { expression: "{points} * 2" } },
+    });
+    expect(parsed.error).toBeUndefined();
+    expect(parsed.records.length).toBe(2);
+    expect(parsed.records[0]).toEqual({ title: "第一行\n带换行", points: 12, done: true });
+    expect(parsed.records[1]).toEqual({ title: '含"引号"', points: 5, done: false });
+
+    const tooMany = parseImportPayload(
+      JSON.stringify(Array.from({ length: 501 }, (_, i) => ({ title: `R${i}` }))),
+      fieldsWithFormula,
+    );
+    expect(tooMany.error).toContain("500");
+  });
+
+  test("computeTableDerivedBatch memoizes rollups (deduplicating relation IDs) and formulas in one pass", () => {
+    const fields: TableField[] = [
+      { id: "f1", key: "title", name: "任务", type: "text" },
+      { id: "f2", key: "project", name: "项目", type: "relation", relation_target: "tbl-proj" },
+      { id: "f3", key: "budget_sum", name: "总预算", type: "text", semantic_type: "rollup" },
+      { id: "f4", key: "status_label", name: "标签", type: "text", semantic_type: "formula" },
+    ];
+    const meta: Record<string, ExtendedFieldMeta> = {
+      budget_sum: {
+        semanticType: "rollup",
+        rollup: { relationFieldKey: "project", targetFieldKey: "budget", op: "sum" },
+      },
+      status_label: {
+        semanticType: "formula",
+        formula: {
+          expression: 'IF(AND({budget_sum} >= 100, CONTAINS(TRIM({title}), "核心")), "HIGH", "STD")',
+        },
+      },
+    };
+    const recs: TableRecord[] = [
+      {
+        id: "r1",
+        table_id: "t1",
+        cells: {
+          title: "  核心任务  ",
+          // Duplicate relation IDs must be deduplicated in rollup sum!
+          project: [
+            { id: "p1", label: "P1" },
+            { id: "p1", label: "P1" },
+            { id: "p2", label: "P2" },
+          ] as unknown as string[],
+        },
+        updated_at: "2027-01-01T00:00:00Z",
+      },
+    ];
+    const related: Record<string, TableRecord[]> = {
+      "tbl-proj": [
+        { id: "p1", table_id: "tbl-proj", cells: { budget: 60 }, updated_at: "" },
+        { id: "p2", table_id: "tbl-proj", cells: { budget: 50 }, updated_at: "" },
+      ],
+    };
+
+    const batch = computeTableDerivedBatch(recs, fields, meta, related);
+    expect(batch.computedCellMap.get("r1:budget_sum")?.numericValue).toBe(110);
+    expect(batch.computedCellMap.get("r1:status_label")?.value).toBe("HIGH");
+    expect(batch.enrichedRecords[0].cells.budget_sum).toBe(110);
+    expect(batch.enrichedRecords[0].cells.status_label).toBe("HIGH");
+  });
+
+  test("buildCalendarMonthGrid renders month weeks, spans date_range across days, highlights today, and collects undated", () => {
+    const dateField: TableField = {
+      id: "fd",
+      key: "span",
+      name: "排期",
+      type: "date",
+      semantic_type: "date_range",
+    };
+    const recs: TableRecord[] = [
+      {
+        id: "c1",
+        table_id: "t1",
+        cells: {
+          title: "多日冲刺",
+          span: { start: "2027-03-10", end: "2027-03-12" } as unknown as string,
+        },
+        updated_at: "2027-03-01T00:00:00Z",
+      },
+      {
+        id: "c2",
+        table_id: "t1",
+        cells: { title: "无排期任务", span: null },
+        updated_at: "2027-03-01T00:00:00Z",
+      },
+    ];
+    const { weeks, undated } = buildCalendarMonthGrid(2027, 2, recs, dateField, "2027-03-11");
+    const allDays = weeks.flat();
+    expect(allDays.length % 7).toBe(0);
+    expect(allDays.find((d) => d.iso === "2027-03-10")?.records.map((r) => r.id)).toEqual(["c1"]);
+    expect(allDays.find((d) => d.iso === "2027-03-11")?.isToday).toBe(true);
+    expect(allDays.find((d) => d.iso === "2027-03-12")?.records.map((r) => r.id)).toEqual(["c1"]);
+    expect(undated.map((r) => r.id)).toEqual(["c2"]);
+  });
+});
+
+describe("Headless UI regression: pagination, zero N+1, dynamic multi_select option & Row-as-Page flush", () => {
+  test("avoids N+1 GET /tables/{id}, paginates >50 records with Load More, and supports table switching", async () => {
+    const detailCalls: string[] = [];
+    const recordUrls: string[] = [];
+
+    const app = await open("../workspace/WorkspaceTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: {
+        "GET */api/v1/spaces/default/members*": jsonResp([
+          { user_id: "u-1", display_name: "测试成员" },
+        ]),
+        "GET */api/v1/tables?space_id=*": jsonResp([
+          {
+            id: "tbl-a",
+            space_id: "default",
+            slug: "alpha",
+            name: "表 A",
+            record_count: 3,
+            field_count: 2,
+            updated_at: "2027-01-01T10:00:00Z",
+          },
+          {
+            id: "tbl-b",
+            space_id: "default",
+            slug: "beta",
+            name: "表 B",
+            record_count: 1,
+            field_count: 1,
+            updated_at: "2027-01-01T10:00:00Z",
+          },
+        ]),
+        "GET */api/v1/tables/tbl-a": () => {
+          detailCalls.push("tbl-a");
+          return jsonResp({
+            table: {
+              id: "tbl-a",
+              space_id: "default",
+              slug: "alpha",
+              name: "表 A",
+              record_count: 3,
+              field_count: 2,
+              updated_at: "2027-01-01T10:00:00Z",
+            },
+            fields: [
+              { id: "fa-1", key: "title", name: "标题", field_type: "text", position: 0, width_px: 200 },
+              {
+                id: "fa-2",
+                key: "tags",
+                name: "标签",
+                field_type: "multi_select",
+                position: 1,
+                width_px: 160,
+                options_json: { options: [{ label: "前端", color: "blue" }] },
+              },
+            ],
+          });
+        },
+        "GET */api/v1/tables/tbl-b": () => {
+          detailCalls.push("tbl-b");
+          return jsonResp({
+            table: {
+              id: "tbl-b",
+              space_id: "default",
+              slug: "beta",
+              name: "表 B",
+              record_count: 1,
+              field_count: 1,
+              updated_at: "2027-01-01T10:00:00Z",
+            },
+            fields: [{ id: "fb-1", key: "title", name: "名称", field_type: "text", position: 0, width_px: 200 }],
+          });
+        },
+        "GET */api/v1/tables/tbl-a/records*": (req) => {
+          recordUrls.push(req.url);
+          if (req.url.includes("offset=2")) {
+            return jsonResp({
+              records: [
+                {
+                  id: "ra-3",
+                  table_id: "tbl-a",
+                  data: { title: "分页第 3 条", tags: ["前端"] },
+                  version: 1,
+                  updated_at: "2027-01-01T10:00:00Z",
+                },
+              ],
+              total: 3,
+            });
+          }
+          return jsonResp({
+            records: [
+              {
+                id: "ra-1",
+                table_id: "tbl-a",
+                data: { title: "表A第1条", tags: ["前端"] },
+                version: 2,
+                updated_at: "2027-01-01T10:00:00Z",
+              },
+              {
+                id: "ra-2",
+                table_id: "tbl-a",
+                data: { title: "表A第2条", tags: [] },
+                version: 1,
+                updated_at: "2027-01-01T10:00:00Z",
+              },
+            ],
+            total: 3,
+          });
+        },
+        "GET */api/v1/tables/tbl-b/records*": jsonResp({
+          records: [
+            {
+              id: "rb-1",
+              table_id: "tbl-b",
+              data: { title: "表B唯一记录" },
+              version: 1,
+              updated_at: "2027-01-01T10:00:00Z",
+            },
+          ],
+          total: 1,
+        }),
+      },
+    });
+
+    // Navigate to WorkspaceView which embeds TableCanvas cleanly once
+    await app.press("id:harness-nav-workspace");
+    await app.waitFor("id:tables-grid-view");
+    await app.waitFor("id:tables-load-more-btn");
+
+    // 1. Zero N+1 on listTables & zero redundant second GET /tables/tbl-a
+    expect(detailCalls.filter((id) => id === "tbl-a").length).toBe(1);
+    expect(detailCalls.includes("tbl-b")).toBe(false);
+    expect(recordUrls[0]).toContain("limit=100");
+    expect(app.texts()).toContain("已加载 2 / 共 3 行");
+
+    // 2. Load More fetches offset=2 and updates total display
+    await app.press("id:tables-load-more-btn");
+    await app.waitFor("text:共 3 行");
+    expect(recordUrls.some((u) => u.includes("offset=2"))).toBe(true);
+
+    // 3. Switch to Table B cleanly loads B's detail on demand without leaking A's rows
+    await app.press("id:workspace-node-tbl:tbl-b");
+    await app.waitFor("text:表B唯一记录");
+    expect(detailCalls.filter((id) => id === "tbl-b").length).toBe(1);
+    expect(app.texts()).not.toContain("表A第1条");
+  });
+
+  test("registers new multi_select option via PATCH /fields/{id} before patching record, and sends expected_version on Row-as-Page flush", async () => {
+    const callOrder: string[] = [];
+    let fieldPatchBody: Record<string, unknown> | null = null;
+    let recordPatchBody: Record<string, unknown> | null = null;
+
+    const app = await open("../workspace/WorkspaceTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: {
+        "GET */api/v1/spaces/default/members*": jsonResp([
+          { user_id: "u-1", display_name: "陈达晃" },
+        ]),
+        "GET */api/v1/tables?space_id=*": jsonResp([
+          {
+            id: "tbl-ms",
+            space_id: "default",
+            slug: "ms",
+            name: "标签表",
+            record_count: 1,
+            field_count: 2,
+            updated_at: "2027-01-01T10:00:00Z",
+          },
+        ]),
+        "GET */api/v1/tables/tbl-ms": jsonResp({
+          table: {
+            id: "tbl-ms",
+            space_id: "default",
+            slug: "ms",
+            name: "标签表",
+            record_count: 1,
+            field_count: 2,
+            updated_at: "2027-01-01T10:00:00Z",
+          },
+          fields: [
+            { id: "f-title", key: "title", name: "标题", field_type: "text", position: 0, width_px: 200 },
+            {
+              id: "f-tags",
+              key: "tags",
+              name: "标签",
+              field_type: "multi_select",
+              position: 1,
+              width_px: 180,
+              options_json: { options: [{ label: "已有", color: "blue" }] },
+            },
+          ],
+        }),
+        "GET */api/v1/tables/tbl-ms/records*": jsonResp({
+          records: [
+            {
+              id: "r-ms-1",
+              table_id: "tbl-ms",
+              data: { title: "测试动态标签", tags: ["已有"] },
+              body_markdown: "初始正文",
+              version: 7,
+              updated_at: "2027-01-01T10:00:00Z",
+            },
+          ],
+          total: 1,
+        }),
+        "PATCH */api/v1/tables/tbl-ms/fields/f-tags": (req) => {
+          callOrder.push("PATCH_FIELD");
+          fieldPatchBody = JSON.parse(req.body ?? "{}") as Record<string, unknown>;
+          return jsonResp({
+            id: "f-tags",
+            key: "tags",
+            name: "标签",
+            field_type: "multi_select",
+            position: 1,
+            width_px: 180,
+            options_json: fieldPatchBody.options_json,
+          });
+        },
+        "PATCH */api/v1/tables/tbl-ms/records/r-ms-1": (req) => {
+          callOrder.push("PATCH_RECORD");
+          recordPatchBody = JSON.parse(req.body ?? "{}") as Record<string, unknown>;
+          return jsonResp({
+            id: "r-ms-1",
+            table_id: "tbl-ms",
+            data: recordPatchBody.data ?? { title: "测试动态标签", tags: ["已有", "新标签"] },
+            body_markdown: recordPatchBody.body_markdown ?? "初始正文",
+            version: 8,
+            updated_at: "2027-01-01T10:01:00Z",
+          });
+        },
+      },
+    });
+
+    await app.press("id:harness-nav-tables");
+    await app.waitFor("id:tables-grid-view");
+
+    // Open Row-as-Page sheet via inline quick-edit bar -> Row-as-Page
+    await app.press("id:tables-quick-inline-btn");
+    await app.waitFor("id:tables-inline-open-sheet-btn");
+    await app.press("id:tables-inline-open-sheet-btn");
+    await app.waitFor("id:tables-ms-picker-btn-tags");
+
+    // Open multi_select tag picker and add a brand-new tag "新标签"
+    await app.press("id:tables-ms-picker-btn-tags");
+    await app.waitFor("id:tables-ms-new-tag-tags");
+    await app.type("id:tables-ms-new-tag-tags", "新标签");
+    await app.press("id:tables-ms-new-tag-add-tags");
+    await app.waitFor("id:tables-ms-remove-tags-新标签");
+
+    // Dismiss the open tag picker popover before pressing Save
+    await app.press("id:tables-ms-picker-done-tags");
+    await app.press("id:tables-row-save-btn");
+
+    // Verify PATCH /fields/{id} fired with canonical {options:[{label,color}]} BEFORE PATCH /records/{id}
+    expect(callOrder[0]).toBe("PATCH_FIELD");
+    expect(callOrder).toContain("PATCH_RECORD");
+    expect(fieldPatchBody).toBeTruthy();
+    const opts = (fieldPatchBody as unknown as { options_json?: { options?: Array<{ label: string; color: string }> } })
+      .options_json?.options;
+    expect(opts?.some((o) => o.label === "新标签" && typeof o.color === "string")).toBe(true);
+    expect((recordPatchBody as unknown as { expected_version?: number })?.expected_version).toBe(7);
   });
 });

@@ -3,8 +3,9 @@
  * inline new row & column visibility/header menu (W22), and Row-as-Page 3-mode open (W23).
  */
 import { resolvedLocale } from "../../lib/i18n";
-import type { TableField, TableFieldType, TableRecord } from "../../lib/types";
+import type { TableCellValue, TableField, TableFieldType, TableRecord } from "../../lib/types";
 import type { ToneIconName } from "../../ui";
+import { cellValueToEditableText, resolveExtendedFieldIcon } from "./tableContract";
 
 export interface GridCellCoord {
   row: number;
@@ -140,37 +141,16 @@ export function parseInlineCellInput(
   return rawText;
 }
 
-/** Converts any stored cell value to an editable text string. */
+/** Converts any stored cell value to an editable text string without `[object Object]`. */
 export function rawCellToEditableText(
-  raw: string | number | boolean | string[] | null | undefined,
+  raw: TableCellValue | unknown,
 ): string {
-  if (raw === null || raw === undefined) return "";
-  if (Array.isArray(raw)) return raw.join(", ");
-  return String(raw);
+  return cellValueToEditableText(raw);
 }
 
-/** Maps a TableFieldType to a crisp monochrome ToneIcon name. */
+/** Maps a TableFieldType to a crisp monochrome ToneIcon name (delegates to single canonical map). */
 export function resolveFieldTypeIcon(type: TableFieldType): ToneIconName {
-  switch (type) {
-    case "number":
-      return "hash";
-    case "boolean":
-      return "check-square";
-    case "date":
-      return "calendar";
-    case "select":
-      return "tag";
-    case "multi_select":
-      return "layers";
-    case "url":
-      return "link";
-    case "email":
-      return "message-square";
-    case "relation":
-      return "git-branch";
-    default:
-      return "type";
-  }
+  return resolveExtendedFieldIcon(type);
 }
 
 /* ── W22: Column Visibility & Inline Bottom New Row ──────────────────── */
