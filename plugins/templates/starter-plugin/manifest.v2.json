@@ -1,0 +1,84 @@
+{
+  "schemaVersion": "fdbase.ext/v2",
+  "id": "ext.starter-plugin",
+  "slug": "starter-plugin",
+  "version": "0.1.0",
+  "name": {
+    "en": "Starter Plugin",
+    "zh-CN": "社区插件样板"
+  },
+  "description": {
+    "en": "Minimal zero-egress ManifestV2 + Wire v2 community plugin template with declarative UI slot cards and sandbox permission declarations.",
+    "zh-CN": "最小化零出站 ManifestV2 + Wire v2 社区插件模板，内含声明式 UI 槽位卡片示例与沙箱权限声明。"
+  },
+  "license": "Apache-2.0",
+  "grade": "G1",
+  "driver": "sidecar",
+  "capabilitySlots": [
+    "tools",
+    "ui"
+  ],
+  "uiSlots": [
+    "chat_artifact",
+    "inspector"
+  ],
+  "runtime": {
+    "tier": "sidecar",
+    "transport": "reverse_ws",
+    "healthcheck": "/healthz",
+    "rpcTimeoutSec": 20
+  },
+  "permissions": {
+    "requiredRole": "member",
+    "scopes": [
+      "pages.read"
+    ],
+    "egressDomains": [],
+    "read": [
+      "fdb://<space>/page/*"
+    ],
+    "writeViaHitl": [
+      "fdb://<space>/table/*"
+    ],
+    "network": "none"
+  },
+  "vaultSecrets": [],
+  "events": {
+    "subscribes": [],
+    "emits": []
+  },
+  "publicRoutes": [],
+  "resources": {
+    "cpuMillis": 500,
+    "memoryMib": 128,
+    "maxPids": 32,
+    "idleTimeoutSec": 300
+  },
+  "capabilities": [
+    "tools"
+  ],
+  "tools": [
+    {
+      "name": "starter_summarize_card",
+      "module_id": "ext.starter-plugin",
+      "description": "Build a declarative Tone UI chat_artifact card summarizing a workspace item without outbound network access.",
+      "risk_level": "read_only",
+      "parameters_schema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "Card headline."
+          },
+          "items": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Key bullet points to render in the declarative card."
+          }
+        },
+        "required": ["title"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}
