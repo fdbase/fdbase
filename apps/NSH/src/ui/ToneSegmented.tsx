@@ -5,7 +5,7 @@
  */
 import { type JSX, Text } from "nsh";
 import { Tab, Tabs } from "nsh/base";
-import { G2, MOTION } from "./motion";
+import { G2, MOTION, resolveMotionStyle } from "./motion";
 
 export interface ToneSegmentedItem<T extends string = string> {
   value: T;
@@ -40,8 +40,8 @@ export function ToneSegmented<T extends string = string>(
       testID={props.testID}
       style={G2}
       indicatorStyle={G2}
-      indicatorClass="inset-y-0.5 rounded-[8px] bg-panel shadow-tone-s"
-      class={`flex-row items-center bg-tint-group p-0.5 rounded-[10px] ${containerWidth()} ${props.class ?? ""}`}
+      indicatorClass="inset-y-0.5 rounded-sm bg-panel shadow-tone-s"
+      class={`flex-row items-center bg-tint-group p-0.5 rounded-md ${containerWidth()} ${props.class ?? ""}`}
     >
       <Each of={props.items} key={(item) => item.value}>
         {(item) => {
@@ -54,8 +54,8 @@ export function ToneSegmented<T extends string = string>(
               onPress={() => {
                 if (!item().disabled) props.onChange(item().value);
               }}
-              style={MOTION.hover}
-              class={`flex-row items-center justify-center rounded-[8px] select-none overflow-hidden ${tabPad()} focus-visible:outline-2 focus-visible:outline-ring`}
+              style={resolveMotionStyle(MOTION.hover)}
+              class={`flex-row items-center justify-center rounded-sm select-none overflow-hidden ${tabPad()} focus-visible:outline-2 focus-visible:outline-ring`}
             >
               <Text
                 style={{ numberOfLines: 1 }}

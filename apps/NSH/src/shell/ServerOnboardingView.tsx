@@ -1,11 +1,13 @@
 /**
- * ServerOnboardingView — Handles non-ready boot states cleanly:
- * - `booting`: local server startup indicator
+ * ServerOnboardingView — Handles non-ready boot states cleanly (ZC-27):
+ * - `booting`: 3-stage local startup progress (PG17 -> Local Runtime -> Ready)
  * - `local_failed`: real error surface + Retry Local Server + switch to remote
  * - `onboarding`: remote server sign-in (OIDC PKCE, Pair Code, API Token, Email/Password)
- *   with strict server-list update BEFORE `activeServerId` switch and non-empty credential guard.
+ *   with reactive `bootError` sync (fixes stale `errorMsg` on async OIDC / Edge errors),
+ *   strict server-list update BEFORE `activeServerId` switch, and non-empty credential guard.
  */
-import { effect, type JSX, signal, Text, View } from "nsh";
+import { computed, effect, type JSX, signal, Text, View } from "nsh";
+import { Progress } from "nsh/base";
 import { apiClient } from "../lib/api";
 import { t } from "../lib/i18n";
 import { nativeBridge } from "../lib/native";
@@ -17,12 +19,59 @@ import {
   bootState,
   hydrateBootstrapData,
   hydrateServersAndBootstrap,
+  localServerStatus,
   pendingPairLink,
   servers,
   switchServer,
 } from "../lib/store";
 import type { ServerProbeResult } from "../lib/types";
-import { G2, ToneButton, ToneInput } from "../ui";
+import { G2, ToneButton, ToneIcon, ToneInput } from "../ui";
+import { shellText } from "./shellHelpers";
+
+type BootStageStatus = "pending" | "active" | "done";
+
+interface BootStageSpec {
+  id: "pg17" | "runtime" | "ready";
+  labelZh: string;
+  labelEn: string;
+  status: BootStageStatus;
+}
+
+function resolveBootStages(): { stages: BootStageSpec[]; progressPct: number } {
+  const status = localServerStatus();
+  const hasToken = Boolean(authToken());
+  const isReady = bootState() === "ready";
+
+  const hasPgReady =
+    status.phase === "running" ||
+    Boolean(status.url) ||
+    Boolean(status.baseUrl) ||
+    Boolean(status.ready);
+  const hasRuntimeReady = status.phase === "running" && (hasToken || Boolean(status.ready));
+
+  const pgStatus: BootStageStatus = hasPgReady ? "done" : "active";
+  const runtimeStatus: BootStageStatus = hasRuntimeReady
+    ? "done"
+    : hasPgReady
+      ? "active"
+      : "pending";
+  const readyStatus: BootStageStatus = isReady
+    ? "done"
+    : hasRuntimeReady
+      ? "active"
+      : "pending";
+
+  const progressPct = isReady ? 100 : hasRuntimeReady ? 82 : hasPgReady ? 52 : 22;
+
+  return {
+    progressPct,
+    stages: [
+      { id: "pg17", labelZh: "PG17 数据库", labelEn: "PG17 Database", status: pgStatus },
+      { id: "runtime", labelZh: "本地内核", labelEn: "Local Runtime", status: runtimeStatus },
+      { id: "ready", labelZh: "就绪", labelEn: "Ready", status: readyStatus },
+    ],
+  };
+}
 
 export function ServerOnboardingView(): JSX.Element {
   const initialSrv = activeServer();
@@ -36,7 +85,11 @@ export function ServerOnboardingView(): JSX.Element {
   const oidcBusySlug = signal<string | null>(null);
   const oidcPending = signal(false);
   const probed = signal<ServerProbeResult | null>(null);
-  const errorMsg = signal<string | null>(bootError());
+  const localError = signal<string | null>(null);
+  // Fix ZC-27: reactive derived error surfaces both local validation errors and async `bootError` updates
+  const errorMsg = computed<string | null>(() => localError() ?? bootError());
+  const isOidcPending = computed<boolean>(() => oidcPending() && !bootError());
+  const bootProgress = computed(() => resolveBootStages());
 
   // Apply incoming `fdb://pair` deep-link parameters automatically
   effect(() => {
@@ -49,7 +102,7 @@ export function ServerOnboardingView(): JSX.Element {
   const normalizeOrigin = (): string | null => {
     const targetOrigin = origin().trim().replace(/\/$/, "");
     if (!targetOrigin.startsWith("http://") && !targetOrigin.startsWith("https://")) {
-      errorMsg.set(t("onboarding.invalidUrl"));
+      localError.set(t("onboarding.invalidUrl"));
       return null;
     }
     return targetOrigin;
@@ -78,15 +131,16 @@ export function ServerOnboardingView(): JSX.Element {
     const targetOrigin = normalizeOrigin();
     if (!targetOrigin) return;
     probing.set(true);
-    errorMsg.set(null);
+    bootError.set(null);
+    localError.set(null);
     try {
       const res = await nativeBridge.serversProbe(targetOrigin);
       probed.set(res);
       if (!res.reachable) {
-        errorMsg.set(res.error ?? t("onboarding.connectFailed"));
+        localError.set(res.error ?? t("onboarding.connectFailed"));
       }
     } catch (err) {
-      errorMsg.set(err instanceof Error ? err.message : String(err));
+      localError.set(err instanceof Error ? err.message : String(err));
     } finally {
       probing.set(false);
     }
@@ -96,7 +150,8 @@ export function ServerOnboardingView(): JSX.Element {
     const targetOrigin = normalizeOrigin();
     if (!targetOrigin) return;
     oidcBusySlug.set(providerSlug);
-    errorMsg.set(null);
+    bootError.set(null);
+    localError.set(null);
     try {
       const saved = await upsertAndSelectRemoteServer(targetOrigin);
       const started = await nativeBridge.oidcStart(saved.id, providerSlug);
@@ -104,7 +159,7 @@ export function ServerOnboardingView(): JSX.Element {
       await nativeBridge.openExternal(started.loginUrl);
     } catch (err) {
       oidcPending.set(false);
-      errorMsg.set(err instanceof Error ? err.message : t("onboarding.oidcFailed"));
+      localError.set(err instanceof Error ? err.message : t("onboarding.oidcFailed"));
     } finally {
       oidcBusySlug.set(null);
     }
@@ -120,17 +175,18 @@ export function ServerOnboardingView(): JSX.Element {
     const rawPassword = password();
 
     busy.set(true);
-    errorMsg.set(null);
+    bootError.set(null);
+    localError.set(null);
     try {
       const probe = await nativeBridge.serversProbe(targetOrigin);
       probed.set(probe);
       if (!probe.reachable) {
-        errorMsg.set(probe.error ?? t("onboarding.connectFailed"));
+        localError.set(probe.error ?? t("onboarding.connectFailed"));
         return;
       }
 
       if (!cleanPair && !cleanToken && !(cleanEmail && rawPassword)) {
-        errorMsg.set(t("onboarding.credentialsRequired"));
+        localError.set(t("onboarding.credentialsRequired"));
         return;
       }
 
@@ -155,7 +211,7 @@ export function ServerOnboardingView(): JSX.Element {
       }
 
       if (!token) {
-        errorMsg.set(t("onboarding.credentialsRequired"));
+        localError.set(t("onboarding.credentialsRequired"));
         return;
       }
 
@@ -167,7 +223,7 @@ export function ServerOnboardingView(): JSX.Element {
       pendingPairLink.set(null);
       await hydrateBootstrapData();
     } catch (err) {
-      errorMsg.set(err instanceof Error ? err.message : String(err));
+      localError.set(err instanceof Error ? err.message : String(err));
     } finally {
       busy.set(false);
     }
@@ -176,8 +232,73 @@ export function ServerOnboardingView(): JSX.Element {
   return (
     <View testID="server-onboarding-view" class="flex-1 bg-background items-center justify-center p-8">
       <If when={bootState() === "booting"}>
-        <View testID="boot-loading-state" class="w-[380px] max-w-full gap-3 items-center">
-          <Text class="text-base font-medium text-foreground">{t("onboarding.booting")}</Text>
+        <View
+          testID="boot-loading-state"
+          style={G2}
+          class="w-[380px] max-w-full rounded-[16px] bg-surface p-5 gap-4"
+        >
+          <View class="gap-1">
+            <Text class="text-base font-semibold text-foreground">
+              {t("onboarding.booting")}
+            </Text>
+            <Text class="text-xs text-ink-secondary">
+              {shellText(
+                "正在按序初始化本地数据库与工作区内核",
+                "Initializing embedded database and local runtime",
+              )}
+            </Text>
+          </View>
+
+          <Progress
+            value={bootProgress().progressPct}
+            accessibilityLabel={t("onboarding.booting")}
+            trackClass="h-1.5 w-full rounded-full bg-tint-field overflow-hidden"
+            indicatorClass="h-full rounded-full bg-foreground"
+          />
+
+          <View class="gap-2">
+            <Each of={bootProgress().stages} key={(s) => s.id}>
+              {(stage) => (
+                <View
+                  testID={`boot-stage-${stage().id}`}
+                  class="flex-row items-center justify-between gap-2"
+                >
+                  <View class="flex-row items-center gap-2 min-w-0 flex-1">
+                    <If
+                      when={stage().status === "done"}
+                      else={
+                        <View
+                          class={`h-2 w-2 rounded-full shrink-0 ${
+                            stage().status === "active"
+                              ? "bg-foreground"
+                              : "bg-tint-strong"
+                          }`}
+                        />
+                      }
+                    >
+                      <ToneIcon name="check" size={14} class="tint-added shrink-0" />
+                    </If>
+                    <Text
+                      class={`text-xs truncate ${
+                        stage().status === "pending"
+                          ? "text-ink-tertiary"
+                          : "font-medium text-foreground"
+                      }`}
+                    >
+                      {shellText(stage().labelZh, stage().labelEn)}
+                    </Text>
+                  </View>
+                  <Text class="text-xs text-ink-tertiary shrink-0">
+                    {stage().status === "done"
+                      ? shellText("已完成", "Done")
+                      : stage().status === "active"
+                        ? shellText("进行中", "Running")
+                        : shellText("等待", "Pending")}
+                  </Text>
+                </View>
+              )}
+            </Each>
+          </View>
         </View>
       </If>
 
@@ -243,7 +364,7 @@ export function ServerOnboardingView(): JSX.Element {
                     />
                   )}
                 </Each>
-                <If when={oidcPending()}>
+                <If when={isOidcPending()}>
                   <Text class="text-xs text-ink-secondary">{t("onboarding.oidcPending")}</Text>
                 </If>
               </View>

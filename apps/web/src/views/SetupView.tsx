@@ -2,6 +2,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type ClipboardEvent,
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
@@ -22,6 +23,18 @@ import { humanizeApiError, setStoredToken } from '../api/client';
 import { createProvider, initSetup, testProvider } from '../api/endpoints';
 import type { ProviderKind, SetupInitResponse } from '../api/types';
 import { ActionTooltip, Select } from '../primitives';
+import {
+  PROVIDER_KIND_LABELS,
+  PROVIDER_KIND_OPTIONS,
+  PROVIDER_URL_PLACEHOLDERS,
+  analyzeApiKeyInput,
+  analyzePastedBaseUrl,
+  formatProviderTestErrorCode,
+  resolveProviderEndpointPreview,
+  resolveProviderTestRemediation,
+  type PastedBaseUrlAssist,
+} from './settings/providerUrlAssist';
+import './settings/provider-align.css';
 import './auth-views.css';
 
 export interface SetupViewProps {
@@ -31,11 +44,7 @@ export interface SetupViewProps {
   onComplete: (res: SetupInitResponse) => void;
 }
 
-type SetupProviderProtocol =
-  | 'openai_compatible'
-  | 'openai'
-  | 'anthropic'
-  | 'ollama';
+type SetupProviderProtocol = ProviderKind;
 
 interface SetupFieldErrors {
   site_name?: string;
@@ -61,6 +70,7 @@ type SetupPhase =
       kind: 'provider_ready';
       setupRes: SetupInitResponse;
       latencyMs: number;
+      ttftMs?: number | null;
       message: string;
     }
   | {
@@ -68,6 +78,8 @@ type SetupPhase =
       setupRes: SetupInitResponse;
       providerId?: string;
       reason: string;
+      errorBadge?: string | null;
+      remediation?: string | null;
     };
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -78,22 +90,27 @@ const PROVIDER_DEFAULTS: Record<
 > = {
   openai_compatible: {
     name: 'OpenAI 兼容服务',
-    model: 'gpt-4o-mini',
+    model: 'gpt-4.1',
     apiKind: 'openai_compatible',
   },
-  openai: {
-    name: 'OpenAI',
-    model: 'gpt-4o-mini',
-    apiKind: 'openai_compatible',
+  openai_responses: {
+    name: 'OpenAI Responses',
+    model: 'gpt-5',
+    apiKind: 'openai_responses',
   },
   anthropic: {
     name: 'Anthropic',
-    model: 'claude-3-5-sonnet-latest',
+    model: 'claude-sonnet-4-20250514',
     apiKind: 'anthropic',
+  },
+  gemini: {
+    name: 'Gemini',
+    model: 'gemini-2.5-pro',
+    apiKind: 'gemini',
   },
   ollama: {
     name: 'Ollama 本地模型',
-    model: 'qwen2.5:7b',
+    model: 'qwen2.5:14b',
     apiKind: 'ollama',
   },
 };
@@ -126,6 +143,9 @@ export function SetupView({
     PROVIDER_DEFAULTS.openai_compatible.model,
   );
   const [providerApiKey, setProviderApiKey] = useState('');
+  const [urlPasteAssist, setUrlPasteAssist] =
+    useState<PastedBaseUrlAssist | null>(null);
+  const [keyKindHint, setKeyKindHint] = useState<ProviderKind | null>(null);
 
   const [fieldErrors, setFieldErrors] = useState<SetupFieldErrors>({});
   const [serverError, setServerError] = useState<string | null>(null);
@@ -202,6 +222,7 @@ export function SetupView({
     const prevDefaults = PROVIDER_DEFAULTS[providerProtocol];
     const nextDefaults = PROVIDER_DEFAULTS[nextProtocol];
     setProviderProtocol(nextProtocol);
+    setKeyKindHint(null);
     if (!providerName.trim() || providerName === prevDefaults.name) {
       setProviderName(nextDefaults.name);
     }
@@ -212,6 +233,37 @@ export function SetupView({
       setProviderDefaultModel(nextDefaults.model);
     }
   };
+
+  const handleBaseUrlPaste = (event: ClipboardEvent<HTMLInputElement>) => {
+    const pasted = event.clipboardData.getData('text');
+    if (!pasted) return;
+    const assist = analyzePastedBaseUrl(pasted, providerProtocol);
+    if (!assist.strippedSuffix && !assist.suggestedKind) return;
+    event.preventDefault();
+    setProviderBaseUrl(assist.normalizedUrl);
+    if (assist.extractedModel && !providerDefaultModel.trim()) {
+      setProviderDefaultModel(assist.extractedModel);
+    }
+    clearFieldError('provider_base_url');
+    setUrlPasteAssist(assist);
+  };
+
+  const handleApiKeyPaste = (event: ClipboardEvent<HTMLInputElement>) => {
+    const pasted = event.clipboardData.getData('text');
+    if (!pasted) return;
+    const assist = analyzeApiKeyInput(pasted, providerProtocol);
+    if (assist.wasCleaned) {
+      event.preventDefault();
+      setProviderApiKey(assist.cleanedKey);
+    }
+    setKeyKindHint(assist.suggestedKind);
+  };
+
+  const endpointPreview = resolveProviderEndpointPreview(
+    providerProtocol,
+    providerBaseUrl,
+    providerDefaultModel,
+  );
 
   const runProviderVerification = async (
     setupRes: SetupInitResponse,
@@ -251,6 +303,7 @@ export function SetupView({
           kind: 'provider_ready',
           setupRes,
           latencyMs: testRes.latency_ms,
+          ttftMs: testRes.ttft_ms ?? null,
           message: testRes.message,
         });
         redirectTimerRef.current = window.setTimeout(() => {
@@ -262,6 +315,11 @@ export function SetupView({
           setupRes,
           providerId,
           reason: testRes.message || '模型服务连通性验证未通过。',
+          errorBadge: formatProviderTestErrorCode(testRes),
+          remediation: resolveProviderTestRemediation(
+            testRes,
+            providerProtocol,
+          ),
         });
       }
     } catch (err) {
@@ -418,7 +476,11 @@ export function SetupView({
             />
             <span>
               模型服务连通测试通过（
-              <span className="tabular-nums">{setupPhase.latencyMs}ms</span>
+              <span className="tabular-nums">
+                {typeof setupPhase.ttftMs === 'number'
+                  ? `TTFT ${setupPhase.ttftMs}ms · 总耗时 ${setupPhase.latencyMs}ms`
+                  : `${setupPhase.latencyMs}ms`}
+              </span>
               ），正在进入工作台…
             </span>
           </div>
@@ -438,9 +500,15 @@ export function SetupView({
               />
               <span>
                 管理员与默认空间已初始化成功，但模型服务连通测试失败：
+                {setupPhase.errorBadge ? `[${setupPhase.errorBadge}] ` : ''}
                 {setupPhase.reason}
               </span>
             </div>
+            {setupPhase.remediation ? (
+              <p className="provider-setup-remediation">
+                修复建议：{setupPhase.remediation}
+              </p>
+            ) : null}
             <div className="auth-provider-result-actions">
               <button
                 type="button"
@@ -691,15 +759,7 @@ export function SetupView({
                         handleProtocolChange(val as SetupProviderProtocol)
                       }
                       disabled={isBusy}
-                      options={[
-                        {
-                          value: 'openai_compatible',
-                          label: 'OpenAI 兼容 (openai_compatible)',
-                        },
-                        { value: 'openai', label: 'OpenAI (openai)' },
-                        { value: 'anthropic', label: 'Anthropic (anthropic)' },
-                        { value: 'ollama', label: 'Ollama 本地 (ollama)' },
-                      ]}
+                      options={[...PROVIDER_KIND_OPTIONS]}
                     />
                   </div>
                 </div>
@@ -716,11 +776,13 @@ export function SetupView({
                     type="url"
                     className="auth-input"
                     value={providerBaseUrl}
+                    onPaste={handleBaseUrlPaste}
                     onChange={(e) => {
+                      setUrlPasteAssist(null);
                       setProviderBaseUrl(e.target.value);
                       clearFieldError('provider_base_url');
                     }}
-                    placeholder="输入模型服务接口 Base URL"
+                    placeholder={PROVIDER_URL_PLACEHOLDERS[providerProtocol]}
                     disabled={isBusy}
                     aria-invalid={Boolean(fieldErrors.provider_base_url)}
                   />
@@ -728,6 +790,73 @@ export function SetupView({
                     <p className="auth-field-error">
                       {fieldErrors.provider_base_url}
                     </p>
+                  ) : null}
+
+                  {urlPasteAssist ? (
+                    <div className="provider-assist-banner" role="status">
+                      <span>
+                        {urlPasteAssist.strippedSuffix
+                          ? `已自动剥离尾路径 ${urlPasteAssist.strippedSuffix}`
+                          : '已识别粘贴地址格式'}
+                      </span>
+                      <div className="provider-assist-actions">
+                        {urlPasteAssist.suggestedKind ? (
+                          <button
+                            type="button"
+                            className="provider-assist-btn"
+                            onClick={() => {
+                              if (urlPasteAssist.suggestedKind) {
+                                handleProtocolChange(
+                                  urlPasteAssist.suggestedKind,
+                                );
+                              }
+                              setUrlPasteAssist((prev) =>
+                                prev ? { ...prev, suggestedKind: null } : null,
+                              );
+                            }}
+                          >
+                            切换为{' '}
+                            {PROVIDER_KIND_LABELS[urlPasteAssist.suggestedKind]}
+                          </button>
+                        ) : null}
+                        {urlPasteAssist.strippedSuffix ? (
+                          <button
+                            type="button"
+                            className="provider-assist-btn"
+                            onClick={() => {
+                              setProviderBaseUrl(urlPasteAssist.originalUrl);
+                              setUrlPasteAssist(null);
+                            }}
+                          >
+                            还原原址
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {endpointPreview ? (
+                    <div className="provider-url-preview">
+                      <div className="provider-url-preview-head">
+                        <span className="provider-url-preview-label">
+                          最终请求路径预览
+                        </span>
+                        <span className="provider-url-preview-tag">
+                          {endpointPreview.mode === 'version_preserved'
+                            ? '保留自定义版本前缀'
+                            : endpointPreview.mode === 'exact'
+                              ? '原址直连（#）'
+                              : endpointPreview.mode === 'mock'
+                                ? '本地模拟'
+                                : endpointPreview.mode === 'already_complete'
+                                  ? '完整端点（防双拼）'
+                                  : '自动补齐默认版本段'}
+                        </span>
+                      </div>
+                      <code className="provider-url-preview-code">
+                        {endpointPreview.endpointUrl}
+                      </code>
+                    </div>
                   ) : null}
                 </div>
 
@@ -748,7 +877,7 @@ export function SetupView({
                         setProviderDefaultModel(e.target.value);
                         clearFieldError('provider_default_model');
                       }}
-                      placeholder="gpt-4o-mini"
+                      placeholder={PROVIDER_DEFAULTS[providerProtocol].model}
                       disabled={isBusy}
                       aria-invalid={Boolean(fieldErrors.provider_default_model)}
                     />
@@ -771,13 +900,39 @@ export function SetupView({
                       type="password"
                       className="auth-input"
                       value={providerApiKey}
-                      onChange={(e) => setProviderApiKey(e.target.value)}
+                      onPaste={handleApiKeyPaste}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        setProviderApiKey(value);
+                        setKeyKindHint(
+                          analyzeApiKeyInput(value, providerProtocol)
+                            .suggestedKind,
+                        );
+                      }}
                       placeholder={
                         providerProtocol === 'ollama' ? '本地可留空' : 'sk-...'
                       }
                       autoComplete="off"
                       disabled={isBusy}
                     />
+                    {keyKindHint ? (
+                      <div className="provider-assist-banner" role="status">
+                        <span>
+                          检测到密钥前缀更符合{' '}
+                          {PROVIDER_KIND_LABELS[keyKindHint]} 协议
+                        </span>
+                        <button
+                          type="button"
+                          className="provider-assist-btn"
+                          onClick={() => {
+                            handleProtocolChange(keyKindHint);
+                            setKeyKindHint(null);
+                          }}
+                        >
+                          切换协议
+                        </button>
+                      </div>
+                    ) : null}
                   </div>
                 </div>
               </div>

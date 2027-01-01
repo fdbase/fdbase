@@ -7,6 +7,7 @@ import {
   createSpace,
   deleteProvider,
   deleteSpace,
+  fetchProviderModels,
   fetchSettings,
   fetchUsage,
   listAuditLogs,
@@ -30,6 +31,9 @@ import type {
   ApiTokenSummary,
   AuditLogEntry,
   DocumentSummary,
+  ModelRoleAssignments,
+  ModelRoleTarget,
+  ModelRoleValue,
   OidcProviderSummary,
   PluginSummary,
   ProviderKind,
@@ -159,6 +163,30 @@ export interface ProviderEditorState {
   apiKey: string;
   isDefault: boolean;
   enabled: boolean;
+}
+
+export type ProvidersAsyncPhase =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'saving' }
+  | { status: 'deleting' }
+  | { status: 'testing'; providerId: string }
+  | { status: 'fetching_models'; providerId: string }
+  | { status: 'toggling'; providerId: string }
+  | { status: 'saving_roles' };
+
+export interface FetchedModelsState {
+  models: string[];
+  selected: string[];
+  resolvedUrl: string | null;
+  latencyMs: number | null;
+}
+
+export interface ModelRoleFormState {
+  default: string;
+  title: string;
+  compact: string;
+  subagent: string;
 }
 
 export interface ShareResourcesState {
@@ -730,14 +758,80 @@ const EMPTY_PROVIDER_EDITOR: ProviderEditorState = {
   enabled: true,
 };
 
+const EMPTY_MODEL_ROLES: ModelRoleFormState = {
+  default: '',
+  title: '',
+  compact: '',
+  subagent: '',
+};
+
+function encodeRoleSelection(
+  target: ModelRoleValue | undefined,
+  providers: readonly ProviderSummary[],
+): string {
+  if (!target) return '';
+  if (typeof target === 'string') {
+    const trimmed = target.trim();
+    if (!trimmed) return '';
+    if (trimmed.includes('::')) return trimmed;
+    const matched = providers.find(
+      (p) => p.default_model === trimmed || p.models.includes(trimmed),
+    );
+    return matched ? `${matched.id}::${trimmed}` : trimmed;
+  }
+  const model = target.model?.trim() ?? '';
+  const providerId = target.provider_id?.trim() ?? '';
+  if (providerId && model) {
+    return `${providerId}::${model}`;
+  }
+  if (model) {
+    const matched = providers.find(
+      (p) => p.default_model === model || p.models.includes(model),
+    );
+    return matched ? `${matched.id}::${model}` : model;
+  }
+  return '';
+}
+
+function decodeRoleSelection(raw: string): ModelRoleTarget | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const sep = trimmed.indexOf('::');
+  if (sep > 0 && sep < trimmed.length - 2) {
+    return {
+      provider_id: trimmed.slice(0, sep),
+      model: trimmed.slice(sep + 2),
+    };
+  }
+  return { model: trimmed };
+}
+
+function extractRoleFormState(
+  roles: ModelRoleAssignments | null | undefined,
+  providers: readonly ProviderSummary[],
+): ModelRoleFormState {
+  if (!roles) return EMPTY_MODEL_ROLES;
+  return {
+    default: encodeRoleSelection(roles.default ?? roles.default_chat, providers),
+    title: encodeRoleSelection(roles.title ?? roles.fast_auxiliary, providers),
+    compact: encodeRoleSelection(roles.compact ?? roles.compaction, providers),
+    subagent: encodeRoleSelection(roles.subagent, providers),
+  };
+}
+
 export function useSettingsProviders() {
   const [providers, setProviders] = useState<ProviderSummary[]>([]);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
-  const [phase, setPhase] = useState<SettingsAsyncState>({ status: 'loading' });
+  const [phase, setPhase] = useState<ProvidersAsyncPhase>({ status: 'loading' });
   const [feedback, setFeedback] = useState<SettingsFeedback>({ kind: 'none' });
   const [testResults, setTestResults] = useState<
     Record<string, ProviderTestResponse>
   >({});
+  const [fetchedModelsMap, setFetchedModelsMap] = useState<
+    Record<string, FetchedModelsState>
+  >({});
+  const [roleForm, setRoleForm] =
+    useState<ModelRoleFormState>(EMPTY_MODEL_ROLES);
   const [editor, setEditor] =
     useState<ProviderEditorState>(EMPTY_PROVIDER_EDITOR);
   const [deleteTarget, setDeleteTarget] = useState<ProviderSummary | null>(
@@ -748,13 +842,15 @@ export function useSettingsProviders() {
     setPhase({ status: 'loading' });
     setFeedback((prev) => (prev.kind === 'error' ? { kind: 'none' } : prev));
     try {
-      const [providerList, usageSummary] = await Promise.all([
+      const [providerList, usageSummary, settingsRes] = await Promise.all([
         listProviders(signal),
         fetchUsage(30, signal).catch(() => null),
+        fetchSettings(signal).catch(() => null),
       ]);
       if (signal?.aborted) return;
       setProviders(providerList);
       setUsage(usageSummary);
+      setRoleForm(extractRoleFormState(settingsRes?.model_roles, providerList));
       setPhase({ status: 'idle' });
     } catch (err) {
       if (signal?.aborted) return;
@@ -813,6 +909,25 @@ export function useSettingsProviders() {
     [],
   );
 
+  const applyPresetToEditor = useCallback(
+    (preset: {
+      name: string;
+      kind: ProviderKind;
+      baseUrl: string;
+      defaultModel: string;
+    }) => {
+      setEditor((prev) => ({
+        ...prev,
+        name: preset.name,
+        kind: preset.kind,
+        baseUrl: preset.baseUrl,
+        defaultModel: preset.defaultModel,
+        modelsText: preset.defaultModel,
+      }));
+    },
+    [],
+  );
+
   const showDevMockHint = import.meta.env.DEV;
 
   const fillMockLocal = useCallback(() => {
@@ -852,6 +967,7 @@ export function useSettingsProviders() {
         if (editor.editingProvider) {
           await updateProvider(editor.editingProvider.id, {
             name: editor.name.trim(),
+            kind: editor.kind,
             base_url: editor.baseUrl.trim(),
             default_model: editor.defaultModel.trim(),
             models,
@@ -889,8 +1005,35 @@ export function useSettingsProviders() {
     [editor, loadData],
   );
 
+  const handleToggleProviderEnabled = useCallback(
+    async (provider: ProviderSummary) => {
+      const nextEnabled = !provider.enabled;
+      setPhase({ status: 'toggling', providerId: provider.id });
+      setFeedback({ kind: 'none' });
+      try {
+        const updated = await updateProvider(provider.id, {
+          enabled: nextEnabled,
+        });
+        setProviders((prev) =>
+          prev.map((item) => (item.id === updated.id ? updated : item)),
+        );
+        setFeedback({
+          kind: 'notice',
+          message: nextEnabled
+            ? `已启用供应商「${provider.name}」。`
+            : `已停用供应商「${provider.name}」，已保存的密钥与模型配置将保持不变。`,
+        });
+      } catch (err) {
+        setFeedback({ kind: 'error', message: humanizeApiError(err) });
+      } finally {
+        setPhase({ status: 'idle' });
+      }
+    },
+    [],
+  );
+
   const handleTestProvider = useCallback(async (provider: ProviderSummary) => {
-    setPhase({ status: 'busy', targetId: provider.id });
+    setPhase({ status: 'testing', providerId: provider.id });
     setFeedback((prev) => (prev.kind === 'error' ? { kind: 'none' } : prev));
     try {
       const res = await testProvider(provider.id);
@@ -908,6 +1051,146 @@ export function useSettingsProviders() {
       setPhase({ status: 'idle' });
     }
   }, []);
+
+  const handleFetchProviderModels = useCallback(
+    async (provider: ProviderSummary) => {
+      setPhase({ status: 'fetching_models', providerId: provider.id });
+      setFeedback({ kind: 'none' });
+      try {
+        const res = await fetchProviderModels(provider.id);
+        if (!res.ok) {
+          const codePrefix = res.error_code ? `[${res.error_code}] ` : '';
+          setFeedback({
+            kind: 'error',
+            message: `${codePrefix}${res.message ?? `从「${provider.name}」拉取模型列表失败。`}`,
+          });
+          return;
+        }
+        const existingSet = new Set(provider.models);
+        const matched = res.models.filter((m) => existingSet.has(m));
+        const initialSelected =
+          matched.length > 0
+            ? matched
+            : res.models.includes(provider.default_model)
+              ? [provider.default_model]
+              : res.models.slice(0, 6);
+        setFetchedModelsMap((prev) => ({
+          ...prev,
+          [provider.id]: {
+            models: res.models,
+            selected: initialSelected,
+            resolvedUrl: res.resolved_url ?? null,
+            latencyMs: res.latency_ms ?? null,
+          },
+        }));
+        setFeedback({
+          kind: 'notice',
+          message:
+            res.models.length > 0
+              ? `已从「${provider.name}」拉取 ${res.models.length} 个可用模型。`
+              : `已连通「${provider.name}」，但上游未返回可用模型列表。`,
+        });
+      } catch (err) {
+        setFeedback({ kind: 'error', message: humanizeApiError(err) });
+      } finally {
+        setPhase({ status: 'idle' });
+      }
+    },
+    [],
+  );
+
+  const toggleFetchedModelSelection = useCallback(
+    (providerId: string, modelId: string) => {
+      setFetchedModelsMap((prev) => {
+        const entry = prev[providerId];
+        if (!entry) return prev;
+        const exists = entry.selected.includes(modelId);
+        const nextSelected = exists
+          ? entry.selected.filter((item) => item !== modelId)
+          : [...entry.selected, modelId];
+        return {
+          ...prev,
+          [providerId]: { ...entry, selected: nextSelected },
+        };
+      });
+    },
+    [],
+  );
+
+  const dismissFetchedModels = useCallback((providerId: string) => {
+    setFetchedModelsMap((prev) => {
+      const next = { ...prev };
+      delete next[providerId];
+      return next;
+    });
+  }, []);
+
+  const handleApplyFetchedModels = useCallback(
+    async (provider: ProviderSummary) => {
+      const entry = fetchedModelsMap[provider.id];
+      if (!entry || entry.selected.length === 0) return;
+
+      const nextDefault = entry.selected.includes(provider.default_model)
+        ? provider.default_model
+        : entry.selected[0];
+
+      setPhase({ status: 'saving' });
+      setFeedback({ kind: 'none' });
+      try {
+        const updated = await updateProvider(provider.id, {
+          models: entry.selected,
+          default_model: nextDefault,
+        });
+        setProviders((prev) =>
+          prev.map((item) => (item.id === updated.id ? updated : item)),
+        );
+        dismissFetchedModels(provider.id);
+        setFeedback({
+          kind: 'notice',
+          message: `已将 ${entry.selected.length} 个模型应用至「${provider.name}」。`,
+        });
+      } catch (err) {
+        setFeedback({ kind: 'error', message: humanizeApiError(err) });
+      } finally {
+        setPhase({ status: 'idle' });
+      }
+    },
+    [dismissFetchedModels, fetchedModelsMap],
+  );
+
+  const updateRoleFormField = useCallback(
+    (field: keyof ModelRoleFormState, value: string) => {
+      setRoleForm((prev) => ({ ...prev, [field]: value }));
+    },
+    [],
+  );
+
+  const handleSaveRoleRouting = useCallback(
+    async (event: FormEvent) => {
+      event.preventDefault();
+      setPhase({ status: 'saving_roles' });
+      setFeedback({ kind: 'none' });
+      try {
+        const updated = await updateSettings({
+          model_roles: {
+            default: decodeRoleSelection(roleForm.default),
+            title: decodeRoleSelection(roleForm.title),
+            compact: decodeRoleSelection(roleForm.compact),
+            subagent: decodeRoleSelection(roleForm.subagent),
+          },
+        });
+        if (updated.model_roles) {
+          setRoleForm(extractRoleFormState(updated.model_roles, providers));
+        }
+        setFeedback({ kind: 'notice', message: '已保存按角色模型分派配置。' });
+      } catch (err) {
+        setFeedback({ kind: 'error', message: humanizeApiError(err) });
+      } finally {
+        setPhase({ status: 'idle' });
+      }
+    },
+    [providers, roleForm],
+  );
 
   const handleConfirmDelete = useCallback(async () => {
     if (!deleteTarget) return;
@@ -938,6 +1221,8 @@ export function useSettingsProviders() {
     phase,
     feedback,
     testResults,
+    fetchedModelsMap,
+    roleForm,
     editor,
     deleteTarget,
     loadData,
@@ -946,9 +1231,17 @@ export function useSettingsProviders() {
     showDevMockHint,
     setEditorOpen,
     updateEditorField,
+    applyPresetToEditor,
     fillMockLocal,
     handleSaveProvider,
+    handleToggleProviderEnabled,
     handleTestProvider,
+    handleFetchProviderModels,
+    toggleFetchedModelSelection,
+    dismissFetchedModels,
+    handleApplyFetchedModels,
+    updateRoleFormField,
+    handleSaveRoleRouting,
     setDeleteTarget,
     handleConfirmDelete,
   };

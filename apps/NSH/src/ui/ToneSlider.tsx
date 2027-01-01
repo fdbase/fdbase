@@ -4,7 +4,7 @@
  */
 import { type JSX, Text, View } from "nsh";
 import { Button, Slider } from "nsh/base";
-import { MOTION } from "./motion";
+import { MOTION, resolveMotionStyle } from "./motion";
 
 export interface ToneSliderProps {
   value: number;
@@ -38,13 +38,13 @@ export function ToneSlider(props: ToneSliderProps): JSX.Element {
         disabled={!canDec()}
         accessibilityLabel={props.accessibilityLabel ? `${props.accessibilityLabel} -` : "-"}
         testID={props.testID ? `${props.testID}-dec` : undefined}
-        style={MOTION.press}
+        style={resolveMotionStyle(MOTION.press)}
         onPress={() => props.onChange(clampStep(props.value - step()))}
-        class={`h-6 w-6 rounded-[6px] items-center justify-center active:scale-[0.95] ${
-          canDec() ? "bg-tint-field hover:bg-tint-strong" : "bg-tint-group opacity-40"
+        class={`h-6 w-6 rounded-sm items-center justify-center active:scale-[0.95] ${
+          canDec() ? "bg-tint-field hover:bg-tint-strong" : "bg-tint-group"
         }`}
       >
-        <Text class="text-xs font-medium text-foreground">−</Text>
+        <Text class={`text-xs font-medium ${canDec() ? "text-foreground" : "text-ink-tertiary"}`}>−</Text>
       </Button>
 
       <Slider
@@ -72,13 +72,13 @@ export function ToneSlider(props: ToneSliderProps): JSX.Element {
         disabled={!canInc()}
         accessibilityLabel={props.accessibilityLabel ? `${props.accessibilityLabel} +` : "+"}
         testID={props.testID ? `${props.testID}-inc` : undefined}
-        style={MOTION.press}
+        style={resolveMotionStyle(MOTION.press)}
         onPress={() => props.onChange(clampStep(props.value + step()))}
-        class={`h-6 w-6 rounded-[6px] items-center justify-center active:scale-[0.95] ${
-          canInc() ? "bg-tint-field hover:bg-tint-strong" : "bg-tint-group opacity-40"
+        class={`h-6 w-6 rounded-sm items-center justify-center active:scale-[0.95] ${
+          canInc() ? "bg-tint-field hover:bg-tint-strong" : "bg-tint-group"
         }`}
       >
-        <Text class="text-xs font-medium text-foreground">+</Text>
+        <Text class={`text-xs font-medium ${canInc() ? "text-foreground" : "text-ink-tertiary"}`}>+</Text>
       </Button>
 
       <If when={Boolean(props.valueLabel)}>

@@ -4,7 +4,7 @@
  * - Expanded mode (164px): compact 2-line identity row with ToneAvatar + status/instance subtitle.
  * - Popover (276px): Identity Header -> Quick Actions -> Live Appearance & Language -> Instance Footer.
  */
-import { cleanup, Clipboard, type JSX, keymap, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, type JSX, type Placement, signal, Text, View } from "nsh";
 import { Button, Popover } from "nsh/base";
 import {
   localePreference,
@@ -14,12 +14,18 @@ import {
 } from "../lib/i18n";
 import { profileEditorOpen } from "../lib/profile";
 import {
+  ESCAPE_PRIORITY,
+  getWorkbenchShortcutLabel,
+  registerEscapeLayer,
+} from "../lib/shortcuts";
+import {
   activeServer,
   appearanceMode,
   backendConnected,
   commandPaletteOpen,
   currentUser,
   disconnectRemoteServer,
+  effectiveSidebarMode,
   localServerStatus,
   navigate,
   notificationDot,
@@ -29,7 +35,6 @@ import {
   pushToast,
   quickCaptureOpen,
   setAppearanceMode,
-  sidebarMode,
 } from "../lib/store";
 import type { AppearanceMode } from "../lib/types";
 import {
@@ -41,6 +46,7 @@ import {
   type ToneSegmentedItem,
   ToneTooltip,
 } from "../ui";
+import { directionalPopoverClasses } from "./shellHelpers";
 
 async function copyTextToClipboard(text: string): Promise<void> {
   if (typeof Clipboard.writeText === "function") {
@@ -56,17 +62,26 @@ async function copyTextToClipboard(text: string): Promise<void> {
 
 export function UserAccountPopover(): JSX.Element {
   const userMenuOpen = signal(false);
+  const actualPlacement = signal<Placement>("right");
   const emailCopied = signal(false);
   let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
+  const unregisterEsc = registerEscapeLayer(ESCAPE_PRIORITY.POPOVER, () => {
+    if (!userMenuOpen()) return false;
+    userMenuOpen.set(false);
+    return true;
+  });
+
   cleanup(() => {
+    unregisterEsc();
     if (copiedTimer) {
       clearTimeout(copiedTimer);
       copiedTimer = null;
     }
   });
 
-  const isExpanded = () => sidebarMode() === "expanded";
+  const isExpanded = () => effectiveSidebarMode() === "expanded";
+  const popoverAnimClass = () => directionalPopoverClasses(actualPlacement());
   const isRemote = () => activeServer()?.isLocal === false;
   const isConnected = () => {
     if (isRemote()) return backendConnected();
@@ -146,9 +161,10 @@ export function UserAccountPopover(): JSX.Element {
       align="end"
       offset={8}
       popupStyle={MOTION.popover}
-      popupStartingClass="opacity-0 scale-[0.97] -translate-y-1"
-      popupEndingClass="opacity-0 scale-[0.97] -translate-y-1"
+      popupStartingClass={popoverAnimClass()}
+      popupEndingClass={popoverAnimClass()}
       popupClass="w-[276px] rounded-[14px] bg-panel border border-outline shadow-tone-m p-1.5 gap-1"
+      onPosition={({ placement }) => actualPlacement.set(placement)}
       onOpenChange={({ open }) => userMenuOpen.set(open)}
       trigger={
         <Button
@@ -306,7 +322,9 @@ export function UserAccountPopover(): JSX.Element {
             <ToneIcon name="plus" size={14} class="tint-ink-secondary shrink-0" />
             <Text class="text-sm text-foreground truncate">{t("nav.quickCapture")}</Text>
           </View>
-          <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">⌥Space</Text>
+          <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
+            {getWorkbenchShortcutLabel("quick_capture.toggle")}
+          </Text>
         </Button>
 
         <Button
@@ -348,7 +366,7 @@ export function UserAccountPopover(): JSX.Element {
             <Text class="text-sm text-foreground truncate">{t("account.commandPalette")}</Text>
           </View>
           <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
-            {keymap.label("mod+k")}
+            {getWorkbenchShortcutLabel("command_palette.toggle")}
           </Text>
         </Button>
       </View>

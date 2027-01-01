@@ -1,21 +1,30 @@
 /**
  * QuickCaptureWindow — Floating Quick Capture / Quick Ask overlay (`Alt+Space`).
- * Supports `note` (saves KB page), `agent` (opens Agent Workbench with prompt), and `task` (memory/task).
- * Mounted conditionally via `<If when={quickCaptureOpen()}>`.
+ * - Supports `note` (saves KB page), `agent` (opens Agent Workbench with prompt), and `task` (memory/task).
+ * - Preserves unsaved draft (`quickCaptureDraft` in store) when dismissed via `Esc` or backdrop click.
+ * - Supports `⌘Enter` quick submit and `⌘1`/`⌘2`/`⌘3` mode switching while open.
+ * - Zero hardcoded shortcut glyphs; all shortcuts come from `src/lib/shortcuts.ts`.
  */
-import { Clipboard, createMotion, type JSX, signal, View } from "nsh";
+import { cleanup, Clipboard, createMotion, type JSX, keymap, signal, Text, View } from "nsh";
 import { Dialog } from "nsh/base";
 import { apiClient } from "../lib/api";
 import { type MessageKey, t } from "../lib/i18n";
 import {
+  getWorkbenchShortcutCombo,
+  getWorkbenchShortcutLabel,
+} from "../lib/shortcuts";
+import {
   activeSpaceId,
+  clearQuickCaptureDraft,
   navigate,
   pushToast,
+  quickCaptureDraft,
   quickCaptureOpen,
   triggerDataRefresh,
 } from "../lib/store";
 import type { QuickCaptureMode } from "../lib/types";
 import { G2, ToneButton, ToneInput, ToneSegmented, type ToneSegmentedItem } from "../ui";
+import { shellText } from "./shellHelpers";
 
 const MODES: { id: QuickCaptureMode; labelKey: MessageKey; placeholderKey: MessageKey; ctaKey: MessageKey }[] = [
   { id: "note", labelKey: "capture.note.label", placeholderKey: "capture.note.placeholder", ctaKey: "capture.note.cta" },
@@ -32,9 +41,6 @@ export function QuickCaptureWindow(): JSX.Element {
 }
 
 function QuickCaptureInner(): JSX.Element {
-  const mode = signal<QuickCaptureMode>("note");
-  const title = signal("");
-  const body = signal("");
   const submitting = signal(false);
   const panelMotion = createMotion({
     enter: {
@@ -43,15 +49,33 @@ function QuickCaptureInner(): JSX.Element {
     },
   });
 
+  const mode = () => quickCaptureDraft().mode;
+  const title = () => quickCaptureDraft().title;
+  const body = () => quickCaptureDraft().body;
+
+  const setMode = (next: QuickCaptureMode) =>
+    quickCaptureDraft.update((prev) => ({ ...prev, mode: next }));
+  const setTitle = (next: string) =>
+    quickCaptureDraft.update((prev) => ({ ...prev, title: next }));
+  const setBody = (next: string) =>
+    quickCaptureDraft.update((prev) => ({ ...prev, body: next }));
+
   const activeSpec = () => MODES.find((m) => m.id === mode()) ?? MODES[0];
   const modeSegments = (): readonly ToneSegmentedItem<QuickCaptureMode>[] =>
-    MODES.map((m) => ({ value: m.id, label: t(m.labelKey) }));
+    MODES.map((m) => ({
+      value: m.id,
+      label: t(m.labelKey),
+      testID: `quick-capture-mode-${m.id}`,
+    }));
 
   const pasteClipboard = async () => {
     try {
       const clip = await Clipboard.readText();
       if (clip) {
-        body.update((prev) => (prev ? `${prev}\n${clip}` : clip));
+        quickCaptureDraft.update((prev) => ({
+          ...prev,
+          body: prev.body ? `${prev.body}\n${clip}` : clip,
+        }));
       }
     } catch {
       pushToast({ title: t("capture.clipboardFailed"), severity: "warning" });
@@ -72,16 +96,19 @@ function QuickCaptureInner(): JSX.Element {
           kind: "page",
           content_markdown: content,
         });
+        clearQuickCaptureDraft();
         triggerDataRefresh();
         pushToast({ title: t("capture.savedKb"), description: pageTitle, severity: "success" });
         quickCaptureOpen.set(false);
         navigate("pages", { pageId: created.id });
       } else if (currentMode === "task") {
         await apiClient.createMemory(spaceId, { category: "context", content });
+        clearQuickCaptureDraft();
         triggerDataRefresh();
         pushToast({ title: t("capture.savedMemory"), severity: "success" });
         quickCaptureOpen.set(false);
       } else {
+        clearQuickCaptureDraft();
         quickCaptureOpen.set(false);
         navigate("agent", { initialPrompt: content });
       }
@@ -95,6 +122,23 @@ function QuickCaptureInner(): JSX.Element {
       submitting.set(false);
     }
   };
+
+  // Bind dialog-local shortcuts: ⌘Enter submit + ⌘1..3 mode switch + Esc close preserving draft
+  const unbindDialogKeys = keymap.bind(
+    {
+      [getWorkbenchShortcutCombo("quick_capture.submit")]: () => {
+        void submit();
+      },
+      [getWorkbenchShortcutCombo("quick_capture.mode_note")]: () => setMode("note"),
+      [getWorkbenchShortcutCombo("quick_capture.mode_agent")]: () => setMode("agent"),
+      [getWorkbenchShortcutCombo("quick_capture.mode_task")]: () => setMode("task"),
+      escape: () => {
+        quickCaptureOpen.set(false);
+      },
+    },
+    { when: "always", overFocused: true },
+  );
+  cleanup(unbindDialogKeys);
 
   return (
     <Dialog
@@ -117,7 +161,7 @@ function QuickCaptureInner(): JSX.Element {
           <ToneSegmented
             items={modeSegments()}
             value={mode}
-            onChange={(next) => mode.set(next)}
+            onChange={(next) => setMode(next)}
           />
 
           <ToneButton
@@ -132,7 +176,8 @@ function QuickCaptureInner(): JSX.Element {
           <ToneInput
             value={title()}
             placeholder={t("capture.titlePlaceholder")}
-            onChange={(v) => title.set(v)}
+            testID="quick-capture-title-input"
+            onChange={(v) => setTitle(v)}
           />
         </If>
 
@@ -143,23 +188,28 @@ function QuickCaptureInner(): JSX.Element {
           placeholder={t(activeSpec().placeholderKey)}
           inputClass="min-h-[96px]"
           testID="quick-capture-input"
-          onChange={(v) => body.set(v)}
+          onChange={(v) => setBody(v)}
         />
 
-        <View class="flex-row items-center justify-end gap-2 pt-1">
-          <ToneButton
-            variant="ghost"
-            label={t("common.cancel")}
-            onPress={() => quickCaptureOpen.set(false)}
-          />
-          <ToneButton
-            variant="primary"
-            label={t(activeSpec().ctaKey)}
-            busy={submitting()}
-            disabled={body().trim().length === 0}
-            testID="quick-capture-submit"
-            onPress={() => void submit()}
-          />
+        <View class="flex-row items-center justify-between gap-2 pt-1">
+          <Text class="text-xs text-ink-tertiary tabular-nums">
+            {`${getWorkbenchShortcutLabel("quick_capture.submit")} ${shellText("提交", "Submit")} · ${getWorkbenchShortcutLabel("quick_capture.mode_note")}–3 ${shellText("切模式", "Mode")}`}
+          </Text>
+          <View class="flex-row items-center gap-2">
+            <ToneButton
+              variant="ghost"
+              label={t("common.cancel")}
+              onPress={() => quickCaptureOpen.set(false)}
+            />
+            <ToneButton
+              variant="primary"
+              label={t(activeSpec().ctaKey)}
+              busy={submitting()}
+              disabled={body().trim().length === 0}
+              testID="quick-capture-submit"
+              onPress={() => void submit()}
+            />
+          </View>
         </View>
       </View>
     </Dialog>

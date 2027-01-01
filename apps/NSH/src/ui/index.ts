@@ -5,6 +5,38 @@ export {
   resolveEngineIconKey,
 } from "./EngineIcon";
 export {
+  FILE_ICON_ASSETS,
+  FileTypeIcon,
+  type FileIconKind,
+  type FileTypeIconProps,
+  resolveFileIconKind,
+} from "./FileTypeIcon";
+export {
+  buildToneMarkdownClasses,
+  buildToneMarkdownStyles,
+  getToneMarkdownOptions,
+  type MarkdownTypographyInput,
+  TONE_MARKDOWN_CLASSES,
+  TONE_MARKDOWN_STATIC_OPTIONS,
+  TONE_MARKDOWN_STREAMING_OPTIONS,
+  TONE_MARKDOWN_STYLES,
+} from "./markdownPreset";
+export {
+  animateLayout,
+  createRestrainedBreathMotion,
+  createRestrainedSpinMotion,
+  type DirectionalPopupClasses,
+  directionalPopupClasses,
+  G2,
+  initToneScrollbarTheme,
+  isWindowActiveForMotion,
+  MOTION,
+  type PopoverSlideMotion,
+  resolveMotionStyle,
+  setWindowActiveForMotion,
+  TONE_SCROLLBAR_THEME,
+} from "./motion";
+export {
   PLUGIN_ICON_ASSETS,
   PluginIcon,
   type PluginIconKey,
@@ -12,7 +44,6 @@ export {
   type PluginIconSize,
   resolvePluginIconKey,
 } from "./PluginIcon";
-export { animateLayout, G2, MOTION } from "./motion";
 export {
   AVATAR_TONE_SWATCHES,
   type AvatarTone,
@@ -27,22 +58,28 @@ export {
 export { ToneBadge, type ToneBadgeProps, type ToneBadgeTone } from "./ToneBadge";
 export { ToneButton, type ToneButtonProps, type ToneButtonSize, type ToneButtonVariant } from "./ToneButton";
 export { ToneCard, type ToneCardProps } from "./ToneCard";
+export { ToneCopyButton, type ToneCopyButtonProps } from "./ToneCopyButton";
 export { ToneDialog, type ToneDialogProps } from "./ToneDialog";
 export { ToneEmpty, type ToneEmptyProps } from "./ToneEmpty";
 export { ToneIcon, type ToneIconName, type ToneIconProps } from "./ToneIcon";
 export { ToneInput, type ToneInputProps } from "./ToneInput";
 export {
+  TonePopover,
+  TonePopoverContent,
+  type TonePopoverContentProps,
+  type TonePopoverProps,
+} from "./TonePopoverContent";
+export {
+  buildScrollFadeGradient,
+  ToneScrollFade,
+  type ToneScrollFadeProps,
+  type ToneScrollFadeSurface,
+} from "./ToneScrollFade";
+export {
   ToneSegmented,
   type ToneSegmentedItem,
   type ToneSegmentedProps,
 } from "./ToneSegmented";
-export {
-  FILE_ICON_ASSETS,
-  FileTypeIcon,
-  type FileIconKind,
-  type FileTypeIconProps,
-  resolveFileIconKind,
-} from "./FileTypeIcon";
 export { ToneSheet, type ToneSheetProps } from "./ToneSheet";
 export { ToneSlider, type ToneSliderProps } from "./ToneSlider";
 export {

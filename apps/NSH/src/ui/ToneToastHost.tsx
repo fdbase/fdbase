@@ -7,7 +7,7 @@ import { type JSX, Overlay, Text, View } from "nsh";
 import { Toast, ToastStack } from "nsh/base";
 import { dismissToast, toastPaused, visibleToasts } from "../lib/store";
 import type { ToastSeverity } from "../lib/types";
-import { MOTION } from "./motion";
+import { MOTION, resolveMotionStyle } from "./motion";
 import { ToneButton } from "./ToneButton";
 
 const SEVERITY_ACCENT: Record<ToastSeverity, string> = {
@@ -26,6 +26,7 @@ export function ToneToastHost(): JSX.Element {
       >
         <ToastStack
           placement="bottomRight"
+          motion={MOTION.toastStack}
           closeOnEscape={true}
           onExpandedChange={({ expanded }) => toastPaused.set(expanded)}
           class="w-[340px]"
@@ -35,12 +36,12 @@ export function ToneToastHost(): JSX.Element {
               <Toast
                 transitionStatus={entry().status}
                 swipeDirection="right"
-                style={MOTION.toast}
+                style={resolveMotionStyle(MOTION.toast)}
                 startingClass="opacity-0 translate-y-2 scale-[0.97]"
                 endingClass="opacity-0 translate-x-4"
                 swipingClass="transition-none"
                 onDismissRequest={() => dismissToast(entry().id)}
-                class="w-[320px] flex-row items-center gap-3 rounded-[14px] bg-panel border border-outline shadow-tone-m px-3.5 py-2.5"
+                class="w-[320px] flex-row items-center gap-3 rounded-lg bg-panel border border-outline shadow-tone-m px-3.5 py-2.5"
               >
                 <View
                   class={`h-2 w-2 shrink-0 rounded-full ${SEVERITY_ACCENT[entry().record.severity ?? "neutral"]}`}

@@ -1,11 +1,18 @@
 /**
- * ToneButton — Restrained Tone UI press target built on `nsh/base` Button.
- * Enforces G² squircle corners, <=120ms tactile press (zero transition-all),
- * width-locked busy state (never swaps label width), and 90/9/1 color restraint.
+ * ToneButton — Restrained Tone UI press target built on `nsh/base` Button (P1-09, P1-11, ZC-31).
+ * - Enforces G² squircle corners and <=120ms tactile press (zero `transition-all`).
+ * - Busy state preserves full semantic contrast (zero `opacity-70` graying) and overlays a
+ *   width-locked 30Hz spinner (`refresh-cw`) that pauses when unfocused or under `reduceMotion()`.
  */
-import { type JSX, type Placement, Text } from "nsh";
+import { cleanup, createMotion, effect, type JSX, type Placement, reduceMotion, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { MOTION } from "./motion";
+import {
+  createRestrainedSpinMotion,
+  isWindowActiveForMotion,
+  MOTION,
+  resolveMotionStyle,
+} from "./motion";
+import { ToneIcon } from "./ToneIcon";
 import { ToneTooltip } from "./ToneTooltip";
 
 export type ToneButtonVariant = "primary" | "secondary" | "ghost" | "danger";
@@ -39,11 +46,25 @@ const VARIANT_CLASSES: Record<ToneButtonVariant, string> = {
     "bg-destructive active:bg-destructive/90 active:scale-[0.98] disabled:bg-tint-strong",
 };
 
+const BUSY_VARIANT_CLASSES: Record<ToneButtonVariant, string> = {
+  primary: "bg-primary",
+  secondary: "bg-tint-strong",
+  ghost: "bg-tint-field",
+  danger: "bg-destructive",
+};
+
 const TEXT_CLASSES: Record<ToneButtonVariant, string> = {
   primary: "text-primary-foreground font-medium",
   secondary: "text-foreground font-medium",
   ghost: "text-foreground font-medium",
   danger: "text-destructive-foreground font-medium",
+};
+
+const SPINNER_TINT_CLASSES: Record<ToneButtonVariant, string> = {
+  primary: "tint-primary-foreground",
+  secondary: "tint-foreground",
+  ghost: "tint-foreground",
+  danger: "tint-destructive-foreground",
 };
 
 const SIZE_CLASSES: Record<ToneButtonSize, string> = {
@@ -55,12 +76,29 @@ const SIZE_CLASSES: Record<ToneButtonSize, string> = {
 export function ToneButton(props: ToneButtonProps): JSX.Element {
   const variant = () => props.variant ?? "secondary";
   const size = () => props.size ?? "md";
+  const spinMotion = createMotion();
+
+  effect(() => {
+    if (props.busy && !reduceMotion() && isWindowActiveForMotion()) {
+      void spinMotion.play(createRestrainedSpinMotion(900));
+    } else {
+      spinMotion.stop();
+    }
+  });
+
+  cleanup(() => {
+    spinMotion.stop();
+  });
+
   const selectedHighlight = () => {
     if (!props.selected || variant() === "primary" || variant() === "danger") return "";
     return variant() === "secondary"
       ? "bg-tint-strong border border-outline"
       : "bg-tint-strong";
   };
+
+  const surfaceClass = () =>
+    props.busy ? BUSY_VARIANT_CLASSES[variant()] : VARIANT_CLASSES[variant()];
 
   return (
     <Button
@@ -79,16 +117,35 @@ export function ToneButton(props: ToneButtonProps): JSX.Element {
       }
       testID={props.testID}
       onPress={props.onPress}
-      style={MOTION.press}
-      class={`flex-row items-center justify-center gap-1.5 focus-visible:outline-2 focus-visible:outline-ring ${SIZE_CLASSES[size()]} ${VARIANT_CLASSES[variant()]} ${selectedHighlight()} ${props.busy ? "opacity-70" : ""} ${props.class ?? ""}`}
+      style={resolveMotionStyle(MOTION.press)}
+      class={`relative flex-row items-center justify-center focus-visible:outline-2 focus-visible:outline-ring ${SIZE_CLASSES[size()]} ${surfaceClass()} ${selectedHighlight()} ${props.class ?? ""}`}
     >
-      <If when={Boolean(props.children)}>{props.children}</If>
-      <If when={Boolean(props.label)}>
-        <Text
-          class={`text-sm ${TEXT_CLASSES[variant()]} ${props.disabled && !props.busy ? "text-ink-tertiary" : ""}`}
+      <View
+        class={`flex-row items-center justify-center gap-1.5 ${props.busy ? "opacity-0" : ""}`}
+      >
+        <If when={Boolean(props.children)}>{props.children}</If>
+        <If when={Boolean(props.label)}>
+          <Text
+            class={`text-sm ${TEXT_CLASSES[variant()]} ${props.disabled && !props.busy ? "text-ink-tertiary" : ""}`}
+          >
+            {props.label}
+          </Text>
+        </If>
+      </View>
+      <If when={Boolean(props.busy)}>
+        <View
+          testID={props.testID ? `${props.testID}-spinner` : undefined}
+          style={{ pointerEvents: "none" }}
+          class="absolute inset-0 items-center justify-center"
         >
-          {props.label}
-        </Text>
+          <View style={spinMotion.style} class="items-center justify-center">
+            <ToneIcon
+              name="refresh-cw"
+              size={size() === "sm" ? 13 : 14}
+              class={SPINNER_TINT_CLASSES[variant()]}
+            />
+          </View>
+        </View>
       </If>
     </Button>
   );

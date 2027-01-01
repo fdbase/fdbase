@@ -11,6 +11,7 @@ import {
   navigate,
   notifications,
   notificationsOpen,
+  setPendingHighlightTarget,
 } from "../lib/store";
 import { MOTION, ToneBadge, ToneButton, ToneEmpty, ToneSheet } from "../ui";
 
@@ -41,11 +42,21 @@ export function NotificationPopover(): JSX.Element {
                 testID={`notif-item-${item().approvalId ?? item().id}`}
                 style={MOTION.hover}
                 onPress={() => {
-                  if (item().severity !== "needs-you") {
-                    markNotificationRead(item().id);
+                  const cur = item();
+                  if (cur.severity !== "needs-you") {
+                    markNotificationRead(cur.id);
                   }
-                  if (item().route) {
-                    navigate(item().route!, item().params ?? {});
+                  if (cur.route) {
+                    navigate(cur.route, cur.params ?? {});
+                    if (cur.approvalId || cur.params?.conversationId) {
+                      setPendingHighlightTarget({
+                        kind: cur.category === "approvals" ? "approval" : "conversation",
+                        id: cur.approvalId ?? cur.params?.conversationId ?? cur.id,
+                        approvalId: cur.approvalId,
+                        conversationId: cur.params?.conversationId,
+                        route: cur.route,
+                      });
+                    }
                     notificationsOpen.set(false);
                   }
                 }}

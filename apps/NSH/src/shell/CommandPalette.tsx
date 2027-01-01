@@ -1,48 +1,296 @@
 /**
- * CommandPalette — Native `⌘K` palette built on `nsh/base` Dialog + Command.
- * Conditionally mounted via `<If when={commandPaletteOpen()}>` so closed state holds zero focus.
- * Debounces remote `/api/v1/search` calls (180ms) while keeping local navigation instant.
+ * CommandPalette — Native `⌘K` Command Center built on `nsh/base` Dialog + Command (ZC-08).
+ * - Uses native `CommandItem.shortcut` and `CommandItem.checked` with custom `renderItem` keycaps.
+ * - Sets `filterable={false}` so remote `/api/v1/search` full-text body hits are NEVER filtered out.
+ * - Supports MRU recent actions (persisted in NSH `Storage`), `>` / `#` / `@` prefix scoping,
+ *   and instant Space / Server instance switching.
+ * - Zero hardcoded shortcut glyphs; all shortcut combos come from `src/lib/shortcuts.ts`.
  */
-import { cleanup, computed, createMotion, type JSX, signal, Text, View } from "nsh";
-import { Command, type CommandItem, Dialog } from "nsh/base";
+import { cleanup, computed, createMotion, type JSX, signal, Storage, Text, View } from "nsh";
+import { Command, type CommandEntry, type CommandItem, Dialog } from "nsh/base";
 import { apiClient } from "../lib/api";
 import { t } from "../lib/i18n";
 import {
+  getRouteShortcutCombo,
+  getWorkbenchShortcutCombo,
+} from "../lib/shortcuts";
+import {
+  activeRoute,
+  activeServer,
   activeSpaceId,
+  appearanceMode,
   commandPaletteOpen,
   navigate,
   quickCaptureOpen,
   requestNewItem,
+  selectSpace,
+  servers,
   setAppearanceMode,
+  spaces,
+  switchServer,
   toggleInspector,
+  toggleInspectorFullView,
   toggleSidebarCollapsed,
   zenMode,
 } from "../lib/store";
 import type { SearchHit } from "../lib/types";
-import { G2 } from "../ui";
+import { G2, ToneIcon } from "../ui";
+import { shellText } from "./shellHelpers";
 
-function buildStaticActions(): CommandItem[] {
+const PREF_COMMAND_MRU = "fdbase.pref.commandMru";
+const MAX_MRU_ITEMS = 5;
+
+const mruCommandIds = signal<string[]>([]);
+let mruLoaded = false;
+
+async function ensureMruLoaded(): Promise<void> {
+  if (mruLoaded) return;
+  mruLoaded = true;
+  try {
+    const raw = await Storage.getItem(PREF_COMMAND_MRU);
+    if (!raw) return;
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      mruCommandIds.set(
+        parsed.filter((x): x is string => typeof x === "string").slice(0, MAX_MRU_ITEMS),
+      );
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function recordCommandMru(commandId: string): void {
+  if (!commandId || commandId.startsWith("hit:")) return;
+  mruCommandIds.update((prev) => {
+    const next = [commandId, ...prev.filter((id) => id !== commandId)].slice(0, MAX_MRU_ITEMS);
+    void Storage.setItem(PREF_COMMAND_MRU, JSON.stringify(next)).catch(() => undefined);
+    return next;
+  });
+}
+
+export function clearCommandMruForTest(): void {
+  mruCommandIds.set([]);
+  mruLoaded = true;
+}
+
+export type CommandPaletteScope = "all" | "commands" | "spaces" | "servers";
+
+export interface ParsedPaletteQuery {
+  scope: CommandPaletteScope;
+  term: string;
+}
+
+/** Parses `>` (commands), `#` (spaces/workspace), `@` (servers/agents) prefix scoping. */
+export function parseCommandPaletteQuery(raw: string): ParsedPaletteQuery {
+  const trimmed = raw.trimStart();
+  if (trimmed.startsWith(">")) {
+    return { scope: "commands", term: trimmed.slice(1).trim() };
+  }
+  if (trimmed.startsWith("#")) {
+    return { scope: "spaces", term: trimmed.slice(1).trim() };
+  }
+  if (trimmed.startsWith("@")) {
+    return { scope: "servers", term: trimmed.slice(1).trim() };
+  }
+  return { scope: "all", term: trimmed.trim() };
+}
+
+/** Strips redundant inline ` (⌘...)` / ` (⌥...)` suffix from legacy action labels when native `shortcut` is rendered. */
+function stripTrailingShortcutHint(label: string): string {
+  return label.replace(/\s*\([^)]*[⌘⌥⇧⌃][^)]*\)\s*$/, "").trim();
+}
+
+function matchesQuery(item: CommandItem, lowerTerm: string): boolean {
+  if (!lowerTerm) return true;
+  if (item.label.toLowerCase().includes(lowerTerm)) return true;
+  if (item.group && item.group.toLowerCase().includes(lowerTerm)) return true;
+  if (item.keywords) {
+    for (const kw of item.keywords) {
+      if (kw.toLowerCase().includes(lowerTerm)) return true;
+    }
+  }
+  return false;
+}
+
+function buildNavItems(): CommandItem[] {
+  const cur = activeRoute();
   return [
-    { id: "nav:home", label: t("cmd.nav.home"), group: t("cmd.group.nav"), keywords: ["home", "workspace", "主页"] },
-    { id: "nav:workspace", label: t("cmd.nav.workspace"), group: t("cmd.group.nav"), keywords: ["workspace", "knowledge", "kb", "知识库", "文档", "数据表", "文件"] },
-    { id: "nav:pages", label: t("cmd.nav.pages"), group: t("cmd.group.nav"), keywords: ["pages", "kb", "markdown", "文档"] },
-    { id: "nav:tables", label: t("cmd.nav.tables"), group: t("cmd.group.nav"), keywords: ["tables", "grid", "kanban", "数据表"] },
-    { id: "nav:files", label: t("cmd.nav.files"), group: t("cmd.group.nav"), keywords: ["files", "workspace", "文件"] },
-    { id: "nav:memory", label: t("cmd.nav.memory"), group: t("cmd.group.nav"), keywords: ["memory", "recall", "记忆"] },
-    { id: "nav:agent", label: t("cmd.nav.agent"), group: t("cmd.group.nav"), keywords: ["agent", "chat", "terminal", "diff", "对话"] },
-    { id: "nav:bots", label: t("cmd.nav.bots"), group: t("cmd.group.nav"), keywords: ["bots", "colleagues", "team", "rooms", "AI 同事", "协作群"] },
-    { id: "nav:plugins", label: t("cmd.nav.plugins"), group: t("cmd.group.nav"), keywords: ["plugins", "marketplace", "store", "插件市场", "商店"] },
-    { id: "nav:settings", label: t("cmd.nav.settings"), group: t("cmd.group.nav"), keywords: ["settings", "servers", "audio", "设置"] },
-    { id: "act:new-item", label: t("cmd.act.newItem"), group: t("cmd.group.actions"), keywords: ["new", "create", "新建"] },
-    { id: "act:new-bot", label: t("cmd.act.newBot"), group: t("cmd.group.actions"), keywords: ["bot", "new", "colleague", "新建 AI 同事", "同事"] },
-    { id: "act:quick-capture", label: t("cmd.act.quickCapture"), group: t("cmd.group.actions"), keywords: ["capture", "note", "捕获"] },
-    { id: "act:sidebar", label: t("cmd.act.sidebar"), group: t("cmd.group.actions"), keywords: ["sidebar", "rail", "侧边栏"] },
-    { id: "act:inspector", label: t("cmd.act.inspector"), group: t("cmd.group.actions"), keywords: ["inspector", "diff", "terminal", "检查器"] },
-    { id: "act:zen", label: t("cmd.act.zen"), group: t("cmd.group.actions"), keywords: ["zen", "focus", "专注"] },
-    { id: "act:theme-light", label: t("cmd.act.themeLight"), group: t("cmd.group.appearance"), keywords: ["light", "theme", "浅色"] },
-    { id: "act:theme-dark", label: t("cmd.act.themeDark"), group: t("cmd.group.appearance"), keywords: ["dark", "theme", "深色"] },
-    { id: "act:theme-system", label: t("cmd.act.themeSystem"), group: t("cmd.group.appearance"), keywords: ["system", "theme", "系统"] },
+    {
+      id: "nav:home",
+      label: t("cmd.nav.home"),
+      group: t("cmd.group.nav"),
+      shortcut: getRouteShortcutCombo("home"),
+      checked: cur === "home",
+      keywords: ["home", "workspace", "主页"],
+    },
+    {
+      id: "nav:workspace",
+      label: t("cmd.nav.workspace"),
+      group: t("cmd.group.nav"),
+      shortcut: getRouteShortcutCombo("workspace"),
+      checked: cur === "workspace" || cur === "pages" || cur === "tables" || cur === "files",
+      keywords: ["workspace", "knowledge", "kb", "知识库", "文档", "数据表", "文件"],
+    },
+    {
+      id: "nav:pages",
+      label: t("cmd.nav.pages"),
+      group: t("cmd.group.nav"),
+      keywords: ["pages", "kb", "markdown", "文档"],
+    },
+    {
+      id: "nav:tables",
+      label: t("cmd.nav.tables"),
+      group: t("cmd.group.nav"),
+      keywords: ["tables", "grid", "kanban", "数据表"],
+    },
+    {
+      id: "nav:files",
+      label: t("cmd.nav.files"),
+      group: t("cmd.group.nav"),
+      keywords: ["files", "workspace", "文件"],
+    },
+    {
+      id: "nav:memory",
+      label: t("cmd.nav.memory"),
+      group: t("cmd.group.nav"),
+      shortcut: getRouteShortcutCombo("memory"),
+      checked: cur === "memory",
+      keywords: ["memory", "recall", "记忆"],
+    },
+    {
+      id: "nav:agent",
+      label: t("cmd.nav.agent"),
+      group: t("cmd.group.nav"),
+      shortcut: getRouteShortcutCombo("agent"),
+      checked: cur === "agent",
+      keywords: ["agent", "chat", "terminal", "diff", "对话"],
+    },
+    {
+      id: "nav:bots",
+      label: t("cmd.nav.bots"),
+      group: t("cmd.group.nav"),
+      shortcut: getRouteShortcutCombo("bots"),
+      checked: cur === "bots",
+      keywords: ["bots", "colleagues", "team", "rooms", "AI 同事", "协作群"],
+    },
+    {
+      id: "nav:plugins",
+      label: t("cmd.nav.plugins"),
+      group: t("cmd.group.nav"),
+      shortcut: getRouteShortcutCombo("plugins"),
+      checked: cur === "plugins",
+      keywords: ["plugins", "marketplace", "store", "插件市场", "商店"],
+    },
+    {
+      id: "nav:settings",
+      label: t("cmd.nav.settings"),
+      group: t("cmd.group.nav"),
+      shortcut: getWorkbenchShortcutCombo("nav.preferences"),
+      checked: cur === "settings",
+      keywords: ["settings", "servers", "audio", "设置"],
+    },
   ];
+}
+
+function buildActionItems(): CommandItem[] {
+  const mode = appearanceMode();
+  return [
+    {
+      id: "act:new-item",
+      label: stripTrailingShortcutHint(t("cmd.act.newItem")),
+      group: t("cmd.group.actions"),
+      shortcut: getWorkbenchShortcutCombo("item.new"),
+      keywords: ["new", "create", "新建"],
+    },
+    {
+      id: "act:new-bot",
+      label: t("cmd.act.newBot"),
+      group: t("cmd.group.actions"),
+      keywords: ["bot", "new", "colleague", "新建 AI 同事", "同事"],
+    },
+    {
+      id: "act:quick-capture",
+      label: stripTrailingShortcutHint(t("cmd.act.quickCapture")),
+      group: t("cmd.group.actions"),
+      shortcut: getWorkbenchShortcutCombo("quick_capture.toggle"),
+      keywords: ["capture", "note", "捕获"],
+    },
+    {
+      id: "act:sidebar",
+      label: stripTrailingShortcutHint(t("cmd.act.sidebar")),
+      group: t("cmd.group.actions"),
+      shortcut: getWorkbenchShortcutCombo("sidebar.cycle"),
+      keywords: ["sidebar", "rail", "侧边栏"],
+    },
+    {
+      id: "act:inspector",
+      label: stripTrailingShortcutHint(t("cmd.act.inspector")),
+      group: t("cmd.group.actions"),
+      shortcut: getWorkbenchShortcutCombo("inspector.toggle"),
+      keywords: ["inspector", "diff", "terminal", "检查器"],
+    },
+    {
+      id: "act:inspector-full",
+      label: shellText("切换检查器宽屏", "Toggle Inspector Full View"),
+      group: t("cmd.group.actions"),
+      shortcut: getWorkbenchShortcutCombo("inspector.full_view"),
+      keywords: ["inspector", "full", "wide", "检查器", "宽屏"],
+    },
+    {
+      id: "act:zen",
+      label: stripTrailingShortcutHint(t("cmd.act.zen")),
+      group: t("cmd.group.actions"),
+      shortcut: getWorkbenchShortcutCombo("zen.toggle"),
+      checked: zenMode(),
+      keywords: ["zen", "focus", "专注"],
+    },
+    {
+      id: "act:theme-light",
+      label: t("cmd.act.themeLight"),
+      group: t("cmd.group.appearance"),
+      checked: mode === "light",
+      keywords: ["light", "theme", "浅色"],
+    },
+    {
+      id: "act:theme-dark",
+      label: t("cmd.act.themeDark"),
+      group: t("cmd.group.appearance"),
+      checked: mode === "dark",
+      keywords: ["dark", "theme", "深色"],
+    },
+    {
+      id: "act:theme-system",
+      label: t("cmd.act.themeSystem"),
+      group: t("cmd.group.appearance"),
+      checked: mode === "system",
+      keywords: ["system", "theme", "系统"],
+    },
+  ];
+}
+
+function buildSpaceItems(): CommandItem[] {
+  const activeId = activeSpaceId();
+  const groupLabel = t("nav.spaces");
+  return spaces().map((sp) => ({
+    id: `space:${sp.id}`,
+    label: sp.name,
+    group: groupLabel,
+    checked: sp.id === activeId,
+    keywords: ["space", "空间", sp.slug ?? "", sp.id],
+  }));
+}
+
+function buildServerItems(): CommandItem[] {
+  const activeId = activeServer()?.id;
+  const groupLabel = t("nav.servers");
+  return servers().map((srv) => ({
+    id: `server:${srv.id}`,
+    label: srv.name || srv.origin,
+    group: groupLabel,
+    checked: srv.id === activeId,
+    keywords: ["server", "instance", "服务器", "实例", srv.origin, srv.isLocal ? "local" : "remote"],
+  }));
 }
 
 export function CommandPalette(): JSX.Element {
@@ -54,6 +302,8 @@ export function CommandPalette(): JSX.Element {
 }
 
 function CommandPaletteInner(): JSX.Element {
+  void ensureMruLoaded();
+
   const query = signal("");
   const loading = signal(false);
   const remoteHits = signal<SearchHit[]>([]);
@@ -82,8 +332,8 @@ function CommandPaletteInner(): JSX.Element {
   const handleQueryChange = (next: string) => {
     query.set(next);
     cancelPendingSearch();
-    const trimmed = next.trim();
-    if (trimmed.length < 2) {
+    const parsed = parseCommandPaletteQuery(next);
+    if (parsed.scope === "commands" || parsed.term.length < 2) {
       remoteHits.set([]);
       loading.set(false);
       return;
@@ -93,9 +343,18 @@ function CommandPaletteInner(): JSX.Element {
     activeController = controller;
     debounceTimer = setTimeout(() => {
       void apiClient
-        .search(trimmed, activeSpaceId(), controller.signal)
+        .search(parsed.term, activeSpaceId(), controller.signal)
         .then((res) => {
-          remoteHits.set(res.items ?? []);
+          const items = res.items ?? [];
+          if (parsed.scope === "spaces") {
+            remoteHits.set(
+              items.filter((h) => h.kind === "page" || h.kind === "table" || h.kind === "file"),
+            );
+          } else if (parsed.scope === "servers") {
+            remoteHits.set(items.filter((h) => h.kind === "conversation"));
+          } else {
+            remoteHits.set(items);
+          }
         })
         .catch(() => {
           remoteHits.set([]);
@@ -107,23 +366,89 @@ function CommandPaletteInner(): JSX.Element {
   };
 
   const allItems = computed<CommandItem[]>(() => {
-    const hits: CommandItem[] = remoteHits().map((hit) => ({
+    const parsed = parseCommandPaletteQuery(query());
+    const lowerTerm = parsed.term.toLowerCase();
+
+    const navItems = buildNavItems();
+    const actionItems = buildActionItems();
+    const spaceItems = buildSpaceItems();
+    const serverItems = buildServerItems();
+
+    // Remote hits are NEVER filtered locally (filterable={false} prevents killing body-text matches)
+    const hitItems: CommandItem[] = remoteHits().map((hit) => ({
       id: `hit:${hit.id}`,
-      label: hit.title,
+      label: hit.subtitle ? `${hit.title} · ${hit.subtitle}` : hit.title,
       group: t("cmd.group.search"),
       keywords: [hit.kind, hit.subtitle ?? ""],
     }));
-    return [...hits, ...buildStaticActions()];
+
+    if (parsed.scope === "commands") {
+      return [...actionItems, ...navItems].filter((item) => matchesQuery(item, lowerTerm));
+    }
+
+    if (parsed.scope === "spaces") {
+      const matchedSpaces = spaceItems.filter((item) => matchesQuery(item, lowerTerm));
+      const workspaceNav = navItems
+        .filter((item) =>
+          item.id === "nav:workspace" ||
+          item.id === "nav:pages" ||
+          item.id === "nav:tables" ||
+          item.id === "nav:files",
+        )
+        .filter((item) => matchesQuery(item, lowerTerm));
+      return [...hitItems, ...matchedSpaces, ...workspaceNav];
+    }
+
+    if (parsed.scope === "servers") {
+      const matchedServers = serverItems.filter((item) => matchesQuery(item, lowerTerm));
+      const agentNav = navItems
+        .filter((item) => item.id === "nav:agent" || item.id === "nav:bots")
+        .filter((item) => matchesQuery(item, lowerTerm));
+      return [...hitItems, ...matchedServers, ...agentNav];
+    }
+
+    // Default "all" scope
+    const catalog = [...navItems, ...actionItems, ...spaceItems, ...serverItems];
+
+    if (!lowerTerm) {
+      const catalogById = new Map(catalog.map((item) => [item.id, item]));
+      const mruGroupLabel = shellText("最近操作", "Recent");
+      const mruItems: CommandItem[] = [];
+      for (const id of mruCommandIds()) {
+        const found = catalogById.get(id);
+        if (found) {
+          mruItems.push({ ...found, id: `mru:${found.id}`, group: mruGroupLabel });
+        }
+      }
+      return [...mruItems, ...navItems, ...spaceItems, ...serverItems, ...actionItems];
+    }
+
+    const localMatched = catalog.filter((item) => matchesQuery(item, lowerTerm));
+    return [...hitItems, ...localMatched];
   });
 
-  const handleSelect = (id: string) => {
+  const handleSelect = (rawId: string) => {
+    const id = rawId.startsWith("mru:") ? rawId.slice(4) : rawId;
     commandPaletteOpen.set(false);
+
     if (id.startsWith("hit:")) {
       const hitId = id.slice(4);
       const hit = remoteHits().find((h) => h.id === hitId);
       if (hit) navigate(hit.route, hit.params ?? {});
       return;
     }
+
+    recordCommandMru(id);
+
+    if (id.startsWith("space:")) {
+      selectSpace(id.slice("space:".length));
+      return;
+    }
+    if (id.startsWith("server:")) {
+      void switchServer(id.slice("server:".length));
+      return;
+    }
+
     switch (id) {
       case "nav:home":
         navigate("home");
@@ -170,6 +495,9 @@ function CommandPaletteInner(): JSX.Element {
       case "act:inspector":
         toggleInspector();
         break;
+      case "act:inspector-full":
+        toggleInspectorFullView();
+        break;
       case "act:zen":
         zenMode.update((v) => !v);
         break;
@@ -184,6 +512,22 @@ function CommandPaletteInner(): JSX.Element {
         break;
     }
   };
+
+  const renderCommandRow = (entry: CommandEntry): JSX.Element => (
+    <View class="flex-1 flex-row items-center justify-between gap-3 min-w-0">
+      <View class="flex-row items-center gap-2 min-w-0 flex-1">
+        <If when={entry.checked}>
+          <ToneIcon name="check" size={13} class="tint-foreground shrink-0" />
+        </If>
+        <Text class="text-sm text-foreground truncate">{entry.label}</Text>
+      </View>
+      <If when={Boolean(entry.shortcutLabel)}>
+        <Text class="text-xs font-mono text-ink-tertiary tabular-nums shrink-0">
+          {entry.shortcutLabel}
+        </Text>
+      </If>
+    </View>
+  );
 
   return (
     <Dialog
@@ -206,7 +550,7 @@ function CommandPaletteInner(): JSX.Element {
           items={allItems()}
           query={query()}
           searchable={true}
-          filterable={true}
+          filterable={false}
           autoFocus={true}
           loading={loading()}
           placeholder={t("cmd.placeholder")}
@@ -215,9 +559,18 @@ function CommandPaletteInner(): JSX.Element {
           listClass="max-h-[380px] p-2"
           groupClass="px-2.5 py-1 text-xs font-medium text-ink-tertiary"
           itemClass="rounded-[8px] px-3 py-2 text-sm text-foreground transition-colors duration-100 focus:bg-tint-field hover:bg-tint-field"
+          renderItem={renderCommandRow}
           empty={
             <View class="py-8 items-center">
               <Text class="text-sm text-ink-secondary">{t("cmd.noResults")}</Text>
+            </View>
+          }
+          footer={
+            <View class="px-4 py-2 border-t border-border flex-row items-center justify-between gap-2">
+              <Text class="text-xs text-ink-tertiary">
+                {shellText("> 命令  ·  # 空间  ·  @ 实例", "> Commands  ·  # Spaces  ·  @ Servers")}
+              </Text>
+              <Text class="text-xs font-mono text-ink-tertiary tabular-nums">Esc</Text>
             </View>
           }
           onQueryChange={({ query: next }) => handleQueryChange(next)}

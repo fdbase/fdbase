@@ -6,6 +6,7 @@ import {
   activeRecording,
   activeRoute,
   activeRouteParams,
+  activeRunCount,
   activeServer,
   activeServerId,
   activeSpace,
@@ -16,19 +17,37 @@ import {
   clearApprovalNotification,
   computeNodeState,
   currentUser,
+  dispatchBotStreamEvent,
   dispatchEdgeEvent,
+  effectiveSidebarCollapsed,
+  flushPendingDeepLink,
+  handleWindowBoundsChange,
+  handleWindowFocusChange,
+  hasActiveWorkBeforeQuit,
   inspectorOpen,
   localServerStatus,
+  navigate,
   newItemRequest,
   notifications,
   openDeepLink,
   pendingApprovalsCount,
+  pendingDeepLink,
+  pendingHighlightTarget,
   pendingPairLink,
   prepareAppShutdown,
   pushNotification,
+  quickCaptureDraft,
+  quickCaptureOpen,
+  quitConfirmOpen,
+  recordConversationActivity,
   requestNewItem,
   servers,
+  setActiveConversationForUnread,
+  sidebarMode,
   toastUndo,
+  unreadConversationIds,
+  windowFocused,
+  zenMode,
 } from "../lib/store";
 import { ToneButton, ToneInput } from "../ui";
 import { WorkbenchShell } from "./WorkbenchShell";
@@ -117,31 +136,41 @@ function ShellHarness() {
   return (
     <WorkbenchShell
       renderMain={() => (
-        <View class="flex-1 p-6 gap-3">
-          <Text testID="current-route">{`route:${activeRoute()}`}</Text>
-          <Text testID="current-params">{`params:${JSON.stringify(activeRouteParams())}`}</Text>
-          <Text testID="current-space">{`space:${activeSpace()?.name ?? ""}`}</Text>
-          <Text testID="current-server">{`server:${activeServer()?.name ?? ""}|${activeServer()?.origin ?? ""}`}</Text>
-          <Text testID="current-user">{`user:${currentUser().name}`}</Text>
-          <Text testID="appearance-state">{`appearance:${appearanceMode()}`}</Text>
-          <Text testID="profile-meta">{`profile:${currentUser().avatar_tone ?? "auto"}|${currentUser().status_note ?? ""}|${currentUser().avatar_url ? "img" : "monogram"}`}</Text>
-          <Text testID="boot-state">{`boot:${bootState()}`}</Text>
-          <Text testID="inspector-state">{`inspector:${inspectorOpen() ? "open" : "closed"}`}</Text>
-          <Text testID="new-item-state">{`new:${newItemRequest().route}:${newItemRequest().seq}`}</Text>
-          <Text testID="pair-state">{`pair:${pendingPairLink()?.origin ?? ""}|${pendingPairLink()?.code ?? ""}`}</Text>
-          <Text testID="compute-state">{`compute:${computeNodeState()?.connected ? "on" : "off"}:${computeNodeState()?.activeJobs ?? 0}`}</Text>
-          <Text testID="local-state">{`local:${localServerStatus().phase}`}</Text>
-          <Text testID="recording-state">{`rec:${activeRecording() ? "on" : "off"}`}</Text>
-          <Text testID="notif-counts">{`notifs:${notifications().length}|approvals:${pendingApprovalsCount()}`}</Text>
-          <Text testID="test-log">{`log:${testLog()}`}</Text>
+        <View class="flex-1 p-4 gap-2">
+          <View class="flex-row flex-wrap gap-x-3 gap-y-0.5">
+            <Text testID="current-route" class="text-xs">{`route:${activeRoute()}`}</Text>
+            <Text testID="current-params" class="text-xs">{`params:${JSON.stringify(activeRouteParams())}`}</Text>
+            <Text testID="current-space" class="text-xs">{`space:${activeSpace()?.name ?? ""}`}</Text>
+            <Text testID="current-server" class="text-xs">{`server:${activeServer()?.name ?? ""}|${activeServer()?.origin ?? ""}`}</Text>
+            <Text testID="current-user" class="text-xs">{`user:${currentUser().name}`}</Text>
+            <Text testID="appearance-state" class="text-xs">{`appearance:${appearanceMode()}`}</Text>
+            <Text testID="profile-meta" class="text-xs">{`profile:${currentUser().avatar_tone ?? "auto"}|${currentUser().status_note ?? ""}|${currentUser().avatar_url ? "img" : "monogram"}`}</Text>
+            <Text testID="boot-state" class="text-xs">{`boot:${bootState()}`}</Text>
+            <Text testID="inspector-state" class="text-xs">{`inspector:${inspectorOpen() ? "open" : "closed"}`}</Text>
+            <Text testID="new-item-state" class="text-xs">{`new:${newItemRequest().route}:${newItemRequest().seq}`}</Text>
+            <Text testID="pair-state" class="text-xs">{`pair:${pendingPairLink()?.origin ?? ""}|${pendingPairLink()?.code ?? ""}`}</Text>
+            <Text testID="compute-state" class="text-xs">{`compute:${computeNodeState()?.connected ? "on" : "off"}:${computeNodeState()?.activeJobs ?? 0}`}</Text>
+            <Text testID="local-state" class="text-xs">{`local:${localServerStatus().phase}`}</Text>
+            <Text testID="recording-state" class="text-xs">{`rec:${activeRecording() ? "on" : "off"}`}</Text>
+            <Text testID="notif-counts" class="text-xs">{`notifs:${notifications().length}|approvals:${pendingApprovalsCount()}`}</Text>
+            <Text testID="zen-state" class="text-xs">{`zen:${zenMode() ? "on" : "off"}`}</Text>
+            <Text testID="narrow-state" class="text-xs">{`narrowSidebar:${effectiveSidebarCollapsed() ? "collapsed" : "shown"}|persisted:${sidebarMode()}`}</Text>
+            <Text testID="focus-state" class="text-xs">{`focused:${windowFocused() ? "yes" : "no"}|unreadConvs:${unreadConversationIds().join(",")}`}</Text>
+            <Text testID="runs-state" class="text-xs">{`runs:${activeRunCount()}|guard:${hasActiveWorkBeforeQuit() ? "yes" : "no"}`}</Text>
+            <Text testID="pending-dl-state" class="text-xs">{`pendingDl:${pendingDeepLink() ? "queued" : "none"}`}</Text>
+            <Text testID="highlight-state" class="text-xs">{`highlight:${pendingHighlightTarget()?.kind ?? "none"}:${pendingHighlightTarget()?.id ?? ""}`}</Text>
+            <Text testID="draft-state" class="text-xs">{`draft:${quickCaptureDraft().mode}:${quickCaptureDraft().body}`}</Text>
+            <Text testID="committed-value" class="text-xs">{`committed:${committed()}`}</Text>
+            <Text testID="undone-count" class="text-xs">{`undone:${undone()}`}</Text>
+            <Text testID="test-log" class="text-xs">{`log:${testLog()}`}</Text>
+          </View>
 
           <ToneInput
             placeholder="测试输入"
             testID="ime-test-input"
             onCommittedChange={(v) => committed.set(v)}
           />
-          <Text testID="committed-value">{`committed:${committed()}`}</Text>
-          <View class="flex-row flex-wrap gap-2">
+          <View class="flex-row flex-wrap gap-1.5">
             <ToneButton
               variant="secondary"
               label="触发撤销提示"
@@ -282,6 +311,160 @@ function ShellHarness() {
             />
             <ToneButton
               variant="secondary"
+              label="进入启动阶段"
+              testID="enter-booting"
+              onPress={() => {
+                localServerStatus.set({
+                  phase: "starting",
+                  url: "http://127.0.0.1:8787",
+                  dataDir: "/tmp/fdbase-test",
+                  bundledAvailable: true,
+                });
+                bootState.set("booting");
+              }}
+            />
+            <ToneButton
+              variant="secondary"
+              label="进入登录并异步报错"
+              testID="enter-onboarding-async-error"
+              onPress={() => {
+                bootError.set(null);
+                bootState.set("onboarding");
+                setTimeout(() => {
+                  bootError.set("OIDC state mismatch (async)");
+                }, 40);
+              }}
+            />
+            <ToneButton
+              variant="secondary"
+              label="切专注模式"
+              testID="enter-zen-mode"
+              onPress={() => zenMode.set(true)}
+            />
+            <ToneButton
+              variant="secondary"
+              label="窄窗退让"
+              testID="shrink-window-narrow"
+              onPress={() => handleWindowBoundsChange({ x: 0, y: 0, width: 860, height: 600 })}
+            />
+            <ToneButton
+              variant="secondary"
+              label="宽窗恢复"
+              testID="expand-window-wide"
+              onPress={() => handleWindowBoundsChange({ x: 0, y: 0, width: 1280, height: 800 })}
+            />
+            <ToneButton
+              variant="secondary"
+              label="触发Bot红点"
+              testID="trigger-bot-dot"
+              onPress={() =>
+                dispatchBotStreamEvent({
+                  type: "bot_activity",
+                  payload: {
+                    space_id: "default",
+                    bot_id: "bot-1",
+                    thread_id: "th-1",
+                    action: "approval",
+                    summary: "Needs review",
+                    attention_dot: "pending_approval",
+                  },
+                })
+              }
+            />
+            <ToneButton
+              variant="secondary"
+              label="活跃Run守卫"
+              testID="trigger-active-run-quit"
+              onPress={() => {
+                dispatchEdgeEvent({
+                  seq: 90,
+                  event_type: "run.started",
+                  ts_ms: Date.now(),
+                  payload: { runId: "run-local-1" },
+                });
+                if (hasActiveWorkBeforeQuit()) {
+                  quitConfirmOpen.set(true);
+                }
+              }}
+            />
+            <ToneButton
+              variant="secondary"
+              label="结束Run"
+              testID="finish-active-run"
+              onPress={() => {
+                dispatchEdgeEvent({
+                  seq: 91,
+                  event_type: "run.completed",
+                  ts_ms: Date.now(),
+                  payload: { runId: "run-local-1" },
+                });
+              }}
+            />
+            <ToneButton
+              variant="secondary"
+              label="窗口失焦未读测试"
+              testID="test-focus-unread"
+              onPress={() => {
+                navigate("agent");
+                setActiveConversationForUnread("conv-focus-1");
+                handleWindowFocusChange(false);
+                recordConversationActivity({
+                  conversationId: "conv-focus-1",
+                  title: "Focus Thread",
+                  body: "Reply arrived",
+                });
+                pushNotification({
+                  approvalId: "appr-keep-1",
+                  title: "Keep Approval",
+                  severity: "needs-you",
+                  category: "approvals",
+                  route: "agent",
+                  params: { conversationId: "conv-focus-1" },
+                });
+              }}
+            />
+            <ToneButton
+              variant="secondary"
+              label="窗口回焦"
+              testID="test-focus-regain"
+              onPress={() => {
+                handleWindowFocusChange(true);
+              }}
+            />
+            <ToneButton
+              variant="secondary"
+              label="冷启动深链入队"
+              testID="test-cold-deeplink-queue"
+              onPress={() => {
+                bootState.set("booting");
+                openDeepLink("fdb://eng/tables/table/tbl-cold#r2");
+                const wasQueued = Boolean(pendingDeepLink());
+                bootState.set("ready");
+                const flushed = flushPendingDeepLink();
+                testLog.set(`coldDl:queued=${String(wasQueued)}|flushed=${String(flushed)}`);
+              }}
+            />
+            <ToneButton
+              variant="secondary"
+              label="冷启动用户先跳转"
+              testID="test-cold-deeplink-stale"
+              onPress={() => {
+                bootState.set("booting");
+                openDeepLink("fdb://eng/tables/table/tbl-stale");
+                navigate("memory");
+                bootState.set("ready");
+                const flushed = flushPendingDeepLink();
+                testLog.set(`staleDl:flushed=${String(flushed)}`);
+              }}
+            />
+            <ToneButton
+              variant="secondary"
+              label="打开快捕"
+              testID="open-quick-capture-direct"
+              onPress={() => quickCaptureOpen.set(true)}
+            />
+            <ToneButton
+              variant="secondary"
               label="测试API扩展"
               testID="test-api-methods"
               onPress={async () => {
@@ -298,7 +481,6 @@ function ShellHarness() {
               }}
             />
           </View>
-          <Text testID="undone-count">{`undone:${undone()}`}</Text>
         </View>
       )}
     />

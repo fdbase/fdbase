@@ -1,11 +1,17 @@
 /**
- * TitleBarChrome — Codync-aligned 46px macOS window chrome (`bg-chrome`).
+ * TitleBarChrome — 46px macOS window chrome (`bg-chrome`).
  * Left: traffic-light clearance (automatic via NSH TitleBar) + back/fwd + sidebar toggle + compact workspace pill.
- * Right: borderless `bg-background` context `title-pill` (opens ⌘K) + recording indicator (only while active) + inspector toggle.
+ * Right: recording pill (only while active) + notification bell + context `title-pill` + inspector toggle.
+ * Zero hardcoded shortcut glyphs — all shortcut labels come from `src/lib/shortcuts.ts`.
  */
-import { type JSX, keymap, signal, Text, View } from "nsh";
+import { cleanup, type JSX, type Placement, signal, Text, View } from "nsh";
 import { Button, Popover, TitleBar } from "nsh/base";
 import { type MessageKey, t } from "../lib/i18n";
+import {
+  ESCAPE_PRIORITY,
+  getWorkbenchShortcutLabel,
+  registerEscapeLayer,
+} from "../lib/shortcuts";
 import {
   activeRecording,
   activeRoute,
@@ -16,16 +22,18 @@ import {
   canGoForward,
   commandPaletteOpen,
   createSpace,
+  effectiveSidebarCollapsed,
+  effectiveSidebarMode,
   goBack,
   goForward,
   inspectorOpen,
   navigate,
+  notificationDot,
+  notificationsOpen,
   pushToast,
   recordingSeconds,
   selectSpace,
   servers,
-  sidebarCollapsed,
-  sidebarMode,
   spaces,
   switchServer,
   toggleInspector,
@@ -33,6 +41,7 @@ import {
 } from "../lib/store";
 import type { WorkbenchRoute } from "../lib/types";
 import { MOTION, ToneButton, ToneIcon, ToneInput, ToneTooltip } from "../ui";
+import { directionalPopoverClasses } from "./shellHelpers";
 
 const ROUTE_TITLE_KEYS: Record<WorkbenchRoute, MessageKey> = {
   home: "nav.home",
@@ -55,9 +64,19 @@ function formatDuration(sec: number): string {
 
 export function TitleBarChrome(): JSX.Element {
   const switcherOpen = signal(false);
+  const switcherPlacement = signal<Placement>("bottom");
   const creatingSpace = signal(false);
   const newSpaceName = signal("");
   const creatingBusy = signal(false);
+
+  const unregisterEsc = registerEscapeLayer(ESCAPE_PRIORITY.POPOVER, () => {
+    if (!switcherOpen()) return false;
+    switcherOpen.set(false);
+    creatingSpace.set(false);
+    newSpaceName.set("");
+    return true;
+  });
+  cleanup(unregisterEsc);
 
   const showInspectorToggle = () => activeRoute() === "agent";
 
@@ -82,11 +101,20 @@ export function TitleBarChrome(): JSX.Element {
   };
 
   const sidebarToggleLabel = () => {
-    const mode = sidebarMode();
+    const mode = effectiveSidebarMode();
     if (mode === "expanded") return t("nav.sidebarToRail");
     if (mode === "rail") return t("nav.sidebarToHidden");
     return t("nav.sidebarToExpanded");
   };
+
+  const bellDotClass = () => {
+    const dot = notificationDot();
+    if (dot === "needs-you") return "bg-warning";
+    if (dot === "failed") return "bg-dot-failed";
+    return "bg-foreground";
+  };
+
+  const popoverAnimClass = () => directionalPopoverClasses(switcherPlacement());
 
   return (
     <TitleBar class="h-[46px] flex-row items-center justify-between bg-chrome px-3 gap-2 select-none">
@@ -96,7 +124,13 @@ export function TitleBarChrome(): JSX.Element {
           <Button
             disabled={!canGoBack()}
             accessibilityLabel={t("common.backA11y")}
-            tooltip={<ToneTooltip label={t("common.back")} shortcut="⌘[" placement="bottom" />}
+            tooltip={
+              <ToneTooltip
+                label={t("common.back")}
+                shortcut={getWorkbenchShortcutLabel("nav.back")}
+                placement="bottom"
+              />
+            }
             testID="nav-back"
             onPress={goBack}
             style={MOTION.press}
@@ -111,7 +145,13 @@ export function TitleBarChrome(): JSX.Element {
           <Button
             disabled={!canGoForward()}
             accessibilityLabel={t("common.forward")}
-            tooltip={<ToneTooltip label={t("common.forward")} shortcut="⌘]" placement="bottom" />}
+            tooltip={
+              <ToneTooltip
+                label={t("common.forward")}
+                shortcut={getWorkbenchShortcutLabel("nav.forward")}
+                placement="bottom"
+              />
+            }
             testID="nav-forward"
             onPress={goForward}
             style={MOTION.press}
@@ -128,7 +168,7 @@ export function TitleBarChrome(): JSX.Element {
             tooltip={
               <ToneTooltip
                 label={sidebarToggleLabel()}
-                shortcut="⌘\"
+                shortcut={getWorkbenchShortcutLabel("sidebar.cycle")}
                 placement="bottom"
               />
             }
@@ -136,13 +176,13 @@ export function TitleBarChrome(): JSX.Element {
             onPress={toggleSidebarCollapsed}
             style={MOTION.press}
             class={`h-[30px] w-[30px] items-center justify-center rounded-[8px] hover:bg-tint-field active:scale-[0.96] ${
-              sidebarCollapsed() ? "" : "bg-tint-group"
+              effectiveSidebarCollapsed() ? "" : "bg-tint-group"
             }`}
           >
             <ToneIcon
               name="panel-left"
               size={15}
-              class={sidebarCollapsed() ? "tint-ink-secondary" : "tint-foreground"}
+              class={effectiveSidebarCollapsed() ? "tint-ink-secondary" : "tint-foreground"}
             />
           </Button>
         </View>
@@ -153,9 +193,10 @@ export function TitleBarChrome(): JSX.Element {
           align="start"
           offset={6}
           popupStyle={MOTION.popover}
-          popupStartingClass="opacity-0 scale-[0.97] -translate-y-1"
-          popupEndingClass="opacity-0 scale-[0.97] -translate-y-1"
+          popupStartingClass={popoverAnimClass()}
+          popupEndingClass={popoverAnimClass()}
           popupClass="w-[256px] rounded-[14px] bg-panel border border-outline shadow-tone-m p-1.5 gap-1"
+          onPosition={({ placement }) => switcherPlacement.set(placement)}
           onOpenChange={({ open }) => {
             switcherOpen.set(open);
             if (!open) {
@@ -292,7 +333,7 @@ export function TitleBarChrome(): JSX.Element {
         </Popover>
       </View>
 
-      {/* Right: borderless Codync title-pill (⌘K) + recording pill (only when active) + inspector toggle */}
+      {/* Right: recording pill (only when active) + notification bell + title-pill + inspector toggle */}
       <View class="flex-row items-center gap-1.5">
         <If when={activeRecording()}>
           <Button
@@ -319,7 +360,38 @@ export function TitleBarChrome(): JSX.Element {
           <Text class="text-xs font-medium text-foreground max-w-[180px] truncate">
             {`${activeSpace()?.name ?? t("common.personalSpace")} · ${t(ROUTE_TITLE_KEYS[activeRoute()])}`}
           </Text>
-          <Text class="text-xs text-ink-tertiary tabular-nums pl-1">{keymap.label("mod+k")}</Text>
+          <Text class="text-xs text-ink-tertiary tabular-nums pl-1">
+            {getWorkbenchShortcutLabel("command_palette.toggle")}
+          </Text>
+        </Button>
+
+        <Button
+          accessibilityLabel={t("nav.notifications")}
+          tooltip={
+            <ToneTooltip
+              label={t("nav.notifications")}
+              shortcut={getWorkbenchShortcutLabel("notifications.toggle")}
+              placement="bottom"
+            />
+          }
+          testID="title-notifications-btn"
+          onPress={() => notificationsOpen.update((v) => !v)}
+          style={MOTION.press}
+          class={`relative h-[30px] w-[30px] items-center justify-center rounded-[8px] hover:bg-tint-field active:scale-[0.96] ${
+            notificationsOpen() ? "bg-tint-strong" : ""
+          }`}
+        >
+          <ToneIcon
+            name="bell"
+            size={15}
+            class={notificationsOpen() ? "tint-foreground" : "tint-ink-secondary"}
+          />
+          <If when={notificationDot() !== "none"}>
+            <View
+              testID="title-notifications-dot"
+              class={`absolute top-[5px] right-[5px] h-2 w-2 rounded-full ${bellDotClass()}`}
+            />
+          </If>
         </Button>
 
         <If when={showInspectorToggle()}>
@@ -330,7 +402,7 @@ export function TitleBarChrome(): JSX.Element {
             tooltip={
               <ToneTooltip
                 label={inspectorOpen() ? t("nav.closeInspector") : t("nav.openInspector")}
-                shortcut="⌘J"
+                shortcut={getWorkbenchShortcutLabel("inspector.toggle")}
                 placement="bottom"
               />
             }

@@ -5,6 +5,8 @@
  * 3. `AppearanceSettingsPane` typography controls, live computed styles, and Reset behavior
  */
 import { describe, expect, open, test } from "nsh/test";
+import nshConfig from "../../nsh.json";
+import themeJson from "../../theme.json";
 import { FILE_ICON_ASSETS, resolveFileIconKind } from "../ui/FileTypeIcon";
 import {
   applyTypographyTheme,
@@ -152,5 +154,44 @@ describe("AppearanceSettingsPane typography controls", () => {
     const resetProbe = app.spanStyle("text:probe-normal");
     expect(resetProbe.fontSize).toBe(14);
     expect(resetProbe.lineHeight).toBe(22);
+  });
+});
+
+describe("Theme WCAG AA contrast and restrained shadows (ZC-01)", () => {
+  const SURFACES = ["background", "surface", "sidebar", "card", "popover"] as const;
+  const FOREGROUNDS = [
+    "foreground",
+    "ink-secondary",
+    "ink-tertiary",
+    "cobalt",
+    "added",
+    "destructive",
+    "attention",
+  ] as const;
+
+  const hexLum = (hex: string): number => {
+    const cleaned = hex.trim().replace(/^#/, "");
+    const [r, g, b] = [0, 2, 4].map((offset) => {
+      const c = Number.parseInt(cleaned.slice(offset, offset + 2), 16) / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+
+  test("enforces >= 4.5:1 across Light/Dark × 5 surfaces × 7 semantic foregrounds", () => {
+    for (const mode of ["light", "dark"] as const) {
+      const palette = themeJson.cssVars[mode] as Record<string, unknown>;
+      for (const fg of FOREGROUNDS) {
+        for (const surface of SURFACES) {
+          const l1 = hexLum(palette[fg] as string);
+          const l2 = hexLum(palette[surface] as string);
+          const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+          expect(ratio).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+    expect(nshConfig.tailwind.shadow["tone-s"]).toContain("0.07");
+    expect(nshConfig.tailwind.shadow["tone-m"]).toContain("0.14");
+    expect(nshConfig.tailwind.shadow["tone-l"]).toContain("0.22");
   });
 });
