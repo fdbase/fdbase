@@ -5,14 +5,12 @@
  * - Subscribes to both zero-IPC `fdbase-native` EdgeEvents and `/api/v1/events/stream` SSE.
  */
 import { batch, computed, setColorScheme, signal, Storage } from "nsh";
-import { ToastManager } from "nsh/base";
 import type {
   ExtensionSlotActionEvent,
   ExtensionSlotContribution,
   ExtensionUiSlotId,
 } from "../ui/ExtensionSlotHost";
-import { animateLayout } from "../ui/motion";
-import { apiClient, configureApiClient, type SseConnectionState } from "./api";
+import { apiClient, configureApiClient } from "./api";
 import { applyPersistedLocale, PREF_LOCALE, t } from "./i18n";
 import { nativeBridge } from "./native";
 import {
@@ -25,14 +23,8 @@ import {
   userProfileOverrides,
 } from "./profile";
 import { resolveResourceDeepLink } from "./resourceDeepLink";
-import {
-  applyTypographyTheme,
-  DEFAULT_TYPOGRAPHY,
-  sanitizeTypographyPrefs,
-  type TypographyPrefs,
-} from "./typography";
+import { applyTypographyTheme, sanitizeTypographyPrefs } from "./typography";
 import type {
-  AppearanceMode,
   BootState,
   BotActivityEvent,
   BotAttentionDot,
@@ -40,143 +32,155 @@ import type {
   BotStreamEvent,
   BotThinkingDeltaEvent,
   BotToolStepEvent,
-  ComputeNodeStatus,
   DesktopPrefs,
   EdgeEventEnvelope,
   LocalServerStatus,
   LocalUserProfileOverride,
   NotificationDot,
   NotificationItem,
-  QuickCaptureMode,
-  RouteParams,
   ServerProfile,
-  SidebarMode,
   SpaceItem,
   SystemEvent,
-  ToastRecord,
   UnifiedExtensionEntry,
   UserProfile,
   WorkbenchRoute,
 } from "./types";
+import {
+  clearReconnectBannerTimer,
+  sseConnectionState,
+  updateConnectionState,
+} from "./store/connection";
+import {
+  activeRoute,
+  bumpNavigationGeneration,
+  cleanupNavigationTimers,
+  commandPaletteOpen,
+  computeNodeState,
+  navigate,
+  navigationGeneration,
+  pendingDeepLink,
+  pendingPairLink,
+  persistedWindowBounds,
+  quickCaptureOpen,
+  resetNavigationHistory,
+  resolveCanonicalRoute,
+  setPendingHighlightTarget,
+  sidebarMode,
+  toggleInspector,
+  triggerDataRefresh,
+  VALID_ROUTES,
+  windowActive,
+  windowFocused,
+  windowMinimized,
+  windowMode,
+} from "./store/navigation";
+import {
+  activeRecording,
+  activeThemePreset,
+  appearanceMode,
+  recordingSeconds,
+  registerActiveLocalRun,
+  setLocalRunProgress,
+  typographyPrefs,
+  unregisterActiveLocalRun,
+} from "./store/theme";
+import { cleanupToastTimer, pushToast } from "./store/toast";
+import {
+  DEEP_LINK_QUEUE_TTL_MS,
+  PREF_APPEARANCE,
+  PREF_ROUTE,
+  PREF_SIDEBAR,
+  PREF_SIDEBAR_MODE,
+  PREF_SPACE,
+  PREF_THEME_PRESET,
+  PREF_TYPOGRAPHY,
+  PREF_WINDOW_BOUNDS,
+  type ConversationActivityInput,
+  type OsNotificationRequest,
+  type WindowBoundsRect,
+} from "./store/types";
 
-interface HistoryEntry {
-  route: WorkbenchRoute;
-  params: RouteParams;
-}
-
-export interface PendingPairLink {
-  origin: string;
-  code?: string | null;
-  fingerprint?: string | null;
-}
-
-export interface WindowBoundsRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-export interface PendingDeepLinkEntry {
-  rawUri: string;
-  generation: number;
-  queuedAt: number;
-}
-
-export interface HighlightTarget {
-  kind: "approval" | "conversation" | "message" | "bot_thread" | "resource";
-  id: string;
-  route: WorkbenchRoute;
-  conversationId?: string;
-  approvalId?: string;
-  anchor?: string;
-  requestedAt: number;
-  seq: number;
-}
-
-export interface OsNotificationRequest {
-  kind: "approval" | "completed" | "failed";
-  title: string;
-  body?: string;
-  requestId?: string;
-  approvalId?: string;
-  conversationId?: string;
-  inAppNotificationId?: string;
-  route?: WorkbenchRoute;
-  params?: RouteParams;
-  forceWhileFocused?: boolean;
-}
-
-export interface ConversationActivityInput {
-  conversationId: string;
-  title?: string;
-  body?: string;
-  severity?: "unread" | "failed";
-  route?: WorkbenchRoute;
-  params?: RouteParams;
-  marker?: string;
-}
-
-const PREF_APPEARANCE = "fdbase.pref.appearance";
-const PREF_THEME_PRESET = "fdbase.pref.themePreset";
-const PREF_TYPOGRAPHY = "fdbase.pref.typography";
-const PREF_SIDEBAR = "fdbase.pref.sidebarCollapsed";
-const PREF_SIDEBAR_MODE = "fdbase.pref.sidebarMode";
-const PREF_SPACE = "fdbase.pref.activeSpaceId";
-const PREF_ROUTE = "fdbase.pref.activeRoute";
-const PREF_WINDOW_BOUNDS = "fdbase.pref.windowBounds";
-
-export const NARROW_WINDOW_BREAKPOINT = 920;
-export const DEEP_LINK_QUEUE_TTL_MS = 15_000;
-
-const VALID_ROUTES = new Set<WorkbenchRoute>([
-  "home",
-  "workspace",
-  "pages",
-  "tables",
-  "files",
-  "memory",
-  "agent",
-  "bots",
-  "calendar",
-  "meetings",
-  "workflows",
-  "approvals",
-  "plugins",
-  "settings",
-]);
-
-/** Maps legacy parallel routes (`pages`/`tables`/`files`) into the unified `workspace` route. */
-export function resolveCanonicalRoute(
-  route: WorkbenchRoute,
-  params: RouteParams = {},
-): { route: WorkbenchRoute; params: RouteParams } {
-  if (route === "pages") {
-    return {
-      route: "workspace",
-      params: { ...params, workspaceKind: params.workspaceKind ?? "page" },
-    };
-  }
-  if (route === "tables") {
-    return {
-      route: "workspace",
-      params: { ...params, workspaceKind: params.workspaceKind ?? "table" },
-    };
-  }
-  if (route === "files") {
-    return {
-      route: "workspace",
-      params: { ...params, workspaceKind: params.workspaceKind ?? "file" },
-    };
-  }
-  if (route === "approvals") {
-    return {
-      route: "settings",
-      params: { ...params, settingsSection: params.settingsSection ?? "approvals" },
-    };
-  }
-  return { route, params };
-}
+export {
+  connectionState,
+  showReconnectBanner,
+  sseConnectionState,
+  sseOffline,
+  updateConnectionState,
+} from "./store/connection";
+export {
+  activeEntry,
+  activeRoute,
+  activeRouteParams,
+  bumpNavigationGeneration,
+  canGoBack,
+  canGoForward,
+  clearPendingHighlightTarget,
+  clearQuickCaptureDraft,
+  commandPaletteOpen,
+  computeNodeState,
+  cycleSidebarMode,
+  dataRefreshTick,
+  effectiveSidebarCollapsed,
+  effectiveSidebarMode,
+  goBack,
+  goForward,
+  handleWindowBoundsChange,
+  inspectorFullView,
+  inspectorOpen,
+  isNarrowWindow,
+  navigate,
+  navigationGeneration,
+  newItemRequest,
+  notificationsOpen,
+  pendingDeepLink,
+  pendingHighlightTarget,
+  pendingPairLink,
+  persistedWindowBounds,
+  quickCaptureDraft,
+  quickCaptureOpen,
+  quitConfirmOpen,
+  requestNewItem,
+  requestThreadSwitch,
+  resolveCanonicalRoute,
+  setPendingHighlightTarget,
+  setSidebarMode,
+  sidebarCollapsed,
+  sidebarMode,
+  threadSwitchRequest,
+  toggleInspector,
+  toggleInspectorFullView,
+  toggleSidebarCollapsed,
+  triggerDataRefresh,
+  windowActive,
+  windowBounds,
+  windowFocused,
+  windowMinimized,
+  windowMode,
+  windowWidth,
+  zenMode,
+} from "./store/navigation";
+export * from "./store/theme";
+export {
+  dismissToast,
+  pushToast,
+  toastManager,
+  toastPaused,
+  toastUndo,
+  visibleToasts,
+} from "./store/toast";
+export {
+  DEEP_LINK_QUEUE_TTL_MS,
+  NARROW_WINDOW_BREAKPOINT,
+  type ConnectionStatus,
+  type ConversationActivityInput,
+  type HighlightTarget,
+  type OsNotificationRequest,
+  type PendingDeepLinkEntry,
+  type PendingPairLink,
+  type QuickCaptureDraft,
+  type StoreThemeSlug,
+  type WindowBoundsRect,
+} from "./store/types";
 
 const DEFAULT_LOCAL_SERVER_NAMES = new Set(["", "我的本机", "Local Machine", "This Mac"]);
 const DEFAULT_PERSONAL_SPACE_NAMES = new Set(["", "个人空间", "Personal Space"]);
@@ -202,26 +206,8 @@ function localizeUser(u: UserProfile): UserProfile {
   return u;
 }
 
-/* ── Navigation & Shell Chrome Signals ────────────────────────────────── */
+/* ── Extension Slot Contributions ─────────────────────────────────────── */
 
-const historyStack = signal<HistoryEntry[]>([{ route: "home", params: {} }]);
-const historyIndex = signal<number>(0);
-
-export const activeEntry = computed<HistoryEntry>(
-  () => historyStack()[historyIndex()] ?? { route: "home", params: {} },
-);
-export const activeRoute = computed<WorkbenchRoute>(() => activeEntry().route);
-export const activeRouteParams = computed<RouteParams>(() => activeEntry().params);
-export const canGoBack = computed<boolean>(() => historyIndex() > 0);
-export const canGoForward = computed<boolean>(() => historyIndex() < historyStack().length - 1);
-
-export const zenMode = signal<boolean>(false);
-export const sidebarMode = signal<SidebarMode>("expanded");
-export const sidebarCollapsed = computed<boolean>(() => sidebarMode() === "hidden");
-export const inspectorOpen = signal<boolean>(false);
-export const inspectorFullView = signal<boolean>(false);
-export const commandPaletteOpen = signal<boolean>(false);
-export const quickCaptureOpen = signal<boolean>(false);
 /** Declarative ManifestV2 UI slot contributions rendered by `ExtensionSlotHost`. */
 export const extensionSlotContributions = signal<ExtensionSlotContribution[]>([]);
 
@@ -350,265 +336,6 @@ export function handleExtensionSlotAction(event: ExtensionSlotActionEvent): void
       pushToast({ title: action.label, description: action.command, severity: "neutral" });
     }
   }
-}
-
-export interface QuickCaptureDraft {
-  mode: QuickCaptureMode;
-  title: string;
-  body: string;
-}
-
-/** ZC-08: QuickCapture draft preserved across accidental close; cleared only on successful submit or explicit reset. */
-export const quickCaptureDraft = signal<QuickCaptureDraft>({
-  mode: "note",
-  title: "",
-  body: "",
-});
-export const notificationsOpen = signal<boolean>(false);
-export const quitConfirmOpen = signal<boolean>(false);
-
-/** Clears QuickCapture text draft after successful submission (Esc preserves draft). */
-export function clearQuickCaptureDraft(): void {
-  quickCaptureDraft.update((prev) => ({ ...prev, title: "", body: "" }));
-}
-
-/* ── Window Lifecycle, Narrow-Window Collapse & Navigation Generation ── */
-
-export const windowFocused = signal<boolean>(true);
-export const windowMinimized = signal<boolean>(false);
-export const windowActive = computed<boolean>(() => windowFocused() && !windowMinimized());
-export const windowMode = signal<"normal" | "maximized" | "fullScreen">("normal");
-export const windowBounds = signal<WindowBoundsRect | null>(null);
-export const persistedWindowBounds = signal<WindowBoundsRect | null>(null);
-export const windowWidth = computed<number>(() => windowBounds()?.width ?? 1360);
-export const isNarrowWindow = computed<boolean>(() => windowWidth() < NARROW_WINDOW_BREAKPOINT);
-
-/** Non-destructive override when user explicitly cycles sidebar while narrow. */
-const narrowSidebarOverride = signal<SidebarMode | null>(null);
-let wasNarrowWindow = false;
-let inspectorCollapsedByNarrow = false;
-let windowBoundsPersistTimer: ReturnType<typeof setTimeout> | null = null;
-
-/**
- * Effective sidebar display mode:
- * - On normal windows (`>= 920px`), mirrors persisted `sidebarMode()`.
- * - On narrow windows (`< 920px`), automatically collapses to `"hidden"` without overwriting
- *   the user's persisted `sidebarMode()` preference unless the user explicitly toggles it.
- */
-export const effectiveSidebarMode = computed<SidebarMode>(() => {
-  if (!isNarrowWindow()) return sidebarMode();
-  const override = narrowSidebarOverride();
-  if (override !== null) return override;
-  return "hidden";
-});
-
-export const effectiveSidebarCollapsed = computed<boolean>(
-  () => effectiveSidebarMode() === "hidden",
-);
-
-/** Monotonic generation counter incremented on user navigation to guard cold-start deep links. */
-export const navigationGeneration = signal<number>(0);
-
-export function bumpNavigationGeneration(): number {
-  let next = 0;
-  navigationGeneration.update((n) => {
-    next = n + 1;
-    return next;
-  });
-  return next;
-}
-
-/** Queued cold-start resource deep link waiting for `bootState() === "ready"`. */
-export const pendingDeepLink = signal<PendingDeepLinkEntry | null>(null);
-
-/** Pending highlight target consumed by views when arriving from OS/in-app notification or deep link. */
-export const pendingHighlightTarget = signal<HighlightTarget | null>(null);
-let highlightSeq = 0;
-let highlightClearTimer: ReturnType<typeof setTimeout> | null = null;
-
-export function setPendingHighlightTarget(
-  target: Omit<HighlightTarget, "requestedAt" | "seq"> | null,
-): void {
-  if (highlightClearTimer) {
-    clearTimeout(highlightClearTimer);
-    highlightClearTimer = null;
-  }
-  if (!target) {
-    pendingHighlightTarget.set(null);
-    return;
-  }
-  highlightSeq += 1;
-  const seq = highlightSeq;
-  pendingHighlightTarget.set({
-    ...target,
-    requestedAt: Date.now(),
-    seq,
-  });
-  highlightClearTimer = setTimeout(() => {
-    if (pendingHighlightTarget()?.seq === seq) {
-      pendingHighlightTarget.set(null);
-    }
-    highlightClearTimer = null;
-  }, 3000);
-}
-
-export function clearPendingHighlightTarget(seq?: number): void {
-  if (seq !== undefined && pendingHighlightTarget()?.seq !== seq) return;
-  if (highlightClearTimer) {
-    clearTimeout(highlightClearTimer);
-    highlightClearTimer = null;
-  }
-  pendingHighlightTarget.set(null);
-}
-
-/** Pending `fdb://pair` payload received via deep link for onboarding/settings pre-fill. */
-export const pendingPairLink = signal<PendingPairLink | null>(null);
-
-/** Live compute node status pushed by `compute_node_state` EdgeEvents. */
-export const computeNodeState = signal<ComputeNodeStatus | null>(null);
-
-/** Monotonic counter bumped whenever backend data should refresh (e.g. after boot or SSE resync). */
-export const dataRefreshTick = signal<number>(0);
-
-export function triggerDataRefresh(): void {
-  dataRefreshTick.update((n) => n + 1);
-}
-
-/** Contextual `⌘N` signal observed by active views to open their primary creation flow. */
-export const newItemRequest = signal<{ route: WorkbenchRoute; seq: number }>({
-  route: "home",
-  seq: 0,
-});
-
-export function requestNewItem(route: WorkbenchRoute = activeRoute()): void {
-  newItemRequest.update((prev) => ({ route, seq: prev.seq + 1 }));
-}
-
-/** Prev/next conversation switch trigger (`⇧⌘[` / `⇧⌘]`) consumed by AgentWorkbenchView. */
-export const threadSwitchRequest = signal<{ direction: "prev" | "next"; seq: number }>({
-  direction: "next",
-  seq: 0,
-});
-
-export function requestThreadSwitch(direction: "prev" | "next"): void {
-  threadSwitchRequest.update((prev) => ({ direction, seq: prev.seq + 1 }));
-}
-
-export function toggleInspector(): void {
-  animateLayout(200);
-  inspectorOpen.update((v) => {
-    const next = !v;
-    if (!next) inspectorFullView.set(false);
-    return next;
-  });
-}
-
-export function toggleInspectorFullView(): void {
-  animateLayout(180);
-  if (!inspectorOpen()) {
-    inspectorOpen.set(true);
-    inspectorFullView.set(true);
-    return;
-  }
-  inspectorFullView.update((v) => !v);
-}
-
-export function navigate(
-  route: WorkbenchRoute,
-  params: RouteParams = {},
-  options?: { bumpGeneration?: boolean },
-): void {
-  const canonical = resolveCanonicalRoute(route, params);
-  if (options?.bumpGeneration !== false) {
-    bumpNavigationGeneration();
-  }
-  batch(() => {
-    const stack = historyStack().slice(0, historyIndex() + 1);
-    const current = stack[stack.length - 1];
-    if (
-      current &&
-      current.route === canonical.route &&
-      JSON.stringify(current.params) === JSON.stringify(canonical.params)
-    ) {
-      return;
-    }
-    const nextStack = [...stack, canonical].slice(-64);
-    historyStack.set(nextStack);
-    historyIndex.set(nextStack.length - 1);
-  });
-  void Storage.setItem(PREF_ROUTE, canonical.route).catch(() => undefined);
-  void nativeBridge.appStatePatch({ activeRoute: canonical.route }).catch(() => undefined);
-}
-
-export function goBack(): void {
-  if (historyIndex() > 0) {
-    bumpNavigationGeneration();
-    historyIndex.update((i) => i - 1);
-  }
-}
-
-export function goForward(): void {
-  if (historyIndex() < historyStack().length - 1) {
-    bumpNavigationGeneration();
-    historyIndex.update((i) => i + 1);
-  }
-}
-
-const SIDEBAR_CYCLE: Record<SidebarMode, SidebarMode> = {
-  expanded: "rail",
-  rail: "hidden",
-  hidden: "expanded",
-};
-
-export function setSidebarMode(next: SidebarMode): void {
-  if (isNarrowWindow()) {
-    animateLayout(180);
-    narrowSidebarOverride.set(next);
-    return;
-  }
-  if (sidebarMode() === next) return;
-  animateLayout(180);
-  sidebarMode.set(next);
-  const isHidden = next === "hidden";
-  void Storage.setItem(PREF_SIDEBAR_MODE, next).catch(() => undefined);
-  void Storage.setItem(PREF_SIDEBAR, isHidden ? "1" : "0").catch(() => undefined);
-  void nativeBridge.appStatePatch({ sidebarCollapsed: isHidden }).catch(() => undefined);
-}
-
-export function cycleSidebarMode(): void {
-  const current = isNarrowWindow() ? effectiveSidebarMode() : sidebarMode();
-  setSidebarMode(SIDEBAR_CYCLE[current]);
-}
-
-export function toggleSidebarCollapsed(): void {
-  cycleSidebarMode();
-}
-
-export function handleWindowBoundsChange(bounds: WindowBoundsRect): void {
-  if (!Number.isFinite(bounds.width) || !Number.isFinite(bounds.height)) return;
-  windowBounds.set(bounds);
-  const narrow = bounds.width < NARROW_WINDOW_BREAKPOINT;
-  if (narrow && !wasNarrowWindow) {
-    narrowSidebarOverride.set(null);
-    if (inspectorOpen()) {
-      inspectorCollapsedByNarrow = true;
-      inspectorOpen.set(false);
-    }
-  } else if (!narrow && wasNarrowWindow) {
-    narrowSidebarOverride.set(null);
-    if (inspectorCollapsedByNarrow) {
-      inspectorCollapsedByNarrow = false;
-      inspectorOpen.set(true);
-    }
-  }
-  wasNarrowWindow = narrow;
-
-  if (windowBoundsPersistTimer) clearTimeout(windowBoundsPersistTimer);
-  windowBoundsPersistTimer = setTimeout(() => {
-    windowBoundsPersistTimer = null;
-    persistedWindowBounds.set(bounds);
-    void Storage.setItem(PREF_WINDOW_BOUNDS, JSON.stringify(bounds)).catch(() => undefined);
-  }, 400);
 }
 
 /* ── Boot, Servers, Auth & Workspace Signals ──────────────────────────── */
@@ -773,79 +500,6 @@ export function syncSpacePluginEnabled(spaceId: string, pluginId: string, enable
       return { ...sp, enabled_plugins: nextPlugins };
     }),
   );
-}
-
-/* ── Appearance, Recording & Notifications ("Three Dots") ─────────────── */
-
-export const appearanceMode = signal<AppearanceMode>("system");
-
-export function setAppearanceMode(mode: AppearanceMode): void {
-  appearanceMode.set(mode);
-  setColorScheme(mode);
-  void Storage.setItem(PREF_APPEARANCE, mode).catch(() => undefined);
-  void nativeBridge.appStatePatch({ appearanceMode: mode }).catch(() => undefined);
-}
-
-export type StoreThemeSlug = "tone-paper-light" | "tone-obsidian-dark" | "tone-slate-pro";
-
-export const activeThemePreset = signal<StoreThemeSlug>("tone-paper-light");
-
-export function applyStoreTheme(slug: StoreThemeSlug): void {
-  activeThemePreset.set(slug);
-  setAppearanceMode(slug === "tone-obsidian-dark" ? "dark" : "light");
-  void Storage.setItem(PREF_THEME_PRESET, slug).catch(() => undefined);
-}
-
-export const typographyPrefs = signal<TypographyPrefs>({ ...DEFAULT_TYPOGRAPHY });
-
-export function setTypographyPrefs(patch: Partial<TypographyPrefs>): void {
-  const next = sanitizeTypographyPrefs({ ...typographyPrefs(), ...patch });
-  typographyPrefs.set(next);
-  try {
-    applyTypographyTheme(next);
-  } catch {
-    // ignore in headless environments without theme host
-  }
-  void Storage.setItem(PREF_TYPOGRAPHY, JSON.stringify(next)).catch(() => undefined);
-  void nativeBridge
-    .appStatePatch({ typography: next as unknown as Record<string, unknown> })
-    .catch(() => undefined);
-}
-
-export function resetTypographyPrefs(): void {
-  setTypographyPrefs(DEFAULT_TYPOGRAPHY);
-}
-
-export const activeRecording = signal<boolean>(false);
-export const recordingSeconds = signal<number>(0);
-
-/* ── Active Local Runs & Quit Guard ───────────────────────────────────── */
-
-export const activeLocalRunIds = signal<string[]>([]);
-export const localRunProgress = signal<number | null>(null);
-export const activeRunCount = computed<number>(() => activeLocalRunIds().length);
-export const hasActiveWorkBeforeQuit = computed<boolean>(
-  () => activeRecording() || activeRunCount() > 0,
-);
-
-export function registerActiveLocalRun(runId: string): void {
-  const clean = runId.trim();
-  if (!clean) return;
-  activeLocalRunIds.update((list) => (list.includes(clean) ? list : [...list, clean]));
-}
-
-export function unregisterActiveLocalRun(runId: string): void {
-  const clean = runId.trim();
-  if (!clean) return;
-  activeLocalRunIds.update((list) => {
-    const next = list.filter((id) => id !== clean);
-    if (next.length === 0) localRunProgress.set(null);
-    return next;
-  });
-}
-
-export function setLocalRunProgress(progress: number | null): void {
-  localRunProgress.set(progress);
 }
 
 /* ── Notifications, Domain-Isolated Dots & Focus Unread State Machine ─── */
@@ -1118,77 +772,6 @@ export function syncApprovalsPendingState(
   });
 }
 
-/* ── Headless ToastManager Integration (JS Map preserves onAction fns; 100ms tick) ── */
-
-export const toastManager = new ToastManager();
-const toastActions = new Map<string, () => void>();
-export const visibleToasts = signal<
-  { id: string; record: ToastRecord; status: "starting" | "present" | "ending" }[]
->([]);
-export const toastPaused = signal<boolean>(false);
-
-let toastTickTimer: ReturnType<typeof setInterval> | null = null;
-
-function syncToasts(): void {
-  const entries = toastManager.visible(4);
-  const activeIds = new Set(toastManager.entries().map((e) => e.id));
-  for (const key of toastActions.keys()) {
-    if (!activeIds.has(key)) toastActions.delete(key);
-  }
-  visibleToasts.set(
-    entries.map((e) => {
-      const serialized = e.value as ToastRecord;
-      const onAction = toastActions.get(e.id);
-      return {
-        id: e.id,
-        record: onAction ? { ...serialized, onAction } : serialized,
-        status: e.status as "starting" | "present" | "ending",
-      };
-    }),
-  );
-  if (toastManager.isEmpty() && toastTickTimer) {
-    clearInterval(toastTickTimer);
-    toastTickTimer = null;
-  }
-}
-
-function ensureToastTimer(): void {
-  if (toastTickTimer) return;
-  toastTickTimer = setInterval(() => {
-    toastManager.advance(toastPaused() || !windowActive());
-    syncToasts();
-  }, 100);
-}
-
-export function pushToast(record: Omit<ToastRecord, "id"> & { id?: string }): string {
-  const id = record.id ?? `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-  if (record.onAction) {
-    toastActions.set(id, record.onAction);
-  }
-  const { onAction: _fn, ...serializable } = record;
-  toastManager.push(id, { ...serializable, id }, { timeout: record.timeout ?? 4200 });
-  syncToasts();
-  ensureToastTimer();
-  return id;
-}
-
-export function dismissToast(id: string): void {
-  toastActions.delete(id);
-  toastManager.dismiss(id);
-  syncToasts();
-}
-
-export function toastUndo(title: string, onUndo: () => void, description?: string): string {
-  return pushToast({
-    title,
-    description,
-    severity: "neutral",
-    actionLabel: t("common.undo"),
-    onAction: onUndo,
-    timeout: 6000,
-  });
-}
-
 /* ── Edge Event Fan-Out & System SSE Stream ───────────────────────────── */
 
 type EdgeListener = (ev: EdgeEventEnvelope) => void;
@@ -1363,78 +946,6 @@ export function dispatchBotStreamEvent(ev: BotStreamEvent): void {
     fn(ev);
   }
 }
-
-export interface ConnectionStatus {
-  state: "connected" | "reconnecting" | "offline";
-  attempt: number;
-  sinceMs: number | null;
-  lastError?: string | null;
-}
-
-const RECONNECT_BANNER_DELAY_MS = 1_500;
-
-export const connectionState = signal<ConnectionStatus>({
-  state: "connected",
-  attempt: 0,
-  sinceMs: null,
-  lastError: null,
-});
-
-/** ZC-29: Shown when SSE has >=1 consecutive failure or stays disconnected >1.5s; auto-hides on recovery. */
-export const showReconnectBanner = signal<boolean>(false);
-let reconnectBannerTimer: ReturnType<typeof setTimeout> | null = null;
-
-function clearReconnectBannerTimer(): void {
-  if (reconnectBannerTimer) {
-    clearTimeout(reconnectBannerTimer);
-    reconnectBannerTimer = null;
-  }
-}
-
-export function updateConnectionState(next: {
-  status: "connecting" | "connected" | "reconnecting" | "offline";
-  consecutiveFailures: number;
-  lastError?: string | null;
-}): void {
-  const prev = connectionState();
-  const now = Date.now();
-  if (next.status === "connected") {
-    clearReconnectBannerTimer();
-    connectionState.set({
-      state: "connected",
-      attempt: 0,
-      sinceMs: null,
-      lastError: null,
-    });
-    showReconnectBanner.set(false);
-    return;
-  }
-
-  const mappedState = next.status === "offline" ? "offline" : "reconnecting";
-  const sinceMs = prev.sinceMs ?? now;
-  connectionState.set({
-    state: mappedState,
-    attempt: next.consecutiveFailures,
-    sinceMs,
-    lastError: next.lastError ?? null,
-  });
-
-  if (next.consecutiveFailures >= 1 || now - sinceMs >= RECONNECT_BANNER_DELAY_MS) {
-    clearReconnectBannerTimer();
-    showReconnectBanner.set(true);
-  } else if (!reconnectBannerTimer) {
-    reconnectBannerTimer = setTimeout(() => {
-      reconnectBannerTimer = null;
-      if (connectionState().state !== "connected") {
-        showReconnectBanner.set(true);
-      }
-    }, RECONNECT_BANNER_DELAY_MS);
-  }
-}
-
-/** Debounced SSE connection state (`dropGrace = 5000ms`, `401` surfaces immediately at `0ms`). */
-export const sseConnectionState = signal<SseConnectionState>("connecting");
-export const sseOffline = computed<boolean>(() => sseConnectionState() === "offline");
 
 let stopSystemSse: ((() => void) & { reconnectNow?: () => void }) | null = null;
 let resyncInFlight: Promise<void> | null = null;
@@ -2101,8 +1612,7 @@ async function restorePersistedPreferences(): Promise<DesktopPrefs> {
     const route = prefs.activeRoute ?? savedRoute;
     if (route && VALID_ROUTES.has(route as WorkbenchRoute)) {
       const canonical = resolveCanonicalRoute(route as WorkbenchRoute, {});
-      historyStack.set([canonical]);
-      historyIndex.set(0);
+      resetNavigationHistory(canonical);
     }
     return prefs;
   } catch {
@@ -2204,18 +1714,8 @@ export function initAppSession(): () => void {
       stopSystemSse();
       stopSystemSse = null;
     }
-    if (toastTickTimer) {
-      clearInterval(toastTickTimer);
-      toastTickTimer = null;
-    }
-    if (windowBoundsPersistTimer) {
-      clearTimeout(windowBoundsPersistTimer);
-      windowBoundsPersistTimer = null;
-    }
-    if (highlightClearTimer) {
-      clearTimeout(highlightClearTimer);
-      highlightClearTimer = null;
-    }
+    cleanupToastTimer();
+    cleanupNavigationTimers();
   };
 }
 
