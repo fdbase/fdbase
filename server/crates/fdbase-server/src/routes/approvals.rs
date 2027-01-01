@@ -1,10 +1,15 @@
-//! Human-in-the-loop (HITL) approval workflow routes.
+//! Human-in-the-loop (HITL) approval workflow and Stored Actions routes.
+
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use fdbase_ext::{ToolAccessLevel, ToolScopeCeiling};
-use fdbase_proto::dto::approvals::{ApprovalSummary, CreateApprovalRequest, DecideApprovalRequest};
+use fdbase_proto::dto::approvals::{
+    ApprovalSummary, AwaitApprovalResponse, CreateApprovalRequest, DecideApprovalRequest,
+    LOCAL_TOOL_TIMEOUT_SECS,
+};
 use fdbase_proto::dto::plugins::plugin_id_for_module;
 use fdbase_proto::{
     AppError, ApprovalDecision, ApprovalId, ApprovalStatus, ConnectorSyncRunId, ErrorBody,
@@ -226,21 +231,23 @@ pub async fn decide_approval(
     if approval.status == ApprovalStatus::Approved
         && let Some((tool_name, arguments, ceiling)) = prepared_tool
     {
-        let output = match services
-            .tools
-            .execute_with_ceiling(
+        let timeout = Duration::from_secs(LOCAL_TOOL_TIMEOUT_SECS);
+        let output = match tokio::time::timeout(
+            timeout,
+            services.tools.execute_with_ceiling(
                 &tool_name,
                 &principal,
                 approval.space_id,
                 arguments,
                 ceiling,
                 true,
-            )
-            .await
+            ),
+        )
+        .await
         {
-            Ok(out) => out,
-            Err(err @ AppError::Forbidden(_)) => return Err(err.into()),
-            Err(err) => {
+            Ok(Ok(out)) => out,
+            Ok(Err(err @ AppError::Forbidden(_))) => return Err(err.into()),
+            Ok(Err(err)) => {
                 tracing::warn!(
                     approval_id = %approval.id,
                     tool_name = %tool_name,
@@ -252,6 +259,23 @@ pub async fn decide_approval(
                     ok: false,
                     summary: format!("工具 `{tool_name}` 执行失败：{err}"),
                     result_json: serde_json::json!({ "error": err.to_string() }),
+                }
+            }
+            Err(_) => {
+                tracing::warn!(
+                    approval_id = %approval.id,
+                    tool_name = %tool_name,
+                    timeout_secs = LOCAL_TOOL_TIMEOUT_SECS,
+                    "approved local tool execution exceeded 270s Stored Actions timeout"
+                );
+                ToolExecutionOutput {
+                    tool_name: tool_name.clone(),
+                    ok: false,
+                    summary: format!("工具 `{tool_name}` 执行超时（>{LOCAL_TOOL_TIMEOUT_SECS}s）"),
+                    result_json: serde_json::json!({
+                        "error": "local_tool_timeout",
+                        "timeout_secs": LOCAL_TOOL_TIMEOUT_SECS,
+                    }),
                 }
             }
         };
@@ -397,4 +421,111 @@ pub async fn decide_approval(
     }
 
     Ok(Json(approval))
+}
+
+/// Query parameters for read-only `GET /api/v1/approvals/by-call/{call_id}/await`.
+#[derive(Debug, Default, Deserialize, IntoParams)]
+pub struct AwaitApprovalQuery {
+    /// Optional wait budget in seconds (clamped to `1..=270` so it never exceeds upstream 300s MCP timeout).
+    pub timeout_secs: Option<u64>,
+}
+
+/// Clamps an await timeout to `[1, LOCAL_TOOL_TIMEOUT_SECS]` (`270s`).
+#[must_use]
+pub fn clamp_await_timeout_secs(requested: Option<u64>) -> u64 {
+    requested
+        .unwrap_or(LOCAL_TOOL_TIMEOUT_SECS)
+        .clamp(1, LOCAL_TOOL_TIMEOUT_SECS)
+}
+
+/// Strictly read-only await endpoint for a Stored Action keyed by `call_id`.
+///
+/// Reconnecting clients poll/await this endpoint without ever re-running permission gates.
+#[utoipa::path(
+    get,
+    path = "/api/v1/approvals/by-call/{call_id}/await",
+    tag = "Approvals",
+    security(("bearer_auth" = [])),
+    params(
+        ("call_id" = String, Path, description = "Idempotent Stored Action call_id"),
+        AwaitApprovalQuery
+    ),
+    responses(
+        (status = 200, description = "Current or terminal Stored Action state", body = AwaitApprovalResponse),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Approval not found", body = ErrorBody)
+    )
+)]
+pub async fn await_approval_by_call(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(call_id): Path<String>,
+    Query(query): Query<AwaitApprovalQuery>,
+) -> ApiResult<Json<AwaitApprovalResponse>> {
+    let services = state.require_services()?;
+    let initial = services
+        .core
+        .approvals
+        .get_stored_action_by_call_id(&principal, &call_id)
+        .await?;
+    services
+        .core
+        .spaces
+        .require_space_access(&principal, initial.space_id, SpaceRole::Viewer)
+        .await?;
+
+    if initial.status.is_terminal() {
+        return Ok(Json(AwaitApprovalResponse {
+            approval: initial,
+            terminal: true,
+            timed_out: false,
+        }));
+    }
+
+    let deadline = tokio::time::Instant::now()
+        + Duration::from_secs(clamp_await_timeout_secs(query.timeout_secs));
+    let mut current = initial;
+
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Ok(Json(AwaitApprovalResponse {
+                approval: current,
+                terminal: false,
+                timed_out: true,
+            }));
+        }
+        tokio::time::sleep_until(deadline.min(now + Duration::from_millis(250))).await;
+        current = services
+            .core
+            .approvals
+            .get_stored_action_by_call_id(&principal, &call_id)
+            .await?;
+        if current.status.is_terminal() {
+            return Ok(Json(AwaitApprovalResponse {
+                approval: current,
+                terminal: true,
+                timed_out: false,
+            }));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fdbase_proto::dto::approvals::UPSTREAM_MCP_TIMEOUT_SECS;
+
+    use super::*;
+
+    #[test]
+    fn await_timeout_is_strictly_bounded_below_upstream_mcp_timeout() {
+        const {
+            assert!(LOCAL_TOOL_TIMEOUT_SECS == 270);
+            assert!(LOCAL_TOOL_TIMEOUT_SECS < UPSTREAM_MCP_TIMEOUT_SECS);
+        }
+        assert_eq!(clamp_await_timeout_secs(None), 270);
+        assert_eq!(clamp_await_timeout_secs(Some(0)), 1);
+        assert_eq!(clamp_await_timeout_secs(Some(45)), 45);
+        assert_eq!(clamp_await_timeout_secs(Some(600)), 270);
+    }
 }
