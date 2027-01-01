@@ -1560,3 +1560,180 @@ export interface GatewayModelsResponse {
   models: GatewayModelItem[];
 }
 
+/* ── P2-1 Local AI Tool Probing & Controlled Vault Import ────────────── */
+
+export type LocalAiToolKind =
+  | "ollama"
+  | "claude_code"
+  | "codex"
+  | "z_code"
+  | "open_ai_compatible";
+
+export interface RedactedProviderCandidate {
+  id: string;
+  sourceTool: LocalAiToolKind;
+  name: string;
+  kind: string;
+  baseUrl: string;
+  defaultModel: string;
+  models: string[];
+  hasApiKey: boolean;
+  sourceHint: string;
+}
+
+export interface LocalAiProbeOptions {
+  homeDir?: string;
+  ollamaBaseUrl?: string;
+  timeoutMs?: number;
+  skipOllamaHttp?: boolean;
+}
+
+export interface ImportLocalProviderRequest {
+  candidateId: string;
+  serverId?: string;
+  serverUrl?: string;
+  bearerToken?: string;
+  nameOverride?: string;
+  defaultModelOverride?: string;
+  isDefault?: boolean;
+  probe?: LocalAiProbeOptions;
+}
+
+export interface ImportLocalProviderResult {
+  candidateId: string;
+  imported: boolean;
+  providerId?: string | null;
+  name: string;
+  kind: string;
+  baseUrl: string;
+  defaultModel: string;
+  models: string[];
+  hasApiKey: boolean;
+}
+
+/* ── P2-2 In-App Incremental Updater ─────────────────────────────────── */
+
+export type DesktopUpdaterPhase =
+  | "idle"
+  | "checking"
+  | "up_to_date"
+  | "available"
+  | "downloading"
+  | "verified"
+  | "ready_to_restart"
+  | "error";
+
+export interface DesktopUpdaterStatus {
+  phase: DesktopUpdaterPhase;
+  currentVersion: string;
+  latestVersion?: string | null;
+  updateAvailable: boolean;
+  channel?: string | null;
+  notesMd: string;
+  publishedAt?: string | null;
+  artifactUrl?: string | null;
+  expectedSha256?: string | null;
+  downloadedPath?: string | null;
+  verifiedSha256?: string | null;
+  lastCheckedAt?: string | null;
+  error?: string | null;
+}
+
+export interface UpdaterCheckRequest {
+  serverId?: string;
+  serverUrl?: string;
+  bearerToken?: string;
+}
+
+export interface UpdaterDownloadRequest {
+  serverId?: string;
+  version?: string;
+  artifactUrl?: string;
+  expectedSha256?: string;
+  bearerToken?: string;
+}
+
+export interface UpdaterRestartRequest {
+  dryRun?: boolean;
+}
+
+export interface UpdaterRestartResult {
+  scheduled: boolean;
+  dryRun: boolean;
+  targetVersion: string;
+  artifactPath: string;
+  verifiedSha256: string;
+  handoffMarkerPath: string;
+}
+
+/* ── P2-2 Portable PG17 + Blobs Encrypted Backup & Remote Sync ───────── */
+
+export interface BackupCreateRequest {
+  outputPath: string;
+  passphrase: string;
+  dataDir?: string;
+  pgDumpPath?: string;
+  pgDatabaseUrl?: string;
+}
+
+export interface BackupSummary {
+  backupId: string;
+  archivePath: string;
+  archiveSizeBytes: number;
+  archiveSha256: string;
+  createdAt: string;
+  pgDumpIncluded: boolean;
+  blobCount: number;
+  blobTotalBytes: number;
+}
+
+export interface BackupVerifyRequest {
+  archivePath: string;
+  passphrase: string;
+}
+
+export interface BackupVerifyResult {
+  valid: boolean;
+  backupId: string;
+  createdAt: string;
+  engine: string;
+  pgDumpIncluded: boolean;
+  blobCount: number;
+  blobTotalBytes: number;
+  verifiedFiles: number;
+  archiveSha256: string;
+}
+
+export interface BackupRestoreRequest {
+  archivePath: string;
+  passphrase: string;
+  targetDataDir?: string;
+  pgDatabaseUrl?: string;
+}
+
+export interface RestoreSummary {
+  backupId: string;
+  targetDataDir: string;
+  restoredBlobs: number;
+  restoredBytes: number;
+  pgDumpRestoredPath?: string | null;
+  pgRestoreExecuted: boolean;
+}
+
+export interface BackupSyncRemoteRequest {
+  archivePath: string;
+  serverId?: string;
+  serverUrl?: string;
+  bearerToken?: string;
+}
+
+export interface RemoteBackupSyncResult {
+  synced: boolean;
+  serverUrl: string;
+  backupId: string;
+  archiveSha256: string;
+  bytesUploaded: number;
+  remoteStatus: number;
+  remoteRef?: string | null;
+}
+
