@@ -1,12 +1,16 @@
 //! Updater service managing manifest checks, PostgreSQL release caching, and update job ledger.
 
+use std::future::Future;
 use std::str::FromStr;
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use fdbase_platform::db::DbPool;
 use fdbase_platform::netsec::{build_safe_http_client, validate_outbound_url_with_dns};
 use fdbase_proto::dto::updater::{UpdateCheckResponse, UpdateJobSummary};
+use fdbase_proto::sync::LockExt;
 use fdbase_proto::{AppError, UpdateJobId, UpdateJobStatus, UpdateMode, UserId};
 use sqlx::Row;
 use sqlx::types::Json;
@@ -18,6 +22,167 @@ use crate::manifest::{
     ManifestVerifyPolicy, SemVer, SignedReleaseManifest, is_newer_version,
     verify_and_parse_signed_manifest,
 };
+
+/// Cross-client What's New payload budget (300 KiB including inline media assets).
+pub const MAX_WHATS_NEW_BYTES: usize = 300 * 1024;
+
+/// Default desktop anti-relaunch cooldown window (2 minutes) guarding against update restart loops.
+pub const DEFAULT_RELAUNCH_COOLDOWN: Duration = Duration::from_secs(120);
+
+/// Validates that What's New release notes plus optional media payload stay within the 300 KiB cap.
+pub fn validate_whats_new_budget(notes_md: &str, media_bytes: usize) -> Result<(), AppError> {
+    let total = notes_md.len().saturating_add(media_bytes);
+    if total > MAX_WHATS_NEW_BYTES {
+        return Err(AppError::BadRequest(format!(
+            "what's new payload exceeds 300 KiB budget ({total} > {MAX_WHATS_NEW_BYTES} bytes)"
+        )));
+    }
+    Ok(())
+}
+
+/// Snapshot of active runtime workloads inspected before applying a binary swap / restart.
+///
+/// Turns hosted behind a detached `agent-shim` survive updater restart and therefore do NOT block
+/// cut-off. Active local voice/meeting recordings, unshimmed in-process turns, and running
+/// database migrations are non-interruptible and cause the updater to wait rather than force-kill.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CutOffActivitySnapshot {
+    /// Detached `agent-shim` turns that survive a daemon/desktop restart seamlessly.
+    pub shimmed_turns: usize,
+    /// In-process or unshimmed agent turns that would be aborted by an immediate restart.
+    pub unshimmed_turns: usize,
+    /// Active voice dictation or meeting audio recordings in progress.
+    pub active_recordings: usize,
+    /// Active database schema migrations currently executing.
+    pub active_migrations: usize,
+}
+
+/// Non-interruptible workload preventing an immediate upgrade cut-off.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CutOffBlocker {
+    UnshimmedTurns(usize),
+    ActiveRecordings(usize),
+    ActiveMigrations(usize),
+}
+
+/// Decision returned by [`CutOffActivitySnapshot::evaluate`] and [`UpdaterService::wait_for_cut_off`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CutOffDecision {
+    /// Safe to swap binaries and restart now; any shimmed turns continue uninterrupted.
+    Proceed { surviving_shimmed_turns: usize },
+    /// Non-interruptible work is still running; updater MUST defer rather than force-kill.
+    Wait { blockers: Vec<CutOffBlocker> },
+}
+
+impl CutOffActivitySnapshot {
+    /// Evaluates whether an upgrade cut-off can proceed immediately without killing active work.
+    #[must_use]
+    pub fn evaluate(&self) -> CutOffDecision {
+        let mut blockers = Vec::new();
+        if self.active_recordings > 0 {
+            blockers.push(CutOffBlocker::ActiveRecordings(self.active_recordings));
+        }
+        if self.unshimmed_turns > 0 {
+            blockers.push(CutOffBlocker::UnshimmedTurns(self.unshimmed_turns));
+        }
+        if self.active_migrations > 0 {
+            blockers.push(CutOffBlocker::ActiveMigrations(self.active_migrations));
+        }
+        if blockers.is_empty() {
+            CutOffDecision::Proceed {
+                surviving_shimmed_turns: self.shimmed_turns,
+            }
+        } else {
+            CutOffDecision::Wait { blockers }
+        }
+    }
+}
+
+/// Polling parameters for [`UpdaterService::wait_for_cut_off`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CutOffWaitConfig {
+    pub poll_interval: Duration,
+    pub max_wait: Duration,
+}
+
+impl Default for CutOffWaitConfig {
+    fn default() -> Self {
+        Self {
+            poll_interval: Duration::from_secs(2),
+            max_wait: Duration::from_secs(300),
+        }
+    }
+}
+
+/// Single-flight upgrade lock paired with a 2-minute anti-relaunch cooldown guard.
+#[derive(Debug, Clone)]
+pub struct UpgradeRelaunchGuard {
+    in_flight: Arc<AtomicBool>,
+    cooldown: Duration,
+    last_relaunch: Arc<std::sync::Mutex<Option<Instant>>>,
+}
+
+impl UpgradeRelaunchGuard {
+    #[must_use]
+    pub fn new(cooldown: Duration) -> Self {
+        Self {
+            in_flight: Arc::new(AtomicBool::new(false)),
+            cooldown,
+            last_relaunch: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    /// Acquires single-flight permission to launch an upgrade if no upgrade is in progress and
+    /// the anti-relaunch cooldown has elapsed since the previous relaunch marker.
+    pub fn try_begin(&self, now: Instant) -> Result<UpgradeFlightPermit, AppError> {
+        {
+            let guard = self.last_relaunch.locked();
+            if let Some(prev) = *guard
+                && now.saturating_duration_since(prev) < self.cooldown
+            {
+                return Err(AppError::Conflict(
+                    "upgrade relaunch suppressed within anti-relaunch cooldown window".into(),
+                ));
+            }
+        }
+
+        if self
+            .in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(AppError::Conflict(
+                "another upgrade is already in flight".into(),
+            ));
+        }
+
+        Ok(UpgradeFlightPermit {
+            in_flight: Arc::clone(&self.in_flight),
+            last_relaunch: Arc::clone(&self.last_relaunch),
+        })
+    }
+}
+
+/// RAII single-flight permit released when an upgrade attempt completes or rolls back.
+#[derive(Debug)]
+pub struct UpgradeFlightPermit {
+    in_flight: Arc<AtomicBool>,
+    last_relaunch: Arc<std::sync::Mutex<Option<Instant>>>,
+}
+
+impl UpgradeFlightPermit {
+    /// Records the relaunch timestamp before handing control to the new process.
+    pub fn mark_relaunched(&self, now: Instant) {
+        let mut guard = self.last_relaunch.locked();
+        *guard = Some(now);
+    }
+}
+
+impl Drop for UpgradeFlightPermit {
+    fn drop(&mut self) {
+        self.in_flight.store(false, Ordering::Release);
+    }
+}
 
 /// Continuous update service coordinating manifest discovery, DB caching, and job tracking.
 #[derive(Debug, Clone)]
@@ -503,6 +668,49 @@ impl UpdaterService {
         }
     }
 
+    /// Evaluates whether an upgrade cut-off can proceed immediately for the given runtime snapshot.
+    #[must_use]
+    pub fn evaluate_cut_off(snapshot: &CutOffActivitySnapshot) -> CutOffDecision {
+        snapshot.evaluate()
+    }
+
+    /// Waits for non-interruptible workloads (active recordings, unshimmed turns, active
+    /// migrations) to finish before cutting over to a new binary.
+    ///
+    /// Turns protected by `agent-shim` never block cut-off. If `config.max_wait` expires while
+    /// non-interruptible work is still active, returns [`CutOffDecision::Wait`] instead of
+    /// force-killing active user sessions.
+    pub async fn wait_for_cut_off<F, Fut>(
+        &self,
+        config: CutOffWaitConfig,
+        mut probe: F,
+    ) -> CutOffDecision
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = CutOffActivitySnapshot>,
+    {
+        let poll_interval = if config.poll_interval.is_zero() {
+            Duration::from_millis(10)
+        } else {
+            config.poll_interval
+        };
+        let deadline = Instant::now() + config.max_wait;
+
+        loop {
+            let snapshot = probe().await;
+            let decision = snapshot.evaluate();
+            if matches!(decision, CutOffDecision::Proceed { .. }) {
+                return decision;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return decision;
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            tokio::time::sleep(poll_interval.min(remaining)).await;
+        }
+    }
+
     fn require_db(&self) -> Result<&DbPool, AppError> {
         self.db
             .as_ref()
@@ -791,5 +999,145 @@ mod tests {
             .await;
 
         Ok(())
+    }
+
+    #[test]
+    fn cut_off_allows_upgrade_when_only_shimmed_turns_are_running() {
+        let snapshot = CutOffActivitySnapshot {
+            shimmed_turns: 3,
+            unshimmed_turns: 0,
+            active_recordings: 0,
+            active_migrations: 0,
+        };
+        assert_eq!(
+            UpdaterService::evaluate_cut_off(&snapshot),
+            CutOffDecision::Proceed {
+                surviving_shimmed_turns: 3,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_for_cut_off_defers_during_recording_and_unshimmed_turns_without_force_kill()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let svc = UpdaterService::new("1.0.0")?;
+        let blocked = CutOffActivitySnapshot {
+            shimmed_turns: 2,
+            unshimmed_turns: 1,
+            active_recordings: 1,
+            active_migrations: 1,
+        };
+
+        let decision = svc
+            .wait_for_cut_off(
+                CutOffWaitConfig {
+                    poll_interval: Duration::from_millis(5),
+                    max_wait: Duration::from_millis(25),
+                },
+                || {
+                    let snap = blocked.clone();
+                    async move { snap }
+                },
+            )
+            .await;
+
+        assert_eq!(
+            decision,
+            CutOffDecision::Wait {
+                blockers: vec![
+                    CutOffBlocker::ActiveRecordings(1),
+                    CutOffBlocker::UnshimmedTurns(1),
+                    CutOffBlocker::ActiveMigrations(1),
+                ],
+            }
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn wait_for_cut_off_proceeds_once_recording_and_unshimmed_turn_complete()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::AtomicUsize;
+
+        let svc = UpdaterService::new("1.0.0")?;
+        let polls = Arc::new(AtomicUsize::new(0));
+        let polls_ref = Arc::clone(&polls);
+
+        let decision = svc
+            .wait_for_cut_off(
+                CutOffWaitConfig {
+                    poll_interval: Duration::from_millis(5),
+                    max_wait: Duration::from_millis(200),
+                },
+                move || {
+                    let n = polls_ref.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        if n < 2 {
+                            CutOffActivitySnapshot {
+                                shimmed_turns: 1,
+                                unshimmed_turns: 1,
+                                active_recordings: 1,
+                                active_migrations: 0,
+                            }
+                        } else {
+                            CutOffActivitySnapshot {
+                                shimmed_turns: 1,
+                                unshimmed_turns: 0,
+                                active_recordings: 0,
+                                active_migrations: 0,
+                            }
+                        }
+                    }
+                },
+            )
+            .await;
+
+        assert_eq!(
+            decision,
+            CutOffDecision::Proceed {
+                surviving_shimmed_turns: 1,
+            }
+        );
+        assert!(polls.load(Ordering::SeqCst) >= 3);
+        Ok(())
+    }
+
+    #[test]
+    fn upgrade_relaunch_guard_enforces_single_flight_and_cooldown()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let guard = UpgradeRelaunchGuard::new(DEFAULT_RELAUNCH_COOLDOWN);
+        let t0 = Instant::now();
+
+        let permit = guard.try_begin(t0)?;
+        assert!(matches!(guard.try_begin(t0), Err(AppError::Conflict(_))));
+        permit.mark_relaunched(t0);
+        drop(permit);
+
+        // Within 2-minute anti-relaunch window: suppressed.
+        assert!(matches!(
+            guard.try_begin(t0 + Duration::from_secs(60)),
+            Err(AppError::Conflict(_))
+        ));
+
+        // After 2-minute cooldown elapses: allowed again.
+        let permit2 = guard.try_begin(t0 + DEFAULT_RELAUNCH_COOLDOWN)?;
+        drop(permit2);
+        Ok(())
+    }
+
+    #[test]
+    fn whats_new_budget_enforces_300_kib_limit() {
+        let exact = "a".repeat(MAX_WHATS_NEW_BYTES);
+        assert!(validate_whats_new_budget(&exact, 0).is_ok());
+
+        let over = "a".repeat(MAX_WHATS_NEW_BYTES + 1);
+        assert!(matches!(
+            validate_whats_new_budget(&over, 0),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            validate_whats_new_budget("release notes", MAX_WHATS_NEW_BYTES),
+            Err(AppError::BadRequest(_))
+        ));
     }
 }

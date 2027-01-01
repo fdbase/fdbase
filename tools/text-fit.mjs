@@ -29,12 +29,39 @@ export const DEFAULT_VIEWPORTS = Object.freeze([
   { name: '1024x768', width: 1024, height: 768 },
 ]);
 
+export const NARROW_VIEWPORTS = Object.freeze([
+  { name: '688x720', width: 688, height: 720 },
+  { name: '768x768', width: 768, height: 768 },
+]);
+
 export const DEFAULT_THEMES = Object.freeze(['light', 'dark']);
 
 export const DEFAULT_SCALES = Object.freeze([1.0, 1.3]);
 
 export const STRESS_PHRASE =
   '超长中英混合压力测试词条_UltraLongMixedCJKAndEnglishStressTestIdentifier_2026_OverflowVerification';
+
+/**
+ * Loads shared golden UI fixtures (`long-words.json` and `bare-links.json`)
+ * from `docs/contracts/fixtures/` and builds the combined stress corpus.
+ */
+export function loadGoldenFixtures(rootDir = REPO_ROOT) {
+  const fixturesDir = path.join(rootDir, 'docs', 'contracts', 'fixtures');
+  const longWords = JSON.parse(
+    fs.readFileSync(path.join(fixturesDir, 'long-words.json'), 'utf8'),
+  );
+  const bareLinks = JSON.parse(
+    fs.readFileSync(path.join(fixturesDir, 'bare-links.json'), 'utf8'),
+  );
+  const fieldValues = Object.values(longWords.fields ?? {}).filter(
+    (v) => typeof v === 'string' && v.length > 0,
+  );
+  const linkSamples = (bareLinks.cases ?? [])
+    .flatMap((c) => (Array.isArray(c.expectedUrls) ? c.expectedUrls : []))
+    .filter((v) => typeof v === 'string' && v.length > 0);
+  const stressCorpus = [...new Set([STRESS_PHRASE, ...fieldValues, ...linkSamples])];
+  return { longWords, bareLinks, stressCorpus };
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -76,32 +103,86 @@ export async function loadPlaywright() {
   return cachedPlaywright;
 }
 
+function findCachedChromiumExecutable() {
+  const cacheRoots = [
+    process.env.PLAYWRIGHT_BROWSERS_PATH,
+    process.platform === 'darwin'
+      ? path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright')
+      : path.join(os.homedir(), '.cache', 'ms-playwright'),
+  ].filter(Boolean);
+
+  for (const root of cacheRoots) {
+    if (!fs.existsSync(root)) continue;
+    const dirs = fs
+      .readdirSync(root, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && /^chromium_headless_shell-\d+$/.test(d.name))
+      .map((d) => ({
+        name: d.name,
+        rev: Number(d.name.split('-')[1] || 0),
+      }))
+      .sort((a, b) => b.rev - a.rev);
+
+    for (const dir of dirs) {
+      const base = path.join(root, dir.name);
+      for (const sub of fs.readdirSync(base, { withFileTypes: true })) {
+        if (!sub.isDirectory()) continue;
+        const bin = path.join(
+          base,
+          sub.name,
+          process.platform === 'win32' ? 'chrome-headless-shell.exe' : 'chrome-headless-shell',
+        );
+        if (fs.existsSync(bin)) return bin;
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Launches headless Chromium via the repo's local `@playwright/test`.
- * Falls back to `--single-process` when macOS sandbox restricts Mach port rendezvous.
+ * Falls back to cached Playwright headless shell when Playwright version drifts
+ * ahead of the local cache, and to `--single-process` under macOS sandbox limits.
  */
 export async function launchChromium(options = {}) {
   const { chromium } = await loadPlaywright();
   const baseArgs = Array.isArray(options.args) ? options.args : [];
-  try {
-    return await chromium.launch({
-      headless: true,
-      ...options,
-      args: [...baseArgs],
-    });
-  } catch (err) {
-    const msg = String(err?.message || err);
-    if (
-      !baseArgs.includes('--single-process') &&
-      /MachPortRendezvous|Permission denied|Target page, context or browser has been closed/i.test(
-        msg,
-      )
-    ) {
-      return chromium.launch({
+  const tryLaunch = async (extra = {}) => {
+    const args = [...baseArgs, ...(extra.args ?? [])];
+    try {
+      return await chromium.launch({
         headless: true,
         ...options,
-        args: ['--no-sandbox', '--single-process', '--disable-gpu', ...baseArgs],
+        ...extra,
+        args,
       });
+    } catch (err) {
+      const msg = String(err?.message || err);
+      if (
+        !args.includes('--single-process') &&
+        /MachPortRendezvous|Permission denied|Target page, context or browser has been closed/i.test(
+          msg,
+        )
+      ) {
+        return chromium.launch({
+          headless: true,
+          ...options,
+          ...extra,
+          args: ['--no-sandbox', '--single-process', '--disable-gpu', ...args],
+        });
+      }
+      throw err;
+    }
+  };
+
+  try {
+    return await tryLaunch();
+  } catch (err) {
+    const msg = String(err?.message || err);
+    if (!options.executablePath && /Executable doesn't exist/i.test(msg)) {
+      const fallbackBin = findCachedChromiumExecutable();
+      if (fallbackBin) {
+        return tryLaunch({ executablePath: fallbackBin });
+      }
     }
     throw err;
   }
@@ -176,11 +257,19 @@ export function checkOverlap(rects, tolerancePx = 2) {
  */
 export async function applyThemeAndScale(
   page,
-  { theme = 'light', scale = 1.0, injectStress = false } = {},
+  { theme = 'light', scale = 1.0, injectStress = false, stressCorpus = null } = {},
 ) {
+  let effectiveCorpus = stressCorpus;
+  if (injectStress && (!Array.isArray(effectiveCorpus) || effectiveCorpus.length === 0)) {
+    try {
+      effectiveCorpus = loadGoldenFixtures().stressCorpus;
+    } catch {
+      effectiveCorpus = [STRESS_PHRASE];
+    }
+  }
   await page.emulateMedia({ colorScheme: theme === 'dark' ? 'dark' : 'light' });
   await page.evaluate(
-    ({ nextTheme, nextScale, shouldInjectStress, stressPhrase }) => {
+    ({ nextTheme, nextScale, shouldInjectStress, stressPhrase, corpus }) => {
       document.documentElement.setAttribute('data-theme', nextTheme);
 
       const styleId = '__text_fit_scale_style__';
@@ -204,7 +293,7 @@ export async function applyThemeAndScale(
 
       const stressAttr = 'data-text-fit-orig';
       if (shouldInjectStress) {
-        // Inject stress phrase into elements explicitly marked with
+        // Inject golden stress tokens into elements explicitly marked with
         // [data-text-fit-stress], or fall back to the first visible heading
         // if none are marked (restoring cleanly when disabled).
         let targets = [...document.querySelectorAll('[data-text-fit-stress]')];
@@ -214,12 +303,13 @@ export async function applyThemeAndScale(
           );
           if (fallback) targets = [fallback];
         }
-        for (const el of targets) {
+        const phrases = Array.isArray(corpus) && corpus.length > 0 ? corpus : [stressPhrase];
+        targets.forEach((el, idx) => {
           if (!el.hasAttribute(stressAttr)) {
             el.setAttribute(stressAttr, el.textContent ?? '');
           }
-          el.textContent = stressPhrase;
-        }
+          el.textContent = phrases[idx % phrases.length];
+        });
       } else {
         for (const el of document.querySelectorAll(`[${stressAttr}]`)) {
           el.textContent = el.getAttribute(stressAttr) ?? '';
@@ -232,6 +322,7 @@ export async function applyThemeAndScale(
       nextScale: scale,
       shouldInjectStress: injectStress,
       stressPhrase: STRESS_PHRASE,
+      corpus: effectiveCorpus ?? [STRESS_PHRASE],
     },
   );
 
@@ -744,6 +835,7 @@ function parseCliArgs(argv) {
   let url = null;
   let selfHosted = false;
   let stress = false;
+  let narrow = false;
   let json = false;
 
   for (let i = 0; i < argv.length; i++) {
@@ -757,17 +849,20 @@ function parseCliArgs(argv) {
       selfHosted = true;
     } else if (arg === '--stress') {
       stress = true;
+    } else if (arg === '--narrow') {
+      narrow = true;
     } else if (arg === '--json') {
       json = true;
     } else if (arg === '--help' || arg === '-h') {
       console.log(
         [
-          'Usage: node tools/text-fit.mjs (--url <target-url> | --self-hosted) [--stress] [--json]',
+          'Usage: node tools/text-fit.mjs (--url <target-url> | --self-hosted) [--stress] [--narrow] [--json]',
           '',
           'Options:',
           '  --url <URL>     Target URL to audit in headless Chromium',
           '  --self-hosted   Auto-start local fdbased or static apps/web/dist server for audit',
-          '  --stress        Inject long mixed CJK/English stress phrase into headings/markers',
+          '  --stress        Inject golden long-word & bare-link stress corpus into headings/markers',
+          '  --narrow        Include 688x720 and 768x768 narrow desktop viewports in audit matrix',
           '  --json          Print machine-readable JSON summary',
         ].join('\n'),
       );
@@ -775,14 +870,14 @@ function parseCliArgs(argv) {
     }
   }
 
-  return { url, selfHosted, stress, json };
+  return { url, selfHosted, stress, narrow, json };
 }
 
 async function main() {
-  const { url, selfHosted, stress, json } = parseCliArgs(process.argv.slice(2));
+  const { url, selfHosted, stress, narrow, json } = parseCliArgs(process.argv.slice(2));
   if (!url && !selfHosted) {
     console.error(
-      'Usage: node tools/text-fit.mjs --url <target-url> | --self-hosted [--stress] [--json]',
+      'Usage: node tools/text-fit.mjs --url <target-url> | --self-hosted [--stress] [--narrow] [--json]',
     );
     process.exit(2);
   }
@@ -803,9 +898,13 @@ async function main() {
     await page.goto(targetUrl, { waitUntil: 'networkidle', timeout: 20000 }).catch(async () => {
       await page.goto(targetUrl, { waitUntil: 'load', timeout: 20000 });
     });
-    await page.waitForTimeout(300);
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
 
+    const viewports = narrow ? [...DEFAULT_VIEWPORTS, ...NARROW_VIEWPORTS] : DEFAULT_VIEWPORTS;
     const { matricesChecked, violations } = await runMatrixAudit(page, {
+      viewports,
       injectStress: stress,
     });
 
