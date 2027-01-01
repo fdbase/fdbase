@@ -8,7 +8,10 @@ pub mod manifest_constitution;
 pub mod mcp;
 mod mcp_stdio;
 pub mod memory;
+pub mod memory_evolution;
+pub mod memory_governance;
 mod memory_helpers;
+pub mod memory_recall;
 mod memory_versions;
 pub mod overlay;
 pub mod package;
@@ -38,9 +41,28 @@ pub use mcp::{
     MCP_RPC_TIMEOUT_SECS, McpService, is_circuit_open,
 };
 pub use memory::{
-    DEFAULT_MEMORY_LIST_LIMIT, DEFAULT_MEMORY_RECALL_LIMIT, MAX_MEMORY_CONTENT_CHARS,
-    MAX_MEMORY_LIST_LIMIT, MemoryHub, MemoryProvider, normalize_memory_tags, score_memory_match,
-    validate_memory_source_uri, validate_provider_config,
+    AccessStatUpdate, DEFAULT_MEMORY_LIST_LIMIT, DEFAULT_MEMORY_RECALL_LIMIT,
+    MAX_MEMORY_CONTENT_CHARS, MAX_MEMORY_LIST_LIMIT, MEMORY_POLICY_422_PREFIX,
+    MEMORY_WARNING_HEADER, MemoryHub, MemoryOpeningOutcome, MemoryPolicyViolation, MemoryProvider,
+    MemoryWriteOutcome, enforce_policy_for_write, enforce_policy_kind_allowed,
+    evaluate_hot_tier_soft_warning, is_memory_policy_422_error, normalize_memory_tags,
+    resolve_policy_from_markdown, score_memory_match, validate_memory_source_uri,
+    validate_provider_config,
+};
+pub use memory_evolution::{
+    ForgetSubjectRequest, MemoryScope, MemoryScopeFilter, SpaceNorthStarTelemetry,
+    build_rtbf_proof, extract_entry_scope_metadata, matches_memory_scope,
+};
+pub use memory_governance::{
+    CrossSpacePreferenceViolation, DreamBatchDispatchOutcome, DreamProposalAction,
+    DreamProposalInput, DreamRunRecord, DreamRunSnapshotEntry, DreamUndoResult,
+    MEMORY_DREAM_BATCH_ACTION_KIND, SpaceGovernanceTier, build_dream_batch_approval_payload,
+    filter_safe_cross_space_preferences, resolve_space_write_mode, validate_cross_space_preference,
+};
+pub use memory_recall::{
+    DEFAULT_HISTORY_SEARCH_LIMIT, HistoryMessageSnippet, MAX_HISTORY_SEARCH_LIMIT,
+    MemoryVectorRecallPlugin, SearchHistoryQuery, VectorRecallCandidate, extract_history_snippet,
+    format_chat_history_source_uri, fuse_lexical_and_semantic_hits,
 };
 pub use overlay::{
     MAX_OVERLAY_DEPTH, collect_leaf_key_paths, compute_effective_fitout, rfc7396_merge,
@@ -56,7 +78,10 @@ pub use registry::{
     parse_ed25519_public_key_pem_or_b64, verify_ed25519_signature,
 };
 pub use search::{GlobalSearchProvider, SearchHub};
-pub use skills::{MAX_SKILL_MARKDOWN_BYTES, SkillStore, scan_skill_markdown};
+pub use skills::{
+    BuiltinSkillTemplate, MAX_SKILL_MARKDOWN_BYTES, SkillStore, builtin_memory_policy_templates,
+    resolve_builtin_memory_policy_skill, resolve_space_skill_markdown, scan_skill_markdown,
+};
 pub use tools::{BoxFuture, ToolAccessLevel, ToolHandler, ToolRegistry, ToolScopeCeiling};
 pub use uri::FdbUri;
 pub use wasm_host::{WasmLimits, WasmSandbox};

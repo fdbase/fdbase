@@ -1,13 +1,18 @@
-//! Space `SKILL.md` zero-dependency static security scanner and PG17 CRUD store.
+//! Space `SKILL.md` zero-dependency static security scanner, PG17 CRUD store, and
+//! built-in official G0 memory policy template fallback registry (ADR-0006 M1).
 
 use chrono::{DateTime, Utc};
 use fdbase_platform::db::DbPool;
+use fdbase_platform::memory::policy::{
+    MEMORY_DEFAULT_PERSONAL_SLUG, MEMORY_ENTERPRISE_STRICT_SLUG, builtin_memory_policy_skill,
+};
 use fdbase_proto::dto::skills::{
     CreateSkillRequest, SkillFindingSeverity, SkillScanReport, SkillSecurityFinding, SkillSummary,
     UpdateSkillRequest,
 };
 use fdbase_proto::{AppError, OrgId, SpaceId, UserId};
-use sqlx::Row;
+use sha2::{Digest, Sha256};
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 /// Maximum permitted byte length for a `SKILL.md` document (128 KiB).
@@ -377,6 +382,95 @@ pub fn is_valid_skill_slug(slug: &str) -> bool {
         .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
+/// Metadata and markdown body for an official built-in G0 `SKILL.md` policy template.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltinSkillTemplate {
+    pub slug: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub content_md: &'static str,
+    pub triggers: &'static [&'static str],
+}
+
+/// Resolves one of the two official built-in G0 memory policy templates by slug.
+#[must_use]
+pub fn resolve_builtin_memory_policy_skill(slug: &str) -> Option<BuiltinSkillTemplate> {
+    let trimmed = slug.trim();
+    let content_md = builtin_memory_policy_skill(trimmed)?;
+    match trimmed {
+        MEMORY_DEFAULT_PERSONAL_SLUG => Some(BuiltinSkillTemplate {
+            slug: MEMORY_DEFAULT_PERSONAL_SLUG,
+            name: "Memory Default Personal",
+            description: "Official G0 personal private Space memory policy (add_only_auto, balanced redaction).",
+            content_md,
+            triggers: &["memory", "personal", "policy"],
+        }),
+        MEMORY_ENTERPRISE_STRICT_SLUG => Some(BuiltinSkillTemplate {
+            slug: MEMORY_ENTERPRISE_STRICT_SLUG,
+            name: "Memory Enterprise Strict",
+            description: "Official G0 shared team Space memory policy (hitl_batch, strict redaction, mandatory source_uri).",
+            content_md,
+            triggers: &["memory", "enterprise", "compliance"],
+        }),
+        _ => None,
+    }
+}
+
+/// Lists all official built-in G0 memory policy templates registered in the kernel.
+#[must_use]
+pub fn builtin_memory_policy_templates() -> Vec<BuiltinSkillTemplate> {
+    [MEMORY_DEFAULT_PERSONAL_SLUG, MEMORY_ENTERPRISE_STRICT_SLUG]
+        .into_iter()
+        .filter_map(resolve_builtin_memory_policy_skill)
+        .collect()
+}
+
+/// Resolves a Space's `SKILL.md` markdown by `slug`, querying `space_skills` in PG17 first and
+/// falling back to the built-in official G0 memory policy templates when no Space override exists.
+pub async fn resolve_space_skill_markdown(
+    pool: &PgPool,
+    org_id: OrgId,
+    space_id: SpaceId,
+    slug: &str,
+) -> Result<Option<String>, AppError> {
+    let trimmed = slug.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+
+    let db_md: Option<String> = sqlx::query_scalar(
+        r#"
+        SELECT content_md
+        FROM space_skills
+        WHERE org_id = $1 AND space_id = $2 AND slug = $3 AND enabled = TRUE
+        LIMIT 1
+        "#,
+    )
+    .bind(org_id.as_uuid())
+    .bind(space_id.as_uuid())
+    .bind(trimmed)
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| AppError::Internal(format!("failed loading space skill '{trimmed}': {err}")))?;
+
+    if db_md.is_some() {
+        return Ok(db_md);
+    }
+
+    Ok(builtin_memory_policy_skill(trimmed).map(str::to_string))
+}
+
+fn deterministic_builtin_skill_id(space_id: SpaceId, slug: &str) -> Uuid {
+    let mut hasher = Sha256::new();
+    hasher.update(format!("fdbase:builtin-skill:{space_id}:{slug}").as_bytes());
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
+}
+
 /// PostgreSQL 17 CRUD store for Space `SKILL.md` capsules with mandatory pre-save scanning.
 #[derive(Debug, Clone)]
 pub struct SkillStore {
@@ -387,6 +481,74 @@ impl SkillStore {
     #[must_use]
     pub const fn new(db: DbPool) -> Self {
         Self { db }
+    }
+
+    /// Resolves a skill's `SKILL.md` markdown in `(org_id, space_id)` by `slug`, falling back to
+    /// built-in official G0 memory policy templates (`memory-default-personal` /
+    /// `memory-enterprise-strict`) when not overridden in `space_skills`.
+    pub async fn get_skill_markdown_by_slug(
+        &self,
+        org_id: OrgId,
+        space_id: SpaceId,
+        slug: &str,
+    ) -> Result<Option<String>, AppError> {
+        resolve_space_skill_markdown(self.db.pool(), org_id, space_id, slug).await
+    }
+
+    /// Looks up a skill by `slug` in `(org_id, space_id)`, falling back to a synthesized
+    /// [`SkillSummary`] for official built-in G0 memory policy templates.
+    pub async fn get_skill_by_slug(
+        &self,
+        org_id: OrgId,
+        space_id: SpaceId,
+        slug: &str,
+    ) -> Result<Option<SkillSummary>, AppError> {
+        let trimmed = slug.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+
+        let row = sqlx::query(
+            r#"
+            SELECT id, org_id, space_id, slug, name, description, content_md,
+                   triggers_json, enabled, scan_status, created_by, created_at, updated_at
+            FROM space_skills
+            WHERE org_id = $1 AND space_id = $2 AND slug = $3
+            LIMIT 1
+            "#,
+        )
+        .bind(org_id.as_uuid())
+        .bind(space_id.as_uuid())
+        .bind(trimmed)
+        .fetch_optional(self.db.pool())
+        .await
+        .map_err(|err| {
+            AppError::Internal(format!("failed loading space skill '{trimmed}': {err}"))
+        })?;
+
+        if let Some(r) = row {
+            return row_to_skill_summary(r).map(Some);
+        }
+
+        let Some(tpl) = resolve_builtin_memory_policy_skill(trimmed) else {
+            return Ok(None);
+        };
+        let epoch = DateTime::<Utc>::UNIX_EPOCH;
+        Ok(Some(SkillSummary {
+            id: deterministic_builtin_skill_id(space_id, tpl.slug),
+            org_id,
+            space_id,
+            slug: tpl.slug.to_string(),
+            name: tpl.name.to_string(),
+            description: tpl.description.to_string(),
+            content_md: tpl.content_md.to_string(),
+            triggers: tpl.triggers.iter().map(|s| (*s).to_string()).collect(),
+            enabled: true,
+            scan_status: "safe".to_string(),
+            created_by: None,
+            created_at: epoch,
+            updated_at: epoch,
+        }))
     }
 
     /// Lists skills in `org_id`, optionally scoped to a specific `space_id` or `allowed_space_ids`.
@@ -857,5 +1019,23 @@ Summarize closed-won opportunities from the CRM table and draft an executive upd
         assert!(!is_valid_skill_slug("-leading-dash"));
         assert!(!is_valid_skill_slug("UpperCase"));
         assert!(!is_valid_skill_slug("has space"));
+    }
+
+    #[test]
+    fn builtin_g0_memory_policy_templates_resolve_and_pass_security_scanner() {
+        let all = builtin_memory_policy_templates();
+        assert_eq!(all.len(), 2);
+
+        for slug in [MEMORY_DEFAULT_PERSONAL_SLUG, MEMORY_ENTERPRISE_STRICT_SLUG] {
+            let tpl = resolve_builtin_memory_policy_skill(slug);
+            assert!(tpl.is_some(), "expected builtin template for {slug}");
+            if let Some(t) = tpl {
+                assert_eq!(t.slug, slug);
+                let scan = scan_skill_markdown(t.content_md);
+                assert!(scan.safe, "builtin template {slug} failed scan: {scan:?}");
+            }
+        }
+
+        assert!(resolve_builtin_memory_policy_skill("unknown-memory-policy").is_none());
     }
 }
