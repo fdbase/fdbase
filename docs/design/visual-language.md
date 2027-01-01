@@ -39,27 +39,27 @@ The desktop palette is a quiet neutral set:
 
 | Token | Light | Dark | Role |
 | --- | --- | --- | --- |
-| `--background` | `#ffffff` | `#17181c` | Main canvas ground (Conversations, Approvals, KB, Tables, Settings) |
-| `--surface` | `#f5f6f8` | `#141519` | Left `Roster` column ground |
-| `--window-chrome` | `#f1f2f5` | `#111215` | `NavRail` and outer shell frame chrome (cool-charcoal step off `--surface`) |
-| `--panel` | `#ffffff` | `#22252b` | Floating menus and popovers |
-| `--sheet` | `#ffffff` | `#282b33` | Sheets and modal dialogs (a step above `--background` in dark mode) |
-| `--chat-agent` | `#eeeeee` | `#1d1f24` | Assistant reply bubble on desktop |
-| `--chat-user` | `#e2e2e2` | `#282b33` | User message bubble on desktop |
-| `--composer-fill` | `#ffffff` | `#1e2026` | Floating message composer fill |
-| `--code-background` | `#f5f6f8` | `#121317` | Code block surface |
-| `--text` | `#15171c` | `#eceef2` | Primary ink (titles, body, interactive sidebar labels; `--text-rgb`: `21, 23, 28` light; `232, 238, 250` dark) |
-| `--secondary` | `#4c515c` | `#b8bec9` | Secondary ink (crisp silver supporting text & resting icons) |
-| `--tertiary` | `#7a808d` | `#7e8594` | Tertiary ink (timestamps, placeholders, muted metadata) |
-| `--accent-fill` | `#15171c` | `#eceef2` | Primary ink pill fill (`--on-accent`: `#ffffff` light; `#111215` dark) |
-| `--group` | `rgba(var(--text-rgb), 0.049)` | `rgba(var(--text-rgb), 0.045)` | Grouped section tint inside sheets and settings |
-| `--field` | `rgba(var(--text-rgb), 0.053)` | `rgba(var(--text-rgb), 0.068)` | Wells, hovered rows/buttons, chosen list rows |
-| `--field-strong` | `rgba(var(--text-rgb), 0.11)` | `rgba(var(--text-rgb), 0.12)` | Pressed controls, active nav/tabs, hover on `--field` |
-| `--roster-selected` | `rgba(21, 23, 28, 0.053)` | `rgba(232, 238, 250, 0.075)` | Selected row in the left `Roster` column |
-| `--border` | `rgba(21, 23, 28, 0.09)` | `rgba(232, 238, 250, 0.08)` | Subtle cool structural hairline |
-| `--chrome-stroke` | `rgba(21, 23, 28, 0.09)` | `rgba(232, 238, 250, 0.08)` | SplitCard frame and circular header button stroke |
-| `--outline` | `rgba(21, 23, 28, 0.14)` | `rgba(232, 238, 250, 0.13)` | 1px outline on floating layers (composer, sheets, dialogs, menus) |
-| `--stroke-strong` | `rgba(21, 23, 28, 0.14)` | `rgba(232, 238, 250, 0.13)` | Input field outline when resting |
+| `--background` | `#ffffff` | `#070709` | Tier 0 obsidian canvas ground (Main stage, Side Pane, code blocks) |
+| `--surface` | `#f5f6f8` | `#111015` | Tier 1 unified chrome, Sidebar, Roster, and cards |
+| `--window-chrome` | `#f1f2f5` | `#111015` | Tier 1 outer frame & `NavRail` (same crisp tier as `--surface`, zero muddy extra steps) |
+| `--panel` | `#ffffff` | `#16151b` | Tier 2 floating menus, popovers, and message composer |
+| `--sheet` | `#ffffff` | `#1b1a22` | Modal sheets & dialogs |
+| `--chat-agent` | `#eeeeee` | `#111015` | Assistant reply surface |
+| `--chat-user` | `#e2e2e2` | `#16151b` | User message bubble on desktop |
+| `--composer-fill` | `#ffffff` | `#16151b` | Floating message composer fill |
+| `--code-background` | `#f5f6f8` | `#070709` | Code block surface |
+| `--text` | `#15171c` | `#f0eff4` | Primary ink (titles, body, interactive sidebar labels; `--text-rgb`: `21, 23, 28` light; `240, 239, 244` dark) |
+| `--secondary` | `#4c515c` | `#b4b3bc` | Secondary ink (crisp silver supporting text & resting icons) |
+| `--tertiary` | `#7a808d` | `#787782` | Tertiary ink (timestamps, placeholders, muted metadata) |
+| `--accent-fill` | `#15171c` | `#f0eff4` | Primary ink pill fill (`--on-accent`: `#ffffff` light; `#070709` dark) |
+| `--group` | `rgba(var(--text-rgb), 0.049)` | `rgba(var(--text-rgb), 0.04)` | Grouped section tint inside sheets and settings |
+| `--field` | `rgba(var(--text-rgb), 0.053)` | `rgba(var(--text-rgb), 0.06)` | Wells, hovered rows/buttons, chosen list rows |
+| `--field-strong` | `rgba(var(--text-rgb), 0.11)` | `rgba(var(--text-rgb), 0.11)` | Pressed controls, active nav/tabs, hover on `--field` |
+| `--roster-selected` | `rgba(21, 23, 28, 0.053)` | `rgba(255, 255, 255, 0.07)` | Selected row in the left `Roster` column |
+| `--border` | `rgba(21, 23, 28, 0.09)` | `rgba(255, 255, 255, 0.08)` | Subtle hairline |
+| `--chrome-stroke` | `rgba(21, 23, 28, 0.09)` | `rgba(255, 255, 255, 0.08)` | SplitCard frame and circular header button stroke |
+| `--outline` | `rgba(21, 23, 28, 0.14)` | `rgba(255, 255, 255, 0.13)` | 1px outline on floating layers (composer, sheets, dialogs, menus) |
+| `--stroke-strong` | `rgba(21, 23, 28, 0.14)` | `rgba(255, 255, 255, 0.13)` | Input field outline when resting |
 | `--focus` | `rgba(var(--text-rgb), 0.5)` | `rgba(var(--text-rgb), 0.5)` | Focus ring around active text inputs |
 | `--selection` | `rgba(var(--text-rgb), 0.2)` | `rgba(var(--text-rgb), 0.2)` | Text selection highlight |
 | `--attention` | `#936000` | `#ecaf52` | Amber status text for pending approvals / needs-you |
