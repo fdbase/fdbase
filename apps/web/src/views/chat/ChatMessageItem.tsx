@@ -334,7 +334,11 @@ export function ChatMessageItem({
             </div>
           ) : msg.content ? (
             isUser ? (
-              <p className="chat-text">{msg.content}</p>
+              /```/.test(msg.content) ? (
+                <MarkdownText content={msg.content} allowArtifacts={false} />
+              ) : (
+                <p className="chat-text">{msg.content}</p>
+              )
             ) : (
               <MarkdownText
                 content={msg.content}

@@ -21,9 +21,13 @@ export type MarkdownBlock =
   | { readonly type: 'paragraph'; readonly lines: readonly string[] };
 
 export function sanitizeHref(raw: string): string {
+  const withoutEncodedZeroWidth = raw.replace(
+    /%(?:e2%80%8[bcd]|ef%bb%bf)/gi,
+    '',
+  );
   let cleaned = '';
-  for (let i = 0; i < raw.length; i += 1) {
-    const code = raw.charCodeAt(i);
+  for (let i = 0; i < withoutEncodedZeroWidth.length; i += 1) {
+    const code = withoutEncodedZeroWidth.charCodeAt(i);
     if (
       code <= 0x1f ||
       code === 0x7f ||
@@ -33,7 +37,7 @@ export function sanitizeHref(raw: string): string {
     ) {
       continue;
     }
-    cleaned += raw[i];
+    cleaned += withoutEncodedZeroWidth[i];
   }
   return cleaned.trim();
 }
@@ -126,6 +130,153 @@ export function normalizeStreamingMarkdown(raw: string, isStreaming: boolean): s
   }
 
   return normalized;
+}
+
+/**
+ * Closes incomplete Markdown tokens at the trailing edge of an active stream
+ * (unclosed code fences, display math blocks, half-typed table separators,
+ * and dangling inline emphasis/code/strikethrough delimiters) so incremental
+ * rendering never flashes raw syntax characters.
+ */
+export function remendStreamingMarkdown(raw: string, isStreaming: boolean): string {
+  const base = normalizeStreamingMarkdown(raw, isStreaming);
+  if (!isStreaming || base.length === 0) return base;
+
+  const lines = base.split('\n');
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLen = 0;
+  let insideMathBlock = false;
+
+  for (const line of lines) {
+    const trimmed = line.trimStart();
+    if (!fenceChar) {
+      const openFence = trimmed.match(/^(`{3,}|~{3,})/);
+      if (openFence) {
+        fenceChar = openFence[1][0] as '`' | '~';
+        fenceLen = openFence[1].length;
+        continue;
+      }
+      if (/^\$\$\s*$/.test(trimmed)) {
+        insideMathBlock = !insideMathBlock;
+      }
+    } else if (
+      trimmed.startsWith(fenceChar.repeat(fenceLen)) &&
+      trimmed.slice(fenceLen).trim() === ''
+    ) {
+      fenceChar = null;
+      fenceLen = 0;
+    }
+  }
+
+  if (fenceChar) {
+    return `${base}\n${fenceChar.repeat(fenceLen)}`;
+  }
+
+  if (insideMathBlock) {
+    return `${base}\n$$`;
+  }
+
+  // Close dangling inline code / bold / strikethrough on the active last line
+  const lastLine = lines[lines.length - 1] ?? '';
+  let patchedLast = lastLine;
+
+  const unescapedBackticks = (patchedLast.match(/(?<!\\)`/g) ?? []).length;
+  if (unescapedBackticks % 2 === 1) {
+    patchedLast += '`';
+  } else {
+    // Only patch emphasis/strikethrough outside inline code spans
+    const outsideCode = patchedLast.replace(/`[^`]*`/g, '');
+    const boldMarkers = (outsideCode.match(/(?<!\\)\*\*/g) ?? []).length;
+    if (boldMarkers % 2 === 1 && !patchedLast.endsWith('**')) {
+      patchedLast += '**';
+    }
+    const strikeMarkers = (outsideCode.match(/(?<!\\)~~/g) ?? []).length;
+    if (strikeMarkers % 2 === 1 && !patchedLast.endsWith('~~')) {
+      patchedLast += '~~';
+    }
+  }
+
+  if (patchedLast !== lastLine) {
+    lines[lines.length - 1] = patchedLast;
+    return lines.join('\n');
+  }
+
+  return base;
+}
+
+/**
+ * Splits a Markdown document into atomic top-level blocks (keeping code fences,
+ * math blocks, tables, lists, and blockquotes intact) so completed blocks can
+ * be memoized independently while the trailing block streams.
+ */
+export function splitMarkdownMemoBlocks(raw: string): string[] {
+  const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  if (!normalized.trim()) return [];
+
+  const lines = normalized.split('\n');
+  const blocks: string[] = [];
+  let buf: string[] = [];
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLen = 0;
+  let inMath = false;
+
+  const flush = () => {
+    const joined = buf.join('\n').trim();
+    if (joined) blocks.push(joined);
+    buf = [];
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trimStart();
+
+    if (fenceChar) {
+      buf.push(line);
+      if (
+        trimmed.startsWith(fenceChar.repeat(fenceLen)) &&
+        trimmed.slice(fenceLen).trim() === ''
+      ) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      continue;
+    }
+
+    if (inMath) {
+      buf.push(line);
+      if (/^\$\$\s*$/.test(trimmed)) {
+        inMath = false;
+      }
+      continue;
+    }
+
+    const openFence = trimmed.match(/^(`{3,}|~{3,})/);
+    if (openFence) {
+      if (buf.length > 0 && buf[buf.length - 1].trim() === '') {
+        flush();
+      }
+      fenceChar = openFence[1][0] as '`' | '~';
+      fenceLen = openFence[1].length;
+      buf.push(line);
+      continue;
+    }
+
+    if (/^\$\$\s*$/.test(trimmed)) {
+      if (buf.length > 0) flush();
+      inMath = true;
+      buf.push(line);
+      continue;
+    }
+
+    if (line.trim() === '') {
+      flush();
+      continue;
+    }
+
+    buf.push(line);
+  }
+
+  flush();
+  return blocks;
 }
 
 export function parseMarkdownBlocks(raw: string, isStreaming = false): MarkdownBlock[] {
