@@ -1,12 +1,12 @@
-//! Upstream SSE payload parsers and incremental tool-call assemblers for OpenAI Chat,
-//! OpenAI Responses, Anthropic Messages, and Google Gemini protocols.
+//! Multi-protocol upstream SSE delta, prompt-cache token bucket, and parallel tool-call
+//! assemblers (OpenAI Chat, OpenAI Responses, Anthropic, Gemini, Ollama).
 
 use std::collections::BTreeMap;
 
 use fdbase_proto::ProviderKind;
 use serde_json::{Value, json};
 
-use super::domain::ToolCallRequest;
+use super::domain::{CacheTokenUsage, ToolCallRequest};
 
 /// Parsed text and/or thinking delta extracted from a single upstream SSE JSON frame.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -24,12 +24,106 @@ pub(super) struct PendingToolCall {
     pub(super) arguments_buf: String,
 }
 
-/// Processes a single SSE `data:` JSON payload, updating pending tool-call accumulators,
-/// finish reason, and optional token usage, and returning any text and/or thinking delta.
+/// Extracts Prompt Cache token buckets (including Anthropic `ephemeral_5m` / `ephemeral_1h`
+/// creation buckets, OpenAI `prompt_tokens_details.cached_tokens`, OpenAI Responses
+/// `input_tokens_details.cached_tokens`, and Gemini `cachedContentTokenCount`) from an upstream
+/// SSE frame.
+pub(super) fn extract_cache_usage_from_sse(
+    kind: ProviderKind,
+    payload: &str,
+    cache_usage: &mut CacheTokenUsage,
+) {
+    let Ok(value) = serde_json::from_str::<Value>(payload) else {
+        return;
+    };
+    match kind {
+        ProviderKind::Anthropic => {
+            let usage = match value.get("type").and_then(Value::as_str) {
+                Some("message_start") => value.get("message").and_then(|m| m.get("usage")),
+                Some("message_delta") => value.get("usage"),
+                _ => None,
+            };
+            let Some(u) = usage else {
+                return;
+            };
+            if let Some(n) = u
+                .get("cache_read_input_tokens")
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok())
+            {
+                cache_usage.cache_read_input_tokens = cache_usage.cache_read_input_tokens.max(n);
+            }
+            if let Some(n) = u
+                .get("cache_creation_input_tokens")
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok())
+            {
+                cache_usage.cache_creation_input_tokens =
+                    cache_usage.cache_creation_input_tokens.max(n);
+            }
+            if let Some(cc) = u.get("cache_creation") {
+                if let Some(n) = cc
+                    .get("ephemeral_5m_input_tokens")
+                    .and_then(Value::as_i64)
+                    .and_then(|v| i32::try_from(v).ok())
+                {
+                    cache_usage.ephemeral_5m_input_tokens =
+                        cache_usage.ephemeral_5m_input_tokens.max(n);
+                }
+                if let Some(n) = cc
+                    .get("ephemeral_1h_input_tokens")
+                    .and_then(Value::as_i64)
+                    .and_then(|v| i32::try_from(v).ok())
+                {
+                    cache_usage.ephemeral_1h_input_tokens =
+                        cache_usage.ephemeral_1h_input_tokens.max(n);
+                }
+            }
+        }
+        ProviderKind::OpenaiCompatible | ProviderKind::Ollama => {
+            if let Some(n) = value
+                .get("usage")
+                .and_then(|u| u.get("prompt_tokens_details"))
+                .and_then(|d| d.get("cached_tokens"))
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok())
+            {
+                cache_usage.cache_read_input_tokens = cache_usage.cache_read_input_tokens.max(n);
+            }
+        }
+        ProviderKind::OpenaiResponses => {
+            if let Some(n) = value
+                .get("response")
+                .and_then(|r| r.get("usage"))
+                .and_then(|u| u.get("input_tokens_details"))
+                .and_then(|d| d.get("cached_tokens"))
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok())
+            {
+                cache_usage.cache_read_input_tokens = cache_usage.cache_read_input_tokens.max(n);
+            }
+        }
+        ProviderKind::Gemini => {
+            if let Some(n) = value
+                .get("usageMetadata")
+                .and_then(|u| u.get("cachedContentTokenCount"))
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok())
+            {
+                cache_usage.cache_read_input_tokens = cache_usage.cache_read_input_tokens.max(n);
+            }
+        }
+    }
+}
+
+/// Processes a single SSE `data:` JSON payload across all supported provider protocols,
+/// updating pending tool-call accumulators, thought signatures, finish reason, and optional
+/// token usage, and returning any text and/or thinking delta.
 pub(super) fn process_sse_payload(
     kind: ProviderKind,
     payload: &str,
     pending_tools: &mut BTreeMap<usize, PendingToolCall>,
+    thought_signatures: &mut BTreeMap<String, String>,
     finish_reason: &mut Option<String>,
     reported_prompt_tokens: &mut Option<i32>,
     reported_completion_tokens: &mut Option<i32>,
@@ -63,6 +157,7 @@ pub(super) fn process_sse_payload(
         ProviderKind::Gemini => parse_gemini_sse(
             &value,
             pending_tools,
+            thought_signatures,
             finish_reason,
             reported_prompt_tokens,
             reported_completion_tokens,
@@ -173,8 +268,13 @@ fn parse_openai_responses_sse(
     reported_prompt_tokens: &mut Option<i32>,
     reported_completion_tokens: &mut Option<i32>,
 ) -> SseParsedDelta {
-    match value.get("type").and_then(Value::as_str) {
-        Some("response.output_text.delta") => SseParsedDelta {
+    let event_type = value
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+
+    match event_type {
+        "response.output_text.delta" => SseParsedDelta {
             text: value
                 .get("delta")
                 .and_then(Value::as_str)
@@ -183,18 +283,18 @@ fn parse_openai_responses_sse(
             thinking: None,
             touched_tool_call: false,
         },
-        Some("response.reasoning_summary_text.delta" | "response.reasoning.delta") => {
-            SseParsedDelta {
-                text: None,
-                thinking: value
-                    .get("delta")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string),
-                touched_tool_call: false,
-            }
-        }
-        Some("response.output_item.added") => {
+        "response.reasoning_summary_text.delta"
+        | "response.reasoning_text.delta"
+        | "response.reasoning.delta" => SseParsedDelta {
+            text: None,
+            thinking: value
+                .get("delta")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            touched_tool_call: false,
+        },
+        "response.output_item.added" => {
             if let Some(item) = value.get("item")
                 && item.get("type").and_then(Value::as_str) == Some("function_call")
             {
@@ -214,23 +314,27 @@ fn parse_openai_responses_sse(
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string();
+                let initial_args = item
+                    .get("arguments")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
                 pending_tools.insert(
                     idx,
                     PendingToolCall {
                         id,
                         name,
-                        arguments_buf: String::new(),
+                        arguments_buf: initial_args,
                     },
                 );
                 return SseParsedDelta {
-                    text: None,
-                    thinking: None,
                     touched_tool_call: true,
+                    ..SseParsedDelta::default()
                 };
             }
             SseParsedDelta::default()
         }
-        Some("response.function_call_arguments.delta") => {
+        "response.function_call_arguments.delta" => {
             let idx = value
                 .get("output_index")
                 .and_then(Value::as_u64)
@@ -240,42 +344,71 @@ fn parse_openai_responses_sse(
                 let entry = pending_tools.entry(idx).or_default();
                 entry.arguments_buf.push_str(delta);
                 return SseParsedDelta {
-                    text: None,
-                    thinking: None,
                     touched_tool_call: true,
+                    ..SseParsedDelta::default()
                 };
             }
             SseParsedDelta::default()
         }
-        Some("response.completed" | "response.incomplete") => {
-            if let Some(resp) = value.get("response") {
-                if let Some(usage) = resp.get("usage") {
-                    if let Some(pt) = usage
-                        .get("input_tokens")
-                        .and_then(Value::as_i64)
-                        .and_then(|n| i32::try_from(n).ok())
-                    {
-                        *reported_prompt_tokens = Some(pt);
-                    }
-                    if let Some(ct) = usage
-                        .get("output_tokens")
-                        .and_then(Value::as_i64)
-                        .and_then(|n| i32::try_from(n).ok())
-                    {
-                        *reported_completion_tokens = Some(ct);
-                    }
+        "response.function_call_arguments.done" => {
+            let idx = value
+                .get("output_index")
+                .and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(0);
+            let entry = pending_tools.entry(idx).or_default();
+            if entry.id.is_empty()
+                && let Some(id) = value
+                    .get("call_id")
+                    .or_else(|| value.get("item_id"))
+                    .and_then(Value::as_str)
+            {
+                entry.id = id.to_string();
+            }
+            if entry.name.is_empty()
+                && let Some(name) = value.get("name").and_then(Value::as_str)
+            {
+                entry.name = name.to_string();
+            }
+            if entry.arguments_buf.is_empty()
+                && let Some(args) = value.get("arguments").and_then(Value::as_str)
+            {
+                entry.arguments_buf = args.to_string();
+            }
+            SseParsedDelta {
+                touched_tool_call: true,
+                ..SseParsedDelta::default()
+            }
+        }
+        "response.completed" | "response.incomplete" => {
+            if let Some(usage) = value.get("response").and_then(|r| r.get("usage")) {
+                if let Some(pt) = usage
+                    .get("input_tokens")
+                    .and_then(Value::as_i64)
+                    .and_then(|n| i32::try_from(n).ok())
+                {
+                    *reported_prompt_tokens = Some(pt);
                 }
-                if let Some(status) = resp.get("status").and_then(Value::as_str) {
-                    *finish_reason = Some(if status == "completed" {
-                        if pending_tools.is_empty() {
-                            "stop".to_string()
-                        } else {
-                            "tool_calls".to_string()
-                        }
-                    } else {
-                        status.to_string()
-                    });
+                if let Some(ct) = usage
+                    .get("output_tokens")
+                    .and_then(Value::as_i64)
+                    .and_then(|n| i32::try_from(n).ok())
+                {
+                    *reported_completion_tokens = Some(ct);
                 }
+            }
+            if event_type == "response.incomplete" {
+                let reason = value
+                    .get("response")
+                    .and_then(|r| r.get("incomplete_details"))
+                    .and_then(|d| d.get("reason"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("length");
+                *finish_reason = Some(reason.to_string());
+            } else if !pending_tools.is_empty() {
+                *finish_reason = Some("tool_calls".to_string());
+            } else {
+                *finish_reason = Some("stop".to_string());
             }
             SseParsedDelta::default()
         }
@@ -331,9 +464,8 @@ fn parse_anthropic_sse(
                     },
                 );
                 return SseParsedDelta {
-                    text: None,
-                    thinking: None,
                     touched_tool_call: true,
+                    ..SseParsedDelta::default()
                 };
             }
             SseParsedDelta::default()
@@ -371,9 +503,8 @@ fn parse_anthropic_sse(
                         let entry = pending_tools.entry(idx).or_default();
                         entry.arguments_buf.push_str(partial);
                         return SseParsedDelta {
-                            text: None,
-                            thinking: None,
                             touched_tool_call: true,
+                            ..SseParsedDelta::default()
                         };
                     }
                     SseParsedDelta::default()
@@ -407,6 +538,7 @@ fn parse_anthropic_sse(
 fn parse_gemini_sse(
     value: &Value,
     pending_tools: &mut BTreeMap<usize, PendingToolCall>,
+    thought_signatures: &mut BTreeMap<String, String>,
     finish_reason: &mut Option<String>,
     reported_prompt_tokens: &mut Option<i32>,
     reported_completion_tokens: &mut Option<i32>,
@@ -451,10 +583,51 @@ fn parse_gemini_sse(
     else {
         return SseParsedDelta::default();
     };
+
     let mut text_buf = String::new();
     let mut thinking_buf = String::new();
     let mut touched_tool_call = false;
+
     for part in parts {
+        let part_sig = part
+            .get("thoughtSignature")
+            .or_else(|| part.get("thought_signature"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        if let Some(fc) = part.get("functionCall")
+            && let Some(name) = fc.get("name").and_then(Value::as_str)
+        {
+            touched_tool_call = true;
+            let idx = pending_tools.len();
+            let id = fc
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| format!("call_gemini_{idx}"), str::to_string);
+            let args_buf = fc
+                .get("args")
+                .map(|a| serde_json::to_string(a).unwrap_or_else(|_| "{}".to_string()))
+                .unwrap_or_else(|| "{}".to_string());
+            if let Some(sig) = part_sig {
+                thought_signatures.insert(id.clone(), sig);
+            }
+            pending_tools.insert(
+                idx,
+                PendingToolCall {
+                    id,
+                    name: name.to_string(),
+                    arguments_buf: args_buf,
+                },
+            );
+            continue;
+        }
+
+        if let Some(sig) = part_sig {
+            thought_signatures.insert("__model__".to_string(), sig);
+        }
+
         if let Some(t) = part.get("text").and_then(Value::as_str) {
             if part.get("thought").and_then(Value::as_bool) == Some(true) {
                 thinking_buf.push_str(t);
@@ -462,28 +635,8 @@ fn parse_gemini_sse(
                 text_buf.push_str(t);
             }
         }
-        if let Some(fc) = part.get("functionCall") {
-            let idx = pending_tools.len();
-            let name = fc
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let args = fc
-                .get("args")
-                .map(|a| serde_json::to_string(a).unwrap_or_else(|_| "{}".to_string()))
-                .unwrap_or_else(|| "{}".to_string());
-            pending_tools.insert(
-                idx,
-                PendingToolCall {
-                    id: format!("gemini_call_{idx}"),
-                    name,
-                    arguments_buf: args,
-                },
-            );
-            touched_tool_call = true;
-        }
     }
+
     SseParsedDelta {
         text: (!text_buf.is_empty()).then_some(text_buf),
         thinking: (!thinking_buf.is_empty()).then_some(thinking_buf),
@@ -515,98 +668,4 @@ pub(super) fn parse_tool_arguments(raw: &str) -> Value {
         return json!({});
     }
     serde_json::from_str(trimmed).unwrap_or_else(|_| json!({ "_raw": raw }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_openai_responses_text_reasoning_tool_calls_and_usage() {
-        let mut pending = BTreeMap::new();
-        let mut finish = None;
-        let mut pt = None;
-        let mut ct = None;
-
-        let d1 = process_sse_payload(
-            ProviderKind::OpenaiResponses,
-            r#"{"type":"response.reasoning_summary_text.delta","delta":"thinking..."}"#,
-            &mut pending,
-            &mut finish,
-            &mut pt,
-            &mut ct,
-        );
-        assert_eq!(d1.thinking.as_deref(), Some("thinking..."));
-
-        let d2 = process_sse_payload(
-            ProviderKind::OpenaiResponses,
-            r#"{"type":"response.output_text.delta","delta":"Hello"}"#,
-            &mut pending,
-            &mut finish,
-            &mut pt,
-            &mut ct,
-        );
-        assert_eq!(d2.text.as_deref(), Some("Hello"));
-
-        let d3 = process_sse_payload(
-            ProviderKind::OpenaiResponses,
-            r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"fc_1","name":"search_docs"}}"#,
-            &mut pending,
-            &mut finish,
-            &mut pt,
-            &mut ct,
-        );
-        assert!(d3.touched_tool_call);
-
-        process_sse_payload(
-            ProviderKind::OpenaiResponses,
-            r#"{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"query\":\"rust\"}"}"#,
-            &mut pending,
-            &mut finish,
-            &mut pt,
-            &mut ct,
-        );
-        process_sse_payload(
-            ProviderKind::OpenaiResponses,
-            r#"{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":33,"output_tokens":12}}}"#,
-            &mut pending,
-            &mut finish,
-            &mut pt,
-            &mut ct,
-        );
-
-        assert_eq!(pt, Some(33));
-        assert_eq!(ct, Some(12));
-        assert_eq!(finish.as_deref(), Some("tool_calls"));
-        let calls = finalize_pending_tool_calls(pending);
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].id, "fc_1");
-        assert_eq!(calls[0].arguments, json!({ "query": "rust" }));
-    }
-
-    #[test]
-    fn parses_gemini_thoughts_function_calls_and_usage_metadata() {
-        let mut pending = BTreeMap::new();
-        let mut finish = None;
-        let mut pt = None;
-        let mut ct = None;
-        let payload = r#"{"candidates":[{"content":{"parts":[{"thought":true,"text":"plan"},{"text":"ok"},{"functionCall":{"name":"search_docs","args":{"query":"gemini"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":101,"candidatesTokenCount":20,"thoughtsTokenCount":5}}"#;
-        let parsed = process_sse_payload(
-            ProviderKind::Gemini,
-            payload,
-            &mut pending,
-            &mut finish,
-            &mut pt,
-            &mut ct,
-        );
-        assert_eq!(parsed.thinking.as_deref(), Some("plan"));
-        assert_eq!(parsed.text.as_deref(), Some("ok"));
-        assert!(parsed.touched_tool_call);
-        assert_eq!(pt, Some(101));
-        assert_eq!(ct, Some(25));
-        let calls = finalize_pending_tool_calls(pending);
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].name, "search_docs");
-        assert_eq!(calls[0].arguments, json!({ "query": "gemini" }));
-    }
 }

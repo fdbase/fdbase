@@ -1,14 +1,20 @@
 /**
- * AssetPreviewPane — Right-hand split preview pane for workspace assets referenced in chat
- * (`page` Markdown via `TextView`, compact monochrome `table` with `tabular-nums`, and
- * monospace `file`/`code` with one-click copy). Handles loading, error + retry, and empty states.
+ * AssetPreviewPane — Unified right-hand split preview pane supporting BOTH:
+ * 1. Workspace assets referenced in chat (`fdb://` `page` Markdown via `TextView`,
+ *    compact monochrome `table` with `tabular-nums`, and monospace `file`/`code`
+ *    with one-click copy, loading, error + retry, and empty states).
+ * 2. Local repo file viewer with line numbers, `path:line` jump & 1.8s highlight
+ *    (`focusRequestId` re-triggers even on repeat clicks), and one-click jump to
+ *    `DiffInspectorPane` when the file has uncommitted Git changes (ZC-19).
  */
-import { cleanup, Clipboard, type JSX, Scroll, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, computed, effect, type JSX, Scroll, signal, Text, View } from "nsh";
 import { Button, TextView } from "nsh/base";
-import { resolvedLocale } from "../../lib/i18n";
+import { resolvedLocale, t } from "../../lib/i18n";
+import { nativeBridge } from "../../lib/native";
 import { typographyPrefs } from "../../lib/store";
 import { resolveMonoFontFamily } from "../../lib/typography";
-import { FileTypeIcon, ToneButton, ToneEmpty, ToneIcon } from "../../ui";
+import { FileTypeIcon, ToneButton, ToneCopyButton, ToneEmpty, ToneIcon } from "../../ui";
+import { isSafeWorkspaceRelPath } from "./chatFileLinks";
 import { AGENT_MOTION, G2 } from "./motionPresets";
 
 export type PreviewAssetKind = "page" | "table" | "file" | "code";
@@ -31,8 +37,17 @@ export interface PreviewAssetItem {
   updatedAt?: string | null;
 }
 
+export interface AssetPreviewTarget {
+  relPath: string;
+  line?: number | null;
+  endLine?: number | null;
+  /** Monotonic request counter so clicking the same `path:line` twice still re-highlights. */
+  focusRequestId: number;
+}
+
 export interface AssetPreviewPaneProps {
-  asset: PreviewAssetItem | null;
+  /** Workspace asset (`fdb://` page/table/file/code) preview props. */
+  asset?: PreviewAssetItem | null;
   loading?: boolean;
   error?: string | null;
   onRetry?: () => void;
@@ -40,6 +55,12 @@ export interface AssetPreviewPaneProps {
   onOpenInWorkspace?: (asset: PreviewAssetItem) => void;
   onCopy?: (text: string, asset: PreviewAssetItem) => void;
   testIDPrefix?: string;
+  /** Local repo file (`path:line`) preview props (ZC-19). */
+  repoRoot?: string;
+  target?: AssetPreviewTarget | null;
+  hasUncommittedDiff?: boolean;
+  onOpenInDiff?: (relPath: string) => void;
+  testID?: string;
 }
 
 function formatCellValue(value: PreviewTableCellValue): string {
@@ -131,17 +152,211 @@ function AssetCodeBody(props: {
             <Text class={`text-xs font-medium ${props.copied ? "text-added" : "text-ink-secondary"}`}>{props.copyLabel}</Text>
           </Button>
         </View>
-          <View class="px-3 py-2.5">
-            <Text testID={`${props.prefix}-code-body`} style={{ fontSize: typographyPrefs().codeFontSize, fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily) }} class="text-xs font-mono text-foreground leading-relaxed">
-              {props.asset.content || (props.isEn ? "(Empty file)" : "（空文件）")}
-            </Text>
-          </View>
+        <View class="px-3 py-2.5">
+          <Text testID={`${props.prefix}-code-body`} style={{ fontSize: typographyPrefs().codeFontSize, fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily) }} class="text-xs font-mono text-foreground leading-relaxed">
+            {props.asset.content || (props.isEn ? "(Empty file)" : "（空文件）")}
+          </Text>
+        </View>
       </View>
     </Scroll>
   );
 }
 
-export function AssetPreviewPane(props: AssetPreviewPaneProps): JSX.Element {
+function LocalFilePreviewPane(props: {
+  repoRoot: string;
+  target: AssetPreviewTarget | null;
+  hasUncommittedDiff?: boolean;
+  onOpenInDiff?: (relPath: string) => void;
+  testID?: string;
+}): JSX.Element {
+  const content = signal<string>("");
+  const truncated = signal<boolean>(false);
+  const loading = signal<boolean>(false);
+  const error = signal<string | null>(null);
+  const highlightActive = signal<boolean>(false);
+
+  let highlightTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastLoadedKey = "";
+
+  const clearHighlightTimer = () => {
+    if (highlightTimer !== null) {
+      clearTimeout(highlightTimer);
+      highlightTimer = null;
+    }
+  };
+
+  effect(() => {
+    const tgt = props.target;
+    const root = props.repoRoot.trim();
+    if (!tgt || !root) {
+      content.set("");
+      error.set(null);
+      return;
+    }
+    if (!isSafeWorkspaceRelPath(tgt.relPath)) {
+      content.set("");
+      error.set("Invalid workspace path");
+      return;
+    }
+
+    // Trigger 1.8s target line highlight on every `focusRequestId` increment
+    void tgt.focusRequestId;
+    if (tgt.line && tgt.line > 0) {
+      highlightActive.set(true);
+      clearHighlightTimer();
+      highlightTimer = setTimeout(() => {
+        highlightActive.set(false);
+        highlightTimer = null;
+      }, 1800);
+    } else {
+      highlightActive.set(false);
+    }
+
+    const loadKey = `${root}::${tgt.relPath}`;
+    if (loadKey === lastLoadedKey && content()) {
+      return;
+    }
+    lastLoadedKey = loadKey;
+    loading.set(true);
+    error.set(null);
+    void nativeBridge
+      .workspaceReadFile(root, tgt.relPath, 262_144)
+      .then((res) => {
+        if (lastLoadedKey !== loadKey) return;
+        content.set(res.content ?? "");
+        truncated.set(Boolean(res.truncated));
+      })
+      .catch((err) => {
+        if (lastLoadedKey !== loadKey) return;
+        content.set("");
+        error.set(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (lastLoadedKey === loadKey) loading.set(false);
+      });
+  });
+
+  cleanup(() => {
+    clearHighlightTimer();
+  });
+
+  const lines = computed(() => {
+    const raw = content();
+    if (!raw) return [] as { num: number; text: string }[];
+    const all = raw.split(/\r?\n/);
+    const tgt = props.target;
+    // Window around target line for very large files so GPUI stays crisp
+    const startIdx =
+      tgt?.line && all.length > 400 ? Math.max(0, tgt.line - 80) : 0;
+    const endIdx =
+      tgt?.line && all.length > 400 ? Math.min(all.length, startIdx + 300) : Math.min(all.length, 500);
+    const slice: { num: number; text: string }[] = [];
+    for (let i = startIdx; i < endIdx; i += 1) {
+      slice.push({ num: i + 1, text: all[i] ?? "" });
+    }
+    return slice;
+  });
+
+  const isTargetLine = (lineNum: number): boolean => {
+    const tgt = props.target;
+    if (!tgt?.line) return false;
+    const end = tgt.endLine && tgt.endLine >= tgt.line ? tgt.endLine : tgt.line;
+    return lineNum >= tgt.line && lineNum <= end;
+  };
+
+  return (
+    <View
+      testID={props.testID ?? "agent-asset-preview-pane"}
+      class="flex-1 bg-background flex-col min-h-0"
+    >
+      <If
+        when={Boolean(props.target)}
+        else={<ToneEmpty title={t("agent.diff.contextTab")} />}
+      >
+        <View class="px-3 py-2 border-b border-border flex-row items-center justify-between gap-2">
+          <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
+            <FileTypeIcon name={props.target?.relPath ?? ""} size={14} />
+            <Text class="text-xs font-mono text-foreground truncate">
+              {props.target?.line
+                ? t("agent.diff.openFileAtLine", {
+                    path: props.target.relPath,
+                    line: props.target.line,
+                  })
+                : (props.target?.relPath ?? "")}
+            </Text>
+          </View>
+          <View class="flex-row items-center gap-1.5 shrink-0">
+            <If when={Boolean(props.hasUncommittedDiff && props.onOpenInDiff && props.target)}>
+              <ToneButton
+                variant="secondary"
+                size="sm"
+                label={t("agent.inspector.diff")}
+                testID="asset-preview-open-diff"
+                onPress={() => {
+                  if (props.target) props.onOpenInDiff?.(props.target.relPath);
+                }}
+              />
+            </If>
+            <ToneCopyButton
+              text={() => content()}
+              tooltip={t("agent.code.copy")}
+              size="icon"
+              testID="asset-preview-copy-btn"
+            />
+          </View>
+        </View>
+
+        <If when={Boolean(error())}>
+          <View class="p-3">
+            <Text class="text-xs text-destructive">{error()}</Text>
+          </View>
+        </If>
+
+        <If when={!error() && !loading() && lines().length > 0}>
+          <Scroll class="flex-1 bg-code-bg" contentClass="py-2">
+            <Each of={lines()} key={(row) => String(row.num)}>
+              {(row) => {
+                const targeted = () => isTargetLine(row().num);
+                return (
+                  <View
+                    testID={targeted() ? `asset-line-highlight-${row().num}` : undefined}
+                    class={`px-3 py-0.5 flex-row items-start gap-3 ${
+                      targeted() && highlightActive()
+                        ? "bg-warning/20"
+                        : targeted()
+                          ? "bg-tint-strong"
+                          : ""
+                    }`}
+                  >
+                    <Text class="w-10 text-right text-xs font-mono text-ink-tertiary tabular-nums select-none shrink-0">
+                      {String(row().num)}
+                    </Text>
+                    <Text
+                      style={{
+                        fontSize: typographyPrefs().codeFontSize,
+                        fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily),
+                      }}
+                      class="text-xs font-mono text-foreground flex-1"
+                    >
+                      {row().text || " "}
+                    </Text>
+                  </View>
+                );
+              }}
+            </Each>
+            <If when={truncated()}>
+              <View class="px-3 py-2">
+                <Text class="text-xs text-ink-tertiary">{t("agent.tools.truncatedLog")}</Text>
+              </View>
+            </If>
+          </Scroll>
+        </If>
+      </If>
+    </View>
+  );
+}
+
+function RichAssetPreviewPane(props: AssetPreviewPaneProps): JSX.Element {
   const copied = signal(false);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
   cleanup(() => { if (copyTimer !== null) clearTimeout(copyTimer); });
@@ -165,7 +380,7 @@ export function AssetPreviewPane(props: AssetPreviewPaneProps): JSX.Element {
   };
 
   return (
-    <View testID={prefix()} class="flex-1 bg-background flex-col min-h-0">
+    <View testID={props.testID ?? prefix()} class="flex-1 bg-background flex-col min-h-0">
       <View class="px-3 py-2 border-b border-border flex-row items-center justify-between gap-2 shrink-0">
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
           <If when={props.asset}>
@@ -246,5 +461,35 @@ export function AssetPreviewPane(props: AssetPreviewPaneProps): JSX.Element {
         </If>
       </View>
     </View>
+  );
+}
+
+export function AssetPreviewPane(props: AssetPreviewPaneProps): JSX.Element {
+  const showLocalFileMode = () =>
+    Boolean(props.target && props.repoRoot?.trim()) &&
+    !props.asset &&
+    !props.loading &&
+    !props.error;
+
+  const isLocalOnlyCaller = () =>
+    props.repoRoot !== undefined &&
+    props.asset === undefined &&
+    props.loading === undefined &&
+    props.error === undefined &&
+    props.testIDPrefix === undefined;
+
+  return (
+    <If
+      when={showLocalFileMode() || isLocalOnlyCaller()}
+      else={<RichAssetPreviewPane {...props} />}
+    >
+      <LocalFilePreviewPane
+        repoRoot={props.repoRoot ?? ""}
+        target={props.target ?? null}
+        hasUncommittedDiff={props.hasUncommittedDiff}
+        onOpenInDiff={props.onOpenInDiff}
+        testID={props.testID}
+      />
+    </If>
   );
 }

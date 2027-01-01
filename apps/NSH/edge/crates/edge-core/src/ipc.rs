@@ -62,9 +62,11 @@ use crate::diagnostics::{
     SubmitCrashInput, TelemetryFlushRequest,
 };
 use crate::discovery::{
-    LOCAL_ASR_CLI_BINARY, LOCAL_ASR_ENGINE_ID, cached_local_intelligence_snapshot,
+    LOCAL_ASR_CLI_BINARY, LOCAL_ASR_ENGINE_ID, LocalImportDryRunRequest, apply_sanitized_extra_env,
+    build_sanitized_env, cached_local_intelligence_snapshot, discover_cli_diagnostics,
     discover_lan_fdbase_services, discover_local_intelligence_with_options, home_dir_fallback,
-    resolve_binary_in_path,
+    is_forbidden_env_key, is_scrubbed_secret_env_key, probe_local_import_candidates,
+    redact_secret_preview, resolve_binary_in_path,
 };
 use crate::fallback::{
     FailureClass, FallbackAttemptRecord, FallbackDecision, FallbackProfile, FallbackRouter,
@@ -78,16 +80,31 @@ use base64::Engine as _;
 
 use crate::agent_shim::{AgentShimHost, ShimRegistry, ShimSignalKind, ShimSpawnConfig};
 use crate::error::{EdgeError, EdgeResult};
-use crate::folder_trust::{FolderTrustLevel, FolderTrustStore};
+use crate::folder_trust::{FolderTrustLevel, FolderTrustStore, PermissionRuleKind};
 use crate::harness::acp_registry::{
     UpsertCustomHarnessRequest, acp_registry_path_for,
     discover_unified_harness_agents_for_data_dir, probe_custom_harness_agent,
     remove_custom_acp_agent_in_path, upsert_custom_acp_agent_in_path,
 };
-
+use crate::harness::own_memory::{
+    MemoryHubMcpBridgeConfig, OwnMemoryMode, describe_harness_own_memory, merge_acp_mcp_servers,
+    plan_own_memory_isolation, resolve_default_memory_hub_bridge,
+};
+use crate::harness::sandbox::{SandboxConfig, plan_confined_command};
 use crate::harness::types::{
-    LocalHarnessBillingMode, LocalHarnessEvent, LocalHarnessEventPayload, LocalHarnessRunRequest,
-    LocalHarnessSession, LocalHarnessUsage, PermissionDecision, sanitize_extra_args,
+    BlockedEnvEntry, ConfigEffectScope, EffectiveExecutionPolicy, EffectiveMcpServerSummary,
+    EffectiveRuntimeSnapshot, ExecutionPermissionMode, LocalHarnessBillingMode, LocalHarnessEvent,
+    LocalHarnessEventPayload, LocalHarnessMcpServerConfig, LocalHarnessProtocol,
+    LocalHarnessRunRequest, LocalHarnessSession, LocalHarnessUsage, PermissionDecision,
+    SanitizedEnvEntry, default_runtime_effect_scopes, normalize_reasoning_effort,
+    resolve_sandboxed_cwd, sanitize_extra_args,
+};
+use crate::harness::zeroclaw_local::{
+    cancel_background_shell, list_background_shells, read_background_shell_tail,
+};
+use crate::harness::{
+    HarnessStartOptions, resolve_engine_protocol_and_binary_owned,
+    start_harness_session_with_options,
 };
 use crate::lifecycle::{ShutdownController, ShutdownReason};
 use crate::pty::{PtyManager, PtySpawnConfig};
@@ -98,12 +115,19 @@ use crate::quick_ask::{
 use crate::task_executor::{
     LocalTaskExecutor, LocalTaskRequest, normalize_and_validate_allowed_root,
 };
-use crate::tls::{build_http_client, inspect_server_tls_certificate};
+use crate::tls::{
+    TrustedNetworkProxyConfig, build_http_client, build_trusted_proxy_env,
+    bump_runtime_config_epoch, current_runtime_config_epoch, get_active_network_proxy_config,
+    inspect_server_tls_certificate, load_network_proxy_config, save_network_proxy_config,
+    set_active_network_proxy_config,
+};
 use crate::watch_folder::{
     AddWatchFolderInput, BoxFuture, SpaceVfsUploader, StreamingUploadMeta, UploadPayload,
     WatchFolderManager, WatchUploader, tencent_meeting_watch_preset,
 };
-use crate::worktree::WorktreeManager;
+use crate::worktree::{
+    WORKTREES_DIR_NAME, WorktreeCreateOptions, WorktreeManager, WorktreeRemovalGate,
+};
 
 pub const IPC_PROTOCOL_VERSION: u32 = 1;
 pub const MIN_IPC_TOKEN_LEN: usize = 32; // >= 256-bit (32 raw bytes / 64 hex chars / 43 b64url)
@@ -482,37 +506,49 @@ pub struct CompanionSyncRequest {
 pub struct StartLocalRunRequest {
     #[serde(default, alias = "server_id")]
     pub server_id: Option<String>,
+    #[serde(default = "default_local_run_id", alias = "run_id")]
     pub run_id: String,
+    #[serde(default, alias = "conversation_id")]
     pub conversation_id: Option<String>,
     pub engine: String,
-    pub prompt: String,
-    pub cwd: Option<String>,
-    pub billing_mode: Option<String>,
     #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default, alias = "billing_mode")]
+    pub billing_mode: Option<String>,
+    #[serde(default, alias = "allow_personal_cli_opt_in")]
     pub allow_personal_cli_opt_in: bool,
+    #[serde(default, alias = "lease_epoch")]
     pub lease_epoch: Option<u64>,
+    #[serde(default, alias = "external_message_id")]
     pub external_message_id: Option<String>,
+    #[serde(default, alias = "timeout_ms")]
     pub timeout_ms: Option<u64>,
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
     pub env: HashMap<String, String>,
     #[serde(default, alias = "mcp_servers")]
-    pub mcp_servers: Vec<crate::harness::types::LocalHarnessMcpServerConfig>,
+    pub mcp_servers: Vec<LocalHarnessMcpServerConfig>,
     #[serde(default, alias = "external_session_id")]
     pub external_session_id: Option<String>,
     #[serde(default, alias = "own_memory_mode")]
-    pub own_memory_mode: crate::harness::own_memory::OwnMemoryMode,
+    pub own_memory_mode: OwnMemoryMode,
     #[serde(default, alias = "strict_setting_sources")]
     pub strict_setting_sources: bool,
     #[serde(default, alias = "memory_hub_mcp")]
-    pub memory_hub_mcp: Option<crate::harness::own_memory::MemoryHubMcpBridgeConfig>,
+    pub memory_hub_mcp: Option<MemoryHubMcpBridgeConfig>,
+    #[serde(default, alias = "space_id")]
+    pub space_id: Option<String>,
+    #[serde(default, alias = "memory_hub_enabled")]
+    pub memory_hub_enabled: Option<bool>,
     #[serde(default, alias = "reasoning_effort")]
     pub reasoning_effort: Option<String>,
+    #[serde(default, alias = "permission_mode")]
+    pub permission_mode: Option<ExecutionPermissionMode>,
     #[serde(default, alias = "plan_mode")]
     pub plan_mode: bool,
-    #[serde(default, alias = "permission_mode")]
-    pub permission_mode: crate::permission_rules::PermissionMode,
     #[serde(default, alias = "keepalive_via_shim")]
     pub keepalive_via_shim: bool,
     #[serde(default, alias = "profile_id")]
@@ -523,6 +559,10 @@ pub struct StartLocalRunRequest {
     pub enable_fallback: bool,
     #[serde(default, alias = "require_folder_trust")]
     pub require_folder_trust: bool,
+}
+
+fn default_local_run_id() -> String {
+    format!("inspect-{}", uuid::Uuid::new_v4().simple())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -547,6 +587,7 @@ pub struct CancelLocalRunRequest {
 pub struct RespondLocalPermissionRequest {
     pub request_id: String,
     pub decision: String,
+    #[serde(default, alias = "note")]
     pub reason: Option<String>,
     #[serde(default, alias = "server_id")]
     pub server_id: Option<String>,
@@ -556,7 +597,32 @@ pub struct RespondLocalPermissionRequest {
 pub struct ActiveLocalRun {
     pub session: Arc<LocalHarnessSession>,
     pub server_id: Option<String>,
-    pub cwd: PathBuf,
+}
+
+static ACTIVE_RUN_CWDS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, PathBuf>>> =
+    std::sync::OnceLock::new();
+
+fn active_run_cwds() -> &'static std::sync::Mutex<HashMap<String, PathBuf>> {
+    ACTIVE_RUN_CWDS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn record_active_run_cwd(run_id: &str, cwd: PathBuf) {
+    if let Ok(mut guard) = active_run_cwds().lock() {
+        guard.insert(run_id.to_string(), cwd);
+    }
+}
+
+fn remove_active_run_cwd(run_id: &str) {
+    if let Ok(mut guard) = active_run_cwds().lock() {
+        guard.remove(run_id);
+    }
+}
+
+fn lookup_active_run_cwd(run_id: &str) -> Option<PathBuf> {
+    active_run_cwds()
+        .lock()
+        .ok()
+        .and_then(|guard| guard.get(run_id).cloned())
 }
 
 impl ActiveLocalRun {
@@ -730,41 +796,6 @@ impl IpcAppState {
                 message: "diagnostics manager is not initialized".to_string(),
             })?;
         DiagnosticsManager::open(dir, &self.app_version)
-    }
-
-    /// Opens the workspace permission rules store at `<data_dir>/permission-rules.json`.
-    pub fn permission_rules_store(
-        &self,
-    ) -> Option<Arc<crate::permission_rules::PermissionRulesStore>> {
-        let dir = self.data_dir.as_ref()?;
-        crate::permission_rules::PermissionRulesStore::open(dir)
-            .ok()
-            .map(Arc::new)
-    }
-
-    fn runtime_config_epoch_counter() -> &'static AtomicU64 {
-        static CONFIG_EPOCH: AtomicU64 = AtomicU64::new(1);
-        &CONFIG_EPOCH
-    }
-
-    /// Returns the current process-wide runtime config epoch.
-    pub fn current_config_epoch(&self) -> u64 {
-        Self::runtime_config_epoch_counter().load(Ordering::Relaxed)
-    }
-
-    /// Monotonically increments the process-wide runtime config epoch and emits
-    /// `runtime_config_changed` over the unified EdgeEvent bus.
-    pub fn emit_runtime_config_changed(&self, reason: &str) -> u64 {
-        let epoch = Self::runtime_config_epoch_counter().fetch_add(1, Ordering::Relaxed) + 1;
-        self.emit_event(
-            "runtime_config_changed",
-            serde_json::json!({
-                "configEpoch": epoch,
-                "reason": reason,
-                "changedAt": Utc::now().to_rfc3339(),
-            }),
-        );
-        epoch
     }
 
     pub fn persist_servers_sync(&self, servers: &[ServerProfile]) {
@@ -989,6 +1020,7 @@ pub fn build_ipc_router(state: Arc<IpcAppState>, audio_router: Option<Router>) -
         )
         .route("/diagnostics/telemetry/flush", post(handle_flush_telemetry))
         .route("/harness/registry", get(handle_harness_registry))
+        .route("/harness/diagnostics", get(handle_harness_diagnostics))
         .route(
             "/harness/inspect-runtime",
             post(handle_inspect_effective_runtime),
@@ -1002,12 +1034,21 @@ pub fn build_ipc_router(state: Arc<IpcAppState>, audio_router: Option<Router>) -
             delete(handle_delete_harness_agent),
         )
         .route(
-            "/discovery/scan-import-candidates",
-            post(handle_scan_import_candidates),
+            "/network/proxy",
+            get(handle_get_network_proxy).put(handle_set_network_proxy),
         )
         .route(
-            "/network/proxy",
-            get(handle_get_network_proxy).put(handle_put_network_proxy),
+            "/discovery/import-probe",
+            post(handle_discovery_import_probe),
+        )
+        .route("/shells/background", get(handle_background_shells_list))
+        .route(
+            "/shells/background/{task_id}/tail",
+            get(handle_background_shell_tail),
+        )
+        .route(
+            "/shells/background/{task_id}/cancel",
+            post(handle_background_shell_cancel),
         )
         .route("/trust/folders", get(handle_list_trusted_folders))
         .route("/trust/folders/grant", post(handle_grant_trusted_folder))
@@ -1019,16 +1060,16 @@ pub fn build_ipc_router(state: Arc<IpcAppState>, audio_router: Option<Router>) -
         )
         .route(
             "/trust/permission-rules/{id}",
-            delete(handle_revoke_permission_rule),
+            delete(handle_remove_permission_rule),
         )
         .route("/worktrees/create", post(handle_worktree_create))
         .route("/worktrees", get(handle_worktree_list))
+        .route("/worktrees/audit", get(handle_worktree_audit))
         .route("/worktrees/diff", post(handle_worktree_diff))
         .route("/worktrees/cleanup", post(handle_worktree_cleanup))
-        .route("/worktrees/scan", post(handle_worktree_scan))
         .route(
-            "/worktrees/prune-orphans",
-            post(handle_worktree_prune_orphans),
+            "/worktrees/cleanup-orphans",
+            post(handle_worktree_cleanup_orphans),
         )
         .route("/pty/spawn", post(handle_pty_spawn))
         .route("/pty/sessions", get(handle_pty_list_sessions))
@@ -2958,10 +2999,55 @@ async fn handle_companion_unsync(
     }))
 }
 
-async fn handle_start_local_run(
-    State(state): State<Arc<IpcAppState>>,
-    Json(req): Json<StartLocalRunRequest>,
-) -> Response {
+struct PlannedLocalRun {
+    explicit_sid: Option<String>,
+    roots: Vec<PathBuf>,
+    cwd: String,
+    h_req: LocalHarnessRunRequest,
+    start_options: HarnessStartOptions,
+    snapshot: EffectiveRuntimeSnapshot,
+    active_profile_id: Option<String>,
+    active_model: Option<String>,
+    enabled_profile_count: usize,
+}
+
+fn is_secret_preview_key(key: &str) -> bool {
+    let up = key.trim().to_ascii_uppercase();
+    is_scrubbed_secret_env_key(&up)
+        || up.ends_with("_API_KEY")
+        || up.ends_with("_KEY")
+        || up.ends_with("_TOKEN")
+        || up.ends_with("_SECRET")
+        || up.ends_with("_PASSWORD")
+        || up == "AUTHORIZATION"
+}
+
+fn format_env_preview(key: &str, value: &str) -> (String, bool) {
+    if is_secret_preview_key(key) {
+        (redact_secret_preview(value), true)
+    } else {
+        let preview = crate::compute_node::truncate_utf8_bytes(value, 160).to_string();
+        (preview, false)
+    }
+}
+
+fn protocol_label(protocol: LocalHarnessProtocol) -> &'static str {
+    match protocol {
+        LocalHarnessProtocol::ZeroClawBuiltin => "zeroclaw-builtin",
+        LocalHarnessProtocol::PiRpc => "pi-rpc",
+        LocalHarnessProtocol::CodexAppServer => "codex-app-server",
+        LocalHarnessProtocol::ClaudeByok => "claude-byok",
+        LocalHarnessProtocol::AcpStdio => "acp-stdio",
+    }
+}
+
+/// Single-source-of-truth runtime planner shared by `POST /v1/runs/start` (`ZC-11`/`ZC-12`)
+/// and `POST /v1/harness/inspect-runtime` (`ZC-32`) so the inspected env, blocked keys,
+/// MCP servers, MemoryHub bridge, sandbox roots, and permission policy match the real spawn 1:1.
+async fn plan_local_run_runtime(
+    state: &Arc<IpcAppState>,
+    req: &StartLocalRunRequest,
+) -> Result<PlannedLocalRun, Response> {
     let explicit_sid = req
         .server_id
         .as_deref()
@@ -2970,17 +3056,17 @@ async fn handle_start_local_run(
         .map(ToString::to_string);
 
     let (mut cli_enabled, mut roots) = if let Some(ref sid) = explicit_sid {
-        if let Some(url) = resolve_server_url_for_policy(&state, sid).await
+        if let Some(url) = resolve_server_url_for_policy(state, sid).await
             && !is_secure_server_origin(&url)
         {
-            return (
+            return Err((
                 StatusCode::FORBIDDEN,
                 Json(serde_json::json!({
                     "error": "local run rejected: workspace requires https:// or loopback http://",
                     "code": "INSECURE_ORIGIN",
                 })),
             )
-                .into_response();
+                .into_response());
         }
         let policy_opt = state.server_policies.read().await.get(sid).cloned();
         match policy_opt {
@@ -2996,8 +3082,6 @@ async fn handle_start_local_run(
                 .unwrap_or_default();
                 (pol.local_capabilities.local_cli_agents, canon_roots)
             }
-            // Fail closed when an explicit server_id has no persisted policy entry so
-            // global defaults never bleed into an unconfigured workspace.
             None => (false, Vec::new()),
         }
     } else {
@@ -3007,13 +3091,11 @@ async fn handle_start_local_run(
         )
     };
 
-    // For the embedded local workspace (`server_id == "local"`), an explicitly granted
-    // FolderTrust entry (Standard or higher) authorizes running local harnesses in that folder.
     if explicit_sid.as_deref() == Some("local")
         && let Some(raw_cwd) = req.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty())
         && let Ok(trusted) = state
             .folder_trust
-            .check_access(std::path::Path::new(raw_cwd), FolderTrustLevel::Standard)
+            .check_access(std::path::Path::new(raw_cwd), FolderTrustLevel::ReadOnly)
     {
         cli_enabled = true;
         let trusted_root = PathBuf::from(&trusted.canonical_path);
@@ -3023,36 +3105,57 @@ async fn handle_start_local_run(
     }
 
     if !cli_enabled {
-        return (
+        return Err((
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({
                 "error": "local run rejected: localCapabilities.localCliAgents is disabled",
                 "code": "TOOL_GROUP_DISABLED",
             })),
         )
-            .into_response();
+            .into_response());
     }
     if req.args.len() > 64 {
-        return (
+        return Err((
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({
                 "error": "local run args exceed maximum argument count (64)",
                 "code": "INJECTION_BLOCKED",
             })),
         )
-            .into_response();
+            .into_response());
     }
     if let Err(err) = sanitize_extra_args(&req.args) {
-        return (
+        return Err((
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({
                 "error": err.to_string(),
                 "code": "INJECTION_BLOCKED",
             })),
         )
-            .into_response();
+            .into_response());
     }
-    const MAX_AUTO_FALLBACK_HOPS: u32 = 2;
+
+    let reasoning_effort = match req.reasoning_effort.as_deref().map(str::trim) {
+        Some(raw) if !raw.is_empty() => match normalize_reasoning_effort(raw) {
+            Ok(norm) => Some(norm),
+            Err(err) => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "error": err.to_string(),
+                        "code": "INVALID_REQUEST",
+                    })),
+                )
+                    .into_response());
+            }
+        },
+        _ => None,
+    };
+
+    let permission_mode = req
+        .permission_mode
+        .unwrap_or(ExecutionPermissionMode::Guarded);
+    let exec_policy = EffectiveExecutionPolicy::new(permission_mode, req.plan_mode);
 
     let cwd = req
         .cwd
@@ -3062,26 +3165,48 @@ async fn handle_start_local_run(
         .map(ToString::to_string)
         .or_else(|| roots.first().map(|p| p.to_string_lossy().to_string()))
         .unwrap_or_default();
+    let required_trust = if exec_policy.is_plan_only() {
+        FolderTrustLevel::ReadOnly
+    } else {
+        FolderTrustLevel::Standard
+    };
     if req.require_folder_trust
         && let Err(err) = state
             .folder_trust
-            .check_access(std::path::Path::new(&cwd), FolderTrustLevel::Standard)
+            .check_access(std::path::Path::new(&cwd), required_trust)
     {
-        return (
+        return Err((
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({
                 "error": err.to_string(),
                 "code": "FOLDER_UNTRUSTED",
             })),
         )
-            .into_response();
+            .into_response());
     }
+
+    let (protocol, _binary) = match resolve_engine_protocol_and_binary_owned(&req.engine) {
+        Ok(pair) => pair,
+        Err(err) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": err.to_string(),
+                    "code": "UNSUPPORTED_ENGINE",
+                })),
+            )
+                .into_response());
+        }
+    };
+
     let billing_mode = match req.billing_mode.as_deref() {
         Some("byos_local") => Some(LocalHarnessBillingMode::ByosLocal),
-        Some("byok") | Some("api") => Some(LocalHarnessBillingMode::ByokApi),
+        Some("byok") | Some("api") | Some("byok_api") => Some(LocalHarnessBillingMode::ByokApi),
+        Some("auto") => Some(LocalHarnessBillingMode::Auto),
         _ => None,
     };
-    let (mut active_profile_id, mut active_model, enabled_profile_count) = {
+
+    let (active_profile_id, active_model, enabled_profile_count) = {
         let router = state.fallback_router.read().await;
         let profiles = router.profiles();
         let enabled_count = profiles.iter().filter(|p| p.enabled).count();
@@ -3109,7 +3234,248 @@ async fn handle_start_local_run(
             .or_else(|| matched.and_then(|p| p.model.clone()));
         (pid, model, enabled_count)
     };
-    let mut h_req = LocalHarnessRunRequest {
+
+    // Resolve offline mode from diagnostics manager if initialized.
+    let offline_mode = match state.resolve_diagnostics() {
+        Ok(mgr) => mgr.get_preferences().await.offline_mode,
+        Err(_) => false,
+    };
+
+    // Resolve server URL + in-memory bearer token (never written to disk) for default Space MemoryHub bridge.
+    let server_profile = if let Some(ref sid) = explicit_sid {
+        state
+            .servers
+            .read()
+            .await
+            .iter()
+            .find(|s| s.id == *sid)
+            .cloned()
+    } else {
+        None
+    };
+    let server_url = server_profile.as_ref().map(|s| s.url.clone());
+    let server_pin = server_profile
+        .as_ref()
+        .and_then(|s| s.pinned_cert_spki_sha256.clone());
+    let server_bearer = if let Some(ref sp) = server_profile {
+        get_secret_async(&state.credentials, &format!("server:{}:token", sp.id))
+            .await
+            .ok()
+            .flatten()
+            .map(|z| z.as_str().to_string())
+    } else {
+        None
+    };
+
+    let (resolved_memory_hub, memory_hub_status) = resolve_default_memory_hub_bridge(
+        &req.engine,
+        req.own_memory_mode,
+        req.strict_setting_sources,
+        req.memory_hub_mcp.as_ref(),
+        server_url.as_deref(),
+        server_bearer.as_deref(),
+        req.space_id.as_deref(),
+        req.memory_hub_enabled,
+        offline_mode,
+    );
+
+    // Load trusted network proxy config (internal-only; external caller proxy keys remain blocked!).
+    let proxy_cfg = {
+        let active = get_active_network_proxy_config();
+        if active.enabled || active.updated_at.is_some() {
+            active
+        } else if let Some(ref dir) = state.data_dir {
+            let loaded = load_network_proxy_config(dir);
+            if loaded.enabled {
+                let _ = set_active_network_proxy_config(loaded.clone());
+            }
+            loaded
+        } else {
+            active
+        }
+    };
+    let trusted_proxy_env = build_trusted_proxy_env(&proxy_cfg);
+
+    // Evaluate caller-supplied env against FORBIDDEN_HARNESS_ENV_KEYS so blocked keys are recorded.
+    let extra_scrub: &[&str] = match protocol {
+        LocalHarnessProtocol::ClaudeByok | LocalHarnessProtocol::ZeroClawBuiltin => {
+            &["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_OAUTH_TOKEN"]
+        }
+        _ => &[],
+    };
+    let mut blocked_env = Vec::new();
+    let mut caller_sanitized_env = HashMap::new();
+    for (k, v) in &req.env {
+        if is_forbidden_env_key(k) {
+            blocked_env.push(BlockedEnvEntry {
+                key: k.clone(),
+                reason: "blocked by FORBIDDEN_HARNESS_ENV_KEYS or secret scrub policy".to_string(),
+            });
+            continue;
+        }
+        let up = k.to_ascii_uppercase();
+        if extra_scrub.iter().any(|s| s.eq_ignore_ascii_case(&up)) {
+            blocked_env.push(BlockedEnvEntry {
+                key: k.clone(),
+                reason: "blocked by adapter OAuth/credential scrub policy".to_string(),
+            });
+            continue;
+        }
+        if v.len() > 4096 || v.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            blocked_env.push(BlockedEnvEntry {
+                key: k.clone(),
+                reason: "rejected control characters or value exceeding 4096 bytes".to_string(),
+            });
+            continue;
+        }
+        caller_sanitized_env.insert(k.clone(), v.clone());
+    }
+    blocked_env.sort_by(|a, b| a.key.cmp(&b.key));
+
+    // Build effective spawn env map (matching adapter spawn logic 1:1).
+    let mut effective_env = build_sanitized_env(extra_scrub);
+    apply_sanitized_extra_env(&mut effective_env, &caller_sanitized_env, extra_scrub);
+
+    let isolation =
+        plan_own_memory_isolation(&req.engine, req.own_memory_mode, req.strict_setting_sources);
+    for (k, v) in &isolation.env_overrides {
+        effective_env.insert(k.clone(), v.clone());
+    }
+    effective_env.insert(
+        "FDBASE_PERMISSION_MODE".to_string(),
+        exec_policy.effective_mode().as_str().to_string(),
+    );
+    if exec_policy.is_plan_only() {
+        effective_env.insert("FDBASE_PLAN_MODE".to_string(), "1".to_string());
+    }
+    if let Some(ref effort) = reasoning_effort {
+        effective_env.insert("FDBASE_REASONING_EFFORT".to_string(), effort.clone());
+    }
+    for (k, v) in &trusted_proxy_env {
+        effective_env.insert(k.clone(), v.clone());
+    }
+
+    // Build caller env passed to LocalHarnessRunRequest; for ZeroClaw in-process MemoryHub,
+    // also supply Space binding keys strictly in-memory so `SpaceMemoryConfig::resolve` connects.
+    let mut req_env = caller_sanitized_env.clone();
+    if protocol == LocalHarnessProtocol::ZeroClawBuiltin
+        && let Some(ref mem_cfg) = resolved_memory_hub
+    {
+        if let Some(ref url) = server_url {
+            req_env
+                .entry("FDBASE_SERVER_URL".to_string())
+                .or_insert_with(|| url.clone());
+        }
+        if let Some(ref tok) = mem_cfg.bearer_token {
+            req_env
+                .entry("FDBASE_TOKEN".to_string())
+                .or_insert_with(|| tok.clone());
+        }
+        req_env
+            .entry("FDBASE_SPACE_ID".to_string())
+            .or_insert_with(|| mem_cfg.space_id.clone());
+        if let Some(ref pin) = server_pin {
+            req_env
+                .entry("FDBASE_TLS_PIN_SHA256".to_string())
+                .or_insert_with(|| pin.clone());
+        }
+    }
+
+    // Build redacted appliedEnv summary list (deterministic sorted keys).
+    let mut applied_env: Vec<SanitizedEnvEntry> = effective_env
+        .iter()
+        .map(|(k, v)| {
+            let source = if trusted_proxy_env.contains_key(k) {
+                "trusted_proxy"
+            } else if isolation.env_overrides.iter().any(|(ik, _)| ik == k) {
+                "own_memory_isolation"
+            } else if matches!(
+                k.as_str(),
+                "FDBASE_PERMISSION_MODE" | "FDBASE_PLAN_MODE" | "FDBASE_REASONING_EFFORT"
+            ) {
+                "harness_policy"
+            } else if caller_sanitized_env.contains_key(k) {
+                "request"
+            } else {
+                "inherited_sanitized"
+            };
+            let (value_preview, redacted) = format_env_preview(k, v);
+            SanitizedEnvEntry {
+                key: k.clone(),
+                value_preview,
+                redacted,
+                source: source.to_string(),
+            }
+        })
+        .collect();
+    applied_env.sort_by(|a, b| a.key.cmp(&b.key));
+
+    // Summarize mounted MCP servers (caller MCP servers + MemoryHub MCP bridge).
+    let merged_mcps = merge_acp_mcp_servers(&req.mcp_servers, resolved_memory_hub.as_ref());
+    let mcp_summaries: Vec<EffectiveMcpServerSummary> = merged_mcps
+        .iter()
+        .map(|srv| {
+            let transport = srv.server_type.clone().unwrap_or_else(|| {
+                if srv.url.is_some() {
+                    "http".to_string()
+                } else {
+                    "stdio".to_string()
+                }
+            });
+            let is_mem = srv.name == crate::harness::own_memory::MEMORY_HUB_MCP_SERVER_NAME;
+            EffectiveMcpServerSummary {
+                name: srv.name.clone(),
+                transport,
+                tool_count: if is_mem { Some(4) } else { None },
+                source: if is_mem {
+                    "space_memory_hub".to_string()
+                } else {
+                    "request".to_string()
+                },
+            }
+        })
+        .collect();
+    let total_mcp_tools: usize = mcp_summaries.iter().filter_map(|s| s.tool_count).sum();
+
+    let sandbox_backend = {
+        let cwd_path = PathBuf::from(&cwd);
+        let cfg = SandboxConfig::new(roots.clone(), &cwd_path, home_dir_fallback());
+        let probe_bin = if _binary.is_empty() {
+            "zeroclaw"
+        } else {
+            _binary.as_str()
+        };
+        match plan_confined_command(std::path::Path::new(probe_bin), &[], &cfg) {
+            Ok(plan) => format!("{:?}", plan.backend),
+            Err(_) => "InProcessCapStd".to_string(),
+        }
+    };
+
+    let snapshot = EffectiveRuntimeSnapshot {
+        engine: req.engine.clone(),
+        protocol: protocol_label(protocol).to_string(),
+        model: active_model.clone(),
+        reasoning_effort: reasoning_effort.clone(),
+        cwd: cwd.clone(),
+        allowed_roots: roots
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect(),
+        sandbox_backend,
+        permission_mode: exec_policy.effective_mode(),
+        plan_mode: exec_policy.is_plan_only(),
+        applied_env,
+        blocked_env,
+        mcp_servers: mcp_summaries,
+        total_mcp_tools,
+        own_memory_mode: req.own_memory_mode,
+        memory_hub: memory_hub_status,
+        trusted_proxy_active: !trusted_proxy_env.is_empty(),
+        config_epoch: current_runtime_config_epoch(),
+        effect_scopes: default_runtime_effect_scopes(),
+    };
+
+    let h_req = LocalHarnessRunRequest {
         run_id: req.run_id.clone(),
         server_id: explicit_sid.clone(),
         conversation_id: req.conversation_id.clone(),
@@ -3121,18 +3487,68 @@ async fn handle_start_local_run(
         model: active_model.clone(),
         external_session_id: req.external_session_id.clone(),
         args: req.args.clone(),
-        env: req.env.clone(),
+        env: req_env,
         mcp_servers: req.mcp_servers.clone(),
         billing_mode,
         allow_personal_cli_opt_in: req.allow_personal_cli_opt_in,
         timeout_ms: req.timeout_ms,
         own_memory_mode: req.own_memory_mode,
         strict_setting_sources: req.strict_setting_sources,
-        memory_hub_mcp: req.memory_hub_mcp.clone(),
-        reasoning_effort: req.reasoning_effort.clone(),
-        plan_mode: req.plan_mode,
-        permission_mode: req.permission_mode,
+        memory_hub_mcp: resolved_memory_hub,
     };
+
+    let start_options = HarnessStartOptions {
+        trust_store: Some(state.folder_trust.clone()),
+        policy: exec_policy,
+        reasoning_effort,
+        trusted_proxy_env,
+        data_dir: state.data_dir.clone(),
+        offline_mode,
+    };
+
+    Ok(PlannedLocalRun {
+        explicit_sid,
+        roots,
+        cwd,
+        h_req,
+        start_options,
+        snapshot,
+        active_profile_id,
+        active_model,
+        enabled_profile_count,
+    })
+}
+
+async fn handle_inspect_effective_runtime(
+    State(state): State<Arc<IpcAppState>>,
+    Json(req): Json<StartLocalRunRequest>,
+) -> Response {
+    match plan_local_run_runtime(&state, &req).await {
+        Ok(planned) => Json(planned.snapshot).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+async fn handle_start_local_run(
+    State(state): State<Arc<IpcAppState>>,
+    Json(req): Json<StartLocalRunRequest>,
+) -> Response {
+    const MAX_AUTO_FALLBACK_HOPS: u32 = 2;
+
+    let planned = match plan_local_run_runtime(&state, &req).await {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+    let explicit_sid = planned.explicit_sid;
+    let roots = planned.roots;
+    let cwd = planned.cwd;
+    let mut h_req = planned.h_req;
+    let start_options = planned.start_options;
+    let runtime_snapshot = planned.snapshot;
+    let mut active_profile_id = planned.active_profile_id;
+    let mut active_model = planned.active_model;
+    let enabled_profile_count = planned.enabled_profile_count;
+
     {
         let active = state.active_runs.lock().await;
         if active.contains_key(&h_req.run_id) {
@@ -3145,6 +3561,58 @@ async fn handle_start_local_run(
                 .into_response();
         }
     }
+
+    // Optional agent-shim detached keepalive registration for external CLI runs (`ZC-28`).
+    let mut shim_session_id: Option<String> = None;
+    #[cfg(unix)]
+    if req.keepalive_via_shim
+        && !h_req.engine.eq_ignore_ascii_case("zeroclaw")
+        && let Ok((_proto, binary_name)) = resolve_engine_protocol_and_binary_owned(&h_req.engine)
+        && let Ok(resolved_cwd) = resolve_sandboxed_cwd(&cwd, &roots)
+        && let Some(binary_path) = resolve_binary_in_path(&binary_name)
+    {
+        let sid = format!("shim-{}", uuid::Uuid::new_v4().simple());
+        let sock_path = resolve_agent_shim_socket_path(state.data_dir.as_deref(), &sid);
+        let spool_path = state
+            .data_dir
+            .as_ref()
+            .map(|d| d.join("shims").join(format!("{sid}.jsonl")));
+        let mut env_btree: BTreeMap<String, String> =
+            build_sanitized_env(&[]).into_iter().collect();
+        for (k, v) in &h_req.env {
+            if !is_forbidden_env_key(k) {
+                env_btree.insert(k.clone(), v.clone());
+            }
+        }
+        for (k, v) in &start_options.trusted_proxy_env {
+            env_btree.insert(k.clone(), v.clone());
+        }
+        let mut cfg = ShimSpawnConfig::new(
+            binary_path.to_string_lossy().to_string(),
+            h_req.args.clone(),
+            sock_path,
+        );
+        cfg.session_id = sid.clone();
+        cfg.cwd = Some(resolved_cwd);
+        cfg.env = env_btree;
+        cfg.spool_path = spool_path;
+        match AgentShimHost::spawn(cfg).await {
+            Ok(host) => {
+                let host = Arc::new(host);
+                let info = host.info();
+                let _ = state.shim_registry.register(host);
+                shim_session_id = Some(info.session_id);
+            }
+            Err(err) => {
+                warn!(
+                    run_id = %h_req.run_id,
+                    error = %err,
+                    "keepaliveViaShim spawn failed; continuing with standard harness session"
+                );
+            }
+        }
+    }
+
     let mut handoff_ctx = HandoffContext {
         thread_id: req
             .conversation_id
@@ -3163,37 +3631,15 @@ async fn handle_start_local_run(
     };
     let can_auto_fallback =
         req.enable_fallback || (enabled_profile_count >= 2 && active_profile_id.is_some());
-    let trust_level = state
-        .folder_trust
-        .check_access(std::path::Path::new(&cwd), FolderTrustLevel::ReadOnly)
-        .ok()
-        .map(|e| e.trust_level);
-    let frozen_snapshot = crate::harness::runtime_inspector::snapshot_from_run_request(
-        &h_req,
-        trust_level,
-        state.current_config_epoch(),
-    );
-    if let Ok(snap_val) = serde_json::to_value(&frozen_snapshot) {
-        state.emit_event(
-            "local_run_runtime_snapshot",
-            serde_json::json!({
-                "runId": h_req.run_id,
-                "keepaliveViaShim": req.keepalive_via_shim,
-                "snapshot": snap_val,
-            }),
-        );
-    }
-    let permission_rules = state.permission_rules_store();
     let mut hop: u32 = 0;
     let mut pending_fallback_notices: Vec<serde_json::Value> = Vec::new();
     let (session, ev_rx) = loop {
         let (ev_tx, ev_rx) = mpsc::channel(128);
-        match crate::harness::start_harness_session_with_context(
+        match start_harness_session_with_options(
             h_req.clone(),
             &roots,
-            Some(state.folder_trust.clone()),
-            permission_rules.clone(),
             ev_tx,
+            start_options.clone(),
         )
         .await
         {
@@ -3267,6 +3713,7 @@ async fn handle_start_local_run(
     let run_id = session.run_id.clone();
     let engine = session.engine.clone();
     let session = Arc::new(session);
+    let cwd_path = std::fs::canonicalize(&cwd).unwrap_or_else(|_| PathBuf::from(&cwd));
     {
         let mut active = state.active_runs.lock().await;
         if active.contains_key(&run_id) {
@@ -3285,13 +3732,26 @@ async fn handle_start_local_run(
             ActiveLocalRun {
                 session: session.clone(),
                 server_id: explicit_sid.clone(),
-                cwd: PathBuf::from(&cwd),
             },
         );
+        record_active_run_cwd(&run_id, cwd_path);
     }
+    // Emit frozen effective runtime snapshot event for live inspector UI (`ZC-32`).
+    state.emit_event(
+        "local_run_runtime_snapshot",
+        serde_json::json!({
+            "runId": run_id,
+            "serverId": explicit_sid,
+            "conversationId": h_req.conversation_id,
+            "shimSessionId": shim_session_id,
+            "snapshot": runtime_snapshot,
+        }),
+    );
+
     let runtime_fallback_ctx = can_auto_fallback.then_some(RuntimeFallbackContext {
         base_request: h_req,
         roots,
+        start_options,
         handoff_ctx,
         hop,
         max_hops: MAX_AUTO_FALLBACK_HOPS,
@@ -3325,9 +3785,26 @@ async fn handle_start_local_run(
             "profileId": active_profile_id,
             "cwd": cwd,
             "started": true,
+            "configEpoch": runtime_snapshot.config_epoch,
+            "shimKeepaliveActive": shim_session_id.is_some(),
+            "shimSessionId": shim_session_id,
+            "effectiveRuntime": runtime_snapshot,
         })),
     )
         .into_response()
+}
+
+#[cfg(unix)]
+fn resolve_agent_shim_socket_path(data_dir: Option<&std::path::Path>, sid: &str) -> PathBuf {
+    if let Some(dir) = data_dir {
+        let preferred = dir.join("shims").join(format!("{sid}.sock"));
+        if preferred.as_os_str().len() < 96 {
+            return preferred;
+        }
+    }
+    let uid = unsafe { libc::geteuid() };
+    let short = &sid[..sid.len().min(20)];
+    PathBuf::from(format!("/tmp/fdbase-shim-{uid}/{short}.sock"))
 }
 
 fn canonical_usage_provider(engine: &str) -> String {
@@ -3349,6 +3826,7 @@ fn usage_has_nonzero_tokens(usage: &LocalHarnessUsage) -> bool {
 struct RuntimeFallbackContext {
     base_request: LocalHarnessRunRequest,
     roots: Vec<PathBuf>,
+    start_options: HarnessStartOptions,
     handoff_ctx: HandoffContext,
     hop: u32,
     max_hops: u32,
@@ -3608,12 +4086,11 @@ async fn pump_local_run_events_with_fallback(
                 next_req.model = next_profile.model.clone();
                 next_req.prompt = handoff_prompt;
                 let (next_tx, next_rx) = mpsc::channel(128);
-                if let Ok(next_session) = crate::harness::start_harness_session_with_context(
+                if let Ok(next_session) = start_harness_session_with_options(
                     next_req.clone(),
                     &fb.roots,
-                    Some(state.folder_trust.clone()),
-                    state.permission_rules_store(),
                     next_tx,
+                    fb.start_options.clone(),
                 )
                 .await
                 {
@@ -3628,9 +4105,9 @@ async fn pump_local_run_events_with_fallback(
                             ActiveLocalRun {
                                 session: next_session,
                                 server_id: server_id.clone(),
-                                cwd: PathBuf::from(&next_req.cwd),
                             },
                         );
+                        record_active_run_cwd(&run_id, PathBuf::from(&next_req.cwd));
                     }
                     // Emit `local_run_fallback` ONLY after the new engine session is ready.
                     state.emit_event(
@@ -3684,6 +4161,7 @@ async fn pump_local_run_events_with_fallback(
             .is_some_and(|cur| Arc::ptr_eq(&cur.session, &sess_ev))
         {
             active.remove(&run_id);
+            remove_active_run_cwd(&run_id);
         }
     }
 }
@@ -3751,6 +4229,7 @@ async fn handle_cancel_local_run(
         }
     };
     if let Some(entry) = entry {
+        remove_active_run_cwd(&run_id);
         let reason = req
             .and_then(|r| r.reason)
             .unwrap_or_else(|| "cancelled".to_string());
@@ -3776,18 +4255,30 @@ async fn handle_respond_local_permission(
     if run_owner_mismatch(entry.server_id.as_deref(), req.server_id.as_deref()) {
         return run_owner_mismatch_response(&run_id);
     }
-    let (behavior, scope) = match req.decision.as_str() {
-        "allow_workspace" => ("allow", Some("workspace".to_string())),
-        "allow_always" => ("allow", Some("session".to_string())),
-        "allow" | "allow_once" | "approve_once" => ("allow", Some("once".to_string())),
-        _ => ("deny", None),
+    let (behavior, scope, option_id) = match req.decision.as_str() {
+        "allow_workspace" => (
+            "allow",
+            Some("workspace".to_string()),
+            Some("allow_workspace".to_string()),
+        ),
+        "allow_always" | "allow_session" => (
+            "allow",
+            Some("session".to_string()),
+            Some("allow_session".to_string()),
+        ),
+        "allow" | "allow_once" | "approve_once" => (
+            "allow",
+            Some("once".to_string()),
+            Some("allow_once".to_string()),
+        ),
+        _ => ("deny", None, Some("deny".to_string())),
     };
     let resolved = entry
         .session
         .respond_permission(PermissionDecision {
             request_id: req.request_id,
             behavior: behavior.to_string(),
-            option_id: None,
+            option_id,
             scope,
             reason: req.reason,
             updated_input: None,
@@ -5032,6 +5523,10 @@ struct TrustFolderCheckRequest {
     required_level: Option<FolderTrustLevel>,
 }
 
+fn default_true_ipc() -> bool {
+    true
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WorktreeCreateRequest {
@@ -5041,6 +5536,8 @@ struct WorktreeCreateRequest {
     base_ref: Option<String>,
     #[serde(default, alias = "carry_changes")]
     carry_changes: bool,
+    #[serde(default = "default_true_ipc", alias = "apply_worktree_include")]
+    apply_worktree_include: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -5065,6 +5562,44 @@ struct WorktreeCleanupRequest {
     force: bool,
     #[serde(default)]
     delete_branch: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorktreeOrphanCleanupRequest {
+    repo_root: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HarnessDiagnosticsQuery {
+    #[serde(default, alias = "force_refresh")]
+    force_refresh: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionRulesQuery {
+    #[serde(default, alias = "workspace_path")]
+    workspace_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddPermissionRuleRequest {
+    #[serde(alias = "workspace_path")]
+    workspace_path: String,
+    kind: PermissionRuleKind,
+    pattern: String,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackgroundShellTailQuery {
+    #[serde(default, alias = "max_bytes")]
+    max_bytes: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -5187,12 +5722,17 @@ async fn handle_harness_registry(State(state): State<Arc<IpcAppState>>) -> Respo
         Ok((agents, acp_agents)) => {
             let installed_count = agents.iter().filter(|a| a.available).count();
             let total_count = agents.len();
+            let own_memory_descriptors: Vec<_> = agents
+                .iter()
+                .map(|a| describe_harness_own_memory(&a.id))
+                .collect();
             Json(serde_json::json!({
                 "updatedAt": Utc::now().to_rfc3339(),
                 "source": "edge-registry",
                 "l1Engines": ["zeroclaw", "claude", "codex", "pi"],
                 "acpAgents": acp_agents,
                 "agents": agents,
+                "ownMemoryDescriptors": own_memory_descriptors,
                 "installedCount": installed_count,
                 "totalCount": total_count,
             }))
@@ -5203,6 +5743,192 @@ async fn handle_harness_registry(State(state): State<Arc<IpcAppState>>) -> Respo
             Json(serde_json::json!({ "error": format!("failed to discover harness registry: {err}") })),
         )
             .into_response(),
+    }
+}
+
+async fn handle_harness_diagnostics(Query(query): Query<HarnessDiagnosticsQuery>) -> Response {
+    let diagnostics = discover_cli_diagnostics(query.force_refresh).await;
+    let own_memory_descriptors: Vec<_> = diagnostics
+        .iter()
+        .map(|d| describe_harness_own_memory(&d.id))
+        .collect();
+    Json(serde_json::json!({
+        "updatedAt": Utc::now().to_rfc3339(),
+        "diagnostics": diagnostics,
+        "ownMemoryDescriptors": own_memory_descriptors,
+    }))
+    .into_response()
+}
+
+async fn handle_get_network_proxy(State(state): State<Arc<IpcAppState>>) -> Response {
+    let cfg = {
+        let active = get_active_network_proxy_config();
+        if active.enabled || active.updated_at.is_some() {
+            active
+        } else if let Some(ref dir) = state.data_dir {
+            let loaded = load_network_proxy_config(dir);
+            if loaded.enabled {
+                let _ = set_active_network_proxy_config(loaded.clone());
+            }
+            loaded
+        } else {
+            active
+        }
+    };
+    Json(serde_json::json!({
+        "config": cfg,
+        "configEpoch": current_runtime_config_epoch(),
+        "effectScope": ConfigEffectScope::ReconnectRequired,
+    }))
+    .into_response()
+}
+
+async fn handle_set_network_proxy(
+    State(state): State<Arc<IpcAppState>>,
+    Json(req): Json<TrustedNetworkProxyConfig>,
+) -> Response {
+    let saved = match state.data_dir.clone() {
+        Some(dir) => {
+            match tokio::task::spawn_blocking(move || save_network_proxy_config(&dir, req)).await {
+                Ok(res) => res,
+                Err(err) => {
+                    return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": format!("network proxy save task failed: {err}") })),
+                )
+                    .into_response();
+                }
+            }
+        }
+        None => set_active_network_proxy_config(req),
+    };
+    match saved {
+        Ok(cfg) => {
+            let epoch = bump_runtime_config_epoch();
+            state.emit_event(
+                "runtime_config_changed",
+                serde_json::json!({
+                    "configEpoch": epoch,
+                    "effectScope": ConfigEffectScope::ReconnectRequired,
+                    "reason": "network_proxy_updated",
+                    "changedKeys": ["networkProxy", "customCaPath"],
+                }),
+            );
+            Json(serde_json::json!({
+                "config": cfg,
+                "configEpoch": epoch,
+                "effectScope": ConfigEffectScope::ReconnectRequired,
+            }))
+            .into_response()
+        }
+        Err(err) => phase1_edge_error_response(err),
+    }
+}
+
+async fn handle_discovery_import_probe(body: bytes::Bytes) -> Response {
+    let req: LocalImportDryRunRequest = if body.is_empty() {
+        LocalImportDryRunRequest::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(v) => v,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": format!("invalid import probe JSON: {e}") })),
+                )
+                    .into_response();
+            }
+        }
+    };
+    let result = probe_local_import_candidates(&req).await;
+    Json(result).into_response()
+}
+
+async fn handle_background_shells_list() -> Response {
+    Json(serde_json::json!({ "tasks": list_background_shells() })).into_response()
+}
+
+async fn handle_background_shell_tail(
+    AxumPath(task_id): AxumPath<String>,
+    Query(query): Query<BackgroundShellTailQuery>,
+) -> Response {
+    match tokio::task::spawn_blocking(move || read_background_shell_tail(&task_id, query.max_bytes))
+        .await
+    {
+        Ok(Ok(tail)) => Json(tail).into_response(),
+        Ok(Err(err)) => {
+            let status = if matches!(
+                &err,
+                EdgeError::Harness {
+                    code: "TASK_NOT_FOUND",
+                    ..
+                }
+            ) {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (
+                status,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response()
+        }
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("tail read task failed: {err}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_background_shell_cancel(AxumPath(task_id): AxumPath<String>) -> Response {
+    match cancel_background_shell(&task_id).await {
+        Ok(cancelled) => {
+            Json(serde_json::json!({ "ok": true, "cancelled": cancelled })).into_response()
+        }
+        Err(err) => phase1_edge_error_response(err),
+    }
+}
+
+async fn handle_list_permission_rules(
+    State(state): State<Arc<IpcAppState>>,
+    Query(query): Query<PermissionRulesQuery>,
+) -> Response {
+    let filter_path = query
+        .workspace_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let rules = state
+        .folder_trust
+        .list_permission_rules(filter_path.as_deref());
+    Json(serde_json::json!({ "rules": rules })).into_response()
+}
+
+async fn handle_add_permission_rule(
+    State(state): State<Arc<IpcAppState>>,
+    Json(req): Json<AddPermissionRuleRequest>,
+) -> Response {
+    match state.folder_trust.add_permission_rule(
+        std::path::Path::new(&req.workspace_path),
+        req.kind,
+        &req.pattern,
+        req.note,
+    ) {
+        Ok(rule) => (StatusCode::CREATED, Json(rule)).into_response(),
+        Err(err) => phase1_edge_error_response(err),
+    }
+}
+
+async fn handle_remove_permission_rule(
+    State(state): State<Arc<IpcAppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match state.folder_trust.remove_permission_rule(&id) {
+        Ok(removed) => Json(serde_json::json!({ "removed": removed })).into_response(),
+        Err(err) => phase1_edge_error_response(err),
     }
 }
 
@@ -5278,10 +6004,7 @@ async fn handle_grant_trusted_folder(
         req.label,
         req.granted_by.unwrap_or_else(|| "ipc".to_string()),
     ) {
-        Ok(entry) => {
-            state.emit_runtime_config_changed("folder_trust");
-            (StatusCode::CREATED, Json(entry)).into_response()
-        }
+        Ok(entry) => (StatusCode::CREATED, Json(entry)).into_response(),
         Err(err) => phase1_edge_error_response(err),
     }
 }
@@ -5291,12 +6014,7 @@ async fn handle_revoke_trusted_folder(
     Json(req): Json<TrustFolderRevokeRequest>,
 ) -> Response {
     match state.folder_trust.revoke(std::path::Path::new(&req.path)) {
-        Ok(revoked) => {
-            if revoked {
-                state.emit_runtime_config_changed("folder_trust");
-            }
-            Json(serde_json::json!({ "revoked": revoked })).into_response()
-        }
+        Ok(revoked) => Json(serde_json::json!({ "revoked": revoked })).into_response(),
         Err(err) => phase1_edge_error_response(err),
     }
 }
@@ -5334,19 +6052,20 @@ async fn handle_worktree_create(
         return phase1_edge_error_response(err);
     }
     let allowed_roots = state.task_executor.get_allowed_roots().await;
-    let opts = crate::worktree::WorktreeCreateOptions {
+    let opts = WorktreeCreateOptions {
+        base_ref: req.base_ref,
         carry_changes: req.carry_changes,
+        apply_worktree_include: req.apply_worktree_include,
     };
     match WorktreeManager::create_thread_with_options(
         std::path::Path::new(&req.repo_root),
         &req.thread_id,
-        req.base_ref.as_deref(),
         opts,
         &allowed_roots,
     )
     .await
     {
-        Ok(info) => (StatusCode::CREATED, Json(info)).into_response(),
+        Ok(outcome) => (StatusCode::CREATED, Json(outcome)).into_response(),
         Err(err) => phase1_edge_error_response(err),
     }
 }
@@ -5360,6 +6079,19 @@ async fn handle_worktree_list(
         .await
     {
         Ok(worktrees) => Json(serde_json::json!({ "worktrees": worktrees })).into_response(),
+        Err(err) => phase1_edge_error_response(err),
+    }
+}
+
+async fn handle_worktree_audit(
+    State(state): State<Arc<IpcAppState>>,
+    Query(query): Query<WorktreeListQuery>,
+) -> Response {
+    let allowed_roots = state.task_executor.get_allowed_roots().await;
+    match WorktreeManager::audit_worktrees(std::path::Path::new(&query.repo_root), &allowed_roots)
+        .await
+    {
+        Ok(report) => Json(report).into_response(),
         Err(err) => phase1_edge_error_response(err),
     }
 }
@@ -5381,40 +6113,56 @@ async fn handle_worktree_diff(
     }
 }
 
-async fn build_worktree_removal_gate(state: &IpcAppState) -> crate::worktree::WorktreeRemovalGate {
-    let active_run_cwds: Vec<PathBuf> = state
-        .active_runs
-        .lock()
-        .await
-        .values()
-        .map(|r| r.cwd.clone())
-        .collect();
-    let active_pty_cwds: Vec<PathBuf> = state
-        .pty_manager
-        .list_sessions()
-        .into_iter()
-        .filter(|s| s.alive)
-        .map(|s| s.cwd)
-        .collect();
-    crate::worktree::WorktreeRemovalGate {
-        active_run_cwds,
-        active_pty_cwds,
-    }
-}
-
 async fn handle_worktree_cleanup(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<WorktreeCleanupRequest>,
 ) -> Response {
     let allowed_roots = state.task_executor.get_allowed_roots().await;
-    let gate = build_worktree_removal_gate(&state).await;
-    match WorktreeManager::cleanup_thread_with_gate(
+
+    // WorktreeRemovalGate: block removal while any active local run or PTY holds the worktree (`ZC-24`).
+    let target_wt = PathBuf::from(&req.repo_root)
+        .join(WORKTREES_DIR_NAME)
+        .join(&req.thread_id);
+    let active_runs: Vec<(String, PathBuf)> = state
+        .active_runs
+        .lock()
+        .await
+        .keys()
+        .filter_map(|rid| lookup_active_run_cwd(rid).map(|cwd| (rid.clone(), cwd)))
+        .collect();
+    let active_ptys: Vec<(String, PathBuf, Option<String>, bool)> = state
+        .pty_manager
+        .list_sessions()
+        .into_iter()
+        .map(|p| (p.session_id, p.cwd, p.worktree_id, p.alive))
+        .collect();
+    if let Err(occ) =
+        WorktreeRemovalGate::check(&target_wt, &req.thread_id, &active_runs, &active_ptys)
+    {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "code": "WORKTREE_IN_USE",
+                "error": format!(
+                    "cannot remove worktree '{}': occupied by {} active run(s) and {} active PTY session(s)",
+                    req.thread_id,
+                    occ.active_run_ids.len(),
+                    occ.active_pty_ids.len()
+                ),
+                "activeRunIds": occ.active_run_ids,
+                "activePtyIds": occ.active_pty_ids,
+                "worktreePath": occ.worktree_path,
+            })),
+        )
+            .into_response();
+    }
+
+    match WorktreeManager::cleanup_thread(
         std::path::Path::new(&req.repo_root),
         &req.thread_id,
         req.force,
         req.delete_branch,
         &allowed_roots,
-        Some(&gate),
     )
     .await
     {
@@ -5423,151 +6171,39 @@ async fn handle_worktree_cleanup(
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WorktreeRepoRequest {
-    repo_root: String,
-}
-
-async fn handle_worktree_scan(
+async fn handle_worktree_cleanup_orphans(
     State(state): State<Arc<IpcAppState>>,
-    Json(req): Json<WorktreeRepoRequest>,
+    Json(req): Json<WorktreeOrphanCleanupRequest>,
 ) -> Response {
+    if let Err(err) = state.folder_trust.check_access(
+        std::path::Path::new(&req.repo_root),
+        FolderTrustLevel::Standard,
+    ) {
+        return phase1_edge_error_response(err);
+    }
     let allowed_roots = state.task_executor.get_allowed_roots().await;
-    let gate = build_worktree_removal_gate(&state).await;
-    match WorktreeManager::scan_worktrees_health(
+    let mut occupied_paths: Vec<PathBuf> = state
+        .active_runs
+        .lock()
+        .await
+        .keys()
+        .filter_map(|rid| lookup_active_run_cwd(rid))
+        .collect();
+    for pty in state.pty_manager.list_sessions() {
+        if pty.alive {
+            occupied_paths.push(pty.cwd);
+        }
+    }
+    match WorktreeManager::cleanup_orphans(
         std::path::Path::new(&req.repo_root),
         &allowed_roots,
-        Some(&gate),
+        &occupied_paths,
     )
     .await
     {
-        Ok(report) => Json(report).into_response(),
+        Ok(summary) => Json(summary).into_response(),
         Err(err) => phase1_edge_error_response(err),
     }
-}
-
-async fn handle_worktree_prune_orphans(
-    State(state): State<Arc<IpcAppState>>,
-    Json(req): Json<WorktreeRepoRequest>,
-) -> Response {
-    let allowed_roots = state.task_executor.get_allowed_roots().await;
-    let gate = build_worktree_removal_gate(&state).await;
-    match WorktreeManager::prune_orphan_worktrees(
-        std::path::Path::new(&req.repo_root),
-        &allowed_roots,
-        Some(&gate),
-    )
-    .await
-    {
-        Ok(res) => Json(res).into_response(),
-        Err(err) => phase1_edge_error_response(err),
-    }
-}
-
-async fn handle_list_permission_rules(State(state): State<Arc<IpcAppState>>) -> Response {
-    let rules = state
-        .permission_rules_store()
-        .map(|s| s.list(None))
-        .unwrap_or_default();
-    Json(serde_json::json!({ "rules": rules })).into_response()
-}
-
-async fn handle_add_permission_rule(
-    State(state): State<Arc<IpcAppState>>,
-    Json(req): Json<crate::permission_rules::AddPermissionRuleRequest>,
-) -> Response {
-    let Some(store) = state.permission_rules_store() else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "permission rules store unavailable" })),
-        )
-            .into_response();
-    };
-    match store.add(req) {
-        Ok(rule) => {
-            state.emit_runtime_config_changed("permission_rules");
-            (StatusCode::CREATED, Json(rule)).into_response()
-        }
-        Err(err) => phase1_edge_error_response(err),
-    }
-}
-
-async fn handle_revoke_permission_rule(
-    State(state): State<Arc<IpcAppState>>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    let Some(store) = state.permission_rules_store() else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "permission rules store unavailable" })),
-        )
-            .into_response();
-    };
-    match store.revoke(&id) {
-        Ok(revoked) => {
-            if revoked {
-                state.emit_runtime_config_changed("permission_rules");
-            }
-            Json(serde_json::json!({ "revoked": revoked })).into_response()
-        }
-        Err(err) => phase1_edge_error_response(err),
-    }
-}
-
-async fn handle_get_network_proxy() -> Response {
-    let cfg = crate::network_proxy::active_network_proxy_config();
-    Json(cfg.redacted()).into_response()
-}
-
-async fn handle_put_network_proxy(
-    State(state): State<Arc<IpcAppState>>,
-    Json(cfg): Json<crate::network_proxy::NetworkProxyConfig>,
-) -> Response {
-    if let Err(err) = cfg.validate() {
-        return phase1_edge_error_response(err);
-    }
-    if let Some(ref dir) = state.data_dir
-        && let Err(err) = crate::network_proxy::save_network_proxy_config(dir, cfg.clone())
-    {
-        return phase1_edge_error_response(err);
-    }
-    crate::network_proxy::set_active_network_proxy_config(cfg.clone());
-    crate::tls::invalidate_http_client_cache();
-    let epoch = state.emit_runtime_config_changed("network_proxy");
-    Json(serde_json::json!({
-        "config": cfg.redacted(),
-        "configEpoch": epoch,
-    }))
-    .into_response()
-}
-
-async fn handle_inspect_effective_runtime(
-    State(state): State<Arc<IpcAppState>>,
-    Json(req): Json<crate::harness::runtime_inspector::InspectEffectiveRuntimeRequest>,
-) -> Response {
-    let trust_level = req
-        .cwd
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .and_then(|p| {
-            state
-                .folder_trust
-                .check_access(std::path::Path::new(p), FolderTrustLevel::ReadOnly)
-                .ok()
-        })
-        .map(|e| e.trust_level);
-    let snap = crate::harness::runtime_inspector::inspect_effective_runtime(
-        &req,
-        trust_level,
-        state.current_config_epoch(),
-    );
-    Json(snap).into_response()
-}
-
-async fn handle_scan_import_candidates() -> Response {
-    let res = crate::discovery::scan_local_import_candidates().await;
-    Json(res).into_response()
 }
 
 async fn handle_pty_spawn(
@@ -7000,5 +7636,251 @@ mod tests {
         );
         assert!(raw_q.contains("id: 3\n"), "missing id: 3 in {raw_q}");
         assert!(raw_q.contains("id: 4\n"), "missing id: 4 in {raw_q}");
+    }
+
+    #[tokio::test]
+    async fn inspect_effective_runtime_permission_rules_proxy_epoch_and_l1_zeroclaw() {
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("workspace");
+        std::fs::create_dir_all(&ws).unwrap();
+        let token = "b".repeat(64);
+        let (events_tx, _rx) = broadcast::channel(64);
+        let trust = Arc::new(
+            FolderTrustStore::open_with_context(dir.path(), None, dir.path().join("edge-internal"))
+                .unwrap(),
+        );
+        trust
+            .grant(&ws, FolderTrustLevel::Standard, Some("ws".into()), "test")
+            .unwrap();
+        let creds = Arc::new(EncryptedFileCredentialStore::open_in_dir(dir.path()).unwrap());
+        creds
+            .set_secret("server:local:token", "loopback-jwt-secret-9999")
+            .unwrap();
+        let exec = LocalTaskExecutor::new(&[], 2, None).unwrap();
+        let watch = WatchFolderManager::open(dir.path(), Arc::new(NoopUploader)).unwrap();
+
+        let state = Arc::new(IpcAppState {
+            data_dir: Some(dir.path().to_path_buf()),
+            file_cache_dir: None,
+            ipc_token: Zeroizing::new(token.clone()),
+            app_version: "0.3.0-test".to_string(),
+            shutdown: ShutdownController::default(),
+            credentials: creds,
+            task_executor: exec,
+            watch_manager: watch,
+            diagnostics: DiagnosticsManager::open(dir.path().to_path_buf(), "0.3.0-test").ok(),
+            compute_node: RwLock::new(None),
+            compute_node_cancel: Mutex::new(None),
+            local_capabilities: RwLock::new(LocalCapabilities {
+                local_files: true,
+                browser_automation: false,
+                local_cli_agents: true,
+                local_model_bridge: true,
+            }),
+            server_policies: RwLock::new(HashMap::from([(
+                "local".to_string(),
+                PersistedServerPolicy {
+                    local_capabilities: LocalCapabilities {
+                        local_files: true,
+                        browser_automation: false,
+                        local_cli_agents: true,
+                        local_model_bridge: true,
+                    },
+                    allowed_roots: vec![ws.to_string_lossy().to_string()],
+                    compute_enabled: false,
+                },
+            )])),
+            server_compute_nodes: RwLock::new(HashMap::new()),
+            node_bindings: RwLock::new(HashMap::new()),
+            servers: Arc::new(RwLock::new(vec![ServerProfile {
+                id: "local".into(),
+                name: "Local".into(),
+                url: "http://127.0.0.1:8787".into(),
+                pinned_cert_spki_sha256: None,
+                has_token: true,
+                created_at: Utc::now().to_rfc3339(),
+            }])),
+            active_runs: Mutex::new(HashMap::new()),
+            quick_ask: QuickAskManager::new(Some(dir.path().to_path_buf())),
+            folder_trust: trust,
+            pty_manager: Arc::new(PtyManager::new()),
+            shim_registry: Arc::new(ShimRegistry::new()),
+            fallback_router: Arc::new(RwLock::new(
+                FallbackRouter::open(dir.path(), Vec::new(), FallbackPolicy::default()).unwrap(),
+            )),
+            usage_ledger: Arc::new(UsageLedger::new(dir.path())),
+            usage_collector: Arc::new(UsageLimitsCollector::new(dir.path())),
+            ssh_nodes: Arc::new(SshNodeRegistry::open(dir.path()).unwrap()),
+            events_tx,
+            event_replay: Arc::new(EdgeEventReplayRing::default()),
+        });
+        let app = build_ipc_router(state.clone(), None);
+
+        // 1. l1Engines includes "zeroclaw"
+        let reg_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/v1/harness/registry")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reg_resp.status(), StatusCode::OK);
+        let reg_json: serde_json::Value =
+            serde_json::from_slice(&reg_resp.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        let l1 = reg_json["l1Engines"].as_array().unwrap();
+        assert!(l1.iter().any(|v| v.as_str() == Some("zeroclaw")));
+        assert!(reg_json["ownMemoryDescriptors"].is_array());
+
+        // 2. inspect-runtime surfaces redacted env, blocked FORBIDDEN keys, MemoryHub bridge, Plan mode
+        let inspect_body = serde_json::json!({
+            "serverId": "local",
+            "engine": "zeroclaw",
+            "cwd": ws.to_string_lossy(),
+            "spaceId": "space-abc",
+            "reasoningEffort": "high",
+            "permissionMode": "plan",
+            "env": {
+                "SAFE_CUSTOM": "hello",
+                "OPENAI_API_KEY": "sk-proj-secret1234567890",
+                "LD_PRELOAD": "/tmp/evil.so",
+                "HTTP_PROXY": "http://evil.proxy:8080"
+            },
+            "mcpServers": [
+                { "name": "github", "type": "http", "url": "https://mcp.example.com" }
+            ]
+        });
+        let insp_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/v1/harness/inspect-runtime")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .header("Content-Type", "application/json")
+                    .body(axum::body::Body::from(inspect_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(insp_resp.status(), StatusCode::OK);
+        let snap: serde_json::Value =
+            serde_json::from_slice(&insp_resp.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(snap["permissionMode"], "plan");
+        assert_eq!(snap["planMode"], true);
+        assert_eq!(snap["reasoningEffort"], "high");
+        assert_eq!(snap["memoryHub"]["state"], "active");
+        assert_eq!(snap["memoryHub"]["spaceId"], "space-abc");
+
+        let blocked = snap["blockedEnv"].as_array().unwrap();
+        assert!(blocked.iter().any(|e| e["key"] == "LD_PRELOAD"));
+        assert!(blocked.iter().any(|e| e["key"] == "HTTP_PROXY"));
+
+        let applied = snap["appliedEnv"].as_array().unwrap();
+        let api_key_entry = applied
+            .iter()
+            .find(|e| e["key"] == "OPENAI_API_KEY")
+            .unwrap();
+        assert_eq!(api_key_entry["redacted"], true);
+        assert!(
+            !api_key_entry["valuePreview"]
+                .as_str()
+                .unwrap()
+                .contains("secret1234567890")
+        );
+
+        let mcps = snap["mcpServers"].as_array().unwrap();
+        assert!(mcps.iter().any(|m| m["name"] == "github"));
+        assert!(mcps.iter().any(|m| m["name"] == "fdbase-memory"));
+        assert_eq!(snap["effectScopes"]["permissionMode"], "immediate");
+        assert_eq!(snap["effectScopes"]["model"], "next_turn");
+        assert_eq!(snap["effectScopes"]["networkProxy"], "reconnect_required");
+
+        let epoch_before = snap["configEpoch"].as_u64().unwrap();
+
+        // 3. Updating trusted network proxy bumps configEpoch and activates trustedProxyActive
+        let proxy_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("PUT")
+                    .uri("/v1/network/proxy")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .header("Content-Type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::json!({
+                            "enabled": true,
+                            "httpProxy": "http://127.0.0.1:8888",
+                            "noProxy": "localhost,127.0.0.1"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(proxy_resp.status(), StatusCode::OK);
+        let proxy_json: serde_json::Value =
+            serde_json::from_slice(&proxy_resp.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert!(proxy_json["configEpoch"].as_u64().unwrap() > epoch_before);
+        assert_eq!(proxy_json["effectScope"], "reconnect_required");
+
+        // Cleanup global active proxy state so other tests remain clean
+        let _ = set_active_network_proxy_config(TrustedNetworkProxyConfig::default());
+
+        // 4. Permission rules IPC CRUD
+        let add_rule_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/v1/trust/permission-rules")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .header("Content-Type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::json!({
+                            "workspacePath": ws.to_string_lossy(),
+                            "kind": "shell_prefix",
+                            "pattern": "cargo test"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(add_rule_resp.status(), StatusCode::CREATED);
+        let rule_json: serde_json::Value = serde_json::from_slice(
+            &add_rule_resp
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes(),
+        )
+        .unwrap();
+        let rule_id = rule_json["id"].as_str().unwrap().to_string();
+
+        let del_rule_resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/v1/trust/permission-rules/{rule_id}"))
+                    .header("Authorization", format!("Bearer {token}"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_rule_resp.status(), StatusCode::OK);
     }
 }

@@ -65,7 +65,7 @@ pub struct McpDiscoveredTool {
     pub read_only: bool,
 }
 
-/// Per-tool invocation telemetry persisted in `mcp_servers.tool_stats_json`.
+/// Per-tool invocation telemetry stored in `mcp_servers.tool_stats_json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct McpToolStats {
     #[serde(default)]
@@ -122,6 +122,8 @@ pub struct CreateMcpServerRequest {
     pub headers_json: Option<serde_json::Value>,
     pub enabled: Option<bool>,
     pub allow_private: Option<bool>,
+    #[serde(default)]
+    pub disabled_tools: Option<Vec<String>>,
 }
 
 /// Request payload to update an existing MCP server configuration or reset its circuit breaker.
@@ -137,90 +139,6 @@ pub struct UpdateMcpServerRequest {
     pub reset_circuit: Option<bool>,
     #[serde(default)]
     pub disabled_tools: Option<Vec<String>>,
-}
-
-/// Conflict resolution strategy for batch MCP server imports (defaults to `skip`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum McpImportConflictStrategy {
-    #[default]
-    Skip,
-    Merge,
-    Overwrite,
-}
-
-/// Single server entry in a batch MCP import preview or apply request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct McpImportServerEntry {
-    pub name: String,
-    pub transport: McpTransport,
-    pub endpoint_url: Option<String>,
-    pub command: Option<String>,
-    #[serde(default)]
-    pub args: Vec<String>,
-    #[serde(default)]
-    pub headers_json: Option<serde_json::Value>,
-    #[serde(default)]
-    pub enabled: Option<bool>,
-    #[serde(default)]
-    pub allow_private: Option<bool>,
-    #[serde(default)]
-    pub disabled_tools: Option<Vec<String>>,
-}
-
-/// Request payload for `POST /api/v1/mcp/servers/import/preview` and `POST /api/v1/mcp/servers/import`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct McpImportPreviewRequest {
-    pub space_id: Option<SpaceId>,
-    #[serde(default)]
-    pub strategy: McpImportConflictStrategy,
-    #[serde(default)]
-    pub dry_run: Option<bool>,
-    #[serde(default)]
-    pub servers: Vec<McpImportServerEntry>,
-    #[serde(default, rename = "mcpServers")]
-    pub mcp_servers: Option<serde_json::Value>,
-}
-
-/// Planned action for an individual server entry during MCP import preview/apply.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum McpImportAction {
-    Create,
-    Skip,
-    Merge,
-    Overwrite,
-    Invalid,
-}
-
-/// Diff item describing how an imported MCP server entry will be handled.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct McpImportPreviewItem {
-    pub name: String,
-    pub transport: McpTransport,
-    pub action: McpImportAction,
-    pub existing_server_id: Option<Uuid>,
-    pub conflict: bool,
-    #[serde(default)]
-    pub changed_fields: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
-/// Response payload for MCP import dry-run preview and apply operations.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct McpImportPreviewResponse {
-    pub dry_run: bool,
-    pub strategy: McpImportConflictStrategy,
-    pub total: usize,
-    pub creates: usize,
-    pub skips: usize,
-    pub merges: usize,
-    pub overwrites: usize,
-    pub invalid: usize,
-    pub items: Vec<McpImportPreviewItem>,
-    #[serde(default)]
-    pub applied_servers: Vec<McpServerSummary>,
 }
 
 fn default_true() -> bool {
@@ -255,8 +173,6 @@ pub struct McpToolCallResponse {
     pub content: serde_json::Value,
     pub circuit_open: bool,
     pub error: Option<String>,
-    #[serde(default)]
-    pub latency_ms: u64,
 }
 
 /// Inbound JSON-RPC 2.0 request envelope for Reverse MCP endpoints.

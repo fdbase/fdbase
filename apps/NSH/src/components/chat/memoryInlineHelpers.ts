@@ -50,6 +50,19 @@ export interface DistillMemorySuggestion {
   sourceUri: string;
 }
 
+/** Strips bare Markdown syntax (`**`, `` ` ``, `[label](uri)`, headings) for clean memory text. */
+function stripInlineMarkdown(raw: string): string {
+  return raw
+    .replace(/```tool_trace[\s\S]*?```/g, "")
+    .replace(/\[([^\]]+)\]\((?:fdb|https?|mcp|external):\/\/[^)]+\)/gi, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 /** Suggests memory metadata (`tier`, `category`, `topic_path`, `fdb://` source) from a chat message. */
 export function suggestMemoryFromMessage(params: {
   content: string;
@@ -57,7 +70,7 @@ export function suggestMemoryFromMessage(params: {
   conversationId: string;
   messageId: string;
 }): DistillMemorySuggestion {
-  const clean = params.content.replace(/```tool_trace[\s\S]*?```/g, "").trim();
+  const clean = stripInlineMarkdown(params.content);
   const lower = clean.toLowerCase();
 
   let category: MemoryKind = "fact";

@@ -1,11 +1,12 @@
 /**
  * FDBase NSH Desktop Entrypoint.
- * Wires native macOS/Desktop Window (`minSize: 760×560`, bounds/focus/mode/progress),
- * `Scrollbar.setTheme`, Application Menu (`WORKBENCH_COMMANDS`), dynamic System Tray (`onMenuOpen`
- * lazy build + native SF Symbols + top-3 pending approvals & recording state), `Application.on("reopen")`
- * Dock focus restore, `Alt+Space` GlobalShortcut, `fdb://` deep links, quit-guard for active
- * recordings & runs, OS Notifications (`initDesktopNotifications`), clean shutdown
- * (`localServerStop` + `shutdown`), and zero-IPC `fdbase-native` session.
+ * Wires native macOS/Desktop Window (`onFocusChange`/`onModeChange`/`onBoundsChange`,
+ * `760×520` minSize, Zen 28px TitleBar), `Scrollbar.setTheme`, Application Menu,
+ * dynamic System Tray (`onMenuOpen` lazy build + native SF Symbols + direct top-3
+ * pending-approval jump items & recording state + macOS `showMenuBarIcon` preference),
+ * `Application.on("reopen")` Dock focus restore, OS Notifications & Dock badge/progress,
+ * `Alt+Space` GlobalShortcut, `fdb://` deep links, active-recording + active-run quit guard,
+ * and clean shutdown (`localServerStop` + `shutdown`).
  */
 import { cleanup, effect, mount, platform, UrlScheme } from "nsh";
 import { Scrollbar } from "nsh/base";
@@ -19,39 +20,43 @@ import {
   Window,
 } from "nsh/desktop";
 import trayIcon from "../assets/trayTemplate.png";
-import {
-  buildTrayApprovalMenuItems,
-  getWindowRunProgress,
-  initDesktopNotifications,
-  restoreAndFocusMainWindow,
-} from "./lib/desktopNotifications";
 import { resolvedLocale, t } from "./lib/i18n";
 import { nativeBridge } from "./lib/native";
-import { registerWorkbenchShortcuts, WORKBENCH_COMMANDS } from "./lib/shortcuts";
+import {
+  getWorkbenchShortcutCombo,
+  registerWorkbenchShortcuts,
+} from "./lib/shortcuts";
 import {
   activeRecording,
   activeServer,
   commandPaletteOpen,
   goBack,
   goForward,
-  hasActiveWorkForQuitGuard,
+  handleWindowBoundsChange,
+  handleWindowFocusChange,
+  handleWindowModeChange,
+  hasActiveWorkBeforeQuit,
   initAppSession,
   localServerStatus,
   navigate,
+  notificationsOpen,
   openDeepLink,
+  pendingApprovalNotifications,
   pendingApprovalsCount,
   prepareAppShutdown,
   quickCaptureOpen,
   quitConfirmOpen,
   recordingSeconds,
   requestNewItem,
-  setWindowBounds,
-  setWindowFocused,
-  setWindowMode,
+  requestThreadSwitch,
+  setPendingHighlightTarget,
   toggleInspector,
+  toggleInspectorFullView,
   toggleSidebarCollapsed,
   zenMode,
 } from "./lib/store";
+import { setupDesktopNotifications } from "./shell/desktopNotifications";
+import { shellText } from "./shell/shellHelpers";
 import { WorkbenchShell } from "./shell/WorkbenchShell";
 import {
   hydrateShowMenuBarIcon,
@@ -66,13 +71,14 @@ function handleDeepLink(rawUri: string): void {
 }
 
 function focusMainWindow(): void {
-  const mainWin = Window.get("main");
   try {
-    mainWin?.show();
+    const win = Window.get("main");
+    win?.show();
+    win?.restore();
+    win?.focus();
   } catch {
-    // ignore in headless test environments
+    // ignore in headless test environments or when window handle unavailable
   }
-  restoreAndFocusMainWindow();
 }
 
 function formatTrayDuration(seconds: number): string {
@@ -139,11 +145,28 @@ function buildTrayMenuPlaceholder(): MenuItem[] {
  */
 function buildTrayMenuItems(): MenuItem[] {
   const srvName = activeServer()?.name ?? t("common.localMachine");
-  const pending = pendingApprovalsCount();
+  const pendingApprovals = pendingApprovalNotifications();
+  const pending = pendingApprovals.length;
   const isRec = activeRecording();
   const phase = localServerStatus().phase;
   const isEn = resolvedLocale() === "en";
-  const approvalMenuItems = buildTrayApprovalMenuItems();
+
+  const approvalJumpItems: MenuItem[] = pendingApprovals.slice(0, 3).map((item) => ({
+    label: item.body ? `${item.title} · ${item.body.slice(0, 28)}` : item.title,
+    symbol: "exclamationmark.circle",
+    onSelect: () => {
+      focusMainWindow();
+      const targetRoute = item.route ?? "agent";
+      navigate(targetRoute, item.params ?? {});
+      setPendingHighlightTarget({
+        kind: "approval",
+        id: item.approvalId ?? item.id,
+        approvalId: item.approvalId,
+        conversationId: item.params?.conversationId,
+        route: targetRoute,
+      });
+    },
+  }));
 
   const items: MenuItem[] = [
     {
@@ -163,10 +186,14 @@ function buildTrayMenuItems(): MenuItem[] {
       symbol: pending > 0 ? "bell.badge" : "checkmark.circle",
       onSelect: () => {
         focusMainWindow();
-        navigate("agent");
+        if (pending > 0) {
+          notificationsOpen.set(true);
+        } else {
+          navigate("agent");
+        }
       },
     },
-    ...(approvalMenuItems.length > 0 ? approvalMenuItems.slice(1) : []),
+    ...approvalJumpItems,
     {
       label: isEn ? `Compute & Usage · ${phase}` : `算力与用量 · ${phase}`,
       symbol: "gauge.with.dots.needle.50percent",
@@ -224,7 +251,7 @@ function buildTrayMenuItems(): MenuItem[] {
     {
       label: t("menu.quit"),
       symbol: "power",
-      onSelect: handleQuitIntent,
+      onSelect: requestGuardedQuit,
     },
   ];
 
@@ -237,29 +264,19 @@ async function shutdownAndQuit(): Promise<void> {
   Application.quit();
 }
 
-function handleQuitIntent(): void {
-  if (hasActiveWorkForQuitGuard()) {
-    restoreAndFocusMainWindow();
+function requestGuardedQuit(): void {
+  if (hasActiveWorkBeforeQuit()) {
+    focusMainWindow();
     quitConfirmOpen.set(true);
-  } else {
-    void shutdownAndQuit();
+    return;
   }
+  void shutdownAndQuit();
 }
 
 function setupDesktopIntegration(): () => void {
   const unbindShortcuts = registerWorkbenchShortcuts();
-  const stopNotifications = initDesktopNotifications();
 
-  if (platform.idiom !== "desktop") {
-    return () => {
-      stopNotifications();
-      unbindShortcuts();
-    };
-  }
-
-  void hydrateShowMenuBarIcon();
-
-  // ZC-31: Unified native scrolling scrollbar theme across all ScrollViews (0 JS overhead).
+  // ZC-31: Unified native zero-JS scrolling scrollbar fade theme across all ScrollViews.
   try {
     Scrollbar.setTheme({
       mode: "scrolling",
@@ -267,10 +284,27 @@ function setupDesktopIntegration(): () => void {
       motion: { idle: 900, enter: 120, exit: 220 },
     });
   } catch {
-    // ignore in headless test environments
+    // Headless test harnesses without scrollbar host degrade silently.
   }
 
-  // Native macOS/Desktop Application Menu (re-runs reactively when locale/recording changes)
+  if (platform.idiom !== "desktop") {
+    return unbindShortcuts;
+  }
+
+  void hydrateShowMenuBarIcon();
+  const stopDesktopNotifs = setupDesktopNotifications();
+
+  // Keep native Window titleBar height synced with Zen mode (28px draggable bar vs 46px chrome)
+  effect(() => {
+    const height = zenMode() ? 28 : 46;
+    try {
+      Window.get("main")?.set({ titleBar: { style: "hidden", height } });
+    } catch {
+      // ignore before window mount
+    }
+  });
+
+  // Native macOS/Desktop Application Menu (re-runs reactively when locale changes)
   effect(() => {
     const isRec = activeRecording();
     Menu.setApplicationMenu([
@@ -281,7 +315,7 @@ function setupDesktopIntegration(): () => void {
           { type: "separator" },
           {
             label: t("menu.preferences"),
-            shortcut: WORKBENCH_COMMANDS.openSettings.combo,
+            shortcut: getWorkbenchShortcutCombo("nav.preferences"),
             onSelect: () => navigate("settings"),
           },
           { type: "separator" },
@@ -291,8 +325,8 @@ function setupDesktopIntegration(): () => void {
           { type: "separator" },
           {
             label: t("menu.quit"),
-            shortcut: WORKBENCH_COMMANDS.quit.combo,
-            onSelect: handleQuitIntent,
+            shortcut: getWorkbenchShortcutCombo("app.quit"),
+            onSelect: requestGuardedQuit,
           },
         ],
       },
@@ -301,49 +335,65 @@ function setupDesktopIntegration(): () => void {
         submenu: [
           {
             label: t("menu.new"),
-            shortcut: WORKBENCH_COMMANDS.newItem.combo,
+            shortcut: getWorkbenchShortcutCombo("item.new"),
             onSelect: () => requestNewItem(),
           },
           {
             label: t("menu.commandPalette"),
-            shortcut: WORKBENCH_COMMANDS.commandPalette.combo,
+            shortcut: getWorkbenchShortcutCombo("command_palette.toggle"),
             onSelect: () => commandPaletteOpen.set(true),
           },
           {
             label: t("menu.quickCapture"),
-            shortcut: WORKBENCH_COMMANDS.quickCapture.combo,
+            shortcut: getWorkbenchShortcutCombo("quick_capture.toggle"),
             onSelect: () => quickCaptureOpen.set(true),
           },
           { type: "separator" },
           {
             label: t("nav.home"),
-            shortcut: WORKBENCH_COMMANDS.navHome.combo,
+            shortcut: getWorkbenchShortcutCombo("nav.home"),
             onSelect: () => navigate("home"),
           },
           {
             label: t("menu.toggleSidebar"),
-            shortcut: WORKBENCH_COMMANDS.toggleSidebar.combo,
+            shortcut: getWorkbenchShortcutCombo("sidebar.cycle"),
             onSelect: () => toggleSidebarCollapsed(),
           },
           {
             label: t("menu.toggleInspector"),
-            shortcut: WORKBENCH_COMMANDS.toggleInspector.combo,
+            shortcut: getWorkbenchShortcutCombo("inspector.toggle"),
             onSelect: () => toggleInspector(),
           },
           {
+            label: shellText("检查器宽屏切换", "Toggle Inspector Full View"),
+            shortcut: getWorkbenchShortcutCombo("inspector.full_view"),
+            onSelect: () => toggleInspectorFullView(),
+          },
+          {
             label: t("menu.zenMode"),
-            shortcut: WORKBENCH_COMMANDS.toggleZen.combo,
+            shortcut: getWorkbenchShortcutCombo("zen.toggle"),
             onSelect: () => zenMode.update((v) => !v),
           },
           { type: "separator" },
           {
+            label: shellText("上一会话", "Previous Chat"),
+            shortcut: getWorkbenchShortcutCombo("thread.prev"),
+            onSelect: () => requestThreadSwitch("prev"),
+          },
+          {
+            label: shellText("下一会话", "Next Chat"),
+            shortcut: getWorkbenchShortcutCombo("thread.next"),
+            onSelect: () => requestThreadSwitch("next"),
+          },
+          { type: "separator" },
+          {
             label: t("common.back"),
-            shortcut: WORKBENCH_COMMANDS.navBack.combo,
+            shortcut: getWorkbenchShortcutCombo("nav.back"),
             onSelect: goBack,
           },
           {
             label: t("common.forward"),
-            shortcut: WORKBENCH_COMMANDS.navForward.combo,
+            shortcut: getWorkbenchShortcutCombo("nav.forward"),
             onSelect: goForward,
           },
         ],
@@ -397,6 +447,7 @@ function setupDesktopIntegration(): () => void {
     // Track reactive state that affects tray icon presence, status dot, and tooltip.
     void showMenuBarIcon();
     void pendingApprovalsCount();
+    void pendingApprovalNotifications();
     void activeRecording();
     void activeServer();
     void resolvedLocale();
@@ -404,7 +455,7 @@ function setupDesktopIntegration(): () => void {
   });
 
   // Global Hotkey: Alt+Space opens Quick Capture
-  void GlobalShortcut.register(WORKBENCH_COMMANDS.quickCapture.combo, () => {
+  void GlobalShortcut.register(getWorkbenchShortcutCombo("quick_capture.toggle"), () => {
     focusMainWindow();
     quickCaptureOpen.update((v) => !v);
   });
@@ -417,16 +468,18 @@ function setupDesktopIntegration(): () => void {
     focusMainWindow();
   });
 
-  // Quit request guard when audio recording or active runs are in flight
-  const stopQuit = Application.on("quitRequest", handleQuitIntent);
+  // Quit request guard when audio recording or active local Agent run is in flight
+  const stopQuit = Application.on("quitRequest", () => {
+    requestGuardedQuit();
+  });
 
   return () => {
-    stopNotifications();
     unbindShortcuts();
+    stopDesktopNotifs();
     stopUrl();
     stopReopen();
     stopQuit();
-    GlobalShortcut.unregister(WORKBENCH_COMMANDS.quickCapture.combo);
+    GlobalShortcut.unregister(getWorkbenchShortcutCombo("quick_capture.toggle"));
     Tray.set(null);
   };
 }
@@ -448,14 +501,26 @@ mount(() => (
     id="main"
     title="FDBase"
     defaultSize={{ width: 1360, height: 860 }}
-    minSize={{ width: 760, height: 560 }}
+    minSize={{ width: 760, height: 520 }}
     restoreBounds={true}
     smoothWheel={true}
-    titleBar={{ style: "hidden", height: 46 }}
-    progress={getWindowRunProgress()}
-    onBoundsChange={({ bounds }) => setWindowBounds(bounds.size.width, bounds.size.height)}
-    onFocusChange={({ focused }) => setWindowFocused(focused)}
-    onModeChange={({ mode }) => setWindowMode(mode)}
+    closeOnPress={!hasActiveWorkBeforeQuit()}
+    titleBar={{ style: "hidden", height: zenMode() ? 28 : 46 }}
+    onFocusChange={({ focused }) => handleWindowFocusChange(focused)}
+    onModeChange={({ mode, minimized }) => handleWindowModeChange(mode, minimized)}
+    onBoundsChange={({ bounds }) =>
+      handleWindowBoundsChange({
+        x: bounds.origin.x,
+        y: bounds.origin.y,
+        width: bounds.size.width,
+        height: bounds.size.height,
+      })
+    }
+    onClosePress={() => {
+      if (hasActiveWorkBeforeQuit()) {
+        quitConfirmOpen.set(true);
+      }
+    }}
   >
     <RootApp />
   </Window>

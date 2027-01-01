@@ -4588,237 +4588,6 @@
         ]
       }
     },
-    "/api/v1/conversations/{id}/messages/{message_id}/edit": {
-      "post": {
-        "tags": [
-          "Chat"
-        ],
-        "summary": "Edits a user message, truncates it and all subsequent messages, and streams a new reply.",
-        "operationId": "edit_and_resend_stream",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Conversation ID",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/ConversationId"
-            }
-          },
-          {
-            "name": "message_id",
-            "in": "path",
-            "description": "User message ID to edit and resend",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/MessageId"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/EditMessageStreamRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "SSE stream of ChatStreamEvent payloads",
-            "content": {
-              "text/event-stream": {}
-            }
-          },
-          "400": {
-            "description": "Invalid edit request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Conversation or message not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer_auth": []
-          }
-        ]
-      }
-    },
-    "/api/v1/conversations/{id}/messages/{message_id}/truncate": {
-      "post": {
-        "tags": [
-          "Chat"
-        ],
-        "summary": "Truncates conversation history starting from `message_id`.",
-        "operationId": "truncate_messages",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Conversation ID",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/ConversationId"
-            }
-          },
-          {
-            "name": "message_id",
-            "in": "path",
-            "description": "Anchor message ID",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/MessageId"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/TruncateMessagesRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "History truncated",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TruncateMessagesResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Conversation or message not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer_auth": []
-          }
-        ]
-      }
-    },
-    "/api/v1/conversations/{id}/regenerate": {
-      "post": {
-        "tags": [
-          "Chat"
-        ],
-        "summary": "Regenerates the assistant reply for the latest user message without duplicating it.",
-        "operationId": "regenerate_last_message",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Conversation ID",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/ConversationId"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RegenerateMessageRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "SSE stream of ChatStreamEvent payloads",
-            "content": {
-              "text/event-stream": {}
-            }
-          },
-          "400": {
-            "description": "No user message to regenerate from",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Conversation not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer_auth": []
-          }
-        ]
-      }
-    },
     "/api/v1/conversations/{id}/stop": {
       "post": {
         "tags": [
@@ -5690,20 +5459,6 @@
         ],
         "summary": "Lists unified model catalog entries derived from enabled LLM providers for the caller's organization.",
         "operationId": "list_models",
-        "parameters": [
-          {
-            "name": "include_disabled",
-            "in": "query",
-            "description": "When `true`, includes models marked `disabled: true` (for settings views).",
-            "required": false,
-            "schema": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          }
-        ],
         "responses": {
           "200": {
             "description": "Available LLM models with inferred capabilities and effort levels",
@@ -7134,118 +6889,6 @@
         ]
       }
     },
-    "/api/v1/mcp/servers/import": {
-      "post": {
-        "tags": [
-          "MCP"
-        ],
-        "summary": "Batch imports MCP servers using the selected 3-state conflict strategy (`skip` / `merge` / `overwrite`),\nor returns a non-mutating dry-run plan when `dry_run: true`.",
-        "operationId": "import_mcp_servers",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/McpImportPreviewRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "MCP import execution or dry-run result",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/McpImportPreviewResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid import payload",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer_auth": []
-          }
-        ]
-      }
-    },
-    "/api/v1/mcp/servers/import/preview": {
-      "post": {
-        "tags": [
-          "MCP"
-        ],
-        "summary": "Dry-run preview for batch importing MCP servers with 3-state conflict resolution\n(`skip` default / `merge` / `overwrite`).",
-        "operationId": "preview_import_mcp_servers",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/McpImportPreviewRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Dry-run MCP import conflict plan",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/McpImportPreviewResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid import payload",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer_auth": []
-          }
-        ]
-      }
-    },
     "/api/v1/mcp/servers/{id}": {
       "delete": {
         "tags": [
@@ -7409,64 +7052,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/McpToolCallResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "MCP server not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer_auth": []
-          }
-        ]
-      }
-    },
-    "/api/v1/mcp/servers/{id}/reset-circuit": {
-      "post": {
-        "tags": [
-          "MCP"
-        ],
-        "summary": "Manually resets an outbound MCP server's circuit breaker and failure counters.",
-        "operationId": "reset_mcp_server_circuit",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "MCP server ID",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "MCP server circuit breaker reset",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/McpServerSummary"
                 }
               }
             }
@@ -11335,62 +10920,6 @@
         ]
       }
     },
-    "/api/v1/providers/fetch-models": {
-      "post": {
-        "tags": [
-          "Gateway"
-        ],
-        "summary": "Fetches available upstream models for an unsaved draft provider configuration (SSRF-validated).",
-        "operationId": "fetch_draft_models",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/FetchProviderModelsRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Discovered upstream models",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FetchProviderModelsResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid provider configuration",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer_auth": []
-          }
-        ]
-      }
-    },
     "/api/v1/providers/{id}": {
       "delete": {
         "tags": [
@@ -11506,69 +11035,12 @@
         ]
       }
     },
-    "/api/v1/providers/{id}/models/fetch": {
-      "post": {
-        "tags": [
-          "Gateway"
-        ],
-        "summary": "Fetches available upstream models for an existing saved LLM provider (SSRF-validated).",
-        "operationId": "fetch_provider_models",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Provider ID",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/ProviderId"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Discovered upstream models",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FetchProviderModelsResponse"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Provider not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer_auth": []
-          }
-        ]
-      }
-    },
     "/api/v1/providers/{id}/test": {
       "post": {
         "tags": [
           "Gateway"
         ],
-        "summary": "Tests upstream connectivity and streaming inference TTFT for an LLM provider.",
+        "summary": "Tests upstream connectivity for an LLM provider (defaults to streaming inference probe\nreturning `ttft_ms` + structured diagnostics; supports optional `mode: \"models\"`).",
         "operationId": "test_provider",
         "parameters": [
           {
@@ -11582,7 +11054,6 @@
           }
         ],
         "requestBody": {
-          "description": "Optional probe model/mode",
           "content": {
             "application/json": {
               "schema": {
@@ -11591,7 +11062,7 @@
                     "type": "null"
                   },
                   {
-                    "$ref": "#/components/schemas/ProviderTestRequest"
+                    "$ref": "#/components/schemas/TestProviderRequest"
                   }
                 ]
               }
@@ -23603,6 +23074,15 @@
               "null"
             ]
           },
+          "disabled_tools": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
           "enabled": {
             "type": [
               "boolean",
@@ -24160,6 +23640,7 @@
               "null"
             ]
           },
+          "extra_body": {},
           "extra_headers": {
             "type": [
               "object",
@@ -24181,13 +23662,13 @@
           "kind": {
             "$ref": "#/components/schemas/ProviderKind"
           },
-          "model_configs": {
+          "model_overrides": {
             "type": [
               "object",
               "null"
             ],
             "additionalProperties": {
-              "$ref": "#/components/schemas/ModelConfigOverlay"
+              "$ref": "#/components/schemas/ModelOverrideConfig"
             },
             "propertyNames": {
               "type": "string"
@@ -25064,46 +24545,6 @@
           }
         }
       },
-      "EditMessageStreamRequest": {
-        "type": "object",
-        "description": "Request payload to edit a user message, truncate subsequent history, and re-stream the reply.",
-        "required": [
-          "content"
-        ],
-        "properties": {
-          "content": {
-            "type": "string"
-          },
-          "model_override": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "provider_id": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/ProviderId"
-              }
-            ]
-          },
-          "reasoning_effort": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "referenced_doc_ids": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/DocumentId"
-            }
-          }
-        }
-      },
       "ErrorBody": {
         "type": "object",
         "description": "Wire error payload returned by HTTP endpoints.",
@@ -25171,99 +24612,6 @@
           "params_json": {},
           "target_object_id": {
             "$ref": "#/components/schemas/OntologyObjectId"
-          }
-        }
-      },
-      "FetchProviderModelsRequest": {
-        "type": "object",
-        "description": "Request payload for draft model discovery (`POST /api/v1/providers/fetch-models`).",
-        "required": [
-          "kind",
-          "base_url"
-        ],
-        "properties": {
-          "api_key": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "base_url": {
-            "type": "string"
-          },
-          "clone_secret_from_provider_id": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/ProviderId"
-              }
-            ]
-          },
-          "extra_headers": {
-            "type": [
-              "object",
-              "null"
-            ],
-            "additionalProperties": {
-              "type": "string"
-            },
-            "propertyNames": {
-              "type": "string"
-            }
-          },
-          "kind": {
-            "$ref": "#/components/schemas/ProviderKind"
-          }
-        }
-      },
-      "FetchProviderModelsResponse": {
-        "type": "object",
-        "description": "Response envelope for provider model discovery endpoints.",
-        "required": [
-          "models",
-          "resolved_url",
-          "latency_ms"
-        ],
-        "properties": {
-          "latency_ms": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "models": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/FetchedModelItem"
-            }
-          },
-          "resolved_url": {
-            "type": "string"
-          }
-        }
-      },
-      "FetchedModelItem": {
-        "type": "object",
-        "description": "Single upstream model discovered from `/models` or `/api/tags`.",
-        "required": [
-          "id"
-        ],
-        "properties": {
-          "display_name": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "id": {
-            "type": "string"
-          },
-          "owned_by": {
-            "type": [
-              "string",
-              "null"
-            ]
           }
         }
       },
@@ -25565,9 +24913,6 @@
               "null"
             ]
           },
-          "disabled": {
-            "type": "boolean"
-          },
           "display_name": {
             "type": "string"
           },
@@ -25579,6 +24924,14 @@
           },
           "is_default": {
             "type": "boolean"
+          },
+          "max_output_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
           },
           "provider_id": {
             "type": "string"
@@ -26532,216 +25885,6 @@
           }
         }
       },
-      "McpImportAction": {
-        "type": "string",
-        "description": "Planned action for an individual server entry during MCP import preview/apply.",
-        "enum": [
-          "create",
-          "skip",
-          "merge",
-          "overwrite",
-          "invalid"
-        ]
-      },
-      "McpImportConflictStrategy": {
-        "type": "string",
-        "description": "Conflict resolution strategy for batch MCP server imports (defaults to `skip`).",
-        "enum": [
-          "skip",
-          "merge",
-          "overwrite"
-        ]
-      },
-      "McpImportPreviewItem": {
-        "type": "object",
-        "description": "Diff item describing how an imported MCP server entry will be handled.",
-        "required": [
-          "name",
-          "transport",
-          "action",
-          "conflict"
-        ],
-        "properties": {
-          "action": {
-            "$ref": "#/components/schemas/McpImportAction"
-          },
-          "changed_fields": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "conflict": {
-            "type": "boolean"
-          },
-          "existing_server_id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "uuid"
-          },
-          "name": {
-            "type": "string"
-          },
-          "reason": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "transport": {
-            "$ref": "#/components/schemas/McpTransport"
-          }
-        }
-      },
-      "McpImportPreviewRequest": {
-        "type": "object",
-        "description": "Request payload for `POST /api/v1/mcp/servers/import/preview` and `POST /api/v1/mcp/servers/import`.",
-        "properties": {
-          "dry_run": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "mcpServers": {},
-          "servers": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/McpImportServerEntry"
-            }
-          },
-          "space_id": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/SpaceId"
-              }
-            ]
-          },
-          "strategy": {
-            "$ref": "#/components/schemas/McpImportConflictStrategy"
-          }
-        }
-      },
-      "McpImportPreviewResponse": {
-        "type": "object",
-        "description": "Response payload for MCP import dry-run preview and apply operations.",
-        "required": [
-          "dry_run",
-          "strategy",
-          "total",
-          "creates",
-          "skips",
-          "merges",
-          "overwrites",
-          "invalid",
-          "items"
-        ],
-        "properties": {
-          "applied_servers": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/McpServerSummary"
-            }
-          },
-          "creates": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "dry_run": {
-            "type": "boolean"
-          },
-          "invalid": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/McpImportPreviewItem"
-            }
-          },
-          "merges": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "overwrites": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "skips": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "strategy": {
-            "$ref": "#/components/schemas/McpImportConflictStrategy"
-          },
-          "total": {
-            "type": "integer",
-            "minimum": 0
-          }
-        }
-      },
-      "McpImportServerEntry": {
-        "type": "object",
-        "description": "Single server entry in a batch MCP import preview or apply request.",
-        "required": [
-          "name",
-          "transport"
-        ],
-        "properties": {
-          "allow_private": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "args": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "command": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "disabled_tools": {
-            "type": [
-              "array",
-              "null"
-            ],
-            "items": {
-              "type": "string"
-            }
-          },
-          "enabled": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "endpoint_url": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "headers_json": {},
-          "name": {
-            "type": "string"
-          },
-          "transport": {
-            "$ref": "#/components/schemas/McpTransport"
-          }
-        }
-      },
       "McpJsonRpcError": {
         "type": "object",
         "description": "JSON-RPC 2.0 error object returned in Reverse MCP responses.",
@@ -26974,11 +26117,6 @@
           "is_error": {
             "type": "boolean"
           },
-          "latency_ms": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
           "ok": {
             "type": "boolean"
           }
@@ -26986,7 +26124,7 @@
       },
       "McpToolStats": {
         "type": "object",
-        "description": "Per-tool invocation telemetry persisted in `mcp_servers.tool_stats_json`.",
+        "description": "Per-tool invocation telemetry stored in `mcp_servers.tool_stats_json`.",
         "properties": {
           "avg_latency_ms": {
             "type": "integer",
@@ -28749,9 +27887,9 @@
           }
         }
       },
-      "ModelConfigOverlay": {
+      "ModelOverrideConfig": {
         "type": "object",
-        "description": "Sparse per-model capability and runtime parameter overlay stored in `model_configs_json`.",
+        "description": "Sparse per-model capability and parameter override layered over static catalog inference.",
         "properties": {
           "context_window": {
             "type": [
@@ -28767,19 +27905,27 @@
               "null"
             ]
           },
-          "disabled": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
           "display_name": {
             "type": [
               "string",
               "null"
             ]
           },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "extra_body": {},
+          "max_output_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
           "supported_effort_levels": {
             "type": [
               "array",
@@ -28817,55 +27963,27 @@
           }
         }
       },
-      "ModelRoleBinding": {
+      "ModelRoleAssignments": {
         "type": "object",
-        "description": "Assignment of a specific provider/model pair to a functional role.",
+        "description": "Role-based model routing table stored in `system_settings`.\n\nAccepts both canonical keys (`default`, `title`, `compact`, `subagent`) and aliases\n(`default_chat`, `fast_auxiliary`, `compaction`).",
         "properties": {
-          "model": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "provider_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        }
-      },
-      "ModelRolesConfig": {
-        "type": "object",
-        "description": "Organization-scoped model role dispatch preferences.",
-        "properties": {
-          "compaction": {
+          "compact": {
             "oneOf": [
               {
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/ModelRoleBinding"
+                "$ref": "#/components/schemas/ModelRoleTarget"
               }
             ]
           },
-          "default_chat": {
+          "default": {
             "oneOf": [
               {
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/ModelRoleBinding"
-              }
-            ]
-          },
-          "fast_auxiliary": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/ModelRoleBinding"
+                "$ref": "#/components/schemas/ModelRoleTarget"
               }
             ]
           },
@@ -28875,8 +27993,46 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/ModelRoleBinding"
+                "$ref": "#/components/schemas/ModelRoleTarget"
               }
+            ]
+          },
+          "title": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ModelRoleTarget"
+              }
+            ]
+          }
+        }
+      },
+      "ModelRoleTarget": {
+        "type": "object",
+        "description": "Target provider/model selection assigned to a model role.",
+        "properties": {
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProviderId"
+              }
+            ]
+          },
+          "reasoning_effort": {
+            "type": [
+              "string",
+              "null"
             ]
           }
         }
@@ -30410,6 +29566,14 @@
           "gemini"
         ]
       },
+      "ProviderProbeMode": {
+        "type": "string",
+        "description": "Connectivity probe strategy for `POST /api/v1/providers/{id}/test`.",
+        "enum": [
+          "inference",
+          "models"
+        ]
+      },
       "ProviderSummary": {
         "type": "object",
         "description": "Redacted LLM provider configuration summary (never contains raw API keys or secrets).",
@@ -30441,6 +29605,7 @@
           "enabled": {
             "type": "boolean"
           },
+          "extra_body": {},
           "extra_headers": {
             "type": "object",
             "additionalProperties": {
@@ -30462,10 +29627,10 @@
           "kind": {
             "$ref": "#/components/schemas/ProviderKind"
           },
-          "model_configs": {
+          "model_overrides": {
             "type": "object",
             "additionalProperties": {
-              "$ref": "#/components/schemas/ModelConfigOverlay"
+              "$ref": "#/components/schemas/ModelOverrideConfig"
             },
             "propertyNames": {
               "type": "string"
@@ -30493,28 +29658,9 @@
           }
         }
       },
-      "ProviderTestRequest": {
-        "type": "object",
-        "description": "Optional parameters for `POST /api/v1/providers/{id}/test`.",
-        "properties": {
-          "model": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "probe_mode": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "`\"chat\"` (default streaming inference probe) or `\"models\"` (model list probe)."
-          }
-        }
-      },
       "ProviderTestResponse": {
         "type": "object",
-        "description": "Result of a provider connectivity and streaming inference probe.",
+        "description": "Result of a provider connectivity test, including TTFT and structured diagnostics.",
         "required": [
           "ok",
           "latency_ms",
@@ -30545,6 +29691,16 @@
           },
           "ok": {
             "type": "boolean"
+          },
+          "probe_mode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProviderProbeMode"
+              }
+            ]
           },
           "remediation": {
             "type": [
@@ -30599,13 +29755,9 @@
             "format": "int64"
           },
           "provider_id": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/ProviderId"
-              }
+            "type": [
+              "string",
+              "null"
             ]
           },
           "provider_name": {
@@ -31170,40 +30322,6 @@
           },
           "snippet": {
             "type": "string"
-          }
-        }
-      },
-      "RegenerateMessageRequest": {
-        "type": "object",
-        "description": "Request payload to regenerate the last assistant response in a conversation.",
-        "properties": {
-          "model_override": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "provider_id": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/ProviderId"
-              }
-            ]
-          },
-          "reasoning_effort": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "referenced_doc_ids": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/DocumentId"
-            }
           }
         }
       },
@@ -32926,7 +32044,7 @@
             "type": "string"
           },
           "model_roles": {
-            "$ref": "#/components/schemas/ModelRolesConfig"
+            "$ref": "#/components/schemas/ModelRoleAssignments"
           },
           "site_name": {
             "type": "string"
@@ -33528,6 +32646,28 @@
           }
         }
       },
+      "TestProviderRequest": {
+        "type": "object",
+        "description": "Optional request payload for `POST /api/v1/providers/{id}/test`.",
+        "properties": {
+          "mode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProviderProbeMode"
+              }
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "TokenUsage": {
         "type": "object",
         "description": "Token consumption metrics for a completed generation turn.",
@@ -33771,52 +32911,6 @@
         "description": "Request payload to manually or programmatically trigger a workflow run.",
         "properties": {
           "input_json": {}
-        }
-      },
-      "TruncateMessagesRequest": {
-        "type": "object",
-        "description": "Request payload to truncate conversation history at or after a specific message\n(used for edit-and-resend workflows).",
-        "properties": {
-          "include_target": {
-            "type": "boolean",
-            "description": "When `true`, also deletes the target message itself (e.g., before re-sending an edited turn).\nDefaults to `false` (keeps the target message and deletes strictly subsequent messages)."
-          }
-        }
-      },
-      "TruncateMessagesResponse": {
-        "type": "object",
-        "description": "Response returned after truncating conversation history.",
-        "required": [
-          "conversation_id",
-          "target_message_id",
-          "include_target",
-          "deleted_count"
-        ],
-        "properties": {
-          "conversation_id": {
-            "$ref": "#/components/schemas/ConversationId"
-          },
-          "deleted_count": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "include_target": {
-            "type": "boolean"
-          },
-          "remaining_last_message_id": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/MessageId"
-              }
-            ]
-          },
-          "target_message_id": {
-            "$ref": "#/components/schemas/MessageId"
-          }
         }
       },
       "UiSlot": {
@@ -34989,6 +34083,7 @@
               "null"
             ]
           },
+          "extra_body": {},
           "extra_headers": {
             "type": [
               "object",
@@ -35017,13 +34112,13 @@
               }
             ]
           },
-          "model_configs": {
+          "model_overrides": {
             "type": [
               "object",
               "null"
             ],
             "additionalProperties": {
-              "$ref": "#/components/schemas/ModelConfigOverlay"
+              "$ref": "#/components/schemas/ModelOverrideConfig"
             },
             "propertyNames": {
               "type": "string"
@@ -35148,7 +34243,7 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/ModelRolesConfig"
+                "$ref": "#/components/schemas/ModelRoleAssignments"
               }
             ]
           },

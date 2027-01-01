@@ -286,7 +286,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
   return (
     <View
       testID="bots-roster-pane"
-      class="w-[272px] border-r border-border bg-surface flex-col shrink-0"
+      class="flex-1 w-full min-h-0 border-r border-border bg-surface flex-col"
     >
       {/* Top Search + Single-Primary CTA Actions + Quick Filter Capsules */}
       <View class="p-3 gap-2 border-b border-border">

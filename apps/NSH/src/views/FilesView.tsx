@@ -19,7 +19,7 @@ import {
   Text,
   View,
 } from "nsh";
-import { Button, Editor, type SelectItem, TextView } from "nsh/base";
+import { Button, type SelectItem, TextView } from "nsh/base";
 import { FileDialog } from "nsh/desktop";
 import { apiClient } from "../lib/api";
 import { resolvedLocale, t } from "../lib/i18n";
@@ -34,13 +34,16 @@ import {
   typographyPrefs,
 } from "../lib/store";
 import type { KbNode, TrustedFolder, WorkspaceDirEntry } from "../lib/types";
-import { resolveMonoFontFamily } from "../lib/typography";
 import {
   animateLayout,
+  buildToneMarkdownStyles,
   FileTypeIcon,
   G2,
   MOTION,
+  TONE_MARKDOWN_CLASSES,
+  TONE_MARKDOWN_STATIC_OPTIONS,
   ToneButton,
+  ToneCopyButton,
   ToneDialog,
   ToneEmpty,
   ToneIcon,
@@ -88,6 +91,24 @@ export interface FilesViewProps {
   initialFileId?: string | null;
   defaultPreviewFace?: FilePreviewFace;
   onSelectFile?: (fileId: string) => void;
+}
+
+/**
+ * Wraps source code in a collision-safe fenced Markdown block so native `<TextView>`
+ * applies unified `TONE_MARKDOWN_CLASSES` + `syntax.*` highlighting even if the file
+ * contains embedded triple backticks (ZC-03).
+ */
+export function buildSafeCodeBlockMarkdown(code: string, language: string): string {
+  let maxTicks = 0;
+  const matches = code.match(/`+/g);
+  if (matches) {
+    for (const run of matches) {
+      if (run.length > maxTicks) maxTicks = run.length;
+    }
+  }
+  const fence = "`".repeat(Math.max(3, maxTicks + 1));
+  const safeLang = language.replace(/[^a-zA-Z0-9_+-]/g, "") || "text";
+  return `${fence}${safeLang}\n${code}\n${fence}`;
 }
 
 /**
@@ -141,7 +162,7 @@ export function DualSidedFileCard(props: DualSidedFileCardProps): JSX.Element {
     <View
       testID="dual-sided-file-card"
       style={G2}
-      class="rounded-[12px] border border-border bg-surface overflow-hidden flex-col"
+      class="rounded-lg border border-border bg-surface overflow-hidden flex-col"
     >
       <View class="px-3.5 py-2 border-b border-border bg-background flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-2 min-w-0 flex-1">
@@ -165,7 +186,7 @@ export function DualSidedFileCard(props: DualSidedFileCardProps): JSX.Element {
               testID="dual-sided-file-card-open"
               accessibilityLabel={t("common.open")}
               style={MOTION.press}
-              class="h-6 w-6 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.95]"
+              class="h-6 w-6 rounded-sm items-center justify-center hover:bg-tint-field active:scale-[0.95]"
               onPress={() => props.onOpenFull?.()}
             >
               <ToneIcon name="external-link" size={12} class="tint-ink-secondary" />
@@ -180,7 +201,7 @@ export function DualSidedFileCard(props: DualSidedFileCardProps): JSX.Element {
             <Image
               src={props.imageSrc ?? ""}
               style={{ height: 160 }}
-              class="w-full rounded-[8px] bg-surface border border-border"
+              class="w-full rounded-md bg-surface border border-border"
             />
           </If>
           <If
@@ -250,6 +271,9 @@ function filesCopy() {
         refineryMetaUpdated: "更新时间",
         refineryMetaLines: "行数 / 字符",
         refineryBackToPreview: "查看原件",
+        copyCode: "复制代码",
+        copiedCode: "已复制",
+        linesCount: (n: number) => `${n} 行`,
         itemsCount: (n: number) => `${n} 个项目`,
       }
     : {
@@ -269,6 +293,9 @@ function filesCopy() {
         refineryMetaUpdated: "Updated",
         refineryMetaLines: "Lines / Chars",
         refineryBackToPreview: "View Original",
+        copyCode: "Copy code",
+        copiedCode: "Copied",
+        linesCount: (n: number) => `${n} lines`,
         itemsCount: (n: number) => `${n} items`,
       };
 }
@@ -688,6 +715,16 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
     return detectFilePreviewKind(item.name, item.mimeType);
   });
 
+  const codePreviewLanguage = computed<string>(() =>
+    detectCodeLanguage(selectedItem()?.name ?? ""),
+  );
+
+  const codePreviewMarkdown = computed<string>(() =>
+    buildSafeCodeBlockMarkdown(previewText(), codePreviewLanguage()),
+  );
+
+  const markdownPreviewStyles = computed(() => buildToneMarkdownStyles(typographyPrefs()));
+
   const refinerySummaryText = computed<string>(() => {
     const item = selectedItem();
     if (!item) return "";
@@ -900,7 +937,7 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
             accessibilityLabel={t("files.search")}
             tooltip={<ToneTooltip label={t("files.search")} />}
             style={MOTION.press}
-            class={`h-7 w-7 rounded-[6px] items-center justify-center active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring ${searchOpen() ? "bg-tint-strong" : "hover:bg-tint-field"}`}
+            class={`h-7 w-7 rounded-sm items-center justify-center active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring ${searchOpen() ? "bg-tint-strong" : "hover:bg-tint-field"}`}
             onPress={() => {
               animateLayout(180);
               const next = !searchOpen();
@@ -957,9 +994,9 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
               when={!loading() || displayedItems().length > 0}
               else={
                 <View class="p-1 gap-1.5">
-                  <View style={G2} class="h-9 rounded-[8px] bg-tint-group" />
-                  <View style={G2} class="h-9 rounded-[8px] bg-tint-group" />
-                  <View style={G2} class="h-9 rounded-[8px] bg-tint-group" />
+                  <View style={G2} class="h-9 rounded-md bg-tint-group" />
+                  <View style={G2} class="h-9 rounded-md bg-tint-group" />
+                  <View style={G2} class="h-9 rounded-md bg-tint-group" />
                 </View>
               }
             >
@@ -987,7 +1024,7 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
                             testID={`files-item-${item().id}`}
                             accessibilityLabel={t("files.previewA11y", { name: item().name })}
                             style={MOTION.press}
-                            class={`rounded-[14px] p-3 gap-1.5 w-[144px] items-start active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring ${selectedItem()?.id === item().id ? "bg-tint-strong" : "bg-background hover:bg-tint-field"}`}
+                            class={`rounded-lg p-3 gap-1.5 w-[144px] items-start active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring ${selectedItem()?.id === item().id ? "bg-tint-strong" : "bg-background hover:bg-tint-field"}`}
                             onPress={() => handleOpenItem(item())}
                           >
                             <FileTypeIcon name={item().name} isDir={item().isDir} size={18} />
@@ -1017,7 +1054,7 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
                           testID={`files-item-${item().id}`}
                           accessibilityLabel={t("files.previewA11y", { name: item().name })}
                           style={MOTION.press}
-                          class={`flex-row items-center justify-between gap-2.5 px-3 py-2 rounded-[8px] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring ${selectedItem()?.id === item().id ? "bg-tint-strong" : "hover:bg-tint-field"}`}
+                          class={`flex-row items-center justify-between gap-2.5 px-3 py-2 rounded-md active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring ${selectedItem()?.id === item().id ? "bg-tint-strong" : "hover:bg-tint-field"}`}
                           onPress={() => handleOpenItem(item())}
                         >
                           <View class="flex-row items-center gap-2 flex-1 min-w-0">
@@ -1183,7 +1220,7 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
                     {/* Structured Metadata Strip (90/9/1 paper surface + tabular-nums) */}
                     <View
                       style={G2}
-                      class="rounded-[12px] bg-surface border border-border/70 p-4 flex-row flex-wrap gap-6"
+                      class="rounded-lg bg-surface border border-border/70 p-4 flex-row flex-wrap gap-6"
                     >
                       <View class="gap-0.5 min-w-[110px]">
                         <Text class="text-xs text-ink-tertiary">{filesCopy().refineryMetaFormat}</Text>
@@ -1218,7 +1255,7 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
                     {/* Extracted / Derived Summary Card */}
                     <View
                       style={G2}
-                      class="rounded-[12px] bg-surface border border-border/70 p-4 gap-2"
+                      class="rounded-lg bg-surface border border-border/70 p-4 gap-2"
                     >
                       <Text class="text-xs font-medium text-ink-secondary">
                         {selectedItem()?.excerpt
@@ -1253,7 +1290,7 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
                     <If when={refineryHeadings().length > 0}>
                       <View
                         style={G2}
-                        class="rounded-[12px] bg-surface border border-border/70 p-4 gap-2"
+                        class="rounded-lg bg-surface border border-border/70 p-4 gap-2"
                       >
                         <Text class="text-xs font-medium text-ink-secondary">
                           {filesCopy().refineryOutline}
@@ -1286,49 +1323,60 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
                 </Scroll>
               </If>
 
-              {/* Dual Face A: Original Native Preview */}
+              {/* Dual Face A: Original Native Preview (ZC-03 unified Tone Markdown preset) */}
               <If when={previewFace() === "preview" && previewKind() === "markdown"}>
                 <Scroll class="flex-1" contentClass="p-6 items-center" testID="files-preview-markdown">
                   <View class="w-full max-w-[780px]">
                     <TextView
                       markdown={previewText() || t("files.emptyFileMd")}
+                      options={TONE_MARKDOWN_STATIC_OPTIONS}
                       selectable={true}
-                      classes={{
-                        heading1: "text-2xl font-semibold text-foreground",
-                        heading2: "text-xl font-semibold text-foreground",
-                        code: "font-mono bg-code-bg px-1 rounded-sm text-sm",
-                      }}
-                      styles={{
-                        root: { fontWeight: typographyPrefs().uiFontWeight },
-                        heading: { fontWeight: typographyPrefs().headingFontWeight },
-                        code: {
-                          fontSize: typographyPrefs().codeFontSize,
-                          fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily),
-                        },
-                      }}
+                      classes={TONE_MARKDOWN_CLASSES}
+                      styles={markdownPreviewStyles()}
+                      codeBlockActions={[{ id: "copy" }]}
                     />
                   </View>
                 </Scroll>
               </If>
 
               <If when={previewFace() === "preview" && previewKind() === "code"}>
-                <View class="flex-1 overflow-hidden" testID="files-preview-code">
+                <View class="flex-1 flex-col overflow-hidden" testID="files-preview-code">
+                  <View class="h-9 shrink-0 px-4 bg-surface border-b border-border flex-row items-center justify-between gap-2">
+                    <View class="flex-row items-center gap-2.5 min-w-0">
+                      <Text class="text-xs font-medium text-ink-secondary">
+                        {codePreviewLanguage()}
+                      </Text>
+                      <If when={Boolean(refineryTextMetrics())}>
+                        <Text class="text-xs text-ink-tertiary tabular-nums">
+                          {filesCopy().linesCount(refineryTextMetrics()?.lines ?? 0)}
+                        </Text>
+                      </If>
+                    </View>
+                    <ToneCopyButton
+                      text={() => previewText()}
+                      label={filesCopy().copyCode}
+                      copiedLabel={filesCopy().copiedCode}
+                      size="sm"
+                      testID="files-code-copy-btn"
+                    />
+                  </View>
                   <If when={previewTruncated()}>
-                    <View class="px-5 py-1.5 bg-surface border-b border-border">
+                    <View class="px-4 py-1.5 bg-surface border-b border-border shrink-0">
                       <Text class="text-xs text-attention">{t("files.truncatedPreview")}</Text>
                     </View>
                   </If>
-                  <Editor
-                    class="flex-1"
-                    value={previewText()}
-                    language={detectCodeLanguage(selectedItem()?.name ?? "")}
-                    readOnly={true}
-                    lineNumbers={true}
-                    softWrap={true}
-                    fontSize={typographyPrefs().codeFontSize}
-                    fontFamily={resolveMonoFontFamily(typographyPrefs().monoFamily)}
-                    accessibilityLabel={t("files.codePreviewA11y")}
-                  />
+                  <Scroll class="flex-1" contentClass="p-4">
+                    <TextView
+                      markdown={codePreviewMarkdown()}
+                      options={TONE_MARKDOWN_STATIC_OPTIONS}
+                      selectable={true}
+                      classes={TONE_MARKDOWN_CLASSES}
+                      styles={markdownPreviewStyles()}
+                      codeBlockLanguageLabel={false}
+                      codeBlockActions={[{ id: "copy" }]}
+                      accessibilityLabel={t("files.codePreviewA11y")}
+                    />
+                  </Scroll>
                 </View>
               </If>
 
@@ -1346,7 +1394,7 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
                     <Image
                       src={previewImageSrc()}
                       style={G2}
-                      class="w-[280px] h-[280px] rounded-[14px]"
+                      class="w-[280px] h-[280px] rounded-xl"
                     />
                   </If>
                 </View>

@@ -47,7 +47,6 @@ pub fn build_codex_child_env(
     };
     let mut env = build_sanitized_env(scrub);
     apply_sanitized_extra_env(&mut env, extra_env, scrub);
-    crate::network_proxy::active_network_proxy_config().inject_into_child_env(&mut env);
     (
         env,
         if use_subscription {
@@ -82,7 +81,6 @@ pub async fn build_codex_child_env_async(
     };
     let mut env = build_sanitized_env(scrub);
     apply_sanitized_extra_env(&mut env, extra_env, scrub);
-    crate::network_proxy::active_network_proxy_config().inject_into_child_env(&mut env);
     (
         env,
         if use_subscription {
@@ -294,7 +292,7 @@ impl CodexAppServerAdapter {
     pub const PROTOCOL: LocalHarnessProtocol = LocalHarnessProtocol::CodexAppServer;
 
     pub async fn start(ctx: AdapterStartContext) -> EdgeResult<LocalHarnessSession> {
-        let (child_env, effective_billing) = build_codex_child_env_async(
+        let (mut child_env, effective_billing) = build_codex_child_env_async(
             &ctx.env,
             ctx.home_dir.as_deref(),
             ctx.request
@@ -302,6 +300,11 @@ impl CodexAppServerAdapter {
                 .unwrap_or(LocalHarnessBillingMode::Auto),
         )
         .await;
+        for (k, v) in
+            crate::tls::build_trusted_proxy_env(&crate::tls::get_active_network_proxy_config())
+        {
+            child_env.insert(k, v);
+        }
 
         let model = match ctx.request.model {
             Some(ref m) => Some(sanitize_cli_option_value("model", m)?),

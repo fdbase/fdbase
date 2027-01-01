@@ -1,6 +1,8 @@
 //! `ZeroClawLocalAdapter` wiring `fdbase-agent-zeroclaw::FdbZeroClawEngine` into
 //! `edge-core`'s local harness runtime.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,14 +18,15 @@ use uuid::Uuid;
 use crate::error::EdgeResult;
 use crate::folder_trust::FolderTrustStore;
 use crate::harness::types::{
-    AdapterStartContext, LocalHarnessEvent, LocalHarnessEventPayload, LocalHarnessProtocol,
-    LocalHarnessSession, ManagedProcess, RunRaceStateMachine,
+    AdapterStartContext, EffectiveExecutionPolicy, LocalHarnessEvent, LocalHarnessEventPayload,
+    LocalHarnessProtocol, LocalHarnessSession, ManagedProcess, RunRaceStateMachine,
 };
-use crate::permission_rules::PermissionRulesStore;
 
 use super::events::agent_usage_to_local;
 pub use super::events::{LocalHarnessEventSink, LocalHitlApprovalHandler};
-use super::memory::resolve_space_memory_provider_with_mcp;
+use super::memory::{
+    resolve_space_memory_provider_with_mcp, resolve_space_memory_provider_with_status_and_mcp,
+};
 use super::plan_policy::{
     is_plan_read_only_requested, parse_bot_local_projects, validate_bot_local_project_access,
 };
@@ -40,6 +43,17 @@ Operate strictly inside the sandboxed workspace using the provided tools (`file_
 const LOCAL_ZEROCLAW_PLAN_SYSTEM_PROMPT: &str = "You are ZeroClaw running in strict read-only /plan mode. \
 Only inspection tools (`file_read`, `file_search`, `grep_files`) exist. Do not attempt to edit files or run shell commands; \
 research the codebase and produce a concise, actionable plan.";
+
+/// Runtime options injected into [`ZeroClawLocalAdapter`] (`ZC-11`/`ZC-12`/`ZC-23`/`ZC-28`).
+#[derive(Clone, Default)]
+pub struct ZeroClawStartOptions {
+    pub trust_store: Option<Arc<FolderTrustStore>>,
+    pub policy: EffectiveExecutionPolicy,
+    pub reasoning_effort: Option<String>,
+    pub trusted_proxy_env: HashMap<String, String>,
+    pub bg_shell_dir: Option<PathBuf>,
+    pub offline_mode: bool,
+}
 
 fn finish_reason_to_str(reason: AgentFinishReason) -> &'static str {
     match reason {
@@ -64,32 +78,26 @@ impl ZeroClawLocalAdapter {
     /// `rustls/ring` HTTP LLM provider bridge and Space `MemoryHub` (when bound in `ctx.env`
     /// or `ctx.request.memory_hub_mcp`).
     pub async fn start(ctx: AdapterStartContext) -> EdgeResult<LocalHarnessSession> {
-        Self::start_with_trust_and_rules(ctx, None, None).await
+        Self::start_with_options(ctx, ZeroClawStartOptions::default()).await
     }
 
-    /// Starts an in-process sandboxed ZeroClaw local session with injected `FolderTrustStore`
-    /// (`ReadOnly` hard-blocks writes) and workspace `PermissionRulesStore`.
-    pub async fn start_with_trust_and_rules(
+    /// Starts an in-process sandboxed ZeroClaw local session with explicit [`ZeroClawStartOptions`]
+    /// (`FolderTrustStore`, [`EffectiveExecutionPolicy`], reasoning effort, trusted proxy env,
+    /// background shell spool dir, and offline mode flag).
+    pub async fn start_with_options(
         ctx: AdapterStartContext,
-        trust_store: Option<Arc<FolderTrustStore>>,
-        permission_rules: Option<Arc<PermissionRulesStore>>,
+        opts: ZeroClawStartOptions,
     ) -> EdgeResult<LocalHarnessSession> {
-        let mut llm_config = EdgeLlmConfig::resolve(ctx.request.model.as_deref(), &ctx.env)?;
-        llm_config.reasoning_effort = ctx.request.reasoning_effort.clone();
+        let llm_config = EdgeLlmConfig::resolve(ctx.request.model.as_deref(), &ctx.env)?;
         let billing_mode = llm_config.billing_mode.to_string();
         let provider: Arc<dyn AgentModelProvider> =
             Arc::new(EdgeHttpModelProvider::new(llm_config)?);
-        let memory =
-            resolve_space_memory_provider_with_mcp(&ctx.env, ctx.request.memory_hub_mcp.as_ref());
-        Self::start_with_provider_memory_and_rules(
-            ctx,
-            provider,
-            memory,
-            billing_mode,
-            trust_store,
-            permission_rules,
-        )
-        .await
+        let (memory, _bridge_state, _reason) = resolve_space_memory_provider_with_status_and_mcp(
+            &ctx.env,
+            ctx.request.memory_hub_mcp.as_ref(),
+            opts.offline_mode,
+        );
+        Self::start_with_provider_and_options(ctx, provider, memory, billing_mode, opts).await
     }
 
     /// Starts an in-process sandboxed ZeroClaw local session with an injected
@@ -103,15 +111,7 @@ impl ZeroClawLocalAdapter {
     ) -> EdgeResult<LocalHarnessSession> {
         let memory =
             resolve_space_memory_provider_with_mcp(&ctx.env, ctx.request.memory_hub_mcp.as_ref());
-        Self::start_with_provider_memory_and_rules(
-            ctx,
-            provider,
-            memory,
-            billing_mode,
-            trust_store,
-            None,
-        )
-        .await
+        Self::start_with_provider_and_memory(ctx, provider, memory, billing_mode, trust_store).await
     }
 
     /// Starts an in-process sandboxed ZeroClaw local session with explicit `AgentModelProvider`
@@ -123,47 +123,47 @@ impl ZeroClawLocalAdapter {
         billing_mode: String,
         trust_store: Option<Arc<FolderTrustStore>>,
     ) -> EdgeResult<LocalHarnessSession> {
-        Self::start_with_provider_memory_and_rules(
-            ctx,
-            provider,
-            memory,
-            billing_mode,
+        let opts = ZeroClawStartOptions {
             trust_store,
-            None,
-        )
-        .await
+            ..Default::default()
+        };
+        Self::start_with_provider_and_options(ctx, provider, memory, billing_mode, opts).await
     }
 
-    /// Starts an in-process sandboxed ZeroClaw local session with explicit provider, memory,
-    /// `FolderTrustStore`, and workspace `PermissionRulesStore`.
-    pub async fn start_with_provider_memory_and_rules(
+    /// Full entry point with injected provider, memory, and [`ZeroClawStartOptions`].
+    pub async fn start_with_provider_and_options(
         ctx: AdapterStartContext,
         provider: Arc<dyn AgentModelProvider>,
         memory: Arc<dyn AgentMemoryProvider>,
         billing_mode: String,
-        trust_store: Option<Arc<FolderTrustStore>>,
-        permission_rules: Option<Arc<PermissionRulesStore>>,
+        opts: ZeroClawStartOptions,
     ) -> EdgeResult<LocalHarnessSession> {
-        let read_only_plan = ctx.request.plan_mode || is_plan_read_only_requested(&ctx.env);
+        let read_only_plan = opts.policy.is_plan_only() || is_plan_read_only_requested(&ctx.env);
         if let Some(projects) = parse_bot_local_projects(&ctx.env)? {
             validate_bot_local_project_access(
                 &ctx.resolved_cwd,
                 &projects,
-                trust_store.as_deref(),
+                opts.trust_store.as_deref(),
                 !read_only_plan,
             )?;
         }
-        let permission_mode = ctx.request.permission_mode;
-        let workspace_root = ctx.resolved_cwd.clone();
-        let sandbox = Arc::new(LocalWorkspaceSandbox::open_with_mode(
-            &ctx.resolved_cwd.to_string_lossy(),
-            &ctx.allowed_roots,
-            trust_store,
-            ctx.home_dir.clone(),
-            &ctx.env,
-            ctx.kill_grace,
-            read_only_plan,
-        )?);
+        let trust_for_approval = opts.trust_store.clone();
+        let workspace_cwd = ctx.resolved_cwd.clone();
+        let policy = EffectiveExecutionPolicy::new(opts.policy.permission_mode, read_only_plan);
+        let sandbox = Arc::new(
+            LocalWorkspaceSandbox::open_with_mode(
+                &ctx.resolved_cwd.to_string_lossy(),
+                &ctx.allowed_roots,
+                opts.trust_store,
+                ctx.home_dir.clone(),
+                &ctx.env,
+                ctx.kill_grace,
+                read_only_plan,
+            )?
+            .with_plan_mode(read_only_plan)
+            .with_bg_shell_dir(opts.bg_shell_dir)
+            .with_trusted_proxy_env(&opts.trusted_proxy_env),
+        );
         let tool_registry: Arc<dyn AgentToolRegistry> = Arc::new(
             LocalWorkspaceToolRegistry::new_with_plan_mode(sandbox, read_only_plan),
         );
@@ -222,6 +222,20 @@ impl ZeroClawLocalAdapter {
             .unwrap_or_else(|| format!("zc-{}", Uuid::new_v4().simple()));
         let timeout_ms = ctx.request.timeout_ms;
 
+        let mut system_prompt = if read_only_plan {
+            LOCAL_ZEROCLAW_PLAN_SYSTEM_PROMPT.to_string()
+        } else {
+            LOCAL_ZEROCLAW_SYSTEM_PROMPT.to_string()
+        };
+        if policy.is_plan_only() {
+            system_prompt.push_str(
+                "\n\n[EXECUTION POLICY: PLAN MODE (READ-ONLY)] You must NOT edit files, write files, or run shell commands. Only read/search tools are allowed.",
+            );
+        }
+        if let Some(ref effort) = opts.reasoning_effort {
+            system_prompt.push_str(&format!("\n\n[REASONING EFFORT]: {effort}"));
+        }
+
         let sm_loop = state_machine.clone();
         let event_tx = ctx.event_tx.clone();
         let cancel_loop = cancel_token.clone();
@@ -229,15 +243,15 @@ impl ZeroClawLocalAdapter {
 
         let exit_handle = tokio::spawn(async move {
             let approvals: Arc<dyn AgentApprovalHandler> =
-                Arc::new(LocalHitlApprovalHandler::with_policy(
+                Arc::new(LocalHitlApprovalHandler::new_with_policy(
                     run_id_loop.clone(),
                     server_id.clone(),
                     conversation_id.clone(),
                     sm_loop.clone(),
                     event_tx.clone(),
-                    Some(workspace_root),
-                    permission_mode,
-                    permission_rules,
+                    policy,
+                    trust_for_approval,
+                    Some(workspace_cwd),
                 ));
             let event_sink: Arc<dyn AgentEventSink> = Arc::new(LocalHarnessEventSink::new(
                 run_id_loop.clone(),
@@ -251,12 +265,6 @@ impl ZeroClawLocalAdapter {
             let engine = FdbZeroClawEngine::new(provider, tool_registry)
                 .with_memory(memory)
                 .with_approvals(approvals);
-
-            let system_prompt = if read_only_plan {
-                LOCAL_ZEROCLAW_PLAN_SYSTEM_PROMPT.to_string()
-            } else {
-                LOCAL_ZEROCLAW_SYSTEM_PROMPT.to_string()
-            };
 
             let run_cfg = AgentRunConfig {
                 session_id: Some(external_session_id.clone()),
@@ -440,6 +448,153 @@ async fn build_terminal_event(
             } else {
                 None
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::folder_trust::FolderTrustLevel;
+    use crate::harness::types::ExecutionPermissionMode;
+    use fdbase_agent_zeroclaw::{AgentToolRiskLevel, ApprovalDecision, ApprovalRequest};
+
+    #[tokio::test]
+    async fn plan_mode_blocks_writes_and_shell_while_reads_and_denial_notes_work() {
+        let dir = tempfile::tempdir().expect("dir");
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).expect("ws");
+        std::fs::write(ws.join("readme.txt"), "hello plan mode\n").expect("write");
+
+        let trust = Arc::new(
+            FolderTrustStore::open_with_context(dir.path(), None, dir.path().join("edge"))
+                .expect("trust"),
+        );
+        trust
+            .grant(&ws, FolderTrustLevel::Standard, None, "test")
+            .expect("grant");
+
+        // 1. Sandbox in plan_mode allows file_read but blocks file_write & run_shell
+        let sandbox = LocalWorkspaceSandbox::open(
+            &ws.to_string_lossy(),
+            &[dir.path().to_path_buf()],
+            Some(trust.clone()),
+            None,
+            &HashMap::new(),
+            Duration::from_millis(100),
+        )
+        .expect("sandbox")
+        .with_plan_mode(true);
+
+        let read_res = sandbox
+            .execute_tool(
+                "file_read",
+                &serde_json::json!({ "path": "readme.txt" }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("read in plan mode must succeed");
+        assert!(!read_res.is_error);
+
+        let write_err = sandbox
+            .execute_tool(
+                "file_write",
+                &serde_json::json!({ "path": "out.txt", "content": "nope" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(write_err.to_string().contains("PLAN_MODE_READ_ONLY"));
+
+        let shell_err = sandbox
+            .execute_tool(
+                "run_shell",
+                &serde_json::json!({ "command": "echo hi" }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(shell_err.to_string().contains("PLAN_MODE_READ_ONLY"));
+
+        // 2. ApprovalHandler in Plan mode denies immediately without cancelling
+        let sm = Arc::new(Mutex::new(RunRaceStateMachine::new()));
+        sm.lock().await.mark_starting().unwrap();
+        sm.lock().await.mark_running();
+        let (ev_tx, mut ev_rx) = mpsc::channel(16);
+        let plan_handler = LocalHitlApprovalHandler::new_with_policy(
+            "run-plan".into(),
+            None,
+            None,
+            sm.clone(),
+            ev_tx.clone(),
+            EffectiveExecutionPolicy::new(ExecutionPermissionMode::Plan, true),
+            Some(trust.clone()),
+            Some(ws.clone()),
+        );
+        let dec = plan_handler
+            .request_approval(
+                ApprovalRequest {
+                    session_id: None,
+                    call_id: "c-1".into(),
+                    tool_name: "file_edit".into(),
+                    arguments: serde_json::json!({}),
+                    description: "edit file".into(),
+                    risk_level: AgentToolRiskLevel::WriteRequiresApproval,
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .expect("plan approval");
+        assert!(matches!(dec, ApprovalDecision::Deny { ref reason } if reason.contains("Plan")));
+
+        // 3. ApprovalHandler in Ask mode forwards user denial note into next-turn feedback
+        let ask_handler = LocalHitlApprovalHandler::new_with_policy(
+            "run-ask".into(),
+            None,
+            None,
+            sm.clone(),
+            ev_tx,
+            EffectiveExecutionPolicy::new(ExecutionPermissionMode::Ask, false),
+            Some(trust),
+            Some(ws),
+        );
+        let sm_responder = sm.clone();
+        let responder_task = tokio::spawn(async move {
+            if let Some(ev) = ev_rx.recv().await
+                && let LocalHarnessEventPayload::PermissionRequest { request_id, .. } = ev.payload
+            {
+                sm_responder.lock().await.resolve_permission(
+                    crate::harness::types::PermissionDecision {
+                        request_id,
+                        behavior: "deny".into(),
+                        option_id: Some("deny".into()),
+                        scope: None,
+                        reason: Some("Use safe dry-run instead".into()),
+                        updated_input: None,
+                    },
+                );
+            }
+        });
+        let ask_dec = ask_handler
+            .request_approval(
+                ApprovalRequest {
+                    session_id: None,
+                    call_id: "c-2".into(),
+                    tool_name: "run_shell".into(),
+                    arguments: serde_json::json!({ "command": "cargo publish" }),
+                    description: "run shell".into(),
+                    risk_level: AgentToolRiskLevel::WriteRequiresApproval,
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .expect("ask approval");
+        let _ = responder_task.await;
+        match ask_dec {
+            ApprovalDecision::Deny { reason } => {
+                assert!(reason.contains("Use safe dry-run instead"));
+            }
+            other => panic!("expected Deny with user note, got {other:?}"),
         }
     }
 }

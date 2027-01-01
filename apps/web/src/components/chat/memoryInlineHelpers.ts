@@ -188,6 +188,78 @@ export function shouldSubmitMemorySaveKeyEvent(
 }
 
 /**
+ * Strips raw Markdown syntax from message excerpts so prefilled memory drafts
+ * read cleanly as plain prose.
+ */
+export function stripMarkdownForMemoryDraft(raw: string): string {
+  return raw
+    .replace(/```[^\n]*\n?([\s\S]*?)```/g, '$1')
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*\*([^*]+)\*\*\*/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/~~([^~]+)~~/g, '$1')
+    .replace(
+      /(^|[\s(（【「『“])\*([^*\n]+)\*(?=[\s).,。，；：！？】」』”]|$)/g,
+      '$1$2',
+    )
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * Humanizes internal Dream run trigger_reason codes into concise Chinese labels.
+ */
+export function humanizeDreamTriggerReason(reason?: string | null): string {
+  const trimmed = reason?.trim() ?? '';
+  if (!trimmed) return '定时整理';
+  const lower = trimmed.toLowerCase();
+  if (
+    lower === 'showcase_team_hitl_dream' ||
+    lower === 'team_batch' ||
+    lower.includes('team_hitl') ||
+    lower.includes('team_batch')
+  ) {
+    return '团队批量整理';
+  }
+  if (
+    lower === 'showcase_personal_dream' ||
+    lower === 'personal' ||
+    lower.includes('personal_dream') ||
+    lower.includes('personal_silent')
+  ) {
+    return '个人静默整理';
+  }
+  if (
+    lower === 'idle_window' ||
+    lower === 'scheduled_idle' ||
+    lower === 'idle'
+  ) {
+    return '空闲窗口整理';
+  }
+  if (lower === 'scheduled' || lower === 'cron' || lower === 'daily') {
+    return '定时整理';
+  }
+  if (lower === 'manual' || lower === 'user_trigger' || lower === 'user') {
+    return '手动触发整理';
+  }
+  if (lower === 'session_end' || lower === 'conversation_end') {
+    return '会话结束整理';
+  }
+  if (lower === 'threshold' || lower === 'hot_cap' || lower === 'token_cap') {
+    return '热层水位整理';
+  }
+  if (/^[a-z0-9_.-]+$/.test(trimmed)) {
+    return '后台自动整理';
+  }
+  return trimmed;
+}
+
+/**
  * Builds deterministic default draft fields for one-click "沉淀为记忆".
  */
 export function buildSuggestedMemoryDraft(input: {
@@ -199,7 +271,7 @@ export function buildSuggestedMemoryDraft(input: {
   suggestedTier?: MemoryTier;
   suggestedTopicPath?: string;
 }): SuggestedMemoryDraft {
-  const trimmed = input.content.trim();
+  const trimmed = stripMarkdownForMemoryDraft(input.content);
   const kind: MemoryKind =
     input.suggestedKind ??
     (/偏好|习惯|称呼|风格/.test(trimmed)

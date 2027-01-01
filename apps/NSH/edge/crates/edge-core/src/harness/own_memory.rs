@@ -79,6 +79,188 @@ pub struct MemoryHubMcpBridgeConfig {
     pub space_id: String,
 }
 
+/// Runtime state of the Space `MemoryHub` bridge for a local harness session (`ZC-11`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryHubBridgeState {
+    /// Bridged to the active Space's `MemoryHub` endpoint.
+    Active,
+    /// Configured or requested, but degraded to `NoopMemoryProvider` (e.g. offline/unreachable/invalid URL).
+    DegradedNoop,
+    /// Explicitly disabled by caller configuration.
+    Disabled,
+    /// No Space or FDBase server context bound to this run.
+    #[default]
+    Unbound,
+}
+
+/// Shared-memory status metadata exposed in runtime snapshots and harness diagnostics (`ZC-11`/`ZC-32`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedMemoryBridgeStatus {
+    pub state: MemoryHubBridgeState,
+    pub bridged: bool,
+    pub degraded_to_noop: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint_url: Option<String>,
+    pub own_memory_mode: OwnMemoryMode,
+    pub shared_risk: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub risk_note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
+}
+
+/// Resolves the effective Space `MemoryHub` MCP bridge configuration and shared-memory status
+/// for a local harness run, defaulting to bridging the active Space when enabled and gracefully
+/// degrading to `NoopMemoryProvider` when offline, unbound, or misconfigured (`ZC-11`).
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_default_memory_hub_bridge(
+    harness_id: &str,
+    mode: OwnMemoryMode,
+    strict_project_setting_sources: bool,
+    explicit_cfg: Option<&MemoryHubMcpBridgeConfig>,
+    fallback_server_url: Option<&str>,
+    fallback_bearer_token: Option<&str>,
+    fallback_space_id: Option<&str>,
+    bridge_enabled: Option<bool>,
+    offline_mode: bool,
+) -> (Option<MemoryHubMcpBridgeConfig>, SharedMemoryBridgeStatus) {
+    let descriptor = describe_harness_own_memory(harness_id);
+    let plan = plan_own_memory_isolation(harness_id, mode, strict_project_setting_sources);
+
+    let mut status = SharedMemoryBridgeStatus {
+        state: MemoryHubBridgeState::Unbound,
+        bridged: false,
+        degraded_to_noop: false,
+        space_id: None,
+        endpoint_url: None,
+        own_memory_mode: mode,
+        shared_risk: descriptor.shared_risk,
+        risk_note: descriptor.risk_note,
+        warning: plan.warning,
+        fallback_reason: None,
+    };
+
+    if bridge_enabled == Some(false) {
+        status.state = MemoryHubBridgeState::Disabled;
+        status.fallback_reason = Some("memory_hub_bridge_disabled".to_string());
+        return (None, status);
+    }
+
+    if offline_mode {
+        status.state = MemoryHubBridgeState::DegradedNoop;
+        status.degraded_to_noop = true;
+        status.space_id = explicit_cfg
+            .map(|c| c.space_id.clone())
+            .or_else(|| fallback_space_id.map(ToString::to_string));
+        status.fallback_reason = Some("offline_mode_noop_fallback".to_string());
+        return (None, status);
+    }
+
+    if let Some(cfg) = explicit_cfg {
+        let trimmed_url = cfg.endpoint_url.trim();
+        let trimmed_space = cfg.space_id.trim();
+        if trimmed_url.is_empty() || trimmed_space.is_empty() {
+            status.state = MemoryHubBridgeState::DegradedNoop;
+            status.degraded_to_noop = true;
+            status.fallback_reason = Some("incomplete_memory_hub_config".to_string());
+            return (None, status);
+        }
+        if !is_safe_memory_hub_endpoint(trimmed_url) {
+            status.state = MemoryHubBridgeState::DegradedNoop;
+            status.degraded_to_noop = true;
+            status.space_id = Some(trimmed_space.to_string());
+            status.fallback_reason = Some("insecure_or_invalid_memory_hub_url".to_string());
+            return (None, status);
+        }
+        let token = cfg
+            .bearer_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                fallback_bearer_token
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .map(ToString::to_string);
+        let resolved = MemoryHubMcpBridgeConfig {
+            endpoint_url: trimmed_url.to_string(),
+            bearer_token: token,
+            space_id: trimmed_space.to_string(),
+        };
+        status.state = MemoryHubBridgeState::Active;
+        status.bridged = true;
+        status.space_id = Some(resolved.space_id.clone());
+        status.endpoint_url = Some(resolved.endpoint_url.clone());
+        return (Some(resolved), status);
+    }
+
+    let clean_space = fallback_space_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let clean_server = fallback_server_url
+        .map(str::trim)
+        .map(|s| s.trim_end_matches('/'))
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    match (clean_server, clean_space) {
+        (Some(server_url), Some(space_id)) => {
+            if !is_safe_memory_hub_endpoint(&server_url) {
+                status.state = MemoryHubBridgeState::DegradedNoop;
+                status.degraded_to_noop = true;
+                status.space_id = Some(space_id);
+                status.fallback_reason = Some("insecure_or_invalid_server_url".to_string());
+                return (None, status);
+            }
+            let endpoint_url = format!("{server_url}/api/v1/mcp/memory");
+            let token = fallback_bearer_token
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let resolved = MemoryHubMcpBridgeConfig {
+                endpoint_url: endpoint_url.clone(),
+                bearer_token: token,
+                space_id: space_id.clone(),
+            };
+            status.state = MemoryHubBridgeState::Active;
+            status.bridged = true;
+            status.space_id = Some(space_id);
+            status.endpoint_url = Some(endpoint_url);
+            (Some(resolved), status)
+        }
+        (None, Some(space_id)) => {
+            status.state = MemoryHubBridgeState::DegradedNoop;
+            status.degraded_to_noop = true;
+            status.space_id = Some(space_id);
+            status.fallback_reason = Some("missing_server_url_noop_fallback".to_string());
+            (None, status)
+        }
+        _ => (None, status),
+    }
+}
+
+fn is_safe_memory_hub_endpoint(raw_url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw_url) else {
+        return false;
+    };
+    match parsed.scheme() {
+        "https" => true,
+        "http" => matches!(
+            parsed.host_str().unwrap_or(""),
+            "127.0.0.1" | "localhost" | "::1" | "[::1]"
+        ),
+        _ => false,
+    }
+}
+
 fn normalize_harness_id(harness_id: &str) -> String {
     harness_id.trim().to_ascii_lowercase()
 }
@@ -813,5 +995,43 @@ mod tests {
 
         let deduped = merge_acp_mcp_servers(&merged_acp, Some(&cfg));
         assert_eq!(deduped.len(), 2);
+    }
+
+    #[test]
+    fn default_memory_hub_bridge_activates_or_degrades_to_noop_on_offline() {
+        let (cfg, status) = resolve_default_memory_hub_bridge(
+            "claude",
+            OwnMemoryMode::FdbaseManaged,
+            false,
+            None,
+            Some("http://127.0.0.1:8787"),
+            Some("tok-123"),
+            Some("space-1"),
+            None,
+            false,
+        );
+        let cfg = cfg.expect("memory hub should auto-bridge");
+        assert_eq!(cfg.space_id, "space-1");
+        assert_eq!(cfg.endpoint_url, "http://127.0.0.1:8787/api/v1/mcp/memory");
+        assert_eq!(status.state, MemoryHubBridgeState::Active);
+        assert!(status.bridged);
+        assert!(!status.degraded_to_noop);
+
+        // Offline mode gracefully degrades to Noop with explicit status flags
+        let (off_cfg, off_status) = resolve_default_memory_hub_bridge(
+            "gemini",
+            OwnMemoryMode::FdbaseManaged,
+            false,
+            None,
+            Some("http://127.0.0.1:8787"),
+            Some("tok-123"),
+            Some("space-1"),
+            None,
+            true,
+        );
+        assert!(off_cfg.is_none());
+        assert_eq!(off_status.state, MemoryHubBridgeState::DegradedNoop);
+        assert!(off_status.degraded_to_noop);
+        assert!(off_status.shared_risk);
     }
 }

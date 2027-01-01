@@ -1,17 +1,19 @@
 /**
  * BotsStreamPane — ZCode-grade centered conversation canvas for AI Colleagues (`core.bots`):
  * - Centered `max-w-[780px]` reading column with inverted `<List>`, `G2` concentric corners,
- *   local-day date dividers, and `createMessageEnterMotion` entrance motion
- * - Unified historical & live streaming `<ReasoningBlock>` (`<think>` parsing) + `<ToolGroupBlock>`
- *   (full `args`/`output`/`error`/`durationMs`, per-bot `BotStreamingDraft.steps` isolation)
- * - Bot avatar micro-badges, summarizer emphasis cards, `@mention` capsules, and styled user quote blocks
- * - Clean-text copy (never leaks `<think>` or `tool_trace`), quote reply, and resend/regenerate actions
- * - First-token waiting row, auto-reset scroll on thread switch, unread counter on floating pill,
- *   and 2-second highlight borders for deep-linked messages & approvals
- * - Deduplicated HITL inline approval cards with single-line collapse on decision, inline error bar,
- *   and self-contained fallback card when `approvalsById` has not yet loaded
- * - 1:1 direct-chat `@all` suppression, empty-room starter prompt chips, `onStopSending`,
- *   per-thread `draftValue`/`onDraftChange`, and `onClearQueued` support
+ *   local-day date dividers, `ToneScrollFade` (`ZC-25`), `ScrollToBottomPill` (`ZC-02`),
+ *   per-thread `ListRef.measureScrollPosition` scroll cache (`ZC-17`), and Live-Only entrance guard (`ZC-14`)
+ * - Unified historical & live streaming `<ReasoningBlock>` (`<think>` + `bot_thinking_delta`) +
+ *   `<ToolGroupBlock>` (full `args`/`output`/`error`/`durationMs`, per-bot `BotStreamingDraft.steps` isolation)
+ * - Bot avatar micro-badges, summarizer emphasis cards, `@mention` capsules, styled user quote blocks,
+ *   clean-text copy, quote reply, edit-resend, and regenerate/resend actions
+ * - Native `<TextView options={{ streaming }} />` + upgraded `CodeBlockCard` toolbar + `file:line` + `fdb://` chips
+ * - Deduplicated HITL inline approval cards with `1`/`3` shortcuts, optional reject note, inline error bar,
+ *   compact single-line collapse on decision, and self-contained fallback card
+ * - Full-window native `onFileDragEnter`/`Leave`/`Drop` Dropzone (`ZC-07`)
+ * - SSE reconnect banner + 429/Auth/Quota inline recovery banner + interrupted partial preservation (`ZC-29`)
+ * - 1:1 direct-chat `@all` suppression, empty-room starter prompt chips, `onStopSending` (`ZC-06`),
+ *   `contextUsedTokens` + `onCompactContext` (`ZC-16`), `draftKey` / `draftValue`, and queue controls
  */
 import {
   cleanup,
@@ -19,16 +21,16 @@ import {
   createMotion,
   effect,
   type JSX,
+  keymap,
   List,
   type ListRef,
   signal,
   Text,
   View,
 } from "nsh";
-import { Button, TextView } from "nsh/base";
-import { resolvedLocale } from "../../lib/i18n";
-import { typographyPrefs } from "../../lib/store";
-import { resolveMonoFontFamily } from "../../lib/typography";
+import { Button } from "nsh/base";
+import { resolvedLocale, t } from "../../lib/i18n";
+import { pushToast, typographyPrefs } from "../../lib/store";
 import type {
   ApprovalItem,
   BotSummary,
@@ -37,16 +39,33 @@ import type {
   GatewayModelItem,
   ReasoningEffortLevel,
 } from "../../lib/types";
-import { ToneBadge, ToneButton, ToneEmpty, ToneIcon } from "../../ui";
 import {
-  AGENT_MOTION,
-  createFloatingPillMotion,
-  createMessageEnterMotion,
-  G2,
-} from "../agent/motionPresets";
+  MOTION,
+  resolveMotionStyle,
+  ToneBadge,
+  ToneButton,
+  ToneEmpty,
+  ToneIcon,
+  ToneInput,
+  ToneScrollFade,
+  ToneTooltip,
+} from "../../ui";
+import type { WorkspaceRefItem } from "../agent/chatWorkspaceRefs";
+import {
+  classifyFileDropEvent,
+  type ComposerAttachment,
+  createFileDragCounter,
+  type FileDropEventLike,
+  mergeAttachments,
+} from "../agent/composerAttachments";
+import { AGENT_MOTION, createMessageEnterMotion, G2 } from "../agent/motionPresets";
 import { ReasoningBlock } from "../agent/ReasoningBlock";
+import { ScrollToBottomPill } from "../agent/ScrollToBottomPill";
 import { ToolGroupBlock } from "../agent/ToolGroupBlock";
-import { ZCodeComposer } from "../agent/ZCodeComposer";
+import {
+  type ComposerSendPayloadMeta,
+  ZCodeComposer,
+} from "../agent/ZCodeComposer";
 import {
   collapseAdjacentSettledApprovals,
   createSeenMotionGate,
@@ -62,8 +81,18 @@ import {
   type UnifiedToolStep as ZCodeUnifiedToolStep,
 } from "../agent/zcodeChatModel";
 import { type BotStreamingReply, formatShortTime } from "./botsData";
+import type { BotsDrawerMode, BotsDrawerTab } from "./BotsDrawer";
+import {
+  type BotsStreamErrorState,
+  createThreadScrollCache,
+} from "./botsHelpers";
 import { bt } from "./botsI18n";
 import type { BotStreamingDraft } from "./botsRealtimeState";
+import {
+  BotsInlineRecoveryBanner,
+  BotsPartialInterruptedBanner,
+  BotsSseReconnectBanner,
+} from "./BotsRecoveryBanner";
 import {
   extractUserQuoteBlocks,
   insertDateDividers,
@@ -72,15 +101,16 @@ import {
   type UnifiedToolStep as RichUnifiedToolStep,
 } from "./botsRichHelpers";
 import {
-  CodeBlockCard,
   extractApprovalIdsFromContent,
+  type FdbUriRef,
+  type FileLineLinkRef,
   formatQuotedMessage,
   MessageActionBar,
   MessageRichBody,
+  type SaveCodeAsPagePayload,
   SettledApprovalGroupRow,
   type ToolTraceStep,
 } from "./MessageRichBlocks";
-import type { BotsDrawerMode, BotsDrawerTab } from "./BotsDrawer";
 
 export interface BotsStreamPaneProps {
   activeThread: BotThreadSummary | null;
@@ -89,7 +119,7 @@ export interface BotsStreamPaneProps {
   participantBots: BotSummary[];
   messages: BotThreadMessage[];
   streamingReplies: BotStreamingReply[];
-  /** Optional per-bot isolated streaming drafts (Wave 1/3). Takes precedence over `streamingReplies` when provided. */
+  /** Optional per-bot isolated streaming drafts. Takes precedence over `streamingReplies` when provided. */
   streamingDrafts?: BotStreamingDraft[];
   liveToolSteps: ToolTraceStep[];
   threadApprovals: ApprovalItem[];
@@ -97,11 +127,25 @@ export interface BotsStreamPaneProps {
   selectedModelId?: string | null;
   recentModelIds?: string[];
   selectedModelLabel?: string;
+  contextUsedTokens?: number;
   contextWindow?: number;
+  contextCompacting?: boolean;
   supportedEffortLevels?: ReasoningEffortLevel[];
   reasoningEffort?: ReasoningEffortLevel;
   queuedMessages?: QueuedMessageItem[];
+  queuePaused?: boolean;
+  draftKey?: string;
   draftValue?: string;
+  attachments?: ComposerAttachment[];
+  workspaceRefsProvider?: (query: string) => Promise<WorkspaceRefItem[]> | WorkspaceRefItem[];
+  isMessageLive?: (id: string) => boolean;
+  onMessageSettled?: (id: string) => void;
+  sseStatus?: "connected" | "reconnecting" | "offline";
+  sseAttempt?: number;
+  streamError?: BotsStreamErrorState | null;
+  partialInterrupted?: boolean;
+  partialContent?: string | null;
+  rosterCollapsed?: boolean;
   highlightMessageId?: string | null;
   highlightApprovalId?: string | null;
   loading: boolean;
@@ -109,21 +153,44 @@ export interface BotsStreamPaneProps {
   messagesLoading: boolean;
   sending: boolean;
   drawerMode: BotsDrawerMode;
+  onExpandRoster?: () => void;
+  onAwayFromBottomChange?: (away: boolean) => void;
   onRetryLoad: () => void;
   onCreateBot: () => void;
   onOpenDrawer: (mode: BotsDrawerTab) => void;
+  onOpenProviderSettings?: () => void;
   onSelectModel?: (model: GatewayModelItem) => void;
+  onSelectEffort?: (level: ReasoningEffortLevel) => void;
   onCycleEffort?: () => void;
+  onCompactContext?: () => void;
   onEnqueueMessage?: (content: string) => void;
   onRemoveQueuedMessage?: (id: string) => void;
   onClearQueued?: () => void;
+  onQueueReorder?: (from: number, to: number) => void;
+  onQueueEdit?: (id: string, text: string) => void;
+  onQueuePromote?: (id: string) => void;
+  onQueueClearAll?: () => void;
+  onToggleQueuePaused?: () => void;
   onDraftChange?: (val: string) => void;
+  onAttachmentsChange?: (next: ComposerAttachment[]) => void;
   onResendMessage?: (msg: BotThreadMessage) => void;
-  onSendMessage: (content: string) => Promise<void>;
+  onSendMessage: (content: string, meta?: ComposerSendPayloadMeta) => Promise<void>;
+  onEditResendMessage?: (messageId: string, nextContent: string) => Promise<void>;
+  onRegenerateLastReply?: () => Promise<void>;
+  onContinueInterrupted?: () => Promise<void>;
+  onDismissInterrupted?: () => void;
+  onRetryStreamError?: () => void;
+  onSwitchFallbackModel?: () => void;
+  onDismissStreamError?: () => void;
+  onReconnectSse?: () => void;
   onStopSending?: () => void;
+  onSaveCodeAsPage?: (payload: SaveCodeAsPagePayload) => void;
+  onOpenFileLink?: (link: FileLineLinkRef) => void;
+  onOpenFdbUri?: (ref: FdbUriRef) => void;
   onDecideApproval: (
     approval: ApprovalItem,
     decision: "approved" | "rejected",
+    note?: string,
   ) => Promise<void>;
 }
 
@@ -194,7 +261,13 @@ function splitTextByMentions(text: string): InlineMentionPart[] {
 }
 
 function buildFallbackApproval(
-  step: { approvalId?: string | null; toolName?: string; name?: string; summary?: string; status?: string },
+  step: {
+    approvalId?: string | null;
+    toolName?: string;
+    name?: string;
+    summary?: string;
+    status?: string;
+  },
   threadId: string,
 ): ApprovalItem | null {
   const id = step.approvalId?.trim();
@@ -251,10 +324,10 @@ function BotAvatarBadge(props: {
       <If
         when={Boolean(emoji())}
         else={
-          <Text class="text-[10px] font-semibold text-foreground">{initial()}</Text>
+          <Text class="text-xs font-semibold text-foreground">{initial()}</Text>
         }
       >
-        <Text class="text-[11px]">{emoji()}</Text>
+        <Text class="text-xs">{emoji()}</Text>
       </If>
     </View>
   );
@@ -267,7 +340,7 @@ function DateDividerRow(props: { dateKey: string; label: string }): JSX.Element 
       class="w-full py-2 flex-row items-center gap-3"
     >
       <View class="flex-1 h-[1px] bg-border" />
-      <Text class="text-[11px] font-medium text-ink-tertiary tabular-nums shrink-0">
+      <Text class="text-xs font-medium text-ink-tertiary tabular-nums shrink-0">
         {props.label}
       </Text>
       <View class="flex-1 h-[1px] bg-border" />
@@ -276,7 +349,7 @@ function DateDividerRow(props: { dateKey: string; label: string }): JSX.Element 
 }
 
 function WaitingCollaboratorsRow(): JSX.Element {
-  const motion = createMessageEnterMotion();
+  const motion = createMessageEnterMotion(true);
   return (
     <View
       testID="bots-waiting-indicator"
@@ -294,51 +367,35 @@ function WaitingCollaboratorsRow(): JSX.Element {
   );
 }
 
-function FloatingScrollBottomPill(props: {
-  unreadCount: number;
-  onPress: () => void;
-}): JSX.Element {
-  const motion = createFloatingPillMotion();
-  const label = () =>
-    props.unreadCount > 0
-      ? `回到底部 · ${props.unreadCount} 条新消息`
-      : "回到底部";
-
-  return (
-    <View style={motion.style} class="absolute bottom-2 self-center">
-      <Button
-        testID="bots-scroll-bottom"
-        style={AGENT_MOTION.press}
-        onPress={props.onPress}
-        class="h-7 px-3 rounded-full bg-panel border border-outline shadow-tone-s flex-row items-center gap-1.5 active:scale-[0.97]"
-      >
-        <ToneIcon name="chevron-down" size={12} class="tint-foreground" />
-        <Text class="text-xs font-medium text-foreground tabular-nums">
-          {label()}
-        </Text>
-      </Button>
-    </View>
-  );
-}
-
 function BotInlineApprovalCard(props: {
   approval: ApprovalItem;
+  isLive?: boolean;
   highlighted?: boolean;
   onDecide: (
     approval: ApprovalItem,
     decision: "approved" | "rejected",
+    note?: string,
   ) => void | Promise<void>;
   testID?: string;
 }): JSX.Element {
   const submitting = signal(false);
+  const denyNoteOpen = signal(false);
+  const denyNote = signal("");
   const decisionError = signal<string | null>(null);
-  const motion = createMessageEnterMotion();
+  const motion = createMessageEnterMotion(Boolean(props.isLive));
 
-  const submit = async (decision: "approved" | "rejected") => {
+  const isDecided = () =>
+    props.approval.status === "approved" || props.approval.status === "rejected";
+
+  const submit = async (decision: "approved" | "rejected", note?: string) => {
+    if (isDecided() || submitting()) return;
     submitting.set(true);
     decisionError.set(null);
     try {
-      await Promise.resolve(props.onDecide(props.approval, decision));
+      const cleanNote = note?.trim() ? note.trim() : undefined;
+      await Promise.resolve(props.onDecide(props.approval, decision, cleanNote));
+      denyNoteOpen.set(false);
+      denyNote.set("");
     } catch (err) {
       decisionError.set(
         err instanceof Error ? err.message : "提交审批决定失败，请稍后重试",
@@ -348,15 +405,26 @@ function BotInlineApprovalCard(props: {
     }
   };
 
+  effect(() => {
+    if (isDecided() || submitting()) return undefined;
+    const unbind = keymap.bind(
+      {
+        "1": () => void submit("approved"),
+        "3": () => void submit("rejected", denyNoteOpen() ? denyNote() : undefined),
+      },
+      { when: "notEditing" },
+    );
+    return () => {
+      unbind();
+    };
+  });
+
   const presentation = () =>
     formatApprovalPresentation({
       title: props.approval.title,
       toolName: props.approval.tool_name,
       payloadPreview: props.approval.payload_preview,
     });
-
-  const isDecided = () =>
-    props.approval.status === "approved" || props.approval.status === "rejected";
 
   return (
     <If
@@ -365,27 +433,34 @@ function BotInlineApprovalCard(props: {
         <View
           testID={props.testID ?? `inline-approval-${props.approval.id}`}
           style={{ ...G2, ...motion.style }}
-          class={`w-full rounded-[14px] bg-panel border p-3 gap-2 ${
+          class={`w-full rounded-lg bg-panel border p-3.5 gap-2.5 ${
             props.highlighted ? "border-ring" : "border-outline"
           }`}
         >
           <View class="flex-row items-center justify-between gap-2">
             <View class="flex-row items-center gap-2 flex-1 min-w-0">
-              <View class="w-2 h-2 rounded-full bg-warning shrink-0" />
+              <View
+                class={`w-2 h-2 rounded-full shrink-0 ${
+                  props.approval.risk_level === "high" ? "bg-destructive" : "bg-warning"
+                }`}
+              />
               <Text class="text-sm font-medium text-foreground truncate">
                 {presentation().title}
               </Text>
               <If when={Boolean(presentation().toolCode)}>
-                <Text class="text-[11px] font-mono text-ink-tertiary shrink-0">
+                <Text class="text-xs font-mono text-ink-tertiary shrink-0">
                   {presentation().toolCode ?? ""}
                 </Text>
               </If>
             </View>
-            <ToneBadge label="待审批" tone="warning" />
+            <ToneBadge
+              label="待审批"
+              tone={props.approval.risk_level === "high" ? "danger" : "warning"}
+            />
           </View>
 
           <If when={Boolean(presentation().payloadPreview)}>
-            <View style={G2} class="rounded-[8px] bg-code-bg px-3 py-2">
+            <View style={G2} class="rounded-md bg-code-bg px-3 py-2">
               <Text class="text-xs font-mono text-foreground">
                 {presentation().payloadPreview}
               </Text>
@@ -396,7 +471,7 @@ function BotInlineApprovalCard(props: {
             <View
               testID={`approval-error-${props.approval.id}`}
               style={G2}
-              class="rounded-[8px] bg-destructive/12 border border-destructive/30 px-2.5 py-1.5 flex-row items-center gap-1.5"
+              class="rounded-md bg-destructive/12 border border-destructive/30 px-2.5 py-1.5 flex-row items-center gap-1.5"
             >
               <View class="w-1.5 h-1.5 rounded-full bg-destructive shrink-0" />
               <Text class="text-xs text-destructive flex-1">
@@ -405,25 +480,66 @@ function BotInlineApprovalCard(props: {
             </View>
           </If>
 
-          <View class="flex-row items-center justify-end gap-2">
-            <ToneButton
-              variant="ghost"
-              size="sm"
-              label="驳回"
-              disabled={submitting()}
-              class="min-w-[60px]"
-              testID={`approval-reject-${props.approval.id}`}
-              onPress={() => void submit("rejected")}
+          <If when={denyNoteOpen()}>
+            <ToneInput
+              value={denyNote()}
+              autoFocus={true}
+              placeholder={t("agent.perm.denyReasonPlaceholder")}
+              accessibilityLabel={t("agent.perm.denyWithReason")}
+              testID={`hitl-deny-note-${props.approval.id}`}
+              onChange={(val) => denyNote.set(val)}
+              onSubmit={() => void submit("rejected", denyNote())}
             />
-            <ToneButton
-              variant="primary"
-              size="sm"
-              label="批准"
-              busy={submitting()}
-              class="min-w-[60px]"
-              testID={`approval-approve-${props.approval.id}`}
-              onPress={() => void submit("approved")}
-            />
+          </If>
+
+          <View class="flex-row items-center justify-between gap-2 flex-wrap">
+            <Text class="text-xs text-ink-tertiary tabular-nums">
+              {t("agent.perm.shortcutHints")}
+            </Text>
+            <View class="flex-row items-center justify-end gap-2 flex-wrap ml-auto">
+              <If
+                when={!denyNoteOpen()}
+                else={
+                  <ToneButton
+                    variant="danger"
+                    size="sm"
+                    label={t("agent.perm.denyWithReason")}
+                    disabled={submitting()}
+                    class="shrink-0"
+                    testID={`approval-reject-${props.approval.id}`}
+                    onPress={() => void submit("rejected", denyNote())}
+                  />
+                }
+              >
+                <ToneButton
+                  variant="ghost"
+                  size="sm"
+                  label="驳回"
+                  disabled={submitting()}
+                  class="min-w-[60px] shrink-0"
+                  testID={`approval-reject-${props.approval.id}`}
+                  onPress={() => void submit("rejected")}
+                />
+                <ToneButton
+                  variant="ghost"
+                  size="sm"
+                  label={t("agent.perm.denyWithReason")}
+                  disabled={submitting()}
+                  class="shrink-0"
+                  testID={`hitl-deny-reason-toggle-${props.approval.id}`}
+                  onPress={() => denyNoteOpen.set(true)}
+                />
+              </If>
+              <ToneButton
+                variant="primary"
+                size="sm"
+                label="批准"
+                busy={submitting()}
+                class="min-w-[60px] shrink-0"
+                testID={`approval-approve-${props.approval.id}`}
+                onPress={() => void submit("approved")}
+              />
+            </View>
           </View>
         </View>
       }
@@ -432,7 +548,7 @@ function BotInlineApprovalCard(props: {
       <View
         testID={props.testID ?? `inline-approval-${props.approval.id}`}
         style={G2}
-        class={`w-full rounded-[10px] bg-tint-field border px-3 py-1.5 flex-row items-center justify-between gap-2 ${
+        class={`w-full rounded-md bg-tint-field border px-3 py-1.5 flex-row items-center justify-between gap-2 ${
           props.highlighted ? "border-ring" : "border-border"
         }`}
       >
@@ -450,13 +566,13 @@ function BotInlineApprovalCard(props: {
             {presentation().title}
           </Text>
           <If when={Boolean(presentation().toolCode)}>
-            <Text class="text-[11px] font-mono text-ink-tertiary shrink-0">
+            <Text class="text-xs font-mono text-ink-tertiary shrink-0">
               {presentation().toolCode ?? ""}
             </Text>
           </If>
         </View>
         <Text
-          class={`text-[11px] font-medium shrink-0 ${
+          class={`text-xs font-medium shrink-0 ${
             props.approval.status === "approved"
               ? "text-added"
               : "text-destructive"
@@ -464,73 +580,6 @@ function BotInlineApprovalCard(props: {
         >
           {props.approval.status === "approved" ? "已批准" : "已拒绝"}
         </Text>
-      </View>
-    </If>
-  );
-}
-
-function HistoricalToolTraceSection(props: {
-  steps: ZCodeUnifiedToolStep[];
-  messageId: string;
-}): JSX.Element {
-  const expanded = signal(false);
-
-  const aggregateStatus = () => {
-    if (props.steps.some((s) => s.status === "failed")) return "failed";
-    if (props.steps.some((s) => s.status === "pending_approval")) return "pending_approval";
-    if (props.steps.some((s) => s.status === "running")) return "running";
-    return "completed";
-  };
-
-  const dotClass = () => {
-    const st = aggregateStatus();
-    if (st === "failed") return "bg-destructive";
-    if (st === "running" || st === "pending_approval") return "bg-warning";
-    return "bg-added";
-  };
-
-  const totalDuration = () => {
-    const sum = props.steps.reduce((acc, s) => acc + (s.durationMs ?? 0), 0);
-    return formatToolDuration(sum);
-  };
-
-  const headline = () => {
-    const last = props.steps[props.steps.length - 1];
-    if (!last) return "";
-    return `已执行 ${props.steps.length} 步工具 · ${last.summary || last.name}`;
-  };
-
-  return (
-    <If when={props.steps.length > 0}>
-      <View testID={`bots-msg-${props.messageId}-trace-0`} class="w-full gap-1.5">
-        <Button
-          testID={`bots-msg-${props.messageId}-trace-0-toggle`}
-          style={AGENT_MOTION.hover}
-          onPress={() => expanded.update((v) => !v)}
-          class="self-start max-w-full px-2.5 py-1 rounded-full bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
-        >
-          <View class={`w-1.5 h-1.5 rounded-full shrink-0 ${dotClass()}`} />
-          <Text class="text-xs text-ink-secondary truncate">{headline()}</Text>
-          <If when={Boolean(totalDuration())}>
-            <Text class="text-[11px] text-ink-tertiary tabular-nums shrink-0">
-              {totalDuration()}
-            </Text>
-          </If>
-          <ToneIcon
-            name={expanded() ? "chevron-down" : "chevron-right"}
-            size={12}
-            class="tint-ink-tertiary shrink-0"
-          />
-        </Button>
-
-        <If when={expanded()}>
-          <View testID={`bots-msg-${props.messageId}-trace-0-list`} class="w-full">
-            <ToolGroupBlock
-              steps={props.steps}
-              testIDPrefix={`bots-msg-${props.messageId}-tools`}
-            />
-          </View>
-        </If>
       </View>
     </If>
   );
@@ -586,16 +635,29 @@ function BotMessageRow(props: {
   linkedApprovals: ApprovalItem[];
   motionGate: SeenMotionGate;
   isAtBottom: boolean;
+  approvalsById: Map<string, ApprovalItem>;
+  isLive: boolean;
+  isLatestBotReply: boolean;
   highlighted?: boolean;
   highlightApprovalId?: string | null;
   sending: boolean;
+  onSettled?: () => void;
   onQuote: (ref: QuotedMessageRef) => void;
   onResend?: (msg: BotThreadMessage) => void;
+  onEditResend?: () => void;
+  onRegenerate?: () => void;
+  onSaveCodeAsPage?: (payload: SaveCodeAsPagePayload) => void;
+  onOpenFileLink?: (link: FileLineLinkRef) => void;
+  onOpenFdbUri?: (ref: FdbUriRef) => void;
   onDecideApproval: (
     approval: ApprovalItem,
     decision: "approved" | "rejected",
+    note?: string,
   ) => Promise<void>;
 }): JSX.Element {
+  if (props.isLive && props.onSettled) {
+    queueMicrotask(() => props.onSettled?.());
+  }
   const isUser = () => props.message.sender_type === "user";
   const isSystem = () => props.message.sender_type === "system";
   const isSummary = () => isBotSummaryMessage(props.message);
@@ -643,7 +705,7 @@ function BotMessageRow(props: {
         <View
           testID={`bots-msg-${props.message.id}`}
           style={motion.style}
-          class={`w-full py-1.5 gap-1 ${isUser() ? "items-end" : "items-start"}`}
+          class={`group w-full py-1.5 gap-1 ${isUser() ? "items-end" : "items-start"}`}
         >
           {/* Message Header: Avatar + Name + Summary Badge + Model + Time */}
           <View class="flex-row items-center gap-2 px-1">
@@ -662,11 +724,11 @@ function BotMessageRow(props: {
               </View>
             </If>
             <If when={!isUser() && Boolean(props.senderBot?.model)}>
-              <Text class="text-[11px] font-mono text-ink-tertiary">
+              <Text class="text-xs font-mono text-ink-tertiary">
                 {props.senderBot?.model ?? ""}
               </Text>
             </If>
-            <Text class="text-[11px] text-ink-tertiary tabular-nums">
+            <Text class="text-xs text-ink-tertiary tabular-nums">
               {formatShortTime(props.message.created_at)}
             </Text>
           </View>
@@ -676,14 +738,14 @@ function BotMessageRow(props: {
             style={G2}
             class={`gap-2 ${
               isUser()
-                ? `max-w-[85%] rounded-[16px] px-3.5 py-2.5 bg-chat-user ${
+                ? `max-w-[85%] rounded-2xl px-3.5 py-2.5 bg-chat-user ${
                     props.highlighted ? "border border-ring" : ""
                   }`
                 : isSummary()
-                  ? `max-w-full w-full rounded-[14px] px-3.5 py-2.5 bg-tint-group border ${
+                  ? `max-w-full w-full rounded-xl px-3.5 py-2.5 bg-tint-group border ${
                       props.highlighted ? "border-ring" : "border-outline"
                     }`
-                  : `max-w-full w-full rounded-[14px] px-1 py-1.5 bg-chat-agent ${
+                  : `max-w-full w-full rounded-xl px-1 py-1.5 bg-chat-agent ${
                       props.highlighted ? "border border-ring px-2.5 bg-tint-field" : ""
                     }`
             }`}
@@ -702,11 +764,14 @@ function BotMessageRow(props: {
                     />
                   </If>
 
-                  {/* Unified ToolGroupBlock (replaces legacy ToolTraceCollapsible) */}
+                  {/* Unified ToolGroupBlock (ZC-05 / ZC-26) */}
                   <If when={unifiedSteps().length > 0}>
-                    <HistoricalToolTraceSection
+                    <ToolGroupBlock
                       steps={unifiedSteps()}
-                      messageId={props.message.id}
+                      approvalsById={props.approvalsById}
+                      isLive={props.isLive}
+                      onDecideApproval={props.onDecideApproval}
+                      testIDPrefix={`bots-msg-${props.message.id}-trace-0`}
                     />
                   </If>
 
@@ -716,7 +781,7 @@ function BotMessageRow(props: {
                       <Each of={parsed()?.mentions ?? []} key={(slug) => slug}>
                         {(slug) => (
                           <View class="px-1.5 py-0.5 rounded-full bg-tint-strong border border-border">
-                            <Text class="text-[11px] font-medium text-foreground">
+                            <Text class="text-xs font-medium text-foreground">
                               {`@${slug()}`}
                             </Text>
                           </View>
@@ -725,50 +790,17 @@ function BotMessageRow(props: {
                     </View>
                   </If>
 
-                  {/* Clean body segments (preserving original segment indices for code copy testIDs) */}
-                  <Each of={parsed()?.segments ?? []} key={(_, idx) => String(idx)}>
-                    {(seg, idx) => (
-                      <If when={seg().kind !== "tool_trace"}>
-                        <If
-                          when={seg().kind === "code"}
-                          else={
-                            <TextView
-                              markdown={
-                                (seg() as { kind: "text"; content: string }).content
-                              }
-                              selectable={true}
-                              codeBlockLanguageLabel={true}
-                              styles={{
-                                root: { fontWeight: typographyPrefs().uiFontWeight },
-                                heading: {
-                                  fontWeight: typographyPrefs().headingFontWeight,
-                                },
-                                code: {
-                                  fontSize: typographyPrefs().codeFontSize,
-                                  fontFamily: resolveMonoFontFamily(
-                                    typographyPrefs().monoFamily,
-                                  ),
-                                },
-                              }}
-                              class="text-base text-foreground"
-                            />
-                          }
-                        >
-                          <CodeBlockCard
-                            language={
-                              (seg() as { kind: "code"; language: string; code: string })
-                                .language
-                            }
-                            code={
-                              (seg() as { kind: "code"; language: string; code: string })
-                                .code
-                            }
-                            testIDPrefix={`bots-msg-${props.message.id}-code-${idx()}`}
-                          />
-                        </If>
-                      </If>
-                    )}
-                  </Each>
+                  {/* Clean body via MessageRichBody (upgraded CodeBlockCard + file:line + fdb://) */}
+                  <If when={Boolean(copyPayload().trim())}>
+                    <MessageRichBody
+                      content={copyPayload()}
+                      isUser={false}
+                      onSaveAsPage={props.onSaveCodeAsPage}
+                      onOpenFileLink={props.onOpenFileLink}
+                      onOpenFdbUri={props.onOpenFdbUri}
+                      testIDPrefix={`bots-msg-${props.message.id}`}
+                    />
+                  </If>
                 </View>
               }
             >
@@ -777,7 +809,7 @@ function BotMessageRow(props: {
                   <View
                     testID={`bots-msg-${props.message.id}-quote-block`}
                     style={G2}
-                    class="rounded-[10px] bg-tint-field border border-border px-2.5 py-1.5 flex-row gap-2"
+                    class="rounded-md bg-tint-field border border-border px-2.5 py-1.5 flex-row gap-2"
                   >
                     <View class="w-[2px] rounded-full bg-outline self-stretch shrink-0" />
                     <View class="flex-1 gap-0.5">
@@ -804,6 +836,7 @@ function BotMessageRow(props: {
                   {(approval) => (
                     <BotInlineApprovalCard
                       approval={approval()}
+                      isLive={props.isLive}
                       highlighted={props.highlightApprovalId === approval().id}
                       onDecide={props.onDecideApproval}
                     />
@@ -813,7 +846,7 @@ function BotMessageRow(props: {
             </If>
           </View>
 
-          {/* Message Action Bar: Clean Copy + Quote + Resend/Regenerate */}
+          {/* Message Action Bar: Clean Copy + Quote + Edit/Regenerate + Resend */}
           <View
             class={`flex-row items-center gap-1 ${
               isUser() ? "justify-end" : "justify-start"
@@ -821,7 +854,9 @@ function BotMessageRow(props: {
           >
             <MessageActionBar
               content={copyPayload()}
+              timestamp={formatShortTime(props.message.created_at)}
               align={isUser() ? "end" : "start"}
+              hoverReveal={false}
               testIDPrefix={`bots-msg-${props.message.id}`}
               onQuote={() =>
                 props.onQuote({
@@ -831,16 +866,20 @@ function BotMessageRow(props: {
                   content: copyPayload(),
                 })
               }
+              onEditResend={isUser() ? props.onEditResend : undefined}
+              onRegenerate={
+                !isUser() && props.isLatestBotReply ? props.onRegenerate : undefined
+              }
             />
             <If when={Boolean(props.onResend)}>
               <Button
                 testID={`bots-msg-${props.message.id}-resend`}
                 disabled={props.sending}
-                style={AGENT_MOTION.press}
+                style={resolveMotionStyle(AGENT_MOTION.press)}
                 onPress={() => props.onResend?.(props.message)}
-                class="px-2 py-0.5 rounded-[6px] bg-transparent hover:bg-tint-field active:scale-[0.97]"
+                class="h-7 px-2 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] items-center justify-center"
               >
-                <Text class="text-[11px] text-ink-tertiary">
+                <Text class="text-xs text-ink-tertiary">
                   {isUser() ? "重发" : "重新生成"}
                 </Text>
               </Button>
@@ -849,9 +888,13 @@ function BotMessageRow(props: {
         </View>
       }
     >
-      <View testID={`bots-msg-${props.message.id}`} class="w-full items-center py-1.5">
-        <View class="rounded-full bg-tint-field px-3 py-1">
-          <Text class="text-xs text-ink-secondary">{props.message.content}</Text>
+      <View testID={`bots-msg-${props.message.id}`} class="w-full items-center py-2">
+        <View class="flex-row items-center gap-2 w-full">
+          <View class="flex-1 h-[1px] bg-border" />
+          <View class="rounded-full bg-tint-field px-3 py-1 shrink-0">
+            <Text class="text-xs text-ink-secondary">{props.message.content}</Text>
+          </View>
+          <View class="flex-1 h-[1px] bg-border" />
         </View>
       </View>
     </If>
@@ -862,18 +905,17 @@ function BotStreamingRow(props: {
   draft: BotStreamingDraft;
   bot?: BotSummary | null;
   approvalsById: Map<string, ApprovalItem>;
+  isLive: boolean;
+  onSaveCodeAsPage?: (payload: SaveCodeAsPagePayload) => void;
+  onOpenFileLink?: (link: FileLineLinkRef) => void;
+  onOpenFdbUri?: (ref: FdbUriRef) => void;
   onDecideApproval: (
     approval: ApprovalItem,
     decision: "approved" | "rejected",
+    note?: string,
   ) => Promise<void>;
 }): JSX.Element {
-  const motion = createMotion({
-    enter: {
-      keyframes: { opacity: [0, 1], translateY: [10, 0], scale: [0.96, 1] },
-      duration: 220,
-      easing: [0.23, 1, 0.32, 1],
-    },
-  });
+  const motion = createMessageEnterMotion(props.isLive);
 
   const parsedContent = computed(() => parseBotMessageContent(props.draft.content));
 
@@ -911,11 +953,14 @@ function BotStreamingRow(props: {
         <Text class="text-xs font-medium text-ink-secondary">
           {`${props.draft.bot_name} (@${props.draft.bot_slug})`}
         </Text>
-        <ToneBadge label={bt("msg.streaming")} tone="warning" />
+        <ToneBadge
+          label={props.draft.done ? "已暂停" : bt("msg.streaming")}
+          tone={props.draft.done ? "neutral" : "warning"}
+        />
       </View>
       <View
         style={G2}
-        class="max-w-full w-full rounded-[14px] px-1 py-1.5 bg-chat-agent gap-2"
+        class="max-w-full w-full rounded-xl px-1 py-1.5 bg-chat-agent gap-2"
       >
         <If when={Boolean(combinedThinking())}>
           <ReasoningBlock
@@ -934,6 +979,7 @@ function BotStreamingRow(props: {
             <ToolGroupBlock
               steps={visibleSteps()}
               approvalsById={props.approvalsById}
+              isLive={props.isLive}
               onDecideApproval={props.onDecideApproval}
               testIDPrefix={`bots-stream-${props.draft.bot_id}-live`}
             />
@@ -944,6 +990,9 @@ function BotStreamingRow(props: {
           content={bodyText()}
           streaming={!props.draft.done}
           isUser={false}
+          onSaveAsPage={props.onSaveCodeAsPage}
+          onOpenFileLink={props.onOpenFileLink}
+          onOpenFdbUri={props.onOpenFdbUri}
           testIDPrefix={`bots-stream-${props.draft.bot_id}`}
         />
       </View>
@@ -956,11 +1005,23 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
   const unreadCount = signal<number>(0);
   const quotedMessage = signal<QuotedMessageRef | null>(null);
   const streamExit = signal<StreamingExitState>({ visible: false, exiting: false });
+  const editingMessage = signal<{ id: string; text: string } | null>(null);
+  const fileDragActive = signal(false);
+  const isUserScrolling = signal(false);
   const activeHighlightMsgId = signal<string | null>(null);
   const activeHighlightApprovalId = signal<string | null>(null);
   const motionGate = createSeenMotionGate();
   let lastThreadId: string | null = null;
   let exitTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const dragCounter = createFileDragCounter();
+  const scrollCache = createThreadScrollCache(20);
+  let listRef: ListRef | null = null;
+  let prevThreadId: string | null = props.activeThread?.id ?? null;
+  let prevMessageCount = props.messages.length;
+  let scrollSettleTimer: ReturnType<typeof setTimeout> | null = null;
+  let msgHighlightTimer: ReturnType<typeof setTimeout> | null = null;
+  let approvalHighlightTimer: ReturnType<typeof setTimeout> | null = null;
 
   const scrolledUp = computed<boolean>(
     () =>
@@ -989,24 +1050,56 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
     }
   });
 
-  let listRef: ListRef | null = null;
-  let prevThreadId: string | null = null;
-  let prevMessageCount = 0;
-  let msgHighlightTimer: ReturnType<typeof setTimeout> | null = null;
-  let approvalHighlightTimer: ReturnType<typeof setTimeout> | null = null;
+  // Sync away-from-bottom state to parent's adaptive delta coalescer
+  effect(() => {
+    const away = scrolledUp();
+    props.onAwayFromBottomChange?.(away);
+    if (!away && unreadCount() !== 0) {
+      queueMicrotask(() => unreadCount.set(0));
+    }
+  });
 
-  // Reset scroll position & unread count on thread switch; increment unread when scrolled up
+  // Capture & restore per-thread scroll position via native `measureScrollPosition` (ZC-17) + unread tracking
   effect(() => {
     const tid = props.activeThread?.id ?? null;
     const msgCount = props.messages.length;
 
     if (tid !== prevThreadId) {
+      const oldTid = prevThreadId;
       prevThreadId = tid;
       prevMessageCount = msgCount;
+
+      if (oldTid && listRef && typeof listRef.measureScrollPosition === "function") {
+        const wasAtBottom = scrolledUpThreadId() !== oldTid;
+        void listRef
+          .measureScrollPosition()
+          .then((pos) => {
+            if (pos) {
+              scrollCache.set(oldTid, {
+                index: pos.index,
+                offset: pos.offset,
+                atBottom: wasAtBottom,
+              });
+            }
+          })
+          .catch(() => undefined);
+      }
+
       queueMicrotask(() => {
-        scrolledUpThreadId.set(null);
+        editingMessage.set(null);
         unreadCount.set(0);
-        listRef?.scrollToOffset({ offset: 0, animated: false });
+        if (tid) {
+          const saved = scrollCache.get(tid);
+          if (saved && !saved.atBottom) {
+            scrolledUpThreadId.set(tid);
+            listRef?.scrollToIndex({ index: saved.index, animated: false });
+          } else {
+            scrolledUpThreadId.set(null);
+            listRef?.scrollToOffset({ offset: 0, animated: false });
+          }
+        } else {
+          scrolledUpThreadId.set(null);
+        }
       });
       return;
     }
@@ -1061,6 +1154,7 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
   });
 
   cleanup(() => {
+    if (scrollSettleTimer !== null) clearTimeout(scrollSettleTimer);
     if (msgHighlightTimer !== null) clearTimeout(msgHighlightTimer);
     if (approvalHighlightTimer !== null) clearTimeout(approvalHighlightTimer);
   });
@@ -1120,6 +1214,13 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
     }
     return "AI 同事";
   };
+
+  const latestBotMessageId = computed<string | null>(() => {
+    for (let i = props.messages.length - 1; i >= 0; i -= 1) {
+      if (props.messages[i].sender_type === "bot") return props.messages[i].id;
+    }
+    return null;
+  });
 
   // Prefer per-bot isolated `streamingDrafts` when supplied; fall back to legacy `streamingReplies`
   const resolvedStreamingDrafts = computed<BotStreamingDraft[]>(() => {
@@ -1300,7 +1401,7 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
     }
   });
 
-  const handleSend = async (rawText: string) => {
+  const handleSend = async (rawText: string, meta?: ComposerSendPayloadMeta) => {
     const quote = activeQuote();
     const payload = quote
       ? `${formatQuotedMessage(quote.senderLabel, quote.content)}${rawText}`
@@ -1310,7 +1411,7 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
     unreadCount.set(0);
     props.onDraftChange?.("");
     listRef?.scrollToOffset({ offset: 0, animated: true });
-    await props.onSendMessage(payload);
+    await props.onSendMessage(payload, meta);
   };
 
   const handleEnqueue = (text: string) => {
@@ -1318,11 +1419,42 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
     props.onEnqueueMessage?.(text);
   };
 
+  const handleFileDrop = (ev: FileDropEventLike) => {
+    fileDragActive.set(dragCounter.reset());
+    const current = props.attachments ?? [];
+    const classified = classifyFileDropEvent(ev, current.length);
+    for (const warning of classified.warnings) {
+      pushToast({ title: warning, severity: "neutral" });
+    }
+    if (classified.attachments.length > 0) {
+      const merged = mergeAttachments(current, classified.attachments);
+      props.onAttachmentsChange?.(merged.next);
+    }
+  };
+
   return (
-    <View testID="bots-canvas" class="flex-1 flex-col bg-background min-w-0">
+    <View
+      testID="bots-canvas"
+      class="flex-1 flex-col bg-background min-w-[360px] relative"
+      onFileDragEnter={() => fileDragActive.set(dragCounter.enter())}
+      onFileDragLeave={() => fileDragActive.set(dragCounter.leave())}
+      onFileDrop={(ev) => handleFileDrop(ev as unknown as FileDropEventLike)}
+    >
       {/* Top 52px Header */}
       <View class="h-[52px] px-5 border-b border-border flex-row items-center justify-between gap-3 shrink-0">
         <View class="flex-row items-center gap-2 min-w-0 flex-1">
+          <If when={Boolean(props.rosterCollapsed && props.onExpandRoster)}>
+            <Button
+              testID="bots-roster-expand-btn"
+              accessibilityLabel="展开左侧名册"
+              tooltip={<ToneTooltip label="展开左侧名册" placement="bottom" />}
+              style={resolveMotionStyle(MOTION.press)}
+              onPress={() => props.onExpandRoster?.()}
+              class="h-7 w-7 rounded-sm items-center justify-center hover:bg-tint-field active:scale-[0.96] shrink-0"
+            >
+              <ToneIcon name="panel-left" size={14} class="tint-ink-secondary" />
+            </Button>
+          </If>
           <Text
             testID="bots-active-title"
             class="text-base font-semibold text-foreground truncate"
@@ -1372,6 +1504,17 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
         </View>
       </View>
 
+      {/* ZC-29: SSE Reconnect Micro-Banner */}
+      <BotsSseReconnectBanner
+        status={props.sseStatus ?? "connected"}
+        attempt={props.sseAttempt ?? 0}
+        hasPartialContent={
+          resolvedStreamingDrafts().some((d) => d.content.trim().length > 0) ||
+          Boolean(props.partialContent?.trim())
+        }
+        onReconnectNow={() => props.onReconnectSse?.()}
+      />
+
       {/* Centered Reading Column */}
       <View class="flex-1 min-h-0 items-center relative">
         <If
@@ -1417,9 +1560,9 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
                           {(prompt, idx) => (
                             <Button
                               testID={`bots-starter-chip-${idx()}`}
-                              style={{ ...G2, ...AGENT_MOTION.press }}
+                              style={{ ...G2, ...resolveMotionStyle(AGENT_MOTION.press) }}
                               onPress={() => void handleSend(prompt())}
-                              class="w-full rounded-[12px] bg-tint-field hover:bg-tint-strong border border-border px-3.5 py-2 flex-row items-center justify-between gap-2 active:scale-[0.99]"
+                              class="w-full rounded-lg bg-tint-field hover:bg-tint-strong border border-border px-3.5 py-2 flex-row items-center justify-between gap-2 active:scale-[0.99]"
                             >
                               <Text class="text-xs text-foreground truncate flex-1">
                                 {prompt()}
@@ -1437,7 +1580,7 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
                   </View>
                 }
               >
-                <View class="flex-1 min-h-0 w-full max-w-[780px] px-5">
+                <View class="flex-1 min-h-0 w-full max-w-[780px] px-5 relative">
                   <List
                     ref={(node) => {
                       listRef = node;
@@ -1458,6 +1601,12 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
                       if (!isAway && unreadCount() > 0) {
                         unreadCount.set(0);
                       }
+                      if (!isUserScrolling()) isUserScrolling.set(true);
+                      if (scrollSettleTimer !== null) clearTimeout(scrollSettleTimer);
+                      scrollSettleTimer = setTimeout(() => {
+                        isUserScrolling.set(false);
+                        scrollSettleTimer = null;
+                      }, 140);
                     }}
                   >
                     {(row) => (
@@ -1489,6 +1638,9 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
                                   const senderBot = msg.sender_bot_id
                                     ? botsById().get(msg.sender_bot_id) ?? null
                                     : null;
+                                  const live =
+                                    !isUserScrolling() &&
+                                    Boolean(props.isMessageLive?.(msg.id));
                                   return (
                                     <BotMessageRow
                                       message={msg}
@@ -1497,11 +1649,32 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
                                       linkedApprovals={linked}
                                       motionGate={motionGate}
                                       isAtBottom={!scrolledUp()}
+                                      approvalsById={effectiveApprovalsById()}
+                                      isLive={live}
+                                      isLatestBotReply={latestBotMessageId() === msg.id}
                                       highlighted={activeHighlightMsgId() === msg.id}
                                       highlightApprovalId={activeHighlightApprovalId()}
                                       sending={props.sending}
+                                      onSettled={() => props.onMessageSettled?.(msg.id)}
                                       onQuote={(ref) => quotedMessage.set(ref)}
                                       onResend={props.onResendMessage}
+                                      onEditResend={
+                                        props.onEditResendMessage
+                                          ? () =>
+                                              editingMessage.set({
+                                                id: msg.id,
+                                                text: msg.content,
+                                              })
+                                          : undefined
+                                      }
+                                      onRegenerate={
+                                        props.onRegenerateLastReply
+                                          ? () => void props.onRegenerateLastReply?.()
+                                          : undefined
+                                      }
+                                      onSaveCodeAsPage={props.onSaveCodeAsPage}
+                                      onOpenFileLink={props.onOpenFileLink}
+                                      onOpenFdbUri={props.onOpenFdbUri}
                                       onDecideApproval={props.onDecideApproval}
                                     />
                                   );
@@ -1516,6 +1689,10 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
                                       draft={draft}
                                       bot={botsById().get(draft.bot_id) ?? null}
                                       approvalsById={effectiveApprovalsById()}
+                                      isLive={!isUserScrolling()}
+                                      onSaveCodeAsPage={props.onSaveCodeAsPage}
+                                      onOpenFileLink={props.onOpenFileLink}
+                                      onOpenFdbUri={props.onOpenFdbUri}
                                       onDecideApproval={props.onDecideApproval}
                                     />
                                   );
@@ -1540,6 +1717,11 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
                       </If>
                     )}
                   </List>
+                  <ToneScrollFade
+                    showTop={true}
+                    showBottom={scrolledUp()}
+                    surface="background"
+                  />
                 </View>
               </If>
             </If>
@@ -1553,17 +1735,18 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
           />
         </If>
 
-        {/* Floating Scroll-to-Bottom Pill with Unread Count */}
-        <If when={scrolledUp()}>
-          <FloatingScrollBottomPill
-            unreadCount={unreadCount()}
-            onPress={() => {
-              scrolledUpThreadId.set(null);
-              unreadCount.set(0);
-              listRef?.scrollToOffset({ offset: 0, animated: true });
-            }}
-          />
-        </If>
+        {/* Shared Floating Scroll-to-Bottom Pill with Unread Count (ZC-02) */}
+        <ScrollToBottomPill
+          visible={scrolledUp()}
+          streaming={hasLiveStreaming()}
+          unreadCount={unreadCount()}
+          testID="bots-scroll-bottom"
+          onPress={() => {
+            scrolledUpThreadId.set(null);
+            unreadCount.set(0);
+            listRef?.scrollToOffset({ offset: 0, animated: true });
+          }}
+        />
       </View>
 
       {/* Live Tool Steps Strip (when steps arrive before/without a streaming text bubble) */}
@@ -1577,6 +1760,7 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
             <ToolGroupBlock
               steps={toolTraceStepsToUnifiedSteps(props.liveToolSteps)}
               approvalsById={effectiveApprovalsById()}
+              isLive={!isUserScrolling()}
               onDecideApproval={props.onDecideApproval}
               testIDPrefix="bots-live-tool-steps"
             />
@@ -1598,6 +1782,7 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
               {(approval) => (
                 <BotInlineApprovalCard
                   approval={approval()}
+                  isLive={!isUserScrolling()}
                   highlighted={activeHighlightApprovalId() === approval().id}
                   onDecide={props.onDecideApproval}
                 />
@@ -1606,6 +1791,37 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
           </View>
         </View>
       </If>
+
+      {/* ZC-29: Preserved Partial Content Preview & Interrupted Continuation Strip */}
+      <If when={Boolean(props.partialInterrupted && props.partialContent?.trim())}>
+        <View class="w-full max-w-[780px] self-center px-5 pb-1.5">
+          <View
+            testID="bots-partial-content-preview"
+            style={G2}
+            class="rounded-lg bg-tint-group border border-border px-3 py-2 gap-1"
+          >
+            <Text class="text-xs font-medium text-ink-secondary">已保留中断前的部分回复</Text>
+            <Text class="text-sm text-foreground leading-relaxed">
+              {props.partialContent ?? ""}
+            </Text>
+          </View>
+        </View>
+      </If>
+      <BotsPartialInterruptedBanner
+        visible={Boolean(props.partialInterrupted)}
+        onContinue={() => void props.onContinueInterrupted?.()}
+        onRegenerate={() => void props.onRegenerateLastReply?.()}
+        onDismiss={() => props.onDismissInterrupted?.()}
+      />
+
+      {/* ZC-29: 429 / Auth / Quota Inline Actionable Recovery Banner */}
+      <BotsInlineRecoveryBanner
+        error={props.streamError ?? null}
+        onRetry={props.onRetryStreamError}
+        onSwitchModel={props.onSwitchFallbackModel}
+        onOpenProviders={props.onOpenProviderSettings}
+        onDismiss={() => props.onDismissStreamError?.()}
+      />
 
       {/* Optional Clear-Queue Action Strip when queued messages exist */}
       <If
@@ -1617,16 +1833,16 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
       >
         <View class="items-center px-5 pb-1">
           <View class="w-full max-w-[780px] flex-row items-center justify-between px-2">
-            <Text class="text-[11px] text-ink-tertiary tabular-nums">
+            <Text class="text-xs text-ink-tertiary tabular-nums">
               {bt("msg.queued", { count: props.queuedMessages?.length ?? 0 })}
             </Text>
             <Button
               testID="bots-clear-queue-btn"
-              style={AGENT_MOTION.press}
+              style={resolveMotionStyle(AGENT_MOTION.press)}
               onPress={() => props.onClearQueued?.()}
-              class="px-2 py-0.5 rounded-[6px] bg-transparent hover:bg-tint-field active:scale-[0.97]"
+              class="px-2 py-0.5 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97]"
             >
-              <Text class="text-[11px] font-medium text-ink-secondary">
+              <Text class="text-xs font-medium text-ink-secondary">
                 {bt("msg.clearQueue")}
               </Text>
             </Button>
@@ -1637,7 +1853,7 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
       {/* Unified ZCode Single-Box Native Composer */}
       <ZCodeComposer
         testIDPrefix="bots"
-        draftKey={props.activeThread?.id ?? "bots-default"}
+        draftKey={props.draftKey ?? props.activeThread?.id ?? "bots-default"}
         modelTriggerTestID="bots-model-trigger"
         modelPickerTestID="bots-model-picker"
         stopBtnTestID="bots-stop-btn"
@@ -1656,20 +1872,65 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
         selectedModelLabel={props.selectedModelLabel ?? "默认模型"}
         supportedEffortLevels={props.supportedEffortLevels ?? []}
         reasoningEffort={props.reasoningEffort ?? "medium"}
+        contextUsedTokens={props.contextUsedTokens ?? 0}
         contextWindow={props.contextWindow ?? 0}
+        contextCompacting={props.contextCompacting}
         queuedMessages={props.queuedMessages ?? []}
+        queuePaused={props.queuePaused}
         quotedMessage={activeQuote()}
+        editingMessage={editingMessage()}
+        attachments={props.attachments ?? []}
         mentionOptions={mentionOptions()}
         quickMentions={quickMentions()}
+        workspaceRefsProvider={props.workspaceRefsProvider}
         autoMentionTrigger={true}
         onSelectModel={(model) => props.onSelectModel?.(model)}
+        onSelectEffort={(level) => props.onSelectEffort?.(level)}
         onCycleEffort={() => props.onCycleEffort?.()}
+        onCompactContext={props.onCompactContext}
+        onOpenProviderSettings={props.onOpenProviderSettings}
         onClearQuote={() => quotedMessage.set(null)}
+        onCancelEditMessage={() => editingMessage.set(null)}
+        onSubmitEditMessage={async (id, text) => {
+          editingMessage.set(null);
+          await props.onEditResendMessage?.(id, text);
+        }}
+        onAttachmentsChange={props.onAttachmentsChange}
+        onRemoveAttachment={(id) =>
+          props.onAttachmentsChange?.(
+            (props.attachments ?? []).filter((a) => a.id !== id),
+          )
+        }
         onRemoveQueued={(id) => props.onRemoveQueuedMessage?.(id)}
+        onQueueRemove={(id) => props.onRemoveQueuedMessage?.(id)}
+        onQueueReorder={props.onQueueReorder}
+        onQueueEdit={props.onQueueEdit}
+        onQueuePromote={props.onQueuePromote}
+        onQueueClearAll={props.onQueueClearAll ?? props.onClearQueued}
+        onToggleQueuePaused={props.onToggleQueuePaused}
         onSend={handleSend}
         onEnqueue={handleEnqueue}
         onStop={props.onStopSending}
       />
+
+      {/* ZC-07: Full-Window Solid Tone UI File Dropzone Overlay */}
+      <If when={fileDragActive()}>
+        <View
+          testID="bots-file-dropzone"
+          style={{ pointerEvents: "none" }}
+          class="absolute inset-0 bg-background/95 items-center justify-center p-6 z-20"
+        >
+          <View class="w-full max-w-[440px] rounded-xl border border-outline bg-panel px-6 py-8 items-center gap-2 shadow-tone-m">
+            <ToneIcon name="upload" size={22} class="tint-foreground" />
+            <Text class="text-sm font-medium text-foreground">
+              {t("agent.composer.dropFilesHint")}
+            </Text>
+            <Text class="text-xs text-ink-secondary">
+              {t("agent.composer.attachLimitHint")}
+            </Text>
+          </View>
+        </View>
+      </If>
     </View>
   );
 }

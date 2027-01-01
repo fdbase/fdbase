@@ -24,9 +24,22 @@ import {
   sortAvailableHarnesses,
 } from "./agent/agentState";
 import {
+  createAutoContinueState,
+  formatAutoContinueRemaining,
+  reduceAutoContinueState,
+} from "./agent/AskUserQuestionCard";
+import { extractFileLinksFromText, parseFileLinkTarget } from "./agent/chatFileLinks";
+import { createConversationFindIndex, reanchorFindCursor } from "./agent/conversationFind";
+import { createMessageEnterMotion } from "./agent/motionPresets";
+import {
+  classifyStreamError,
+  classifyToolStep,
   computeContextUsageDisplay,
+  computeTurnWorkSummary,
+  createBoundedSummaryScroller,
   createDeltaCoalescer,
   createInitialReasoningCollapseState,
+  createInitialStreamScrollFollowState,
   cycleNextEffort,
   dequeueFollowUp,
   enqueueFollowUp,
@@ -35,9 +48,11 @@ import {
   formatToolDuration,
   groupConsecutiveToolSteps,
   groupGatewayModels,
+  nestSubagentToolSteps,
   reduceReasoningCollapseState,
   removeQueuedFollowUp,
   resolveReasoningLiveSummary,
+  resolveStreamScrollFollowState,
   resolveWriteToolChineseAction,
   stripSpaceUuidArtifacts,
   syncEffortForModel,
@@ -695,43 +710,52 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
 
     // Inspector starts CLOSED by default (shared store.inspectorOpen)
     expect(app.shows("id:agent-inspector-pane")).toBe(false);
+    // Single unified composer: duplicate agent-steer-input is permanently removed (ZC-06)
+    expect(app.shows("id:agent-steer-input")).toBe(false);
 
-    // Open & close @mention and Engine pickers repeatedly (verifying keymap.bind cleanup leaves 0 leaked listeners)
-    expect(app.texts()).toContain("keybinds:0");
+    // Track keymap.bind() count before/after opening & closing pickers and search (proving 0 leaked listeners)
+    const readKeybinds = () => {
+      const entry = app.texts().find((s) => s.startsWith("keybinds:"));
+      return entry ? Number(entry.slice("keybinds:".length)) : -1;
+    };
+    const baseKeybinds = readKeybinds();
+    expect(baseKeybinds).toBe(1); // ChatStreamPane view-scoped ⌘F binding
+
     await app.press("id:agent-mention-trigger");
     await app.waitFor("id:agent-mention-picker");
-    await app.waitUntil(() => app.texts().includes("keybinds:4"));
-    await app.press("id:agent-mention-trigger");
-    expect(app.shows("id:agent-mention-picker")).toBe(false);
-    await app.waitUntil(() => app.texts().includes("keybinds:0"));
+    await app.waitUntil(() => readKeybinds() > baseKeybinds);
+    await app.keyboard.press("Escape");
+    await app.waitUntil(() => !app.shows("id:agent-mention-picker"));
+    // Closing the popover restores focus to ZCodeComposer (ZC-06), binding focused-composer shortcuts
+    const steadyKeybinds = readKeybinds();
 
+    // Opening & closing mention picker repeatedly must return strictly to steadyKeybinds (0 leaks)
     await app.press("id:agent-mention-trigger");
     await app.waitFor("id:agent-mention-picker");
-    await app.waitUntil(() => app.texts().includes("keybinds:4"));
-    await app.press("id:agent-mention-trigger");
-    await app.waitUntil(() => app.texts().includes("keybinds:0"));
+    await app.keyboard.press("Escape");
+    await app.waitUntil(() => !app.shows("id:agent-mention-picker"));
+    await app.waitUntil(() => readKeybinds() === steadyKeybinds);
 
     await app.press("id:agent-engine-trigger");
     await app.waitFor("id:agent-engine-picker");
-    await app.waitUntil(() => app.texts().includes("keybinds:1"));
     await app.press("id:engine-opt-claude");
     expect(app.shows("id:agent-engine-picker")).toBe(false);
-    await app.waitUntil(() => app.texts().includes("keybinds:0"));
+    await app.waitUntil(() => readKeybinds() === steadyKeybinds);
 
     // Open @mention picker and insert @all
     await app.press("id:agent-mention-trigger");
     await app.waitFor("id:agent-mention-picker");
     await app.press("id:mention-all-btn");
     expect(app.shows("id:agent-mention-picker")).toBe(false);
-    await app.waitUntil(() => app.texts().includes("keybinds:0"));
+    await app.waitUntil(() => readKeybinds() === steadyKeybinds);
 
-    // Toggle thread sidebar search open & closed cleanly (verifying ThreadSidebarPane keymap cleanup)
+    // Toggle thread sidebar search open & closed cleanly (focusing search blurs composer -> baseKeybinds + 1 -> baseKeybinds)
     await app.press("id:agent-thread-search-toggle");
     await app.waitFor("id:agent-thread-search");
-    await app.waitUntil(() => app.texts().includes("keybinds:1"));
+    await app.waitUntil(() => readKeybinds() === baseKeybinds + 1);
     await app.press("id:agent-thread-search-toggle");
     expect(app.shows("id:agent-thread-search")).toBe(false);
-    await app.waitUntil(() => app.texts().includes("keybinds:0"));
+    await app.waitUntil(() => readKeybinds() === baseKeybinds);
 
     // Voice dictation when unavailable surfaces warning notice instead of silently recording
     await app.press("id:agent-voice-toggle");
@@ -790,7 +814,9 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
     await app.press("id:harness-tab-settings");
     await app.waitFor("id:settings-view");
 
-    // Default section is 通用与外观 with compact segmented control
+    // Navigate to 通用与外观 section in 3-tier SettingsView (default section is Providers)
+    await app.press("id:settings-nav-appearance");
+    await app.waitFor("id:appearance-mode-dark");
     await app.press("id:appearance-mode-dark");
     await app.press("id:appearance-mode-system");
 
@@ -935,6 +961,356 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
     // Cancel active stream cleanly
     await app.press("id:agent-cancel-btn");
     await app.waitFor("id:agent-send-btn");
+  });
+
+  test("Wave C unit contracts: scroll-aware coalescing, Live-Only motion, subagent nesting, AskUserQuestion 5m auto-continue, path:line guard, find cache, error recovery, ZeroClaw pinning, Git/Worktree & Runtime epoch", async () => {
+    // 1. ZC-02: Scroll-aware delta coalescer (16ms at bottom -> 80ms away -> immediate flush on return)
+    const chunks: { text: string; thinking: string }[] = [];
+    const coalescer = createDeltaCoalescer((c) => chunks.push(c), { windowMs: 16, awayWindowMs: 80 });
+    expect(coalescer.getWindowMs()).toBe(16);
+    coalescer.setAwayFromBottom(true);
+    expect(coalescer.getWindowMs()).toBe(80);
+    coalescer.pushText("hello ");
+    coalescer.pushText("world");
+    expect(chunks.length).toBe(0);
+    // Returning to bottom flushes immediately without dropping a single character
+    coalescer.setAwayFromBottom(false);
+    expect(chunks).toEqual([{ text: "hello world", thinking: "" }]);
+    coalescer.dispose();
+
+    // Scroll-follow ownership state machine: >48px away accumulates unread without hijacking
+    let sf = createInitialStreamScrollFollowState();
+    sf = resolveStreamScrollFollowState(sf, { type: "scroll", offsetY: 120, now: 1000 });
+    expect(sf.following).toBe(false);
+    for (let i = 0; i < 50; i += 1) {
+      sf = resolveStreamScrollFollowState(sf, { type: "new_content", count: 1 });
+    }
+    expect(sf.following).toBe(false);
+    expect(sf.unreadCount).toBe(50);
+    sf = resolveStreamScrollFollowState(sf, { type: "jump_to_bottom" });
+    expect(sf.following).toBe(true);
+    expect(sf.unreadCount).toBe(0);
+
+    // 2. ZC-14: Live-Only motion guard returns static style when isLive=false
+    const histMotion = createMessageEnterMotion(false);
+    expect(histMotion.style).toEqual({});
+
+    // 3. ZC-04 & ZC-26: Tool classification, subagent child nesting & turn work summary
+    expect(classifyToolStep({ name: "workspace.write_file" })).toBe("edit");
+    expect(classifyToolStep({ name: "shell.exec" })).toBe("execute");
+    expect(classifyToolStep({ name: "mcp.github__list_prs" })).toBe("mcp");
+    expect(classifyToolStep({ name: "invoke_subagent", subagentType: "reviewer" })).toBe("subagent");
+
+    const nested = nestSubagentToolSteps([
+      { id: "sub-1", name: "invoke_subagent", subagentType: "auditor", status: "completed", durationMs: 400 },
+      { id: "child-1", name: "workspace.read_file", parentToolCallId: "sub-1", status: "completed", durationMs: 80 },
+      { id: "child-2", name: "grep_search", parentToolCallId: "sub-1", status: "completed", durationMs: 90 },
+      { id: "top-1", name: "workspace.write_file", status: "completed", durationMs: 50 },
+    ]);
+    expect(nested.length).toBe(2);
+    expect(nested[0].id).toBe("sub-1");
+    expect(nested[0].childSteps?.length).toBe(2);
+    const work = computeTurnWorkSummary(nested);
+    expect(work.totalSteps).toBe(2);
+    expect(work.subagentCount).toBe(1);
+    expect(work.editCount).toBe(1);
+
+    const displayed: string[] = [];
+    const scroller = createBoundedSummaryScroller<string>((v) => displayed.push(v), {
+      stepIntervalMs: 180,
+      maxPending: 2,
+    });
+    scroller.push("step-1");
+    scroller.push("step-2");
+    scroller.push("step-3");
+    scroller.push("step-4");
+    expect(displayed).toEqual(["step-1"]);
+    scroller.dispose();
+
+    // 4. ZC-05 & ZC-26: AskUserQuestion 5-minute auto-continue state machine
+    let auto = createAutoContinueState(300);
+    expect(auto.phase).toBe("silent");
+    auto = reduceAutoContinueState(auto, { type: "tick", deltaSec: 60 });
+    expect(auto.phase).toBe("countdown");
+    expect(formatAutoContinueRemaining(auto)).toBe("4:00");
+    auto = reduceAutoContinueState(auto, { type: "tick", deltaSec: 185 });
+    expect(auto.phase).toBe("final_minute");
+    expect(formatAutoContinueRemaining(auto)).toBe("55s");
+    // First user interaction snoozes permanently
+    const snoozed = reduceAutoContinueState(auto, { type: "user_interact" });
+    expect(snoozed.phase).toBe("snoozed");
+    expect(reduceAutoContinueState(snoozed, { type: "tick", deltaSec: 500 }).triggered).toBe(false);
+    // Without interaction, hitting 300s triggers auto-continue
+    const triggered = reduceAutoContinueState(auto, { type: "tick", deltaSec: 55 });
+    expect(triggered.triggered).toBe(true);
+    expect(triggered.phase).toBe("triggered");
+
+    // 5. ZC-19: File link parser + path traversal guard
+    expect(parseFileLinkTarget("src/views/AgentWorkbenchView.tsx:42")).toMatchObject({
+      relPath: "src/views/AgentWorkbenchView.tsx",
+      line: 42,
+      endLine: 42,
+    });
+    expect(parseFileLinkTarget("apps/NSH/src/main.tsx#L30-L35")).toMatchObject({
+      relPath: "apps/NSH/src/main.tsx",
+      line: 30,
+      endLine: 35,
+    });
+    expect(parseFileLinkTarget("../../etc/passwd:1")).toBeNull();
+    expect(parseFileLinkTarget("/etc/passwd:1")).toBeNull();
+    const extracted = extractFileLinksFromText("请查看 src/a.ts:12 和 apps/b.tsx#L5-L9 以及 ../evil.ts:1");
+    expect(extracted.map((x) => `${x.relPath}:${x.line}`)).toEqual(["src/a.ts:12", "apps/b.tsx:5"]);
+
+    // 6. ZC-29: Stream error classification (429/401/quota/404) & partial reply preservation
+    expect(classifyStreamError({ status: 429, retryAfterSecs: 15, message: "rate limit" })).toMatchObject({
+      kind: "rate_limited",
+      retryAfterSecs: 15,
+    });
+    expect(classifyStreamError({ status: 401, message: "invalid api key" }).kind).toBe("auth_failed");
+    expect(classifyStreamError({ status: 429, message: "insufficient_quota" }).kind).toBe("quota_exhausted");
+    expect(classifyStreamError({ status: 404, message: "model_not_found" }).kind).toBe("model_not_found");
+
+    const partialRes = applyEdgeEventToMessages(
+      [
+        {
+          id: "run-p1",
+          conversation_id: "c-1",
+          role: "assistant",
+          content: "已生成的半截重要正文",
+          streaming: true,
+          created_at: "2026-01-01T00:00:00Z",
+        },
+      ],
+      [],
+      {
+        seq: 50,
+        event_type: "local_run_event",
+        ts_ms: 5000,
+        payload: { runId: "p1", type: "error", message: "HTTP 429 rate limit", retry_after_secs: 10 },
+      },
+      "c-1",
+    );
+    expect(partialRes.messages[0].content).toBe("已生成的半截重要正文");
+    expect(partialRes.streamError?.kind).toBe("rate_limited");
+    expect(partialRes.streamError?.partialPreserved).toBe(true);
+
+    // 7. ZC-33: Partitioned conversation find index (100% cache hit on settled history)
+    const findIdx = createConversationFindIndex();
+    const settledMsgs = Array.from({ length: 20 }, (_, i) => ({
+      id: `m-${i}`,
+      conversation_id: "c-find",
+      role: (i % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+      content: i % 5 === 0 ? `Turn ${i} contains needle token` : `Turn ${i} plain text`,
+      streaming: false,
+      created_at: `2026-01-01T00:00:${String(i).padStart(2, "0")}Z`,
+    }));
+    const liveTail = {
+      id: "m-tail",
+      conversation_id: "c-find",
+      role: "assistant" as const,
+      content: "streaming",
+      streaming: true,
+      created_at: "2026-01-01T00:01:00Z",
+    };
+    const snap1 = findIdx.query([...settledMsgs, liveTail], "needle");
+    expect(snap1.matches.length).toBe(4);
+    expect(snap1.cacheHits).toBe(0);
+
+    // Append 50 streaming deltas to tail -> all 20 historical messages hit cache 100%
+    for (let d = 0; d < 50; d += 1) {
+      liveTail.content += d === 10 ? " needle" : " x";
+      const snap = findIdx.query([...settledMsgs, liveTail], "needle");
+      expect(snap.cacheHits).toBe(20);
+      expect(snap.cacheMisses).toBe(1);
+    }
+    const finalSnap = findIdx.query([...settledMsgs, liveTail], "needle");
+    expect(reanchorFindCursor(finalSnap.matches, { messageId: "m-5", matchIdx: 0 }, 0)).toBe(1);
+
+    // 8. ZC-11, ZC-19, ZC-24, ZC-32, ZC-33 store integration:
+    // ZeroClaw always pinned first even with external CLIs, space:default keeps model,
+    // runStart forwards full parameters, Git stage/commit, Worktree audit/orphans, Runtime epoch, Batch delete skips running
+    const capturedRunStart: Record<string, unknown>[] = [];
+    const capturedPermResp: Record<string, unknown>[] = [];
+    const capturedGitCalls: string[] = [];
+    const capturedWtCreate: Record<string, unknown>[] = [];
+    setNativeBridgeForTest({
+      harnessRegistry: async () => [
+        { id: "claude", name: "Claude Code", tier: "L1", command: "claude", available: true },
+        { id: "zeroclaw", name: "ZeroClaw", tier: "L1", command: "zeroclaw", available: true },
+      ],
+      runStart: async (req) => {
+        capturedRunStart.push(req as unknown as Record<string, unknown>);
+        return { runId: "run-wc-1" };
+      },
+      runRespondPermission: async (req) => {
+        capturedPermResp.push(req as unknown as Record<string, unknown>);
+      },
+      gitStage: async (root, paths) => {
+        capturedGitCalls.push(`stage:${paths?.join(",") ?? "all"}`);
+        return { ok: true, repoRoot: root, affectedPaths: paths ?? [], all: !paths };
+      },
+      gitUnstage: async (root, paths) => {
+        capturedGitCalls.push(`unstage:${paths?.join(",") ?? "all"}`);
+        return { ok: true, repoRoot: root, affectedPaths: paths ?? [], all: !paths };
+      },
+      gitDiscard: async (root, opts) => {
+        capturedGitCalls.push(`discard:${opts?.paths?.join(",") ?? "all"}`);
+        return { ok: true, repoRoot: root, affectedPaths: opts?.paths ?? [], all: !opts?.paths };
+      },
+      gitCommit: async (root, message) => {
+        capturedGitCalls.push(`commit:${message}`);
+        return { repoRoot: root, sha: "deadbeef1234", shortSha: "deadbee", message };
+      },
+      worktreeCreate: async (req) => {
+        capturedWtCreate.push(req as unknown as Record<string, unknown>);
+        return {
+          threadId: req.threadId,
+          repoRoot: req.repoRoot,
+          worktreePath: `${req.repoRoot}/.wt/${req.threadId}`,
+          branch: `agent/${req.threadId}`,
+        };
+      },
+      worktreeAudit: async (repoRoot) => ({
+        repoRoot,
+        entries: [
+          {
+            threadId: "orphan-1",
+            worktreePath: `${repoRoot}/.wt/orphan-1`,
+            status: "orphan_leftover",
+            diskBytes: 4096,
+            locked: false,
+            isMain: false,
+          },
+        ],
+        totalDiskBytes: 4096,
+        managedDiskBytes: 4096,
+        orphanCount: 1,
+        prunableCount: 0,
+      }),
+      worktreeCleanupOrphans: async () => ({
+        removedThreadIds: ["orphan-1"],
+        skippedOccupiedIds: [],
+        pruned: true,
+        freedBytes: 4096,
+      }),
+    });
+
+    const store = createAgentWorkbenchStore();
+    store.repoRoot.set("/workspace/demo");
+    store.gatewayModels.set(SAMPLE_GATEWAY_MODELS);
+    store.selectGatewayModel(SAMPLE_GATEWAY_MODELS[2]); // gpt-5
+    store.selectEngine("harness:zeroclaw");
+    // Switching back to space:default must NOT wipe selectedModelId (ZC-11)
+    store.selectEngine("space:default");
+    expect(store.selectedModelId()).toBe("gpt-5");
+
+    // ZeroClaw pinned at top when no preferred external engine
+    const sortedWithExt = sortAvailableHarnesses(
+      [
+        { id: "claude", name: "Claude Code", tier: "L1", command: "claude", available: true },
+        { id: "zeroclaw", name: "ZeroClaw", tier: "L1", command: "zeroclaw", available: true },
+      ],
+      null,
+    );
+    expect(sortedWithExt[0].id).toBe("zeroclaw");
+
+    // runStart forwards reasoningEffort, permissionMode, planMode, memoryHubEnabled, spaceId
+    store.activeConversationId.set("conv-wc-1");
+    store.selectEngine("harness:zeroclaw");
+    store.setPermissionMode("plan");
+    await store.sendPrompt("只读分析架构");
+    expect(capturedRunStart[0]).toMatchObject({
+      agentId: "zeroclaw",
+      permissionMode: "plan",
+      planMode: true,
+      memoryHubEnabled: true,
+      reasoningEffort: "high",
+    });
+
+    // Runtime snapshot & stale config epoch detection (ZC-32)
+    store.handleEdgeEvent({
+      seq: 70,
+      event_type: "local_run_runtime_snapshot",
+      ts_ms: 7000,
+      payload: {
+        runId: "run-wc-1",
+        snapshot: {
+          engine: "zeroclaw",
+          protocol: "local",
+          cwd: "/workspace/demo",
+          allowedRoots: ["/workspace/demo"],
+          sandboxBackend: "seatbelt",
+          permissionMode: "plan",
+          planMode: true,
+          appliedEnv: [],
+          blockedEnv: [{ key: "HTTP_PROXY", reason: "forbidden" }],
+          mcpServers: [],
+          totalMcpTools: 0,
+          ownMemoryMode: "fdbase_managed",
+          memoryHub: {
+            state: "active",
+            bridged: true,
+            degradedToNoop: false,
+            ownMemoryMode: "fdbase_managed",
+            sharedRisk: false,
+          },
+          trustedProxyActive: false,
+          configEpoch: 1,
+          effectScopes: {},
+        },
+      },
+    });
+    expect(store.effectiveRuntime()?.configEpoch).toBe(1);
+    store.handleEdgeEvent({
+      seq: 71,
+      event_type: "runtime_config_changed",
+      ts_ms: 7001,
+      payload: { configEpoch: 2, effectScope: "reconnect_required", reason: "proxy", changedKeys: ["httpProxy"] },
+    });
+    expect(store.staleConfigEpoch()).toBe(2);
+
+    // HITL permission denial forwards rejection note/reason
+    store.handleEdgeEvent({
+      seq: 72,
+      event_type: "local_run_event",
+      ts_ms: 7002,
+      payload: { runId: "run-wc-1", type: "permission_request", requestId: "req-note-1", toolName: "bash", title: "rm -rf" },
+    });
+    await store.respondPermission("req-note-1", "deny", "请改为只读查看");
+    expect(capturedPermResp[0]).toMatchObject({
+      requestId: "req-note-1",
+      decision: "deny",
+      note: "请改为只读查看",
+      reason: "请改为只读查看",
+    });
+
+    // Git Stage / Unstage / Discard / Commit + Send to Terminal without `\r`
+    await store.stageFiles(["a.ts"]);
+    await store.unstageFiles(["a.ts"]);
+    await store.discardFiles({ paths: ["a.ts"] });
+    expect(await store.commitStaged("feat: polish")).toBe(true);
+    expect(capturedGitCalls).toEqual(["stage:a.ts", "unstage:a.ts", "discard:a.ts", "commit:feat: polish"]);
+    store.sendCodeToTerminal("cargo test\r\n");
+    expect(store.pendingTerminalInsert()?.command).toBe("cargo test");
+
+    // Worktree carryChanges + audit + orphan cleanup
+    await store.createWorktree("wt-carry", "main", true);
+    expect(capturedWtCreate[0]?.carryChanges).toBe(true);
+    await store.auditWorktrees();
+    expect(store.worktreeAudit()?.orphanCount).toBe(1);
+    await store.cleanupOrphanWorktrees();
+
+    // Batch delete skips running conversations (ZC-33)
+    store.conversations.set([
+      { id: "conv-wc-1", space_id: "default", title: "Running Conv", updated_at: "2026-01-01T00:00:00Z" },
+      { id: "conv-idle-2", space_id: "default", title: "Idle Conv", updated_at: "2026-01-01T00:00:00Z" },
+    ]);
+    const batchRes = store.batchDeleteThreads(["conv-wc-1", "conv-idle-2"]);
+    expect(batchRes).toEqual({ deleted: 1, skippedRunning: 1 });
+    expect(store.conversations().map((c) => c.id)).toEqual(["conv-wc-1"]);
+
+    store.dispose();
+    setNativeBridgeForTest(null);
   });
 
   test("Wave 2 E2E: ChatEmptyHero quick prompt, Slash /compact divider, fdb:// asset preview, edit-and-resend & regenerate", async () => {

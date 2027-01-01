@@ -50,7 +50,6 @@ use crate::audio::ActiveCaptureMeta;
 use crate::local_server::LocalServerSupervisor;
 use crate::oidc::OidcLoopbackManager;
 use crate::speech::SpeechSupervisor;
-use crate::turn_checkpoint::TurnCheckpointManager;
 use crate::workspace_cap::WorkspaceCapabilityPool;
 
 const EPHEMERAL_LOCAL_TOKEN_KEY: &str = "server:local:token";
@@ -244,7 +243,6 @@ pub struct LiveEdgeContext {
     pub oidc: Arc<OidcLoopbackManager>,
     pub app_state: Arc<AppStateStore>,
     pub memory_driver: RwLock<LocalMemoryDriverKind>,
-    pub turn_checkpoints: Arc<TurnCheckpointManager>,
     internal_token: Zeroizing<String>,
 }
 
@@ -263,10 +261,6 @@ impl LiveEdgeContext {
         let edge_dir = data_dir.join("edge");
         ensure_private_dir(&data_dir).map_err(|e| format!("create data_dir failed: {e}"))?;
         ensure_private_dir(&edge_dir).map_err(|e| format!("create edge_dir failed: {e}"))?;
-
-        let proxy_cfg = edge_core::network_proxy::load_network_proxy_config(&edge_dir);
-        edge_core::network_proxy::set_active_network_proxy_config(proxy_cfg);
-        edge_core::tls::invalidate_http_client_cache();
 
         let file_cache_dir = opts
             .file_cache_dir
@@ -530,7 +524,6 @@ impl LiveEdgeContext {
             oidc: Arc::new(OidcLoopbackManager::new()),
             app_state,
             memory_driver: RwLock::new(LocalMemoryDriverKind::Pg17Builtin),
-            turn_checkpoints: Arc::new(TurnCheckpointManager::new()),
             internal_token,
         }))
     }

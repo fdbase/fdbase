@@ -1,4 +1,9 @@
-export type AiProviderKind = "openai_compatible" | "anthropic" | "gemini" | "ollama";
+export type AiProviderKind =
+  | "openai_compatible"
+  | "openai_responses"
+  | "anthropic"
+  | "gemini"
+  | "ollama";
 
 export type PresetRegion = "global" | "cn" | "local";
 
@@ -153,6 +158,7 @@ export function defaultBaseUrlForKind(kind: AiProviderKind): string {
     case "ollama":
       return "http://127.0.0.1:11434";
     case "openai_compatible":
+    case "openai_responses":
       return "https://api.openai.com/v1";
   }
 }
@@ -166,6 +172,7 @@ export function defaultModelPlaceholderForKind(kind: AiProviderKind): string {
     case "ollama":
       return "qwen2.5:14b";
     case "openai_compatible":
+    case "openai_responses":
       return "gpt-4.1";
   }
 }

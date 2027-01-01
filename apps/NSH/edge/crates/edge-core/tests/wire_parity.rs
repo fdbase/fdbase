@@ -281,10 +281,6 @@ async fn rust_generated_capabilities_and_error_codes_match_golden_contract() {
                 protocol: "pi-rpc".into(),
                 auth_ready: true,
                 capabilities: vec!["streaming".into()],
-                health_status: None,
-                diagnostic_summary: None,
-                remediation_command: None,
-                min_supported_version: None,
             }],
             cli_agents: vec![],
             local_models: vec![DiscoveredLocalModelServer {

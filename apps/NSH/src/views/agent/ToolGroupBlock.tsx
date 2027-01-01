@@ -1,20 +1,33 @@
 /**
- * ToolGroupBlock — ZCode-style native tool call & consecutive read/search grouping
- * block shared by BOTH `ChatStreamPane` (`core.chat`) and `BotsStreamPane` (`core.bots`).
- * - Groups consecutive read/search tools into a compact collapsible summary card.
- * - Shows running/completed/failed/approval status dot, tabular duration, expandable
- *   parameters/output, error highlight (error-first clarity), and inline HITL approvals.
+ * ToolGroupBlock — ZCode-grade categorized tool call & consecutive read/search grouping
+ * block shared by BOTH `ChatStreamPane` (`core.chat`) and `BotsStreamPane` (`core.bots`) (ZC-04/ZC-26).
+ * - Uses native `<Collapsible reveal revealSpring={COLLAPSIBLE_SPRING}>` (zero JS height clip).
+ * - Delegates specialized tool rendering to `ToolStepRenderers` (Edit/Execute/Read&Search/MCP/Subagent).
+ * - Renders inline approvals via shared `HitlApprovalCard` (eliminating duplicate approval cards).
+ * - Fill-OR-Border (no `bg-tint-field border`), zero `text-[11px]`, zero `transition-all`.
  */
 import { type JSX, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { Button, Collapsible } from "nsh/base";
 import { t } from "../../lib/i18n";
-import { typographyPrefs } from "../../lib/store";
-import { resolveMonoFontFamily } from "../../lib/typography";
 import type { ApprovalItem } from "../../lib/types";
 import { ToneIcon } from "../../ui";
-import { InlineApprovalCard } from "../bots/MessageRichBlocks";
-import { AGENT_MOTION, G2 } from "./motionPresets";
+import { HitlApprovalCard } from "./HitlApprovalCard";
 import {
+  AGENT_MOTION,
+  COLLAPSIBLE_SPRING,
+  G2,
+  resolveMotionStyle,
+} from "./motionPresets";
+import {
+  CategorizedToolStepBody,
+  SubagentSummaryRow,
+  toolCategoryLabel,
+  ToolStatusGlyph,
+  type ToolStepActionCallbacks,
+} from "./ToolStepRenderers";
+import {
+  classifyToolStep,
+  computeTurnWorkSummary,
   formatApprovalPresentation,
   formatToolDuration,
   groupConsecutiveToolSteps,
@@ -23,7 +36,7 @@ import {
   type UnifiedToolStep,
 } from "./zcodeChatModel";
 
-export interface ToolGroupBlockProps {
+export interface ToolGroupBlockProps extends ToolStepActionCallbacks {
   steps: UnifiedToolStep[];
   approvalsById?: Map<string, ApprovalItem>;
   onDecideApproval?: (
@@ -31,13 +44,8 @@ export interface ToolGroupBlockProps {
     decision: "approved" | "rejected",
   ) => void | Promise<void>;
   defaultExpanded?: boolean;
+  isLive?: boolean;
   testIDPrefix?: string;
-}
-
-function toolStatusDotClass(status: UnifiedToolStatus): string {
-  if (status === "failed") return "bg-destructive";
-  if (status === "running" || status === "pending_approval") return "bg-warning";
-  return "bg-added";
 }
 
 function toolStatusLabel(status: UnifiedToolStatus): string {
@@ -47,70 +55,6 @@ function toolStatusLabel(status: UnifiedToolStatus): string {
   return t("agent.status.done");
 }
 
-function ToolStepDetailBody(props: {
-  step: UnifiedToolStep;
-  testIDPrefix?: string;
-}): JSX.Element {
-  const hasDetails = () =>
-    Boolean(props.step.args || props.step.output || props.step.error);
-
-  return (
-    <If when={hasDetails()}>
-      <View
-        testID={props.testIDPrefix ? `${props.testIDPrefix}-details` : undefined}
-        class="gap-2 pt-1.5"
-      >
-        <If when={Boolean(props.step.args)}>
-          <View class="gap-1">
-            <Text class="text-[11px] font-medium text-ink-tertiary">{t("agent.tools.args")}</Text>
-            <View style={G2} class="rounded-[8px] bg-code-bg border border-border px-2.5 py-2">
-              <Text
-                style={{
-                  fontSize: typographyPrefs().codeFontSize,
-                  fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily),
-                }}
-                class="text-xs font-mono text-foreground"
-              >
-                {props.step.args}
-              </Text>
-            </View>
-          </View>
-        </If>
-
-        <If when={Boolean(props.step.error)}>
-          <View class="gap-1">
-            <Text class="text-[11px] font-medium text-destructive">{t("agent.tools.error")}</Text>
-            <View
-              testID={props.testIDPrefix ? `${props.testIDPrefix}-error` : undefined}
-              style={G2}
-              class="rounded-[8px] bg-destructive/12 border border-destructive/30 px-2.5 py-2"
-            >
-              <Text class="text-xs font-mono text-destructive">{props.step.error}</Text>
-            </View>
-          </View>
-        </If>
-
-        <If when={Boolean(props.step.output) && !props.step.error}>
-          <View class="gap-1">
-            <Text class="text-[11px] font-medium text-ink-tertiary">{t("agent.tools.output")}</Text>
-            <View style={G2} class="rounded-[8px] bg-code-bg border border-border px-2.5 py-2">
-              <Text
-                style={{
-                  fontSize: typographyPrefs().codeFontSize,
-                  fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily),
-                }}
-                class="text-xs font-mono text-foreground"
-              >
-                {props.step.output}
-              </Text>
-            </View>
-          </View>
-        </If>
-      </View>
-    </If>
-  );
-}
-
 function SingleToolCard(props: {
   step: UnifiedToolStep;
   approval?: ApprovalItem | null;
@@ -118,13 +62,33 @@ function SingleToolCard(props: {
     approval: ApprovalItem,
     decision: "approved" | "rejected",
   ) => void | Promise<void>;
+  callbacks?: ToolStepActionCallbacks;
   defaultExpanded?: boolean;
+  isLive?: boolean;
   testIDPrefix?: string;
 }): JSX.Element {
-  const expanded = signal(Boolean(props.defaultExpanded) || props.step.status === "failed");
+  const category = () => classifyToolStep(props.step);
+  const autoOpenEditOrExec = () =>
+    (category() === "edit" && Boolean(props.step.filePath || props.step.diffPatch)) ||
+    (category() === "execute" && props.step.status === "running");
+
+  const expanded = signal(
+    Boolean(props.defaultExpanded) ||
+      props.step.status === "failed" ||
+      autoOpenEditOrExec(),
+  );
+
   const durationLabel = () => formatToolDuration(props.step.durationMs);
   const canExpand = () =>
-    Boolean(props.step.args || props.step.output || props.step.error);
+    Boolean(
+      props.step.args ||
+        props.step.output ||
+        props.step.error ||
+        props.step.diffPatch ||
+        props.step.filePath ||
+        props.step.backgroundTaskId,
+    );
+
   const headline = () => {
     const raw = props.step.summary?.trim() || props.step.name;
     if (/^Execute\s+tool:/i.test(raw) || /\bin\s+space\s+[0-9a-f-]{36}/i.test(raw)) {
@@ -133,80 +97,125 @@ function SingleToolCard(props: {
     return raw;
   };
 
+  if (category() === "subagent") {
+    return (
+      <SubagentSummaryRow
+        step={props.step}
+        onInspectSubagent={props.callbacks?.onInspectSubagent}
+        testIDPrefix={props.testIDPrefix}
+      />
+    );
+  }
+
   return (
     <View
       testID={props.testIDPrefix ? `${props.testIDPrefix}-step-${props.step.id}` : undefined}
       style={G2}
-      class={`w-full rounded-[10px] border px-3 py-2 gap-1.5 ${
-        props.step.status === "failed"
-          ? "bg-destructive/6 border-destructive/30"
-          : "bg-tint-field border-border"
+      class={`w-full rounded-md px-3 py-2 gap-1.5 ${
+        props.step.status === "failed" ? "bg-destructive/8" : "bg-tint-field"
       }`}
     >
-      <Button
-        testID={
-          props.testIDPrefix ? `${props.testIDPrefix}-step-${props.step.id}-toggle` : undefined
-        }
-        style={AGENT_MOTION.hover}
-        onPress={() => {
-          if (canExpand()) expanded.update((v) => !v);
-        }}
-        class="w-full flex-row items-center justify-between gap-2"
-      >
-        <View class="flex-row items-center gap-2 flex-1 min-w-0">
-          <View
-            class={`w-1.5 h-1.5 rounded-full shrink-0 ${toolStatusDotClass(props.step.status)}`}
+      <Collapsible
+        open={expanded()}
+        reveal={true}
+        revealSpring={COLLAPSIBLE_SPRING}
+        class="w-full"
+        content={
+          <CategorizedToolStepBody
+            step={props.step}
+            callbacks={props.callbacks}
+            testIDPrefix={
+              props.testIDPrefix ? `${props.testIDPrefix}-step-${props.step.id}` : undefined
+            }
           />
-          <Text class="text-xs font-medium text-foreground truncate flex-1">
-            {headline()}
-          </Text>
-          <If when={props.step.name && props.step.name !== headline()}>
-            <Text class="text-[11px] font-mono text-ink-tertiary shrink-0">
-              {props.step.name}
-            </Text>
-          </If>
-        </View>
-
-        <View class="flex-row items-center gap-1.5 shrink-0">
-          <If when={Boolean(durationLabel())}>
-            <Text class="text-[11px] text-ink-tertiary tabular-nums">{durationLabel()}</Text>
-          </If>
-          <Text
-            class={`text-[11px] ${
-              props.step.status === "failed"
-                ? "text-destructive font-medium"
-                : props.step.status === "running" || props.step.status === "pending_approval"
-                  ? "text-attention font-medium"
-                  : "text-ink-tertiary"
-            }`}
-          >
-            {toolStatusLabel(props.step.status)}
-          </Text>
-          <If when={canExpand()}>
-            <ToneIcon
-              name={expanded() ? "chevron-down" : "chevron-right"}
-              size={12}
-              class="tint-ink-tertiary shrink-0"
-            />
-          </If>
-        </View>
-      </Button>
-
-      <If when={expanded()}>
-        <ToolStepDetailBody
-          step={props.step}
-          testIDPrefix={
-            props.testIDPrefix ? `${props.testIDPrefix}-step-${props.step.id}` : undefined
+        }
+      >
+        <Button
+          testID={
+            props.testIDPrefix ? `${props.testIDPrefix}-step-${props.step.id}-toggle` : undefined
           }
-        />
-      </If>
+          accessibilityState={{ expanded: expanded() }}
+          style={resolveMotionStyle(AGENT_MOTION.hover)}
+          onPress={() => {
+            if (canExpand()) expanded.update((v) => !v);
+          }}
+          class="w-full flex-row items-center justify-between gap-2"
+        >
+          <View class="flex-row items-center gap-2 flex-1 min-w-0">
+            <ToolStatusGlyph
+              status={props.step.status}
+              isLive={props.step.isLive ?? props.isLive}
+            />
+            <Text class="text-xs font-medium text-ink-tertiary shrink-0">
+              {toolCategoryLabel(category())}
+            </Text>
+            <Text class="text-xs font-medium text-foreground truncate flex-1">
+              {headline()}
+            </Text>
+            <If when={props.step.name && props.step.name !== headline()}>
+              <Text class="text-xs font-mono text-ink-tertiary shrink-0">
+                {props.step.name}
+              </Text>
+            </If>
+          </View>
+
+          <View class="flex-row items-center gap-1.5 shrink-0">
+            <If when={Boolean(durationLabel())}>
+              <Text class="text-xs text-ink-tertiary tabular-nums">{durationLabel()}</Text>
+            </If>
+            <Text
+              class={`text-xs ${
+                props.step.status === "failed"
+                  ? "text-destructive font-medium"
+                  : props.step.status === "running" || props.step.status === "pending_approval"
+                    ? "text-attention font-medium"
+                    : "text-ink-tertiary"
+              }`}
+            >
+              {toolStatusLabel(props.step.status)}
+            </Text>
+            <If when={canExpand()}>
+              <View
+                style={{
+                  ...resolveMotionStyle(AGENT_MOTION.chevron),
+                  transform: expanded() ? [{ rotate: "90deg" }] : [{ rotate: "0deg" }],
+                }}
+                class="shrink-0"
+              >
+                <ToneIcon name="chevron-right" size={12} class="tint-ink-tertiary" />
+              </View>
+            </If>
+          </View>
+        </Button>
+      </Collapsible>
 
       <If when={Boolean(props.approval && props.onDecideApproval)}>
         <View class="pt-1">
-          <InlineApprovalCard
-            approval={props.approval!}
-            onDecide={props.onDecideApproval!}
-          />
+          {(() => {
+            const apr = props.approval!;
+            const pres = formatApprovalPresentation({
+              title: apr.title,
+              toolName: apr.tool_name,
+              payloadPreview: apr.payload_preview,
+            });
+            return (
+              <HitlApprovalCard
+                approvalId={apr.id}
+                title={pres.title}
+                detail={pres.payloadPreview}
+                toolCode={pres.toolCode}
+                riskLevel={apr.risk_level ?? "medium"}
+                status={apr.status}
+                isLive={props.isLive}
+                showAllowWorkspace={false}
+                enableShortcuts={false}
+                onDecision={(decision) => {
+                  const mapped = decision === "reject" ? "rejected" : "approved";
+                  void props.onDecideApproval?.(apr, mapped);
+                }}
+              />
+            );
+          })()}
         </View>
       </If>
     </View>
@@ -215,7 +224,9 @@ function SingleToolCard(props: {
 
 function ReadSearchGroupCard(props: {
   block: Extract<ToolStepBlock, { kind: "group" }>;
+  callbacks?: ToolStepActionCallbacks;
   defaultExpanded?: boolean;
+  isLive?: boolean;
   testIDPrefix?: string;
 }): JSX.Element {
   const expanded = signal(
@@ -238,54 +249,50 @@ function ReadSearchGroupCard(props: {
   };
 
   return (
-    <View
+    <Collapsible
       testID={props.testIDPrefix ? `${props.testIDPrefix}-group` : undefined}
+      open={expanded()}
+      reveal={true}
+      revealSpring={COLLAPSIBLE_SPRING}
       class="w-full gap-1.5"
-    >
-      <Button
-        testID={props.testIDPrefix ? `${props.testIDPrefix}-group-toggle` : undefined}
-        style={AGENT_MOTION.hover}
-        onPress={() => expanded.update((v) => !v)}
-        class="self-start max-w-full px-2.5 py-1 rounded-full bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
-      >
-        <View
-          class={`w-1.5 h-1.5 rounded-full shrink-0 ${toolStatusDotClass(props.block.status)}`}
-        />
-        <Text class="text-xs font-medium text-ink-secondary tabular-nums truncate">
-          {summaryText()}
-        </Text>
-        <If when={Boolean(durationLabel())}>
-          <Text class="text-[11px] text-ink-tertiary tabular-nums shrink-0">
-            {durationLabel()}
-          </Text>
-        </If>
-        <ToneIcon
-          name={expanded() ? "chevron-down" : "chevron-right"}
-          size={12}
-          class="tint-ink-tertiary shrink-0"
-        />
-      </Button>
-
-      <If when={expanded()}>
+      content={
         <View
           testID={props.testIDPrefix ? `${props.testIDPrefix}-group-list` : undefined}
           style={G2}
-          class="w-full rounded-[10px] bg-tint-field border border-border px-3 py-2 gap-1.5"
+          class="w-full rounded-md bg-tint-field px-3 py-2 gap-1.5"
         >
           <Each of={props.block.steps} key={(s) => s.id}>
             {(step) => {
-              const hasDetail = () => Boolean(step().args || step().output || step().error);
+              const hasDetail = () =>
+                Boolean(step().args || step().output || step().error || step().filePath);
               const isRowOpen = () => expandedStepId() === step().id;
               const dur = () => formatToolDuration(step().durationMs);
               return (
-                <View class="gap-1">
+                <Collapsible
+                  open={isRowOpen()}
+                  reveal={true}
+                  revealSpring={COLLAPSIBLE_SPRING}
+                  class="gap-1"
+                  content={
+                    <CategorizedToolStepBody
+                      step={step()}
+                      callbacks={props.callbacks}
+                      testIDPrefix={
+                        props.testIDPrefix
+                          ? `${props.testIDPrefix}-group-item-${step().id}`
+                          : undefined
+                      }
+                    />
+                  }
+                >
                   <Button
                     testID={
                       props.testIDPrefix
                         ? `${props.testIDPrefix}-group-item-${step().id}`
                         : undefined
                     }
-                    style={AGENT_MOTION.hover}
+                    accessibilityState={{ expanded: isRowOpen() }}
+                    style={resolveMotionStyle(AGENT_MOTION.hover)}
                     onPress={() => {
                       if (!hasDetail()) return;
                       expandedStepId.set(isRowOpen() ? null : step().id);
@@ -293,50 +300,80 @@ function ReadSearchGroupCard(props: {
                     class="w-full flex-row items-center justify-between gap-2 py-0.5"
                   >
                     <View class="flex-row items-center gap-2 flex-1 min-w-0">
-                      <View
-                        class={`w-1.5 h-1.5 rounded-full shrink-0 ${toolStatusDotClass(step().status)}`}
+                      <ToolStatusGlyph
+                        status={step().status}
+                        isLive={step().isLive ?? props.isLive}
                       />
                       <Text class="text-xs text-foreground truncate flex-1">
                         {step().summary?.trim() || step().name}
                       </Text>
                     </View>
                     <View class="flex-row items-center gap-1.5 shrink-0">
-                      <Text class="text-[11px] font-mono text-ink-tertiary">{step().name}</Text>
+                      <Text class="text-xs font-mono text-ink-tertiary">{step().name}</Text>
                       <If when={Boolean(dur())}>
-                        <Text class="text-[11px] text-ink-tertiary tabular-nums">{dur()}</Text>
+                        <Text class="text-xs text-ink-tertiary tabular-nums">{dur()}</Text>
                       </If>
                       <If when={hasDetail()}>
                         <ToneIcon
                           name={isRowOpen() ? "chevron-down" : "chevron-right"}
-                          size={11}
+                          size={12}
                           class="tint-ink-tertiary shrink-0"
                         />
                       </If>
                     </View>
                   </Button>
-
-                  <If when={isRowOpen()}>
-                    <ToolStepDetailBody
-                      step={step()}
-                      testIDPrefix={
-                        props.testIDPrefix
-                          ? `${props.testIDPrefix}-group-item-${step().id}`
-                          : undefined
-                      }
-                    />
-                  </If>
-                </View>
+                </Collapsible>
               );
             }}
           </Each>
         </View>
-      </If>
-    </View>
+      }
+    >
+      <Button
+        testID={props.testIDPrefix ? `${props.testIDPrefix}-group-toggle` : undefined}
+        accessibilityState={{ expanded: expanded() }}
+        style={resolveMotionStyle(AGENT_MOTION.hover)}
+        onPress={() => expanded.update((v) => !v)}
+        class="self-start max-w-full h-7 px-2.5 rounded-full bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
+      >
+        <ToolStatusGlyph status={props.block.status} isLive={props.isLive} />
+        <Text class="text-xs font-medium text-ink-secondary tabular-nums truncate">
+          {summaryText()}
+        </Text>
+        <If when={Boolean(durationLabel())}>
+          <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
+            {durationLabel()}
+          </Text>
+        </If>
+        <View
+          style={{
+            ...resolveMotionStyle(AGENT_MOTION.chevron),
+            transform: expanded() ? [{ rotate: "90deg" }] : [{ rotate: "0deg" }],
+          }}
+          class="shrink-0"
+        >
+          <ToneIcon name="chevron-right" size={12} class="tint-ink-tertiary" />
+        </View>
+      </Button>
+    </Collapsible>
   );
 }
 
 export function ToolGroupBlock(props: ToolGroupBlockProps): JSX.Element {
   const blocks = () => groupConsecutiveToolSteps(props.steps);
+  const workSummary = () => computeTurnWorkSummary(props.steps);
+  const turnCollapsed = signal(false);
+
+  const callbacks: ToolStepActionCallbacks = {
+    onOpenFile: props.onOpenFile,
+    onOpenBackgroundTask: props.onOpenBackgroundTask,
+    onInspectSubagent: props.onInspectSubagent,
+  };
+
+  const showTurnSummaryPill = () =>
+    !workSummary().running &&
+    workSummary().totalSteps >= 3 &&
+    workSummary().totalDurationMs > 0;
 
   return (
     <If when={props.steps.length > 0}>
@@ -344,34 +381,68 @@ export function ToolGroupBlock(props: ToolGroupBlockProps): JSX.Element {
         testID={props.testIDPrefix ? `${props.testIDPrefix}-tools` : undefined}
         class="w-full gap-1.5"
       >
-        <Each of={blocks()} key={(b) => b.id}>
-          {(block) => (
-            <If
-              when={block().kind === "group"}
-              else={(() => {
-                const single = block() as Extract<ToolStepBlock, { kind: "single" }>;
-                const linkedApproval = single.step.approvalId
-                  ? props.approvalsById?.get(single.step.approvalId) ?? null
-                  : null;
-                return (
-                  <SingleToolCard
-                    step={single.step}
-                    approval={linkedApproval}
-                    onDecideApproval={props.onDecideApproval}
-                    defaultExpanded={props.defaultExpanded}
-                    testIDPrefix={props.testIDPrefix}
-                  />
-                );
-              })()}
-            >
-              <ReadSearchGroupCard
-                block={block() as Extract<ToolStepBlock, { kind: "group" }>}
-                defaultExpanded={props.defaultExpanded}
-                testIDPrefix={props.testIDPrefix}
-              />
-            </If>
-          )}
-        </Each>
+        <If when={showTurnSummaryPill()}>
+          <Button
+            testID={props.testIDPrefix ? `${props.testIDPrefix}-turn-work-toggle` : undefined}
+            accessibilityState={{ expanded: !turnCollapsed() }}
+            style={resolveMotionStyle(AGENT_MOTION.hover)}
+            onPress={() => turnCollapsed.update((v) => !v)}
+            class="self-start h-7 px-2.5 rounded-full bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
+          >
+            <ToneIcon name="check" size={12} class="tint-added shrink-0" />
+            <Text class="text-xs font-medium text-ink-secondary tabular-nums">
+              {`${t("agent.status.done")} · ${workSummary().totalSteps} · ${formatToolDuration(workSummary().totalDurationMs)}`}
+            </Text>
+            <ToneIcon
+              name={turnCollapsed() ? "chevron-right" : "chevron-down"}
+              size={12}
+              class="tint-ink-tertiary shrink-0"
+            />
+          </Button>
+        </If>
+
+        <Collapsible
+          open={!turnCollapsed()}
+          reveal={true}
+          revealSpring={COLLAPSIBLE_SPRING}
+          class="w-full"
+          content={
+            <View class="w-full gap-1.5">
+              <Each of={blocks()} key={(b) => b.id}>
+                {(block) => (
+                  <If
+                    when={block().kind === "group"}
+                    else={(() => {
+                      const single = block() as Extract<ToolStepBlock, { kind: "single" }>;
+                      const linkedApproval = single.step.approvalId
+                        ? props.approvalsById?.get(single.step.approvalId) ?? null
+                        : null;
+                      return (
+                        <SingleToolCard
+                          step={single.step}
+                          approval={linkedApproval}
+                          onDecideApproval={props.onDecideApproval}
+                          callbacks={callbacks}
+                          defaultExpanded={props.defaultExpanded}
+                          isLive={props.isLive}
+                          testIDPrefix={props.testIDPrefix}
+                        />
+                      );
+                    })()}
+                  >
+                    <ReadSearchGroupCard
+                      block={block() as Extract<ToolStepBlock, { kind: "group" }>}
+                      callbacks={callbacks}
+                      defaultExpanded={props.defaultExpanded}
+                      isLive={props.isLive}
+                      testIDPrefix={props.testIDPrefix}
+                    />
+                  </If>
+                )}
+              </Each>
+            </View>
+          }
+        />
       </View>
     </If>
   );

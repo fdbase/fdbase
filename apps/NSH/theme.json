@@ -74,10 +74,10 @@
       "cobalt": "#0066DD",
       "scrim": "rgba(0, 0, 0, 0.35)",
       "syntax": {
-        "comment": { "color": "#888888", "font_style": "italic" },
+        "comment": { "color": "#666666", "font_style": "italic" },
         "keyword": { "color": "#7453B0", "font_weight": 600 },
-        "string": { "color": "#1E8A3E" },
-        "number": { "color": "#0B7FFF" },
+        "string": { "color": "#166B32" },
+        "number": { "color": "#0066DD" },
         "title": { "color": "#0D0D0D", "font_weight": 600 },
         "type": { "color": "#E07B00" }
       }
@@ -131,7 +131,7 @@
       "cobalt": "#4099FF",
       "scrim": "rgba(0, 0, 0, 0.65)",
       "syntax": {
-        "comment": { "color": "#747474", "font_style": "italic" },
+        "comment": { "color": "#8E8E8E", "font_style": "italic" },
         "keyword": { "color": "#A888F2", "font_weight": 600 },
         "string": { "color": "#46BF72" },
         "number": { "color": "#4099FF" },

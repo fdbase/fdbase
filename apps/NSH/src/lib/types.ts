@@ -30,28 +30,17 @@ export interface RouteParams {
   initialPrompt?: string;
   settingsSection?: SettingsSection;
   anchor?: string;
-  highlightId?: string;
-  searchQuery?: string;
-}
-
-export type ConnectionState = "connected" | "reconnecting" | "offline";
-
-export interface ConnectionStatus {
-  state: ConnectionState;
-  attempt: number;
-  sinceMs: number | null;
-  lastError?: string | null;
-}
-
-export interface PendingDeepLink {
-  rawUri: string;
-  enqueuedAt: number;
-  generation: number;
 }
 
 export type SettingsSection =
   | "ai"
   | "servers"
+  | "providers"
+  | "mcp"
+  | "skills"
+  | "harness"
+  | "usage"
+  | "network"
   | "compute"
   | "trust"
   | "audio"
@@ -1002,17 +991,35 @@ export interface ApprovalItem {
   created_at: string;
 }
 
+export interface ChatTokenUsage {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  context_window?: number | null;
+  [key: string]: number | null | undefined;
+}
+
+export interface RegenerateMessageRequest {
+  message_id?: string | null;
+  content?: string | null;
+  provider_id?: string | null;
+  model_override?: string | null;
+  reasoning_effort?: ReasoningEffortLevel | string | null;
+}
+
 export type ChatStreamEvent =
-  | { type: "message_started"; message_id: string }
+  | { type: "message_started"; message_id: string; conversation_id?: string }
   | { type: "delta"; text: string; thinking?: string }
   | { type: "thinking_delta"; delta?: string; text?: string; elapsed_ms?: number }
   | { type: "tool_started"; tool: ChatToolCall }
   | { type: "tool_completed"; tool: ChatToolCall }
   | { type: "approval_required"; approval: ApprovalItem }
   | { type: "compaction"; summary?: string; compacted_count: number; created_at?: string }
-  | { type: "completed"; message?: ChatMessage; usage?: Record<string, number> }
+  | { type: "completed"; message?: ChatMessage; usage?: ChatTokenUsage }
   | { type: "cancelled" }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string; code?: string; retry_after_secs?: number };
 
 export type BotAttentionDot = "none" | "unread" | "pending_approval" | "failed";
 
@@ -1086,12 +1093,52 @@ export interface SystemEvent {
 
 /* ── Edge Native Subsystems (Zero-IPC fdbase-native) ──────────────────── */
 
-export interface EdgeEventEnvelope {
-  seq: number;
-  event_type: string;
-  ts_ms: number;
-  payload: Record<string, unknown>;
+export type EdgeEventType =
+  | "local_run_event"
+  | "local_run_runtime_snapshot"
+  | "runtime_config_changed"
+  | "pty.output"
+  | "pty.exit"
+  | "compute_node_state"
+  | "local_server_state"
+  | "audio_level"
+  | "audio_state"
+  | "meeting_detected"
+  | "voice_dictation_dispatched"
+  | "oidc_login_result"
+  | "shim_hitl_request"
+  | (string & {});
+
+export interface LocalRunRuntimeSnapshotPayload {
+  runId: string;
+  serverId?: string | null;
+  conversationId?: string | null;
+  shimSessionId?: string | null;
+  snapshot: EffectiveRuntimeSnapshot;
 }
+
+export interface RuntimeConfigChangedPayload {
+  configEpoch: number;
+  effectScope: ConfigEffectScope;
+  reason: string;
+  changedKeys: string[];
+}
+
+export interface EdgeEventEnvelope<TPayload = Record<string, unknown>> {
+  seq: number;
+  event_type: EdgeEventType;
+  ts_ms: number;
+  payload: TPayload;
+}
+
+export type EdgeEvent =
+  | (Omit<EdgeEventEnvelope<LocalRunRuntimeSnapshotPayload>, "event_type"> & {
+      event_type: "local_run_runtime_snapshot";
+    })
+  | (Omit<EdgeEventEnvelope<RuntimeConfigChangedPayload>, "event_type"> & {
+      event_type: "runtime_config_changed";
+    })
+  | EdgeEventEnvelope;
 
 export type FolderTrustLevel = "read_only" | "standard" | "full_agent";
 
@@ -1116,6 +1163,101 @@ export interface WorktreeInfo {
   dirty?: boolean;
   ahead?: number;
   behind?: number;
+  carriedFiles?: string[];
+  includedFiles?: string[];
+}
+
+export type WorktreeHealthKind = "ok" | "prunable" | "orphan_leftover";
+
+export interface WorktreeAuditEntry {
+  threadId: string;
+  worktreePath: string;
+  branch?: string | null;
+  status: WorktreeHealthKind;
+  diskBytes: number;
+  locked: boolean;
+  isMain: boolean;
+}
+
+export interface WorktreeAuditReport {
+  repoRoot: string;
+  entries: WorktreeAuditEntry[];
+  totalDiskBytes: number;
+  managedDiskBytes: number;
+  orphanCount: number;
+  prunableCount: number;
+}
+
+export interface WorktreeOrphanCleanupResult {
+  removedThreadIds: string[];
+  skippedOccupiedIds: string[];
+  pruned: boolean;
+  freedBytes: number;
+}
+
+export interface GitMutationResult {
+  ok: boolean;
+  repoRoot: string;
+  affectedPaths: string[];
+  all: boolean;
+}
+
+export interface GitDiscardOptions {
+  paths?: string[];
+  includeUntracked?: boolean;
+}
+
+export interface GitCommitResult {
+  repoRoot: string;
+  sha: string;
+  shortSha: string;
+  message: string;
+}
+
+export interface GitCheckpointCreateOptions {
+  label?: string;
+  paths?: string[];
+}
+
+export interface GitCheckpointFileMeta {
+  path: string;
+  existed: boolean;
+  sha256?: string | null;
+  sizeBytes: number;
+}
+
+export interface GitCheckpointSummary {
+  checkpointId: string;
+  repoRoot: string;
+  headSha?: string | null;
+  label?: string | null;
+  createdAt: string;
+  files: GitCheckpointFileMeta[];
+}
+
+export interface GitCheckpointRollbackRequest {
+  checkpointId: string;
+  dryRun?: boolean;
+  force?: boolean;
+  expectedHashes?: Record<string, string>;
+  paths?: string[];
+}
+
+export interface GitCheckpointConflict {
+  path: string;
+  reason: string;
+  expectedSha256?: string | null;
+  currentSha256?: string | null;
+}
+
+export interface GitCheckpointRollbackResult {
+  checkpointId: string;
+  dryRun: boolean;
+  applied: boolean;
+  headMatched: boolean;
+  restoredFiles: string[];
+  removedFiles: string[];
+  conflicts: GitCheckpointConflict[];
 }
 
 export interface WorktreeDiffFile {
@@ -1136,6 +1278,97 @@ export interface WorktreeDiffResult {
   baseRef?: string | null;
 }
 
+export type ExecutionPermissionMode = "plan" | "ask" | "guarded" | "auto";
+
+export interface EffectiveExecutionPolicy {
+  planMode: boolean;
+  permissionMode: ExecutionPermissionMode;
+}
+
+export type OwnMemoryMode = "fdbase_managed" | "harness_own" | "both_warned";
+
+export type OwnMemorySwitch = "always" | "in_own_folder" | "never";
+
+export interface OwnMemoryDescriptor {
+  harnessId: string;
+  switch: OwnMemorySwitch;
+  sharedRisk: boolean;
+  riskNote?: string | null;
+}
+
+export interface MemoryHubMcpBridgeConfig {
+  endpointUrl: string;
+  bearerToken?: string | null;
+  spaceId: string;
+}
+
+export type MemoryHubBridgeState = "active" | "degraded_noop" | "disabled" | "unbound";
+
+export interface SharedMemoryBridgeStatus {
+  state: MemoryHubBridgeState;
+  bridged: boolean;
+  degradedToNoop: boolean;
+  spaceId?: string | null;
+  endpointUrl?: string | null;
+  ownMemoryMode: OwnMemoryMode;
+  sharedRisk: boolean;
+  riskNote?: string | null;
+  warning?: string | null;
+  fallbackReason?: string | null;
+}
+
+export type ConfigEffectScope = "immediate" | "next_turn" | "reconnect_required";
+
+export interface SanitizedEnvEntry {
+  key: string;
+  valuePreview: string;
+  redacted: boolean;
+  source: string;
+}
+
+export interface BlockedEnvEntry {
+  key: string;
+  reason: string;
+}
+
+export interface EffectiveMcpServerSummary {
+  name: string;
+  transport: string;
+  toolCount?: number | null;
+  source: string;
+}
+
+export interface EffectiveRuntimeSnapshot {
+  engine: string;
+  protocol: string;
+  model?: string | null;
+  reasoningEffort?: string | null;
+  cwd: string;
+  allowedRoots: string[];
+  sandboxBackend: string;
+  permissionMode: ExecutionPermissionMode;
+  planMode: boolean;
+  appliedEnv: SanitizedEnvEntry[];
+  blockedEnv: BlockedEnvEntry[];
+  mcpServers: EffectiveMcpServerSummary[];
+  totalMcpTools: number;
+  ownMemoryMode: OwnMemoryMode;
+  memoryHub: SharedMemoryBridgeStatus;
+  trustedProxyActive: boolean;
+  configEpoch: number;
+  effectScopes: Record<string, ConfigEffectScope>;
+}
+
+export interface LocalHarnessMcpServerConfig {
+  name: string;
+  type?: string;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+}
+
 export interface RunStartRequest {
   agentId?: string;
   engine?: string;
@@ -1149,6 +1382,150 @@ export interface RunStartRequest {
   enableFallback?: boolean;
   requireFolderTrust?: boolean;
   args?: string[];
+  env?: Record<string, string>;
+  mcpServers?: LocalHarnessMcpServerConfig[];
+  externalSessionId?: string | null;
+  ownMemoryMode?: OwnMemoryMode;
+  strictSettingSources?: boolean;
+  memoryHubMcp?: MemoryHubMcpBridgeConfig | null;
+  spaceId?: string | null;
+  memoryHubEnabled?: boolean;
+  reasoningEffort?: ReasoningEffortLevel | string | null;
+  permissionMode?: ExecutionPermissionMode;
+  planMode?: boolean;
+  keepaliveViaShim?: boolean;
+}
+
+export interface RunRespondPermissionRequest {
+  runId: string;
+  requestId: string;
+  decision: "approve_once" | "allow_session" | "allow_workspace" | "deny";
+  reason?: string | null;
+  note?: string | null;
+}
+
+export type PermissionRuleKind = "tool" | "shell_prefix" | "mcp_tool";
+
+export interface WorkspacePermissionRule {
+  id: string;
+  workspacePath: string;
+  kind: PermissionRuleKind;
+  pattern: string;
+  note?: string | null;
+  createdAt: string;
+}
+
+export interface AddWorkspacePermissionRuleRequest {
+  workspacePath: string;
+  kind: PermissionRuleKind;
+  pattern: string;
+  note?: string | null;
+}
+
+export type CliHealthStatus = "ready" | "outdated" | "auth_missing" | "not_installed";
+
+export type CliAuthKind = "builtin" | "byok_api_key" | "oauth_or_session" | "not_configured";
+
+export interface CliAgentDiagnostic {
+  id: string;
+  displayName: string;
+  binary: string;
+  protocol: string;
+  available: boolean;
+  resolvedPath?: string | null;
+  version?: string | null;
+  parsedSemver?: string | null;
+  minSupportedVersion?: string | null;
+  isOutdated: boolean;
+  healthStatus: CliHealthStatus;
+  authReady: boolean;
+  authKind: CliAuthKind;
+  byokOnlyCompliance: boolean;
+  oauthDetectedButBlocked: boolean;
+  diagnosticSummary: string;
+  remediationCommand?: string | null;
+  installCmd: string;
+  upgradeCmd: string;
+  byokEnvHint?: string | null;
+}
+
+export interface HarnessDiagnosticsResponse {
+  updatedAt: string;
+  diagnostics: CliAgentDiagnostic[];
+  ownMemoryDescriptors: OwnMemoryDescriptor[];
+}
+
+export interface TrustedNetworkProxyConfig {
+  enabled: boolean;
+  httpProxy?: string | null;
+  httpsProxy?: string | null;
+  noProxy?: string | null;
+  customCaPath?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface NetworkProxyStateResponse {
+  config: TrustedNetworkProxyConfig;
+  configEpoch: number;
+  effectScope: ConfigEffectScope;
+}
+
+export interface BackgroundShellInfo {
+  taskId: string;
+  command: string;
+  cwd: string;
+  logPath: string;
+  pid?: number | null;
+  running: boolean;
+  exitCode?: number | null;
+  totalBytes: number;
+  watchdogKilled: boolean;
+  startedAt: string;
+  finishedAt?: string | null;
+}
+
+export interface BackgroundShellTail {
+  taskId: string;
+  running: boolean;
+  exitCode?: number | null;
+  totalBytes: number;
+  tailBytes: number;
+  truncated: boolean;
+  watchdogKilled: boolean;
+  content: string;
+}
+
+export type ImportConflictStatus = "new" | "conflict";
+
+export type ImportMergeAction = "create" | "skip" | "merge" | "overwrite";
+
+export interface LocalImportDryRunRequest {
+  existingNames?: string[];
+  existingBaseUrls?: string[];
+  forceRefresh?: boolean;
+}
+
+export interface LocalImportCandidate {
+  id: string;
+  sourceKind: string;
+  providerName: string;
+  providerKind: string;
+  baseUrl?: string | null;
+  envVarName?: string | null;
+  secretPreview?: string | null;
+  detectedModels: string[];
+  conflictStatus: ImportConflictStatus;
+  conflictReason?: string | null;
+  recommendedAction: ImportMergeAction;
+  allowedActions: ImportMergeAction[];
+}
+
+export interface LocalImportDryRunResult {
+  probedAt: string;
+  candidates: LocalImportCandidate[];
+  newCount: number;
+  conflictCount: number;
+  defaultConflictAction: ImportMergeAction;
 }
 
 export interface HarnessAgentInfo {
@@ -1408,6 +1785,38 @@ export interface DiagnosticsPreferences {
   lastTelemetrySentAt?: string | null;
 }
 
+export interface DiagnosticsPreferencesPatch {
+  crashReportingEnabled?: boolean;
+  telemetryEnabled?: boolean;
+  offlineMode?: boolean;
+  ingestUrl?: string;
+}
+
+export interface PendingCrashReport {
+  crashId: string;
+  fingerprint: string;
+  source: string;
+  appVersion: string;
+  os: string;
+  arch: string;
+  message: string;
+  stackTrace?: string | null;
+  occurredAt: string;
+  metadata?: Record<string, string>;
+}
+
+export interface SubmitCrashRequest {
+  userNote?: string | null;
+  contact?: string | null;
+}
+
+export interface SubmitCrashResponse {
+  ok: boolean;
+  crashId: string;
+  ticketCode?: string | null;
+  errorCode?: string | null;
+}
+
 export interface ShimSessionInfo {
   session_id: string;
   pid: number;
@@ -1477,131 +1886,6 @@ export interface UnifiedExtensionEntry {
 export interface UnifiedExtensionCatalogResponse {
   entries: UnifiedExtensionEntry[];
   admin_visible_g3_included?: boolean;
-}
-
-export type McpTransport = "http" | "stdio";
-
-export interface McpDiscoveredTool {
-  name: string;
-  description: string;
-  input_schema: Record<string, unknown>;
-  read_only?: boolean;
-}
-
-export interface McpServerSummary {
-  id: string;
-  org_id?: string;
-  space_id?: string | null;
-  name: string;
-  transport: McpTransport;
-  endpoint_url?: string | null;
-  command?: string | null;
-  args: string[];
-  has_headers_secret: boolean;
-  enabled: boolean;
-  allow_private: boolean;
-  consecutive_failures: number;
-  circuit_open_until?: string | null;
-  last_error?: string | null;
-  last_healthy_at?: string | null;
-  discovered_tools: McpDiscoveredTool[];
-  created_at: string;
-  updated_at: string;
-}
-
-export interface CreateMcpServerRequest {
-  space_id?: string | null;
-  name: string;
-  transport: McpTransport;
-  endpoint_url?: string | null;
-  command?: string | null;
-  args?: string[];
-  headers_json?: Record<string, unknown> | null;
-  enabled?: boolean;
-  allow_private?: boolean;
-}
-
-export interface UpdateMcpServerRequest {
-  name?: string;
-  endpoint_url?: string | null;
-  command?: string | null;
-  args?: string[];
-  headers_json?: Record<string, unknown> | null;
-  enabled?: boolean;
-  allow_private?: boolean;
-  reset_circuit?: boolean;
-}
-
-export interface McpSyncResponse {
-  server: McpServerSummary;
-  tools_synced: number;
-  ok?: boolean;
-  error?: string | null;
-}
-
-export interface InvokeMcpToolRequest {
-  tool_name: string;
-  arguments: Record<string, unknown>;
-  space_id?: string | null;
-}
-
-export interface McpToolCallResponse {
-  ok: boolean;
-  is_error: boolean;
-  content: unknown;
-  circuit_open: boolean;
-  error?: string | null;
-}
-
-export type SkillFindingSeverity = "critical" | "high" | "medium";
-
-export interface SkillSecurityFinding {
-  rule_id: string;
-  severity: SkillFindingSeverity;
-  category: string;
-  line: number;
-  snippet: string;
-  description: string;
-  remediation: string;
-}
-
-export interface SkillScanReport {
-  safe: boolean;
-  findings: SkillSecurityFinding[];
-}
-
-export interface SkillSummary {
-  id: string;
-  org_id?: string;
-  space_id: string;
-  slug: string;
-  name: string;
-  description: string;
-  content_md: string;
-  triggers: string[];
-  enabled: boolean;
-  scan_status: string;
-  created_by?: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface CreateSkillRequest {
-  space_id: string;
-  slug: string;
-  name: string;
-  description?: string | null;
-  content_md: string;
-  triggers?: string[];
-  enabled?: boolean;
-}
-
-export interface UpdateSkillRequest {
-  name?: string;
-  description?: string | null;
-  content_md?: string;
-  triggers?: string[];
-  enabled?: boolean;
 }
 
 export type FitoutAssetKind = "template" | "theme" | "fitout";
@@ -1973,9 +2257,333 @@ export interface TableAggregateResponse {
   total_groups: number;
 }
 
-/* ── ZCode Gateway Models & Reasoning Effort ─────────────────────────── */
+/* ── ZCode Gateway Providers, Models, Usage, Settings, MCP & Skills ──── */
 
 export type ReasoningEffortLevel = "off" | "low" | "medium" | "high" | "auto";
+
+export type ProviderKind =
+  | "openai_compatible"
+  | "openai_responses"
+  | "anthropic"
+  | "ollama"
+  | "gemini";
+
+export interface ModelOverrideConfig {
+  display_name?: string | null;
+  enabled?: boolean | null;
+  context_window?: number | null;
+  max_output_tokens?: number | null;
+  thinking?: boolean | null;
+  vision?: boolean | null;
+  tool_use?: boolean | null;
+  supported_effort_levels?: string[] | null;
+  default_effort?: string | null;
+  thinking_budget_tokens?: number | null;
+  extra_body?: Record<string, unknown> | null;
+}
+
+export interface ProviderSummary {
+  id: string;
+  org_id: string;
+  name: string;
+  kind: ProviderKind;
+  base_url: string;
+  default_model: string;
+  models: string[];
+  has_api_key: boolean;
+  is_default: boolean;
+  enabled: boolean;
+  extra_headers?: Record<string, string>;
+  extra_body?: Record<string, unknown>;
+  model_overrides?: Record<string, ModelOverrideConfig>;
+  sort_order?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateProviderRequest {
+  name: string;
+  kind: ProviderKind;
+  base_url: string;
+  default_model: string;
+  models?: string[];
+  api_key?: string | null;
+  is_default?: boolean;
+  enabled?: boolean;
+  extra_headers?: Record<string, string>;
+  extra_body?: Record<string, unknown>;
+  model_overrides?: Record<string, ModelOverrideConfig>;
+  sort_order?: number;
+  clone_secret_from_provider_id?: string | null;
+}
+
+export interface UpdateProviderRequest {
+  name?: string;
+  kind?: ProviderKind;
+  base_url?: string;
+  default_model?: string;
+  models?: string[];
+  api_key?: string | null;
+  is_default?: boolean;
+  enabled?: boolean;
+  extra_headers?: Record<string, string>;
+  extra_body?: Record<string, unknown>;
+  model_overrides?: Record<string, ModelOverrideConfig>;
+  sort_order?: number;
+}
+
+export interface CloneProviderRequest {
+  name?: string;
+  enabled?: boolean;
+}
+
+export type ProviderProbeMode = "inference" | "models";
+
+export interface TestProviderRequest {
+  mode?: ProviderProbeMode;
+  model?: string;
+}
+
+export interface ProviderTestResponse {
+  ok: boolean;
+  latency_ms: number;
+  message: string;
+  ttft_ms?: number | null;
+  probe_mode?: ProviderProbeMode | null;
+  tested_model?: string | null;
+  http_status?: number | null;
+  error_code?: string | null;
+  upstream_request_id?: string | null;
+  resolved_url?: string | null;
+  remediation?: string | null;
+}
+
+export interface FetchProviderModelsRequest {
+  kind: ProviderKind;
+  base_url: string;
+  api_key?: string | null;
+  extra_headers?: Record<string, string>;
+}
+
+export interface FetchedModelInfo {
+  id: string;
+  display_name?: string | null;
+  owned_by?: string | null;
+  context_window?: number | null;
+}
+
+export interface FetchProviderModelsResponse {
+  ok: boolean;
+  latency_ms: number;
+  resolved_url: string;
+  models: FetchedModelInfo[];
+  error_code?: string | null;
+  message?: string | null;
+}
+
+export interface ModelUsageBreakdown {
+  model: string;
+  requests: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+}
+
+export interface DailyUsageBreakdown {
+  day: string;
+  requests: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+}
+
+export interface ProviderUsageBreakdown {
+  provider_id?: string | null;
+  provider_name: string;
+  requests: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+}
+
+export interface UsageSummary {
+  total_requests: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  by_model: ModelUsageBreakdown[];
+  by_day: DailyUsageBreakdown[];
+  by_provider: ProviderUsageBreakdown[];
+}
+
+export type ModelRoleKind = "default" | "title" | "compact" | "subagent";
+
+export interface ModelRoleTarget {
+  provider_id?: string | null;
+  model?: string | null;
+  reasoning_effort?: string | null;
+}
+
+export interface ModelRoleAssignments {
+  default?: ModelRoleTarget | null;
+  title?: ModelRoleTarget | null;
+  compact?: ModelRoleTarget | null;
+  subagent?: ModelRoleTarget | null;
+}
+
+export interface SystemSettingsView {
+  site_name: string;
+  default_theme: string;
+  update_channel: string;
+  update_manifest_url?: string | null;
+  model_roles: ModelRoleAssignments;
+}
+
+export interface UpdateSystemSettingsRequest {
+  site_name?: string;
+  default_theme?: string;
+  update_channel?: string;
+  update_manifest_url?: string | null;
+  model_roles?: ModelRoleAssignments;
+}
+
+export type McpTransport = "http" | "stdio";
+
+export interface McpDiscoveredTool {
+  name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+  read_only?: boolean;
+}
+
+export interface McpToolStats {
+  call_count: number;
+  error_count: number;
+  avg_latency_ms: number;
+  last_latency_ms: number;
+  last_error?: string | null;
+  last_called_at?: string | null;
+}
+
+export interface McpServerSummary {
+  id: string;
+  org_id?: string;
+  space_id?: string | null;
+  name: string;
+  transport: McpTransport;
+  endpoint_url?: string | null;
+  command?: string | null;
+  args: string[];
+  has_headers_secret: boolean;
+  enabled: boolean;
+  allow_private: boolean;
+  consecutive_failures: number;
+  circuit_open_until?: string | null;
+  last_error?: string | null;
+  last_healthy_at?: string | null;
+  discovered_tools: McpDiscoveredTool[];
+  disabled_tools?: string[];
+  tool_stats?: Record<string, McpToolStats>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateMcpServerRequest {
+  space_id?: string | null;
+  name: string;
+  transport: McpTransport;
+  endpoint_url?: string | null;
+  command?: string | null;
+  args?: string[];
+  headers_json?: Record<string, unknown> | null;
+  enabled?: boolean;
+  allow_private?: boolean;
+  disabled_tools?: string[];
+}
+
+export interface UpdateMcpServerRequest {
+  name?: string;
+  endpoint_url?: string | null;
+  command?: string | null;
+  args?: string[];
+  headers_json?: Record<string, unknown> | null;
+  enabled?: boolean;
+  allow_private?: boolean;
+  reset_circuit?: boolean;
+  disabled_tools?: string[];
+}
+
+export interface McpSyncResponse {
+  server: McpServerSummary;
+  tools_synced: number;
+  ok?: boolean;
+  error?: string | null;
+}
+
+export interface InvokeMcpToolRequest {
+  tool_name: string;
+  arguments?: Record<string, unknown>;
+  space_id?: string | null;
+}
+
+export interface McpToolCallResponse {
+  ok: boolean;
+  is_error: boolean;
+  content: unknown;
+  circuit_open: boolean;
+  error?: string | null;
+}
+
+export type SkillFindingSeverity = "critical" | "high" | "medium";
+
+export interface SkillSecurityFinding {
+  rule_id: string;
+  severity: SkillFindingSeverity;
+  category: string;
+  line: number;
+  snippet: string;
+  description: string;
+  remediation: string;
+}
+
+export interface SkillScanReport {
+  safe: boolean;
+  findings: SkillSecurityFinding[];
+}
+
+export interface ScanSkillRequest {
+  content_md: string;
+}
+
+export interface SkillSummary {
+  id: string;
+  org_id?: string;
+  space_id: string;
+  slug: string;
+  name: string;
+  description: string;
+  content_md: string;
+  triggers: string[];
+  enabled: boolean;
+  scan_status: string;
+  created_by?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateSkillRequest {
+  space_id: string;
+  slug: string;
+  name: string;
+  description?: string | null;
+  content_md: string;
+  triggers?: string[];
+  enabled?: boolean;
+}
+
+export interface UpdateSkillRequest {
+  name?: string;
+  description?: string | null;
+  content_md?: string;
+  triggers?: string[];
+  enabled?: boolean;
+}
 
 export interface GatewayModelCapabilities {
   thinking: boolean;
@@ -1991,73 +2599,17 @@ export interface GatewayModelItem {
   provider_kind: string;
   capabilities: GatewayModelCapabilities;
   context_window: number;
+  max_output_tokens?: number | null;
   supported_effort_levels: string[];
   default_effort?: string | null;
   is_default: boolean;
+  has_override?: boolean;
 }
+
+export type GatewayModelEntry = GatewayModelItem;
 
 export interface GatewayModelsResponse {
   models: GatewayModelItem[];
-}
-
-/* ── LLM Gateway Providers & Usage ────────────────────────────────────── */
-
-export type ProviderKind = "openai_compatible" | "anthropic" | "gemini" | "ollama";
-
-export interface ProviderSummary {
-  id: string;
-  org_id: string;
-  name: string;
-  kind: ProviderKind;
-  base_url: string;
-  default_model: string;
-  models: string[];
-  has_api_key: boolean;
-  is_default: boolean;
-  enabled: boolean;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface CreateProviderRequest {
-  name: string;
-  kind: ProviderKind;
-  base_url: string;
-  default_model: string;
-  models?: string[];
-  api_key?: string;
-  is_default?: boolean;
-  enabled?: boolean;
-}
-
-export interface UpdateProviderRequest {
-  name?: string;
-  base_url?: string;
-  default_model?: string;
-  models?: string[];
-  api_key?: string;
-  is_default?: boolean;
-  enabled?: boolean;
-}
-
-export interface ProviderTestResponse {
-  ok: boolean;
-  latency_ms: number;
-  message: string;
-}
-
-export interface ModelUsageBreakdown {
-  model: string;
-  requests: number;
-  prompt_tokens: number;
-  completion_tokens: number;
-}
-
-export interface UsageSummary {
-  total_requests: number;
-  prompt_tokens: number;
-  completion_tokens: number;
-  by_model: ModelUsageBreakdown[];
 }
 
 /* ── Local Intelligence Discovery (`edge-core/src/discovery.rs`) ──────── */

@@ -196,9 +196,18 @@ export type MemoryEntryWithStaleView = MemoryEntryView & {
 };
 
 export function isMemoryEntryStale(
-  entry: Pick<MemoryEntryWithStaleView, 'stale' | 'stale_reason'>,
+  entry: Pick<MemoryEntryWithStaleView, 'stale' | 'stale_reason'> & {
+    tags?: readonly string[];
+  },
 ): boolean {
-  return Boolean(entry.stale || (entry.stale_reason && entry.stale_reason.trim().length > 0));
+  const hasStaleTag = Array.isArray(entry.tags)
+    ? entry.tags.some((tag) => tag.trim().toLowerCase() === 'stale')
+    : false;
+  return Boolean(
+    entry.stale ||
+      hasStaleTag ||
+      (entry.stale_reason && entry.stale_reason.trim().length > 0),
+  );
 }
 
 export function getSpaceMemoryPolicy(

@@ -1,14 +1,15 @@
 /**
  * BotsDrawer — Right `ToneSheet` drawer (collapsed by default) with three focused tabs:
- * - `"settings"`: 5 flat hairline-separated sections (Identity & Model, Harness Engine & Readiness,
- *   3-tier RBAC Matrix + Dry-Run Evaluator, Mounted SKILL.md Overview, Duty Summary & Danger Zone)
- * - `"triggers"`: autonomous duty triggers (`BotsTriggersSection`)
+ * - `"settings"`: 5 flat hairline-separated sections (Identity & Dedicated Model [`ZC-22`],
+ *   Harness Engine & Readiness, Pinned Space `MemoryHub` (`core.memory`) + Dynamic PG17 MCP
+ *   Server Bindings + 3-tier RBAC Matrix + Dry-Run Evaluator, Mounted SKILL.md Overview,
+ *   Duty Summary & Danger Zone)
+ * - `"triggers"`: autonomous duty triggers with Provider/Model/MCP preflight (`BotsTriggersSection`, `ZC-32`)
  * - `"tasks"`: collaborative `team-tasks` board with status filters, room filter, full delegation
  *   form (`from_bot_id` → `to_bot_id`, optional instructions), inline status actions & room jump.
  *
- * Adheres strictly to NSH v0.12 rules: PascalCase tags, `<Text>` wrapping, zero props
- * destructuring, independent `signal("")` per controlled input, `<If when={...}>` conditional
- * mounting, and Tone UI 90/9/1 restraint without nested card boxes.
+ * Aligns with `ZC-14` (zero `text-[11px]`, semantic radii, `resolveMotionStyle`),
+ * NSH v0.12 rules, and Tone UI 90/9/1 restraint without nested card boxes.
  */
 import { Clipboard, computed, effect, type JSX, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
@@ -21,11 +22,15 @@ import type {
   BotTriggerDto,
   BotTriggerRunDto,
   GatewayModelItem,
+  McpServerSummary,
+  ProviderSummary,
   RunBotTriggerResponse,
+  SettingsSection,
   UpdateBotRequest,
 } from "../../lib/types";
 import {
   MOTION,
+  resolveMotionStyle,
   ToneBadge,
   ToneButton,
   ToneEmpty,
@@ -44,7 +49,6 @@ import type {
   UpdateBotTeamTaskRequest,
   UpdateBotTriggerFullRequest,
 } from "./botsApiExt";
-import { BotsTriggersSection } from "./BotsTriggersSection";
 import {
   accessLevelToCapabilities,
   BOT_CAPABILITY_MATRIX,
@@ -70,12 +74,19 @@ import {
   taskPhaseTone,
   taskStatusLabel,
   taskStatusTone,
-  toBindingInputs,
   type UpdateBotRequestWithHarness,
   validateBotLocalProjectPath,
   WORKTREE_MODE_OPTIONS,
   type WorktreeModeOption,
 } from "./botsData";
+import {
+  type BotMcpBindingDraftRow,
+  buildMcpServerDraftRows,
+  extractMemoryHubBinding,
+  type MemoryHubDraftState,
+  mergeAllBotBindingInputs,
+} from "./botsHelpers";
+import { BotsTriggersSection } from "./BotsTriggersSection";
 
 export type BotsDrawerTab = "settings" | "triggers" | "tasks";
 export type BotsDrawerMode = BotsDrawerTab | null;
@@ -133,6 +144,9 @@ export interface BotsDrawerProps {
   pendingApprovalCount?: number;
   threads?: BotThreadSummary[];
   gatewayModels?: GatewayModelItem[];
+  providers?: ProviderSummary[];
+  providersLoaded?: boolean;
+  mcpServers?: McpServerSummary[];
   harnessReadiness?: Record<string, { installed: boolean; detail?: string }>;
   canManageBindings?: boolean;
   spaceSkills?: SpaceSkillSummary[];
@@ -162,6 +176,7 @@ export interface BotsDrawerProps {
   onLoadTriggerRuns: (triggerId: string) => Promise<void>;
   onJumpToThread?: (threadId: string) => void;
   onJumpToMessage?: (threadId: string, messageId: string) => void;
+  onOpenSettings?: (section: SettingsSection) => void;
   onClose: () => void;
 }
 
@@ -200,6 +215,9 @@ export function BotsDrawer(props: BotsDrawerProps): JSX.Element {
         pendingApprovalCount={props.pendingApprovalCount}
         threads={props.threads}
         gatewayModels={props.gatewayModels}
+        providers={props.providers}
+        providersLoaded={props.providersLoaded}
+        mcpServers={props.mcpServers}
         harnessReadiness={props.harnessReadiness}
         canManageBindings={props.canManageBindings}
         spaceSkills={props.spaceSkills}
@@ -221,6 +239,7 @@ export function BotsDrawer(props: BotsDrawerProps): JSX.Element {
         onLoadTriggerRuns={props.onLoadTriggerRuns}
         onJumpToThread={props.onJumpToThread}
         onJumpToMessage={props.onJumpToMessage}
+        onOpenSettings={props.onOpenSettings}
         onClose={props.onClose}
       />
     </If>
@@ -233,7 +252,7 @@ interface BotsDrawerInnerProps extends Omit<BotsDrawerProps, "mode"> {
 
 function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
   const initialBot = props.selectedBot as BotSummaryWithHarness | null;
-  // Tab 1: Identity, Prompt, Model, Engine, Local Harness & RBAC drafts (independent signals per field)
+  // Tab 1: Identity, Prompt, Model, Engine, Local Harness, MemoryHub, PG17 MCP & RBAC drafts
   const avatarDraft = signal<string>(props.selectedBot?.avatar_emoji ?? DEFAULT_BOT_AVATAR);
   const nameDraft = signal<string>(props.selectedBot?.name ?? "");
   const descDraft = signal<string>(props.selectedBot?.description ?? "");
@@ -258,6 +277,10 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
   const newProjectAccess = signal<LocalProjectAccessMode>("read_only");
   const projectError = signal<string | null>(null);
   const capRows = signal<CapabilityDraftRow[]>(buildCapabilityDraft(props.bindings));
+  const memoryHubDraft = signal<MemoryHubDraftState>(extractMemoryHubBinding(props.bindings));
+  const mcpRows = signal<BotMcpBindingDraftRow[]>(
+    buildMcpServerDraftRows(props.mcpServers ?? [], props.bindings),
+  );
   const bindingsDirty = signal(false);
   const slugCopied = signal(false);
   const saving = signal(false);
@@ -295,7 +318,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
       const nextName = bot.name;
       const nextDesc = bot.description;
       const nextPrompt = bot.system_prompt;
-      const nextModel = bot.model ?? "";
+      const nextModel = bot.model?.trim() ? bot.model.trim() : "";
       const nextEnabled = bot.enabled;
       const nextEngine = normalizeHarnessEngine(bot.harness_engine);
       const nextNode = bot.bound_node_slug ?? "";
@@ -358,13 +381,24 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
 
   effect(() => {
     const nextDraft = buildCapabilityDraft(props.bindings);
+    const nextMem = extractMemoryHubBinding(props.bindings);
+    const nextMcp = buildMcpServerDraftRows(props.mcpServers ?? [], props.bindings);
     queueMicrotask(() => {
       capRows.set(nextDraft);
+      memoryHubDraft.set(nextMem);
+      mcpRows.set(nextMcp);
       bindingsDirty.set(false);
     });
   });
 
   const canManage = computed(() => props.canManageBindings !== false);
+
+  const isBoundModelMissing = computed<boolean>(() => {
+    const m = modelDraft().trim();
+    const catalog = props.gatewayModels ?? [];
+    if (!m || catalog.length === 0) return false;
+    return !catalog.some((item) => item.id === m);
+  });
 
   const enabledTriggerCount = computed<number>(() => {
     const bot = props.selectedBot;
@@ -429,6 +463,24 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
     );
   };
 
+  const toggleMcpEnabled = (serverId: string) => {
+    if (!canManage()) return;
+    bindingsDirty.set(true);
+    mcpRows.update((rows) =>
+      rows.map((r) => (r.serverId === serverId ? { ...r, enabled: !r.enabled } : r)),
+    );
+  };
+
+  const toggleMcpHitl = (serverId: string) => {
+    if (!canManage()) return;
+    bindingsDirty.set(true);
+    mcpRows.update((rows) =>
+      rows.map((r) =>
+        r.serverId === serverId ? { ...r, hitlRequired: !r.hitlRequired } : r,
+      ),
+    );
+  };
+
   const handleCopySlug = async () => {
     const bot = props.selectedBot;
     if (!bot) return;
@@ -450,6 +502,11 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
     saving.set(true);
     try {
       const trimmedNode = boundNodeDraft().trim();
+      const mergedBindings = mergeAllBotBindingInputs(
+        capRows(),
+        memoryHubDraft(),
+        mcpRows(),
+      );
       const fullPatch: UpdateBotFullRequest & UpdateBotRequestWithHarness = {
         name: nameDraft().trim() || bot.name,
         description: descDraft().trim(),
@@ -466,10 +523,10 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
       if (props.onUpdateBotFull) {
         await props.onUpdateBotFull(bot.id, fullPatch);
         if (canManage() && bindingsDirty()) {
-          await props.onSaveBotAndBindings(bot.id, fullPatch, toBindingInputs(capRows()));
+          await props.onSaveBotAndBindings(bot.id, fullPatch, mergedBindings);
         }
       } else {
-        await props.onSaveBotAndBindings(bot.id, fullPatch, toBindingInputs(capRows()));
+        await props.onSaveBotAndBindings(bot.id, fullPatch, mergedBindings);
       }
       bindingsDirty.set(false);
     } finally {
@@ -558,7 +615,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
     if (props.mode === "settings") {
       return props.selectedBot
         ? `${props.selectedBot.name} · @${props.selectedBot.slug}`
-        : "选择一位 AI 同事配置档案、引擎与能力矩阵";
+        : "选择一位 AI 同事配置档案、引擎、专属模型与能力矩阵";
     }
     if (props.mode === "triggers") {
       return props.selectedBot
@@ -604,7 +661,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
           testID="bots-drawer-mode-switch"
         />
 
-        {/* ── TAB 1: Settings & Capabilities (5 flat sections) ─────────── */}
+        {/* ── TAB 1: Settings & Capabilities (5 flat sections + ZC-22) ─── */}
         <If when={props.mode === "settings"}>
           <View testID="bots-settings-drawer" class="gap-5">
             <If when={props.bots.length > 1}>
@@ -637,7 +694,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
               }
             >
               <View class="gap-5">
-                {/* Section 1: Identity Profile & Model */}
+                {/* Section 1: Identity Profile & Dedicated Model (ZC-22) */}
                 <View testID="bots-section-identity" class="gap-3">
                   <Text class="text-xs font-medium text-ink-secondary">身份档案与模型</Text>
 
@@ -647,9 +704,9 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                       {(emoji) => (
                         <Button
                           testID={`bots-avatar-pick-${emoji()}`}
-                          style={MOTION.press}
+                          style={resolveMotionStyle(MOTION.press)}
                           onPress={() => avatarDraft.set(emoji())}
-                          class={`h-8 w-8 rounded-[8px] items-center justify-center ${
+                          class={`h-8 w-8 rounded-md items-center justify-center ${
                             avatarDraft() === emoji()
                               ? "bg-tint-strong border border-outline"
                               : "bg-tint-field hover:bg-tint-strong"
@@ -670,7 +727,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                   />
 
                   {/* Read-only @slug + Copy button */}
-                  <View class="flex-row items-center justify-between rounded-[8px] bg-tint-field px-2.5 py-1.5 gap-2">
+                  <View class="flex-row items-center justify-between rounded-md bg-tint-field px-2.5 py-1.5 gap-2">
                     <Text class="text-xs font-mono text-ink-secondary truncate flex-1">
                       {`@${props.selectedBot!.slug}`}
                     </Text>
@@ -696,9 +753,9 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                     <View class="flex-row items-center justify-between">
                       <Button
                         testID="bots-settings-prompt-toggle"
-                        style={MOTION.hover}
+                        style={resolveMotionStyle(MOTION.hover)}
                         onPress={() => promptExpanded.update((v) => !v)}
-                        class="flex-row items-center gap-1 rounded-[6px] px-1 py-0.5 hover:bg-tint-field"
+                        class="flex-row items-center gap-1 rounded-sm px-1 py-0.5 hover:bg-tint-field"
                       >
                         <ToneIcon
                           name={promptExpanded() ? "chevron-down" : "chevron-right"}
@@ -707,7 +764,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                         />
                         <Text class="text-xs font-medium text-ink-secondary">系统提示词</Text>
                       </Button>
-                      <Text class="text-[11px] text-ink-tertiary tabular-nums">
+                      <Text class="text-xs text-ink-tertiary tabular-nums">
                         {`${promptDraft().length} 字`}
                       </Text>
                     </View>
@@ -722,15 +779,26 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                     </If>
                   </View>
 
-                  {/* Default Model Selector */}
-                  <View class="gap-1.5">
-                    <Text class="text-xs font-medium text-ink-secondary">默认模型</Text>
+                  {/* ZC-22: Dedicated Bot Model Selector */}
+                  <View testID="bots-model-binding-section" class="gap-1.5">
+                    <View class="flex-row items-center justify-between gap-2">
+                      <Text class="text-xs font-medium text-ink-secondary">专属模型</Text>
+                      <If when={Boolean(props.onOpenSettings)}>
+                        <ToneButton
+                          size="sm"
+                          variant="ghost"
+                          label="管理模型与供应商"
+                          testID="bots-drawer-open-providers"
+                          onPress={() => props.onOpenSettings?.("providers")}
+                        />
+                      </If>
+                    </View>
                     <View class="flex-row flex-wrap gap-1.5">
                       <ToneButton
                         size="sm"
                         variant="secondary"
                         selected={modelDraft() === ""}
-                        label="跟随空间默认"
+                        label="跟随全局默认"
                         testID="bots-settings-model-default"
                         onPress={() => modelDraft.set("")}
                       />
@@ -747,6 +815,14 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                         )}
                       </Each>
                     </View>
+                    <If when={isBoundModelMissing()}>
+                      <Text
+                        testID="bots-drawer-model-missing-hint"
+                        class="text-xs text-attention"
+                      >
+                        {`当前绑定模型「${modelDraft()}」不在可用目录中，将优雅回退至全局默认策略。`}
+                      </Text>
+                    </If>
                   </View>
                 </View>
 
@@ -760,9 +836,9 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                   {/* Pinned ZeroClaw (Recommended) */}
                   <Button
                     testID="bots-engine-zeroclaw"
-                    style={MOTION.press}
+                    style={resolveMotionStyle(MOTION.press)}
                     onPress={() => engineDraft.set("zeroclaw")}
-                    class={`w-full rounded-[10px] px-3 py-2.5 flex-row items-center justify-between gap-2 ${
+                    class={`w-full rounded-lg px-3 py-2.5 flex-row items-center justify-between gap-2 ${
                       engineDraft() === "zeroclaw"
                         ? "bg-tint-strong border border-outline"
                         : "bg-tint-group hover:bg-tint-field"
@@ -791,9 +867,9 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                         return (
                           <Button
                             testID={`bots-engine-${eng()}`}
-                            style={MOTION.press}
+                            style={resolveMotionStyle(MOTION.press)}
                             onPress={() => engineDraft.set(eng())}
-                            class={`rounded-[8px] px-2.5 py-1.5 flex-row items-center gap-1.5 ${
+                            class={`rounded-md px-2.5 py-1.5 flex-row items-center gap-1.5 ${
                               isSelected()
                                 ? "bg-tint-strong border border-outline"
                                 : "bg-tint-field hover:bg-tint-strong"
@@ -984,12 +1060,132 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                   </View>
                 </View>
 
-                {/* Section 3: 3-Tier RBAC Matrix + Access Dry-Run Evaluator */}
+                {/* Section 3: ZC-22 Space MemoryHub + PG17 MCP + 3-Tier RBAC Matrix + Dry-Run */}
                 <View
                   testID="bots-section-rbac"
-                  class="gap-2.5 border-t border-border pt-4"
+                  class="gap-3 border-t border-border pt-4"
                 >
-                  <View class="flex-row items-center justify-between">
+                  {/* ZC-22: Pinned Space MemoryHub (core.memory) Read-Only Recall Toggle */}
+                  <View
+                    testID="bots-memory-hub-card"
+                    class="flex-row items-center justify-between rounded-lg border border-outline bg-surface px-3 py-2.5 gap-2"
+                  >
+                    <View class="min-w-0 flex-1 gap-0.5">
+                      <Text class="text-sm font-medium text-foreground">
+                        Space MemoryHub 只读记忆召回
+                      </Text>
+                      <Text class="text-xs text-ink-secondary">
+                        直连 core.memory，在对话与值班时自动检索当前空间长期记忆
+                      </Text>
+                    </View>
+                    <ToneSwitch
+                      size="sm"
+                      checked={memoryHubDraft().enabled}
+                      disabled={!canManage()}
+                      accessibilityLabel="切换 Space MemoryHub 只读记忆召回"
+                      testID="bots-cap-core.memory"
+                      onChange={(next) => {
+                        if (!canManage()) return;
+                        bindingsDirty.set(true);
+                        memoryHubDraft.update((prev) => ({ ...prev, enabled: next }));
+                      }}
+                    />
+                  </View>
+
+                  {/* ZC-22: Dynamic PG17 MCP Servers Binding */}
+                  <View testID="bots-mcp-binding-section" class="gap-2">
+                    <View class="flex-row items-center justify-between gap-2">
+                      <Text class="text-xs font-medium text-ink-secondary">
+                        已挂载 PG17 MCP 服务
+                      </Text>
+                      <If when={Boolean(props.onOpenSettings)}>
+                        <ToneButton
+                          size="sm"
+                          variant="ghost"
+                          label="配置 MCP"
+                          testID="bots-drawer-open-mcp"
+                          onPress={() => props.onOpenSettings?.("mcp")}
+                        />
+                      </If>
+                    </View>
+
+                    <If
+                      when={mcpRows().length > 0}
+                      else={
+                        <Text class="text-xs text-ink-tertiary">
+                          当前空间尚未配置独立 PG17 MCP 服务，可在设置中接入。
+                        </Text>
+                      }
+                    >
+                      <View class="gap-1.5">
+                        <Each of={mcpRows()} key={(m) => m.serverId}>
+                          {(srv) => (
+                            <View
+                              testID={`bots-mcp-row-${srv().serverId}`}
+                              class="flex-row items-center justify-between rounded-lg border border-border bg-background px-3 py-2.5 gap-2"
+                            >
+                              <View class="min-w-0 flex-1 gap-0.5">
+                                <View class="flex-row items-center gap-1.5">
+                                  <View
+                                    class={`w-2 h-2 rounded-full shrink-0 ${
+                                      srv().circuitOpen
+                                        ? "bg-destructive"
+                                        : srv().serverEnabled
+                                          ? "bg-added"
+                                          : "bg-ink-tertiary"
+                                    }`}
+                                  />
+                                  <Text class="text-sm font-medium text-foreground truncate">
+                                    {srv().name}
+                                  </Text>
+                                </View>
+                                <Text class="text-xs text-ink-tertiary tabular-nums">
+                                  {srv().circuitOpen
+                                    ? "熔断开启"
+                                    : `${srv().enabledTools}/${srv().totalTools} 个工具可用 · ${srv().transport}`}
+                                </Text>
+                              </View>
+                              <View class="flex-row items-center gap-2 shrink-0">
+                                <If when={srv().enabled}>
+                                  <Button
+                                    disabled={!canManage()}
+                                    testID={`bots-mcp-hitl-${srv().serverId}`}
+                                    style={resolveMotionStyle(MOTION.press)}
+                                    onPress={() => toggleMcpHitl(srv().serverId)}
+                                    class={`rounded-full px-2 py-0.5 border ${
+                                      srv().hitlRequired
+                                        ? "bg-warning/15 border-warning/40"
+                                        : "bg-tint-field border-border"
+                                    }`}
+                                  >
+                                    <Text
+                                      class={`text-xs font-medium ${
+                                        srv().hitlRequired
+                                          ? "text-attention"
+                                          : "text-ink-secondary"
+                                      }`}
+                                    >
+                                      {srv().hitlRequired ? "需审批" : "免审批"}
+                                    </Text>
+                                  </Button>
+                                </If>
+                                <ToneSwitch
+                                  size="sm"
+                                  checked={srv().enabled}
+                                  disabled={!canManage()}
+                                  accessibilityLabel={`挂载 MCP 服务 ${srv().name}`}
+                                  testID={`bots-mcp-toggle-${srv().serverId}`}
+                                  onChange={() => toggleMcpEnabled(srv().serverId)}
+                                />
+                              </View>
+                            </View>
+                          )}
+                        </Each>
+                      </View>
+                    </If>
+                  </View>
+
+                  <View class="flex-row items-center justify-between pt-1">
                     <Text class="text-xs font-medium text-ink-secondary">
                       三元 RBAC 权限矩阵（8 项）
                     </Text>
@@ -1001,7 +1197,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                   <If when={!canManage()}>
                     <View
                       testID="bots-rbac-readonly-hint"
-                      class="rounded-[8px] bg-tint-group px-3 py-2"
+                      class="rounded-md bg-tint-group px-3 py-2"
                     >
                       <Text class="text-xs text-ink-secondary">
                         当前角色仅支持查看权限配置，如需调整请联系空间管理员。
@@ -1021,7 +1217,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                               <Text class="text-sm font-medium text-foreground truncate">
                                 {row().label}
                               </Text>
-                              <Text class="text-[11px] font-mono text-ink-tertiary truncate">
+                              <Text class="text-xs font-mono text-ink-tertiary truncate">
                                 {row().pluginId}
                               </Text>
                             </View>
@@ -1045,7 +1241,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                                       disabled={!canManage()}
                                       selected={row().accessLevel === lvl().value}
                                       testID={`bots-cap-level-${row().pluginId}-${lvl().value}`}
-                                      style={MOTION.press}
+                                      style={resolveMotionStyle(MOTION.press)}
                                       onPress={() =>
                                         setCapAccessLevel(row().pluginId, lvl().value)
                                       }
@@ -1056,7 +1252,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                                       }`}
                                     >
                                       <Text
-                                        class={`text-[11px] ${
+                                        class={`text-xs ${
                                           row().accessLevel === lvl().value
                                             ? "font-medium text-foreground"
                                             : "text-ink-secondary"
@@ -1072,7 +1268,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                               <Button
                                 disabled={!canManage()}
                                 testID={`bots-cap-hitl-${row().pluginId}`}
-                                style={MOTION.press}
+                                style={resolveMotionStyle(MOTION.press)}
                                 onPress={() => toggleCapHitl(row().pluginId)}
                                 class={`rounded-full px-2 py-0.5 border ${
                                   row().hitlRequired
@@ -1081,7 +1277,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                                 }`}
                               >
                                 <Text
-                                  class={`text-[11px] font-medium ${
+                                  class={`text-xs font-medium ${
                                     row().hitlRequired
                                       ? "text-attention"
                                       : "text-ink-secondary"
@@ -1102,9 +1298,9 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                     <View class="gap-2 pt-1">
                       <Button
                         testID="bots-rbac-eval-toggle"
-                        style={MOTION.hover}
+                        style={resolveMotionStyle(MOTION.hover)}
                         onPress={() => evalOpen.update((v) => !v)}
-                        class="self-start flex-row items-center gap-1 rounded-[6px] px-1.5 py-1 hover:bg-tint-field"
+                        class="self-start flex-row items-center gap-1 rounded-sm px-1.5 py-1 hover:bg-tint-field"
                       >
                         <ToneIcon
                           name={evalOpen() ? "chevron-down" : "chevron-right"}
@@ -1117,7 +1313,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                       <If when={evalOpen()}>
                         <View
                           testID="bots-rbac-eval-panel"
-                          class="rounded-[10px] bg-tint-group p-2.5 gap-2"
+                          class="rounded-lg bg-tint-group p-2.5 gap-2"
                         >
                           <View class="flex-row flex-wrap gap-1">
                             <Each of={BOT_CAPABILITY_MATRIX} key={(c) => c.pluginId}>
@@ -1162,7 +1358,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                           <If when={Boolean(evalResult())}>
                             <View
                               testID="bots-rbac-eval-result"
-                              class="rounded-[8px] bg-background px-2.5 py-2 flex-row items-center justify-between gap-2"
+                              class="rounded-md bg-background px-2.5 py-2 flex-row items-center justify-between gap-2"
                             >
                               <ToneBadge
                                 label={
@@ -1201,7 +1397,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                       <Text class="text-xs font-medium text-ink-secondary">
                         空间技能（SKILL.md）
                       </Text>
-                      <Text class="text-[11px] text-ink-tertiary tabular-nums">
+                      <Text class="text-xs text-ink-tertiary tabular-nums">
                         {`${(props.spaceSkills ?? []).length} 项`}
                       </Text>
                     </View>
@@ -1221,10 +1417,10 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                             return (
                               <View
                                 testID={`bots-skill-item-${skill().id}`}
-                                class="rounded-[10px] bg-tint-group px-3 py-2 gap-1.5"
+                                class="rounded-lg bg-tint-group px-3 py-2 gap-1.5"
                               >
                                 <Button
-                                  style={MOTION.hover}
+                                  style={resolveMotionStyle(MOTION.hover)}
                                   onPress={() =>
                                     expandedSkillId.set(isOpen() ? null : skill().id)
                                   }
@@ -1235,7 +1431,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                                       {skill().name}
                                     </Text>
                                     <If when={Boolean(skill().slug)}>
-                                      <Text class="text-[11px] font-mono text-ink-tertiary truncate">
+                                      <Text class="text-xs font-mono text-ink-tertiary truncate">
                                         {skill().slug ?? ""}
                                       </Text>
                                     </If>
@@ -1252,7 +1448,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                                       {skill().description || "暂无技能正文说明。"}
                                     </Text>
                                     <If when={Boolean(skill().version || skill().source)}>
-                                      <Text class="text-[11px] text-ink-tertiary">
+                                      <Text class="text-xs text-ink-tertiary">
                                         {[
                                           skill().version ? `v${skill().version}` : "",
                                           skill().source ? `来源：${skill().source}` : "",
@@ -1277,7 +1473,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                   testID="bots-section-duty-danger"
                   class="gap-3 border-t border-border pt-4"
                 >
-                  <View class="flex-row items-center justify-between rounded-[10px] bg-tint-group px-3 py-2.5 gap-2">
+                  <View class="flex-row items-center justify-between rounded-lg bg-tint-group px-3 py-2.5 gap-2">
                     <View class="gap-0.5 flex-1">
                       <Text class="text-xs font-medium text-foreground">自动化值班</Text>
                       <Text class="text-xs text-ink-secondary tabular-nums">
@@ -1337,7 +1533,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
           </View>
         </If>
 
-        {/* ── TAB 2: Autonomous Duty Triggers ──────────────────────────── */}
+        {/* ── TAB 2: Autonomous Duty Triggers (ZC-32 preflight wired) ──── */}
         <If when={props.mode === "triggers"}>
           <BotsTriggersSection
             bots={props.bots}
@@ -1349,6 +1545,10 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
             saving={props.triggerSaving}
             threads={props.threads}
             bindings={props.bindings}
+            providers={props.providers}
+            providersLoaded={props.providersLoaded}
+            gatewayModels={props.gatewayModels}
+            mcpServers={props.mcpServers}
             onSelectBot={props.onSelectBot}
             onCreateTrigger={props.onCreateTrigger}
             onUpdateTrigger={props.onUpdateTrigger}
@@ -1358,6 +1558,8 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
             onRunTriggerWithContext={props.onRunTriggerWithContext}
             onLoadRuns={props.onLoadTriggerRuns}
             onJumpToMessage={props.onJumpToMessage}
+            onOpenProviderSettings={() => props.onOpenSettings?.("providers")}
+            onOpenMcpSettings={() => props.onOpenSettings?.("mcp")}
           />
         </If>
 
@@ -1412,12 +1614,12 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
             </View>
 
             {/* Full Delegation Form */}
-            <View class="rounded-[12px] border border-border bg-tint-group p-3 gap-2.5">
+            <View class="rounded-lg border border-border bg-tint-group p-3 gap-2.5">
               <Text class="text-xs font-medium text-ink-secondary">协作派活</Text>
               <If when={props.bots.length > 0}>
                 <View class="gap-2">
                   <View class="gap-1">
-                    <Text class="text-[11px] text-ink-tertiary">发起方</Text>
+                    <Text class="text-xs text-ink-tertiary">发起方</Text>
                     <View class="flex-row flex-wrap gap-1">
                       <ToneButton
                         size="sm"
@@ -1443,7 +1645,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                   </View>
 
                   <View class="gap-1">
-                    <Text class="text-[11px] text-ink-tertiary">执行同事</Text>
+                    <Text class="text-xs text-ink-tertiary">执行同事</Text>
                     <View class="flex-row flex-wrap gap-1">
                       <Each of={props.bots} key={(b) => b.id}>
                         {(bot) => (
@@ -1473,9 +1675,9 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
               <View class="gap-1.5">
                 <Button
                   testID="bots-task-instructions-toggle"
-                  style={MOTION.hover}
+                  style={resolveMotionStyle(MOTION.hover)}
                   onPress={() => taskInstructionsOpen.update((v) => !v)}
-                  class="self-start flex-row items-center gap-1 rounded-[6px] px-1 py-0.5 hover:bg-tint-field"
+                  class="self-start flex-row items-center gap-1 rounded-sm px-1 py-0.5 hover:bg-tint-field"
                 >
                   <ToneIcon
                     name={taskInstructionsOpen() ? "chevron-down" : "chevron-right"}
@@ -1512,7 +1714,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
             <View class="gap-2">
               <View class="flex-row items-center justify-between">
                 <Text class="text-xs font-medium text-ink-secondary">空间协作任务</Text>
-                <Text class="text-[11px] text-ink-tertiary tabular-nums">
+                <Text class="text-xs text-ink-tertiary tabular-nums">
                   {`${filteredTasks().length} 项`}
                 </Text>
               </View>
@@ -1534,7 +1736,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                       return (
                         <View
                           testID={`bots-task-item-${task().id}`}
-                          class="rounded-[12px] border border-border bg-background p-3 gap-1.5"
+                          class="rounded-lg border border-border bg-background p-3 gap-1.5"
                         >
                           <View class="flex-row items-center justify-between gap-2">
                             <Text class="text-sm font-medium text-foreground flex-1">
@@ -1558,7 +1760,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                             <Text class="text-xs text-ink-secondary truncate flex-1">
                               {`${botNameById(task().from_bot_id)} → ${botNameById(task().to_bot_id)}`}
                             </Text>
-                            <Text class="text-[11px] text-ink-tertiary tabular-nums shrink-0">
+                            <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
                               {formatShortTime(task().updated_at)}
                             </Text>
                           </View>
@@ -1586,11 +1788,11 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                           <If when={Boolean(task().result_text)}>
                             <Button
                               testID={`bots-task-result-toggle-${task().id}`}
-                              style={MOTION.hover}
+                              style={resolveMotionStyle(MOTION.hover)}
                               onPress={() =>
                                 expandedTaskResultId.set(isExpanded() ? null : task().id)
                               }
-                              class="w-full items-start rounded-[6px] pt-1"
+                              class="w-full items-start rounded-sm pt-1"
                             >
                               <Text
                                 class={`text-xs text-ink-secondary ${isExpanded() ? "" : "truncate"} w-full`}

@@ -1,12 +1,13 @@
-//! LLM gateway provider CRUD, connectivity test, model discovery, and token usage routes.
+//! LLM gateway provider CRUD, safe cloning, dual-mode connectivity probing,
+//! upstream model discovery, and token usage routes.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use fdbase_proto::dto::gateway::{
-    CreateProviderRequest, FetchProviderModelsRequest, FetchProviderModelsResponse,
-    GatewayModelsResponse, ProviderSummary, ProviderTestRequest, ProviderTestResponse,
-    UpdateProviderRequest, UsageSummary,
+    CloneProviderRequest, CreateProviderRequest, FetchProviderModelsRequest,
+    FetchProviderModelsResponse, GatewayModelsResponse, ProviderSummary, ProviderTestResponse,
+    TestProviderRequest, UpdateProviderRequest, UsageSummary,
 };
 use fdbase_proto::{ErrorBody, ProviderId};
 use serde::Deserialize;
@@ -23,13 +24,6 @@ const DEFAULT_USAGE_DAYS: i32 = 30;
 pub struct UsageQuery {
     /// Trailing lookback window in days (1..=365, default 30).
     pub days: Option<i32>,
-}
-
-/// Query parameters for `GET /api/v1/gateway/models`.
-#[derive(Debug, Default, Deserialize, IntoParams)]
-pub struct GatewayModelsQuery {
-    /// When `true`, includes models marked `disabled: true` (for settings views).
-    pub include_disabled: Option<bool>,
 }
 
 /// Lists LLM providers configured for the caller's organization (never exposes API keys).
@@ -77,6 +71,37 @@ pub async fn create_provider(
         .create_provider(&principal, req)
         .await?;
     Ok((StatusCode::CREATED, Json(provider)))
+}
+
+/// Clones an existing LLM provider server-side, re-sealing its Vault secret under a fresh key
+/// without ever returning plaintext API keys to clients (owner/admin only).
+#[utoipa::path(
+    post,
+    path = "/api/v1/gateway/providers/{id}/clone",
+    tag = "Gateway",
+    security(("bearer_auth" = [])),
+    params(("id" = ProviderId, Path, description = "Source provider ID")),
+    request_body = Option<CloneProviderRequest>,
+    responses(
+        (status = 201, description = "Provider cloned", body = ProviderSummary),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Source provider not found", body = ErrorBody)
+    )
+)]
+pub async fn clone_provider(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(id): Path<ProviderId>,
+    body: Option<Json<CloneProviderRequest>>,
+) -> ApiResult<(StatusCode, Json<ProviderSummary>)> {
+    let services = state.require_services()?;
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    let cloned = services
+        .core
+        .gateway
+        .clone_provider(&principal, id, req)
+        .await?;
+    Ok((StatusCode::CREATED, Json(cloned)))
 }
 
 /// Updates an existing LLM provider (owner/admin only).
@@ -135,14 +160,15 @@ pub async fn delete_provider(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Tests upstream connectivity and streaming inference TTFT for an LLM provider.
+/// Tests upstream connectivity for an LLM provider (defaults to streaming inference probe
+/// returning `ttft_ms` + structured diagnostics; supports optional `mode: "models"`).
 #[utoipa::path(
     post,
     path = "/api/v1/providers/{id}/test",
     tag = "Gateway",
     security(("bearer_auth" = [])),
     params(("id" = ProviderId, Path, description = "Provider ID")),
-    request_body(content = Option<ProviderTestRequest>, description = "Optional probe model/mode"),
+    request_body = Option<TestProviderRequest>,
     responses(
         (status = 200, description = "Provider connectivity probe result", body = ProviderTestResponse),
         (status = 404, description = "Provider not found", body = ErrorBody)
@@ -152,26 +178,27 @@ pub async fn test_provider(
     State(state): State<AppState>,
     AuthPrincipal(principal): AuthPrincipal,
     Path(id): Path<ProviderId>,
-    req: Option<Json<ProviderTestRequest>>,
+    body: Option<Json<TestProviderRequest>>,
 ) -> ApiResult<Json<ProviderTestResponse>> {
     let services = state.require_services()?;
+    let req = body.map(|Json(v)| v).unwrap_or_default();
     let probe = services
         .core
         .gateway
-        .test_provider_with_options(&principal, id, req.map(|Json(r)| r))
+        .test_provider_with_options(&principal, id, req)
         .await?;
     Ok(Json(probe))
 }
 
-/// Fetches available upstream models for an existing saved LLM provider (SSRF-validated).
+/// Fetches live upstream model IDs for a persisted provider (SSRF-validated).
 #[utoipa::path(
     post,
-    path = "/api/v1/providers/{id}/models/fetch",
+    path = "/api/v1/gateway/providers/{id}/models/fetch",
     tag = "Gateway",
     security(("bearer_auth" = [])),
     params(("id" = ProviderId, Path, description = "Provider ID")),
     responses(
-        (status = 200, description = "Discovered upstream models", body = FetchProviderModelsResponse),
+        (status = 200, description = "Fetched upstream models", body = FetchProviderModelsResponse),
         (status = 403, description = "Forbidden", body = ErrorBody),
         (status = 404, description = "Provider not found", body = ErrorBody)
     )
@@ -182,25 +209,25 @@ pub async fn fetch_provider_models(
     Path(id): Path<ProviderId>,
 ) -> ApiResult<Json<FetchProviderModelsResponse>> {
     let services = state.require_services()?;
-    let res = services
+    let fetched = services
         .core
         .gateway
         .fetch_provider_models(&principal, id)
         .await?;
-    Ok(Json(res))
+    Ok(Json(fetched))
 }
 
-/// Fetches available upstream models for an unsaved draft provider configuration (SSRF-validated).
+/// Fetches live upstream model IDs for an unsaved draft provider configuration (SSRF-validated).
 #[utoipa::path(
     post,
-    path = "/api/v1/providers/fetch-models",
+    path = "/api/v1/gateway/providers/fetch-models",
     tag = "Gateway",
     security(("bearer_auth" = [])),
     request_body = FetchProviderModelsRequest,
     responses(
-        (status = 200, description = "Discovered upstream models", body = FetchProviderModelsResponse),
-        (status = 400, description = "Invalid provider configuration", body = ErrorBody),
-        (status = 403, description = "Forbidden", body = ErrorBody)
+        (status = 200, description = "Fetched upstream models for draft provider", body = FetchProviderModelsResponse),
+        (status = 400, description = "Invalid provider URL or headers", body = ErrorBody),
+        (status = 403, description = "Forbidden or SSRF blocked", body = ErrorBody)
     )
 )]
 pub async fn fetch_draft_models(
@@ -209,12 +236,12 @@ pub async fn fetch_draft_models(
     Json(req): Json<FetchProviderModelsRequest>,
 ) -> ApiResult<Json<FetchProviderModelsResponse>> {
     let services = state.require_services()?;
-    let res = services
+    let fetched = services
         .core
         .gateway
         .fetch_draft_models(&principal, req)
         .await?;
-    Ok(Json(res))
+    Ok(Json(fetched))
 }
 
 /// Lists unified model catalog entries derived from enabled LLM providers for the caller's organization.
@@ -223,7 +250,6 @@ pub async fn fetch_draft_models(
     path = "/api/v1/gateway/models",
     tag = "Gateway",
     security(("bearer_auth" = [])),
-    params(GatewayModelsQuery),
     responses(
         (status = 200, description = "Available LLM models with inferred capabilities and effort levels", body = GatewayModelsResponse),
         (status = 401, description = "Unauthorized", body = ErrorBody)
@@ -232,15 +258,9 @@ pub async fn fetch_draft_models(
 pub async fn list_models(
     State(state): State<AppState>,
     AuthPrincipal(principal): AuthPrincipal,
-    Query(query): Query<GatewayModelsQuery>,
 ) -> ApiResult<Json<GatewayModelsResponse>> {
     let services = state.require_services()?;
-    let include_disabled = query.include_disabled.unwrap_or(false);
-    let catalog = services
-        .core
-        .gateway
-        .list_models_with_options(&principal, include_disabled)
-        .await?;
+    let catalog = services.core.gateway.list_models(&principal).await?;
     Ok(Json(catalog))
 }
 

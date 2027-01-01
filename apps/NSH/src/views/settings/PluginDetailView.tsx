@@ -11,9 +11,9 @@ import {
   type PluginMarketGroup,
   type StorePluginItem,
 } from "../../lib/pluginCatalog";
-import { pushToast } from "../../lib/store";
+import { navigate, pushToast } from "../../lib/store";
 import type { McpServerSummary, SkillSummary } from "../../lib/types";
-import { PluginIcon, ToneBadge, ToneButton, ToneIcon } from "../../ui";
+import { PluginIcon, ToneBadge, ToneButton, ToneCopyButton, ToneIcon } from "../../ui";
 import { AGENT_MOTION, G2 } from "../agent/motionPresets";
 import { McpInspectorSection } from "./McpInspectorSection";
 import { SkillInspectorSection } from "./SkillInspectorSection";
@@ -84,7 +84,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             accessibilityLabel={t("settings.plugins.action.backToStore")}
             style={AGENT_MOTION.hover}
             onPress={() => props.onBack()}
-            class="flex-row items-center gap-1.5 px-2.5 h-8 rounded-[8px] bg-tint-field hover:bg-tint-strong"
+            class="flex-row items-center gap-1.5 px-2.5 h-8 rounded-sm bg-tint-field hover:bg-tint-strong"
           >
             <ToneIcon name="chevron-left" size={14} class="tint-foreground" />
             <Text class="text-sm font-medium text-foreground">
@@ -153,6 +153,33 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
 
         {/* Right Action CTAs (Single Primary Focus P0-05) */}
         <View class="shrink-0 flex-row items-center gap-2 pt-1">
+          <If when={props.item.kind === "harness"}>
+            <ToneButton
+              variant="secondary"
+              testID="plugin-detail-open-harness"
+              label={t("settings.nav.harness")}
+              onPress={() => navigate("settings", { settingsSection: "harness" })}
+            />
+          </If>
+
+          <If when={props.item.id.startsWith("mcp.")}>
+            <ToneButton
+              variant="secondary"
+              testID="plugin-detail-open-mcp"
+              label={t("settings.nav.mcp")}
+              onPress={() => navigate("settings", { settingsSection: "mcp" })}
+            />
+          </If>
+
+          <If when={props.item.id.startsWith("skill.")}>
+            <ToneButton
+              variant="secondary"
+              testID="plugin-detail-open-skills"
+              label={t("settings.nav.skills")}
+              onPress={() => navigate("settings", { settingsSection: "skills" })}
+            />
+          </If>
+
           {/* Template CTA */}
           <If when={props.item.kind === "template"}>
             <If
@@ -270,7 +297,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
       {/* 4-Column Specs Strip: Developer / Version / Runtime / Security */}
       <View
         style={G2}
-        class="rounded-[14px] bg-surface border border-border flex-row overflow-hidden"
+        class="rounded-lg bg-surface border border-border flex-row overflow-hidden"
       >
         <View class="flex-1 px-4 py-3 border-r border-border gap-1">
           <Text class="text-xs text-ink-tertiary">{t("settings.plugins.detail.specDeveloper")}</Text>
@@ -334,7 +361,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
               <Text class="text-base font-semibold text-foreground">
                 {t("settings.plugins.detail.highlights")}
               </Text>
-              <View style={G2} class="rounded-[14px] bg-surface border border-border p-4 gap-2.5">
+              <View style={G2} class="rounded-lg bg-surface border border-border p-4 gap-2.5">
                 <Each of={props.item.highlights ?? []} key={(h) => h}>
                   {(bullet) => (
                     <View class="flex-row items-start gap-2.5">
@@ -370,7 +397,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             </View>
           </If>
 
-          <View style={G2} class="rounded-[14px] bg-surface border border-border p-4 gap-1.5">
+          <View style={G2} class="rounded-lg bg-surface border border-border p-4 gap-1.5">
             <Text class="text-xs font-medium text-foreground">
               {t("settings.plugins.detail.supplyChain")}
             </Text>
@@ -394,7 +421,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
               </Text>
               <View
                 style={G2}
-                class="rounded-[14px] bg-surface border border-border overflow-hidden"
+                class="rounded-lg bg-surface border border-border overflow-hidden"
               >
                 <Each of={props.item.tools ?? []} key={(tool) => tool.name}>
                   {(tool, idx) => (
@@ -433,7 +460,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
               <Text class="text-base font-semibold text-foreground">
                 {t("settings.plugins.detail.runtimeAndScopes")}
               </Text>
-              <View style={G2} class="rounded-[14px] bg-surface border border-border p-4 gap-2.5">
+              <View style={G2} class="rounded-lg bg-surface border border-border p-4 gap-2.5">
                 <If when={Boolean(props.item.resourceEnvelope)}>
                   <View class="flex-row items-center justify-between gap-4">
                     <Text class="text-xs text-ink-tertiary">
@@ -472,7 +499,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             <Text class="text-base font-semibold text-foreground">
               {t("settings.plugins.detail.vaultSecrets")}
             </Text>
-            <View style={G2} class="rounded-[14px] bg-surface border border-border p-4 gap-2">
+            <View style={G2} class="rounded-lg bg-surface border border-border p-4 gap-2">
               <If
                 when={Boolean(props.item.vaultSecrets && props.item.vaultSecrets.length > 0)}
                 else={
@@ -510,7 +537,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                   {(model) => (
                     <View
                       style={G2}
-                      class="flex-1 min-w-0 rounded-[14px] bg-surface border border-border p-3.5 gap-1"
+                      class="flex-1 min-w-0 rounded-lg bg-surface border border-border p-3.5 gap-1"
                     >
                       <Text class="text-sm font-semibold text-foreground truncate">
                         {model().label}
@@ -528,7 +555,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             </View>
           </If>
 
-          <View style={G2} class="rounded-[14px] bg-surface border border-border p-4">
+          <View style={G2} class="rounded-lg bg-surface border border-border p-4">
             <Text class="text-xs text-ink-secondary leading-relaxed">
               {t("settings.plugins.detail.templateGuarantee")}
             </Text>
@@ -549,7 +576,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                   {(swatch) => (
                     <View
                       style={G2}
-                      class="flex-1 min-w-0 rounded-[12px] bg-surface border border-border overflow-hidden"
+                      class="flex-1 min-w-0 rounded-lg bg-surface border border-border overflow-hidden"
                     >
                       <View
                         style={{ backgroundColor: swatch().hex, height: 48 }}
@@ -570,7 +597,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             </View>
           </If>
 
-          <View style={G2} class="rounded-[14px] bg-surface border border-border p-4">
+          <View style={G2} class="rounded-lg bg-surface border border-border p-4">
             <Text class="text-xs text-ink-secondary leading-relaxed">
               {t("settings.plugins.detail.themeGuarantee")}
             </Text>
@@ -584,7 +611,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
           <Text class="text-base font-semibold text-foreground">
             {t("settings.plugins.detail.harnessInfo")}
           </Text>
-          <View style={G2} class="rounded-[14px] bg-surface border border-border p-4 gap-2.5">
+          <View style={G2} class="rounded-lg bg-surface border border-border p-4 gap-2.5">
             <View class="flex-row items-center justify-between gap-4">
               <Text class="text-xs text-ink-tertiary">
                 {t("settings.plugins.detail.harnessCommand")}
@@ -617,20 +644,21 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
           </Text>
           <View
             style={G2}
-            class="rounded-[12px] bg-surface border border-border px-4 py-3 flex-row items-center justify-between gap-3"
+            class="rounded-lg bg-surface border border-border px-4 py-3 flex-row items-center justify-between gap-3"
           >
             <Text class="flex-1 text-sm font-mono text-foreground">
               {props.item.installCommand}
             </Text>
-            <ToneButton
-              variant="secondary"
-              size="sm"
-              label={
-                copied()
-                  ? t("settings.plugins.action.copied")
-                  : t("settings.plugins.action.copyCommand")
+            <ToneCopyButton
+              text={() => props.item.installCommand ?? ""}
+              label={t("settings.plugins.action.copyCommand")}
+              copiedLabel={t("settings.plugins.action.copied")}
+              onCopied={() =>
+                pushToast({
+                  title: t("settings.plugins.toast.copied"),
+                  severity: "success",
+                })
               }
-              onPress={() => void copyCommand(props.item.installCommand!)}
             />
           </View>
         </View>
@@ -642,7 +670,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
           <Text class="text-base font-semibold text-foreground">
             {t("settings.plugins.detail.supplyChain")}
           </Text>
-          <View style={G2} class="rounded-[14px] bg-surface border border-border p-4 gap-2">
+          <View style={G2} class="rounded-lg bg-surface border border-border p-4 gap-2">
             <If when={Boolean(props.item.securityNote)}>
               <Text class="text-xs text-ink-secondary">{props.item.securityNote}</Text>
             </If>
@@ -686,7 +714,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                   accessibilityLabel={rel().title}
                   style={{ ...G2, ...AGENT_MOTION.hover }}
                   onPress={() => props.onSelectPlugin(rel())}
-                  class="flex-1 min-w-0 rounded-[14px] bg-surface border border-border hover:bg-tint-field p-3 flex-row items-center gap-3"
+                  class="flex-1 min-w-0 rounded-lg bg-surface border border-border hover:bg-tint-field p-3 flex-row items-center gap-3"
                 >
                   <PluginIcon
                     id={rel().id}

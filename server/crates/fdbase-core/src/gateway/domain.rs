@@ -1,11 +1,16 @@
-//! Pure gateway domain types, provider request payload serializers (OpenAI Chat, OpenAI
-//! Responses, Anthropic, Gemini), and token estimation helpers.
+//! Pure gateway domain types, URL/SSRF validation, multi-protocol SSE delta & parallel
+//! tool-call assemblers (OpenAI Chat, OpenAI Responses, Anthropic, Gemini, Ollama),
+//! and token estimation helpers.
 
+use std::collections::BTreeMap;
+
+use fdbase_platform::netsec;
 use fdbase_proto::dto::chat::TokenUsage;
-use fdbase_proto::dto::ext::ToolDescriptor;
-use fdbase_proto::{ProviderId, ProviderKind, SpaceId};
+use fdbase_proto::{AppError, ProviderId, ProviderKind, SpaceId};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
+
+pub(super) const MOCK_SCHEME_PREFIX: &str = "mock://";
 
 /// Role + content message passed to the LLM gateway.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,7 +27,8 @@ pub struct ToolCallRequest {
     pub arguments: Value,
 }
 
-/// Rich chat message supporting plain text, assistant tool calls, and tool results.
+/// Rich chat message supporting plain text, assistant tool calls, tool results,
+/// and optional Gemini `thoughtSignature` replay tokens.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GatewayChatMessage {
     pub role: String,
@@ -30,6 +36,8 @@ pub struct GatewayChatMessage {
     pub tool_calls: Vec<ToolCallRequest>,
     pub tool_call_id: Option<String>,
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub thought_signatures: BTreeMap<String, String>,
 }
 
 impl GatewayChatMessage {
@@ -42,6 +50,7 @@ impl GatewayChatMessage {
             tool_calls: Vec::new(),
             tool_call_id: None,
             name: None,
+            thought_signatures: BTreeMap::new(),
         }
     }
 
@@ -57,6 +66,7 @@ impl GatewayChatMessage {
             tool_calls,
             tool_call_id: None,
             name: None,
+            thought_signatures: BTreeMap::new(),
         }
     }
 
@@ -73,7 +83,15 @@ impl GatewayChatMessage {
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
             name: Some(name.into()),
+            thought_signatures: BTreeMap::new(),
         }
+    }
+
+    /// Attaches Gemini `thoughtSignature` tokens keyed by `tool_call_id` (or `"__model__"`).
+    #[must_use]
+    pub fn with_thought_signatures(mut self, sigs: BTreeMap<String, String>) -> Self {
+        self.thought_signatures = sigs;
+        self
     }
 }
 
@@ -118,6 +136,8 @@ pub struct StreamTurnOutput {
     pub cache_usage: Option<CacheTokenUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_notice: Option<super::fallback::ModelFallbackNotice>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub thought_signatures: BTreeMap<String, String>,
 }
 
 /// Normalized reasoning effort level accepted on chat and bot requests.
@@ -156,7 +176,7 @@ impl ReasoningEffort {
         }
     }
 
-    /// Returns the Anthropic/Gemini default thinking token budget (`None` omits thinking).
+    /// Returns the default Anthropic / Gemini `thinking` budget tokens (`None` omits).
     #[must_use]
     pub const fn anthropic_budget_tokens(self) -> Option<u32> {
         match self {
@@ -220,6 +240,7 @@ pub(super) struct RawStreamOutcome {
     pub(super) content: String,
     pub(super) thinking: String,
     pub(super) tool_calls: Vec<ToolCallRequest>,
+    pub(super) thought_signatures: BTreeMap<String, String>,
     pub(super) prompt_tokens: i32,
     pub(super) completion_tokens: i32,
     pub(super) cache_usage: CacheTokenUsage,
@@ -228,496 +249,76 @@ pub(super) struct RawStreamOutcome {
     pub(super) attempts: i32,
 }
 
-/// Extracts Prompt Cache token buckets (including Anthropic `ephemeral_5m` / `ephemeral_1h`
-/// creation buckets, OpenAI `prompt_tokens_details.cached_tokens`, OpenAI Responses
-/// `input_tokens_details.cached_tokens`, and Gemini `cachedContentTokenCount`) from an upstream
-/// SSE frame.
-pub(super) fn extract_cache_usage_from_sse(
+pub(super) fn is_mock_url(url: &str) -> bool {
+    url.trim().starts_with(MOCK_SCHEME_PREFIX)
+}
+
+/// Validates a provider `base_url`, allowing `mock://local` and enforcing `netsec` SSRF protection
+/// for all HTTP(S) URLs (permitting private addresses only for `ProviderKind::Ollama`).
+pub fn validate_provider_url(raw_url: &str, kind: ProviderKind) -> Result<String, AppError> {
+    validate_provider_url_with_local_loopback(raw_url, kind, false)
+}
+
+/// Validates a provider `base_url` with an optional local-mode toggle permitting loopback
+/// (`127.0.0.0/8`, `::1`, `localhost`) endpoints for OpenAI-compatible/Responses endpoints while
+/// preserving unconditional cloud IMDS (`169.254.169.254`, link-local, metadata hosts) and
+/// non-loopback RFC1918 private network blocks. Preserves a trailing `#` force-verbatim marker.
+pub fn validate_provider_url_with_local_loopback(
+    raw_url: &str,
     kind: ProviderKind,
-    payload: &str,
-    cache_usage: &mut CacheTokenUsage,
-) {
-    let Ok(value) = serde_json::from_str::<Value>(payload) else {
-        return;
-    };
-    match kind {
-        ProviderKind::Anthropic => {
-            let usage = match value.get("type").and_then(Value::as_str) {
-                Some("message_start") => value.get("message").and_then(|m| m.get("usage")),
-                Some("message_delta") => value.get("usage"),
-                _ => None,
-            };
-            let Some(u) = usage else {
-                return;
-            };
-            if let Some(n) = u
-                .get("cache_read_input_tokens")
-                .and_then(Value::as_i64)
-                .and_then(|v| i32::try_from(v).ok())
-            {
-                cache_usage.cache_read_input_tokens = cache_usage.cache_read_input_tokens.max(n);
-            }
-            if let Some(n) = u
-                .get("cache_creation_input_tokens")
-                .and_then(Value::as_i64)
-                .and_then(|v| i32::try_from(v).ok())
-            {
-                cache_usage.cache_creation_input_tokens =
-                    cache_usage.cache_creation_input_tokens.max(n);
-            }
-            if let Some(cc) = u.get("cache_creation") {
-                if let Some(n) = cc
-                    .get("ephemeral_5m_input_tokens")
-                    .and_then(Value::as_i64)
-                    .and_then(|v| i32::try_from(v).ok())
-                {
-                    cache_usage.ephemeral_5m_input_tokens =
-                        cache_usage.ephemeral_5m_input_tokens.max(n);
-                }
-                if let Some(n) = cc
-                    .get("ephemeral_1h_input_tokens")
-                    .and_then(Value::as_i64)
-                    .and_then(|v| i32::try_from(v).ok())
-                {
-                    cache_usage.ephemeral_1h_input_tokens =
-                        cache_usage.ephemeral_1h_input_tokens.max(n);
-                }
-            }
-        }
-        ProviderKind::OpenaiCompatible | ProviderKind::Ollama => {
-            if let Some(n) = value
-                .get("usage")
-                .and_then(|u| u.get("prompt_tokens_details"))
-                .and_then(|d| d.get("cached_tokens"))
-                .and_then(Value::as_i64)
-                .and_then(|v| i32::try_from(v).ok())
-            {
-                cache_usage.cache_read_input_tokens = cache_usage.cache_read_input_tokens.max(n);
-            }
-        }
-        ProviderKind::OpenaiResponses => {
-            if let Some(n) = value
-                .get("response")
-                .and_then(|r| r.get("usage"))
-                .and_then(|u| u.get("input_tokens_details"))
-                .and_then(|d| d.get("cached_tokens"))
-                .and_then(Value::as_i64)
-                .and_then(|v| i32::try_from(v).ok())
-            {
-                cache_usage.cache_read_input_tokens = cache_usage.cache_read_input_tokens.max(n);
-            }
-        }
-        ProviderKind::Gemini => {
-            if let Some(n) = value
-                .get("usageMetadata")
-                .and_then(|u| u.get("cachedContentTokenCount"))
-                .and_then(Value::as_i64)
-                .and_then(|v| i32::try_from(v).ok())
-            {
-                cache_usage.cache_read_input_tokens = cache_usage.cache_read_input_tokens.max(n);
-            }
-        }
+    allow_local_openai_loopback: bool,
+) -> Result<String, AppError> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::BadRequest("base_url must not be empty".into()));
     }
-}
-
-/// Builds an OpenAI-compatible (`/v1/chat/completions`) streaming request body including
-/// serialized history `tool_calls`, `tool` results, optional `reasoning_effort`, and `tools`
-/// JSON schemas when provided.
-pub(super) fn build_openai_request_body(
-    model: &str,
-    messages: &[GatewayChatMessage],
-    tools: &[ToolDescriptor],
-    reasoning_effort: Option<ReasoningEffort>,
-) -> Value {
-    let serialized_messages: Vec<Value> = messages
-        .iter()
-        .map(|msg| {
-            if msg.role == "tool" {
-                let mut obj = serde_json::Map::new();
-                obj.insert("role".to_string(), json!("tool"));
-                obj.insert(
-                    "tool_call_id".to_string(),
-                    json!(msg.tool_call_id.as_deref().unwrap_or("")),
-                );
-                if let Some(ref name) = msg.name
-                    && !name.is_empty()
-                {
-                    obj.insert("name".to_string(), json!(name));
-                }
-                obj.insert("content".to_string(), json!(msg.content));
-                Value::Object(obj)
-            } else if msg.role == "assistant" && !msg.tool_calls.is_empty() {
-                let encoded_calls: Vec<Value> = msg
-                    .tool_calls
-                    .iter()
-                    .map(|tc| {
-                        let args_str = serde_json::to_string(&tc.arguments)
-                            .unwrap_or_else(|_| "{}".to_string());
-                        json!({
-                            "id": tc.id,
-                            "type": "function",
-                            "function": {
-                                "name": tc.name,
-                                "arguments": args_str,
-                            }
-                        })
-                    })
-                    .collect();
-                json!({
-                    "role": "assistant",
-                    "content": msg.content,
-                    "tool_calls": encoded_calls,
-                })
-            } else {
-                json!({
-                    "role": msg.role,
-                    "content": msg.content,
-                })
-            }
-        })
-        .collect();
-
-    let mut body = json!({
-        "model": model,
-        "messages": serialized_messages,
-        "stream": true,
-    });
-
-    if let Some(obj) = body.as_object_mut() {
-        if let Some(effort) = reasoning_effort.and_then(ReasoningEffort::openai_value) {
-            obj.insert("reasoning_effort".to_string(), json!(effort));
+    if trimmed.starts_with(MOCK_SCHEME_PREFIX) {
+        let host = trimmed.trim_start_matches(MOCK_SCHEME_PREFIX).trim();
+        if host.is_empty() {
+            return Err(AppError::BadRequest(
+                "mock provider URL must specify a target".into(),
+            ));
         }
-        if !tools.is_empty() {
-            let encoded_tools: Vec<Value> = tools
-                .iter()
-                .map(|tool| {
-                    json!({
-                        "type": "function",
-                        "function": {
-                            "name": tool.name,
-                            "description": tool.description,
-                            "parameters": tool.parameters_schema,
-                        }
-                    })
-                })
-                .collect();
-            obj.insert("tools".to_string(), Value::Array(encoded_tools));
-            obj.insert("tool_choice".to_string(), json!("auto"));
-        }
+        return Ok(trimmed.to_string());
     }
 
-    body
-}
+    let force_verbatim = trimmed.ends_with('#');
+    let without_hash = trimmed.strip_suffix('#').unwrap_or(trimmed);
 
-/// Builds an OpenAI Responses API (`/v1/responses`) streaming request body.
-pub(super) fn build_openai_responses_request_body(
-    model: &str,
-    messages: &[GatewayChatMessage],
-    tools: &[ToolDescriptor],
-    reasoning_effort: Option<ReasoningEffort>,
-) -> Value {
-    let mut system_parts: Vec<&str> = Vec::new();
-    let mut input_items: Vec<Value> = Vec::new();
-
-    for msg in messages {
-        if msg.role == "system" {
-            if !msg.content.is_empty() {
-                system_parts.push(msg.content.as_str());
-            }
-            continue;
-        }
-        if msg.role == "tool" {
-            input_items.push(json!({
-                "type": "function_call_output",
-                "call_id": msg.tool_call_id.as_deref().unwrap_or(""),
-                "output": msg.content,
-            }));
-        } else if msg.role == "assistant" && !msg.tool_calls.is_empty() {
-            if !msg.content.is_empty() {
-                input_items.push(json!({
-                    "role": "assistant",
-                    "content": msg.content,
-                }));
-            }
-            for tc in &msg.tool_calls {
-                let args_str =
-                    serde_json::to_string(&tc.arguments).unwrap_or_else(|_| "{}".to_string());
-                input_items.push(json!({
-                    "type": "function_call",
-                    "call_id": tc.id,
-                    "name": tc.name,
-                    "arguments": args_str,
-                }));
-            }
-        } else {
-            let role = if msg.role == "assistant" {
-                "assistant"
-            } else {
-                "user"
-            };
-            input_items.push(json!({
-                "role": role,
-                "content": msg.content,
-            }));
-        }
-    }
-
-    let mut body = json!({
-        "model": model,
-        "input": input_items,
-        "stream": true,
-    });
-
-    if let Some(obj) = body.as_object_mut() {
-        if !system_parts.is_empty() {
-            obj.insert("instructions".to_string(), json!(system_parts.join("\n\n")));
-        }
-        if let Some(effort) = reasoning_effort.and_then(ReasoningEffort::openai_value) {
-            obj.insert("reasoning".to_string(), json!({ "effort": effort }));
-        }
-        if !tools.is_empty() {
-            let encoded_tools: Vec<Value> = tools
-                .iter()
-                .map(|tool| {
-                    json!({
-                        "type": "function",
-                        "name": tool.name,
-                        "description": tool.description,
-                        "parameters": tool.parameters_schema,
-                    })
-                })
-                .collect();
-            obj.insert("tools".to_string(), Value::Array(encoded_tools));
-        }
-    }
-
-    body
-}
-
-/// Builds an Anthropic (`/v1/messages`) streaming request body with extracted top-level `system`,
-/// structured `tool_use` / `tool_result` content blocks, optional extended `thinking` (honoring
-/// per-model `thinking_budget_override`), and `tools` definitions.
-pub(super) fn build_anthropic_request_body(
-    model: &str,
-    messages: &[GatewayChatMessage],
-    tools: &[ToolDescriptor],
-    reasoning_effort: Option<ReasoningEffort>,
-    thinking_budget_override: Option<u32>,
-) -> Value {
-    let mut system_parts: Vec<&str> = Vec::new();
-    let mut anthropic_messages: Vec<Value> = Vec::new();
-
-    for msg in messages {
-        if msg.role == "system" {
-            if !msg.content.is_empty() {
-                system_parts.push(msg.content.as_str());
-            }
-            continue;
-        }
-
-        if msg.role == "tool" {
-            let block = json!({
-                "type": "tool_result",
-                "tool_use_id": msg.tool_call_id.as_deref().unwrap_or(""),
-                "content": msg.content,
-            });
-            let merged_into_prev = anthropic_messages.last_mut().is_some_and(|prev| {
-                let is_user = prev.get("role").and_then(Value::as_str) == Some("user");
-                if !is_user {
-                    return false;
-                }
-                let Some(arr) = prev.get_mut("content").and_then(Value::as_array_mut) else {
-                    return false;
-                };
-                let all_tool_results = arr
-                    .iter()
-                    .all(|item| item.get("type").and_then(Value::as_str) == Some("tool_result"));
-                if all_tool_results {
-                    arr.push(block.clone());
-                    true
-                } else {
-                    false
-                }
-            });
-            if !merged_into_prev {
-                anthropic_messages.push(json!({
-                    "role": "user",
-                    "content": [block],
-                }));
-            }
-        } else if msg.role == "assistant" && !msg.tool_calls.is_empty() {
-            let mut blocks = Vec::with_capacity(msg.tool_calls.len() + 1);
-            if !msg.content.is_empty() {
-                blocks.push(json!({ "type": "text", "text": msg.content }));
-            }
-            for tc in &msg.tool_calls {
-                blocks.push(json!({
-                    "type": "tool_use",
-                    "id": tc.id,
-                    "name": tc.name,
-                    "input": tc.arguments,
-                }));
-            }
-            anthropic_messages.push(json!({ "role": "assistant", "content": blocks }));
-        } else {
-            let role = if msg.role == "assistant" {
-                "assistant"
-            } else {
-                "user"
-            };
-            anthropic_messages.push(json!({ "role": role, "content": msg.content }));
-        }
-    }
-
-    let thinking_budget = match reasoning_effort {
-        Some(ReasoningEffort::Off) => None,
-        Some(eff) => thinking_budget_override.or_else(|| eff.anthropic_budget_tokens()),
-        None => thinking_budget_override,
-    };
-    let max_tokens = thinking_budget.map_or(4096_u32, |budget| budget.saturating_add(4096));
-
-    let mut body = json!({
-        "model": model,
-        "max_tokens": max_tokens,
-        "stream": true,
-        "messages": anthropic_messages,
-    });
-
-    if let Some(obj) = body.as_object_mut() {
-        if let Some(budget) = thinking_budget {
-            obj.insert(
-                "thinking".to_string(),
-                json!({ "type": "enabled", "budget_tokens": budget }),
-            );
-        }
-        if !system_parts.is_empty() {
-            obj.insert("system".to_string(), json!(system_parts.join("\n\n")));
-        }
-        if !tools.is_empty() {
-            let encoded_tools: Vec<Value> = tools
-                .iter()
-                .map(|tool| {
-                    json!({
-                        "name": tool.name,
-                        "description": tool.description,
-                        "input_schema": tool.parameters_schema,
-                    })
-                })
-                .collect();
-            obj.insert("tools".to_string(), Value::Array(encoded_tools));
-        }
-    }
-
-    body
-}
-
-/// Builds a Gemini (`:streamGenerateContent?alt=sse`) request body with top-level
-/// `systemInstruction`, `contents` (supporting `functionCall` and `functionResponse` parts),
-/// `tools` (`functionDeclarations`), and `generationConfig.thinkingConfig`.
-pub(super) fn build_gemini_request_body(
-    messages: &[GatewayChatMessage],
-    tools: &[ToolDescriptor],
-    reasoning_effort: Option<ReasoningEffort>,
-    thinking_budget_override: Option<u32>,
-) -> Value {
-    let mut system_parts: Vec<&str> = Vec::new();
-    let mut contents: Vec<Value> = Vec::new();
-
-    for msg in messages {
-        if msg.role == "system" {
-            if !msg.content.is_empty() {
-                system_parts.push(msg.content.as_str());
-            }
-            continue;
-        }
-        if msg.role == "tool" {
-            let response_val: Value = serde_json::from_str(&msg.content)
-                .unwrap_or_else(|_| json!({ "output": msg.content }));
-            let fn_name = msg
-                .name
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .or(msg.tool_call_id.as_deref())
-                .unwrap_or("tool");
-            contents.push(json!({
-                "role": "user",
-                "parts": [{
-                    "functionResponse": {
-                        "name": fn_name,
-                        "response": response_val,
-                    }
-                }],
-            }));
-        } else if msg.role == "assistant" && !msg.tool_calls.is_empty() {
-            let mut parts = Vec::with_capacity(msg.tool_calls.len() + 1);
-            if !msg.content.is_empty() {
-                parts.push(json!({ "text": msg.content }));
-            }
-            for tc in &msg.tool_calls {
-                parts.push(json!({
-                    "functionCall": {
-                        "name": tc.name,
-                        "args": tc.arguments,
-                    }
-                }));
-            }
-            contents.push(json!({ "role": "model", "parts": parts }));
-        } else {
-            let role = if msg.role == "assistant" {
-                "model"
-            } else {
-                "user"
-            };
-            contents.push(json!({
-                "role": role,
-                "parts": [{ "text": msg.content }],
-            }));
-        }
-    }
-
-    let mut body = json!({ "contents": contents });
-    if let Some(obj) = body.as_object_mut() {
-        if !system_parts.is_empty() {
-            obj.insert(
-                "systemInstruction".to_string(),
-                json!({ "parts": [{ "text": system_parts.join("\n\n") }] }),
-            );
-        }
-        if !tools.is_empty() {
-            let decls: Vec<Value> = tools
-                .iter()
-                .map(|tool| {
-                    json!({
-                        "name": tool.name,
-                        "description": tool.description,
-                        "parameters": tool.parameters_schema,
-                    })
-                })
-                .collect();
-            obj.insert(
-                "tools".to_string(),
-                json!([{ "functionDeclarations": decls }]),
-            );
-        }
-        let thinking_budget = match reasoning_effort {
-            Some(ReasoningEffort::Off) => Some(0_u32),
-            Some(eff) => thinking_budget_override.or_else(|| eff.anthropic_budget_tokens()),
-            None => thinking_budget_override,
+    let normalized = if kind == ProviderKind::Ollama {
+        let parsed = netsec::validate_outbound_url(without_hash, true)?;
+        parsed.as_str().trim_end_matches('/').to_string()
+    } else if allow_local_openai_loopback
+        && matches!(
+            kind,
+            ProviderKind::OpenaiCompatible | ProviderKind::OpenaiResponses
+        )
+    {
+        let parsed = netsec::validate_outbound_url(without_hash, true)?;
+        let is_loopback = match parsed.host() {
+            Some(url::Host::Ipv4(v4)) => v4.is_loopback(),
+            Some(url::Host::Ipv6(v6)) => v6.is_loopback(),
+            Some(url::Host::Domain(domain)) => domain
+                .trim_end_matches('.')
+                .eq_ignore_ascii_case("localhost"),
+            None => false,
         };
-        if let Some(budget) = thinking_budget {
-            obj.insert(
-                "generationConfig".to_string(),
-                json!({
-                    "thinkingConfig": {
-                        "thinkingBudget": budget,
-                        "includeThoughts": budget > 0,
-                    }
-                }),
-            );
+        if is_loopback {
+            parsed.as_str().trim_end_matches('/').to_string()
+        } else {
+            let public_parsed = netsec::validate_outbound_url(without_hash, false)?;
+            public_parsed.as_str().trim_end_matches('/').to_string()
         }
-    }
+    } else {
+        let parsed = netsec::validate_outbound_url(without_hash, false)?;
+        parsed.as_str().trim_end_matches('/').to_string()
+    };
 
-    body
+    if force_verbatim {
+        Ok(format!("{normalized}#"))
+    } else {
+        Ok(normalized)
+    }
 }
 
 pub(super) fn estimate_rich_prompt_tokens(messages: &[GatewayChatMessage]) -> i32 {
@@ -754,70 +355,260 @@ pub(super) fn truncate_for_error(input: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use fdbase_proto::dto::ext::ToolRiskLevel;
+    use fdbase_proto::dto::ext::{ToolDescriptor, ToolRiskLevel};
+    use serde_json::json;
 
     use super::*;
+    use crate::gateway::protocol::{
+        build_anthropic_request_body, build_openai_request_body,
+        build_openai_responses_request_body,
+    };
+    use crate::gateway::sse::{SseParsedDelta, finalize_pending_tool_calls, process_sse_payload};
+
+    fn test_url(scheme: &str, authority: &str, path: &str) -> String {
+        format!("{scheme}://{authority}{path}")
+    }
+
+    fn extract_sse_delta(kind: ProviderKind, payload: &str) -> SseParsedDelta {
+        let mut pending = BTreeMap::new();
+        let mut sigs = BTreeMap::new();
+        let mut finish_reason = None;
+        let mut pt = None;
+        let mut ct = None;
+        process_sse_payload(
+            kind,
+            payload,
+            &mut pending,
+            &mut sigs,
+            &mut finish_reason,
+            &mut pt,
+            &mut ct,
+        )
+    }
 
     fn sample_tools() -> Vec<ToolDescriptor> {
-        vec![ToolDescriptor {
-            name: "search_docs".to_string(),
-            module_id: "docs".to_string(),
-            description: "Search workspace documents".to_string(),
-            risk_level: ToolRiskLevel::ReadOnly,
-            parameters_schema: json!({
-                "type": "object",
-                "properties": { "query": { "type": "string" } },
-                "required": ["query"]
-            }),
-        }]
+        vec![
+            ToolDescriptor {
+                name: "search_docs".to_string(),
+                module_id: "docs".to_string(),
+                description: "Search workspace documents".to_string(),
+                risk_level: ToolRiskLevel::ReadOnly,
+                parameters_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string" },
+                        "limit": { "type": "integer" }
+                    },
+                    "required": ["query"]
+                }),
+            },
+            ToolDescriptor {
+                name: "get_weather".to_string(),
+                module_id: "weather".to_string(),
+                description: "Fetch weather for a city".to_string(),
+                risk_level: ToolRiskLevel::ReadOnly,
+                parameters_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "city": { "type": "string" }
+                    },
+                    "required": ["city"]
+                }),
+            },
+        ]
     }
 
     #[test]
-    fn openai_responses_and_gemini_builders_encode_system_tools_and_thinking() {
+    fn provider_url_validation_handles_mock_ollama_hash_and_ssrf() {
+        let mock_local = test_url("mock", "local", "");
+        assert_eq!(
+            validate_provider_url(&mock_local, ProviderKind::OpenaiCompatible).ok(),
+            Some(mock_local)
+        );
+        let ollama_local = test_url("http", "127.0.0.1:11434", "");
+        assert!(validate_provider_url(&ollama_local, ProviderKind::Ollama).is_ok());
+        let ssrf_target = test_url("http", "127.0.0.1:8080", "/v1");
+        assert!(matches!(
+            validate_provider_url(&ssrf_target, ProviderKind::OpenaiCompatible),
+            Err(AppError::Forbidden(_))
+        ));
+        let public_api = test_url("https", "api.openai.com", "/v1");
+        assert!(validate_provider_url(&public_api, ProviderKind::OpenaiCompatible).is_ok());
+        let forced = "https://api.openai.com/custom/path#";
+        assert_eq!(
+            validate_provider_url(forced, ProviderKind::OpenaiResponses).ok(),
+            Some(forced.to_string())
+        );
+
+        let local_vllm = test_url("http", "127.0.0.1:11434", "/v1");
+        assert!(
+            validate_provider_url_with_local_loopback(
+                &local_vllm,
+                ProviderKind::OpenaiCompatible,
+                true
+            )
+            .is_ok()
+        );
+        let imds = test_url("http", "169.254.169.254", "/latest/meta-data/");
+        assert!(matches!(
+            validate_provider_url_with_local_loopback(&imds, ProviderKind::OpenaiCompatible, true),
+            Err(AppError::Forbidden(_))
+        ));
+        let rfc1918 = test_url("http", "10.0.0.5:8000", "/v1");
+        assert!(matches!(
+            validate_provider_url_with_local_loopback(
+                &rfc1918,
+                ProviderKind::OpenaiCompatible,
+                true
+            ),
+            Err(AppError::Forbidden(_))
+        ));
+    }
+
+    #[test]
+    fn extracts_sse_deltas_for_all_five_protocols_including_responses_and_gemini_tools() {
+        let openai = r#"{"choices":[{"delta":{"content":"hello"}}]}"#;
+        assert_eq!(
+            extract_sse_delta(ProviderKind::OpenaiCompatible, openai)
+                .text
+                .as_deref(),
+            Some("hello")
+        );
+
+        let openai_rc = r#"{"choices":[{"delta":{"reasoning_content":"step 1"}}]}"#;
+        assert_eq!(
+            extract_sse_delta(ProviderKind::OpenaiCompatible, openai_rc)
+                .thinking
+                .as_deref(),
+            Some("step 1")
+        );
+
+        let responses_text = r#"{"type":"response.output_text.delta","delta":"resp text"}"#;
+        assert_eq!(
+            extract_sse_delta(ProviderKind::OpenaiResponses, responses_text)
+                .text
+                .as_deref(),
+            Some("resp text")
+        );
+
+        let responses_reason =
+            r#"{"type":"response.reasoning_summary_text.delta","delta":"summary step"}"#;
+        assert_eq!(
+            extract_sse_delta(ProviderKind::OpenaiResponses, responses_reason)
+                .thinking
+                .as_deref(),
+            Some("summary step")
+        );
+
+        let anthropic =
+            r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"world"}}"#;
+        assert_eq!(
+            extract_sse_delta(ProviderKind::Anthropic, anthropic)
+                .text
+                .as_deref(),
+            Some("world")
+        );
+
+        // Gemini functionCall + thoughtSignature + usageMetadata
+        let mut pending = BTreeMap::new();
+        let mut sigs = BTreeMap::new();
+        let mut finish_reason = None;
+        let mut pt = None;
+        let mut ct = None;
+        let gemini_fc = r#"{"candidates":[{"content":{"parts":[{"thought":true,"text":"plan"},{"functionCall":{"name":"search_docs","args":{"query":"rust"}},"thoughtSignature":"sig_999"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":35,"thoughtsTokenCount":10}}"#;
+        let parsed = process_sse_payload(
+            ProviderKind::Gemini,
+            gemini_fc,
+            &mut pending,
+            &mut sigs,
+            &mut finish_reason,
+            &mut pt,
+            &mut ct,
+        );
+        assert_eq!(parsed.thinking.as_deref(), Some("plan"));
+        assert!(parsed.touched_tool_call);
+        assert_eq!(pt, Some(120));
+        assert_eq!(ct, Some(45));
+        assert_eq!(
+            sigs.get("call_gemini_0").map(String::as_str),
+            Some("sig_999")
+        );
+        let calls = finalize_pending_tool_calls(pending);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "search_docs");
+        assert_eq!(calls[0].arguments, json!({"query": "rust"}));
+    }
+
+    #[test]
+    fn request_payload_serializers_encode_openai_responses_and_anthropic_tool_schemas() {
         let tools = sample_tools();
-        let msgs = vec![
-            GatewayChatMessage::text("system", "Be concise."),
-            GatewayChatMessage::text("user", "Find rust docs"),
+        let history = vec![
+            GatewayChatMessage::text("system", "System rule 1"),
+            GatewayChatMessage::text("system", "System rule 2"),
+            GatewayChatMessage::text("user", "Check docs"),
+            GatewayChatMessage::assistant_tool_calls(
+                "Calling search_docs",
+                vec![ToolCallRequest {
+                    id: "call_42".to_string(),
+                    name: "search_docs".to_string(),
+                    arguments: json!({ "query": "sse", "limit": 2 }),
+                }],
+            ),
+            GatewayChatMessage::tool_result("call_42", "search_docs", "{\"hits\":2}"),
         ];
 
-        let resp_body = build_openai_responses_request_body(
+        let openai = build_openai_request_body("gpt-4o", &history, &tools, None, None, None);
+        assert_eq!(openai["model"], json!("gpt-4o"));
+        assert_eq!(openai["tools"][0]["function"]["name"], json!("search_docs"));
+
+        let responses = build_openai_responses_request_body(
             "gpt-5",
-            &msgs,
+            &history,
             &tools,
             ReasoningEffort::parse(Some("high")),
+            None,
+            None,
         );
-        assert_eq!(resp_body["model"], json!("gpt-5"));
-        assert_eq!(resp_body["instructions"], json!("Be concise."));
-        assert_eq!(resp_body["reasoning"]["effort"], json!("high"));
-        assert_eq!(resp_body["tools"][0]["name"], json!("search_docs"));
+        assert_eq!(responses["model"], json!("gpt-5"));
+        assert_eq!(
+            responses["instructions"],
+            json!("System rule 1\n\nSystem rule 2")
+        );
+        assert_eq!(responses["reasoning"]["effort"], json!("high"));
+        assert_eq!(responses["tools"][0]["name"], json!("search_docs"));
+        assert_eq!(responses["input"][2]["type"], json!("function_call"));
+        assert_eq!(responses["input"][3]["type"], json!("function_call_output"));
 
-        let gem_body =
-            build_gemini_request_body(&msgs, &tools, ReasoningEffort::parse(Some("medium")), None);
-        assert_eq!(
-            gem_body["systemInstruction"]["parts"][0]["text"],
-            json!("Be concise.")
-        );
-        assert_eq!(
-            gem_body["tools"][0]["functionDeclarations"][0]["name"],
-            json!("search_docs")
-        );
-        assert_eq!(
-            gem_body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
-            json!(8192)
-        );
+        let anthropic =
+            build_anthropic_request_body("claude-3-5-sonnet", &history, &tools, None, None, None);
+        assert_eq!(anthropic["system"], json!("System rule 1\n\nSystem rule 2"));
+        assert_eq!(anthropic["tools"][0]["name"], json!("search_docs"));
     }
 
     #[test]
-    fn anthropic_builder_honors_thinking_budget_override() {
-        let msgs = vec![GatewayChatMessage::text("user", "Think")];
-        let body = build_anthropic_request_body(
+    fn request_payload_serializers_map_reasoning_effort_for_openai_and_anthropic() {
+        let history = vec![GatewayChatMessage::text("user", "Solve this carefully")];
+        let oa_high = build_openai_request_body(
+            "gpt-5",
+            &history,
+            &[],
+            ReasoningEffort::parse(Some("high")),
+            None,
+            None,
+        );
+        assert_eq!(oa_high["reasoning_effort"], json!("high"));
+
+        let ant_med = build_anthropic_request_body(
             "claude-sonnet-4-5",
-            &msgs,
+            &history,
             &[],
             ReasoningEffort::parse(Some("medium")),
-            Some(4096),
+            None,
+            None,
         );
-        assert_eq!(body["thinking"]["budget_tokens"], json!(4096));
-        assert_eq!(body["max_tokens"], json!(8192));
+        assert_eq!(
+            ant_med["thinking"],
+            json!({ "type": "enabled", "budget_tokens": 8192 })
+        );
     }
 }

@@ -1,7 +1,6 @@
 /**
- * McpInspectorSection — ZC-13 upgraded runtime health diagnostics, circuit-breaker recovery,
- * per-tool `ToneSwitch` (`disabled_tools` schema trimming), `call_count > 0` latency/error telemetry,
- * one-click "Keep Read-Only Only" filter, and interactive JSON tool playground.
+ * McpInspectorSection — Runtime health diagnostics, circuit-breaker recovery,
+ * and interactive JSON tool playground for a connected MCP Server.
  */
 import { effect, type JSX, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
@@ -17,14 +16,7 @@ import {
   ToneDialog,
   ToneIcon,
   ToneInput,
-  ToneSwitch,
 } from "../../ui";
-import {
-  type McpServerExtended,
-  type McpToolStat,
-  settingsApiCompat,
-} from "./settingsApiCompat";
-import { st } from "./settingsI18n";
 
 export interface McpInspectorSectionProps {
   server: McpServerSummary;
@@ -32,27 +24,6 @@ export interface McpInspectorSectionProps {
   onEdit: (server: McpServerSummary) => void;
   onServerUpdated: (server: McpServerSummary) => void;
   onDeleted: (serverId: string) => void;
-}
-
-export function extractMcpDisabledTools(server: McpServerSummary): string[] {
-  const ext = server as McpServerExtended;
-  if (Array.isArray(ext.disabled_tools)) return ext.disabled_tools;
-  if (Array.isArray(ext.disabled_tools_json)) return ext.disabled_tools_json;
-  return [];
-}
-
-export function extractMcpToolStat(
-  server: McpServerSummary,
-  toolName: string,
-): McpToolStat | null {
-  const ext = server as McpServerExtended;
-  const map = ext.tool_stats ?? ext.tool_stats_json;
-  if (!map || typeof map !== "object") return null;
-  const stat = map[toolName];
-  if (!stat || typeof stat !== "object" || (stat.call_count ?? 0) <= 0) {
-    return null;
-  }
-  return stat;
 }
 
 function buildSkeletonArgsJson(schema?: Record<string, unknown> | null): string {
@@ -99,7 +70,6 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
   const resettingCircuit = signal(false);
   const deleting = signal(false);
   const deleteConfirmOpen = signal(false);
-  const mutatingTools = signal(false);
 
   const expandedToolName = signal<string | null>(null);
   const playgroundArgs = signal("{}");
@@ -123,8 +93,6 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
       });
     }
   });
-
-  const disabledSet = () => new Set(extractMcpDisabledTools(props.server));
 
   const serverTarget = (): string => {
     if (props.server.transport === "http") {
@@ -178,68 +146,6 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
       });
     } finally {
       resettingCircuit.set(false);
-    }
-  };
-
-  const handleToggleToolEnabled = async (toolName: string, nextEnabled: boolean) => {
-    if (mutatingTools()) return;
-    mutatingTools.set(true);
-    try {
-      const nextSet = new Set(extractMcpDisabledTools(props.server));
-      if (nextEnabled) {
-        nextSet.delete(toolName);
-      } else {
-        nextSet.add(toolName);
-      }
-      const nextList = Array.from(nextSet);
-      const updated = await settingsApiCompat.updateMcpDisabledTools(
-        props.server.id,
-        nextList,
-      );
-      const merged: McpServerExtended = {
-        ...props.server,
-        ...updated,
-        disabled_tools: nextList,
-      };
-      props.onServerUpdated(merged);
-    } catch (err) {
-      pushToast({
-        title: err instanceof Error ? err.message : String(err),
-        severity: "danger",
-      });
-    } finally {
-      mutatingTools.set(false);
-    }
-  };
-
-  const handleKeepReadOnlyOnly = async () => {
-    if (mutatingTools()) return;
-    const writeTools = (props.server.discovered_tools ?? [])
-      .filter((tool) => !tool.read_only)
-      .map((tool) => tool.name);
-    mutatingTools.set(true);
-    try {
-      const updated = await settingsApiCompat.updateMcpDisabledTools(
-        props.server.id,
-        writeTools,
-      );
-      const merged: McpServerExtended = {
-        ...props.server,
-        ...updated,
-        disabled_tools: writeTools,
-      };
-      props.onServerUpdated(merged);
-      pushToast({
-        title: st("mcp.readonlyAppliedToast", { count: writeTools.length }),
-        severity: "success",
-      });
-    } catch (err) {
-      pushToast({
-        title: err instanceof Error ? err.message : String(err),
-        severity: "danger",
-      });
-    } finally {
-      mutatingTools.set(false);
     }
   };
 
@@ -322,29 +228,15 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
     }
   };
 
-  const showResetCircuitAction = () =>
-    Boolean(props.server.circuit_open_until) ||
-    (props.server.consecutive_failures ?? 0) > 0;
-
   return (
     <View class="gap-6">
       {/* Section A: Connection & Runtime Health */}
       <View testID="mcp-inspector-health" class="gap-2.5">
-        <View class="flex-row items-center justify-between gap-3 flex-wrap">
+        <View class="flex-row items-center justify-between gap-3">
           <Text class="text-base font-semibold text-foreground">
             {t("settings.plugins.mcp.healthSection")}
           </Text>
-          <View class="flex-row items-center gap-1.5 flex-wrap">
-            <If when={showResetCircuitAction()}>
-              <ToneButton
-                testID="mcp-reset-circuit-top-btn"
-                variant="secondary"
-                size="sm"
-                busy={resettingCircuit()}
-                label={t("settings.plugins.action.resetCircuit")}
-                onPress={() => void handleResetCircuit()}
-              />
-            </If>
+          <View class="flex-row items-center gap-1.5">
             <ToneButton
               testID="mcp-sync-btn"
               variant="secondary"
@@ -482,28 +374,16 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
         </View>
       </View>
 
-      {/* Section B: Per-Tool Schema Trimming, Telemetry & Interactive Playground */}
+      {/* Section B: Interactive Tool Playground */}
       <View testID="mcp-tool-playground" class="gap-2.5">
-        <View class="flex-row items-center justify-between gap-2 flex-wrap">
-          <View class="flex-row items-center gap-2">
-            <Text class="text-base font-semibold text-foreground">
-              {t("settings.plugins.mcp.playgroundTitle")}
-            </Text>
-            <If when={(props.server.discovered_tools ?? []).length > 0}>
-              <ToneBadge
-                label={String((props.server.discovered_tools ?? []).length)}
-                tone="neutral"
-              />
-            </If>
-          </View>
+        <View class="flex-row items-center justify-between gap-2">
+          <Text class="text-base font-semibold text-foreground">
+            {t("settings.plugins.mcp.playgroundTitle")}
+          </Text>
           <If when={(props.server.discovered_tools ?? []).length > 0}>
-            <ToneButton
-              testID="mcp-readonly-only-btn"
-              variant="secondary"
-              size="sm"
-              busy={mutatingTools()}
-              label={st("mcp.readonlyOnly")}
-              onPress={() => void handleKeepReadOnlyOnly()}
+            <ToneBadge
+              label={String((props.server.discovered_tools ?? []).length)}
+              tone="neutral"
             />
           </If>
         </View>
@@ -537,157 +417,110 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
         >
           <View class="gap-2">
             <Each of={props.server.discovered_tools ?? []} key={(tool) => tool.name}>
-              {(tool) => {
-                const isEnabled = () => !disabledSet().has(tool().name);
-                const toolStat = () => extractMcpToolStat(props.server, tool().name);
-                return (
-                  <View
-                    style={G2}
-                    class="rounded-[12px] bg-surface border border-border overflow-hidden"
+              {(tool) => (
+                <View
+                  style={G2}
+                  class="rounded-[12px] bg-surface border border-border overflow-hidden"
+                >
+                  <Button
+                    testID={`mcp-tool-toggle-${tool().name}`}
+                    accessibilityLabel={tool().name}
+                    style={MOTION.hover}
+                    onPress={() => toggleTool(tool())}
+                    class="w-full px-4 py-3 flex-row items-start justify-between gap-3 hover:bg-tint-field"
                   >
-                    <View class="px-4 py-3 flex-row items-start justify-between gap-3">
-                      <Button
-                        testID={`mcp-tool-toggle-${tool().name}`}
-                        accessibilityLabel={tool().name}
-                        style={MOTION.hover}
-                        onPress={() => toggleTool(tool())}
-                        class="flex-1 min-w-0 flex-row items-start gap-2.5 rounded-[8px] hover:bg-tint-field"
-                      >
-                        <View class="pt-0.5">
-                          <ToneIcon
-                            name={
-                              expandedToolName() === tool().name
-                                ? "chevron-down"
-                                : "chevron-right"
-                            }
-                            size={14}
-                            class="tint-ink-secondary"
-                          />
-                        </View>
-                        <View class="flex-1 min-w-0 gap-1">
-                          <View class="flex-row items-center gap-1.5 flex-wrap">
-                            <Text class="text-sm font-mono font-medium text-foreground">
-                              {tool().name}
-                            </Text>
-                            <ToneBadge
-                              label={
-                                tool().read_only
-                                  ? t("settings.plugins.detail.riskReadOnly")
-                                  : t("settings.plugins.detail.riskApproval")
-                              }
-                              tone={tool().read_only ? "neutral" : "warning"}
-                            />
-                            <If when={!isEnabled()}>
-                              <ToneBadge label={st("mcp.toolDisabledBadge")} tone="neutral" />
-                            </If>
-                          </View>
-                          <If when={Boolean(tool().description)}>
-                            <Text class="text-xs text-ink-secondary leading-relaxed">
-                              {tool().description}
-                            </Text>
-                          </If>
-                          {/* ZC-13: Only render telemetry when call_count > 0 (zero 0ms noise) */}
-                          <If when={toolStat()}>
-                            {(stat) => (
-                              <View
-                                testID={`mcp-tool-stat-${tool().name}`}
-                                class="flex-row items-center gap-2 pt-0.5"
-                              >
-                                <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
-                                  {st("mcp.toolCallsMeta", {
-                                    calls: stat().call_count,
-                                    ms: Math.round(
-                                      stat().avg_latency_ms ?? stat().last_latency_ms ?? 0,
-                                    ),
-                                  })}
-                                </Text>
-                                <If when={(stat().error_count ?? 0) > 0}>
-                                  <Text class="text-xs font-mono text-destructive tabular-nums">
-                                    {st("mcp.toolErrorsMeta", {
-                                      errors: stat().error_count,
-                                    })}
-                                  </Text>
-                                </If>
-                              </View>
-                            )}
-                          </If>
-                        </View>
-                      </Button>
-
-                      <View class="pt-0.5 shrink-0">
-                        <ToneSwitch
-                          size="sm"
-                          checked={isEnabled()}
-                          disabled={mutatingTools()}
-                          accessibilityLabel={tool().name}
-                          testID={`mcp-tool-enable-${tool().name}`}
-                          onChange={(checked) =>
-                            void handleToggleToolEnabled(tool().name, checked)
+                    <View class="flex-1 min-w-0 flex-row items-start gap-2.5">
+                      <View class="pt-0.5">
+                        <ToneIcon
+                          name={
+                            expandedToolName() === tool().name
+                              ? "chevron-down"
+                              : "chevron-right"
                           }
+                          size={14}
+                          class="tint-ink-secondary"
                         />
                       </View>
-                    </View>
-
-                    <If when={expandedToolName() === tool().name}>
-                      <View class="px-4 pb-4 pt-3 border-t border-border gap-3">
-                        <ToneInput
-                          testID="mcp-playground-args"
-                          multiline={true}
-                          label={t("settings.plugins.mcp.argsLabel")}
-                          placeholder="{}"
-                          value={playgroundArgs()}
-                          error={playgroundError() || null}
-                          inputClass="font-mono text-xs min-h-[84px]"
-                          onChange={(v) => {
-                            playgroundArgs.set(v);
-                            if (playgroundError()) playgroundError.set("");
-                          }}
-                        />
-
-                        <View class="flex-row items-center justify-end">
-                          <ToneButton
-                            testID="mcp-playground-run"
-                            variant="primary"
-                            size="sm"
-                            busy={playgroundRunning()}
-                            label={
-                              playgroundRunning()
-                                ? t("settings.plugins.mcp.runningTool")
-                                : t("settings.plugins.mcp.runTool")
-                            }
-                            onPress={() => void handleRunTool(tool().name)}
-                          />
-                        </View>
-
-                        <If when={playgroundOutput() !== null}>
-                          <View class="gap-1.5">
-                            <Text class="text-xs font-medium text-ink-secondary">
-                              {t("settings.plugins.mcp.resultLabel")}
-                            </Text>
-                            <View
-                              testID="mcp-playground-output"
-                              style={G2}
-                              class={`rounded-[10px] border px-3 py-2.5 ${
-                                playgroundIsError()
-                                  ? "bg-destructive/10 border-destructive/30"
-                                  : "bg-tint-field border-border"
-                              }`}
-                            >
-                              <Text
-                                class={`text-xs font-mono leading-relaxed ${
-                                  playgroundIsError() ? "text-destructive" : "text-foreground"
-                                }`}
-                              >
-                                {playgroundOutput()}
-                              </Text>
-                            </View>
-                          </View>
+                      <View class="flex-1 min-w-0 gap-1">
+                        <Text class="text-sm font-mono font-medium text-foreground">
+                          {tool().name}
+                        </Text>
+                        <If when={Boolean(tool().description)}>
+                          <Text class="text-xs text-ink-secondary leading-relaxed">
+                            {tool().description}
+                          </Text>
                         </If>
                       </View>
-                    </If>
-                  </View>
-                );
-              }}
+                    </View>
+                    <ToneBadge
+                      label={
+                        tool().read_only
+                          ? t("settings.plugins.detail.riskReadOnly")
+                          : t("settings.plugins.detail.riskApproval")
+                      }
+                      tone={tool().read_only ? "neutral" : "warning"}
+                    />
+                  </Button>
+
+                  <If when={expandedToolName() === tool().name}>
+                    <View class="px-4 pb-4 pt-3 border-t border-border gap-3">
+                      <ToneInput
+                        testID="mcp-playground-args"
+                        multiline={true}
+                        label={t("settings.plugins.mcp.argsLabel")}
+                        placeholder="{}"
+                        value={playgroundArgs()}
+                        error={playgroundError() || null}
+                        inputClass="font-mono text-xs min-h-[84px]"
+                        onChange={(v) => {
+                          playgroundArgs.set(v);
+                          if (playgroundError()) playgroundError.set("");
+                        }}
+                      />
+
+                      <View class="flex-row items-center justify-end">
+                        <ToneButton
+                          testID="mcp-playground-run"
+                          variant="primary"
+                          size="sm"
+                          busy={playgroundRunning()}
+                          label={
+                            playgroundRunning()
+                              ? t("settings.plugins.mcp.runningTool")
+                              : t("settings.plugins.mcp.runTool")
+                          }
+                          onPress={() => void handleRunTool(tool().name)}
+                        />
+                      </View>
+
+                      <If when={playgroundOutput() !== null}>
+                        <View class="gap-1.5">
+                          <Text class="text-xs font-medium text-ink-secondary">
+                            {t("settings.plugins.mcp.resultLabel")}
+                          </Text>
+                          <View
+                            testID="mcp-playground-output"
+                            style={G2}
+                            class={`rounded-[10px] border px-3 py-2.5 ${
+                              playgroundIsError()
+                                ? "bg-destructive/10 border-destructive/30"
+                                : "bg-tint-field border-border"
+                            }`}
+                          >
+                            <Text
+                              class={`text-xs font-mono leading-relaxed ${
+                                playgroundIsError() ? "text-destructive" : "text-foreground"
+                              }`}
+                            >
+                              {playgroundOutput()}
+                            </Text>
+                          </View>
+                        </View>
+                      </If>
+                    </View>
+                  </If>
+                </View>
+              )}
             </Each>
           </View>
         </If>

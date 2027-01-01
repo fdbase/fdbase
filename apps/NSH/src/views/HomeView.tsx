@@ -1,5 +1,6 @@
 /**
- * HomeView — Composable Bento Grid workspace home (ADR-0004 Wave 2).
+ * HomeView — Composable Bento Grid workspace home (ADR-0004 Wave 2)
+ * + Restrained 60-Second First-Use Onboarding Checklist (ZC-27).
  *
  * Thin, declarative shell composing:
  * - `useHomeCanvasController` (SWR cache, undo stack, persistence, multi-canvas lifecycle)
@@ -8,11 +9,27 @@
  * - `BentoGrid` (responsive 4/2/1 grid with drag reflow, single-card refresh, config popover)
  * - `WidgetGallerySheet` (search, added-count badges, table configurator, scene templates)
  */
-import { computed, type JSX, Scroll, Text, View } from "nsh";
+import { computed, effect, type JSX, Scroll, signal, Storage, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { apiClient } from "../lib/api";
 import { resolvedLocale, t } from "../lib/i18n";
-import { activeSpace, currentUser, navigate } from "../lib/store";
-import { G2, MOTION, ToneButton, ToneDialog, ToneIcon, ToneInput } from "../ui";
+import { nativeBridge } from "../lib/native";
+import {
+  activeServerId,
+  activeSpace,
+  currentUser,
+  dataRefreshTick,
+  navigate,
+} from "../lib/store";
+import {
+  animateLayout,
+  G2,
+  MOTION,
+  ToneButton,
+  ToneDialog,
+  ToneIcon,
+  ToneInput,
+} from "../ui";
 import { BentoGrid } from "./home/BentoGrid";
 import { getHomeTemplates } from "./home/defaults";
 import { HomeCommandBar } from "./home/HomeCommandBar";
@@ -27,6 +44,65 @@ import { WidgetGallerySheet } from "./home/WidgetGallerySheet";
 
 export { dispatchHomeWidgetUri, formatHomeSubtitle, formatSoftDateSubtitle };
 
+export type OnboardingChecklistStepId = "provider" | "workspace" | "chat";
+
+export interface OnboardingChecklistInput {
+  dismissed: boolean;
+  probeDone: boolean;
+  hasProvider: boolean;
+  hasTrustedFolder: boolean;
+  hasConversation: boolean;
+}
+
+export interface OnboardingChecklistStep {
+  id: OnboardingChecklistStepId;
+  done: boolean;
+  isPrimary: boolean;
+}
+
+export interface OnboardingChecklistState {
+  visible: boolean;
+  completedCount: number;
+  totalCount: 3;
+  steps: OnboardingChecklistStep[];
+  nextStepId: OnboardingChecklistStepId | null;
+}
+
+/** Per-instance persistence key for permanently dismissing the 60-second onboarding Checklist (ZC-27). */
+export function onboardingChecklistDismissKey(serverId: string): string {
+  return `fdbase.home.onboardingChecklistDismissed.v1:${(serverId || "local").trim() || "local"}`;
+}
+
+/**
+ * Computes whether to present the restrained 60-second onboarding Checklist card on HomeView
+ * and which single next step owns the primary Tone UI CTA (ZC-27).
+ */
+export function computeOnboardingChecklistState(
+  input: OnboardingChecklistInput,
+): OnboardingChecklistState {
+  const ordered: { id: OnboardingChecklistStepId; done: boolean }[] = [
+    { id: "provider", done: input.hasProvider },
+    { id: "workspace", done: input.hasTrustedFolder },
+    { id: "chat", done: input.hasConversation },
+  ];
+  const completedCount = ordered.filter((s) => s.done).length;
+  const nextStep = ordered.find((s) => !s.done) ?? null;
+  const needsSetup = !input.hasProvider || (!input.hasTrustedFolder && !input.hasConversation);
+  const visible = !input.dismissed && input.probeDone && needsSetup;
+
+  return {
+    visible,
+    completedCount,
+    totalCount: 3,
+    nextStepId: nextStep ? nextStep.id : null,
+    steps: ordered.map((step) => ({
+      id: step.id,
+      done: step.done,
+      isPrimary: nextStep !== null && nextStep.id === step.id,
+    })),
+  };
+}
+
 function isZhLocale(): boolean {
   return resolvedLocale() === "zh-CN";
 }
@@ -35,6 +111,86 @@ export function HomeView(): JSX.Element {
   const ctrl = useHomeCanvasController({
     onDispatchUri: dispatchHomeWidgetUri,
   });
+
+  // ZC-27: 60-Second First-Use Onboarding Checklist (per-instance dismiss persistence)
+  const checklistDismissed = signal<boolean>(false);
+  const checklistProbeDone = signal<boolean>(false);
+  const hasConfiguredProvider = signal<boolean>(false);
+  const hasTrustedFolder = signal<boolean>(false);
+  let probedServerId: string | null = null;
+
+  const probeOnboardingChecklist = async (serverId: string) => {
+    const key = onboardingChecklistDismissKey(serverId);
+    const serverChanged = probedServerId !== serverId;
+    probedServerId = serverId;
+    if (serverChanged) {
+      checklistProbeDone.set(false);
+    }
+
+    const [dismissedRes, providersRes, modelsRes, trustRes] = await Promise.allSettled([
+      Storage.getItem(key),
+      apiClient.listProviders(),
+      apiClient.listGatewayModels(),
+      nativeBridge.trustList(),
+    ]);
+
+    if (probedServerId !== serverId) return;
+
+    const dismissed =
+      dismissedRes.status === "fulfilled" && dismissedRes.value === "1";
+    const providers =
+      providersRes.status === "fulfilled" && Array.isArray(providersRes.value)
+        ? providersRes.value.filter((p) => p.enabled !== false)
+        : [];
+    const models =
+      modelsRes.status === "fulfilled" && Array.isArray(modelsRes.value.models)
+        ? modelsRes.value.models
+        : [];
+    const trusted =
+      trustRes.status === "fulfilled" && Array.isArray(trustRes.value)
+        ? trustRes.value
+        : [];
+
+    checklistDismissed.set(dismissed);
+    hasConfiguredProvider.set(providers.length > 0 || models.length > 0);
+    hasTrustedFolder.set(trusted.length > 0);
+    checklistProbeDone.set(true);
+  };
+
+  effect(() => {
+    const serverId = activeServerId();
+    const _tick = dataRefreshTick();
+    void Promise.resolve().then(() => probeOnboardingChecklist(serverId));
+  });
+
+  const handleDismissOnboardingChecklist = () => {
+    const key = onboardingChecklistDismissKey(activeServerId());
+    animateLayout(180);
+    checklistDismissed.set(true);
+    void Storage.setItem(key, "1").catch(() => undefined);
+  };
+
+  const onboardingChecklist = computed<OnboardingChecklistState>(() =>
+    computeOnboardingChecklistState({
+      dismissed: checklistDismissed() || ctrl.editMode() || Boolean(ctrl.loadError()),
+      probeDone: checklistProbeDone(),
+      hasProvider: hasConfiguredProvider(),
+      hasTrustedFolder: hasTrustedFolder(),
+      hasConversation: ctrl.conversations().length > 0,
+    }),
+  );
+
+  const openOnboardingStepTarget = (stepId: OnboardingChecklistStepId) => {
+    if (stepId === "provider") {
+      navigate("settings", { settingsSection: "providers" });
+      return;
+    }
+    if (stepId === "workspace") {
+      navigate("settings", { settingsSection: "trust" });
+      return;
+    }
+    navigate("agent");
+  };
 
   const greetingLine = computed(() => formatHomeSubtitle(currentUser()?.name));
   const templates = getHomeTemplates();
@@ -72,7 +228,7 @@ export function HomeView(): JSX.Element {
         <If when={Boolean(ctrl.loadError())}>
           <View
             style={G2}
-            class="rounded-[14px] bg-surface border border-border/60 px-4 py-3 flex-row items-center justify-between"
+            class="rounded-lg bg-surface border border-border/60 px-4 py-3 flex-row items-center justify-between"
             testID="home-error-banner"
           >
             <Text class="text-sm text-destructive">{ctrl.loadError() ?? ""}</Text>
@@ -82,6 +238,110 @@ export function HomeView(): JSX.Element {
               size="sm"
               onPress={() => void ctrl.reloadWorkspace()}
             />
+          </View>
+        </If>
+
+        {/* ZC-27: Restrained 60-Second Onboarding Checklist (single primary CTA, permanently dismissible, zero Emoji) */}
+        <If when={onboardingChecklist().visible}>
+          <View
+            style={G2}
+            class="rounded-xl bg-surface border border-border px-5 py-3.5 gap-2"
+            testID="home-onboarding-checklist"
+          >
+            <View class="flex-row items-center justify-between gap-3">
+              <View class="flex-row items-center gap-2.5 min-w-0">
+                <Text class="text-sm font-semibold text-foreground">
+                  {t("home.checklist.title")}
+                </Text>
+                <Text
+                  class="text-xs font-medium text-ink-tertiary tabular-nums"
+                  testID="home-onboarding-progress"
+                >
+                  {t("home.checklist.progress", {
+                    done: onboardingChecklist().completedCount,
+                    total: onboardingChecklist().totalCount,
+                  })}
+                </Text>
+              </View>
+              <ToneButton
+                label={t("home.checklist.dismiss")}
+                variant="ghost"
+                size="sm"
+                testID="home-onboarding-dismiss"
+                onPress={handleDismissOnboardingChecklist}
+              />
+            </View>
+
+            <View class="flex-col">
+              <Each of={onboardingChecklist().steps} key={(s) => s.id}>
+                {(step, index) => {
+                  const title = () =>
+                    step().id === "provider"
+                      ? t("home.checklist.stepProvider")
+                      : step().id === "workspace"
+                        ? t("home.checklist.stepTrust")
+                        : t("home.checklist.stepChat");
+                  const actionLabel = () =>
+                    step().id === "provider"
+                      ? t("home.checklist.stepProviderCta")
+                      : step().id === "workspace"
+                        ? t("home.checklist.stepTrustCta")
+                        : t("home.checklist.stepChatCta");
+                  const variant = () =>
+                    step().isPrimary ? "primary" : step().done ? "ghost" : "secondary";
+
+                  return (
+                    <View
+                      testID={`home-onboarding-step-${step().id}`}
+                      class={`flex-row items-center justify-between gap-3 py-2 ${
+                        index() > 0 ? "border-t border-border/60" : ""
+                      }`}
+                    >
+                      <View class="flex-row items-center gap-3 min-w-0 flex-1">
+                        <View
+                          class={`w-5 h-5 rounded-full items-center justify-center shrink-0 ${
+                            step().done
+                              ? "bg-tint-group"
+                              : step().isPrimary
+                                ? "bg-foreground"
+                                : "bg-tint-group"
+                          }`}
+                        >
+                          <If
+                            when={step().done}
+                            else={
+                              <Text
+                                class={`text-xs font-medium tabular-nums ${
+                                  step().isPrimary ? "text-background" : "text-ink-secondary"
+                                }`}
+                              >
+                                {String(index() + 1)}
+                              </Text>
+                            }
+                          >
+                            <ToneIcon name="check" size={12} class="tint-added" />
+                          </If>
+                        </View>
+                        <Text
+                          class={`text-sm font-medium truncate flex-1 ${
+                            step().done ? "text-ink-secondary" : "text-foreground"
+                          }`}
+                        >
+                          {title()}
+                        </Text>
+                      </View>
+                      <ToneButton
+                        label={actionLabel()}
+                        variant={variant()}
+                        size="sm"
+                        testID={`home-onboarding-action-${step().id}`}
+                        onPress={() => openOnboardingStepTarget(step().id)}
+                      />
+                    </View>
+                  );
+                }}
+              </Each>
+            </View>
           </View>
         </If>
 

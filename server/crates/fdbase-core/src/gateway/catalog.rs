@@ -8,7 +8,8 @@ use std::collections::HashSet;
 
 use fdbase_proto::ProviderKind;
 use fdbase_proto::dto::gateway::{
-    GatewayModelEntry, GatewayModelsResponse, ModelCapabilities, ProviderSummary,
+    GatewayModelEntry, GatewayModelsResponse, ModelCapabilities, ModelOverrideConfig,
+    ProviderSummary,
 };
 
 const DEFAULT_REMOTE_CONTEXT_WINDOW: u32 = 128_000;
@@ -544,22 +545,9 @@ pub fn context_window_for_model(model_id: &str) -> Option<u32> {
     Some(infer_model_metadata(trimmed, "custom").context_window)
 }
 
-/// Derives the unified model catalog response from configured providers (active/enabled only,
-/// hiding models marked `disabled: true` in `model_configs_json`).
+/// Derives the unified model catalog response from configured providers (active/enabled only).
 #[must_use]
 pub fn build_model_catalog(providers: &[ProviderSummary]) -> GatewayModelsResponse {
-    build_model_catalog_with_options(providers, false)
-}
-
-/// Derives the unified model catalog applying sparse `model_configs_json` overlays.
-///
-/// When `include_disabled` is `false` (default chat catalog), models with `disabled: true` are
-/// omitted; when `true` (settings views), they are returned with `disabled: true`.
-#[must_use]
-pub fn build_model_catalog_with_options(
-    providers: &[ProviderSummary],
-    include_disabled: bool,
-) -> GatewayModelsResponse {
     let enabled_providers: Vec<&ProviderSummary> = providers.iter().filter(|p| p.enabled).collect();
     let default_provider_id = enabled_providers
         .iter()
@@ -587,67 +575,93 @@ pub fn build_model_catalog_with_options(
         let is_default_provider = default_provider_id == Some(provider.id);
 
         for model_id in ordered_models {
+            let override_cfg = provider.model_overrides.get(model_id);
+            if override_cfg.and_then(|o| o.enabled) == Some(false) {
+                continue;
+            }
             let provider_kind =
                 infer_provider_kind(provider.kind, &provider.base_url, &provider.name, model_id);
             let meta = infer_model_metadata(model_id, &provider_kind);
-            let overlay = provider.model_configs.get(model_id);
-            let disabled = overlay.and_then(|o| o.disabled).unwrap_or(false);
-            if disabled && !include_disabled {
-                continue;
-            }
-
-            let display_name = overlay
-                .and_then(|o| o.display_name.as_deref())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map_or(meta.display_name, str::to_string);
-            let thinking = overlay
-                .and_then(|o| o.thinking)
-                .unwrap_or(meta.capabilities.thinking);
-            let vision = overlay
-                .and_then(|o| o.vision)
-                .unwrap_or(meta.capabilities.vision);
-            let tool_use = overlay
-                .and_then(|o| o.tool_use)
-                .unwrap_or(meta.capabilities.tool_use);
-            let context_window = overlay
-                .and_then(|o| o.context_window)
-                .filter(|&w| w > 0)
-                .unwrap_or(meta.context_window);
-            let (default_levels, default_eff) = if thinking != meta.capabilities.thinking {
-                effort_levels_for(thinking)
-            } else {
-                (meta.supported_effort_levels, meta.default_effort)
-            };
-            let supported_effort_levels = overlay
-                .and_then(|o| o.supported_effort_levels.clone())
-                .unwrap_or(default_levels);
-            let default_effort = overlay
-                .and_then(|o| o.default_effort.clone())
-                .or(default_eff);
-
-            entries.push(GatewayModelEntry {
-                id: model_id.to_string(),
-                display_name,
-                provider_id: provider.id.to_string(),
-                provider_name: provider.name.clone(),
+            entries.push(apply_model_override(
+                provider,
+                model_id,
                 provider_kind,
-                capabilities: ModelCapabilities {
-                    thinking,
-                    vision,
-                    tool_use,
-                },
-                context_window,
-                supported_effort_levels,
-                default_effort,
-                is_default: is_default_provider && model_id == default_model && !disabled,
-                disabled,
-                has_override: overlay.is_some(),
-            });
+                meta,
+                override_cfg,
+                is_default_provider && model_id == default_model,
+            ));
         }
     }
 
     GatewayModelsResponse { models: entries }
+}
+
+fn apply_model_override(
+    provider: &ProviderSummary,
+    model_id: &str,
+    provider_kind: String,
+    meta: InferredModelMetadata,
+    override_cfg: Option<&ModelOverrideConfig>,
+    is_default: bool,
+) -> GatewayModelEntry {
+    let Some(ov) = override_cfg.filter(|cfg| !cfg.is_empty()) else {
+        return GatewayModelEntry {
+            id: model_id.to_string(),
+            display_name: meta.display_name,
+            provider_id: provider.id.to_string(),
+            provider_name: provider.name.clone(),
+            provider_kind,
+            capabilities: meta.capabilities,
+            context_window: meta.context_window,
+            max_output_tokens: None,
+            supported_effort_levels: meta.supported_effort_levels,
+            default_effort: meta.default_effort,
+            is_default,
+            has_override: false,
+        };
+    };
+
+    let thinking = ov.thinking.unwrap_or(meta.capabilities.thinking);
+    let capabilities = ModelCapabilities {
+        thinking,
+        vision: ov.vision.unwrap_or(meta.capabilities.vision),
+        tool_use: ov.tool_use.unwrap_or(meta.capabilities.tool_use),
+    };
+
+    let (default_levels, derived_default_effort) = if ov.thinking.is_some() {
+        effort_levels_for(thinking)
+    } else {
+        (meta.supported_effort_levels, meta.default_effort)
+    };
+
+    let supported_effort_levels = ov.supported_effort_levels.clone().unwrap_or(default_levels);
+    let default_effort = ov
+        .default_effort
+        .clone()
+        .or(derived_default_effort)
+        .filter(|e| supported_effort_levels.is_empty() || supported_effort_levels.contains(e));
+
+    let display_name = ov
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or(meta.display_name, str::to_string);
+
+    GatewayModelEntry {
+        id: model_id.to_string(),
+        display_name,
+        provider_id: provider.id.to_string(),
+        provider_name: provider.name.clone(),
+        provider_kind,
+        capabilities,
+        context_window: ov.context_window.unwrap_or(meta.context_window),
+        max_output_tokens: ov.max_output_tokens,
+        supported_effort_levels,
+        default_effort,
+        is_default,
+        has_override: true,
+    }
 }
 
 fn canonical_model_tail(model_id: &str) -> String {
@@ -743,7 +757,8 @@ mod tests {
             is_default,
             enabled,
             extra_headers: std::collections::BTreeMap::new(),
-            model_configs: std::collections::BTreeMap::new(),
+            extra_body: serde_json::json!({}),
+            model_overrides: std::collections::BTreeMap::new(),
             sort_order: 0,
             created_at: now,
             updated_at: now,
@@ -751,48 +766,49 @@ mod tests {
     }
 
     #[test]
-    fn applies_sparse_model_config_overlay_and_hides_disabled_in_chat_catalog() {
-        use fdbase_proto::dto::gateway::ModelConfigOverlay;
-
+    fn sparse_model_overrides_patch_capabilities_and_hide_disabled_models() {
         let mut provider = sample_provider(
-            "OpenAI",
+            "Custom OpenAI",
             ProviderKind::OpenaiResponses,
             "https://api.openai.com/v1",
-            "gpt-4o",
-            &["gpt-4o", "gpt-4o-mini"],
+            "custom-fast",
+            &["custom-fast", "hidden-model"],
             true,
             true,
         );
-        provider.model_configs.insert(
-            "gpt-4o".to_string(),
-            ModelConfigOverlay {
-                display_name: Some("Custom 4o".to_string()),
+        provider.model_overrides.insert(
+            "custom-fast".to_string(),
+            ModelOverrideConfig {
+                display_name: Some("Custom Fast Pro".to_string()),
                 context_window: Some(256_000),
+                max_output_tokens: Some(16_384),
                 thinking: Some(true),
-                ..ModelConfigOverlay::default()
+                vision: Some(true),
+                ..ModelOverrideConfig::default()
             },
         );
-        provider.model_configs.insert(
-            "gpt-4o-mini".to_string(),
-            ModelConfigOverlay {
-                disabled: Some(true),
-                ..ModelConfigOverlay::default()
+        provider.model_overrides.insert(
+            "hidden-model".to_string(),
+            ModelOverrideConfig {
+                enabled: Some(false),
+                ..ModelOverrideConfig::default()
             },
         );
 
-        let chat_catalog = build_model_catalog(&[provider.clone()]);
-        assert_eq!(chat_catalog.models.len(), 1);
-        assert_eq!(chat_catalog.models[0].id, "gpt-4o");
-        assert_eq!(chat_catalog.models[0].display_name, "Custom 4o");
-        assert_eq!(chat_catalog.models[0].context_window, 256_000);
-        assert!(chat_catalog.models[0].capabilities.thinking);
-        assert!(chat_catalog.models[0].has_override);
-        assert!(!chat_catalog.models[0].disabled);
-
-        let settings_catalog = build_model_catalog_with_options(&[provider], true);
-        assert_eq!(settings_catalog.models.len(), 2);
-        assert!(settings_catalog.models[1].disabled);
-        assert!(settings_catalog.models[1].has_override);
+        let catalog = build_model_catalog(&[provider]);
+        assert_eq!(catalog.models.len(), 1);
+        let entry = &catalog.models[0];
+        assert_eq!(entry.id, "custom-fast");
+        assert_eq!(entry.display_name, "Custom Fast Pro");
+        assert_eq!(entry.context_window, 256_000);
+        assert_eq!(entry.max_output_tokens, Some(16_384));
+        assert!(entry.capabilities.thinking);
+        assert!(entry.capabilities.vision);
+        assert!(entry.has_override);
+        assert_eq!(
+            entry.supported_effort_levels,
+            vec!["off", "low", "medium", "high"]
+        );
     }
 
     #[test]

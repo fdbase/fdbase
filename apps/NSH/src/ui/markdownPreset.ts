@@ -1,68 +1,93 @@
 /**
- * Unified Tone UI Markdown Preset (`ZC-03`) for `<TextView>` across Chat, Bots, and FilesView.
- *
- * Calibrated reading rhythm:
- * - `leading-[1.72]` body rhythm with `tabular-nums` numeric alignment
- * - `strong: font-medium` to prevent CJK bold stroke blurring
- * - `text-cobalt` dotted links & restrained inline code chips
+ * Unified Tone UI Markdown reading type-scale & streaming preset for NSH `<TextView>` (ZC-03).
+ * Shared across `MessageRichBlocks` (Chat & Bots) and `FilesView` Markdown preview so
+ * headings, `strong` weight (500 to prevent heavy CJK blur), inline code, blockquotes,
+ * links, and native `<TextView options={{ streaming: true }}>` remend stay 100% consistent.
  */
-import type { TextViewClasses, TextViewStyles } from "nsh/base";
-import {
-  DEFAULT_TYPOGRAPHY,
-  resolveMonoFontFamily,
-  type TypographyPrefs,
-} from "../lib/typography";
+import type { MarkdownOptions, TextViewClasses, TextViewStyles } from "nsh/base";
+import { resolveMonoFontFamily, type TypographyPrefs } from "../lib/typography";
 
-export interface ToneMarkdownPresetOptions {
-  /** Compact mode for dense cards / inspectors (defaults to false). */
-  compact?: boolean;
+/** Unified Markdown reading classes calibrated for CJK + Latin legibility. */
+export const TONE_MARKDOWN_CLASSES: Readonly<TextViewClasses> = {
+  root: "text-base text-foreground",
+  paragraph: "leading-[1.72] text-foreground",
+  heading: "font-semibold text-foreground",
+  heading1: "text-xl font-semibold text-foreground",
+  heading2: "text-lg font-semibold text-foreground",
+  heading3: "text-base font-semibold text-foreground",
+  heading4: "text-base font-semibold text-foreground",
+  heading5: "text-base font-medium text-foreground",
+  heading6: "text-base font-normal text-ink-secondary",
+  strong: "font-medium text-foreground",
+  code: "font-mono bg-code-bg px-1 py-0.5 rounded-xs text-sm text-foreground",
+  codeBlock: "rounded-md bg-code-bg border border-border overflow-hidden",
+  codeBlockCode: "font-mono text-sm leading-relaxed text-foreground",
+  blockquote: "border-l-2 border-outline pl-3 text-ink-secondary",
+  link: "text-cobalt",
+  listMarker: "text-ink-tertiary tabular-nums",
+  tableHeaderCell: "font-medium text-foreground bg-surface",
+  tableCell: "text-foreground",
+  rule: "border-t border-border",
+};
+
+/** Default inline style refinements (e.g. dotted link underline per ZCode/Tone UI scale). */
+export const TONE_MARKDOWN_STYLES: Readonly<TextViewStyles> = {
+  link: {
+    textDecorationLine: "underline",
+    textDecorationStyle: "dotted",
+  },
+};
+
+/** Native NSH `<TextView options={...}>` preset enabling GPUI streaming Markdown remend. */
+export const TONE_MARKDOWN_STREAMING_OPTIONS: Readonly<MarkdownOptions> = {
+  streaming: true,
+};
+
+/** Static (settled) `<TextView options={...}>` preset for completed messages & file previews. */
+export const TONE_MARKDOWN_STATIC_OPTIONS: Readonly<MarkdownOptions> = {
+  streaming: false,
+};
+
+/** Returns the appropriate NSH `MarkdownOptions` for live-streaming vs settled Markdown. */
+export function getToneMarkdownOptions(streaming: boolean): MarkdownOptions {
+  return streaming ? { ...TONE_MARKDOWN_STREAMING_OPTIONS } : { ...TONE_MARKDOWN_STATIC_OPTIONS };
 }
 
-/**
- * Returns unified Tailwind class overrides for NSH `<TextView classes={...} />`.
- */
+/** Merges optional view-specific class overrides on top of `TONE_MARKDOWN_CLASSES`. */
 export function buildToneMarkdownClasses(
-  options?: ToneMarkdownPresetOptions,
+  overrides?: Partial<TextViewClasses>,
 ): TextViewClasses {
-  const compact = options?.compact === true;
-  return {
-    root: compact
-      ? "text-sm leading-[1.6] text-foreground tabular-nums"
-      : "text-base leading-[1.72] text-foreground tabular-nums",
-    paragraph: compact
-      ? "leading-[1.6] text-foreground tabular-nums"
-      : "leading-[1.72] text-foreground tabular-nums",
-    heading1: "text-xl font-semibold text-foreground",
-    heading2: "text-lg font-semibold text-foreground",
-    heading3: "text-base font-semibold text-foreground",
-    heading4: "text-base font-semibold text-foreground",
-    strong: "font-medium text-foreground",
-    code: "font-mono bg-code-bg px-1 rounded-sm text-sm",
-    blockquote: "border-l-2 border-outline pl-3 text-ink-secondary",
-    link: "text-cobalt",
-  };
+  if (!overrides) return { ...TONE_MARKDOWN_CLASSES };
+  return { ...TONE_MARKDOWN_CLASSES, ...overrides };
 }
 
+export type MarkdownTypographyInput = Pick<
+  TypographyPrefs,
+  "uiFontWeight" | "headingFontWeight" | "codeFontSize" | "monoFamily"
+>;
+
 /**
- * Returns unified runtime style overrides for NSH `<TextView styles={...} />`
- * synchronized with the user's live typography preferences.
+ * Builds runtime `TextViewStyles` synchronized with user `TypographyPrefs`
+ * (`uiFontWeight`, `headingFontWeight`, `codeFontSize`, `monoFamily`).
  */
 export function buildToneMarkdownStyles(
-  prefs: TypographyPrefs = DEFAULT_TYPOGRAPHY,
+  prefs: MarkdownTypographyInput,
+  overrides?: Partial<TextViewStyles>,
 ): TextViewStyles {
-  return {
-    root: {
-      fontWeight: prefs.uiFontWeight,
-    },
-    heading: {
-      fontWeight: prefs.headingFontWeight,
-    },
+  const monoFont = resolveMonoFontFamily(prefs.monoFamily);
+  const base: TextViewStyles = {
+    ...TONE_MARKDOWN_STYLES,
+    root: { fontWeight: prefs.uiFontWeight },
+    heading: { fontWeight: prefs.headingFontWeight },
     code: {
       fontSize: prefs.codeFontSize,
-      fontFamily: resolveMonoFontFamily(prefs.monoFamily),
+      fontFamily: monoFont,
     },
-    link: {
-      textDecorationStyle: "dotted",
+    codeBlockCode: {
+      fontSize: prefs.codeFontSize,
+      fontFamily: monoFont,
     },
   };
+  if (!overrides) return base;
+  return { ...base, ...overrides };
 }

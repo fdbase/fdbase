@@ -6,17 +6,23 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::gateway::{
-    DailyUsageBreakdown, ModelConfigOverlay, ModelUsageBreakdown, ProviderSummary,
+    DailyUsageBreakdown, ModelOverrideConfig, ModelUsageBreakdown, ProviderSummary,
     ProviderUsageBreakdown, UsageSummary,
 };
 use fdbase_proto::{AppError, OrgId, ProviderId, ProviderKind, SecretId, SpaceId, UserId};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use sqlx::Row;
 use uuid::Uuid;
 
 use super::fallback::{
     CooldownReason, FallbackChainEntry, ProviderCooldownState, parse_fallback_chain_json,
 };
+
+const PROVIDER_COLUMNS: &str = r#"
+    id, org_id, name, kind, base_url, default_model, models_json, secret_id,
+    is_default, enabled, extra_headers_json, extra_body_json, model_overrides_json,
+    sort_order, created_at, updated_at
+"#;
 
 #[derive(Clone)]
 pub(super) struct ProviderRow {
@@ -36,7 +42,8 @@ pub(super) struct InsertProviderParams<'a> {
     pub(super) is_default: bool,
     pub(super) enabled: bool,
     pub(super) extra_headers_json: &'a Value,
-    pub(super) model_configs_json: &'a Value,
+    pub(super) extra_body_json: &'a Value,
+    pub(super) model_overrides_json: &'a Value,
     pub(super) sort_order: i32,
 }
 
@@ -52,7 +59,8 @@ pub(super) struct UpdateProviderParams<'a> {
     pub(super) is_default: bool,
     pub(super) enabled: bool,
     pub(super) extra_headers_json: &'a Value,
-    pub(super) model_configs_json: &'a Value,
+    pub(super) extra_body_json: &'a Value,
+    pub(super) model_overrides_json: &'a Value,
     pub(super) sort_order: i32,
 }
 
@@ -74,14 +82,13 @@ pub(super) struct UsageLedgerEntry<'a> {
     pub(super) attempts: i32,
 }
 
-const PROVIDER_SELECT_COLS: &str = "id, org_id, name, kind, base_url, default_model, models_json, secret_id, is_default, enabled, extra_headers_json, model_configs_json, sort_order, created_at, updated_at";
-
 pub(super) async fn list_providers(
     db: &DbPool,
     org_id: OrgId,
 ) -> Result<Vec<ProviderSummary>, AppError> {
     let sql = format!(
-        "SELECT {PROVIDER_SELECT_COLS} FROM llm_providers WHERE org_id = $1 ORDER BY is_default DESC, sort_order ASC, created_at ASC"
+        "SELECT {PROVIDER_COLUMNS} FROM llm_providers WHERE org_id = $1 \
+         ORDER BY is_default DESC, sort_order ASC, created_at ASC"
     );
     let rows = sqlx::query(&sql)
         .bind(org_id.as_uuid())
@@ -133,10 +140,11 @@ pub(super) async fn insert_provider(
         r#"
         INSERT INTO llm_providers (
             id, org_id, name, kind, base_url, default_model, models_json, secret_id,
-            is_default, enabled, extra_headers_json, model_configs_json, sort_order
+            is_default, enabled, extra_headers_json, extra_body_json, model_overrides_json,
+            sort_order
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-        RETURNING {PROVIDER_SELECT_COLS}
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+        RETURNING {PROVIDER_COLUMNS}
         "#
     );
     let row = sqlx::query(&sql)
@@ -151,7 +159,8 @@ pub(super) async fn insert_provider(
         .bind(params.is_default)
         .bind(params.enabled)
         .bind(params.extra_headers_json)
-        .bind(params.model_configs_json)
+        .bind(params.extra_body_json)
+        .bind(params.model_overrides_json)
         .bind(params.sort_order)
         .fetch_one(db.pool())
         .await
@@ -176,11 +185,12 @@ pub(super) async fn update_provider(
             is_default = $7,
             enabled = $8,
             extra_headers_json = $9,
-            model_configs_json = $10,
-            sort_order = $11,
+            extra_body_json = $10,
+            model_overrides_json = $11,
+            sort_order = $12,
             updated_at = now()
-        WHERE id = $12 AND org_id = $13
-        RETURNING {PROVIDER_SELECT_COLS}
+        WHERE id = $13 AND org_id = $14
+        RETURNING {PROVIDER_COLUMNS}
         "#
     );
     let row = sqlx::query(&sql)
@@ -193,7 +203,8 @@ pub(super) async fn update_provider(
         .bind(params.is_default)
         .bind(params.enabled)
         .bind(params.extra_headers_json)
-        .bind(params.model_configs_json)
+        .bind(params.extra_body_json)
+        .bind(params.model_overrides_json)
         .bind(params.sort_order)
         .bind(params.provider_id.as_uuid())
         .bind(params.org_id.as_uuid())
@@ -223,8 +234,7 @@ pub(super) async fn load_provider(
     org_id: OrgId,
     provider_id: ProviderId,
 ) -> Result<ProviderRow, AppError> {
-    let sql =
-        format!("SELECT {PROVIDER_SELECT_COLS} FROM llm_providers WHERE id = $1 AND org_id = $2");
+    let sql = format!("SELECT {PROVIDER_COLUMNS} FROM llm_providers WHERE id = $1 AND org_id = $2");
     let row = sqlx::query(&sql)
         .bind(provider_id.as_uuid())
         .bind(org_id.as_uuid())
@@ -241,7 +251,9 @@ pub(super) async fn find_default_enabled_provider(
     org_id: OrgId,
 ) -> Result<Option<ProviderRow>, AppError> {
     let sql = format!(
-        "SELECT {PROVIDER_SELECT_COLS} FROM llm_providers WHERE org_id = $1 AND enabled = TRUE ORDER BY is_default DESC, sort_order ASC, created_at ASC LIMIT 1"
+        "SELECT {PROVIDER_COLUMNS} FROM llm_providers \
+         WHERE org_id = $1 AND enabled = TRUE \
+         ORDER BY is_default DESC, sort_order ASC, created_at ASC LIMIT 1"
     );
     let row = sqlx::query(&sql)
         .bind(org_id.as_uuid())
@@ -261,8 +273,7 @@ pub(super) async fn query_usage_summary(
     days: i32,
 ) -> Result<UsageSummary, AppError> {
     let clamped_days = days.clamp(1, 365);
-
-    let model_rows = sqlx::query(
+    let rows = sqlx::query(
         r#"
         SELECT
             model,
@@ -280,14 +291,14 @@ pub(super) async fn query_usage_summary(
     .bind(clamped_days)
     .fetch_all(db.pool())
     .await
-    .map_err(|err| AppError::Internal(format!("failed querying usage summary by model: {err}")))?;
+    .map_err(|err| AppError::Internal(format!("failed querying usage summary: {err}")))?;
 
     let mut total_requests: i64 = 0;
     let mut total_prompt: i64 = 0;
     let mut total_completion: i64 = 0;
-    let mut by_model = Vec::with_capacity(model_rows.len());
+    let mut by_model = Vec::with_capacity(rows.len());
 
-    for row in model_rows {
+    for row in rows {
         let model: String = row.try_get("model").map_err(map_col_err("model"))?;
         let requests: i64 = row.try_get("requests").map_err(map_col_err("requests"))?;
         let prompt_tokens: i64 = row
@@ -311,7 +322,7 @@ pub(super) async fn query_usage_summary(
     let day_rows = sqlx::query(
         r#"
         SELECT
-            to_char(date_trunc('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
+            to_char((created_at AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') AS day,
             COUNT(*)::bigint AS requests,
             COALESCE(SUM(prompt_tokens), 0)::bigint AS prompt_tokens,
             COALESCE(SUM(completion_tokens), 0)::bigint AS completion_tokens
@@ -326,23 +337,19 @@ pub(super) async fn query_usage_summary(
     .bind(clamped_days)
     .fetch_all(db.pool())
     .await
-    .map_err(|err| AppError::Internal(format!("failed querying usage summary by day: {err}")))?;
+    .map_err(|err| AppError::Internal(format!("failed querying daily usage summary: {err}")))?;
 
     let mut by_day = Vec::with_capacity(day_rows.len());
     for row in day_rows {
-        let day: String = row.try_get("day").map_err(map_col_err("day"))?;
-        let requests: i64 = row.try_get("requests").map_err(map_col_err("requests"))?;
-        let prompt_tokens: i64 = row
-            .try_get("prompt_tokens")
-            .map_err(map_col_err("prompt_tokens"))?;
-        let completion_tokens: i64 = row
-            .try_get("completion_tokens")
-            .map_err(map_col_err("completion_tokens"))?;
         by_day.push(DailyUsageBreakdown {
-            day,
-            requests,
-            prompt_tokens,
-            completion_tokens,
+            day: row.try_get("day").map_err(map_col_err("day"))?,
+            requests: row.try_get("requests").map_err(map_col_err("requests"))?,
+            prompt_tokens: row
+                .try_get("prompt_tokens")
+                .map_err(map_col_err("prompt_tokens"))?,
+            completion_tokens: row
+                .try_get("completion_tokens")
+                .map_err(map_col_err("completion_tokens"))?,
         });
     }
 
@@ -366,31 +373,25 @@ pub(super) async fn query_usage_summary(
     .bind(clamped_days)
     .fetch_all(db.pool())
     .await
-    .map_err(|err| {
-        AppError::Internal(format!("failed querying usage summary by provider: {err}"))
-    })?;
+    .map_err(|err| AppError::Internal(format!("failed querying provider usage summary: {err}")))?;
 
     let mut by_provider = Vec::with_capacity(provider_rows.len());
     for row in provider_rows {
-        let provider_uuid: Option<Uuid> = row
+        let pid: Option<Uuid> = row
             .try_get("provider_id")
             .map_err(map_col_err("provider_id"))?;
-        let provider_name: String = row
-            .try_get("provider_name")
-            .map_err(map_col_err("provider_name"))?;
-        let requests: i64 = row.try_get("requests").map_err(map_col_err("requests"))?;
-        let prompt_tokens: i64 = row
-            .try_get("prompt_tokens")
-            .map_err(map_col_err("prompt_tokens"))?;
-        let completion_tokens: i64 = row
-            .try_get("completion_tokens")
-            .map_err(map_col_err("completion_tokens"))?;
         by_provider.push(ProviderUsageBreakdown {
-            provider_id: provider_uuid.map(ProviderId::from_uuid),
-            provider_name,
-            requests,
-            prompt_tokens,
-            completion_tokens,
+            provider_id: pid.map(|id| id.to_string()),
+            provider_name: row
+                .try_get("provider_name")
+                .map_err(map_col_err("provider_name"))?,
+            requests: row.try_get("requests").map_err(map_col_err("requests"))?,
+            prompt_tokens: row
+                .try_get("prompt_tokens")
+                .map_err(map_col_err("prompt_tokens"))?,
+            completion_tokens: row
+                .try_get("completion_tokens")
+                .map_err(map_col_err("completion_tokens"))?,
         });
     }
 
@@ -409,7 +410,7 @@ pub(super) async fn list_enabled_provider_rows(
     org_id: OrgId,
 ) -> Result<Vec<ProviderRow>, AppError> {
     let sql = format!(
-        "SELECT {PROVIDER_SELECT_COLS} FROM llm_providers WHERE org_id = $1 AND enabled = TRUE ORDER BY is_default DESC, sort_order ASC, created_at ASC"
+        "SELECT {PROVIDER_COLUMNS} FROM llm_providers WHERE org_id = $1 AND enabled = TRUE ORDER BY is_default DESC, sort_order ASC, created_at ASC"
     );
     let rows = sqlx::query(&sql)
         .bind(org_id.as_uuid())
@@ -540,6 +541,124 @@ pub(super) async fn upsert_provider_cooldown(
     Ok(())
 }
 
+pub(super) async fn load_fallback_candidate_rows(
+    db: &DbPool,
+    org_id: OrgId,
+    space_id: Option<SpaceId>,
+    primary_id: ProviderId,
+) -> Vec<(ProviderRow, String)> {
+    let chain_entries = match space_id {
+        Some(sid) => load_space_fallback_chain(db, org_id, sid)
+            .await
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    if chain_entries.is_empty() {
+        return Vec::new();
+    }
+    let enabled_rows = list_enabled_provider_rows(db, org_id)
+        .await
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for entry in chain_entries {
+        if entry.provider_id == primary_id {
+            continue;
+        }
+        if let Some(row) = enabled_rows.iter().find(|r| {
+            r.summary.id == entry.provider_id && !super::domain::is_mock_url(&r.summary.base_url)
+        }) {
+            let model = entry
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&row.summary.default_model)
+                .to_string();
+            out.push((row.clone(), model));
+        }
+    }
+    out
+}
+
+pub(super) async fn persist_cooldowns(db: &DbPool, cooldowns: &[ProviderCooldownState]) {
+    for cd in cooldowns {
+        if let Err(err) = upsert_provider_cooldown(db, cd).await {
+            tracing::warn!(
+                error = format!("{err:#}"),
+                "failed persisting gateway provider cooldown"
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn record_stream_usage(
+    db: &DbPool,
+    org_id: OrgId,
+    space_id: Option<SpaceId>,
+    user_id: UserId,
+    provider_id: Option<ProviderId>,
+    model: &str,
+    latency_ms: i32,
+    fallback_from_provider_id: Option<ProviderId>,
+    messages: &[super::domain::GatewayChatMessage],
+    outcome: &Result<super::domain::RawStreamOutcome, super::client::StreamFailure>,
+) -> Result<(), AppError> {
+    match outcome {
+        Ok(raw) => {
+            record_usage(
+                db,
+                UsageLedgerEntry {
+                    org_id,
+                    space_id,
+                    user_id: Some(user_id),
+                    provider_id,
+                    model,
+                    prompt_tokens: raw.prompt_tokens,
+                    completion_tokens: raw.completion_tokens,
+                    cache_read_tokens: raw.cache_usage.cache_read_input_tokens,
+                    cache_write_5m_tokens: raw.cache_usage.ephemeral_5m_input_tokens,
+                    cache_write_1h_tokens: raw.cache_usage.ephemeral_1h_input_tokens,
+                    fallback_from_provider_id,
+                    latency_ms,
+                    status: if raw.cancelled {
+                        "cancelled"
+                    } else {
+                        "completed"
+                    },
+                    error_code: None,
+                    attempts: raw.attempts,
+                },
+            )
+            .await
+        }
+        Err(failure) => {
+            let _ = record_usage(
+                db,
+                UsageLedgerEntry {
+                    org_id,
+                    space_id,
+                    user_id: Some(user_id),
+                    provider_id,
+                    model,
+                    prompt_tokens: super::domain::estimate_rich_prompt_tokens(messages),
+                    completion_tokens: 0,
+                    cache_read_tokens: 0,
+                    cache_write_5m_tokens: 0,
+                    cache_write_1h_tokens: 0,
+                    fallback_from_provider_id: None,
+                    latency_ms,
+                    status: "failed",
+                    error_code: Some(&failure.error_code),
+                    attempts: failure.attempts,
+                },
+            )
+            .await;
+            Ok(())
+        }
+    }
+}
+
 pub(super) async fn record_usage(db: &DbPool, entry: UsageLedgerEntry<'_>) -> Result<(), AppError> {
     sqlx::query(
         r#"
@@ -597,16 +716,24 @@ fn row_to_provider(row: sqlx::postgres::PgRow) -> Result<ProviderRow, AppError> 
         .try_get("is_default")
         .map_err(map_col_err("is_default"))?;
     let enabled: bool = row.try_get("enabled").map_err(map_col_err("enabled"))?;
-    let extra_headers_json: Value = row
+    let extra_headers_val: Value = row
         .try_get("extra_headers_json")
         .map_err(map_col_err("extra_headers_json"))?;
     let extra_headers: BTreeMap<String, String> =
-        serde_json::from_value(extra_headers_json).unwrap_or_default();
-    let model_configs_json: Value = row
-        .try_get("model_configs_json")
-        .map_err(map_col_err("model_configs_json"))?;
-    let model_configs: BTreeMap<String, ModelConfigOverlay> =
-        serde_json::from_value(model_configs_json).unwrap_or_default();
+        serde_json::from_value(extra_headers_val).unwrap_or_default();
+    let extra_body_raw: Value = row
+        .try_get("extra_body_json")
+        .map_err(map_col_err("extra_body_json"))?;
+    let extra_body = if extra_body_raw.is_object() {
+        extra_body_raw
+    } else {
+        Value::Object(Map::new())
+    };
+    let model_overrides_val: Value = row
+        .try_get("model_overrides_json")
+        .map_err(map_col_err("model_overrides_json"))?;
+    let model_overrides: BTreeMap<String, ModelOverrideConfig> =
+        serde_json::from_value(model_overrides_val).unwrap_or_default();
     let sort_order: i32 = row
         .try_get("sort_order")
         .map_err(map_col_err("sort_order"))?;
@@ -630,7 +757,8 @@ fn row_to_provider(row: sqlx::postgres::PgRow) -> Result<ProviderRow, AppError> 
             is_default,
             enabled,
             extra_headers,
-            model_configs,
+            extra_body,
+            model_overrides,
             sort_order,
             created_at,
             updated_at,

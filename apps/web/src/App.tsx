@@ -71,6 +71,17 @@ const MemoryInspectorDrawer = lazy(() =>
 );
 
 const PUBLIC_SHARE_PATH_RE = /^\/share\/([^/]+)$/;
+const SPACE_PATH_RE = /^\/spaces\/([^/]+)(?:\/|$)/;
+
+function matchRouteSpaceSegment(pathname: string): string | null {
+  const match = SPACE_PATH_RE.exec(pathname);
+  if (!match?.[1]) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
 
 function matchPublicShareToken(pathname: string): string | null {
   const match = PUBLIC_SHARE_PATH_RE.exec(pathname);
@@ -412,13 +423,21 @@ function WorkspaceApp() {
         return;
       }
       setSelectedConversationId(convId);
-      if (spaceId) {
-        setActiveSpaceId(spaceId);
+      const targetSpaceId =
+        spaceId ?? conversations.find((c) => c.id === convId)?.space_id;
+      if (targetSpaceId) {
+        setActiveSpaceId(targetSpaceId);
       }
       setActiveSection('chat');
       pushNavHistory('chat', convId);
     },
-    [fallbackSection, isSectionEnabled, pushNavHistory, setActiveSpaceId],
+    [
+      conversations,
+      fallbackSection,
+      isSectionEnabled,
+      pushNavHistory,
+      setActiveSpaceId,
+    ],
   );
 
   const canGoBack = navHistory.index > 0;
@@ -603,6 +622,30 @@ function WorkspaceApp() {
     }
     return conversations[0];
   }, [conversations, selectedConversationId]);
+
+  const routeSpaceId = useMemo<SpaceId | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const seg = matchRouteSpaceSegment(window.location.pathname);
+    if (!seg) return null;
+    const matched = spaces.find((s) => s.id === seg || s.slug === seg);
+    return matched ? matched.id : (seg as SpaceId);
+  }, [spaces]);
+
+  const resolvedSpaceId = useMemo<SpaceId | null>(() => {
+    if (effectiveSection === 'chat' && selectedConversation?.space_id) {
+      return selectedConversation.space_id;
+    }
+    if (routeSpaceId) {
+      return routeSpaceId;
+    }
+    return activeSpaceId;
+  }, [activeSpaceId, effectiveSection, routeSpaceId, selectedConversation]);
+
+  useEffect(() => {
+    if (resolvedSpaceId && resolvedSpaceId !== activeSpaceId) {
+      setActiveSpaceId(resolvedSpaceId);
+    }
+  }, [activeSpaceId, resolvedSpaceId, setActiveSpaceId]);
 
   // Compute highest-priority Three Dots indicator for the Chat NavRail icon.
   const chatNavDot = useMemo<NavDotKind | null>(() => {
@@ -1054,6 +1097,12 @@ function WorkspaceApp() {
               onSelectSpace={(space) => {
                 setFilterSpaceId(space.id);
                 setActiveSpaceId(space.id);
+                const firstInSpace = conversations.find(
+                  (c) => c.space_id === space.id,
+                );
+                if (firstInSpace) {
+                  setSelectedConversationId(firstInSpace.id);
+                }
                 handleNavigateSection('chat');
                 setRosterLayout('expanded');
               }}
@@ -1088,9 +1137,9 @@ function WorkspaceApp() {
                       : prev,
                 )
               }
-              spaceId={activeSpaceId}
+              spaceId={resolvedSpaceId}
               spaceName={
-                activeSpaceId ? spaceNameMap.get(activeSpaceId) : undefined
+                resolvedSpaceId ? spaceNameMap.get(resolvedSpaceId) : undefined
               }
               onNavigateFdbUri={handleNavigateFdbUri}
             />
@@ -1117,8 +1166,10 @@ function WorkspaceApp() {
           initialTab={
             overlay.kind === 'desktop_inspector' ? overlay.tab : 'worktree'
           }
-          spaceId={activeSpaceId}
-          spaceName={activeSpaceId ? spaceNameMap.get(activeSpaceId) : undefined}
+          spaceId={resolvedSpaceId}
+          spaceName={
+            resolvedSpaceId ? spaceNameMap.get(resolvedSpaceId) : undefined
+          }
           botsEnabled={isSectionEnabled('bots')}
         />
 

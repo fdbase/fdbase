@@ -253,6 +253,7 @@ async fn mcp_http_client_sync_invoke_and_three_failure_one_hour_circuit_breaker(
                 headers_json: None,
                 enabled: Some(true),
                 allow_private: Some(false),
+                disabled_tools: None,
             }),
         )
         .await?;
@@ -280,6 +281,7 @@ async fn mcp_http_client_sync_invoke_and_three_failure_one_hour_circuit_breaker(
             headers_json: None,
             enabled: Some(true),
             allow_private: Some(true),
+            disabled_tools: None,
         }),
     )
     .await?;
@@ -307,6 +309,7 @@ async fn mcp_http_client_sync_invoke_and_three_failure_one_hour_circuit_breaker(
             headers_json: Some(json!({ "X-Secret": secret_header_val })),
             enabled: Some(true),
             allow_private: Some(true),
+            disabled_tools: None,
         }),
     )
     .await?;
@@ -645,6 +648,7 @@ rl.on('line', (line) => {
                 headers_json: None,
                 enabled: Some(true),
                 allow_private: Some(false),
+                disabled_tools: None,
             }),
         )
         .await?;
@@ -676,6 +680,7 @@ rl.on('line', (line) => {
             headers_json: None,
             enabled: Some(true),
             allow_private: Some(false),
+            disabled_tools: None,
         }),
     )
     .await?;
@@ -701,6 +706,7 @@ rl.on('line', (line) => {
             headers_json: None,
             enabled: Some(true),
             allow_private: Some(false),
+            disabled_tools: None,
         }),
         StatusCode::CREATED,
     )

@@ -280,7 +280,6 @@ pub fn build_claude_byok_env(
         extra_env,
         &["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_OAUTH_TOKEN"],
     );
-    crate::network_proxy::active_network_proxy_config().inject_into_child_env(&mut env);
     let has_api_key = env
         .get("ANTHROPIC_API_KEY")
         .is_some_and(|v| !v.trim().is_empty());
@@ -504,6 +503,11 @@ impl ClaudeByokAdapter {
         for (k, v) in &isolation.env_overrides {
             child_env.insert(k.clone(), v.clone());
         }
+        for (k, v) in
+            crate::tls::build_trusted_proxy_env(&crate::tls::get_active_network_proxy_config())
+        {
+            child_env.insert(k, v);
+        }
         if let Some(ref warning) = isolation.warning {
             tracing::warn!(harness = "claude", warning = %warning, "harness own-memory isolation notice");
         }
@@ -535,6 +539,9 @@ impl ClaudeByokAdapter {
         args.extend(isolation.extra_args);
         if let Some(ref patch) = isolation.claude_settings_patch {
             merge_claude_settings_arg(&mut args, patch)?;
+        }
+        for srv in &ctx.request.mcp_servers {
+            merge_claude_mcp_config_arg(&mut args, srv)?;
         }
         if let Some(cfg) = ctx.memory_hub_mcp() {
             let srv = build_memory_hub_mcp_server(cfg);

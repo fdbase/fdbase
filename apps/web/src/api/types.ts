@@ -204,6 +204,10 @@ export interface ProviderSummary {
   has_api_key: boolean;
   is_default: boolean;
   enabled: boolean;
+  sort_order?: number;
+  extra_headers?: Record<string, string>;
+  extra_body?: Record<string, unknown>;
+  model_overrides?: Record<string, unknown>;
   created_at: string;
   updated_at: string;
 }
@@ -217,6 +221,11 @@ export interface CreateProviderRequest {
   api_key?: string | null;
   is_default?: boolean | null;
   enabled?: boolean | null;
+  extra_headers?: Record<string, string> | null;
+  extra_body?: Record<string, unknown> | null;
+  model_overrides?: Record<string, unknown> | null;
+  sort_order?: number | null;
+  clone_secret_from_provider_id?: ProviderId | null;
 }
 
 export interface UpdateProviderRequest {
@@ -228,13 +237,20 @@ export interface UpdateProviderRequest {
   api_key?: string | null;
   is_default?: boolean | null;
   enabled?: boolean | null;
+  extra_headers?: Record<string, string> | null;
+  extra_body?: Record<string, unknown> | null;
+  model_overrides?: Record<string, unknown> | null;
+  sort_order?: number | null;
 }
+
+export type ProviderProbeMode = 'inference' | 'models';
 
 export interface ProviderTestResponse {
   ok: boolean;
   latency_ms: number;
-  ttft_ms?: number | null;
   message: string;
+  ttft_ms?: number | null;
+  probe_mode?: ProviderProbeMode | null;
   upstream_request_id?: string | null;
   tested_model?: string | null;
   error_code?: string | null;
@@ -243,16 +259,13 @@ export interface ProviderTestResponse {
   remediation?: string | null;
 }
 
-export interface FetchProviderModelsRequest {
-  kind: ProviderKind;
-  base_url: string;
-  api_key?: string | null;
-  provider_id?: ProviderId | null;
-}
-
 export interface FetchProviderModelsResponse {
+  ok: boolean;
   models: string[];
   resolved_url?: string | null;
+  latency_ms?: number | null;
+  error_code?: string | null;
+  message?: string | null;
 }
 
 export interface GatewayModelCapabilities {
@@ -340,11 +353,30 @@ export interface AuditLogEntry {
   created_at: string;
 }
 
+export interface ModelRoleTarget {
+  provider_id?: ProviderId | null;
+  model?: string | null;
+  reasoning_effort?: string | null;
+}
+
+export type ModelRoleValue = ModelRoleTarget | string | null;
+
+export interface ModelRoleAssignments {
+  default?: ModelRoleValue;
+  title?: ModelRoleValue;
+  compact?: ModelRoleValue;
+  subagent?: ModelRoleValue;
+  default_chat?: ModelRoleValue;
+  fast_auxiliary?: ModelRoleValue;
+  compaction?: ModelRoleValue;
+}
+
 export interface SystemSettingsView {
   site_name: string;
   default_theme: string;
   update_channel: string;
   update_manifest_url?: string | null;
+  model_roles?: ModelRoleAssignments | null;
 }
 
 export interface UpdateSystemSettingsRequest {
@@ -352,6 +384,7 @@ export interface UpdateSystemSettingsRequest {
   default_theme?: string | null;
   update_channel?: string | null;
   update_manifest_url?: string | null;
+  model_roles?: ModelRoleAssignments | null;
 }
 
 export interface ConversationSummary {

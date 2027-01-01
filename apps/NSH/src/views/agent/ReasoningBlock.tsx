@@ -1,18 +1,27 @@
 /**
- * ReasoningBlock — ZCode-style native thinking/reasoning panel shared by BOTH
- * `ChatStreamPane` (`core.chat`) and `BotsStreamPane` (`core.bots`).
- * - Auto-expanded while streaming with live `tabular-nums` elapsed timer.
- * - Auto-collapses into a compact expandable summary line (`已思考 3.4s`) when finished,
- *   while preserving explicit manual user toggles (zero signal writes inside `effect`).
+ * ReasoningBlock — ZCode-grade native thinking/reasoning panel shared by BOTH
+ * `ChatStreamPane` (`core.chat`) and `BotsStreamPane` (`core.bots`) (ZC-04/ZC-14).
+ * - Uses GPUI native `<Collapsible reveal revealSpring={COLLAPSIBLE_SPRING}>` (zero JS height clip).
+ * - Compact height-capped scroll container (`max-h-[220px]`) while expanded; single-line `<=32px`
+ *   tail excerpt when collapsed while streaming.
+ * - 250ms timer automatically pauses when collapsed or unfocused (`!windowActive()`), and
+ *   losslessly reconciles elapsed wall time on re-expand/refocus.
+ * - Fill-OR-Border: subtle `bg-tint-field` surface with left vertical accent bar (no double border).
  */
-import { cleanup, computed, effect, type JSX, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { cleanup, computed, effect, type JSX, Scroll, signal, Text, View } from "nsh";
+import { Button, Collapsible } from "nsh/base";
 import { t } from "../../lib/i18n";
+import { windowActive } from "../../lib/store";
 import { ToneIcon } from "../../ui";
-import { AGENT_MOTION, G2 } from "./motionPresets";
+import {
+  AGENT_MOTION,
+  COLLAPSIBLE_SPRING,
+  G2,
+  resolveMotionStyle,
+} from "./motionPresets";
 import {
   formatReasoningElapsed,
-  resolveReasoningLiveSummary,
+  resolveReasoningLiveTailExcerpt,
 } from "./zcodeChatModel";
 
 export interface ReasoningBlockProps {
@@ -23,8 +32,6 @@ export interface ReasoningBlockProps {
 }
 
 export function ReasoningBlock(props: ReasoningBlockProps): JSX.Element {
-  // Pure reactive override: null follows `props.streaming` (open while streaming, collapsed when done);
-  // manual click pins user choice without writing signals inside an effect.
   const userOverride = signal<boolean | null>(null);
   const timerElapsedMs = signal<number>(0);
 
@@ -39,22 +46,37 @@ export function ReasoningBlock(props: ReasoningBlockProps): JSX.Element {
     }
   };
 
+  const isExpanded = computed<boolean>(() => {
+    const manual = userOverride();
+    if (manual !== null) return manual;
+    return Boolean(props.streaming);
+  });
+
+  // Pause 250ms timer whenever collapsed, finished, or window unfocused; reconcile cleanly on wake.
   effect(() => {
     const isStreaming = Boolean(props.streaming);
     const providedMs = props.elapsedMs;
+    const active = windowActive();
+    const expanded = isExpanded();
 
     if (isStreaming) {
       if (startedAt === null) {
         startedAt = Date.now() - (providedMs ?? 0);
       }
-      if (timer === null) {
-        timer = setInterval(() => {
-          if (startedAt !== null) {
-            const elapsed = Math.max(100, Date.now() - startedAt);
-            finalMeasuredMs = elapsed;
-            timerElapsedMs.set(elapsed);
-          }
-        }, 100);
+      if (expanded && active) {
+        const snapshot = Math.max(100, Date.now() - startedAt);
+        finalMeasuredMs = snapshot;
+        if (timer === null) {
+          timer = setInterval(() => {
+            if (startedAt !== null) {
+              const elapsed = Math.max(100, Date.now() - startedAt);
+              finalMeasuredMs = elapsed;
+              timerElapsedMs.set(elapsed);
+            }
+          }, 250);
+        }
+      } else {
+        stopTimer();
       }
     } else {
       if (startedAt !== null) {
@@ -69,14 +91,12 @@ export function ReasoningBlock(props: ReasoningBlockProps): JSX.Element {
     stopTimer();
   });
 
-  const isExpanded = computed<boolean>(() => {
-    const manual = userOverride();
-    if (manual !== null) return manual;
-    return Boolean(props.streaming);
-  });
-
   const effectiveElapsedMs = computed<number>(() => {
-    if (typeof props.elapsedMs === "number" && Number.isFinite(props.elapsedMs) && props.elapsedMs > 0) {
+    if (
+      typeof props.elapsedMs === "number" &&
+      Number.isFinite(props.elapsedMs) &&
+      props.elapsedMs > 0
+    ) {
       return props.elapsedMs;
     }
     const ticked = timerElapsedMs();
@@ -100,7 +120,7 @@ export function ReasoningBlock(props: ReasoningBlockProps): JSX.Element {
   });
 
   const livePreview = computed<string>(() =>
-    props.streaming && !isExpanded() ? resolveReasoningLiveSummary(props.thinking) : "",
+    props.streaming && !isExpanded() ? resolveReasoningLiveTailExcerpt(props.thinking) : "",
   );
 
   const handleToggle = () => {
@@ -109,15 +129,34 @@ export function ReasoningBlock(props: ReasoningBlockProps): JSX.Element {
 
   return (
     <If when={Boolean(props.thinking && props.thinking.length > 0)}>
-      <View
+      <Collapsible
         testID={props.testIDPrefix ? `${props.testIDPrefix}-reasoning` : undefined}
+        open={isExpanded()}
+        reveal={true}
+        revealSpring={COLLAPSIBLE_SPRING}
         class="w-full gap-1.5"
+        content={
+          <View
+            testID={props.testIDPrefix ? `${props.testIDPrefix}-reasoning-content` : undefined}
+            style={G2}
+            class="w-full rounded-md bg-tint-field px-3 py-2 flex-row gap-2.5 max-h-[220px]"
+          >
+            <View class="w-[2px] rounded-full bg-outline self-stretch shrink-0" />
+            <Scroll class="flex-1 max-h-[204px]">
+              <Text class="text-xs text-ink-secondary leading-relaxed">
+                {props.thinking}
+              </Text>
+            </Scroll>
+          </View>
+        }
       >
         <Button
           testID={props.testIDPrefix ? `${props.testIDPrefix}-reasoning-toggle` : undefined}
-          style={AGENT_MOTION.hover}
+          accessibilityLabel={headerLabel()}
+          accessibilityState={{ expanded: isExpanded() }}
+          style={resolveMotionStyle(AGENT_MOTION.hover)}
           onPress={handleToggle}
-          class="self-start max-w-full px-2.5 py-1 rounded-full bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
+          class="self-start max-w-full h-7 px-2.5 rounded-full bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
         >
           <ToneIcon
             name="brain"
@@ -137,26 +176,17 @@ export function ReasoningBlock(props: ReasoningBlockProps): JSX.Element {
               {livePreview()}
             </Text>
           </If>
-          <ToneIcon
-            name={isExpanded() ? "chevron-down" : "chevron-right"}
-            size={12}
-            class="tint-ink-tertiary shrink-0"
-          />
-        </Button>
-
-        <If when={isExpanded()}>
           <View
-            testID={props.testIDPrefix ? `${props.testIDPrefix}-reasoning-content` : undefined}
-            style={G2}
-            class="w-full rounded-[10px] bg-tint-field border border-border px-3 py-2 flex-row gap-2.5"
+            style={{
+              ...resolveMotionStyle(AGENT_MOTION.chevron),
+              transform: isExpanded() ? [{ rotate: "90deg" }] : [{ rotate: "0deg" }],
+            }}
+            class="shrink-0"
           >
-            <View class="w-[2px] rounded-full bg-outline self-stretch shrink-0" />
-            <Text class="text-xs text-ink-secondary leading-relaxed flex-1">
-              {props.thinking}
-            </Text>
+            <ToneIcon name="chevron-right" size={12} class="tint-ink-tertiary" />
           </View>
-        </If>
-      </View>
+        </Button>
+      </Collapsible>
     </If>
   );
 }

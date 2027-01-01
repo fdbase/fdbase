@@ -8,30 +8,45 @@
  */
 import * as rawFdbaseNative from "fdbase-native";
 import type {
+  AddWorkspacePermissionRuleRequest,
   AudioDevice,
   AudioSpoolItem,
   AudioStatus,
+  BackgroundShellInfo,
+  BackgroundShellTail,
   ComputeNodeStatus,
   DeepLinkValidationResult,
   DesktopPrefs,
   DesktopSnapshot,
   DiagnosticsPreferences,
+  DiagnosticsPreferencesPatch,
   DiscoveredLanService,
   EdgeEventEnvelope,
+  EffectiveRuntimeSnapshot,
   ExternalMemoryExecuteRequest,
   ExternalMemoryRiskLine,
   ExternalMemoryScanItem,
   ExternalMemoryScanResult,
   FallbackProfile,
   FolderTrustLevel,
+  GitCheckpointCreateOptions,
+  GitCheckpointRollbackRequest,
+  GitCheckpointRollbackResult,
+  GitCheckpointSummary,
   GitCommitInfo,
+  GitCommitResult,
   GitDiffResult,
+  GitDiscardOptions,
+  GitMutationResult,
   GitStatusInfo,
   HarnessAgentInfo,
   HarnessAgentUpsertInput,
+  HarnessDiagnosticsResponse,
   LocalCapabilities,
   LocalFileBase64Result,
   LocalFileUploadRequest,
+  LocalImportDryRunRequest,
+  LocalImportDryRunResult,
   LocalIntelligenceDiscoveryResult,
   LocalServerStatus,
   MemoryDriverProbeRequest,
@@ -40,8 +55,11 @@ import type {
   MemoryImportReport,
   MemoryKind,
   MemoryTier,
+  NetworkProxyStateResponse,
   OidcLoginResult,
   OidcStartResult,
+  PendingCrashReport,
+  RunRespondPermissionRequest,
   RunStartRequest,
   ServerCertInspection,
   ServerProbeResult,
@@ -49,7 +67,10 @@ import type {
   ShimSessionInfo,
   SshNodeInfo,
   SshNodeUpsertInput,
+  SubmitCrashRequest,
+  SubmitCrashResponse,
   TrustedFolder,
+  TrustedNetworkProxyConfig,
   UsageLimitSnapshot,
   VoiceDictationDispatchRequest,
   VoiceDictationDispatchResult,
@@ -59,8 +80,11 @@ import type {
   WatchFolderPreset,
   WatchFolderSyncResult,
   WorkspaceDirEntry,
+  WorkspacePermissionRule,
+  WorktreeAuditReport,
   WorktreeDiffResult,
   WorktreeInfo,
+  WorktreeOrphanCleanupResult,
 } from "./types";
 
 export class NativeBridgeUnavailableError extends Error {
@@ -122,19 +146,30 @@ export interface NativeBridge {
   oidcRedeemManual(serverId: string, code: string): Promise<OidcLoginResult>;
   oidcCancel(serverId?: string): Promise<boolean>;
 
-  // Atomic desktop prefs, diagnostics & safe OS shell plumbing
+  // Atomic desktop prefs, diagnostics, trusted proxy/CA & safe OS shell plumbing
   appStateGet(): Promise<DesktopPrefs>;
   appStatePatch(patch: Partial<DesktopPrefs>): Promise<DesktopPrefs>;
   desktopSnapshot(serverId?: string): Promise<DesktopSnapshot>;
   diagnosticsPreferences(): Promise<DiagnosticsPreferences>;
+  diagnosticsPreferencesPatch(patch: DiagnosticsPreferencesPatch): Promise<DiagnosticsPreferences>;
+  diagnosticsPendingCrashes(): Promise<PendingCrashReport[]>;
+  diagnosticsSubmitCrash(crashId: string, req?: SubmitCrashRequest): Promise<SubmitCrashResponse>;
+  diagnosticsDismissCrash(crashId: string): Promise<boolean>;
+  diagnosticsResetInstallId(): Promise<DiagnosticsPreferences>;
+  networkProxyGet(): Promise<NetworkProxyStateResponse>;
+  networkProxySet(req: TrustedNetworkProxyConfig): Promise<NetworkProxyStateResponse>;
+  discoveryImportProbe(req?: LocalImportDryRunRequest): Promise<LocalImportDryRunResult>;
   openExternal(url: string): Promise<boolean>;
   revealInFinder(path: string): Promise<boolean>;
   openLocalPath(path: string): Promise<boolean>;
 
-  // Capability-hardened workspace I/O (`cap-std` + `FolderTrustStore`) & Git ops
+  // Capability-hardened workspace I/O (`cap-std` + `FolderTrustStore`), Permission Rules & Git ops
   trustList(): Promise<TrustedFolder[]>;
   trustGrant(path: string, level: FolderTrustLevel, label?: string): Promise<TrustedFolder>;
   trustRevoke(path: string): Promise<boolean>;
+  permissionRulesList(workspacePath?: string): Promise<WorkspacePermissionRule[]>;
+  permissionRulesAdd(req: AddWorkspacePermissionRuleRequest): Promise<WorkspacePermissionRule>;
+  permissionRulesRemove(ruleId: string): Promise<boolean>;
   workspaceListDir(rootPath: string, relPath?: string): Promise<WorkspaceDirEntry[]>;
   workspaceReadFile(
     rootPath: string,
@@ -149,6 +184,18 @@ export interface NativeBridge {
   ): Promise<GitDiffResult>;
   gitLog(repoRoot: string, limit?: number): Promise<GitCommitInfo[]>;
   gitBranches(repoRoot: string): Promise<{ current: string | null; branches: string[] }>;
+  gitStage(repoRoot: string, paths?: string[]): Promise<GitMutationResult>;
+  gitUnstage(repoRoot: string, paths?: string[]): Promise<GitMutationResult>;
+  gitDiscard(repoRoot: string, opts?: GitDiscardOptions): Promise<GitMutationResult>;
+  gitCommit(repoRoot: string, message: string): Promise<GitCommitResult>;
+  gitCheckpointCreate(
+    repoRoot: string,
+    opts?: GitCheckpointCreateOptions,
+  ): Promise<GitCheckpointSummary>;
+  gitCheckpointRollback(
+    repoRoot: string,
+    req: GitCheckpointRollbackRequest,
+  ): Promise<GitCheckpointRollbackResult>;
 
   // Native Local File Upload & Base64 Preview (O_NOFOLLOW + sensitive denylist + <=25 MiB)
   uploadLocalFile(req: LocalFileUploadRequest): Promise<Record<string, unknown>>;
@@ -159,20 +206,23 @@ export interface NativeBridge {
   memoryDriverStatus?(req?: MemoryDriverProbeRequest): Promise<MemoryDriverStatus>;
   memoryDriverSwitch?(req: MemoryDriverSwitchRequest): Promise<MemoryDriverStatus>;
 
-  // Agent Harness, Runs, Fallback, Usage Limits, Voice Dictation, PTY, Shim, Git Worktrees
+  // Agent Harness, Runs, Fallback, Usage Limits, Voice Dictation, PTY, Shim, Background Shells, Git Worktrees
   harnessRegistry(): Promise<HarnessAgentInfo[]>;
   harnessUpsertAgent(req: HarnessAgentUpsertInput): Promise<HarnessAgentInfo>;
   harnessRemoveAgent(id: string): Promise<boolean>;
-  runStart(req: RunStartRequest): Promise<{ runId: string; [key: string]: unknown }>;
+  harnessInspectEffectiveRuntime(
+    req: Partial<RunStartRequest> & { cwd: string },
+  ): Promise<EffectiveRuntimeSnapshot>;
+  harnessDiagnostics(forceRefresh?: boolean): Promise<HarnessDiagnosticsResponse>;
+  runStart(
+    req: RunStartRequest,
+  ): Promise<{ runId: string; shimSessionId?: string | null; [key: string]: unknown }>;
   runSteer(runId: string, prompt: string, mode?: string): Promise<void>;
   runCancel(runId: string, reason?: string): Promise<void>;
-  runRespondPermission(req: {
-    runId: string;
-    requestId: string;
-    decision: "approve_once" | "allow_workspace" | "deny";
-  }): Promise<void>;
+  runRespondPermission(req: RunRespondPermissionRequest): Promise<void>;
   fallbackStatus(): Promise<FallbackProfile[]>;
   fallbackSetProfiles(profiles: FallbackProfile[]): Promise<{ profiles: FallbackProfile[] }>;
+  fallbackClearHealth(profileId: string): Promise<boolean>;
   usageLimits(): Promise<UsageLimitSnapshot[]>;
   speechDictationStatus(): Promise<NativeSpeechDictationStatus>;
   speechDictationStart(opts?: { locale?: string }): Promise<NativeSpeechDictationStatus>;
@@ -180,6 +230,10 @@ export interface NativeBridge {
   speechDictationCancel(): Promise<NativeSpeechDictationStatus>;
   voiceDictationStatus(): Promise<VoiceDictationStatus>;
   voiceDictationDispatch(req: VoiceDictationDispatchRequest): Promise<VoiceDictationDispatchResult>;
+
+  backgroundShellList(): Promise<BackgroundShellInfo[]>;
+  backgroundShellTail(taskId: string, maxBytes?: number): Promise<BackgroundShellTail>;
+  backgroundShellCancel(taskId: string): Promise<boolean>;
 
   ptySpawn(cfg: {
     cwd: string;
@@ -203,9 +257,13 @@ export interface NativeBridge {
     threadId: string;
     baseRef?: string;
     baseBranch?: string;
+    carryChanges?: boolean;
+    applyWorktreeInclude?: boolean;
   }): Promise<WorktreeInfo>;
   worktreeDiff(repoRoot: string, threadId: string): Promise<WorktreeDiffResult>;
   worktreeCleanup(req: { repoRoot: string; threadId: string; force?: boolean }): Promise<void>;
+  worktreeAudit(repoRoot: string): Promise<WorktreeAuditReport>;
+  worktreeCleanupOrphans(repoRoot: string): Promise<WorktreeOrphanCleanupResult>;
 
   // Compute Node & SSH
   nodeStatus(serverId?: string): Promise<ComputeNodeStatus>;
@@ -544,6 +602,26 @@ const defaultBridge: NativeBridge = {
   desktopSnapshot: (serverId) =>
     invokeRaw<DesktopSnapshot>("desktopSnapshot", [serverId ?? null]),
   diagnosticsPreferences: () => invokeRaw<DiagnosticsPreferences>("diagnosticsPreferences", []),
+  diagnosticsPreferencesPatch: (patch) =>
+    invokeRaw<DiagnosticsPreferences>("diagnosticsPreferencesPatch", [JSON.stringify(patch)]),
+  diagnosticsPendingCrashes: () =>
+    invokeRaw<PendingCrashReport[]>("diagnosticsPendingCrashes", []),
+  diagnosticsSubmitCrash: (crashId, req) =>
+    invokeRaw<SubmitCrashResponse>("diagnosticsSubmitCrash", [
+      crashId,
+      req ? JSON.stringify(req) : null,
+    ]),
+  diagnosticsDismissCrash: (crashId) =>
+    invokeRaw<boolean>("diagnosticsDismissCrash", [crashId]),
+  diagnosticsResetInstallId: () =>
+    invokeRaw<DiagnosticsPreferences>("diagnosticsResetInstallId", []),
+  networkProxyGet: () => invokeRaw<NetworkProxyStateResponse>("networkProxyGet", []),
+  networkProxySet: (req) =>
+    invokeRaw<NetworkProxyStateResponse>("networkProxySet", [JSON.stringify(req)]),
+  discoveryImportProbe: (req) =>
+    invokeRaw<LocalImportDryRunResult>("discoveryImportProbe", [
+      req ? JSON.stringify(req) : null,
+    ]),
   openExternal: (url) => invokeRaw<boolean>("openExternal", [url]),
   revealInFinder: (path) => invokeRaw<boolean>("revealInFinder", [path]),
   openLocalPath: (path) => invokeRaw<boolean>("openLocalPath", [path]),
@@ -552,6 +630,12 @@ const defaultBridge: NativeBridge = {
   trustGrant: (path, level, label) =>
     invokeRaw<TrustedFolder>("trustGrant", [path, level, label ?? null]),
   trustRevoke: (path) => invokeRaw<boolean>("trustRevoke", [path]),
+  permissionRulesList: (workspacePath) =>
+    invokeRaw<WorkspacePermissionRule[]>("trustPermissionRulesList", [workspacePath ?? null]),
+  permissionRulesAdd: (req) =>
+    invokeRaw<WorkspacePermissionRule>("trustPermissionRulesAdd", [JSON.stringify(req)]),
+  permissionRulesRemove: (ruleId) =>
+    invokeRaw<boolean>("trustPermissionRulesRemove", [ruleId]),
   workspaceListDir: (rootPath, relPath = "") =>
     invokeRaw<WorkspaceDirEntry[]>("workspaceListDir", [rootPath, relPath]),
   workspaceReadFile: (rootPath, relPath, maxBytes = 262144) =>
@@ -569,13 +653,38 @@ const defaultBridge: NativeBridge = {
   gitLog: (repoRoot, limit = 20) => invokeRaw<GitCommitInfo[]>("gitLog", [repoRoot, limit]),
   gitBranches: (repoRoot) =>
     invokeRaw<{ current: string | null; branches: string[] }>("gitBranches", [repoRoot]),
+  gitStage: (repoRoot, paths) =>
+    invokeRaw<GitMutationResult>("gitStage", [repoRoot, paths ? JSON.stringify(paths) : null]),
+  gitUnstage: (repoRoot, paths) =>
+    invokeRaw<GitMutationResult>("gitUnstage", [repoRoot, paths ? JSON.stringify(paths) : null]),
+  gitDiscard: (repoRoot, opts) =>
+    invokeRaw<GitMutationResult>("gitDiscard", [repoRoot, opts ? JSON.stringify(opts) : null]),
+  gitCommit: (repoRoot, message) =>
+    invokeRaw<GitCommitResult>("gitCommit", [repoRoot, message]),
+  gitCheckpointCreate: (repoRoot, opts) =>
+    invokeRaw<GitCheckpointSummary>("gitCheckpointCreate", [
+      repoRoot,
+      opts ? JSON.stringify(opts) : null,
+    ]),
+  gitCheckpointRollback: (repoRoot, req) =>
+    invokeRaw<GitCheckpointRollbackResult>("gitCheckpointRollback", [
+      repoRoot,
+      JSON.stringify(req),
+    ]),
 
   harnessRegistry: () => invokeRaw<HarnessAgentInfo[]>("harnessRegistry", []),
   harnessUpsertAgent: (req) =>
     invokeRaw<HarnessAgentInfo>("harnessUpsertAgent", [JSON.stringify(req)]),
   harnessRemoveAgent: (id) => invokeRaw<boolean>("harnessRemoveAgent", [id]),
+  harnessInspectEffectiveRuntime: (req) =>
+    invokeRaw<EffectiveRuntimeSnapshot>("harnessInspectEffectiveRuntime", [JSON.stringify(req)]),
+  harnessDiagnostics: (forceRefresh = false) =>
+    invokeRaw<HarnessDiagnosticsResponse>("harnessDiagnostics", [forceRefresh]),
   runStart: (req) =>
-    invokeRaw<{ runId: string; [key: string]: unknown }>("runStart", [JSON.stringify(req)]),
+    invokeRaw<{ runId: string; shimSessionId?: string | null; [key: string]: unknown }>(
+      "runStart",
+      [JSON.stringify(req)],
+    ),
   runSteer: async (runId, prompt, mode = "append") => {
     await invokeRaw<void>("runSteer", [runId, prompt, mode]);
   },
@@ -588,6 +697,8 @@ const defaultBridge: NativeBridge = {
   fallbackStatus: () => invokeRaw<FallbackProfile[]>("fallbackStatus", []),
   fallbackSetProfiles: (profiles) =>
     invokeRaw<{ profiles: FallbackProfile[] }>("fallbackSetProfiles", [JSON.stringify(profiles)]),
+  fallbackClearHealth: (profileId) =>
+    invokeRaw<boolean>("fallbackClearHealth", [profileId]),
   usageLimits: () => invokeRaw<UsageLimitSnapshot[]>("usageLimits", []),
   speechDictationStatus: () => invokeRaw<NativeSpeechDictationStatus>("speechDictationStatus", []),
   speechDictationStart: (opts) =>
@@ -599,6 +710,12 @@ const defaultBridge: NativeBridge = {
   voiceDictationStatus: () => invokeRaw<VoiceDictationStatus>("voiceDictationStatus", []),
   voiceDictationDispatch: (req) =>
     invokeRaw<VoiceDictationDispatchResult>("voiceDictationDispatch", [JSON.stringify(req)]),
+
+  backgroundShellList: () => invokeRaw<BackgroundShellInfo[]>("backgroundShellList", []),
+  backgroundShellTail: (taskId, maxBytes) =>
+    invokeRaw<BackgroundShellTail>("backgroundShellTail", [taskId, maxBytes ?? null]),
+  backgroundShellCancel: (taskId) =>
+    invokeRaw<boolean>("backgroundShellCancel", [taskId]),
 
   ptySpawn: (cfg) =>
     invokeRaw<{ sessionId: string; cwd?: string; pid?: number }>("ptySpawn", [JSON.stringify(cfg)]),
@@ -630,6 +747,9 @@ const defaultBridge: NativeBridge = {
   worktreeCleanup: async (req) => {
     await invokeRaw<void>("worktreeCleanup", [JSON.stringify(req)]);
   },
+  worktreeAudit: (repoRoot) => invokeRaw<WorktreeAuditReport>("worktreeAudit", [repoRoot]),
+  worktreeCleanupOrphans: (repoRoot) =>
+    invokeRaw<WorktreeOrphanCleanupResult>("worktreeCleanupOrphans", [repoRoot]),
 
   nodeStatus: (serverId) => invokeRaw<ComputeNodeStatus>("nodeStatus", [serverId ?? null]),
   nodeSetEnabled: (enabled, serverId) =>
@@ -718,11 +838,221 @@ const defaultBridge: NativeBridge = {
   },
 };
 
+function createWaveAHeadlessTestDefaults(): Partial<NativeBridge> {
+  const rules: WorkspacePermissionRule[] = [];
+  let proxyConfig: TrustedNetworkProxyConfig = { enabled: false };
+  let configEpoch = 1;
+  let diagPrefs: DiagnosticsPreferences = {
+    installId: "test-install-id",
+    crashReportingEnabled: false,
+    telemetryEnabled: false,
+    offlineMode: false,
+    ingestUrl: "https://ingest.fdbase.com",
+    lastTelemetrySentAt: null,
+  };
+  let pendingCrashes: PendingCrashReport[] = [];
+
+  return {
+    harnessInspectEffectiveRuntime: async (req) => ({
+      engine: req.engine ?? req.agentId ?? "zeroclaw",
+      protocol: "local",
+      model: req.model ?? null,
+      reasoningEffort: req.reasoningEffort ?? null,
+      cwd: req.cwd,
+      allowedRoots: [req.cwd],
+      sandboxBackend: "seatbelt",
+      permissionMode: req.planMode ? "plan" : (req.permissionMode ?? "guarded"),
+      planMode: Boolean(req.planMode || req.permissionMode === "plan"),
+      appliedEnv: [],
+      blockedEnv: [],
+      mcpServers: (req.mcpServers ?? []).map((s) => ({
+        name: s.name,
+        transport: s.type ?? (s.url ? "http" : "stdio"),
+        toolCount: null,
+        source: "request",
+      })),
+      totalMcpTools: 0,
+      ownMemoryMode: req.ownMemoryMode ?? "fdbase_managed",
+      memoryHub: {
+        state: req.memoryHubEnabled === false ? "disabled" : req.spaceId ? "active" : "unbound",
+        bridged: req.memoryHubEnabled !== false && Boolean(req.spaceId),
+        degradedToNoop: false,
+        spaceId: req.spaceId ?? null,
+        endpointUrl: req.memoryHubMcp?.endpointUrl ?? null,
+        ownMemoryMode: req.ownMemoryMode ?? "fdbase_managed",
+        sharedRisk: false,
+      },
+      trustedProxyActive: proxyConfig.enabled,
+      configEpoch,
+      effectScopes: {
+        permissionMode: "immediate",
+        planMode: "immediate",
+        permissionRules: "immediate",
+        model: "next_turn",
+        reasoningEffort: "next_turn",
+        ownMemoryMode: "next_turn",
+        memoryHubMcp: "next_turn",
+        env: "reconnect_required",
+        mcpServers: "reconnect_required",
+        networkProxy: "reconnect_required",
+        customCaPath: "reconnect_required",
+        allowedRoots: "reconnect_required",
+      },
+    }),
+    harnessDiagnostics: async () => ({
+      updatedAt: new Date().toISOString(),
+      diagnostics: [],
+      ownMemoryDescriptors: [],
+    }),
+    permissionRulesList: async (workspacePath) =>
+      workspacePath ? rules.filter((r) => r.workspacePath === workspacePath) : [...rules],
+    permissionRulesAdd: async (req) => {
+      const rule: WorkspacePermissionRule = {
+        id: `rule-${rules.length + 1}`,
+        workspacePath: req.workspacePath,
+        kind: req.kind,
+        pattern: req.pattern,
+        note: req.note ?? null,
+        createdAt: new Date().toISOString(),
+      };
+      rules.push(rule);
+      return rule;
+    },
+    permissionRulesRemove: async (ruleId) => {
+      const idx = rules.findIndex((r) => r.id === ruleId);
+      if (idx < 0) return false;
+      rules.splice(idx, 1);
+      return true;
+    },
+    networkProxyGet: async () => ({
+      config: { ...proxyConfig },
+      configEpoch,
+      effectScope: "reconnect_required",
+    }),
+    networkProxySet: async (req) => {
+      proxyConfig = { ...req, updatedAt: new Date().toISOString() };
+      configEpoch += 1;
+      return {
+        config: { ...proxyConfig },
+        configEpoch,
+        effectScope: "reconnect_required",
+      };
+    },
+    diagnosticsPreferencesPatch: async (patch) => {
+      diagPrefs = { ...diagPrefs, ...patch };
+      return { ...diagPrefs };
+    },
+    diagnosticsPendingCrashes: async () => [...pendingCrashes],
+    diagnosticsSubmitCrash: async (crashId) => {
+      pendingCrashes = pendingCrashes.filter((c) => c.crashId !== crashId);
+      return { ok: true, crashId, ticketCode: `TEST-${crashId.slice(0, 6)}` };
+    },
+    diagnosticsDismissCrash: async (crashId) => {
+      const before = pendingCrashes.length;
+      pendingCrashes = pendingCrashes.filter((c) => c.crashId !== crashId);
+      return pendingCrashes.length < before;
+    },
+    diagnosticsResetInstallId: async () => {
+      diagPrefs = { ...diagPrefs, installId: `test-install-${Date.now()}` };
+      return { ...diagPrefs };
+    },
+    fallbackClearHealth: async () => true,
+    worktreeAudit: async (repoRoot) => ({
+      repoRoot,
+      entries: [],
+      totalDiskBytes: 0,
+      managedDiskBytes: 0,
+      orphanCount: 0,
+      prunableCount: 0,
+    }),
+    worktreeCleanupOrphans: async () => ({
+      removedThreadIds: [],
+      skippedOccupiedIds: [],
+      pruned: true,
+      freedBytes: 0,
+    }),
+    gitStage: async (repoRoot, paths) => ({
+      ok: true,
+      repoRoot,
+      affectedPaths: paths ?? [],
+      all: !paths || paths.length === 0,
+    }),
+    gitUnstage: async (repoRoot, paths) => ({
+      ok: true,
+      repoRoot,
+      affectedPaths: paths ?? [],
+      all: !paths || paths.length === 0,
+    }),
+    gitDiscard: async (repoRoot, opts) => ({
+      ok: true,
+      repoRoot,
+      affectedPaths: opts?.paths ?? [],
+      all: !opts?.paths || opts.paths.length === 0,
+    }),
+    gitCommit: async (repoRoot, message) => ({
+      repoRoot,
+      sha: "0000000000000000000000000000000000000000",
+      shortSha: "0000000",
+      message,
+    }),
+    gitCheckpointCreate: async (repoRoot, opts) => ({
+      checkpointId: `ckpt-${Date.now()}`,
+      repoRoot,
+      headSha: "0000000000000000000000000000000000000000",
+      label: opts?.label ?? null,
+      createdAt: new Date().toISOString(),
+      files: [],
+    }),
+    gitCheckpointRollback: async (_repoRoot, req) => ({
+      checkpointId: req.checkpointId,
+      dryRun: Boolean(req.dryRun),
+      applied: !req.dryRun,
+      headMatched: true,
+      restoredFiles: [],
+      removedFiles: [],
+      conflicts: [],
+    }),
+    backgroundShellList: async () => [],
+    backgroundShellTail: async (taskId) => ({
+      taskId,
+      running: false,
+      exitCode: 0,
+      totalBytes: 0,
+      tailBytes: 0,
+      truncated: false,
+      watchdogKilled: false,
+      content: "",
+    }),
+    backgroundShellCancel: async () => false,
+    discoveryImportProbe: async () => ({
+      probedAt: new Date().toISOString(),
+      candidates: [],
+      newCount: 0,
+      conflictCount: 0,
+      defaultConflictAction: "skip",
+    }),
+  };
+}
+
+/**
+ * Builds a complete headless `NativeBridge` test double with deterministic in-memory defaults
+ * for every Wave A/B native method, layered underneath optional `overrides`.
+ */
+export function createHeadlessNativeBridgeMock(
+  overrides: Partial<NativeBridge> = {},
+): NativeBridge {
+  return {
+    ...defaultBridge,
+    ...createWaveAHeadlessTestDefaults(),
+    ...overrides,
+  };
+}
+
 let activeBridge: NativeBridge = defaultBridge;
 
 /** Explicitly installs a test double in headless unit tests; pass `null` to restore real `fdbase-native`. */
 export function setNativeBridgeForTest(mock: Partial<NativeBridge> | null): void {
-  activeBridge = mock ? { ...defaultBridge, ...mock } : defaultBridge;
+  activeBridge = mock ? createHeadlessNativeBridgeMock(mock) : defaultBridge;
 }
 
 /** Alias kept for existing `*.test.tsx` / `*TestHarness.tsx` harnesses. */

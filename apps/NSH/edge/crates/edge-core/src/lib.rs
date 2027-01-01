@@ -19,8 +19,6 @@ pub mod ipc;
 pub mod lifecycle;
 pub mod memory_import;
 pub mod modes;
-pub mod network_proxy;
-pub mod permission_rules;
 pub mod pty;
 pub mod quick_ask;
 pub mod ssh_node;

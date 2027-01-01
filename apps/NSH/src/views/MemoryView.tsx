@@ -168,10 +168,6 @@ const tierSegments = (): readonly ToneSegmentedItem<MemoryTierFilter>[] => [
   { value: "cold_note", label: t("memory.tier.cold_note"), testID: "memory-tier-cold_note" },
 ];
 
-const staleSegments = (): readonly ToneSegmentedItem<MemoryStaleFilter>[] => [
-  { value: "all", label: t("memory.stale.filterAll"), testID: "memory-stale-all" },
-  { value: "stale_only", label: t("memory.stale.filterOnly"), testID: "memory-stale-only" },
-];
 
 const categorySegments = (): readonly ToneSegmentedItem<MemoryCategoryFilter>[] => [
   { value: "all", label: t("common.all"), testID: "memory-cat-all" },
@@ -258,6 +254,8 @@ export function MemoryView(): JSX.Element {
     computeHotBudget(entries(), config().hot_token_cap, config().index_token_cap),
   );
 
+  const staleCount = computed(() => entries().filter((item) => Boolean(item.stale)).length);
+
   const topicTree = computed(() => buildTopicTree(entries()));
 
   const categoryCounts = computed<Record<MemoryEntry["category"], number>>(() => {
@@ -332,6 +330,7 @@ export function MemoryView(): JSX.Element {
   const hasActiveFilters = computed<boolean>(() =>
     Boolean(
       tierFilter() !== "all" ||
+        staleFilter() !== "all" ||
         pinnedOnly() ||
         categoryFilter() !== "all" ||
         topicFilter() !== null ||
@@ -496,6 +495,7 @@ export function MemoryView(): JSX.Element {
   const resetFilters = () => {
     animateLayout(160);
     tierFilter.set("all");
+    staleFilter.set("all");
     pinnedOnly.set(false);
     categoryFilter.set("all");
     topicFilter.set(null);
@@ -1063,7 +1063,7 @@ export function MemoryView(): JSX.Element {
           </Button>
         </View>
 
-        <View class="flex-row items-center gap-2 shrink-0">
+        <View class="flex-row items-center gap-1.5 shrink-0">
           <ToneSegmented
             items={viewModeSegments()}
             value={viewMode}
@@ -1088,19 +1088,6 @@ export function MemoryView(): JSX.Element {
             }}
           />
 
-          <Button
-            testID="memory-config-btn"
-            accessibilityLabel={t("memory.config.open")}
-            tooltip={<ToneTooltip label={t("memory.config.open")} placement="bottom" />}
-            style={MOTION.press}
-            class={`h-8 w-8 rounded-full border border-border items-center justify-center active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring ${
-              configOpen() ? "bg-tint-strong" : "hover:bg-tint-field"
-            }`}
-            onPress={() => configOpen.set(true)}
-          >
-            <ToneIcon name="settings" size={14} />
-          </Button>
-
           <ToneButton
             label={t("memory.gov.toggle")}
             variant="ghost"
@@ -1115,18 +1102,31 @@ export function MemoryView(): JSX.Element {
 
           <ToneButton
             label={t("memory.import.button")}
-            variant="secondary"
+            variant="ghost"
             size="sm"
             testID="memory-import-open-btn"
             onPress={() => importModalOpen.set(true)}
           />
 
           <Button
+            testID="memory-config-btn"
+            accessibilityLabel={t("memory.config.open")}
+            tooltip={<ToneTooltip label={t("memory.config.open")} placement="bottom" />}
+            style={MOTION.press}
+            class={`h-8 w-8 rounded-[8px] items-center justify-center active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring ${
+              configOpen() ? "bg-tint-strong" : "hover:bg-tint-field"
+            }`}
+            onPress={() => configOpen.set(true)}
+          >
+            <ToneIcon name="settings" size={14} />
+          </Button>
+
+          <Button
             testID="memory-search-toggle"
             accessibilityLabel={t("memory.search")}
             tooltip={<ToneTooltip label={t("memory.search")} placement="bottom" />}
             style={MOTION.press}
-            class={`h-8 w-8 rounded-full border border-border items-center justify-center active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring ${
+            class={`h-8 w-8 rounded-[8px] items-center justify-center active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring ${
               searchOpen() ? "bg-tint-strong" : "hover:bg-tint-field"
             }`}
             onPress={() => {
@@ -1186,15 +1186,44 @@ export function MemoryView(): JSX.Element {
               tierFilter.set(tier);
             }}
           />
-          <ToneSegmented
-            items={staleSegments()}
-            value={staleFilter}
-            accessibilityLabel={t("memory.stale.filterOnly")}
-            onChange={(mode) => {
+          <Button
+            selected={staleFilter() === "stale_only"}
+            testID={staleFilter() === "stale_only" ? "memory-stale-all" : "memory-stale-only"}
+            accessibilityLabel={
+              staleFilter() === "stale_only"
+                ? t("memory.stale.filterAll")
+                : t("memory.stale.filterOnly")
+            }
+            style={MOTION.press}
+            onPress={() => {
               animateLayout(160);
-              staleFilter.set(mode);
+              staleFilter.update((prev) => (prev === "stale_only" ? "all" : "stale_only"));
             }}
-          />
+            class={`h-7 px-2.5 rounded-full border flex-row items-center gap-1.5 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring ${
+              staleFilter() === "stale_only"
+                ? "border-warning/50 bg-warning/12"
+                : "border-border bg-background hover:bg-tint-field"
+            }`}
+          >
+            <Text
+              class={`text-xs ${
+                staleFilter() === "stale_only" ? "font-medium text-warning" : "text-ink-secondary"
+              }`}
+            >
+              {t("memory.stale.filterOnly")}
+            </Text>
+            <If when={staleCount() > 0}>
+              <Text
+                class={`text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded-full ${
+                  staleFilter() === "stale_only"
+                    ? "bg-warning/20 text-warning font-semibold"
+                    : "bg-tint-strong text-ink-secondary"
+                }`}
+              >
+                {String(staleCount())}
+              </Text>
+            </If>
+          </Button>
           <ToneSegmented
             items={categorySegments()}
             value={categoryFilter}

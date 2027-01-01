@@ -19,11 +19,13 @@ import {
   buildDreamBatchDecisionPayload,
   buildSuggestedMemoryDraft,
   extractMemoryCitations,
+  humanizeDreamTriggerReason,
   isBookkeepingMemoryTool,
   isImeComposingKeyEvent,
   partitionToolSteps,
   rankInlineMemoryCitations,
   shouldSubmitMemorySaveKeyEvent,
+  stripMarkdownForMemoryDraft,
   type MemoryBookkeepingStep,
 } from './memoryInlineHelpers';
 
@@ -159,6 +161,38 @@ describe('MemoryInlineSavePopover', () => {
     );
     expect(triggerHtml).toContain('沉淀为记忆');
   });
+
+  it('自动清洗预填草稿中的 Markdown 符号并以视口居中模态对话框渲染', () => {
+    expect(
+      stripMarkdownForMemoryDraft(
+        '**核心决定**：采用 `PG17` 并参考 [架构文档](fdb://space-eng/kb/arch)，保留 `snake_case_id`',
+      ),
+    ).toBe('核心决定：采用 PG17 并参考 架构文档，保留 snake_case_id');
+
+    const draft = buildSuggestedMemoryDraft({
+      spaceId: 'space-eng',
+      conversationId: 'conv-42',
+      messageId: 'msg-100',
+      content: '## 架构决定\n**统一采用** `PG17` 并参考 [设计说明](fdb://space-eng/kb/spec)',
+    });
+    expect(draft.content).toBe('架构决定\n统一采用 PG17 并参考 设计说明');
+
+    const openModalHtml = renderToStaticMarkup(
+      <MemoryInlineSavePopover
+        spaceId="space-eng"
+        conversationId="conv-42"
+        messageId="msg-100"
+        initialContent="**重要决策**：参考 [设计说明](fdb://space-eng/kb/spec) 使用 `PG17`"
+        defaultOpen={true}
+        onSave={async () => true}
+      />,
+    );
+    expect(openModalHtml).toContain('memory-inline-save-backdrop');
+    expect(openModalHtml).toContain('role="dialog"');
+    expect(openModalHtml).toContain('aria-modal="true"');
+    expect(openModalHtml).toContain('重要决策：参考 设计说明 使用 PG17');
+    expect(openModalHtml).not.toContain('**重要决策**');
+  });
 });
 
 describe('MemoryInlineDreamApprovalCard', () => {
@@ -229,14 +263,36 @@ describe('MemoryInlineDreamApprovalCard', () => {
       rejected_proposal_ids: ['prop-1', 'prop-2', 'prop-3'],
     });
 
+    expect(humanizeDreamTriggerReason('showcase_team_hitl_dream')).toBe(
+      '团队批量整理',
+    );
+    expect(humanizeDreamTriggerReason('team_batch')).toBe('团队批量整理');
+    expect(humanizeDreamTriggerReason('showcase_personal_dream')).toBe(
+      '个人静默整理',
+    );
+    expect(humanizeDreamTriggerReason('personal')).toBe('个人静默整理');
+    expect(humanizeDreamTriggerReason('idle_window')).toBe('空闲窗口整理');
+
+    const teamUuidRun: MemoryDreamRunView = {
+      ...run,
+      space_id: '8ab5ce4a-1234-4567-89ab-cdef01234567',
+      trigger_reason: 'showcase_team_hitl_dream',
+    };
     const cardHtml = renderToStaticMarkup(
-      <MemoryInlineDreamApprovalCard run={run} onDecide={async () => true} />,
+      <MemoryInlineDreamApprovalCard
+        run={teamUuidRun}
+        onDecide={async () => true}
+      />,
     );
     expect(cardHtml).toContain('memory-dream-approval-card');
     expect(cardHtml).toContain('以后每周五下午 4 点后不再合入发布分支');
     expect(cardHtml).toContain('role="checkbox"');
     expect(cardHtml).toContain('合入已选 (3/3)');
     expect(cardHtml).toContain('全部拒收');
+    expect(cardHtml).toContain('团队批量整理');
+    expect(cardHtml).not.toContain('showcase_team_hitl_dream');
+    expect(cardHtml).not.toContain('8ab5ce4a-1234-4567-89ab-cdef01234567');
+    expect(cardHtml).toContain('mem-dream-toggle-all-btn');
 
     const settledHtml = renderToStaticMarkup(
       <MemoryInlineDreamApprovalCard

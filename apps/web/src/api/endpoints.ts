@@ -23,7 +23,6 @@ import type {
   DocumentDetail,
   DocumentId,
   DocumentSummary,
-  FetchProviderModelsRequest,
   FetchProviderModelsResponse,
   FieldId,
   FolderId,
@@ -351,31 +350,69 @@ export function testProvider(
   );
 }
 
-export function fetchProviderModels(
+function normalizeFetchedModelList(raw: unknown): string[] {
+  const candidates: string[] = [];
+  const pushItem = (item: unknown) => {
+    if (typeof item === 'string') {
+      const trimmed = item.trim();
+      if (trimmed) candidates.push(trimmed);
+      return;
+    }
+    if (item && typeof item === 'object') {
+      const rec = item as Record<string, unknown>;
+      const id =
+        typeof rec.id === 'string'
+          ? rec.id
+          : typeof rec.model === 'string'
+            ? rec.model
+            : typeof rec.name === 'string'
+              ? rec.name
+              : '';
+      const trimmed = id.trim();
+      if (trimmed) candidates.push(trimmed);
+    }
+  };
+
+  if (Array.isArray(raw)) {
+    for (const entry of raw) pushItem(entry);
+  } else if (raw && typeof raw === 'object') {
+    const rec = raw as Record<string, unknown>;
+    if (Array.isArray(rec.models)) {
+      for (const entry of rec.models) pushItem(entry);
+    } else if (Array.isArray(rec.data)) {
+      for (const entry of rec.data) pushItem(entry);
+    }
+  }
+
+  return Array.from(new Set(candidates));
+}
+
+export async function fetchProviderModels(
   id: ProviderId,
   signal?: AbortSignal,
 ): Promise<FetchProviderModelsResponse> {
-  return apiFetch<FetchProviderModelsResponse>(
-    `/api/v1/providers/${encodeURIComponent(id)}/models/fetch`,
+  const raw = await apiFetch<unknown>(
+    `/api/v1/gateway/providers/${encodeURIComponent(id)}/models/fetch`,
     {
       method: 'POST',
       signal,
     },
   );
-}
-
-export function fetchDraftProviderModels(
-  body: FetchProviderModelsRequest,
-  signal?: AbortSignal,
-): Promise<FetchProviderModelsResponse> {
-  return apiFetch<FetchProviderModelsResponse>(
-    '/api/v1/providers/fetch-models',
-    {
-      method: 'POST',
-      body: JSON.stringify(body),
-      signal,
-    },
-  );
+  const rec =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : null;
+  return {
+    ok: rec && typeof rec.ok === 'boolean' ? rec.ok : true,
+    models: normalizeFetchedModelList(raw),
+    resolved_url:
+      rec && typeof rec.resolved_url === 'string' ? rec.resolved_url : null,
+    latency_ms:
+      rec && typeof rec.latency_ms === 'number' ? rec.latency_ms : null,
+    error_code:
+      rec && typeof rec.error_code === 'string' ? rec.error_code : null,
+    message: rec && typeof rec.message === 'string' ? rec.message : null,
+  };
 }
 
 export function fetchUsage(

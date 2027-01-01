@@ -237,7 +237,9 @@ pub fn local_coding_tool_specs() -> Vec<AgentToolSpec> {
                 "type": "object",
                 "properties": {
                     "command": { "type": "string", "description": "Shell command to execute" },
-                    "timeout_ms": { "type": "integer", "description": "Optional timeout in milliseconds" }
+                    "timeout_ms": { "type": "integer", "description": "Optional timeout in milliseconds" },
+                    "background": { "type": "boolean", "description": "Run immediately in background with disk-spooled output" },
+                    "background_on_timeout": { "type": "boolean", "description": "Promote long-running command to background on timeout" }
                 },
                 "required": ["command"]
             }),

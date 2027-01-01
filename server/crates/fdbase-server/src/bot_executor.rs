@@ -11,7 +11,7 @@ use fdbase_agent_zeroclaw::AgentMessage;
 use fdbase_core::CoreServices;
 use fdbase_core::gateway::{GatewayChatMessage, StreamDelta};
 use fdbase_core::prompt::{PromptBuilder, PromptNonce, sanitize_untrusted_data};
-use fdbase_ext::{McpService, MemoryHub, SkillStore, ToolRegistry};
+use fdbase_ext::{MemoryHub, SkillStore, ToolRegistry};
 use fdbase_mod_bots::{
     BotReplyContext, BotReplyExecutor, BotReplyFuture, BotSummaryContext, SyntheticBotReplyExecutor,
 };
@@ -20,18 +20,14 @@ use fdbase_mod_projects::ProjectsService;
 use fdbase_mod_tables::TablesService;
 use fdbase_proto::dto::bots::BotPluginBindingDto;
 use fdbase_proto::dto::events::SystemEvent;
-use fdbase_proto::dto::gateway::ProviderSummary;
 use fdbase_proto::dto::memory::{MemoryRecallHit, MemoryRecallRequest};
-use fdbase_proto::{OrgId, Principal, ProviderId, Role, SessionId, SpaceId, UserId};
+use fdbase_proto::{OrgId, Principal, Role, SessionId, SpaceId, UserId};
 use rand::RngCore;
 use rand::rngs::OsRng;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::bot_mcp::{
-    BotMcpCatalog, invoke_bot_mcp_tool, load_bot_mcp_catalog, resolve_provider_and_model,
-};
 use crate::bot_tools::{
     BotToolServices, BotToolTraceEntry, build_bot_tool_descriptors, execute_bot_tool,
     running_summary_for_tool,
@@ -65,7 +61,6 @@ pub struct GatewayBotReplyExecutor {
     nonce_salt: [u8; 32],
     tools: BotToolServices,
     tool_registry: Arc<OnceLock<Arc<ToolRegistry>>>,
-    mcp: Arc<OnceLock<Arc<McpService>>>,
 }
 
 impl GatewayBotReplyExecutor {
@@ -87,7 +82,6 @@ impl GatewayBotReplyExecutor {
             nonce_salt,
             tools: BotToolServices::new(kb, tables, projects),
             tool_registry: Arc::new(OnceLock::new()),
-            mcp: Arc::new(OnceLock::new()),
         }
     }
 
@@ -95,12 +89,6 @@ impl GatewayBotReplyExecutor {
     /// invoke any RBAC-authorized FDBase space plugin tools (never host shell/filesystem tools).
     pub fn attach_tool_registry(&self, registry: Arc<ToolRegistry>) {
         let _ = self.tool_registry.set(registry);
-    }
-
-    /// Attaches the PG17 [`McpService`] so bots can discover and invoke Space MCP tools
-    /// pruned by `disabled_tools_json` (ZC-22).
-    pub fn attach_mcp_service(&self, mcp: Arc<McpService>) {
-        let _ = self.mcp.set(mcp);
     }
 
     fn service_principal(org_id: OrgId, user_id: UserId) -> Principal {
@@ -295,20 +283,10 @@ impl GatewayBotReplyExecutor {
         }
     }
 
-    /// Resolves `(provider_id, effective_model_override)` preferring the bot's configured model.
-    #[must_use]
-    pub fn resolve_provider_and_model(
-        providers: &[ProviderSummary],
-        requested_model: Option<&str>,
-    ) -> Option<(ProviderId, Option<String>)> {
-        resolve_provider_and_model(providers, requested_model)
-    }
-
     async fn resolve_enabled_provider(
         core: &CoreServices,
         principal: &Principal,
-        requested_model: Option<&str>,
-    ) -> Option<(ProviderId, Option<String>)> {
+    ) -> Option<fdbase_proto::ProviderId> {
         let providers = match core.gateway.list_providers(principal).await {
             Ok(list) => list,
             Err(err) => {
@@ -320,19 +298,12 @@ impl GatewayBotReplyExecutor {
                 return None;
             }
         };
-        let resolved = Self::resolve_provider_and_model(&providers, requested_model);
-        if let (Some(req), Some((pid, None))) = (
-            requested_model.map(str::trim).filter(|m| !m.is_empty()),
-            &resolved,
-        ) {
-            tracing::info!(
-                org_id = %principal.org_id,
-                requested_model = req,
-                fallback_provider_id = %pid,
-                "bot configured model unavailable on enabled providers; falling back to org default"
-            );
-        }
-        resolved
+
+        providers
+            .iter()
+            .find(|p| p.enabled && p.is_default)
+            .or_else(|| providers.iter().find(|p| p.enabled))
+            .map(|p| p.id)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -468,21 +439,15 @@ impl GatewayBotReplyExecutor {
         completion_res.map(|turn| (turn, streamed))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    // reason: ReAct loop requires core, bot tools, optional PG17 MCP catalog, provider, and prompt context
     async fn try_react_completion(
         core: &CoreServices,
         tool_services: &BotToolServices,
-        mcp: Option<&McpService>,
-        mcp_catalog: &BotMcpCatalog,
         principal: &Principal,
         ctx: &BotReplyContext,
         mut messages: Vec<GatewayChatMessage>,
     ) -> Option<String> {
-        let (provider_id, resolved_model) =
-            Self::resolve_enabled_provider(core, principal, ctx.bot.model.as_deref()).await?;
-        let mut tool_descriptors = build_bot_tool_descriptors(&ctx.allowed_plugins);
-        tool_descriptors.extend(mcp_catalog.descriptors.iter().cloned());
+        let provider_id = Self::resolve_enabled_provider(core, principal).await?;
+        let tool_descriptors = build_bot_tool_descriptors(&ctx.allowed_plugins);
         let mut trace_entries: Vec<BotToolTraceEntry> = Vec::new();
         let mut final_text = String::new();
 
@@ -502,7 +467,7 @@ impl GatewayBotReplyExecutor {
                 &ctx.bot.slug,
                 &ctx.bot.name,
                 provider_id,
-                resolved_model.as_deref(),
+                ctx.bot.model.as_deref(),
                 ctx.reasoning_effort.as_deref(),
                 &messages,
                 active_tools,
@@ -556,47 +521,18 @@ impl GatewayBotReplyExecutor {
                     approval_id: None,
                 });
 
-                let outcome = if mcp_catalog.contains(&tc.name) {
-                    if let Some(mcp_svc) = mcp
-                        && let Some(mcp_out) = invoke_bot_mcp_tool(
-                            mcp_svc,
-                            mcp_catalog,
-                            ctx.org_id,
-                            ctx.space_id,
-                            &tc.name,
-                            &tc.arguments,
-                        )
-                        .await
-                    {
-                        mcp_out
-                    } else {
-                        execute_bot_tool(
-                            core,
-                            tool_services,
-                            principal,
-                            ctx.space_id,
-                            ctx.thread_id,
-                            &ctx.bot,
-                            &ctx.allowed_plugins,
-                            &tc.name,
-                            &tc.arguments,
-                        )
-                        .await
-                    }
-                } else {
-                    execute_bot_tool(
-                        core,
-                        tool_services,
-                        principal,
-                        ctx.space_id,
-                        ctx.thread_id,
-                        &ctx.bot,
-                        &ctx.allowed_plugins,
-                        &tc.name,
-                        &tc.arguments,
-                    )
-                    .await
-                };
+                let outcome = execute_bot_tool(
+                    core,
+                    tool_services,
+                    principal,
+                    ctx.space_id,
+                    ctx.thread_id,
+                    &ctx.bot,
+                    &ctx.allowed_plugins,
+                    &tc.name,
+                    &tc.arguments,
+                )
+                .await;
 
                 core.events.publish(SystemEvent::BotToolStep {
                     org_id: ctx.org_id,
@@ -668,17 +604,9 @@ impl BotReplyExecutor for GatewayBotReplyExecutor {
         let nonce_salt = self.nonce_salt;
         let tools = self.tools.clone();
         let tool_registry = self.tool_registry.get().cloned();
-        let mcp = self.mcp.get().cloned();
         Box::pin(async move {
             let principal = Self::service_principal(ctx.org_id, ctx.bot.created_by);
             let recalled_hits = Self::recall_space_memories(&core, &memory, &principal, &ctx).await;
-            let mcp_catalog = load_bot_mcp_catalog(
-                mcp.as_deref(),
-                ctx.org_id,
-                ctx.space_id,
-                &ctx.allowed_plugins,
-            )
-            .await;
             // ADR-0006: Freeze the `<system>` prompt nonce per `(org_id, space_id, thread_id, bot.id)`
             // and keep dynamic recalled memories out of `<system>` (attached to the user turn inside
             // nonce-fenced `<recalled_memory>`) so `<system>` stays byte-identical across turns.
@@ -715,9 +643,8 @@ impl BotReplyExecutor for GatewayBotReplyExecutor {
             let engine = resolve_bot_execution_engine(&ctx.bot.harness_engine);
             let maybe_reply = match engine {
                 BotExecutionEngine::ZeroClaw => {
-                    if let Some((provider_id, resolved_model)) =
-                        Self::resolve_enabled_provider(&core, &principal, ctx.bot.model.as_deref())
-                            .await
+                    if let Some(provider_id) =
+                        Self::resolve_enabled_provider(&core, &principal).await
                     {
                         let mut initial_messages = Vec::with_capacity(ctx.recent_history.len() + 2);
                         initial_messages.push(AgentMessage::system(system_prompt));
@@ -733,12 +660,9 @@ impl BotReplyExecutor for GatewayBotReplyExecutor {
                             &core,
                             &tools,
                             tool_registry,
-                            mcp,
-                            mcp_catalog,
                             &principal,
                             &ctx,
                             provider_id,
-                            resolved_model,
                             initial_messages,
                             skills_prompt,
                         )
@@ -759,16 +683,7 @@ impl BotReplyExecutor for GatewayBotReplyExecutor {
                         messages.push(GatewayChatMessage::text(role, msg.content.clone()));
                     }
                     messages.push(GatewayChatMessage::text("user", user_turn_prompt));
-                    Self::try_react_completion(
-                        &core,
-                        &tools,
-                        mcp.as_deref(),
-                        &mcp_catalog,
-                        &principal,
-                        &ctx,
-                        messages,
-                    )
-                    .await
+                    Self::try_react_completion(&core, &tools, &principal, &ctx, messages).await
                 }
             };
 
@@ -823,9 +738,7 @@ impl BotReplyExecutor for GatewayBotReplyExecutor {
                 GatewayChatMessage::text("user", body),
             ];
 
-            if let Some((provider_id, resolved_model)) =
-                Self::resolve_enabled_provider(&core, &principal, ctx.summarizer.model.as_deref())
-                    .await
+            if let Some(provider_id) = Self::resolve_enabled_provider(&core, &principal).await
                 && let Ok((turn, streamed)) = Self::stream_turn_with_sse(
                     &core,
                     &principal,
@@ -835,7 +748,7 @@ impl BotReplyExecutor for GatewayBotReplyExecutor {
                     &ctx.summarizer.slug,
                     &ctx.summarizer.name,
                     provider_id,
-                    resolved_model.as_deref(),
+                    ctx.summarizer.model.as_deref(),
                     ctx.reasoning_effort.as_deref(),
                     &messages,
                     &[],
@@ -1056,84 +969,5 @@ mod tests {
         assert!(rendered.contains("\"approval_id\":null"));
         assert!(rendered.contains(&format!("\"approval_id\":\"{approval_id}\"")));
         assert!(rendered.ends_with("```\n\n已完成汇总。"));
-    }
-
-    #[test]
-    fn resolve_provider_and_model_prefers_bot_model_and_falls_back_gracefully() {
-        let now = Utc::now();
-        let org_id = OrgId::new();
-        let default_provider = ProviderSummary {
-            id: ProviderId::new(),
-            org_id,
-            name: "OpenAI Default".to_string(),
-            kind: fdbase_proto::ProviderKind::OpenaiCompatible,
-            base_url: "https://api.openai.com/v1".to_string(),
-            default_model: "gpt-4o".to_string(),
-            models: vec!["gpt-4o".to_string(), "gpt-4o-mini".to_string()],
-            has_api_key: true,
-            is_default: true,
-            enabled: true,
-            extra_headers: std::collections::BTreeMap::new(),
-            model_configs: std::collections::BTreeMap::new(),
-            sort_order: 0,
-            created_at: now,
-            updated_at: now,
-        };
-        let anthropic_provider = ProviderSummary {
-            id: ProviderId::new(),
-            org_id,
-            name: "Anthropic".to_string(),
-            kind: fdbase_proto::ProviderKind::Anthropic,
-            base_url: "https://api.anthropic.com".to_string(),
-            default_model: "claude-3-7-sonnet".to_string(),
-            models: vec!["claude-3-7-sonnet".to_string()],
-            has_api_key: true,
-            is_default: false,
-            enabled: true,
-            extra_headers: std::collections::BTreeMap::new(),
-            model_configs: std::collections::BTreeMap::new(),
-            sort_order: 1,
-            created_at: now,
-            updated_at: now,
-        };
-        let disabled_provider = ProviderSummary {
-            id: ProviderId::new(),
-            org_id,
-            name: "Disabled Provider".to_string(),
-            kind: fdbase_proto::ProviderKind::OpenaiCompatible,
-            base_url: "https://disabled.example/v1".to_string(),
-            default_model: "removed-model".to_string(),
-            models: vec!["removed-model".to_string()],
-            has_api_key: true,
-            is_default: false,
-            enabled: false,
-            extra_headers: std::collections::BTreeMap::new(),
-            model_configs: std::collections::BTreeMap::new(),
-            sort_order: 2,
-            created_at: now,
-            updated_at: now,
-        };
-        let list = vec![
-            default_provider.clone(),
-            anthropic_provider.clone(),
-            disabled_provider,
-        ];
-
-        assert_eq!(
-            GatewayBotReplyExecutor::resolve_provider_and_model(&list, Some("claude-3-7-sonnet")),
-            Some((anthropic_provider.id, Some("claude-3-7-sonnet".to_string())))
-        );
-        assert_eq!(
-            GatewayBotReplyExecutor::resolve_provider_and_model(&list, Some("removed-model")),
-            Some((default_provider.id, None))
-        );
-        assert_eq!(
-            GatewayBotReplyExecutor::resolve_provider_and_model(&list, None),
-            Some((default_provider.id, None))
-        );
-        assert_eq!(
-            GatewayBotReplyExecutor::resolve_provider_and_model(&[], Some("gpt-4o")),
-            None
-        );
     }
 }

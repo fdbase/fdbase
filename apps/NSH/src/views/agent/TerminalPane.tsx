@@ -1,7 +1,9 @@
 /**
  * TerminalPane — Native GPUI `<Terminal>` wired directly to real zero-IPC `fdbase-native` PTY.
- * Auto-spawns immediately for trusted workspaces (or selected worktree cwd); renders calm inline
- * `选择目录` picker when untrusted (zero red error toast) and cleans up cleanly on unmount.
+ * - Auto-spawns immediately for trusted workspaces (or selected worktree cwd).
+ * - Supports "Send to Terminal" from code blocks (`pendingTerminalInsert`) writing into PTY
+ *   WITHOUT appending `\r` so commands are NEVER auto-executed (ZC-03).
+ * - Cleans up PTY sessions cleanly on unmount.
  */
 import { cleanup, colorScheme, effect, type JSX, signal, Text, View } from "nsh";
 import { Button, Terminal, type TerminalPalette, type TerminalRef } from "nsh/base";
@@ -12,7 +14,7 @@ import { pushToast, subscribeEdgeEvent, typographyPrefs } from "../../lib/store"
 import { resolveMonoFontFamily, resolveTerminalLineHeight } from "../../lib/typography";
 import { ToneEmpty } from "../../ui";
 import type { AgentWorkbenchStore } from "./agentState";
-import { AGENT_MOTION } from "./motionPresets";
+import { AGENT_MOTION, resolveMotionStyle } from "./motionPresets";
 
 export interface TerminalPaneProps {
   store: AgentWorkbenchStore;
@@ -46,16 +48,16 @@ const ZCODE_LIGHT_TERMINAL_PALETTE: TerminalPalette = {
   foreground: "#171717",
   ansi: [
     "#5C5C5C",
-    "#E03131",
-    "#1E8A3E",
+    "#C92A2A",
+    "#166B32",
     "#E07B00",
-    "#0B7FFF",
+    "#0066DD",
     "#9E77ED",
     "#0AA7A7",
     "#ADADAD",
-    "#888888",
-    "#E03131",
-    "#1E8A3E",
+    "#666666",
+    "#C92A2A",
+    "#166B32",
     "#E07B00",
     "#0066DD",
     "#9E77ED",
@@ -78,6 +80,7 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
   const rows = signal(24);
   let termRef: TerminalRef | null = null;
   let lastSpawnedCwd = "";
+  let lastInsertedSeq = 0;
 
   const stopOutputSub = subscribeEdgeEvent("pty.output", (ev) => {
     const sid = String(ev.payload.sessionId ?? ev.payload.session_id ?? "");
@@ -177,6 +180,19 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
   // exclusively while the terminal has keyboard focus, forwarding `\x1b` via `onData`
   // without leaking to outer drawers/sheets/dialogs, while leaving `Escape` free for
   // CommandPalette, QuickCapture, and Chat Composer whenever the terminal is unfocused.
+
+  // ZC-03: Deliver code-block "Insert to Terminal" payload without trailing `\r`
+  effect(() => {
+    const pending = props.store.pendingTerminalInsert();
+    const sid = sessionId();
+    if (!pending || !sid || pending.seq === lastInsertedSeq) return;
+    lastInsertedSeq = pending.seq;
+    const safeCmd = pending.command.replace(/[\r\n]+$/, "");
+    if (safeCmd) {
+      void nativeBridge.ptyWrite(sid, safeCmd).catch(() => undefined);
+      termRef?.focus();
+    }
+  });
   cleanup(() => {
     stopOutputSub();
     stopExitSub();
@@ -212,20 +228,20 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
           <View class="flex-row items-center gap-1.5 shrink-0">
             <Button
               testID="pty-clear-btn"
-              style={AGENT_MOTION.press}
+              style={resolveMotionStyle(AGENT_MOTION.press)}
               onPress={() => {
                 termRef?.reset();
                 termRef?.focus();
               }}
-              class="px-2 py-0.5 rounded-md bg-tint-field hover:bg-tint-strong active:scale-[0.97]"
+              class="px-2 py-0.5 rounded-sm bg-tint-field hover:bg-tint-strong active:scale-[0.97]"
             >
               <Text class="text-xs text-foreground">{t("agent.terminal.clear")}</Text>
             </Button>
             <Button
               testID="pty-spawn-btn"
-              style={AGENT_MOTION.press}
+              style={resolveMotionStyle(AGENT_MOTION.press)}
               onPress={() => void spawnSession(activeCwd() || undefined)}
-              class="px-2 py-0.5 rounded-md bg-tint-field hover:bg-tint-strong active:scale-[0.97]"
+              class="px-2 py-0.5 rounded-sm bg-tint-field hover:bg-tint-strong active:scale-[0.97]"
             >
               <Text class="text-xs text-foreground">{t("agent.terminal.restart")}</Text>
             </Button>
@@ -236,7 +252,9 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
           ref={(node) => {
             termRef = node;
           }}
-          palette={colorScheme() === "dark" ? ZCODE_DARK_TERMINAL_PALETTE : ZCODE_LIGHT_TERMINAL_PALETTE}
+          palette={
+            colorScheme() === "dark" ? ZCODE_DARK_TERMINAL_PALETTE : ZCODE_LIGHT_TERMINAL_PALETTE
+          }
           scrollback={5000}
           fontFamily={resolveMonoFontFamily(typographyPrefs().monoFamily)}
           fontSize={typographyPrefs().terminalFontSize}

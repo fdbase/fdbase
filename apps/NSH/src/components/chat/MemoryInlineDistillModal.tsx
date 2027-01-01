@@ -3,7 +3,7 @@
  * Pre-fills content, suggested `tier`/`category`/`topic_path`, and `fdb://` message URI.
  * Uses `ToneInput` for zero-misfire CJK IME (`isComposing`) protection.
  */
-import { effect, type JSX, signal, Text, View } from "nsh";
+import { type JSX, linkedSignal, signal, Text, View } from "nsh";
 import type { SelectItem } from "nsh/base";
 import { apiClient } from "../../lib/api";
 import { t } from "../../lib/i18n";
@@ -41,25 +41,27 @@ const categoryOptions = (): SelectItem[] => [
 ];
 
 export function MemoryInlineDistillModal(props: MemoryInlineDistillModalProps): JSX.Element {
-  const content = signal<string>("");
-  const category = signal<MemoryKind>("fact");
-  const tier = signal<MemoryTier>("cold_note");
-  const topicPath = signal<string>("");
-  const sourceUri = signal<string>("");
-  const saving = signal<boolean>(false);
-  const error = signal<string | null>(null);
-
-  effect(() => {
-    const s = props.suggestion;
-    if (props.open && s) {
-      content.set(s.content);
-      category.set(s.category);
-      tier.set(s.tier);
-      topicPath.set(s.topicPath);
-      sourceUri.set(s.sourceUri);
-      error.set(null);
-    }
+  const content = linkedSignal<string>(() =>
+    props.open && props.suggestion ? props.suggestion.content : "",
+  );
+  const category = linkedSignal<MemoryKind>(() =>
+    props.open && props.suggestion ? props.suggestion.category : "fact",
+  );
+  const tier = linkedSignal<MemoryTier>(() =>
+    props.open && props.suggestion ? props.suggestion.tier : "cold_note",
+  );
+  const topicPath = linkedSignal<string>(() =>
+    props.open && props.suggestion ? props.suggestion.topicPath : "",
+  );
+  const sourceUri = linkedSignal<string>(() =>
+    props.open && props.suggestion ? props.suggestion.sourceUri : "",
+  );
+  const error = linkedSignal<string | null>(() => {
+    void props.open;
+    void props.suggestion;
+    return null;
   });
+  const saving = signal<boolean>(false);
 
   const handleSave = async () => {
     const clean = content().trim();
