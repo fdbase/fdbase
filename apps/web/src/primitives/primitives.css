@@ -22,6 +22,11 @@
   opacity: 0;
 }
 
+.tone-dialog-backdrop[data-ending-style] {
+  pointer-events: none;
+  transition: opacity var(--fade);
+}
+
 .tone-dialog-popup {
   position: fixed;
   top: 50%;
@@ -45,6 +50,11 @@
 .tone-dialog-popup[data-ending-style] {
   opacity: 0;
   transform: translate(-50%, -48%) scale(0.98);
+}
+
+.tone-dialog-popup[data-ending-style] {
+  pointer-events: none;
+  transition: opacity var(--fade), transform var(--fade);
 }
 
 .tone-dialog-popup:focus-visible {
@@ -127,6 +137,11 @@
   opacity: 0;
 }
 
+.tone-sheet-backdrop[data-ending-style] {
+  pointer-events: none;
+  transition: opacity var(--fade);
+}
+
 .tone-sheet-popup {
   position: fixed;
   display: flex;
@@ -138,6 +153,11 @@
   z-index: 71;
   overflow: hidden;
   transition: opacity var(--morph), transform var(--morph);
+}
+
+.tone-sheet-popup[data-ending-style] {
+  pointer-events: none;
+  transition: opacity var(--fade), transform var(--fade);
 }
 
 .tone-sheet-popup:focus-visible {
@@ -270,6 +290,11 @@
   transform: scale(0.97);
 }
 
+.tone-menu-popup[data-ending-style] {
+  pointer-events: none;
+  transition: opacity var(--fade), transform var(--fade);
+}
+
 .tone-menu-item {
   width: 100%;
   display: flex;
@@ -322,13 +347,13 @@
   padding: var(--space-6) var(--space-10);
   background-color: var(--field);
   color: var(--text);
-  border: 1px solid var(--border);
+  border: none;
   border-radius: var(--radius-s);
   font-size: var(--text-callout);
   line-height: var(--leading-tight);
   text-align: left;
   cursor: pointer;
-  transition: background-color var(--hover), border-color var(--hover), color var(--hover);
+  transition: background-color var(--hover), color var(--hover);
 }
 
 .tone-select:hover:not([data-disabled]) {
@@ -337,7 +362,6 @@
 
 .tone-select[data-popup-open] {
   background-color: var(--field-strong);
-  border-color: var(--outline);
 }
 
 .tone-select:focus-visible {
@@ -400,6 +424,11 @@
 .tone-select-popup[data-ending-style] {
   opacity: 0;
   transform: scale(0.97);
+}
+
+.tone-select-popup[data-ending-style] {
+  pointer-events: none;
+  transition: opacity var(--fade), transform var(--fade);
 }
 
 .tone-select-list {
