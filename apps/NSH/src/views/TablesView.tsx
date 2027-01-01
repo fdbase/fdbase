@@ -101,6 +101,7 @@ import {
   recordsToCsv,
   resolveExtendedFieldKind,
   type RollupAggregateOp,
+  sanitizePartialRecordPatch,
   type SelectOptionItem,
   type SpaceMemberOption,
   toServerCompatibleFieldType,
@@ -344,6 +345,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     cells: TableRecord["cells"];
     expectedVersion?: number;
   } | null = null;
+  let drawerInitialCells: TableRecord["cells"] = {};
   let drawerInitialBody = "";
   let tableLoadSeq = 0;
   let spaceLoadSeq = 0;
@@ -1128,8 +1130,19 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     const seq = (recordPatchSeq.get(recordId) ?? 0) + 1;
     recordPatchSeq.set(recordId, seq);
 
+    // Defensively strip read-only computed (`formula`/`rollup`) keys from every PATCH payload.
+    const targetTable = tables().find((tb) => tb.id === tableId) ?? activeTable();
+    const sanitizedPayload = {
+      ...payload,
+      cells: sanitizePartialRecordPatch(
+        payload.cells,
+        targetTable?.fields ?? [],
+        tableId === activeTableId() ? fieldMetaByKey() : undefined,
+      ),
+    };
+
     try {
-      const updated = await apiClient.updateTableRecord(tableId, recordId, payload);
+      const updated = await apiClient.updateTableRecord(tableId, recordId, sanitizedPayload);
       // Ignore stale responses if a newer mutation for this record was dispatched
       if (recordPatchSeq.get(recordId) !== seq) return updated;
       if (activeTableId() === tableId) {
@@ -1234,6 +1247,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     }
     drawerRecord.set(record);
     drawerDraftCells.set({ ...record.cells });
+    drawerInitialCells = { ...record.cells };
     drawerInitialBody = record.body_markdown ?? "";
     rowEditorSession.setContent(drawerInitialBody, "markdown");
   };
@@ -1251,17 +1265,20 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     if (!tbl || !rec) return;
     const currentBody = rowEditorSession.getMarkdown();
     const bodyDirty = currentBody !== drawerInitialBody;
-    if (!pending && !bodyDirty) return;
+    const dirtyCells = pending
+      ? pending.cells
+      : sanitizePartialRecordPatch(drawerDraftCells(), tbl.fields, fieldMetaByKey(), drawerInitialCells);
+    if (Object.keys(dirtyCells).length === 0 && !bodyDirty) return;
 
     const targetTableId = pending?.tableId ?? tbl.id;
     const targetRecId = pending?.recordId ?? rec.id;
-    const nextCells = pending?.cells ?? drawerDraftCells();
     const expectedVersion = pending?.expectedVersion ?? rec.version;
 
     // Optimistically reflect body_markdown locally too
     if (bodyDirty && activeTableId() === targetTableId) {
+      const optimisticCells = { ...drawerDraftCells() };
       records.update((list) =>
-        list.map((r) => (r.id === targetRecId ? { ...r, cells: nextCells, body_markdown: currentBody } : r)),
+        list.map((r) => (r.id === targetRecId ? { ...r, cells: optimisticCells, body_markdown: currentBody } : r)),
       );
     }
 
@@ -1270,7 +1287,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
       targetTableId,
       targetRecId,
       {
-        cells: nextCells,
+        cells: dirtyCells,
         ...(bodyDirty ? { body_markdown: currentBody } : {}),
         ...(typeof expectedVersion === "number" ? { expected_version: expectedVersion } : {}),
       },
@@ -1303,10 +1320,17 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
 
     if (liveSyncTimer) clearTimeout(liveSyncTimer);
     drawerLiveSyncing.set(true);
+    const prevPendingForRec =
+      pendingLiveSync && pendingLiveSync.tableId === tbl.id && pendingLiveSync.recordId === rec.id
+        ? pendingLiveSync.cells
+        : {};
     pendingLiveSync = {
       tableId: tbl.id,
       recordId: rec.id,
-      cells: nextCells,
+      cells: {
+        ...prevPendingForRec,
+        [fieldKey]: val as TableRecord["cells"][string],
+      },
       expectedVersion: rec.version,
     };
 
@@ -1328,9 +1352,15 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
             : {}),
         },
         prevSnapshot,
-      ).finally(() => {
-        drawerLiveSyncing.set(false);
-      });
+      )
+        .then((updated) => {
+          if (updated && drawerRecord()?.id === updated.id) {
+            drawerInitialCells = { ...updated.cells };
+          }
+        })
+        .finally(() => {
+          drawerLiveSyncing.set(false);
+        });
     }, 320);
   };
 
@@ -1342,9 +1372,15 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
       clearTimeout(liveSyncTimer);
       liveSyncTimer = null;
     }
+    const pending = pendingLiveSync;
     pendingLiveSync = null;
     drawerSaving.set(true);
-    const nextCells = { ...drawerDraftCells() };
+    const dirtyCells = sanitizePartialRecordPatch(
+      { ...(pending?.cells ?? {}), ...drawerDraftCells() },
+      tbl.fields,
+      fieldMetaByKey(),
+      drawerInitialCells,
+    );
     const nextBody = rowEditorSession.getMarkdown();
 
     try {
@@ -1352,13 +1388,14 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
         tbl.id,
         rec.id,
         {
-          cells: nextCells,
+          cells: dirtyCells,
           body_markdown: nextBody,
           ...(typeof rec.version === "number" ? { expected_version: rec.version } : {}),
         },
         rec,
       );
       if (updated) {
+        drawerInitialCells = { ...updated.cells };
         drawerInitialBody = updated.body_markdown ?? nextBody;
         drawerRecord.set(null);
       }
@@ -1504,7 +1541,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
       tbl.id,
       rec.id,
       {
-        cells: nextCells,
+        cells: { [field.key]: nextVal as TableRecord["cells"][string] },
         ...(typeof rec.version === "number" ? { expected_version: rec.version } : {}),
       },
       prevSnapshot,
@@ -1627,7 +1664,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
             tbl.id,
             patch.recordId,
             {
-              cells: patch.cells,
+              cells: patch.deltaCells,
               ...(typeof prevById.get(patch.recordId)?.version === "number"
                 ? { expected_version: prevById.get(patch.recordId)!.version }
                 : {}),
@@ -1801,7 +1838,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
       tbl.id,
       rec.id,
       {
-        cells: nextCells,
+        cells: { [groupFieldKey]: nextValue },
         ...(typeof rec.version === "number" ? { expected_version: rec.version } : {}),
       },
       prevSnapshot,
@@ -1819,7 +1856,6 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
         rec.id,
         {
           cells: {
-            ...rec.cells,
             [field.key]: nextVal as TableRecord["cells"][string],
           },
           ...(typeof rec.version === "number" ? { expected_version: rec.version } : {}),
@@ -2310,7 +2346,11 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     if (!tbl || rows.length === 0) return false;
     importingRecords.set(true);
     try {
-      const res = await apiClient.bulkImportTableRecords(tbl.id, rows);
+      const metaMap = fieldMetaByKey();
+      const sanitizedRows = rows.map((row) =>
+        sanitizePartialRecordPatch(row, tbl.fields, metaMap),
+      );
+      const res = await apiClient.bulkImportTableRecords(tbl.id, sanitizedRows);
       pushToast({
         title: zh()
           ? `已成功导入 ${res.inserted} 条记录`

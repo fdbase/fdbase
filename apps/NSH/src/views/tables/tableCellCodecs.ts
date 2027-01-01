@@ -17,6 +17,7 @@ import type { RelationLinkItem } from "../workspace/workspaceData";
 import {
   type DateRangeValue,
   type ExtendedFieldMeta,
+  isReadOnlyFieldKind,
   resolveExtendedFieldKind,
   type SpaceMemberOption,
 } from "./tableFieldTypes";
@@ -478,4 +479,32 @@ export function cellValueToEditableText(
     return JSON.stringify(obj);
   }
   return String(raw);
+}
+
+/**
+ * Strips read-only computed (`formula`/`rollup`) keys from a PATCH `data` payload,
+ * and when `baselineCells` is provided emits ONLY keys whose value actually changed
+ * so backend `merge_and_validate_record` never sees untouched legacy or computed keys.
+ */
+export function sanitizePartialRecordPatch(
+  cells: Readonly<Record<string, unknown>> | undefined,
+  fields: readonly TableField[],
+  fieldMetaByKey?: Readonly<Record<string, ExtendedFieldMeta>>,
+  baselineCells?: Readonly<Record<string, unknown>>,
+): TableRecord["cells"] {
+  if (!cells) return {};
+  const computedKeys = new Set<string>();
+  for (const field of fields) {
+    const kind = resolveExtendedFieldKind(field, fieldMetaByKey?.[field.key]);
+    if (isReadOnlyFieldKind(kind)) computedKeys.add(field.key);
+  }
+  const out: TableRecord["cells"] = {};
+  for (const [key, val] of Object.entries(cells)) {
+    if (computedKeys.has(key)) continue;
+    if (baselineCells && JSON.stringify(baselineCells[key] ?? null) === JSON.stringify(val ?? null)) {
+      continue;
+    }
+    out[key] = val as TableRecord["cells"][string];
+  }
+  return out;
 }

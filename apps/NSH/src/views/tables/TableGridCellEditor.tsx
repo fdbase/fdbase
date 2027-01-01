@@ -43,6 +43,8 @@ export interface NormalizedGridCellRange {
 export interface TsvRecordPatch {
   recordId: string;
   cells: TableRecord["cells"];
+  /** Partial delta containing ONLY pasted/changed editable cells for PATCH `data`. */
+  deltaCells: TableRecord["cells"];
   changedCells: number;
 }
 
@@ -128,6 +130,7 @@ export function computeTsvPastePatches(
 
     let changedCells = 0;
     const nextCells: TableRecord["cells"] = { ...rec.cells };
+    const deltaCells: TableRecord["cells"] = {};
 
     for (let cOff = 0; cOff < rowValues.length; cOff += 1) {
       const targetCol = startCoord.col + cOff;
@@ -143,12 +146,13 @@ export function computeTsvPastePatches(
       const nextText = rawCellToEditableText(parsed);
       if (prevText !== nextText) {
         nextCells[field.key] = parsed;
+        deltaCells[field.key] = parsed;
         changedCells += 1;
       }
     }
 
     if (changedCells > 0) {
-      patches.push({ recordId: rec.id, cells: nextCells, changedCells });
+      patches.push({ recordId: rec.id, cells: nextCells, deltaCells, changedCells });
     }
   }
 

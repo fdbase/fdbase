@@ -39,6 +39,7 @@ import {
   resolveExtendedFieldIcon,
   resolveExtendedFieldKind,
   resolveMemberDisplayName,
+  sanitizePartialRecordPatch,
   serializeDateRangeValue,
   serializeMemberValue,
   serializeRelationRefs,
@@ -1005,5 +1006,148 @@ describe("Headless UI regression: pagination, zero N+1, dynamic multi_select opt
       .options_json?.options;
     expect(opts?.some((o) => o.label === "新标签" && typeof o.color === "string")).toBe(true);
     expect((recordPatchBody as unknown as { expected_version?: number })?.expected_version).toBe(7);
+    // Partial patch: ONLY changed "tags" key is sent in data, untouched "title" is omitted!
+    const patchedData = (recordPatchBody as unknown as { data?: Record<string, unknown> })?.data ?? {};
+    expect(Object.keys(patchedData)).toEqual(["tags"]);
+    expect(patchedData.tags).toEqual(["已有", "新标签"]);
+  });
+
+  test("PATCH omits computed formula/rollup & untouched keys, and body-only save sends data: {}", async () => {
+    // 1. Pure contract check for sanitizePartialRecordPatch & TSV deltaCells
+    const fieldsWithComputed: TableField[] = [
+      { id: "f1", key: "title", name: "标题", type: "text" },
+      { id: "f2", key: "legacy_col", name: "旧列", type: "select", options: ["A"] },
+      { id: "f3", key: "calc", name: "公式", type: "text", semantic_type: "formula" },
+      { id: "f4", key: "total_rel", name: "汇总", type: "text", semantic_type: "rollup" },
+    ];
+    const baseline = { title: "旧标题", legacy_col: "STALE_LEGACY", calc: 100, total_rel: 2 };
+    const draft = { title: "新标题", legacy_col: "STALE_LEGACY", calc: 200, total_rel: 2 };
+    expect(sanitizePartialRecordPatch(draft, fieldsWithComputed, undefined, baseline)).toEqual({
+      title: "新标题",
+    });
+    // Even without baseline, formula/rollup keys are strictly stripped
+    expect(
+      sanitizePartialRecordPatch({ title: "新标题", calc: 99, total_rel: 5 }, fieldsWithComputed),
+    ).toEqual({ title: "新标题" });
+
+    // 2. Headless UI check: editing a table with formula + rollup + untouched legacy column,
+    //    plus body-only Row-as-Page save sending `data: {}`
+    const recordPatchBodies: Record<string, unknown>[] = [];
+    const app = await open("../workspace/WorkspaceTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: {
+        "GET */api/v1/spaces/default/members*": jsonResp([]),
+        "GET */api/v1/tables?space_id=*": jsonResp([
+          {
+            id: "tbl-comp",
+            space_id: "default",
+            slug: "comp",
+            name: "计算表",
+            record_count: 1,
+            field_count: 4,
+            updated_at: "2027-01-01T10:00:00Z",
+          },
+        ]),
+        "GET */api/v1/tables/tbl-comp": jsonResp({
+          table: {
+            id: "tbl-comp",
+            space_id: "default",
+            slug: "comp",
+            name: "计算表",
+            record_count: 1,
+            field_count: 4,
+            updated_at: "2027-01-01T10:00:00Z",
+          },
+          fields: [
+            { id: "fc-1", key: "title", name: "标题", field_type: "text", position: 0, width_px: 200 },
+            { id: "fc-2", key: "done", name: "完成", field_type: "boolean", position: 1, width_px: 90 },
+            {
+              id: "fc-3",
+              key: "calc",
+              name: "公式列",
+              field_type: "text",
+              position: 2,
+              width_px: 120,
+              options_json: { semantic_type: "formula", expression: "1 + 1" },
+            },
+            {
+              id: "fc-4",
+              key: "rel_sum",
+              name: "汇总列",
+              field_type: "text",
+              position: 3,
+              width_px: 120,
+              options_json: { semantic_type: "rollup", relation_field: "title", agg: "count" },
+            },
+          ],
+        }),
+        "GET */api/v1/tables/tbl-comp/records*": jsonResp({
+          records: [
+            {
+              id: "rc-1",
+              table_id: "tbl-comp",
+              data: {
+                title: "带公式的记录",
+                done: false,
+                calc: 2,
+                rel_sum: 1,
+                untouched_legacy: "OLD_VAL",
+              },
+              body_markdown: "正文内容",
+              version: 3,
+              updated_at: "2027-01-01T10:00:00Z",
+            },
+          ],
+          total: 1,
+        }),
+        "PATCH */api/v1/tables/tbl-comp/records/rc-1": (req) => {
+          const parsed = JSON.parse(req.body ?? "{}") as Record<string, unknown>;
+          recordPatchBodies.push(parsed);
+          return jsonResp({
+            id: "rc-1",
+            table_id: "tbl-comp",
+            data: {
+              title: "带公式的记录",
+              done: true,
+              calc: 2,
+              rel_sum: 1,
+              untouched_legacy: "OLD_VAL",
+              ...((parsed.data as Record<string, unknown>) ?? {}),
+            },
+            body_markdown: parsed.body_markdown ?? "正文内容",
+            version: 4,
+            updated_at: "2027-01-01T10:01:00Z",
+          });
+        },
+      },
+    });
+
+    await app.press("id:harness-nav-workspace");
+    await app.waitFor("id:tables-grid-view");
+
+    // A) Single-cell inline toggle on `done` sends ONLY `{ done: true }` — zero computed or untouched keys
+    await app.press("id:tables-quick-inline-btn");
+    await app.waitFor("id:tables-inline-field-done");
+    await app.press("id:tables-inline-field-done");
+    await app.waitFor("id:tables-inline-bool-toggle");
+    await app.press("id:tables-inline-bool-toggle");
+    await app.waitFor("text:完成 已勾选 1/1");
+
+    expect(recordPatchBodies.length).toBeGreaterThanOrEqual(1);
+    const cellPatch = recordPatchBodies[0];
+    expect(cellPatch.data).toEqual({ done: true });
+    expect(cellPatch.expected_version).toBe(3);
+
+    // B) Open Row-as-Page and press Save without changing any cells -> sends `data: {}` + `body_markdown`
+    await app.press("id:tables-inline-open-sheet-btn");
+    await app.waitFor("id:tables-row-save-btn");
+    await app.press("id:tables-row-save-btn");
+
+    const bodyOnlyPatch = recordPatchBodies[recordPatchBodies.length - 1];
+    expect(bodyOnlyPatch.data).toEqual({});
+    expect(typeof bodyOnlyPatch.body_markdown).toBe("string");
+    expect(bodyOnlyPatch.expected_version).toBe(4);
   });
 });

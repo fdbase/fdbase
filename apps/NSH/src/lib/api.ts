@@ -1279,7 +1279,7 @@ export const apiClient = {
       "PATCH",
       `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}`,
       {
-        ...(body.data !== undefined || body.cells !== undefined ? { data: body.data ?? body.cells } : {}),
+        data: body.data ?? body.cells ?? {},
         ...(body.body_markdown !== undefined ? { body_markdown: body.body_markdown } : {}),
         ...(typeof body.expected_version === "number"
           ? { expected_version: body.expected_version }
