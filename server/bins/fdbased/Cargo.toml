@@ -46,3 +46,6 @@ tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+fdbase-platform = { workspace = true, features = ["test-helpers"] }

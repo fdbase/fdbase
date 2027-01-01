@@ -124,34 +124,6 @@ pub(super) fn build_gateway_http_client(allow_private: bool) -> Result<reqwest::
         })
 }
 
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)] // reason: internal HTTP streaming helper parameterized by client for SSRF isolation and unit testing
-pub(super) async fn stream_remote_provider_with_events(
-    http: &reqwest::Client,
-    provider: &ProviderSummary,
-    model: &str,
-    api_key: Option<&str>,
-    messages: &[GatewayChatMessage],
-    tools: &[ToolDescriptor],
-    reasoning_effort: Option<ReasoningEffort>,
-    cancel: CancellationToken,
-    event_tx: mpsc::Sender<StreamDelta>,
-) -> Result<RawStreamOutcome, StreamFailure> {
-    stream_remote_provider_with_policy(
-        http,
-        provider,
-        model,
-        api_key,
-        messages,
-        tools,
-        reasoning_effort,
-        RetryPolicy::default(),
-        cancel,
-        event_tx,
-    )
-    .await
-}
-
 /// Executes pre-first-byte failover across `candidates`, consulting `cooldowns` so concurrent
 /// requests skip already-cooled primary providers without hitting the network. When only a single
 /// candidate remains (or no fallback chain is configured), applies full pre-first-frame transient
@@ -807,6 +779,34 @@ pub(super) async fn stream_mock_turn_with_events(
         },
         attempts: 1,
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)] // reason: internal HTTP streaming helper parameterized by client for SSRF isolation and unit testing
+pub(super) async fn stream_remote_provider_with_events(
+    http: &reqwest::Client,
+    provider: &ProviderSummary,
+    model: &str,
+    api_key: Option<&str>,
+    messages: &[GatewayChatMessage],
+    tools: &[ToolDescriptor],
+    reasoning_effort: Option<ReasoningEffort>,
+    cancel: CancellationToken,
+    event_tx: mpsc::Sender<StreamDelta>,
+) -> Result<RawStreamOutcome, StreamFailure> {
+    stream_remote_provider_with_policy(
+        http,
+        provider,
+        model,
+        api_key,
+        messages,
+        tools,
+        reasoning_effort,
+        RetryPolicy::default(),
+        cancel,
+        event_tx,
+    )
+    .await
 }
 
 #[cfg(test)]

@@ -20,3 +20,6 @@ tokio-util.workspace = true
 tracing.workspace = true
 utoipa.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+fdbase-platform = { workspace = true, features = ["test-helpers"] }

@@ -96,20 +96,6 @@ impl ChatLlmModelProvider {
         self
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_summary_model(mut self, model: Option<String>) -> Self {
-        self.summary_model_override = model
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        self
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn with_summary_timeout(mut self, timeout: Duration) -> Self {
-        self.summary_timeout = timeout;
-        self
-    }
-
     pub(crate) fn take_last_error(&self) -> Option<AppError> {
         self.last_error.locked().take()
     }
@@ -790,6 +776,21 @@ pub(crate) fn agent_usage_to_stream_usage(usage: &AgentUsage) -> StreamUsage {
             usage.model.clone()
         },
         context_window: None,
+    }
+}
+
+#[cfg(test)]
+impl ChatLlmModelProvider {
+    pub(crate) fn with_summary_model(mut self, model: Option<String>) -> Self {
+        self.summary_model_override = model
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self
+    }
+
+    pub(crate) const fn with_summary_timeout(mut self, timeout: Duration) -> Self {
+        self.summary_timeout = timeout;
+        self
     }
 }
 

@@ -71,7 +71,7 @@ use utoipa::{Modify, OpenApi};
 use crate::routes::chat::{
     AutoTitleRequest, ChatAttachmentInput, ChatAttachmentKindDto, ChatMessageSearchHitDto,
     CompactionRecordDto, EditMessageAndResendRequest, RegenerateMessageRequest,
-    SearchMessagesResponse,
+    SearchMessagesResponse, StreamMessageRequest,
 };
 use crate::routes::ext_catalog::{ReloadExtensionsRequest, ReloadExtensionsResponse};
 use crate::routes::local::{
@@ -266,6 +266,7 @@ use crate::routes::updater::{
     // Chat extensions (Wave 2)
     ChatAttachmentKindDto,
     ChatAttachmentInput,
+    StreamMessageRequest,
     EditMessageAndResendRequest,
     RegenerateMessageRequest,
     AutoTitleRequest,

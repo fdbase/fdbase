@@ -117,7 +117,7 @@ impl From<ChatAttachmentInput> for ChatAttachment {
 }
 
 /// Backward-compatible streaming send request supporting P0-2 `attachments` and `@` `workspace_refs`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct StreamMessageRequest {
     #[serde(flatten)]
     pub base: SendMessageRequest,
@@ -596,7 +596,7 @@ pub async fn list_messages(
     tag = "Chat",
     security(("bearer_auth" = [])),
     params(("id" = ConversationId, Path, description = "Conversation ID")),
-    request_body = SendMessageRequest,
+    request_body = StreamMessageRequest,
     responses(
         (status = 200, description = "SSE stream of ChatStreamEvent payloads", content_type = "text/event-stream"),
         (status = 400, description = "Invalid message request", body = ErrorBody),

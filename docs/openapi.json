@@ -3382,7 +3382,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SendMessageRequest"
+                "$ref": "#/components/schemas/StreamMessageRequest"
               }
             }
           },
@@ -4408,6 +4408,192 @@
           },
           "401": {
             "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/gateway/providers/fetch-models": {
+      "post": {
+        "tags": [
+          "Gateway"
+        ],
+        "summary": "Fetches live upstream model IDs for an unsaved draft provider configuration (SSRF-validated).",
+        "operationId": "fetch_draft_models",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FetchProviderModelsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Fetched upstream models for draft provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FetchProviderModelsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid provider URL or headers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden or SSRF blocked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/gateway/providers/{id}/clone": {
+      "post": {
+        "tags": [
+          "Gateway"
+        ],
+        "summary": "Clones an existing LLM provider server-side, re-sealing its Vault secret under a fresh key\nwithout ever returning plaintext API keys to clients (owner/admin only).",
+        "operationId": "clone_provider",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Source provider ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProviderId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CloneProviderRequest"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Provider cloned",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderSummary"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Source provider not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/gateway/providers/{id}/models/fetch": {
+      "post": {
+        "tags": [
+          "Gateway"
+        ],
+        "summary": "Fetches live upstream model IDs for a persisted provider (SSRF-validated).",
+        "operationId": "fetch_provider_models",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Provider ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProviderId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Fetched upstream models",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FetchProviderModelsResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Provider not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -18119,6 +18305,24 @@
           }
         }
       },
+      "CloneProviderRequest": {
+        "type": "object",
+        "description": "Optional overrides when cloning an existing provider server-side with Vault secret re-sealing.",
+        "properties": {
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "CompactionRecordDto": {
         "type": "object",
         "description": "Structured long-context compaction divider & summary review payload.",
@@ -20218,6 +20422,113 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "FetchProviderModelsRequest": {
+        "type": "object",
+        "description": "Request payload to fetch upstream models for an unsaved draft provider configuration.",
+        "required": [
+          "kind",
+          "base_url"
+        ],
+        "properties": {
+          "api_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "base_url": {
+            "type": "string"
+          },
+          "extra_headers": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ProviderKind"
+          }
+        }
+      },
+      "FetchProviderModelsResponse": {
+        "type": "object",
+        "description": "Response payload returned by `POST /api/v1/gateway/providers/{id}/models/fetch` and draft fetch.",
+        "required": [
+          "ok",
+          "latency_ms",
+          "resolved_url",
+          "models"
+        ],
+        "properties": {
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latency_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FetchedModelInfo"
+            }
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "resolved_url": {
+            "type": "string"
+          }
+        }
+      },
+      "FetchedModelInfo": {
+        "type": "object",
+        "description": "Single upstream model entry returned by `/models/fetch`.",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "context_window": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "owned_by": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -26028,6 +26339,31 @@
             "type": "boolean"
           }
         }
+      },
+      "StreamMessageRequest": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SendMessageRequest"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "attachments": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ChatAttachmentInput"
+                }
+              },
+              "workspace_refs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ],
+        "description": "Backward-compatible streaming send request supporting P0-2 `attachments` and `@` `workspace_refs`."
       },
       "SummaryPageProposal": {
         "type": "object",

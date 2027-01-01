@@ -21,9 +21,10 @@ use fdbase_proto::dto::chat::{
     SendMessageRequest, TokenUsage, UpdateConversationRequest,
 };
 use fdbase_proto::dto::gateway::{
-    CreateProviderRequest, GatewayModelEntry, GatewayModelsResponse, ModelCapabilities,
-    ModelUsageBreakdown, ProviderSummary, ProviderTestResponse, UpdateProviderRequest,
-    UsageSummary,
+    CloneProviderRequest, CreateProviderRequest, FetchProviderModelsRequest,
+    FetchProviderModelsResponse, FetchedModelInfo, GatewayModelEntry, GatewayModelsResponse,
+    ModelCapabilities, ModelUsageBreakdown, ProviderProbeMode, ProviderSummary,
+    ProviderTestResponse, TestProviderRequest, UpdateProviderRequest, UsageSummary,
 };
 use fdbase_proto::dto::kb::{
     CreateDocumentRequest, CreateFolderRequest, DocumentCitation, DocumentDetail, DocumentSummary,
@@ -240,9 +241,12 @@ impl Modify for BearerSecurityAddon {
         gateway::list_models,
         gateway::list_providers,
         gateway::create_provider,
+        gateway::clone_provider,
         gateway::update_provider,
         gateway::delete_provider,
         gateway::test_provider,
+        gateway::fetch_provider_models,
+        gateway::fetch_draft_models,
         gateway::usage_summary,
         approvals::list_approvals,
         approvals::create_approval,
@@ -482,8 +486,14 @@ impl Modify for BearerSecurityAddon {
         GatewayModelsResponse,
         ProviderSummary,
         CreateProviderRequest,
+        CloneProviderRequest,
         UpdateProviderRequest,
+        ProviderProbeMode,
+        TestProviderRequest,
         ProviderTestResponse,
+        FetchProviderModelsRequest,
+        FetchedModelInfo,
+        FetchProviderModelsResponse,
         ModelUsageBreakdown,
         UsageSummary,
         // Approvals

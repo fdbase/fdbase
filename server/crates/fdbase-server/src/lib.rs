@@ -735,7 +735,16 @@ mod tests {
         assert!(doc["paths"]["/api/v1/setup/templates/bootstrap"]["post"].is_object());
         assert!(doc["paths"]["/api/v1/setup/import-local-providers"]["post"].is_object());
         assert!(doc["paths"]["/api/v1/auth/login"].is_object());
+        assert!(doc["paths"]["/api/v1/gateway/providers/{id}/clone"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/gateway/providers/{id}/models/fetch"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/gateway/providers/fetch-models"]["post"].is_object());
         assert!(doc["paths"]["/api/v1/conversations/{id}/messages/stream"].is_object());
+        assert_eq!(
+            doc["paths"]["/api/v1/conversations/{id}/messages/stream"]["post"]["requestBody"]
+                ["content"]["application/json"]["schema"]["$ref"]
+                .as_str(),
+            Some("#/components/schemas/StreamMessageRequest")
+        );
         assert!(
             doc["paths"]["/api/v1/conversations/{id}/messages/{message_id}/edit"]["post"]
                 .is_object()
@@ -768,12 +777,26 @@ mod tests {
             "LocalHarnessKind",
             "ReloadExtensionsRequest",
             "ReloadExtensionsResponse",
+            "CloneProviderRequest",
+            "FetchProviderModelsRequest",
+            "FetchProviderModelsResponse",
+            "StreamMessageRequest",
         ] {
             assert!(
                 schemas[schema_name].is_object(),
                 "missing OpenAPI schema: {schema_name}"
             );
         }
+        assert_eq!(
+            schemas["StreamMessageRequest"]["allOf"][0]["$ref"].as_str(),
+            Some("#/components/schemas/SendMessageRequest")
+        );
+        assert!(
+            schemas["StreamMessageRequest"]["allOf"][1]["properties"]["attachments"].is_object()
+        );
+        assert!(
+            schemas["StreamMessageRequest"]["allOf"][1]["properties"]["workspace_refs"].is_object()
+        );
         Ok(())
     }
 

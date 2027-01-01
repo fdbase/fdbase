@@ -45,6 +45,7 @@ utoipa.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+fdbase-platform = { workspace = true, features = ["test-helpers"] }
 jsonwebtoken.workspace = true
 reqwest.workspace = true
 tokio-tungstenite = "0.26"

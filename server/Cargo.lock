@@ -1164,6 +1164,7 @@ dependencies = [
  "aes-gcm",
  "base64 0.22.1",
  "chrono",
+ "fdbase-platform",
  "fdbase-proto",
  "flate2",
  "futures-util",

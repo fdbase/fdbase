@@ -33,8 +33,6 @@ use crate::p02::{
     should_auto_title, suggest_conversation_title, validate_and_normalize_attachments,
     workspace_refs_metadata_json,
 };
-#[cfg(test)]
-pub(crate) use crate::react::StreamDriveOutcome;
 use crate::repo::ChatRepo;
 use crate::zeroclaw::{ChatEngine, ZeroClawChatOptions};
 pub use crate::zeroclaw_adapters::{
@@ -55,8 +53,6 @@ pub mod work_capsule;
 pub use crate::domain::{
     ApprovalTrigger, ToolTraceStep, detect_approval_trigger, detect_tool_command, make_preview,
 };
-#[cfg(test)]
-pub(crate) use crate::react::drive_llm_stream;
 pub use plan_work::{
     ChatPlanVersion, MAX_PLAN_CONTENT_BYTES, MAX_PROPOSED_TASKS, PLAN_CONVERSATION_PREFIX,
     PLAN_TOOL_PROPOSE_START_WORK, PLAN_TOOL_SAVE_PLAN, PlanCommand, PlanStatus, PlanVersionLedger,
@@ -858,6 +854,9 @@ fn build_user_message_metadata(
     }
     Value::Object(map)
 }
+
+#[cfg(test)]
+pub(crate) use crate::react::{StreamDriveOutcome, drive_llm_stream};
 
 #[cfg(test)]
 mod tests {

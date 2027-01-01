@@ -595,25 +595,6 @@ pub(super) fn build_team_usage_spec(
     })
 }
 
-/// Evaluates `team_usage` RBAC gate purely for unit tests.
-#[cfg(test)]
-#[must_use]
-fn resolve_team_usage_with_role(
-    is_admin: bool,
-    widget: &CanvasWidget,
-    usage: &UsageSummary,
-    audit_count: usize,
-    conversation_count: usize,
-) -> ResolvedWidget {
-    if !is_admin {
-        return locked_team_usage_widget(widget);
-    }
-    ok_widget(
-        widget,
-        build_team_usage_spec(usage, audit_count, conversation_count),
-    )
-}
-
 /// Builds a uniform `Unavailable` resolved widget when a plugin is disabled in the space.
 #[must_use]
 pub(super) fn unavailable_widget(widget: &CanvasWidget, reason: String) -> ResolvedWidget {
@@ -649,6 +630,25 @@ fn parse_month_override(config: &Value) -> Option<(i32, u32)> {
     let raw = config.get("month").and_then(Value::as_str)?.trim();
     let date = NaiveDate::parse_from_str(&format!("{raw}-01"), "%Y-%m-%d").ok()?;
     Some((date.year(), date.month()))
+}
+
+/// Evaluates `team_usage` RBAC gate purely for unit tests.
+#[cfg(test)]
+#[must_use]
+fn resolve_team_usage_with_role(
+    is_admin: bool,
+    widget: &CanvasWidget,
+    usage: &UsageSummary,
+    audit_count: usize,
+    conversation_count: usize,
+) -> ResolvedWidget {
+    if !is_admin {
+        return locked_team_usage_widget(widget);
+    }
+    ok_widget(
+        widget,
+        build_team_usage_spec(usage, audit_count, conversation_count),
+    )
 }
 
 #[cfg(test)]

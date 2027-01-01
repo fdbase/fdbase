@@ -432,6 +432,7 @@ pub fn check_min_compatible_version(
 /// Resolves the PostgreSQL 17 test database URL from environment variables
 /// (`DATABASE_URL` and `REQUIRE_PG_TESTS`), refusing silent test skips when
 /// `REQUIRE_PG_TESTS` is set to `1` or `true`.
+#[cfg(any(test, feature = "test-helpers"))]
 #[must_use]
 pub fn resolve_test_database_url() -> Option<String> {
     resolve_test_database_url_with(
@@ -446,6 +447,7 @@ pub fn resolve_test_database_url() -> Option<String> {
 /// - Panics if `database_url` is missing/empty and `require_pg_tests` is `"1"` or `"true"`
 ///   (case-insensitive, trimmed), preventing silent PG17 test skips in CI or verification runs.
 /// - Otherwise returns `None`.
+#[cfg(any(test, feature = "test-helpers"))]
 #[must_use]
 pub fn resolve_test_database_url_with(
     database_url: Option<String>,

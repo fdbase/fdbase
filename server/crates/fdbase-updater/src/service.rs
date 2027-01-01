@@ -2,15 +2,12 @@
 
 use std::future::Future;
 use std::str::FromStr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use fdbase_platform::db::DbPool;
 use fdbase_platform::netsec::{build_safe_http_client, validate_outbound_url_with_dns};
 use fdbase_proto::dto::updater::{UpdateCheckResponse, UpdateJobSummary};
-use fdbase_proto::sync::LockExt;
 use fdbase_proto::{AppError, UpdateJobId, UpdateJobStatus, UpdateMode, UserId};
 use sqlx::Row;
 use sqlx::types::Json;
@@ -26,9 +23,6 @@ use crate::state_machine::{ApplyUpdateOutcome, UpdateProgressSnapshot, UpdateSta
 
 /// Cross-client What's New payload budget (300 KiB including inline media assets).
 pub const MAX_WHATS_NEW_BYTES: usize = 300 * 1024;
-
-/// Default desktop anti-relaunch cooldown window (2 minutes) guarding against update restart loops.
-pub const DEFAULT_RELAUNCH_COOLDOWN: Duration = Duration::from_secs(120);
 
 /// Validates that What's New release notes plus optional media payload stay within the 300 KiB cap.
 pub fn validate_whats_new_budget(notes_md: &str, media_bytes: usize) -> Result<(), AppError> {
@@ -112,76 +106,6 @@ impl Default for CutOffWaitConfig {
             poll_interval: Duration::from_secs(2),
             max_wait: Duration::from_secs(300),
         }
-    }
-}
-
-/// Single-flight upgrade lock paired with a 2-minute anti-relaunch cooldown guard.
-#[derive(Debug, Clone)]
-pub struct UpgradeRelaunchGuard {
-    in_flight: Arc<AtomicBool>,
-    cooldown: Duration,
-    last_relaunch: Arc<std::sync::Mutex<Option<Instant>>>,
-}
-
-impl UpgradeRelaunchGuard {
-    #[must_use]
-    pub fn new(cooldown: Duration) -> Self {
-        Self {
-            in_flight: Arc::new(AtomicBool::new(false)),
-            cooldown,
-            last_relaunch: Arc::new(std::sync::Mutex::new(None)),
-        }
-    }
-
-    /// Acquires single-flight permission to launch an upgrade if no upgrade is in progress and
-    /// the anti-relaunch cooldown has elapsed since the previous relaunch marker.
-    pub fn try_begin(&self, now: Instant) -> Result<UpgradeFlightPermit, AppError> {
-        {
-            let guard = self.last_relaunch.locked();
-            if let Some(prev) = *guard
-                && now.saturating_duration_since(prev) < self.cooldown
-            {
-                return Err(AppError::Conflict(
-                    "upgrade relaunch suppressed within anti-relaunch cooldown window".into(),
-                ));
-            }
-        }
-
-        if self
-            .in_flight
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return Err(AppError::Conflict(
-                "another upgrade is already in flight".into(),
-            ));
-        }
-
-        Ok(UpgradeFlightPermit {
-            in_flight: Arc::clone(&self.in_flight),
-            last_relaunch: Arc::clone(&self.last_relaunch),
-        })
-    }
-}
-
-/// RAII single-flight permit released when an upgrade attempt completes or rolls back.
-#[derive(Debug)]
-pub struct UpgradeFlightPermit {
-    in_flight: Arc<AtomicBool>,
-    last_relaunch: Arc<std::sync::Mutex<Option<Instant>>>,
-}
-
-impl UpgradeFlightPermit {
-    /// Records the relaunch timestamp before handing control to the new process.
-    pub fn mark_relaunched(&self, now: Instant) {
-        let mut guard = self.last_relaunch.locked();
-        *guard = Some(now);
-    }
-}
-
-impl Drop for UpgradeFlightPermit {
-    fn drop(&mut self) {
-        self.in_flight.store(false, Ordering::Release);
     }
 }
 
@@ -1181,8 +1105,8 @@ mod tests {
         use std::sync::atomic::AtomicUsize;
 
         let svc = UpdaterService::new("1.0.0")?;
-        let polls = Arc::new(AtomicUsize::new(0));
-        let polls_ref = Arc::clone(&polls);
+        let polls = std::sync::Arc::new(AtomicUsize::new(0));
+        let polls_ref = std::sync::Arc::clone(&polls);
 
         let decision = svc
             .wait_for_cut_off(
@@ -1191,7 +1115,7 @@ mod tests {
                     max_wait: Duration::from_millis(200),
                 },
                 move || {
-                    let n = polls_ref.fetch_add(1, Ordering::SeqCst);
+                    let n = polls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     async move {
                         if n < 2 {
                             CutOffActivitySnapshot {
@@ -1219,30 +1143,7 @@ mod tests {
                 surviving_shimmed_turns: 1,
             }
         );
-        assert!(polls.load(Ordering::SeqCst) >= 3);
-        Ok(())
-    }
-
-    #[test]
-    fn upgrade_relaunch_guard_enforces_single_flight_and_cooldown()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let guard = UpgradeRelaunchGuard::new(DEFAULT_RELAUNCH_COOLDOWN);
-        let t0 = Instant::now();
-
-        let permit = guard.try_begin(t0)?;
-        assert!(matches!(guard.try_begin(t0), Err(AppError::Conflict(_))));
-        permit.mark_relaunched(t0);
-        drop(permit);
-
-        // Within 2-minute anti-relaunch window: suppressed.
-        assert!(matches!(
-            guard.try_begin(t0 + Duration::from_secs(60)),
-            Err(AppError::Conflict(_))
-        ));
-
-        // After 2-minute cooldown elapses: allowed again.
-        let permit2 = guard.try_begin(t0 + DEFAULT_RELAUNCH_COOLDOWN)?;
-        drop(permit2);
+        assert!(polls.load(std::sync::atomic::Ordering::SeqCst) >= 3);
         Ok(())
     }
 
