@@ -1,6 +1,6 @@
 /* ==========================================================================
    P0-2 Split-Pane Layout, Rich Attachments, Edit-Resend, Compaction & Sidebar
-   Strictly theme.css tokens only: zero raw colors, off-scale values, or transition: all.
+   Strictly theme.css tokens only: zero raw colors, off-scale values, or wildcard transitions.
    ========================================================================== */
 
 .chat-canvas {
