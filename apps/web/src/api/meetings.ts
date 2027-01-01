@@ -2,15 +2,22 @@ import { apiFetch, apiFetchRaw } from './client';
 import type {
   CreateMeetingActionItemRequest,
   CreateMeetingRequest,
+  ExtractMeetingActionsRequest,
+  ExtractMeetingActionsResponse,
+  GenerateMeetingMinutesRequest,
+  GenerateMeetingMinutesResponse,
   MeetingActionItemId,
   MeetingActionItemSummary,
   MeetingDetail,
   MeetingId,
   MeetingStatus,
   MeetingSummary,
+  MeetingTranscriptSegment,
+  RenameMeetingSpeakerRequest,
   SpaceId,
   UpdateMeetingActionItemRequest,
   UpdateMeetingRequest,
+  UpsertMeetingSegmentsRequest,
 } from './types';
 
 function buildQuery(
@@ -94,10 +101,10 @@ export function uploadMeetingAudio(
   meetingId: MeetingId,
   file: File,
   signal?: AbortSignal,
-): Promise<MeetingSummary> {
+): Promise<MeetingDetail> {
   const formData = new FormData();
   formData.append('file', file);
-  return apiFetch<MeetingSummary>(
+  return apiFetch<MeetingDetail>(
     `/api/v1/meetings/${encodeURIComponent(meetingId)}/audio`,
     {
       method: 'POST',
@@ -111,16 +118,23 @@ export function getMeetingAudioUrl(meetingId: MeetingId): string {
   return `/api/v1/meetings/${encodeURIComponent(meetingId)}/audio`;
 }
 
+export async function fetchMeetingAudioBlob(
+  meetingId: MeetingId,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const res = await apiFetchRaw(getMeetingAudioUrl(meetingId), {
+    method: 'GET',
+    signal,
+  });
+  return res.blob();
+}
+
 export async function downloadMeetingAudio(
   meetingId: MeetingId,
   filename: string,
   signal?: AbortSignal,
 ): Promise<void> {
-  const res = await apiFetchRaw(getMeetingAudioUrl(meetingId), {
-    method: 'GET',
-    signal,
-  });
-  const blob = await res.blob();
+  const blob = await fetchMeetingAudioBlob(meetingId, signal);
   const objectUrl = URL.createObjectURL(blob);
   try {
     const link = document.createElement('a');
@@ -132,6 +146,79 @@ export async function downloadMeetingAudio(
   } finally {
     window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
   }
+}
+
+export function listMeetingSegments(
+  meetingId: MeetingId,
+  signal?: AbortSignal,
+): Promise<MeetingTranscriptSegment[]> {
+  return apiFetch<MeetingTranscriptSegment[]>(
+    `/api/v1/meetings/${encodeURIComponent(meetingId)}/segments`,
+    {
+      method: 'GET',
+      signal,
+    },
+  );
+}
+
+export function upsertMeetingSegments(
+  meetingId: MeetingId,
+  req: UpsertMeetingSegmentsRequest,
+  signal?: AbortSignal,
+): Promise<MeetingDetail> {
+  return apiFetch<MeetingDetail>(
+    `/api/v1/meetings/${encodeURIComponent(meetingId)}/segments`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(req),
+      signal,
+    },
+  );
+}
+
+export function renameMeetingSpeaker(
+  meetingId: MeetingId,
+  req: RenameMeetingSpeakerRequest,
+  signal?: AbortSignal,
+): Promise<MeetingDetail> {
+  return apiFetch<MeetingDetail>(
+    `/api/v1/meetings/${encodeURIComponent(meetingId)}/speakers`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(req),
+      signal,
+    },
+  );
+}
+
+export function generateMeetingMinutes(
+  meetingId: MeetingId,
+  req: GenerateMeetingMinutesRequest = {},
+  signal?: AbortSignal,
+): Promise<GenerateMeetingMinutesResponse> {
+  return apiFetch<GenerateMeetingMinutesResponse>(
+    `/api/v1/meetings/${encodeURIComponent(meetingId)}/generate-minutes`,
+    {
+      method: 'POST',
+      body: JSON.stringify(req),
+      signal,
+    },
+  );
+}
+
+export function extractMeetingActions(
+  meetingId: MeetingId,
+  req: ExtractMeetingActionsRequest = {},
+  signal?: AbortSignal,
+): Promise<ExtractMeetingActionsResponse> {
+  return apiFetch<ExtractMeetingActionsResponse>(
+    `/api/v1/meetings/${encodeURIComponent(meetingId)}/extract-actions`,
+    {
+      method: 'POST',
+      body: JSON.stringify(req),
+      signal,
+    },
+  );
 }
 
 export function createMeetingActionItem(

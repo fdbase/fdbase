@@ -102,6 +102,7 @@ export interface UseChatSessionControllerOptions {
   readonly onOpenDocument?: (documentId: DocumentId) => void;
   readonly onOpenTable?: (tableId: TableId) => void;
   readonly onNavigateSection?: (section: NavSection) => void;
+  readonly onNavigateFdbUri?: (sourceUri: string) => void;
 }
 
 /**
@@ -132,6 +133,7 @@ export function useChatSessionController({
   onJumpToApprovals,
   onOpenDocument,
   onNavigateSection,
+  onNavigateFdbUri,
 }: UseChatSessionControllerOptions) {
   const { activeSpaceId, spaces } = useAppWorkspace();
   const { refreshConversations } = useAppActions();
@@ -405,9 +407,13 @@ export function useChatSessionController({
         });
         return;
       }
+      if (onNavigateFdbUri) {
+        onNavigateFdbUri(parsed.raw);
+        return;
+      }
       void navigator.clipboard?.writeText(parsed.raw).catch(() => {});
     },
-    [conversation?.space_id],
+    [conversation?.space_id, onNavigateFdbUri],
   );
 
   const handleOpenCitation = useCallback((citation: DocumentCitation) => {

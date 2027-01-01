@@ -1,36 +1,20 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ChangeEvent,
-  type KeyboardEvent,
-} from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CheckSquare,
   Clock,
-  Download,
   FileAudio,
-  Link2,
+  ListTree,
   MapPin,
   Mic,
   Plus,
   Save,
   Search,
   Trash2,
-  Upload,
   Users,
   X,
 } from 'lucide-react';
-import type {
-  MeetingActionPriority,
-  MeetingActionStatus,
-  MeetingStatus,
-} from '../api/types';
-import {
-  useMeetings,
-  type MeetingStatusFilter,
-} from '../hooks/useMeetings';
+import type { MeetingId, MeetingStatus } from '../api/types';
+import { useMeetings } from '../hooks/useMeetings';
 import {
   ActionTooltip,
   ModalDialog,
@@ -39,50 +23,35 @@ import {
   Sheet,
 } from '../primitives';
 import { useAppActions, useAppWorkspace } from '../state/app-store';
+import { MeetingActionsPane } from './meetings/MeetingActionsPane';
+import {
+  MeetingAudioPlayer,
+  type SeekRequest,
+} from './meetings/MeetingAudioPlayer';
+import {
+  MeetingNotesPane,
+  type MeetingNotesDraft,
+} from './meetings/MeetingNotesPane';
+import { MeetingTranscriptPane } from './meetings/MeetingTranscriptPane';
+import { WebMeetingRecorder } from './meetings/WebMeetingRecorder';
+import {
+  formatClockSec,
+  formatDateTime,
+  isImeComposing,
+  MEETING_STATUS_OPTIONS,
+  splitCommaList,
+  STATUS_FILTER_TABS,
+  STATUS_LABELS,
+  statusPillClass,
+  toLocalDateTimeInput,
+} from './meetings/formatters';
 import './meetings.css';
 
-const STATUS_FILTER_TABS: Array<{
-  value: MeetingStatusFilter;
-  label: string;
-}> = [
-  { value: 'all', label: '全部' },
-  { value: 'scheduled', label: '计划中' },
-  { value: 'in_progress', label: '进行中' },
-  { value: 'completed', label: '已完成' },
-];
-
-const MEETING_STATUS_OPTIONS = [
-  { value: 'scheduled', label: '计划中' },
-  { value: 'in_progress', label: '进行中' },
-  { value: 'completed', label: '已完成' },
-  { value: 'cancelled', label: '已取消' },
-];
-
-const ACTION_STATUS_OPTIONS = [
-  { value: 'open', label: '待处理' },
-  { value: 'in_progress', label: '进行中' },
-  { value: 'done', label: '已完成' },
-  { value: 'cancelled', label: '已取消' },
-];
-
-const ACTION_PRIORITY_OPTIONS = [
-  { value: 'low', label: '低优先级' },
-  { value: 'medium', label: '中优先级' },
-  { value: 'high', label: '高优先级' },
-];
-
-const STATUS_LABELS: Record<MeetingStatus, string> = {
-  scheduled: '计划中',
-  in_progress: '进行中',
-  completed: '已完成',
-  cancelled: '已取消',
-};
-
-const PRIORITY_LABELS: Record<MeetingActionPriority, string> = {
-  low: '低',
-  medium: '中',
-  high: '高',
-};
+export interface MeetingsViewProps {
+  selectedMeetingId?: MeetingId | null;
+  onSelectMeeting?: (id: MeetingId | null) => void;
+  onNavigateFdbUri?: (uri: string) => void;
+}
 
 type DetailTab = 'notes' | 'transcript' | 'actions';
 
@@ -103,65 +72,11 @@ type MeetingDialogState =
       meetingTitle: string;
     };
 
-interface DetailDraft {
-  title: string;
-  status: MeetingStatus;
-  location: string;
-  participantsRaw: string;
-  linkedUrisRaw: string;
-  summaryMd: string;
-  notesMd: string;
-  transcriptMd: string;
-}
-
-interface NewActionDraft {
-  title: string;
-  assigneeName: string;
-  priority: MeetingActionPriority;
-  linkedUri: string;
-}
-
-function pad2(n: number): string {
-  return String(n).padStart(2, '0');
-}
-
-function toLocalDateTimeInput(d: Date): string {
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-}
-
-function formatDateTime(iso: string | null | undefined): string {
-  if (!iso) return '未设定时间';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '未设定时间';
-  return `${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes <= 0) return '0 B';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function splitCommaList(raw: string): string[] {
-  return raw
-    .split(/[,，\n]/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
-function isImeComposing(event: KeyboardEvent): boolean {
-  return event.nativeEvent.isComposing || event.keyCode === 229;
-}
-
-function statusPillClass(status: MeetingStatus): string {
-  if (status === 'in_progress') return 'meet-status-pill is-in-progress';
-  if (status === 'completed') return 'meet-status-pill is-completed';
-  if (status === 'cancelled') return 'meet-status-pill is-cancelled';
-  return 'meet-status-pill';
-}
-
-export function MeetingsView() {
+export function MeetingsView({
+  selectedMeetingId: controlledMeetingId = null,
+  onSelectMeeting,
+  onNavigateFdbUri,
+}: MeetingsViewProps) {
   const { spaces, activeSpaceId } = useAppWorkspace();
   const { setActiveSpaceId } = useAppActions();
   const {
@@ -175,6 +90,10 @@ export function MeetingsView() {
     selectedMeetingId,
     setSelectedMeetingId,
     detail,
+    lastMinutesResult,
+    clearLastMinutesResult,
+    lastExtractResult,
+    clearLastExtractResult,
     phase,
     error,
     clearError,
@@ -183,21 +102,28 @@ export function MeetingsView() {
     deleteMeeting,
     uploadAudio,
     downloadAudio,
+    upsertSegments,
+    renameSpeaker,
+    generateMinutes,
+    extractActions,
     createActionItem,
     updateActionItem,
     deleteActionItem,
-  } = useMeetings(activeSpaceId);
+  } = useMeetings(activeSpaceId, {
+    initialMeetingId: controlledMeetingId,
+    onSelectedMeetingChange: onSelectMeeting,
+  });
 
   const [dialog, setDialog] = useState<MeetingDialogState>({ kind: 'none' });
   const [detailTab, setDetailTab] = useState<DetailTab>('notes');
-  const [draft, setDraft] = useState<DetailDraft | null>(null);
-  const [newAction, setNewAction] = useState<NewActionDraft>({
-    title: '',
-    assigneeName: '',
-    priority: 'medium',
-    linkedUri: '',
-  });
-  const audioInputRef = useRef<HTMLInputElement | null>(null);
+  const [draft, setDraft] = useState<MeetingNotesDraft | null>(null);
+  const [audioTimeSec, setAudioTimeSec] = useState(0);
+  const [seekRequest, setSeekRequest] = useState<SeekRequest | null>(null);
+
+  useEffect(() => {
+    setAudioTimeSec(0);
+    setSeekRequest(null);
+  }, [selectedMeetingId]);
 
   useEffect(() => {
     if (!detail) {
@@ -267,38 +193,41 @@ export function MeetingsView() {
     });
   };
 
-  const handleAudioPicked = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file || !detail) return;
-    await uploadAudio(detail.meeting.id, file);
-  };
-
-  const handleAddActionItem = async () => {
-    if (!detail) return;
-    const title = newAction.title.trim();
-    if (!title) return;
-    await createActionItem(detail.meeting.id, {
-      title,
-      assignee_name: newAction.assigneeName.trim() || null,
-      priority: newAction.priority,
-      linked_uri: newAction.linkedUri.trim() || null,
-    });
-    setNewAction({
-      title: '',
-      assigneeName: '',
-      priority: 'medium',
-      linkedUri: '',
-    });
-  };
-
   const handleConfirmDelete = async () => {
     if (dialog.kind !== 'confirm_delete') return;
     await deleteMeeting(dialog.meetingId);
     setDialog({ kind: 'none' });
   };
 
+  const handleRecordingComplete = useCallback(
+    async (file: File) => {
+      if (!activeSpaceId) return;
+      if (selectedMeetingId) {
+        await uploadAudio(selectedMeetingId, file);
+        return;
+      }
+      const now = new Date();
+      const created = await createMeeting({
+        space_id: activeSpaceId,
+        title: `会议录音 ${formatDateTime(now.toISOString())}`,
+        status: 'in_progress',
+        started_at: now.toISOString(),
+        consent_mode: 'explicit_banner',
+      });
+      await uploadAudio(created.meeting.id, file);
+    },
+    [activeSpaceId, createMeeting, selectedMeetingId, uploadAudio],
+  );
+
+  const handleSeekToMs = useCallback((startMs: number) => {
+    setSeekRequest((prev) => ({
+      timeSec: Math.max(0, startMs / 1000),
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+  }, []);
+
   const busy = phase !== 'idle';
+  const segments = detail?.segments ?? [];
 
   return (
     <PageFrame
@@ -373,6 +302,12 @@ export function MeetingsView() {
             ) : null}
           </div>
 
+          <WebMeetingRecorder
+            disabled={!activeSpaceId || phase === 'uploading'}
+            targetMeetingTitle={detail?.meeting.title ?? null}
+            onRecordingComplete={handleRecordingComplete}
+          />
+
           <button
             type="button"
             className="meet-btn-primary"
@@ -407,9 +342,7 @@ export function MeetingsView() {
               <Mic size={20} strokeWidth={1.75} />
             </div>
             <div>
-              {phase === 'loading'
-                ? '正在加载会议列表…'
-                : '暂无会议记录'}
+              {phase === 'loading' ? '正在加载会议列表…' : '暂无会议记录'}
             </div>
           </div>
         ) : (
@@ -465,7 +398,18 @@ export function MeetingsView() {
                   {item.has_audio_blob ? (
                     <span className="meet-audio-badge">
                       <FileAudio size={12} strokeWidth={1.75} />
-                      <span>已含录音</span>
+                      <span>
+                        {item.audio_duration_ms && item.audio_duration_ms > 0
+                          ? formatClockSec(item.audio_duration_ms / 1000)
+                          : '已含录音'}
+                      </span>
+                    </span>
+                  ) : null}
+
+                  {item.segment_count && item.segment_count > 0 ? (
+                    <span className="meet-meta-item">
+                      <ListTree size={12} strokeWidth={1.75} />
+                      <span>{item.segment_count} 段转写</span>
                     </span>
                   ) : null}
                 </div>
@@ -485,7 +429,9 @@ export function MeetingsView() {
         title={detail?.meeting.title ?? '会议详情'}
         description={
           detail
-            ? formatDateTime(detail.meeting.started_at ?? detail.meeting.created_at)
+            ? formatDateTime(
+                detail.meeting.started_at ?? detail.meeting.created_at,
+              )
             : undefined
         }
         className="meet-sheet"
@@ -509,10 +455,10 @@ export function MeetingsView() {
                   type="button"
                   role="tab"
                   aria-selected={detailTab === 'transcript'}
-                  className={`meet-detail-tab${detailTab === 'transcript' ? ' is-active' : ''}`}
+                  className={`meet-detail-tab tabular-nums${detailTab === 'transcript' ? ' is-active' : ''}`}
                   onClick={() => setDetailTab('transcript')}
                 >
-                  转写原文
+                  转写{segments.length > 0 ? ` (${segments.length})` : ''}
                 </button>
                 <button
                   type="button"
@@ -555,310 +501,80 @@ export function MeetingsView() {
               </div>
             </div>
 
-            {/* Audio Attachment Panel */}
-            <div className="meet-audio-panel">
-              <div className="meet-audio-info">
-                <FileAudio size={18} strokeWidth={1.75} />
-                <div>
-                  <div className="meet-audio-name">
-                    {detail.meeting.has_audio_blob
-                      ? (detail.meeting.audio_filename ?? '会议录音附件')
-                      : '未上传录音'}
-                  </div>
-                  {detail.meeting.has_audio_blob ? (
-                    <div className="meet-audio-size tabular-nums">
-                      {formatBytes(detail.meeting.audio_size_bytes)}
-                      {detail.meeting.audio_mime_type
-                        ? ` · ${detail.meeting.audio_mime_type}`
-                        : ''}
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-
-              <div className="meet-audio-actions">
-                <input
-                  ref={audioInputRef}
-                  type="file"
-                  accept="audio/*,.mp3,.wav,.m4a,.ogg,.webm,.flac"
-                  className="meet-hidden-input"
-                  onChange={(e) => void handleAudioPicked(e)}
-                />
-                <button
-                  type="button"
-                  className="meet-btn-secondary"
-                  disabled={phase === 'uploading'}
-                  onClick={() => audioInputRef.current?.click()}
-                >
-                  <Upload size={13} strokeWidth={1.75} />
-                  <span>
-                    {phase === 'uploading'
-                      ? '上传中…'
-                      : detail.meeting.has_audio_blob
-                        ? '替换录音'
-                        : '上传录音'}
-                  </span>
-                </button>
-
-                {detail.meeting.has_audio_blob ? (
-                  <button
-                    type="button"
-                    className="meet-btn-secondary"
-                    onClick={() =>
-                      void downloadAudio(
-                        detail.meeting.id,
-                        detail.meeting.audio_filename ?? 'meeting-audio',
-                      )
-                    }
-                  >
-                    <Download size={13} strokeWidth={1.75} />
-                    <span>下载</span>
-                  </button>
-                ) : null}
-              </div>
-            </div>
+            <MeetingAudioPlayer
+              meetingId={detail.meeting.id}
+              hasAudio={detail.meeting.has_audio_blob}
+              audioFilename={detail.meeting.audio_filename}
+              audioMimeType={detail.meeting.audio_mime_type}
+              audioSizeBytes={detail.meeting.audio_size_bytes}
+              audioDurationMs={detail.meeting.audio_duration_ms}
+              audioRevision={`${detail.meeting.updated_at}:${detail.meeting.audio_size_bytes}:${detail.meeting.audio_filename ?? ''}`}
+              uploading={phase === 'uploading'}
+              currentTimeSec={audioTimeSec}
+              seekRequest={seekRequest}
+              onTimeUpdate={setAudioTimeSec}
+              onUploadFile={async (file) => {
+                await uploadAudio(detail.meeting.id, file);
+              }}
+              onDownload={() =>
+                downloadAudio(
+                  detail.meeting.id,
+                  detail.meeting.audio_filename ?? 'meeting-audio',
+                )
+              }
+            />
 
             {detailTab === 'notes' ? (
-              <div className="meet-form">
-                <label className="meet-field">
-                  <span className="meet-label">会议标题</span>
-                  <input
-                    type="text"
-                    className="meet-input"
-                    value={draft.title}
-                    onChange={(e) =>
-                      setDraft({ ...draft, title: e.target.value })
-                    }
-                  />
-                </label>
-
-                <div className="meet-form-row">
-                  <label className="meet-field">
-                    <span className="meet-label">会议状态</span>
-                    <Select
-                      ariaLabel="会议状态"
-                      value={draft.status}
-                      onChange={(val) =>
-                        setDraft({ ...draft, status: val as MeetingStatus })
-                      }
-                      options={MEETING_STATUS_OPTIONS}
-                    />
-                  </label>
-
-                  <label className="meet-field">
-                    <span className="meet-label">地点 / 会议室</span>
-                    <input
-                      type="text"
-                      className="meet-input"
-                      placeholder="例如：3F 会议室 / 线上"
-                      value={draft.location}
-                      onChange={(e) =>
-                        setDraft({ ...draft, location: e.target.value })
-                      }
-                    />
-                  </label>
-                </div>
-
-                <label className="meet-field">
-                  <span className="meet-label">参会人（逗号分隔）</span>
-                  <input
-                    type="text"
-                    className="meet-input"
-                    placeholder="张三, 李四"
-                    value={draft.participantsRaw}
-                    onChange={(e) =>
-                      setDraft({ ...draft, participantsRaw: e.target.value })
-                    }
-                  />
-                </label>
-
-                <label className="meet-field">
-                  <span className="meet-label">关联资源（fdb:// URI，逗号分隔）</span>
-                  <input
-                    type="text"
-                    className="meet-input"
-                    placeholder="fdb://kb/doc_123, fdb://tables/tbl_456"
-                    value={draft.linkedUrisRaw}
-                    onChange={(e) =>
-                      setDraft({ ...draft, linkedUrisRaw: e.target.value })
-                    }
-                  />
-                </label>
-
-                <label className="meet-field">
-                  <span className="meet-label">结构化摘要</span>
-                  <textarea
-                    className="meet-textarea"
-                    placeholder="核心结论、决议与风险摘要…"
-                    value={draft.summaryMd}
-                    onChange={(e) =>
-                      setDraft({ ...draft, summaryMd: e.target.value })
-                    }
-                  />
-                </label>
-
-                <label className="meet-field">
-                  <span className="meet-label">会议笔记 / 纪要</span>
-                  <textarea
-                    className="meet-textarea meet-textarea-lg"
-                    placeholder="Markdown 会议记录…"
-                    value={draft.notesMd}
-                    onChange={(e) =>
-                      setDraft({ ...draft, notesMd: e.target.value })
-                    }
-                  />
-                </label>
-              </div>
+              <MeetingNotesPane
+                draft={draft}
+                generatingMinutes={phase === 'generating_minutes'}
+                busy={busy}
+                lastMinutesResult={lastMinutesResult}
+                onChangeDraft={setDraft}
+                onGenerateMinutes={async (req) => {
+                  await generateMinutes(detail.meeting.id, req);
+                }}
+                onDismissMinutesResult={clearLastMinutesResult}
+                onNavigateFdbUri={onNavigateFdbUri}
+              />
             ) : detailTab === 'transcript' ? (
-              <div className="meet-form">
-                <label className="meet-field">
-                  <span className="meet-label">转写原文（Markdown / 纯文本）</span>
-                  <textarea
-                    className="meet-textarea meet-textarea-lg"
-                    placeholder="粘贴或编辑逐字转写文本…"
-                    value={draft.transcriptMd}
-                    onChange={(e) =>
-                      setDraft({ ...draft, transcriptMd: e.target.value })
-                    }
-                  />
-                </label>
-              </div>
+              <MeetingTranscriptPane
+                meetingId={detail.meeting.id}
+                segments={segments}
+                transcriptMd={draft.transcriptMd}
+                activeTimeSec={audioTimeSec}
+                busy={busy}
+                onChangeTranscriptMd={(next) =>
+                  setDraft({ ...draft, transcriptMd: next })
+                }
+                onSeekToMs={handleSeekToMs}
+                onUpsertSegments={async (req) => {
+                  await upsertSegments(detail.meeting.id, req);
+                }}
+                onRenameSpeaker={async (fromLabel, toLabel) => {
+                  await renameSpeaker(detail.meeting.id, fromLabel, toLabel);
+                }}
+              />
             ) : (
-              <div className="meet-actions-section">
-                <div className="meet-action-add">
-                  <label className="meet-field">
-                    <span className="meet-label">新增行动项</span>
-                    <input
-                      type="text"
-                      className="meet-input"
-                      placeholder="输入待办标题并按 Enter 添加…"
-                      value={newAction.title}
-                      onChange={(e) =>
-                        setNewAction({ ...newAction, title: e.target.value })
-                      }
-                      onKeyDown={(e) => {
-                        if (isImeComposing(e)) return;
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          void handleAddActionItem();
-                        }
-                      }}
-                    />
-                  </label>
-
-                  <div className="meet-form-row">
-                    <input
-                      type="text"
-                      className="meet-input"
-                      aria-label="负责人"
-                      placeholder="负责人（可选）"
-                      value={newAction.assigneeName}
-                      onChange={(e) =>
-                        setNewAction({
-                          ...newAction,
-                          assigneeName: e.target.value,
-                        })
-                      }
-                    />
-                    <Select
-                      ariaLabel="优先级"
-                      value={newAction.priority}
-                      onChange={(val) =>
-                        setNewAction({
-                          ...newAction,
-                          priority: val as MeetingActionPriority,
-                        })
-                      }
-                      options={ACTION_PRIORITY_OPTIONS}
-                    />
-                  </div>
-
-                  <div className="meet-form-row">
-                    <input
-                      type="text"
-                      className="meet-input"
-                      aria-label="关联 URI"
-                      placeholder="关联 fdb:// URI（可选）"
-                      value={newAction.linkedUri}
-                      onChange={(e) =>
-                        setNewAction({
-                          ...newAction,
-                          linkedUri: e.target.value,
-                        })
-                      }
-                    />
-                    <button
-                      type="button"
-                      className="meet-btn-primary"
-                      disabled={busy || !newAction.title.trim()}
-                      onClick={() => void handleAddActionItem()}
-                    >
-                      <Plus size={14} strokeWidth={2} />
-                      <span>添加行动项</span>
-                    </button>
-                  </div>
-                </div>
-
-                {detail.action_items.length === 0 ? (
-                  <div className="meet-empty">暂无行动项</div>
-                ) : (
-                  <div className="meet-action-list">
-                    {detail.action_items.map((act) => (
-                      <div key={act.id} className="meet-action-row">
-                        <div className="meet-action-main">
-                          <span
-                            className={`meet-action-title${act.status === 'done' ? ' is-done' : ''}`}
-                          >
-                            {act.title}
-                          </span>
-                          <div className="meet-action-meta">
-                            <span
-                              className={`meet-priority-pill${act.priority === 'high' ? ' is-high' : act.priority === 'medium' ? ' is-medium' : ''}`}
-                            >
-                              {PRIORITY_LABELS[act.priority]}
-                            </span>
-                            {act.assignee_name ? (
-                              <span>负责人：{act.assignee_name}</span>
-                            ) : null}
-                            {act.linked_uri ? (
-                              <span className="meet-meta-item">
-                                <Link2 size={11} strokeWidth={1.75} />
-                                <span>{act.linked_uri}</span>
-                              </span>
-                            ) : null}
-                          </div>
-                        </div>
-
-                        <div className="meet-action-controls">
-                          <Select
-                            ariaLabel={`流转 ${act.title} 状态`}
-                            className="meet-action-status-select"
-                            value={act.status}
-                            onChange={(val) =>
-                              void updateActionItem(detail.meeting.id, act.id, {
-                                status: val as MeetingActionStatus,
-                              })
-                            }
-                            options={ACTION_STATUS_OPTIONS}
-                          />
-                          <ActionTooltip label="删除行动项">
-                            <button
-                              type="button"
-                              className="meet-icon-btn"
-                              aria-label={`删除行动项 ${act.title}`}
-                              onClick={() =>
-                                void deleteActionItem(detail.meeting.id, act.id)
-                              }
-                            >
-                              <Trash2 size={13} strokeWidth={1.75} />
-                            </button>
-                          </ActionTooltip>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+              <MeetingActionsPane
+                actionItems={detail.action_items}
+                busy={busy}
+                extracting={phase === 'extracting_actions'}
+                lastExtractResult={lastExtractResult}
+                onDismissExtractResult={clearLastExtractResult}
+                onExtractActions={async () => {
+                  await extractActions(detail.meeting.id, { create: true });
+                }}
+                onCreateActionItem={async (req) => {
+                  await createActionItem(detail.meeting.id, req);
+                }}
+                onUpdateActionItem={async (itemId, req) => {
+                  await updateActionItem(detail.meeting.id, itemId, req);
+                }}
+                onDeleteActionItem={async (itemId) => {
+                  await deleteActionItem(detail.meeting.id, itemId);
+                }}
+              />
             )}
           </div>
         )}

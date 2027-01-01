@@ -78,6 +78,7 @@ export function LiveChatCanvas({
     onOpenDocument,
     onOpenTable,
     onNavigateSection,
+    onNavigateFdbUri,
   });
 
   const handleSubmitMessage = async () => {
