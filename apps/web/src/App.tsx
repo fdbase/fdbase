@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   ApprovalId,
+  CalendarEventId,
   ConversationId,
   DocumentId,
   MeetingId,
@@ -123,6 +124,7 @@ interface FdbUriNavigationTarget {
   conversationId?: ConversationId;
   approvalId?: ApprovalId;
   meetingId?: MeetingId;
+  calendarEventId?: CalendarEventId;
 }
 
 function hasUnsafeUriChars(value: string): boolean {
@@ -223,7 +225,16 @@ function resolveFdbUriNavigation(rawUri: string): FdbUriNavigationTarget | null 
     };
   }
   if (provider === 'calendar' || kind === 'calendar') {
-    return { spaceSegment, section: 'calendar' };
+    const isEventTarget =
+      kind === 'event' || kind === 'events' || segs.length === 3;
+    const calendarEventId = isEventTarget
+      ? (cleanId.split('/')[0] as CalendarEventId)
+      : undefined;
+    return {
+      spaceSegment,
+      section: 'calendar',
+      calendarEventId: calendarEventId || undefined,
+    };
   }
   if (provider === 'bot' || provider === 'bots' || kind === 'bot') {
     return { spaceSegment, section: 'bots' };
@@ -361,6 +372,8 @@ function WorkspaceApp() {
   );
   const [syncedMeetingSpaceId, setSyncedMeetingSpaceId] =
     useState<SpaceId | null>(null);
+  const [selectedCalendarEventId, setSelectedCalendarEventId] =
+    useState<CalendarEventId | null>(null);
 
   useEffect(() => {
     if (!initialRouteMeeting || syncedMeetingSpaceId || spaces.length === 0) {
@@ -821,6 +834,18 @@ function WorkspaceApp() {
     [fallbackSection, handleNavigateSection, isSectionEnabled],
   );
 
+  const handleOpenCalendarEvent = useCallback(
+    (eventId: CalendarEventId) => {
+      if (!isSectionEnabled('calendar')) {
+        setActiveSection(fallbackSection);
+        return;
+      }
+      setSelectedCalendarEventId(eventId);
+      handleNavigateSection('calendar');
+    },
+    [fallbackSection, handleNavigateSection, isSectionEnabled],
+  );
+
   const handleNavigateFdbUri = useCallback(
     (sourceUri: string) => {
       const target = resolveFdbUriNavigation(sourceUri);
@@ -839,6 +864,8 @@ function WorkspaceApp() {
         handleOpenTable(target.tableId);
       } else if (target.section === 'meetings' && target.meetingId) {
         handleOpenMeeting(target.meetingId);
+      } else if (target.section === 'calendar' && target.calendarEventId) {
+        handleOpenCalendarEvent(target.calendarEventId);
       } else if (target.section === 'chat' && target.conversationId) {
         handleSelectConversationWithHistory(
           target.conversationId,
@@ -854,6 +881,7 @@ function WorkspaceApp() {
     },
     [
       handleNavigateSection,
+      handleOpenCalendarEvent,
       handleOpenDocument,
       handleOpenMeeting,
       handleOpenTable,
@@ -1130,7 +1158,13 @@ function WorkspaceApp() {
                       rosterCollapsed={rosterCollapsed}
                     />
                   ) : effectiveSection === 'calendar' ? (
-                    <CalendarView />
+                    <CalendarView
+                      initialEventId={selectedCalendarEventId}
+                      onConsumeInitialEventId={() =>
+                        setSelectedCalendarEventId(null)
+                      }
+                      onNavigateFdbUri={handleNavigateFdbUri}
+                    />
                   ) : effectiveSection === 'meetings' ? (
                     <MeetingsView
                       selectedMeetingId={selectedMeetingId}
@@ -1198,6 +1232,7 @@ function WorkspaceApp() {
               }}
               onSelectDocument={handleOpenDocument}
               onSelectTable={handleOpenTable}
+              onSelectCalendarEvent={handleOpenCalendarEvent}
               onCreateConversation={(spaceId) =>
                 handleOpenNewConversation(spaceId)
               }

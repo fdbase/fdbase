@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
+    "test": "vitest run",
     "lint:css": "stylelint \"src/**/*.css\" && node tools/check-css-vars.mjs",
     "lint": "eslint . && pnpm run lint:css"
   },

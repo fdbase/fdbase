@@ -4,13 +4,17 @@ import {
   createCalendarEvent,
   deleteCalendar,
   deleteCalendarEvent,
+  ensureDefaultCalendar as ensureDefaultCalendarApi,
   exportCalendarIcs,
+  getCalendarEvent,
+  getCalendarFreeSlots,
   getFreeBusy,
   importCalendarIcs,
   listCalendarEvents,
   listCalendars,
   updateCalendar,
   updateCalendarEvent,
+  type GetFreeSlotsParams,
 } from '../api/calendar';
 import { humanizeApiError } from '../api/client';
 import type {
@@ -22,15 +26,25 @@ import type {
   CalendarSummary,
   CreateCalendarEventRequest,
   CreateCalendarRequest,
+  FreeSlotsResponse,
   ImportIcsResponse,
   SpaceId,
   UpdateCalendarEventRequest,
   UpdateCalendarRequest,
 } from '../api/types';
 import { useAppRealtime } from '../state/app-store';
+import {
+  addDaysLocal,
+  buildConflictingOccurrenceKeys,
+  startOfWeekMonday,
+  type CalendarViewMode,
+} from '../views/calendar/calendarHelpers';
 
-export type CalendarViewMode = 'month' | 'week';
+export type { CalendarViewMode };
+export { startOfWeekMonday };
+
 export type CalendarPhase =
+  | 'initial'
   | 'idle'
   | 'loading'
   | 'saving'
@@ -44,23 +58,51 @@ export interface CalendarDateRange {
   endIso: string;
 }
 
-export function startOfWeekMonday(date: Date): Date {
-  const copy = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-  const day = copy.getDay();
-  const diff = day === 0 ? -6 : 1 - day;
-  copy.setDate(copy.getDate() + diff);
-  copy.setHours(0, 0, 0, 0);
-  return copy;
-}
-
 export function computeCalendarRange(
   anchorDate: Date,
   viewMode: CalendarViewMode,
 ): CalendarDateRange {
+  if (viewMode === 'day') {
+    const start = new Date(
+      anchorDate.getFullYear(),
+      anchorDate.getMonth(),
+      anchorDate.getDate(),
+      0,
+      0,
+      0,
+      0,
+    );
+    const end = addDaysLocal(start, 1);
+    return {
+      start,
+      end,
+      startIso: start.toISOString(),
+      endIso: end.toISOString(),
+    };
+  }
+
+  if (viewMode === 'agenda') {
+    const start = new Date(
+      anchorDate.getFullYear(),
+      anchorDate.getMonth(),
+      anchorDate.getDate(),
+      0,
+      0,
+      0,
+      0,
+    );
+    const end = addDaysLocal(start, 30);
+    return {
+      start,
+      end,
+      startIso: start.toISOString(),
+      endIso: end.toISOString(),
+    };
+  }
+
   if (viewMode === 'week') {
     const start = startOfWeekMonday(anchorDate);
-    const end = new Date(start);
-    end.setDate(end.getDate() + 7);
+    const end = addDaysLocal(start, 7);
     return {
       start,
       end,
@@ -75,8 +117,7 @@ export function computeCalendarRange(
     1,
   );
   const start = startOfWeekMonday(firstOfMonth);
-  const end = new Date(start);
-  end.setDate(end.getDate() + 42);
+  const end = addDaysLocal(start, 42);
   return {
     start,
     end,
@@ -96,7 +137,8 @@ export function useCalendar(spaceId: SpaceId | null) {
   const [events, setEvents] = useState<CalendarEventSummary[]>([]);
   const [occurrences, setOccurrences] = useState<CalendarEventOccurrence[]>([]);
   const [conflicts, setConflicts] = useState<CalendarConflict[]>([]);
-  const [phase, setPhase] = useState<CalendarPhase>('idle');
+  const [truncated, setTruncated] = useState(false);
+  const [phase, setPhase] = useState<CalendarPhase>('initial');
   const [error, setError] = useState<string | null>(null);
 
   const range = useMemo(
@@ -104,9 +146,9 @@ export function useCalendar(spaceId: SpaceId | null) {
     [anchorDate, viewMode],
   );
 
-  // Reset calendar filter when space changes.
   useEffect(() => {
     setSelectedCalendarId(null);
+    setPhase(spaceId ? 'initial' : 'idle');
   }, [spaceId]);
 
   const loadData = useCallback(
@@ -116,6 +158,8 @@ export function useCalendar(spaceId: SpaceId | null) {
         setEvents([]);
         setOccurrences([]);
         setConflicts([]);
+        setTruncated(false);
+        setPhase('idle');
         return;
       }
 
@@ -148,6 +192,7 @@ export function useCalendar(spaceId: SpaceId | null) {
         setEvents(eventList);
         setOccurrences(fb.occurrences);
         setConflicts(fb.conflicts);
+        setTruncated(Boolean(fb.truncated));
       } catch (err) {
         if (signal?.aborted) return;
         setError(humanizeApiError(err));
@@ -188,8 +233,12 @@ export function useCalendar(spaceId: SpaceId | null) {
   const goPrev = useCallback(() => {
     setAnchorDate((prev) => {
       const next = new Date(prev);
-      if (viewMode === 'week') {
+      if (viewMode === 'day') {
+        next.setDate(next.getDate() - 1);
+      } else if (viewMode === 'week') {
         next.setDate(next.getDate() - 7);
+      } else if (viewMode === 'agenda') {
+        next.setDate(next.getDate() - 30);
       } else {
         next.setMonth(next.getMonth() - 1);
       }
@@ -200,14 +249,81 @@ export function useCalendar(spaceId: SpaceId | null) {
   const goNext = useCallback(() => {
     setAnchorDate((prev) => {
       const next = new Date(prev);
-      if (viewMode === 'week') {
+      if (viewMode === 'day') {
+        next.setDate(next.getDate() + 1);
+      } else if (viewMode === 'week') {
         next.setDate(next.getDate() + 7);
+      } else if (viewMode === 'agenda') {
+        next.setDate(next.getDate() + 30);
       } else {
         next.setMonth(next.getMonth() + 1);
       }
       return next;
     });
   }, [viewMode]);
+
+  const eventsById = useMemo(() => {
+    const map = new Map<CalendarEventId, CalendarEventSummary>();
+    for (const ev of events) {
+      map.set(ev.id, ev);
+    }
+    return map;
+  }, [events]);
+
+  const calendarsById = useMemo(() => {
+    const map = new Map<CalendarId, CalendarSummary>();
+    for (const cal of calendars) {
+      map.set(cal.id, cal);
+    }
+    return map;
+  }, [calendars]);
+
+  /**
+   * Resolves the full persisted `CalendarEventSummary` for an event ID.
+   * Prevents P0 data loss when editing a recurring occurrence whose master
+   * event started in a prior month and is therefore absent from the current
+   * range's `listCalendarEvents` response.
+   */
+  const resolveFullEvent = useCallback(
+    async (
+      eventId: CalendarEventId,
+      forceFetch = false,
+    ): Promise<CalendarEventSummary> => {
+      if (!forceFetch) {
+        const cached = eventsById.get(eventId);
+        if (cached) return cached;
+      }
+      return getCalendarEvent(eventId);
+    },
+    [eventsById],
+  );
+
+  const handleEnsureDefaultCalendar = useCallback(async (): Promise<CalendarSummary> => {
+    if (!spaceId) {
+      throw new Error('请先选择工作空间');
+    }
+    setPhase('saving');
+    setError(null);
+    try {
+      let ensured: CalendarSummary;
+      try {
+        ensured = await ensureDefaultCalendarApi(spaceId);
+      } catch {
+        ensured = await createCalendar({
+          space_id: spaceId,
+          name: '默认日历',
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        });
+      }
+      await loadData();
+      return ensured;
+    } catch (err) {
+      setError(humanizeApiError(err));
+      throw err;
+    } finally {
+      setPhase('idle');
+    }
+  }, [loadData, spaceId]);
 
   const handleCreateCalendar = useCallback(
     async (req: CreateCalendarRequest): Promise<CalendarSummary> => {
@@ -307,6 +423,34 @@ export function useCalendar(spaceId: SpaceId | null) {
     [loadData],
   );
 
+  const handleExcludeOccurrence = useCallback(
+    async (
+      eventId: CalendarEventId,
+      occurrenceStartsAt: string,
+    ): Promise<CalendarEventSummary> => {
+      setPhase('saving');
+      setError(null);
+      try {
+        const full = await resolveFullEvent(eventId);
+        const existing = full.exdates ?? [];
+        const nextExdates = existing.includes(occurrenceStartsAt)
+          ? existing
+          : [...existing, occurrenceStartsAt];
+        const updated = await updateCalendarEvent(eventId, {
+          exdates: nextExdates,
+        });
+        await loadData();
+        return updated;
+      } catch (err) {
+        setError(humanizeApiError(err));
+        throw err;
+      } finally {
+        setPhase('idle');
+      }
+    },
+    [loadData, resolveFullEvent],
+  );
+
   const handleDeleteEvent = useCallback(
     async (id: CalendarEventId): Promise<void> => {
       setPhase('saving');
@@ -381,6 +525,26 @@ export function useCalendar(spaceId: SpaceId | null) {
     [],
   );
 
+  const findFreeSlots = useCallback(
+    async (
+      params: Omit<GetFreeSlotsParams, 'spaceId'>,
+    ): Promise<FreeSlotsResponse> => {
+      if (!spaceId) {
+        throw new Error('请先选择工作空间');
+      }
+      return getCalendarFreeSlots({
+        ...params,
+        spaceId,
+      });
+    },
+    [spaceId],
+  );
+
+  const conflictingOccurrenceKeys = useMemo(
+    () => buildConflictingOccurrenceKeys(conflicts),
+    [conflicts],
+  );
+
   const conflictingEventIds = useMemo(() => {
     const ids = new Set<CalendarEventId>();
     for (const conflict of conflicts) {
@@ -389,14 +553,6 @@ export function useCalendar(spaceId: SpaceId | null) {
     }
     return ids;
   }, [conflicts]);
-
-  const eventsById = useMemo(() => {
-    const map = new Map<CalendarEventId, CalendarEventSummary>();
-    for (const ev of events) {
-      map.set(ev.id, ev);
-    }
-    return map;
-  }, [events]);
 
   const defaultCalendarId = useMemo<CalendarId | null>(() => {
     if (selectedCalendarId) return selectedCalendarId;
@@ -412,6 +568,7 @@ export function useCalendar(spaceId: SpaceId | null) {
     setAnchorDate,
     range,
     calendars,
+    calendarsById,
     selectedCalendarId,
     setSelectedCalendarId,
     defaultCalendarId,
@@ -419,7 +576,9 @@ export function useCalendar(spaceId: SpaceId | null) {
     eventsById,
     occurrences,
     conflicts,
+    conflictingOccurrenceKeys,
     conflictingEventIds,
+    truncated,
     phase,
     error,
     clearError: () => setError(null),
@@ -427,13 +586,17 @@ export function useCalendar(spaceId: SpaceId | null) {
     goToday,
     goPrev,
     goNext,
+    resolveFullEvent,
+    ensureDefaultCalendar: handleEnsureDefaultCalendar,
     createCalendar: handleCreateCalendar,
     updateCalendar: handleUpdateCalendar,
     deleteCalendar: handleDeleteCalendar,
     createEvent: handleCreateEvent,
     updateEvent: handleUpdateEvent,
+    excludeOccurrence: handleExcludeOccurrence,
     deleteEvent: handleDeleteEvent,
     importIcs: handleImportIcs,
     exportIcs: handleExportIcs,
+    findFreeSlots,
   };
 }

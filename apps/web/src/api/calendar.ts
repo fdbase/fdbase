@@ -7,6 +7,7 @@ import type {
   CreateCalendarEventRequest,
   CreateCalendarRequest,
   FreeBusyResponse,
+  FreeSlotsResponse,
   ImportIcsRequest,
   ImportIcsResponse,
   SpaceId,
@@ -15,12 +16,12 @@ import type {
 } from './types';
 
 function buildQuery(
-  params: Record<string, string | undefined | null>,
+  params: Record<string, string | number | undefined | null>,
 ): string {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined && value !== null && value !== '') {
-      search.set(key, value);
+      search.set(key, String(value));
     }
   }
   const qs = search.toString();
@@ -34,6 +35,17 @@ export function listCalendars(
   const qs = buildQuery({ space_id: spaceId });
   return apiFetch<CalendarSummary[]>(`/api/v1/calendar/calendars${qs}`, {
     method: 'GET',
+    signal,
+  });
+}
+
+export function ensureDefaultCalendar(
+  spaceId: SpaceId,
+  signal?: AbortSignal,
+): Promise<CalendarSummary> {
+  return apiFetch<CalendarSummary>('/api/v1/calendar/calendars/ensure-default', {
+    method: 'POST',
+    body: JSON.stringify({ space_id: spaceId }),
     signal,
   });
 }
@@ -100,6 +112,19 @@ export function listCalendarEvents(
   });
 }
 
+export function getCalendarEvent(
+  id: CalendarEventId,
+  signal?: AbortSignal,
+): Promise<CalendarEventSummary> {
+  return apiFetch<CalendarEventSummary>(
+    `/api/v1/calendar/events/${encodeURIComponent(id)}`,
+    {
+      method: 'GET',
+      signal,
+    },
+  );
+}
+
 export interface GetFreeBusyParams {
   spaceId: SpaceId;
   start: string;
@@ -118,6 +143,39 @@ export function getFreeBusy(
     calendar_id: params.calendarId,
   });
   return apiFetch<FreeBusyResponse>(`/api/v1/calendar/freebusy${qs}`, {
+    method: 'GET',
+    signal,
+  });
+}
+
+export interface GetFreeSlotsParams {
+  spaceId: SpaceId;
+  start: string;
+  end: string;
+  durationMinutes?: number;
+  calendarId?: CalendarId;
+  timezone?: string;
+  workStartHour?: number;
+  workEndHour?: number;
+  maxResults?: number;
+}
+
+export function getCalendarFreeSlots(
+  params: GetFreeSlotsParams,
+  signal?: AbortSignal,
+): Promise<FreeSlotsResponse> {
+  const qs = buildQuery({
+    space_id: params.spaceId,
+    start: params.start,
+    end: params.end,
+    duration_minutes: params.durationMinutes ?? 30,
+    calendar_id: params.calendarId,
+    timezone: params.timezone,
+    work_start_hour: params.workStartHour,
+    work_end_hour: params.workEndHour,
+    max_results: params.maxResults,
+  });
+  return apiFetch<FreeSlotsResponse>(`/api/v1/calendar/free-slots${qs}`, {
     method: 'GET',
     signal,
   });

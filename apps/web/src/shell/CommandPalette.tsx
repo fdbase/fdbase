@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import { globalSearch } from '../api/endpoints';
 import type {
+  CalendarEventId,
   ConversationId,
   ConversationSummary,
   DocumentId,
@@ -66,6 +67,7 @@ export interface CommandPaletteProps {
   onSelectSpace?: (space: SpaceSummary) => void;
   onSelectDocument?: (documentId: DocumentId) => void;
   onSelectTable?: (tableId: TableId) => void;
+  onSelectCalendarEvent?: (eventId: CalendarEventId) => void;
   onCreateConversation?: (spaceId?: SpaceId) => void;
   onNavigate?: (section: NavSection) => void;
   onToggleTheme?: () => void;
@@ -82,6 +84,7 @@ interface PaletteEntry {
     | 'conversations'
     | 'documents'
     | 'tables'
+    | 'calendar'
     | 'spaces';
   title: string;
   subtitle?: string;
@@ -99,17 +102,27 @@ const GROUP_LABELS: Record<PaletteEntry['group'], string> = {
   conversations: '对话',
   documents: '知识工作区',
   tables: '多维表格',
+  calendar: '日程日历',
   spaces: '空间',
 };
 
 function classifySearchHit(
   hit: GlobalSearchHit,
-): 'conversations' | 'documents' | 'tables' {
+): 'conversations' | 'documents' | 'tables' | 'calendar' {
   if (hit.kind === 'conversation' || hit.module_id === 'chat') {
     return 'conversations';
   }
   if (hit.kind === 'table' || hit.module_id === 'tables') {
     return 'tables';
+  }
+  if (
+    hit.kind === 'calendar_event' ||
+    hit.kind === 'event' ||
+    hit.module_id === 'calendar' ||
+    hit.module_id === 'core.calendar' ||
+    hit.uri.includes('/calendar/')
+  ) {
+    return 'calendar';
   }
   return 'documents';
 }
@@ -122,6 +135,7 @@ export function CommandPalette({
   onSelectSpace,
   onSelectDocument,
   onSelectTable,
+  onSelectCalendarEvent,
   onCreateConversation,
   onNavigate,
   onToggleTheme,
@@ -576,6 +590,19 @@ export function CommandPalette({
               onNavigate?.('tables');
             },
           });
+        } else if (group === 'calendar') {
+          result.push({
+            id: `hit-cal-${hit.id}`,
+            group: 'calendar',
+            title: hit.title,
+            subtitle,
+            uriBadge: hit.uri,
+            icon: <CalendarDays size={15} strokeWidth={1.75} />,
+            onSelect: () => {
+              onSelectCalendarEvent?.(hit.id as CalendarEventId);
+              onNavigate?.('calendar');
+            },
+          });
         } else {
           result.push({
             id: `hit-doc-${hit.id}`,
@@ -647,6 +674,7 @@ export function CommandPalette({
     onSelectConversation,
     onSelectConversationId,
     onSelectDocument,
+    onSelectCalendarEvent,
     onSelectSpace,
     onSelectTable,
     onToggleTheme,
@@ -726,8 +754,24 @@ export function CommandPalette({
   // Group entries in display order while preserving flat index for keyboard nav.
   const groupedSections = useMemo(() => {
     const order: PaletteEntry['group'][] = effectiveQuery.trim()
-      ? ['conversations', 'documents', 'tables', 'plugins', 'actions', 'spaces']
-      : ['actions', 'plugins', 'conversations', 'documents', 'tables', 'spaces'];
+      ? [
+          'conversations',
+          'documents',
+          'tables',
+          'calendar',
+          'plugins',
+          'actions',
+          'spaces',
+        ]
+      : [
+          'actions',
+          'plugins',
+          'conversations',
+          'documents',
+          'tables',
+          'calendar',
+          'spaces',
+        ];
     const sections: Array<{
       group: PaletteEntry['group'];
       label: string;

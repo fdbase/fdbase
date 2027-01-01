@@ -1344,6 +1344,7 @@ export interface UpdateSkillRequest {
 export type CalendarId = string;
 export type CalendarEventId = string;
 export type CalendarEventStatus = 'confirmed' | 'tentative' | 'cancelled';
+export type CalendarEventTransparency = 'opaque' | 'transparent';
 
 export interface CalendarSummary {
   id: CalendarId;
@@ -1367,6 +1368,10 @@ export interface CreateCalendarRequest {
   timezone?: string | null;
 }
 
+export interface EnsureDefaultCalendarRequest {
+  space_id: SpaceId;
+}
+
 export interface UpdateCalendarRequest {
   name?: string | null;
   description?: string | null;
@@ -1388,6 +1393,8 @@ export interface CalendarEventSummary {
   timezone: string;
   rrule?: string | null;
   status: CalendarEventStatus;
+  transparency?: CalendarEventTransparency;
+  exdates?: string[];
   attendees: string[];
   linked_uris: string[];
   external_uid?: string | null;
@@ -1406,6 +1413,7 @@ export interface CalendarEventOccurrence {
   ends_at: string;
   all_day: boolean;
   status: CalendarEventStatus;
+  transparency?: CalendarEventTransparency;
   is_recurring: boolean;
   rrule?: string | null;
 }
@@ -1421,11 +1429,14 @@ export interface CreateCalendarEventRequest {
   timezone?: string | null;
   rrule?: string | null;
   status?: CalendarEventStatus | null;
+  transparency?: CalendarEventTransparency | null;
+  exdates?: string[] | null;
   attendees?: string[] | null;
   linked_uris?: string[] | null;
 }
 
 export interface UpdateCalendarEventRequest {
+  calendar_id?: CalendarId | null;
   title?: string | null;
   description?: string | null;
   location?: string | null;
@@ -1435,6 +1446,8 @@ export interface UpdateCalendarEventRequest {
   timezone?: string | null;
   rrule?: string | null;
   status?: CalendarEventStatus | null;
+  transparency?: CalendarEventTransparency | null;
+  exdates?: string[] | null;
   attendees?: string[] | null;
   linked_uris?: string[] | null;
 }
@@ -1452,6 +1465,19 @@ export interface FreeBusyResponse {
   range_end: string;
   occurrences: CalendarEventOccurrence[];
   conflicts: CalendarConflict[];
+  truncated?: boolean;
+}
+
+export interface CalendarFreeSlot {
+  starts_at: string;
+  ends_at: string;
+}
+
+export interface FreeSlotsResponse {
+  space_id: SpaceId;
+  timezone: string;
+  duration_minutes: number;
+  slots: CalendarFreeSlot[];
 }
 
 export interface ImportIcsRequest {
