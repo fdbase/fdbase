@@ -26,12 +26,11 @@ import {
   ToneBadge,
   ToneButton,
   ToneCopyButton,
-  ToneDialog,
   ToneEmpty,
   ToneIcon,
-  ToneInput,
   ToneSwitch,
 } from "../../ui";
+import { ProviderCloneDeleteDialogs } from "./ProviderCloneDeleteDialogs";
 import { ProviderEditorForm } from "./FallbackChainSubpane";
 import {
   LocalImportDryRunDialog,
@@ -46,8 +45,17 @@ import {
 import { ModelRolesCard } from "./ProviderUsageSubpane";
 import { settingsHighlightAnchor } from "./settingsSearchIndex";
 
+export interface ProvidersPaneActions {
+  openAdd: () => void;
+  reload: () => void;
+}
+
 export interface ProvidersSettingsPaneProps {
   readOnly?: boolean;
+  embedded?: boolean;
+  hideModelRoles?: boolean;
+  onRegisterActions?: (actions: ProvidersPaneActions | null) => void;
+  onProvidersChanged?: (providers: ProviderSummary[]) => void;
 }
 
 const MODEL_ROLES: readonly ModelRoleKind[] = ["default", "title", "compact", "subagent"];
@@ -113,11 +121,18 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
       );
       providers.set(sorted);
       if (sys) roleAssignments.set({ ...(sys.model_roles ?? {}) });
+      return sorted;
     } catch (err) {
       if (!ctrl.signal.aborted) loadError.set(err instanceof Error ? err.message : String(err));
+      return null;
     } finally {
       if (!ctrl.signal.aborted) loading.set(false);
     }
+  };
+
+  const reloadAndNotify = async () => {
+    const sorted = await loadAll();
+    if (sorted) props?.onProvidersChanged?.(sorted);
   };
 
   // ZC-30: Switching activeServerId immediately invalidates unsaved drafts & reloads cleanly
@@ -133,6 +148,18 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
     void loadAll();
   });
 
+  props?.onRegisterActions?.({
+    openAdd: () => {
+      editingProvider.set(null);
+      animateLayout(180);
+      formOpen.set(true);
+    },
+    reload: () => {
+      void loadAll();
+    },
+  });
+  cleanup(() => props?.onRegisterActions?.(null));
+
   const kindLabel = (kind: ProviderKind): string =>
     t(`settings.providers.kind.${kind}` as MessageKey);
 
@@ -140,7 +167,9 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
     if (isReadOnly()) return;
     try {
       const updated = await apiClient.updateProvider(prov.id, { enabled });
-      providers.update((list) => list.map((p) => (p.id === prov.id ? updated : p)));
+      const nextList = providers().map((p) => (p.id === prov.id ? updated : p));
+      providers.set(nextList);
+      props?.onProvidersChanged?.(nextList);
       triggerDataRefresh();
     } catch (err) {
       pushToast({
@@ -236,7 +265,7 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
         severity: "success",
       });
       cloneTarget.set(null);
-      await loadAll();
+      await reloadAndNotify();
       triggerDataRefresh();
     } catch (err) {
       pushToast({
@@ -257,7 +286,7 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
       await apiClient.deleteProvider(target.id);
       pushToast({ title: t("settings.providers.deletedToast", { name: target.name }), severity: "neutral" });
       deleteTarget.set(null);
-      await loadAll();
+      await reloadAndNotify();
       triggerDataRefresh();
     } catch (err) {
       pushToast({
@@ -309,9 +338,11 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
 
   return (
     <View testID="providers-settings-pane" class="gap-5">
-      {/* Header Row */}
+      {/* Header / Utility Toolbar Row */}
       <View class="flex-row items-center justify-between gap-3 flex-wrap">
-        <Text class="text-2xl font-semibold text-foreground">{t("settings.providers.title")}</Text>
+        <If when={!props?.embedded}>
+          <Text class="text-2xl font-semibold text-foreground">{t("settings.providers.title")}</Text>
+        </If>
         <View class="flex-row items-center gap-1.5 flex-wrap">
           <ToneButton
             variant="ghost"
@@ -345,17 +376,19 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
               testID="providers-import-template-btn"
               onPress={() => templateDialogOpen.set(true)}
             />
-            <ToneButton
-              variant="primary"
-              size="sm"
-              label={t("settings.providers.add")}
-              testID="providers-add-btn"
-              onPress={() => {
-                editingProvider.set(null);
-                animateLayout(180);
-                formOpen.set(true);
-              }}
-            />
+            <If when={!props?.embedded}>
+              <ToneButton
+                variant="primary"
+                size="sm"
+                label={t("settings.providers.add")}
+                testID="providers-add-btn"
+                onPress={() => {
+                  editingProvider.set(null);
+                  animateLayout(180);
+                  formOpen.set(true);
+                }}
+              />
+            </If>
           </If>
         </View>
       </View>
@@ -375,7 +408,7 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
             formOpen.set(false);
             editingProvider.set(null);
           }}
-          onSaved={loadAll}
+          onSaved={reloadAndNotify}
           onEditModelOverride={(modelId, initial, onApply) =>
             overrideSession.set({ modelId, initial, onApply })
           }
@@ -406,7 +439,7 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
         <View
           style={G2}
           testID="providers-list"
-          class={`rounded-[16px] bg-surface overflow-hidden ${settingsHighlightAnchor() === "providers-list" ? "outline-2 outline-ring" : ""}`}
+          class={`rounded-[12px] bg-surface overflow-hidden ${settingsHighlightAnchor() === "providers-list" ? "outline-2 outline-ring" : ""}`}
         >
           <Each of={providers()} key={(p) => p.id}>
             {(prov, idx) => {
@@ -535,12 +568,14 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
       </If>
 
       {/* Role-Based Model Assignments (`ZC-22`) */}
-      <ModelRolesCard
-        providers={providers()}
-        assignments={roleAssignments()}
-        readOnly={isReadOnly()}
-        onChange={(next) => roleAssignments.set(next)}
-      />
+      <If when={!props?.hideModelRoles}>
+        <ModelRolesCard
+          providers={providers()}
+          assignments={roleAssignments()}
+          readOnly={isReadOnly()}
+          onChange={(next) => roleAssignments.set(next)}
+        />
+      </If>
 
       {/* Dialogs */}
       <ModelOverrideDialog
@@ -555,65 +590,19 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
         }}
       />
 
-      <ToneDialog
-        open={Boolean(cloneTarget())}
-        title={t("settings.providers.cloneTitle")}
-        description={t("settings.providers.cloneDesc", { name: cloneTarget()?.name ?? "" })}
-        testID="provider-clone-dialog"
-        onClose={() => cloneTarget.set(null)}
-        footer={
-          <>
-            <ToneButton variant="ghost" size="sm" label={t("common.cancel")} onPress={() => cloneTarget.set(null)} />
-            <ToneButton
-              variant="primary"
-              size="sm"
-              label={t("settings.providers.clone")}
-              busy={cloning()}
-              testID="provider-clone-confirm-btn"
-              onPress={() => void handleConfirmClone()}
-            />
-          </>
-        }
-      >
-        <ToneInput
-          label={t("settings.providers.nameLabel")}
-          value={cloneName()}
-          testID="provider-clone-name-input"
-          onChange={(v) => cloneName.set(v)}
-        />
-      </ToneDialog>
-
-      <ToneDialog
-        open={Boolean(deleteTarget())}
-        role="alertdialog"
-        title={t("settings.providers.deleteTitle")}
-        description={t("settings.providers.deleteDesc", { name: deleteTarget()?.name ?? "" })}
-        testID="provider-delete-dialog"
-        onClose={() => deleteTarget.set(null)}
-        footer={
-          <>
-            <ToneButton variant="ghost" size="sm" label={t("common.cancel")} onPress={() => deleteTarget.set(null)} />
-            <ToneButton
-              variant="danger"
-              size="sm"
-              label={t("settings.providers.confirmDelete")}
-              busy={deleting()}
-              testID="provider-delete-confirm-btn"
-              onPress={() => void handleConfirmDelete()}
-            />
-          </>
-        }
-      >
-        <If when={Boolean(deleteTarget() && referencedRolesForProvider(deleteTarget()!.id).length > 0)}>
-          <View style={G2} class="rounded-[10px] bg-warning/15 px-3 py-2">
-            <Text class="text-xs text-attention">
-              {`${t("settings.modelRoles.title")}: ${referencedRolesForProvider(deleteTarget()?.id ?? "")
-                .map((r) => t(`settings.modelRoles.role.${r}` as MessageKey))
-                .join(", ")}`}
-            </Text>
-          </View>
-        </If>
-      </ToneDialog>
+      <ProviderCloneDeleteDialogs
+        cloneTarget={() => cloneTarget()}
+        cloneName={() => cloneName()}
+        cloning={() => cloning()}
+        onChangeCloneName={(v) => cloneName.set(v)}
+        onCloseClone={() => cloneTarget.set(null)}
+        onConfirmClone={() => void handleConfirmClone()}
+        deleteTarget={() => deleteTarget()}
+        deleting={() => deleting()}
+        referencedRolesForProvider={referencedRolesForProvider}
+        onCloseDelete={() => deleteTarget.set(null)}
+        onConfirmDelete={() => void handleConfirmDelete()}
+      />
 
       <LocalImportDryRunDialog
         open={importDialogOpen()}
@@ -621,7 +610,7 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
         existingProviders={providers()}
         readOnly={isReadOnly()}
         onClose={() => importDialogOpen.set(false)}
-        onImported={loadAll}
+        onImported={reloadAndNotify}
       />
 
       <ZeroSecretTemplateDialog
@@ -629,7 +618,7 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
         existingProviders={providers()}
         readOnly={isReadOnly()}
         onClose={() => templateDialogOpen.set(false)}
-        onImported={loadAll}
+        onImported={reloadAndNotify}
       />
     </View>
   );

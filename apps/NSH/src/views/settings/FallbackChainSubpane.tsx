@@ -368,12 +368,12 @@ export function ProviderEditorForm(props: ProviderEditorFormProps): JSX.Element 
   const fetchedSearch = signal("");
   const fetchedSelected = signal<string[]>([]);
 
-  const applyPreset = (preset: ProviderPreset) => {
+  const applyPreset = (preset: ProviderPreset, forceResetName = false) => {
     formKind.set(preset.kind);
     if (preset.baseUrl) formBaseUrl.set(preset.baseUrl);
     if (preset.defaultModel) formDefaultModel.set(preset.defaultModel);
     if (preset.models.length > 0) formModelsText.set(preset.models.join(", "));
-    if (!formName().trim() || PROVIDER_PRESETS.some((p) => p.fallbackLabel === formName().trim())) {
+    if (forceResetName || !formName().trim() || PROVIDER_PRESETS.some((p) => p.fallbackLabel === formName().trim())) {
       formName.set(preset.id === "custom" ? "" : preset.fallbackLabel);
     }
     urlPasteInfo.set(null);
@@ -419,7 +419,7 @@ export function ProviderEditorForm(props: ProviderEditorFormProps): JSX.Element 
       formExtraHeaders.set("");
       formExtraBody.set("");
       formOverrides.set({});
-      applyPreset(PROVIDER_PRESETS[0]);
+      applyPreset(PROVIDER_PRESETS[0], true);
     }
   });
 
