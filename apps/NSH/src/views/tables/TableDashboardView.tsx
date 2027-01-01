@@ -17,13 +17,16 @@ import type {
   CanvasSourcesResponse,
   CanvasWidgetItem,
   ResolvedWidgetData,
+  TableAggregateRequest,
+  TableAggregateResponse,
   TableRecord,
   TableSchema,
   WidgetChartPoint,
   WidgetSize,
   WidgetSurface,
 } from "../../lib/types";
-import { G2, ToneButton, ToneIcon } from "../../ui";
+import { G2, MOTION, ToneButton, ToneIcon, ToneTooltip } from "../../ui";
+import { Button } from "nsh/base";
 import { BentoGrid } from "../home/BentoGrid";
 import {
   findNextFreeSlot,
@@ -200,6 +203,59 @@ function computeTableChartPoints(
   return points.slice(0, 8);
 }
 
+/** Builds a `POST /api/v1/tables/{id}/aggregate` request payload for a chart widget. */
+export function buildAggregateRequestForWidget(
+  table: TableSchema,
+  widget: CanvasWidgetItem,
+): TableAggregateRequest | null {
+  if (
+    widget.config?.mode === "summary" ||
+    widget.source_id.endsWith(".summary") ||
+    widget.source_id === "builtin.workspace_stats" ||
+    widget.source_id === "builtin.countdown"
+  ) {
+    return null;
+  }
+  const groupBy =
+    typeof widget.config?.group_by === "string" && widget.config.group_by.trim()
+      ? widget.config.group_by.trim()
+      : null;
+  const rawOp = typeof widget.config?.agg_op === "string" ? widget.config.agg_op : "count";
+  const op: "count" | "sum" | "avg" | "min" | "max" =
+    rawOp === "sum" || rawOp === "avg" || rawOp === "min" || rawOp === "max" ? rawOp : "count";
+  const metricField =
+    typeof widget.config?.metric_field === "string" && widget.config.metric_field.trim()
+      ? widget.config.metric_field.trim()
+      : (table.fields.find((f) => f.type === "number")?.key ?? null);
+
+  return {
+    group_by: groupBy,
+    metrics: [
+      {
+        op: op === "count" || !metricField ? "count" : op,
+        field: op === "count" ? null : metricField,
+        alias: "value",
+      },
+    ],
+    limit: 8,
+  };
+}
+
+/** Converts a `TableAggregateResponse` into chart points for BentoGrid widgets. */
+export function mapAggregateResponseToPoints(res: TableAggregateResponse): WidgetChartPoint[] {
+  const ungrouped = isZh() ? "未分组" : "Other";
+  return (res.rows ?? []).slice(0, 8).map((row) => {
+    const firstMetric =
+      typeof row.metrics?.value === "number"
+        ? row.metrics.value
+        : (Object.values(row.metrics ?? {})[0] ?? 0);
+    return {
+      x: row.group && row.group.trim() ? row.group.trim() : ungrouped,
+      y: Number.isFinite(firstMetric) ? Math.round(firstMetric * 100) / 100 : 0,
+    };
+  });
+}
+
 /** Pure local resolver for table dashboard widgets, driven by live `records`. */
 export function resolveTableDashboardWidgets(
   widgets: readonly CanvasWidgetItem[],
@@ -301,6 +357,7 @@ export function TableDashboardView(props: TableDashboardViewProps): JSX.Element 
   const remoteAvailable = signal<boolean>(false);
   const resolvedMap = signal<Record<string, ResolvedWidgetData>>({});
   const loading = signal<boolean>(true);
+  const refreshing = signal<boolean>(false);
   const editMode = signal<boolean>(false);
   const galleryOpen = signal<boolean>(false);
   const undoStack = signal<CanvasLayout[]>([]);
@@ -383,10 +440,63 @@ export function TableDashboardView(props: TableDashboardViewProps): JSX.Element 
           return;
         }
       } catch {
-        // seamlessly fall back to local table aggregation
+        // fall through to direct POST /api/v1/tables/{id}/aggregate + local fallback
       }
     }
-    resolvedMap.set(resolveTableDashboardWidgets(target.layout.widgets, table, records));
+
+    // Start from deterministic local aggregation so UI is instant and never blank
+    const baseMap = resolveTableDashboardWidgets(target.layout.widgets, table, records);
+
+    // Enrich chart widgets live via `POST /api/v1/tables/{id}/aggregate` (W24)
+    const chartWidgets = target.layout.widgets.filter((w) =>
+      Boolean(buildAggregateRequestForWidget(table, w)),
+    );
+    if (chartWidgets.length > 0) {
+      await Promise.all(
+        chartWidgets.map(async (w) => {
+          const req = buildAggregateRequestForWidget(table, w);
+          if (!req) return;
+          try {
+            const aggRes = await apiClient.aggregateTable(table.id, req);
+            const points = mapAggregateResponseToPoints(aggRes);
+            if (points.length > 0) {
+              const chartType =
+                (w.config?.chart_type as "bar" | "line" | "area" | "donut" | undefined) ?? "bar";
+              baseMap[w.id] = {
+                widget_id: w.id,
+                status: "ok",
+                title: w.title || table.name,
+                icon: w.icon || "table-2",
+                spec: {
+                  kind: "chart",
+                  chart_type: chartType,
+                  empty_text: t("widget.chart.empty"),
+                  series: [{ name: table.name, data: points }],
+                },
+              };
+            }
+          } catch {
+            // keep local fallback seamlessly
+          }
+        }),
+      );
+    }
+
+    resolvedMap.set(baseMap);
+  };
+
+  const handleManualRefresh = async () => {
+    refreshing.set(true);
+    try {
+      const cur = canvas();
+      if (cur) {
+        await resolveCanvasData(cur, props.table, props.records, remoteAvailable());
+      } else {
+        await loadDashboard(props.spaceId, props.table, props.records, true);
+      }
+    } finally {
+      refreshing.set(false);
+    }
   };
 
   const loadDashboard = async (spaceId: string, table: TableSchema, records: TableRecord[], silent = false) => {
@@ -566,14 +676,25 @@ export function TableDashboardView(props: TableDashboardViewProps): JSX.Element 
       {/* Compact Dashboard Toolbar */}
       <View class="flex-row items-center justify-between px-6 py-3 border-b border-border/60 gap-2">
         <View class="flex-row items-center gap-2 min-w-0">
-          <ToneIcon name="blocks" size={14} class="tint-ink-secondary" />
-          <Text class="text-xs font-medium text-ink-secondary truncate" testID="table-dashboard-subtitle">
+          <ToneIcon name="layout-dashboard" size={14} class="tint-ink-secondary" />
+          <Text class="text-xs font-medium text-ink-secondary truncate tabular-nums" testID="table-dashboard-subtitle">
             {isZh()
               ? `${props.table.name} · 专属仪表盘（${props.records.length} 条记录）`
               : `${props.table.name} · Dashboard (${props.records.length} records)`}
           </Text>
         </View>
         <View class="flex-row items-center gap-2">
+          <Button
+            testID="table-dashboard-refresh-btn"
+            accessibilityLabel={isZh() ? "刷新指标" : "Refresh dashboard"}
+            tooltip={<ToneTooltip label={isZh() ? "刷新指标" : "Refresh dashboard"} />}
+            disabled={refreshing()}
+            style={MOTION.press}
+            class="h-7 w-7 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+            onPress={() => void handleManualRefresh()}
+          >
+            <ToneIcon name="refresh-cw" size={13} class="tint-ink-secondary" />
+          </Button>
           <If when={!editMode()}>
             <ToneButton
               label={t("home.editLayout")}
