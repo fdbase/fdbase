@@ -50,11 +50,11 @@ const SIZE_PX: Record<ToneAvatarSize, number> = {
 };
 
 const SQUIRCLE_RADIUS_CLASS: Record<ToneAvatarSize, string> = {
-  xs: "rounded-[8px]",
-  sm: "rounded-[8px]",
-  md: "rounded-[10px]",
-  lg: "rounded-[12px]",
-  xl: "rounded-[16px]",
+  xs: "rounded-sm",
+  sm: "rounded-sm",
+  md: "rounded-md",
+  lg: "rounded-lg",
+  xl: "rounded-xl",
 };
 
 const FONT_CLASS: Record<ToneAvatarSize, string> = {

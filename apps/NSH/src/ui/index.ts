@@ -12,7 +12,22 @@ export {
   type PluginIconSize,
   resolvePluginIconKey,
 } from "./PluginIcon";
-export { animateLayout, G2, MOTION } from "./motion";
+export {
+  buildToneMarkdownClasses,
+  buildToneMarkdownStyles,
+  type ToneMarkdownPresetOptions,
+} from "./markdownPreset";
+export {
+  animateLayout,
+  createRestrainedBreathMotion,
+  createRestrainedSpinMotion,
+  type DirectionalPopupClasses,
+  directionalPopupClasses,
+  G2,
+  MOTION,
+  resolveMotionStyle,
+  type RestrainedLoopMotion,
+} from "./motion";
 export {
   AVATAR_TONE_SWATCHES,
   type AvatarTone,
@@ -27,10 +42,21 @@ export {
 export { ToneBadge, type ToneBadgeProps, type ToneBadgeTone } from "./ToneBadge";
 export { ToneButton, type ToneButtonProps, type ToneButtonSize, type ToneButtonVariant } from "./ToneButton";
 export { ToneCard, type ToneCardProps } from "./ToneCard";
+export {
+  ToneCopyButton,
+  type ToneCopyButtonProps,
+  type ToneCopyButtonSize,
+  type ToneCopyButtonVariant,
+} from "./ToneCopyButton";
 export { ToneDialog, type ToneDialogProps } from "./ToneDialog";
 export { ToneEmpty, type ToneEmptyProps } from "./ToneEmpty";
 export { ToneIcon, type ToneIconName, type ToneIconProps } from "./ToneIcon";
 export { ToneInput, type ToneInputProps } from "./ToneInput";
+export {
+  ToneScrollFade,
+  type ToneScrollFadeProps,
+  type ToneScrollFadeSurface,
+} from "./ToneScrollFade";
 export {
   ToneSegmented,
   type ToneSegmentedItem,

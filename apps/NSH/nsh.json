@@ -21,9 +21,9 @@
   },
   "tailwind": {
     "shadow": {
-      "tone-s": "0 2px 16px rgba(0, 0, 0, 0.24)",
-      "tone-m": "0 8px 28px rgba(0, 0, 0, 0.36)",
-      "tone-l": "0 18px 48px rgba(0, 0, 0, 0.50)"
+      "tone-s": "0 2px 12px rgba(0, 0, 0, 0.07)",
+      "tone-m": "0 8px 24px rgba(0, 0, 0, 0.14)",
+      "tone-l": "0 16px 40px rgba(0, 0, 0, 0.22)"
     },
     "ease": {
       "tone": [0.22, 1, 0.36, 1]

@@ -1,11 +1,18 @@
 /**
- * Shared NSH v0.12 Motion & Apple G² Continuous Curvature System — Tone UI P1-09 & Codync craft.
+ * Shared NSH v0.12 Motion & Apple G² Continuous Curvature System — Tone UI P1-09 & ZC-31.
  * - `G2` activates native macOS `CALayer.cornerCurve = .continuous` via `borderCurve: "continuous"`.
  * - Multi-property transitions ALWAYS use explicit `transitionProperty` lists (never `transition-all`),
  *   avoiding NSH's Tailwind utility overwrite when combining two `transition-*` classes.
  * - All durations are interruptible and <= 220ms; `spring(420, 34)` is critically damped (zero bounce).
+ * - All layout, directional popup, and 30Hz loop primitives honor `reduceMotion()`.
  */
-import { LayoutAnimation, type ViewStyle } from "nsh";
+import {
+  createMotion,
+  LayoutAnimation,
+  type Placement,
+  reduceMotion,
+  type ViewStyle,
+} from "nsh";
 
 /** Native Apple hardware G² continuous curvature (`CALayer.cornerCurve = .continuous`). */
 export const G2 = {
@@ -29,11 +36,11 @@ export const MOTION = {
     transitionTimingFunction: "cubic-bezier(0.23, 1, 0.32, 1)",
   } satisfies ViewStyle,
 
-  /** Floating popover entrance & exit (scale + opacity + slight Y lift) + G² corners. */
+  /** Floating popover entrance & exit (scale + opacity + directional 4px lift) + G² corners. */
   popover: {
     borderCurve: "continuous",
     transitionProperty: "opacity, transform",
-    transitionDuration: 160,
+    transitionDuration: 150,
     transitionTimingFunction: "cubic-bezier(0.22, 1, 0.36, 1)",
   } satisfies ViewStyle,
 
@@ -61,10 +68,170 @@ export const MOTION = {
 } as const;
 
 /**
+ * Strips transition timing properties when system Reduce Motion is enabled,
+ * preserving non-motion properties such as `borderCurve: "continuous"`.
+ */
+export function resolveMotionStyle(
+  style: ViewStyle,
+  reducedFallback?: ViewStyle,
+): ViewStyle {
+  if (!reduceMotion()) {
+    return style;
+  }
+  const {
+    transitionProperty: _prop,
+    transitionDuration: _dur,
+    transitionTimingFunction: _fn,
+    ...rest
+  } = style;
+  return reducedFallback ? { ...rest, ...reducedFallback } : rest;
+}
+
+export interface DirectionalPopupClasses {
+  startingClass: string;
+  endingClass: string;
+}
+
+/**
+ * Direction-aware 4px + scale-[0.98] popup entrance/exit classes (150ms [0.22, 1, 0.36, 1]).
+ * Degrades to opacity-only when `reduceMotion()` is enabled.
+ */
+export function directionalPopupClasses(
+  placement: Placement = "bottom",
+): DirectionalPopupClasses {
+  if (reduceMotion()) {
+    return {
+      startingClass: "opacity-0",
+      endingClass: "opacity-0",
+    };
+  }
+  if (placement.startsWith("top")) {
+    return {
+      startingClass: "opacity-0 translate-y-1 scale-[0.98]",
+      endingClass: "opacity-0 translate-y-1 scale-[0.98]",
+    };
+  }
+  if (placement.startsWith("right")) {
+    return {
+      startingClass: "opacity-0 -translate-x-1 scale-[0.98]",
+      endingClass: "opacity-0 -translate-x-1 scale-[0.98]",
+    };
+  }
+  if (placement.startsWith("left")) {
+    return {
+      startingClass: "opacity-0 translate-x-1 scale-[0.98]",
+      endingClass: "opacity-0 translate-x-1 scale-[0.98]",
+    };
+  }
+  return {
+    startingClass: "opacity-0 -translate-y-1 scale-[0.98]",
+    endingClass: "opacity-0 -translate-y-1 scale-[0.98]",
+  };
+}
+
+export interface RestrainedLoopMotion {
+  readonly style: ViewStyle;
+  start: () => void;
+  stop: () => void;
+}
+
+/**
+ * Restrained 30Hz spin primitive for busy indicators (cuts 120Hz ProMotion wakeups by 75%).
+ * Returns a static no-op handle when `reduceMotion()` is active.
+ */
+export function createRestrainedSpinMotion(options?: {
+  duration?: number;
+  autoStart?: boolean;
+}): RestrainedLoopMotion {
+  const duration = options?.duration ?? 900;
+  const motion = createMotion();
+
+  const start = (): void => {
+    if (reduceMotion()) return;
+    void motion.play({
+      keyframes: { rotate: ["0deg", "360deg"] },
+      duration,
+      iterations: Infinity,
+      easing: "linear",
+      frameRate: 30,
+    });
+  };
+
+  const stop = (): void => {
+    try {
+      motion.stop();
+    } catch {
+      // Headless test harnesses without native animation driver degrade silently.
+    }
+  };
+
+  if (options?.autoStart) {
+    start();
+  }
+
+  return {
+    get style(): ViewStyle {
+      return reduceMotion() ? {} : motion.style;
+    },
+    start,
+    stop,
+  };
+}
+
+/**
+ * Restrained 30Hz monochrome opacity breathing primitive (TTFT / subtle activity indicator).
+ * Returns a static no-op handle when `reduceMotion()` is active.
+ */
+export function createRestrainedBreathMotion(options?: {
+  duration?: number;
+  minOpacity?: number;
+  maxOpacity?: number;
+  autoStart?: boolean;
+}): RestrainedLoopMotion {
+  const duration = options?.duration ?? 1400;
+  const minOpacity = options?.minOpacity ?? 0.42;
+  const maxOpacity = options?.maxOpacity ?? 0.92;
+  const motion = createMotion();
+
+  const start = (): void => {
+    if (reduceMotion()) return;
+    void motion.play({
+      keyframes: { opacity: [minOpacity, maxOpacity, minOpacity] },
+      duration,
+      iterations: Infinity,
+      easing: "easeInOut",
+      frameRate: 30,
+    });
+  };
+
+  const stop = (): void => {
+    try {
+      motion.stop();
+    } catch {
+      // Headless test harnesses without native animation driver degrade silently.
+    }
+  };
+
+  if (options?.autoStart) {
+    start();
+  }
+
+  return {
+    get style(): ViewStyle {
+      return reduceMotion() ? {} : motion.style;
+    },
+    start,
+    stop,
+  };
+}
+
+/**
  * Schedules a native GPU/UI-thread layout animation for the next reactive commit
  * (used before toggling sidebar, inspector, search bar reveal, or section expansion).
+ * Guarded by `reduceMotion()` so reduced-motion users never trigger layout interpolation.
  */
 export function animateLayout(duration = 200): void {
+  if (reduceMotion()) return;
   try {
     LayoutAnimation.configureNext({
       duration,
