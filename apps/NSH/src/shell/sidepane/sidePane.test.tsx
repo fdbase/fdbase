@@ -256,6 +256,16 @@ describe("SidePane store lifecycle & scope contracts", () => {
     expect(visibleSidePaneTabs().map((t) => t.kind)).toContain("meeting");
     expect(visibleSidePaneTabs().map((t) => t.kind)).toContain("workflow_run");
     expect(visibleSidePaneTabs().map((t) => t.kind)).toContain("calendar_event");
+
+    // Launching `变更` (git_diff) from New Tab while on a non-agent route (`home`) must stay visible
+    seedFullSpace();
+    navigate("home");
+    toggleSidePane();
+    const newTab = activeSidePaneTab()!;
+    const changesLauncher = getPrimaryLauncherItems().find((i) => i.id === "primary:changes")!;
+    openSidePaneTab(changesLauncher.createDescriptor(), { replaceTabId: newTab.id });
+    expect(effectiveSidePaneVisible()).toBe(true);
+    expect(activeSidePaneTab()?.kind).toBe("git_diff");
   });
 
   test("auto-suspends on settings/plugins without destroying tabs or keep-alive PTY state", () => {

@@ -115,7 +115,9 @@ export function openSidePaneTab(
 ): SidePaneTab {
   const spaceKey = spaceKeyOf();
   const now = Date.now();
-  const resolvedScope = descriptor.scope ?? defaultScopeForTabKind(descriptor.kind, descriptor.meta);
+  const rawScope = descriptor.scope ?? defaultScopeForTabKind(descriptor.kind, descriptor.meta);
+  const promotedOutsideAgent = rawScope === "session" && activeRoute() !== "agent" && opts.openPane !== false;
+  const resolvedScope = promotedOutsideAgent ? "workspace" : rawScope;
   const resolvedSessionId =
     resolvedScope === "session"
       ? descriptor.sessionId !== undefined
@@ -143,7 +145,8 @@ export function openSidePaneTab(
       icon: descriptor.icon ?? existing.icon ?? defaultIconForTabKind(descriptor.kind),
       uri: descriptor.uri !== undefined ? descriptor.uri : existing.uri,
       meta: descriptor.meta !== undefined ? { ...(existing.meta ?? {}), ...descriptor.meta } : existing.meta,
-      pinned: descriptor.pinned !== undefined ? descriptor.pinned : existing.pinned,
+      pinned: descriptor.pinned !== undefined ? descriptor.pinned : promotedOutsideAgent ? true : existing.pinned,
+      scope: promotedOutsideAgent ? "workspace" : existing.scope,
       lastActiveAt: now,
     };
     nextTabs = currentTabs
