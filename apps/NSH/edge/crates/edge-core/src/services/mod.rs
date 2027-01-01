@@ -10,6 +10,9 @@ use crate::error::EdgeError;
 pub mod diagnostics;
 pub mod fallback_usage;
 pub mod servers;
+pub mod ssh;
+pub mod watch_folders;
+pub mod worktrees_trust;
 
 /// Structured service-layer error convertible to both Axum HTTP responses (`ipc.rs`)
 /// and `(code, message)` tuples (`fdbase-nshm` zero-IPC bridge).
@@ -19,6 +22,7 @@ pub struct ServiceError {
     pub code: String,
     pub message: String,
     pub include_ok_false: bool,
+    pub body: Option<serde_json::Value>,
 }
 
 pub type ServiceResult<T> = Result<T, ServiceError>;
@@ -30,6 +34,23 @@ impl ServiceError {
             code: format!("HTTP_{}", status.as_u16()),
             message: message.into(),
             include_ok_false: false,
+            body: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_json_body(
+        status: StatusCode,
+        code: impl Into<String>,
+        message: impl Into<String>,
+        body: serde_json::Value,
+    ) -> Self {
+        Self {
+            status,
+            code: code.into(),
+            message: message.into(),
+            include_ok_false: false,
+            body: Some(body),
         }
     }
 
@@ -123,12 +144,16 @@ impl ServiceError {
             code,
             message,
             include_ok_false: true,
+            body: None,
         }
     }
 
     /// Converts into an Axum HTTP response matching the legacy IPC JSON error contract.
     #[must_use]
     pub fn into_response(self) -> Response {
+        if let Some(body) = self.body {
+            return (self.status, Json(body)).into_response();
+        }
         if self.include_ok_false {
             let body = serde_json::json!({
                 "ok": false, "code": self.code, "error": self.message, "message": self.message,

@@ -77,14 +77,21 @@ use crate::fallback::{
 use crate::services::fallback_usage::{
     ClearFallbackHealthRequest, RecordUsageRequest, SetFallbackProfilesRequest,
 };
+use crate::services::ssh::SshProbeRequest;
+pub use crate::services::watch_folders::ToggleWatchFolderRequest;
+use crate::services::worktrees_trust::{
+    AddPermissionRuleRequest, PermissionRulesQuery, TrustFolderCheckRequest,
+    TrustFolderGrantRequest, TrustFolderRevokeRequest, WorktreeCleanupRequest,
+    WorktreeCreateRequest, WorktreeDiffRequest, WorktreeListQuery, WorktreeOrphanCleanupRequest,
+};
 use crate::services::{self, ServiceError};
-use crate::ssh_node::{SshNodeManager, SshNodeRegistry, SshNodeTarget, validate_ssh_target};
+use crate::ssh_node::{SshNodeRegistry, SshNodeTarget};
 use crate::usage_limits::{UsageLedger, UsageLedgerRecord, UsageLimitsCollector};
 use base64::Engine as _;
 
 use crate::agent_shim::{AgentShimHost, ShimRegistry, ShimSignalKind, ShimSpawnConfig};
 use crate::error::{EdgeError, EdgeResult};
-use crate::folder_trust::{FolderTrustLevel, FolderTrustStore, PermissionRuleKind};
+use crate::folder_trust::{FolderTrustLevel, FolderTrustStore};
 use crate::harness::acp_registry::{
     UpsertCustomHarnessRequest, acp_registry_path_for,
     discover_unified_harness_agents_for_data_dir, probe_custom_harness_agent,
@@ -126,10 +133,7 @@ use crate::tls::{
 };
 use crate::watch_folder::{
     AddWatchFolderInput, BoxFuture, SpaceVfsUploader, StreamingUploadMeta, UploadPayload,
-    WatchFolderManager, WatchUploader, tencent_meeting_watch_preset,
-};
-use crate::worktree::{
-    WORKTREES_DIR_NAME, WorktreeCreateOptions, WorktreeManager, WorktreeRemovalGate,
+    WatchFolderManager, WatchUploader,
 };
 
 pub const IPC_PROTOCOL_VERSION: u32 = 1;
@@ -430,12 +434,6 @@ pub struct ActiveServerComputeNode {
     pub cancel: CancellationToken,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToggleWatchFolderRequest {
-    pub enabled: bool,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredNodeBinding {
@@ -628,7 +626,7 @@ fn remove_active_run_cwd(run_id: &str) {
     }
 }
 
-fn lookup_active_run_cwd(run_id: &str) -> Option<PathBuf> {
+pub(crate) fn lookup_active_run_cwd(run_id: &str) -> Option<PathBuf> {
     active_run_cwds()
         .lock()
         .ok()
@@ -2469,7 +2467,7 @@ async fn handle_discover(
 }
 
 async fn handle_list_watch_folders(State(state): State<Arc<IpcAppState>>) -> impl IntoResponse {
-    let folders = state.watch_manager.list().await;
+    let folders = services::watch_folders::list_watch_folders(&state).await;
     Json(serde_json::json!({ "folders": folders }))
 }
 
@@ -2477,13 +2475,9 @@ async fn handle_add_watch_folder(
     State(state): State<Arc<IpcAppState>>,
     Json(input): Json<AddWatchFolderInput>,
 ) -> Response {
-    match state.watch_manager.add(input).await {
+    match services::watch_folders::add_watch_folder(&state, input).await {
         Ok(cfg) => (StatusCode::CREATED, Json(cfg)).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -2491,13 +2485,9 @@ async fn handle_delete_watch_folder(
     State(state): State<Arc<IpcAppState>>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    match state.watch_manager.remove(&id).await {
+    match services::watch_folders::delete_watch_folder(&state, &id).await {
         Ok(deleted) => Json(serde_json::json!({ "deleted": deleted })).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -2505,13 +2495,9 @@ async fn handle_sync_watch_folder(
     State(state): State<Arc<IpcAppState>>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    match state.watch_manager.sync_folder(&id).await {
+    match services::watch_folders::sync_watch_folder(&state, &id).await {
         Ok(res) => Json(res).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -2520,34 +2506,16 @@ async fn handle_toggle_watch_folder(
     AxumPath(id): AxumPath<String>,
     Json(req): Json<ToggleWatchFolderRequest>,
 ) -> Response {
-    match state.watch_manager.toggle(&id, req.enabled).await {
-        Ok(Some(cfg)) => Json(cfg).into_response(),
-        Ok(None) => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": format!("watch folder '{id}' not found") })),
-        )
-            .into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+    match services::watch_folders::toggle_watch_folder(&state, &id, req.enabled).await {
+        Ok(cfg) => Json(cfg).into_response(),
+        Err(err) => err.into_response(),
     }
 }
 
 async fn handle_tencent_meeting_watch_preset() -> Response {
-    match tokio::task::spawn_blocking(tencent_meeting_watch_preset).await {
-        Ok(Some(preset)) => Json(preset).into_response(),
-        Ok(None) => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "user home directory unavailable for Tencent Meeting preset" })),
-        )
-            .into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": format!("preset lookup failed: {err}") })),
-        )
-            .into_response(),
+    match services::watch_folders::get_tencent_meeting_preset().await {
+        Ok(preset) => Json(preset).into_response(),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -5364,101 +5332,11 @@ where
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TrustFolderGrantRequest {
-    path: String,
-    trust_level: FolderTrustLevel,
-    #[serde(default)]
-    label: Option<String>,
-    #[serde(default)]
-    granted_by: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TrustFolderRevokeRequest {
-    path: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TrustFolderCheckRequest {
-    path: String,
-    #[serde(default)]
-    required_level: Option<FolderTrustLevel>,
-}
-
-fn default_true_ipc() -> bool {
-    true
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WorktreeCreateRequest {
-    repo_root: String,
-    thread_id: String,
-    #[serde(default)]
-    base_ref: Option<String>,
-    #[serde(default, alias = "carry_changes")]
-    carry_changes: bool,
-    #[serde(default = "default_true_ipc", alias = "apply_worktree_include")]
-    apply_worktree_include: bool,
-}
-
-#[derive(Debug, Deserialize)]
-struct WorktreeListQuery {
-    #[serde(alias = "repoRoot")]
-    repo_root: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WorktreeDiffRequest {
-    repo_root: String,
-    thread_id: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WorktreeCleanupRequest {
-    repo_root: String,
-    thread_id: String,
-    #[serde(default)]
-    force: bool,
-    #[serde(default)]
-    delete_branch: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WorktreeOrphanCleanupRequest {
-    repo_root: String,
-}
-
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HarnessDiagnosticsQuery {
     #[serde(default, alias = "force_refresh")]
     force_refresh: bool,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PermissionRulesQuery {
-    #[serde(default, alias = "workspace_path")]
-    workspace_path: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AddPermissionRuleRequest {
-    #[serde(alias = "workspace_path")]
-    workspace_path: String,
-    kind: PermissionRuleKind,
-    pattern: String,
-    #[serde(default)]
-    note: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -5719,15 +5597,8 @@ async fn handle_list_permission_rules(
     State(state): State<Arc<IpcAppState>>,
     Query(query): Query<PermissionRulesQuery>,
 ) -> Response {
-    let filter_path = query
-        .workspace_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
-    let rules = state
-        .folder_trust
-        .list_permission_rules(filter_path.as_deref());
+    let rules =
+        services::worktrees_trust::list_permission_rules(&state, query.workspace_path.as_deref());
     Json(serde_json::json!({ "rules": rules })).into_response()
 }
 
@@ -5735,14 +5606,9 @@ async fn handle_add_permission_rule(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<AddPermissionRuleRequest>,
 ) -> Response {
-    match state.folder_trust.add_permission_rule(
-        std::path::Path::new(&req.workspace_path),
-        req.kind,
-        &req.pattern,
-        req.note,
-    ) {
+    match services::worktrees_trust::add_permission_rule(&state, req) {
         Ok(rule) => (StatusCode::CREATED, Json(rule)).into_response(),
-        Err(err) => phase1_edge_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -5750,9 +5616,9 @@ async fn handle_remove_permission_rule(
     State(state): State<Arc<IpcAppState>>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    match state.folder_trust.remove_permission_rule(&id) {
+    match services::worktrees_trust::remove_permission_rule(&state, &id) {
         Ok(removed) => Json(serde_json::json!({ "removed": removed })).into_response(),
-        Err(err) => phase1_edge_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -5814,7 +5680,7 @@ fn harness_registry_error_response(err: EdgeError) -> Response {
 }
 
 async fn handle_list_trusted_folders(State(state): State<Arc<IpcAppState>>) -> Response {
-    let folders = state.folder_trust.list();
+    let folders = services::worktrees_trust::list_trusted_folders(&state);
     Json(serde_json::json!({ "folders": folders })).into_response()
 }
 
@@ -5822,14 +5688,9 @@ async fn handle_grant_trusted_folder(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<TrustFolderGrantRequest>,
 ) -> Response {
-    match state.folder_trust.grant(
-        std::path::Path::new(&req.path),
-        req.trust_level,
-        req.label,
-        req.granted_by.unwrap_or_else(|| "ipc".to_string()),
-    ) {
+    match services::worktrees_trust::grant_trusted_folder(&state, req) {
         Ok(entry) => (StatusCode::CREATED, Json(entry)).into_response(),
-        Err(err) => phase1_edge_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -5837,9 +5698,9 @@ async fn handle_revoke_trusted_folder(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<TrustFolderRevokeRequest>,
 ) -> Response {
-    match state.folder_trust.revoke(std::path::Path::new(&req.path)) {
+    match services::worktrees_trust::revoke_trusted_folder(&state, &req.path) {
         Ok(revoked) => Json(serde_json::json!({ "revoked": revoked })).into_response(),
-        Err(err) => phase1_edge_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -5847,50 +5708,16 @@ async fn handle_check_trusted_folder(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<TrustFolderCheckRequest>,
 ) -> Response {
-    let required = req.required_level.unwrap_or(FolderTrustLevel::Standard);
-    match state
-        .folder_trust
-        .check_access(std::path::Path::new(&req.path), required)
-    {
-        Ok(entry) => Json(serde_json::json!({
-            "trusted": true,
-            "entry": entry,
-        }))
-        .into_response(),
-        Err(err) => Json(serde_json::json!({
-            "trusted": false,
-            "error": err.to_string(),
-        }))
-        .into_response(),
-    }
+    Json(services::worktrees_trust::check_trusted_folder(&state, req)).into_response()
 }
 
 async fn handle_worktree_create(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<WorktreeCreateRequest>,
 ) -> Response {
-    if let Err(err) = state.folder_trust.check_access(
-        std::path::Path::new(&req.repo_root),
-        FolderTrustLevel::Standard,
-    ) {
-        return phase1_edge_error_response(err);
-    }
-    let allowed_roots = state.task_executor.get_allowed_roots().await;
-    let opts = WorktreeCreateOptions {
-        base_ref: req.base_ref,
-        carry_changes: req.carry_changes,
-        apply_worktree_include: req.apply_worktree_include,
-    };
-    match WorktreeManager::create_thread_with_options(
-        std::path::Path::new(&req.repo_root),
-        &req.thread_id,
-        opts,
-        &allowed_roots,
-    )
-    .await
-    {
+    match services::worktrees_trust::create_worktree(&state, req).await {
         Ok(outcome) => (StatusCode::CREATED, Json(outcome)).into_response(),
-        Err(err) => phase1_edge_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -5898,12 +5725,9 @@ async fn handle_worktree_list(
     State(state): State<Arc<IpcAppState>>,
     Query(query): Query<WorktreeListQuery>,
 ) -> Response {
-    let allowed_roots = state.task_executor.get_allowed_roots().await;
-    match WorktreeManager::list_threads(std::path::Path::new(&query.repo_root), &allowed_roots)
-        .await
-    {
+    match services::worktrees_trust::list_worktrees(&state, &query.repo_root).await {
         Ok(worktrees) => Json(serde_json::json!({ "worktrees": worktrees })).into_response(),
-        Err(err) => phase1_edge_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -5911,12 +5735,9 @@ async fn handle_worktree_audit(
     State(state): State<Arc<IpcAppState>>,
     Query(query): Query<WorktreeListQuery>,
 ) -> Response {
-    let allowed_roots = state.task_executor.get_allowed_roots().await;
-    match WorktreeManager::audit_worktrees(std::path::Path::new(&query.repo_root), &allowed_roots)
-        .await
-    {
+    match services::worktrees_trust::audit_worktrees(&state, &query.repo_root).await {
         Ok(report) => Json(report).into_response(),
-        Err(err) => phase1_edge_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -5924,16 +5745,9 @@ async fn handle_worktree_diff(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<WorktreeDiffRequest>,
 ) -> Response {
-    let allowed_roots = state.task_executor.get_allowed_roots().await;
-    match WorktreeManager::diff_thread(
-        std::path::Path::new(&req.repo_root),
-        &req.thread_id,
-        &allowed_roots,
-    )
-    .await
-    {
+    match services::worktrees_trust::diff_worktree(&state, &req.repo_root, &req.thread_id).await {
         Ok(diff) => Json(diff).into_response(),
-        Err(err) => phase1_edge_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -5941,57 +5755,9 @@ async fn handle_worktree_cleanup(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<WorktreeCleanupRequest>,
 ) -> Response {
-    let allowed_roots = state.task_executor.get_allowed_roots().await;
-
-    // WorktreeRemovalGate: block removal while any active local run or PTY holds the worktree (`ZC-24`).
-    let target_wt = PathBuf::from(&req.repo_root)
-        .join(WORKTREES_DIR_NAME)
-        .join(&req.thread_id);
-    let active_runs: Vec<(String, PathBuf)> = state
-        .active_runs
-        .lock()
-        .await
-        .keys()
-        .filter_map(|rid| lookup_active_run_cwd(rid).map(|cwd| (rid.clone(), cwd)))
-        .collect();
-    let active_ptys: Vec<(String, PathBuf, Option<String>, bool)> = state
-        .pty_manager
-        .list_sessions()
-        .into_iter()
-        .map(|p| (p.session_id, p.cwd, p.worktree_id, p.alive))
-        .collect();
-    if let Err(occ) =
-        WorktreeRemovalGate::check(&target_wt, &req.thread_id, &active_runs, &active_ptys)
-    {
-        return (
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({
-                "code": "WORKTREE_IN_USE",
-                "error": format!(
-                    "cannot remove worktree '{}': occupied by {} active run(s) and {} active PTY session(s)",
-                    req.thread_id,
-                    occ.active_run_ids.len(),
-                    occ.active_pty_ids.len()
-                ),
-                "activeRunIds": occ.active_run_ids,
-                "activePtyIds": occ.active_pty_ids,
-                "worktreePath": occ.worktree_path,
-            })),
-        )
-            .into_response();
-    }
-
-    match WorktreeManager::cleanup_thread(
-        std::path::Path::new(&req.repo_root),
-        &req.thread_id,
-        req.force,
-        req.delete_branch,
-        &allowed_roots,
-    )
-    .await
-    {
+    match services::worktrees_trust::cleanup_worktree(&state, req).await {
         Ok(summary) => Json(summary).into_response(),
-        Err(err) => phase1_edge_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -5999,34 +5765,9 @@ async fn handle_worktree_cleanup_orphans(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<WorktreeOrphanCleanupRequest>,
 ) -> Response {
-    if let Err(err) = state.folder_trust.check_access(
-        std::path::Path::new(&req.repo_root),
-        FolderTrustLevel::Standard,
-    ) {
-        return phase1_edge_error_response(err);
-    }
-    let allowed_roots = state.task_executor.get_allowed_roots().await;
-    let mut occupied_paths: Vec<PathBuf> = state
-        .active_runs
-        .lock()
-        .await
-        .keys()
-        .filter_map(|rid| lookup_active_run_cwd(rid))
-        .collect();
-    for pty in state.pty_manager.list_sessions() {
-        if pty.alive {
-            occupied_paths.push(pty.cwd);
-        }
-    }
-    match WorktreeManager::cleanup_orphans(
-        std::path::Path::new(&req.repo_root),
-        &allowed_roots,
-        &occupied_paths,
-    )
-    .await
-    {
+    match services::worktrees_trust::cleanup_orphan_worktrees(&state, &req.repo_root).await {
         Ok(summary) => Json(summary).into_response(),
-        Err(err) => phase1_edge_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -6268,13 +6009,6 @@ async fn handle_shim_signal(
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SshProbeRequest {
-    #[serde(default, alias = "timeout_ms")]
-    timeout_ms: Option<u64>,
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct VoiceDictationDispatchRequest {
@@ -6332,7 +6066,7 @@ async fn handle_usage_record(
 }
 
 async fn handle_ssh_list_nodes(State(state): State<Arc<IpcAppState>>) -> Response {
-    let nodes = state.ssh_nodes.list();
+    let nodes = services::ssh::list_ssh_nodes(&state);
     Json(serde_json::json!({ "nodes": nodes })).into_response()
 }
 
@@ -6340,18 +6074,9 @@ async fn handle_ssh_upsert_node(
     State(state): State<Arc<IpcAppState>>,
     Json(target): Json<SshNodeTarget>,
 ) -> Response {
-    if let Err(err) = validate_ssh_target(&target) {
-        return phase1_edge_error_response(err);
-    }
-    let registry = state.ssh_nodes.clone();
-    match tokio::task::spawn_blocking(move || registry.upsert(target)).await {
-        Ok(Ok(saved)) => Json(saved).into_response(),
-        Ok(Err(err)) => phase1_edge_error_response(err),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": format!("ssh node upsert task failed: {err}") })),
-        )
-            .into_response(),
+    match services::ssh::upsert_ssh_node(&state, target).await {
+        Ok(saved) => Json(saved).into_response(),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -6359,15 +6084,9 @@ async fn handle_ssh_delete_node(
     State(state): State<Arc<IpcAppState>>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    let registry = state.ssh_nodes.clone();
-    match tokio::task::spawn_blocking(move || registry.remove(&id)).await {
-        Ok(Ok(removed)) => Json(serde_json::json!({ "removed": removed })).into_response(),
-        Ok(Err(err)) => phase1_edge_error_response(err),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": format!("ssh node remove task failed: {err}") })),
-        )
-            .into_response(),
+    match services::ssh::delete_ssh_node(&state, id).await {
+        Ok(removed) => Json(serde_json::json!({ "removed": removed })).into_response(),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -6376,32 +6095,20 @@ async fn handle_ssh_probe_node(
     AxumPath(id): AxumPath<String>,
     body: bytes::Bytes,
 ) -> Response {
-    let Some(target) = state.ssh_nodes.get(&id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": format!("ssh node '{id}' not found") })),
-        )
-            .into_response();
-    };
     let probe_req: SshProbeRequest = if body.is_empty() {
         SshProbeRequest::default()
     } else {
         match serde_json::from_slice(&body) {
             Ok(parsed) => parsed,
             Err(err) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({ "error": format!("invalid probe request: {err}") })),
-                )
+                return ServiceError::bad_request(format!("invalid probe request: {err}"))
                     .into_response();
             }
         }
     };
-    let timeout = Duration::from_millis(probe_req.timeout_ms.unwrap_or(10_000).clamp(500, 30_000));
-    let manager = SshNodeManager::new();
-    match manager.probe_node(&target, None, timeout).await {
+    match services::ssh::probe_ssh_node(&state, &id, probe_req).await {
         Ok(res) => Json(res).into_response(),
-        Err(err) => phase1_edge_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 

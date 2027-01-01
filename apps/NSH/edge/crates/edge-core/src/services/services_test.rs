@@ -3,6 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use http_body_util::BodyExt;
 use tempfile::tempdir;
 use tokio::sync::{Mutex, RwLock, broadcast};
 use zeroize::Zeroizing;
@@ -13,16 +14,22 @@ use crate::credentials::EncryptedFileCredentialStore;
 use crate::diagnostics::{DiagnosticsManager, DiagnosticsPreferencesPatch};
 use crate::error::EdgeResult;
 use crate::fallback::{FallbackPolicy, FallbackProfile, FallbackRouter};
-use crate::folder_trust::FolderTrustStore;
+use crate::folder_trust::{FolderTrustLevel, FolderTrustStore, PermissionRuleKind};
 use crate::ipc::{AddServerRequest, EdgeEventReplayRing, IpcAppState, PersistedServerPolicy};
 use crate::lifecycle::ShutdownController;
-use crate::pty::PtyManager;
+use crate::pty::{PtyManager, PtySpawnConfig};
 use crate::quick_ask::QuickAskManager;
-use crate::services::{diagnostics, fallback_usage, servers};
-use crate::ssh_node::SshNodeRegistry;
+use crate::services::{
+    ServiceError, diagnostics, fallback_usage, servers, ssh, watch_folders, worktrees_trust,
+};
+use crate::ssh_node::{SshHostKeyPolicy, SshNodeRegistry, SshNodeTarget};
 use crate::task_executor::LocalTaskExecutor;
 use crate::usage_limits::{UsageLedger, UsageLimitsCollector};
-use crate::watch_folder::{BoxFuture, UploadPayload, WatchFolderManager, WatchUploader};
+use crate::watch_folder::{
+    AddWatchFolderInput, BoxFuture, UploadPayload, WatchFolderManager, WatchFolderSyncMode,
+    WatchUploader,
+};
+use crate::worktree::WORKTREES_DIR_NAME;
 
 struct NoopUploader;
 impl WatchUploader for NoopUploader {
@@ -180,5 +187,235 @@ async fn zero_ipc_services_handle_servers_diagnostics_and_fallback_directly()
         .await
         .map_err(|e| e.message)?;
     assert_ne!(rotated.install_id, prefs0.install_id);
+    Ok(())
+}
+
+#[tokio::test]
+async fn zero_ipc_services_handle_watch_ssh_and_worktrees_trust_directly()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempdir()?;
+    let state = make_test_state(dir.path())?;
+
+    // 1. Watch folders: add -> list -> toggle -> not-found toggle -> delete.
+    let watch_dir = dir.path().join("notes");
+    std::fs::create_dir_all(&watch_dir)?;
+    let added_watch = watch_folders::add_watch_folder(
+        &state,
+        AddWatchFolderInput {
+            server_id: "srv-1".into(),
+            local_dir: watch_dir.to_string_lossy().to_string(),
+            space_slug: "personal".into(),
+            remote_prefix: "inbox".into(),
+            sync_mode: WatchFolderSyncMode::AllFiles,
+            ..AddWatchFolderInput::default()
+        },
+    )
+    .await
+    .map_err(|e| e.message)?;
+    assert_eq!(watch_folders::list_watch_folders(&state).await.len(), 1);
+    let toggled = watch_folders::toggle_watch_folder(&state, &added_watch.id, false)
+        .await
+        .map_err(|e| e.message)?;
+    assert!(!toggled.enabled);
+    let missing_toggle = watch_folders::toggle_watch_folder(&state, "missing-id", true).await;
+    assert!(matches!(missing_toggle, Err(ref e) if e.status == StatusCode::NOT_FOUND));
+    assert!(
+        watch_folders::delete_watch_folder(&state, &added_watch.id)
+            .await
+            .map_err(|e| e.message)?
+    );
+    assert!(watch_folders::list_watch_folders(&state).await.is_empty());
+
+    // 2. SSH nodes: upsert -> list -> probe missing returns 404 -> delete.
+    let saved_ssh = ssh::upsert_ssh_node(
+        &state,
+        SshNodeTarget {
+            id: "node-1".into(),
+            label: "Dev Box".into(),
+            host: "dev.example.com".into(),
+            port: 22,
+            user: Some("alice".into()),
+            identity_file: None,
+            remote_socket_path: "/run/fdbase/node.sock".into(),
+            strict_host_key: SshHostKeyPolicy::Strict,
+            tags: vec!["gpu".into()],
+        },
+    )
+    .await
+    .map_err(|e| e.message)?;
+    assert_eq!(saved_ssh.id, "node-1");
+    assert_eq!(ssh::list_ssh_nodes(&state).len(), 1);
+    let missing_probe =
+        ssh::probe_ssh_node(&state, "no-such-node", ssh::SshProbeRequest::default()).await;
+    assert!(matches!(missing_probe, Err(ref e) if e.status == StatusCode::NOT_FOUND));
+    assert!(
+        ssh::delete_ssh_node(&state, "node-1".into())
+            .await
+            .map_err(|e| e.message)?
+    );
+    assert!(ssh::list_ssh_nodes(&state).is_empty());
+
+    // 3. Trusted folders & permission rules: grant -> check -> add/list/remove rule -> revoke.
+    let ws = dir.path().join("workspace");
+    std::fs::create_dir_all(&ws)?;
+    let ws_str = ws.to_string_lossy().to_string();
+    let granted = worktrees_trust::grant_trusted_folder(
+        &state,
+        worktrees_trust::TrustFolderGrantRequest {
+            path: ws_str.clone(),
+            trust_level: FolderTrustLevel::Standard,
+            label: Some("Repo".into()),
+            granted_by: Some("test".into()),
+        },
+    )
+    .map_err(|e| e.message)?;
+    assert_eq!(granted.trust_level, FolderTrustLevel::Standard);
+    assert_eq!(worktrees_trust::list_trusted_folders(&state).len(), 1);
+    let check_ok = worktrees_trust::check_trusted_folder(
+        &state,
+        worktrees_trust::TrustFolderCheckRequest {
+            path: ws_str.clone(),
+            required_level: Some(FolderTrustLevel::Standard),
+        },
+    );
+    assert!(check_ok.trusted);
+    assert!(check_ok.entry.is_some());
+
+    let rule = worktrees_trust::add_permission_rule(
+        &state,
+        worktrees_trust::AddPermissionRuleRequest {
+            workspace_path: ws_str.clone(),
+            kind: PermissionRuleKind::ShellPrefix,
+            pattern: "cargo test".into(),
+            note: Some("unit tests".into()),
+        },
+    )
+    .map_err(|e| e.message)?;
+    assert_eq!(
+        worktrees_trust::list_permission_rules(&state, Some(&ws_str)).len(),
+        1
+    );
+    assert!(worktrees_trust::remove_permission_rule(&state, &rule.id).map_err(|e| e.message)?);
+    assert!(worktrees_trust::list_permission_rules(&state, Some(&ws_str)).is_empty());
+    assert!(worktrees_trust::revoke_trusted_folder(&state, &ws_str).map_err(|e| e.message)?);
+    let check_denied = worktrees_trust::check_trusted_folder(
+        &state,
+        worktrees_trust::TrustFolderCheckRequest {
+            path: ws_str,
+            required_level: Some(FolderTrustLevel::Standard),
+        },
+    );
+    assert!(!check_denied.trusted);
+    assert!(check_denied.error.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn service_error_with_json_body_preserves_http_409_payload_and_code_message()
+-> Result<(), Box<dyn std::error::Error>> {
+    let msg =
+        "cannot remove worktree 'wt-1': occupied by 1 active run(s) and 0 active PTY session(s)";
+    let expected = serde_json::json!({
+        "code": "WORKTREE_IN_USE",
+        "error": msg,
+        "activeRunIds": ["run-42"],
+        "activePtyIds": [],
+        "worktreePath": "/tmp/repo/.fdbase-worktrees/wt-1",
+    });
+    let err = ServiceError::with_json_body(
+        StatusCode::CONFLICT,
+        "WORKTREE_IN_USE",
+        msg,
+        expected.clone(),
+    );
+    assert_eq!(
+        err.clone().into_code_message(),
+        ("WORKTREE_IN_USE".to_string(), msg.to_string())
+    );
+
+    let resp = err.into_response();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let body_bytes = resp.into_body().collect().await?.to_bytes();
+    let parsed: serde_json::Value = serde_json::from_slice(&body_bytes)?;
+    assert_eq!(parsed, expected);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cleanup_worktree_reports_worktree_in_use_409_with_active_pty_ids()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempdir()?;
+    let state = make_test_state(dir.path())?;
+    let repo_dir = dir.path().join("repo");
+    let wt_dir = repo_dir.join(WORKTREES_DIR_NAME).join("thread-busy");
+    std::fs::create_dir_all(&wt_dir)?;
+
+    let repo_str = repo_dir.to_string_lossy().to_string();
+    worktrees_trust::grant_trusted_folder(
+        &state,
+        worktrees_trust::TrustFolderGrantRequest {
+            path: repo_str.clone(),
+            trust_level: FolderTrustLevel::Standard,
+            label: Some("Repo".into()),
+            granted_by: Some("test".into()),
+        },
+    )
+    .map_err(|e| e.message)?;
+
+    state.pty_manager.spawn(
+        PtySpawnConfig {
+            session_id: Some("pty-busy-1".into()),
+            cwd: wt_dir.clone(),
+            command: Some("/bin/sleep".into()),
+            args: vec!["30".into()],
+            cols: 80,
+            rows: 24,
+            env: HashMap::new(),
+            worktree_id: Some("thread-busy".into()),
+        },
+        &state.folder_trust,
+    )?;
+
+    let result = worktrees_trust::cleanup_worktree(
+        &state,
+        worktrees_trust::WorktreeCleanupRequest {
+            repo_root: repo_str,
+            thread_id: "thread-busy".into(),
+            force: false,
+            delete_branch: false,
+        },
+    )
+    .await;
+    let _ = state.pty_manager.close("pty-busy-1");
+
+    let err = match result {
+        Err(e) => e,
+        Ok(_) => return Err("expected WORKTREE_IN_USE 409 error".into()),
+    };
+    assert_eq!(err.status, StatusCode::CONFLICT);
+    assert_eq!(err.code, "WORKTREE_IN_USE");
+    let (code, message) = err.clone().into_code_message();
+    assert_eq!(code, "WORKTREE_IN_USE");
+    assert!(message.contains("occupied by 0 active run(s) and 1 active PTY session(s)"));
+
+    let body = err
+        .body
+        .clone()
+        .ok_or("expected custom JSON body on WORKTREE_IN_USE ServiceError")?;
+    assert_eq!(body["code"], "WORKTREE_IN_USE");
+    assert_eq!(body["activeRunIds"], serde_json::json!([]));
+    assert_eq!(body["activePtyIds"], serde_json::json!(["pty-busy-1"]));
+    assert!(
+        body["worktreePath"]
+            .as_str()
+            .is_some_and(|p| p.ends_with("thread-busy"))
+    );
+
+    let resp = err.into_response();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let resp_bytes = resp.into_body().collect().await?.to_bytes();
+    let resp_json: serde_json::Value = serde_json::from_slice(&resp_bytes)?;
+    assert_eq!(resp_json, body);
     Ok(())
 }

@@ -38,9 +38,11 @@ use edge_core::ipc::PersistedServerPolicy;
 use edge_core::pty::{PtyEvent, PtySpawnConfig};
 use edge_core::services::{
     ServiceError, diagnostics as diag_svc, fallback_usage as fb_svc, servers as srv_svc,
+    ssh as ssh_svc, watch_folders as watch_svc, worktrees_trust as wt_svc,
 };
 use edge_core::ssh_node::SshNodeTarget;
 use edge_core::tls::build_http_client;
+use edge_core::watch_folder::AddWatchFolderInput;
 
 use crate::audio::NshAudioStartInput;
 use crate::deep_link::{ClassifiedDeepLink, classify_fdb_deep_link};
@@ -66,6 +68,10 @@ fn js_err(code: &str, msg: impl Into<String>) -> JsError {
 
 fn to_json_string(val: &impl serde::Serialize) -> Result<String, JsError> {
     serde_json::to_string(val).map_err(|e| js_err("SERIALIZE_ERROR", e.to_string()))
+}
+
+fn to_json_val(val: &impl serde::Serialize) -> Result<Value, (String, String)> {
+    serde_json::to_value(val).map_err(|e| ("SERIALIZE_ERROR".to_string(), e.to_string()))
 }
 
 fn parse_json_arg<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, JsError> {
@@ -968,48 +974,36 @@ impl Edge {
         workspace_path: Option<String>,
     ) -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
-        let val = with_ctx(dirs, move |ctx| async move {
-            let path = match workspace_path.as_deref().map(str::trim) {
-                Some(p) if !p.is_empty() => {
-                    format!("/v1/trust/permission-rules?workspacePath={}", encode_seg(p))
-                }
-                _ => "/v1/trust/permission-rules".to_string(),
-            };
-            let res = ctx.dispatch_in_memory(Method::GET, &path, None).await?;
-            Ok(res
-                .get("rules")
-                .cloned()
-                .unwrap_or_else(|| Value::Array(Vec::new())))
+        let rules = with_ctx(dirs, move |ctx| async move {
+            Ok(wt_svc::list_permission_rules(
+                &ctx.state,
+                workspace_path.as_deref(),
+            ))
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&rules)
     }
 
     /// Adds a persisted workspace-level tool or safe shell command prefix allowlist rule (`ZC-12`)
     /// (`{ workspacePath, kind: "tool" | "shell_prefix" | "mcp_tool", pattern, note? }`).
     pub async fn trust_permission_rules_add(req_json: String) -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
-        let body: Value = parse_json_arg(&req_json)?;
-        let val = with_ctx(dirs, move |ctx| async move {
-            ctx.dispatch_in_memory(Method::POST, "/v1/trust/permission-rules", Some(body))
-                .await
+        let req: wt_svc::AddPermissionRuleRequest = parse_json_arg(&req_json)?;
+        let rule = with_ctx(dirs, move |ctx| async move {
+            wt_svc::add_permission_rule(&ctx.state, req).map_err(ServiceError::into_code_message)
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&rule)
     }
 
     /// Removes a persisted workspace-level permission allowlist rule by ID (`ZC-12`).
     pub async fn trust_permission_rules_remove(rule_id: String) -> Result<bool, JsError> {
         let dirs = capture_nsh_dirs();
-        let val = with_ctx(dirs, move |ctx| async move {
-            let path = format!("/v1/trust/permission-rules/{}", encode_seg(&rule_id));
-            ctx.dispatch_in_memory(Method::DELETE, &path, None).await
+        with_ctx(dirs, move |ctx| async move {
+            wt_svc::remove_permission_rule(&ctx.state, &rule_id)
+                .map_err(ServiceError::into_code_message)
         })
-        .await?;
-        Ok(val
-            .get("removed")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false))
+        .await
     }
 
     /// Inspects the single-source-of-truth effective runtime configuration (`EffectiveRuntimeSnapshot`)
@@ -1770,64 +1764,64 @@ impl Edge {
     /// usage statistics (`ZC-24`).
     pub async fn worktree_audit(repo_root: String) -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
-        let val = with_ctx(dirs, move |ctx| async move {
-            let path = format!("/v1/worktrees/audit?repoRoot={}", encode_seg(&repo_root));
-            ctx.dispatch_in_memory(Method::GET, &path, None).await
+        let report = with_ctx(dirs, move |ctx| async move {
+            wt_svc::audit_worktrees(&ctx.state, &repo_root)
+                .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&report)
     }
 
     /// Prunes stale git worktree metadata and cleans unregistered orphan leftover worktree
     /// directories while skipping any worktree held by active runs or PTYs (`ZC-24`).
     pub async fn worktree_cleanup_orphans(repo_root: String) -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
-        let body = serde_json::json!({ "repoRoot": repo_root });
-        let val = with_ctx(dirs, move |ctx| async move {
-            ctx.dispatch_in_memory(Method::POST, "/v1/worktrees/cleanup-orphans", Some(body))
+        let res = with_ctx(dirs, move |ctx| async move {
+            wt_svc::cleanup_orphan_worktrees(&ctx.state, &repo_root)
                 .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&res)
     }
 
     /// Lists isolated agent Git worktrees for `repo_root`.
     pub async fn worktree_list(repo_root: String) -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
-        let val = with_ctx(dirs, move |ctx| async move {
-            let path = format!("/v1/worktrees?repoRoot={}", encode_seg(&repo_root));
-            let res = ctx.dispatch_in_memory(Method::GET, &path, None).await?;
-            Ok(res
-                .get("worktrees")
-                .cloned()
-                .unwrap_or_else(|| Value::Array(Vec::new())))
+        let list = with_ctx(dirs, move |ctx| async move {
+            wt_svc::list_worktrees(&ctx.state, &repo_root)
+                .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&list)
     }
 
     /// Creates a new isolated Git worktree thread (`{ repoRoot, threadId, baseRef? | baseBranch? }`).
     pub async fn worktree_create(req_json: String) -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
         let raw: Value = parse_json_arg(&req_json)?;
-        let body = prepare_worktree_create_payload(raw);
-        let val = with_ctx(dirs, move |ctx| async move {
-            ctx.dispatch_in_memory(Method::POST, "/v1/worktrees/create", Some(body))
+        let req: wt_svc::WorktreeCreateRequest =
+            serde_json::from_value(prepare_worktree_create_payload(raw))
+                .map_err(|e| js_err("INVALID_INPUT", format!("invalid worktree request: {e}")))?;
+        let outcome = with_ctx(dirs, move |ctx| async move {
+            wt_svc::create_worktree(&ctx.state, req)
                 .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&outcome)
     }
 
     /// Computes unified diff patch & stats for an agent worktree thread.
     pub async fn worktree_diff(repo_root: String, thread_id: String) -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
-        let body = serde_json::json!({ "repoRoot": repo_root, "threadId": thread_id });
         let val = with_ctx(dirs, move |ctx| async move {
-            let res = ctx
-                .dispatch_in_memory(Method::POST, "/v1/worktrees/diff", Some(body))
-                .await?;
-            Ok(normalize_worktree_diff(&res))
+            let diff = wt_svc::diff_worktree(&ctx.state, &repo_root, &thread_id)
+                .await
+                .map_err(ServiceError::into_code_message)?;
+            Ok(normalize_worktree_diff(&to_json_val(&diff)?))
         })
         .await?;
         to_json_string(&val)
@@ -1836,11 +1830,12 @@ impl Edge {
     /// Cleans up and removes an isolated agent Git worktree.
     pub async fn worktree_cleanup(req_json: String) -> Result<(), JsError> {
         let dirs = capture_nsh_dirs();
-        let body: Value = parse_json_arg(&req_json)?;
+        let req: wt_svc::WorktreeCleanupRequest = parse_json_arg(&req_json)?;
         with_ctx(dirs, move |ctx| async move {
-            ctx.dispatch_in_memory(Method::POST, "/v1/worktrees/cleanup", Some(body))
+            wt_svc::cleanup_worktree(&ctx.state, req)
                 .await
                 .map(|_| ())
+                .map_err(ServiceError::into_code_message)
         })
         .await
     }
@@ -2023,15 +2018,13 @@ impl Edge {
     pub async fn ssh_upsert(target_json: String) -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
         let raw: Value = parse_json_arg(&target_json)?;
-        let body = prepare_ssh_upsert_payload(raw);
+        let target: SshNodeTarget = serde_json::from_value(prepare_ssh_upsert_payload(raw))
+            .map_err(|e| js_err("INVALID_INPUT", format!("invalid ssh target: {e}")))?;
         let val = with_ctx(dirs, move |ctx| async move {
-            let saved = ctx
-                .dispatch_in_memory(Method::POST, "/v1/ssh/nodes", Some(body))
-                .await?;
-            match serde_json::from_value::<SshNodeTarget>(saved.clone()) {
-                Ok(target) => Ok(normalize_ssh_node(&target, None)),
-                Err(_) => Ok(saved),
-            }
+            let saved = ssh_svc::upsert_ssh_node(&ctx.state, target)
+                .await
+                .map_err(ServiceError::into_code_message)?;
+            Ok(normalize_ssh_node(&saved, None))
         })
         .await?;
         to_json_string(&val)
@@ -2040,15 +2033,12 @@ impl Edge {
     /// Removes a registered SSH remote compute node by ID.
     pub async fn ssh_delete(id: String) -> Result<bool, JsError> {
         let dirs = capture_nsh_dirs();
-        let val = with_ctx(dirs, move |ctx| async move {
-            let path = format!("/v1/ssh/nodes/{}", encode_seg(&id));
-            ctx.dispatch_in_memory(Method::DELETE, &path, None).await
+        with_ctx(dirs, move |ctx| async move {
+            ssh_svc::delete_ssh_node(&ctx.state, id)
+                .await
+                .map_err(ServiceError::into_code_message)
         })
-        .await?;
-        Ok(val
-            .get("removed")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false))
+        .await
     }
 
     /// Probes SSH reachability, OS/arch, and latency for a registered SSH node by ID and merges
@@ -2056,12 +2046,15 @@ impl Edge {
     pub async fn ssh_probe(id: String) -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
         let val = with_ctx(dirs, move |ctx| async move {
-            let path = format!("/v1/ssh/nodes/{}/probe", encode_seg(&id));
-            let probe = ctx.dispatch_in_memory(Method::POST, &path, None).await?;
-            match ctx.state.ssh_nodes.get(&id) {
-                Some(target) => Ok(normalize_ssh_node(&target, Some(&probe))),
-                None => Ok(probe),
-            }
+            let probe =
+                ssh_svc::probe_ssh_node(&ctx.state, &id, ssh_svc::SshProbeRequest::default())
+                    .await
+                    .map_err(ServiceError::into_code_message)?;
+            let probe_val = to_json_val(&probe)?;
+            Ok(match ctx.state.ssh_nodes.get(&id) {
+                Some(target) => normalize_ssh_node(&target, Some(&probe_val)),
+                None => probe_val,
+            })
         })
         .await?;
         to_json_string(&val)
@@ -2669,15 +2662,12 @@ impl Edge {
     pub async fn watch_list() -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
         let val = with_ctx(dirs, |ctx| async move {
-            let res = ctx
-                .dispatch_in_memory(Method::GET, "/v1/watch/folders", None)
-                .await?;
-            let list: Vec<Value> = res
-                .get("folders")
-                .and_then(|v| v.as_array())
-                .map(|arr| arr.iter().map(normalize_watch_folder).collect())
-                .unwrap_or_default();
-            Ok(Value::Array(list))
+            let folders = watch_svc::list_watch_folders(&ctx.state).await;
+            let list: Result<Vec<Value>, _> = folders
+                .iter()
+                .map(|f| to_json_val(f).map(|v| normalize_watch_folder(&v)))
+                .collect();
+            Ok(Value::Array(list?))
         })
         .await?;
         to_json_string(&val)
@@ -2690,11 +2680,19 @@ impl Edge {
         let raw: Value = parse_json_arg(&req_json)?;
         let val = with_ctx(dirs, move |ctx| async move {
             let default_sid = resolve_default_server_id(&ctx).await;
-            let payload = prepare_watch_add_payload(raw, &default_sid);
-            let created = ctx
-                .dispatch_in_memory(Method::POST, "/v1/watch/folders", Some(payload))
-                .await?;
-            Ok(normalize_watch_folder(&created))
+            let input: AddWatchFolderInput =
+                serde_json::from_value(prepare_watch_add_payload(raw, &default_sid)).map_err(
+                    |e| {
+                        (
+                            "INVALID_INPUT".to_string(),
+                            format!("invalid watch folder: {e}"),
+                        )
+                    },
+                )?;
+            let created = watch_svc::add_watch_folder(&ctx.state, input)
+                .await
+                .map_err(ServiceError::into_code_message)?;
+            Ok(normalize_watch_folder(&to_json_val(&created)?))
         })
         .await?;
         to_json_string(&val)
@@ -2703,13 +2701,11 @@ impl Edge {
     /// Toggles whether a watch folder is actively syncing and returns the normalized `WatchFolderConfig`.
     pub async fn watch_toggle(id: String, enabled: bool) -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
-        let body = serde_json::json!({ "enabled": enabled });
         let val = with_ctx(dirs, move |ctx| async move {
-            let path = format!("/v1/watch/folders/{}/toggle", encode_seg(&id));
-            let updated = ctx
-                .dispatch_in_memory(Method::POST, &path, Some(body))
-                .await?;
-            Ok(normalize_watch_folder(&updated))
+            let updated = watch_svc::toggle_watch_folder(&ctx.state, &id, enabled)
+                .await
+                .map_err(ServiceError::into_code_message)?;
+            Ok(normalize_watch_folder(&to_json_val(&updated)?))
         })
         .await?;
         to_json_string(&val)
@@ -2718,34 +2714,36 @@ impl Edge {
     /// Triggers an immediate incremental sync pass for a watch folder.
     pub async fn watch_sync(id: String) -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
-        let val = with_ctx(dirs, move |ctx| async move {
-            let path = format!("/v1/watch/folders/{}/sync", encode_seg(&id));
-            ctx.dispatch_in_memory(Method::POST, &path, None).await
+        let res = with_ctx(dirs, move |ctx| async move {
+            watch_svc::sync_watch_folder(&ctx.state, &id)
+                .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&res)
     }
 
     /// Deletes a configured watch folder by ID.
     pub async fn watch_delete(id: String) -> Result<bool, JsError> {
         let dirs = capture_nsh_dirs();
-        let val = with_ctx(dirs, move |ctx| async move {
-            let path = format!("/v1/watch/folders/{}", encode_seg(&id));
-            ctx.dispatch_in_memory(Method::DELETE, &path, None).await
+        with_ctx(dirs, move |ctx| async move {
+            watch_svc::delete_watch_folder(&ctx.state, &id)
+                .await
+                .map_err(ServiceError::into_code_message)
         })
-        .await?;
-        Ok(val.get("deleted").and_then(|v| v.as_bool()).unwrap_or(true))
+        .await
     }
 
     /// Returns the Tencent Meeting local recording watch folder preset for this OS.
     pub async fn watch_tencent_preset() -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
-        let val = with_ctx(dirs, |ctx| async move {
-            ctx.dispatch_in_memory(Method::GET, "/v1/watch/presets/tencent-meeting", None)
+        let preset = with_ctx(dirs, |_ctx| async move {
+            watch_svc::get_tencent_meeting_preset()
                 .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&preset)
     }
 
     /// Streams dropped local files into the active space Knowledge Base VFS with secret-blacklist filtering.
