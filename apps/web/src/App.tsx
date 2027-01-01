@@ -9,7 +9,6 @@ import type {
   SpaceId,
   TableId,
 } from './api/types';
-import { resolveFdbUriNavigation } from './utils/fdbUriNavigation';
 import {
   DesktopInspectorDrawer,
   type DesktopInspectorTab,

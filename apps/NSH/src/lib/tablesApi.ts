@@ -95,7 +95,7 @@ function toServerFieldType(raw: string): Exclude<TableFieldType, "relation"> {
   }
 }
 
-function mapFieldType(raw: string, optionsJson?: Record<string, unknown>): TableFieldType {
+export function mapFieldType(raw: string, optionsJson?: Record<string, unknown>): TableFieldType {
   if (
     raw === "relation" ||
     optionsJson?.semantic_type === "relation" ||

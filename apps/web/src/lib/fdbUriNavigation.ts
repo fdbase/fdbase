@@ -4,8 +4,10 @@ import type {
   ConversationId,
   DocumentId,
   MeetingId,
+  RecordId,
   TableId,
 } from '../api/types';
+import { parseFdbTableUri } from '../hooks/tables/tableContract';
 import type { NavSection } from '../shell/NavRail';
 
 export interface FdbUriNavigationTarget {
@@ -13,6 +15,7 @@ export interface FdbUriNavigationTarget {
   section: NavSection;
   documentId?: DocumentId;
   tableId?: TableId;
+  recordId?: RecordId;
   conversationId?: ConversationId;
   approvalId?: ApprovalId;
   meetingId?: MeetingId;
@@ -44,6 +47,16 @@ export function resolveFdbUriNavigation(
     lower.includes('..')
   ) {
     return null;
+  }
+
+  const tableTarget = parseFdbTableUri(trimmed);
+  if (tableTarget) {
+    return {
+      spaceSegment: tableTarget.spaceSegment,
+      section: 'tables',
+      tableId: tableTarget.tableId as TableId,
+      recordId: tableTarget.recordId as RecordId | undefined,
+    };
   }
 
   const [pathPart] = trimmed.slice('fdb://'.length).split('#', 2);
@@ -78,18 +91,6 @@ export function resolveFdbUriNavigation(
       spaceSegment,
       section: 'kb',
       documentId: cleanId as DocumentId,
-    };
-  }
-  if (
-    provider === 'table' ||
-    provider === 'tables' ||
-    kind === 'table' ||
-    kind === 'record'
-  ) {
-    return {
-      spaceSegment,
-      section: 'tables',
-      tableId: cleanId.split('/')[0] as TableId,
     };
   }
   if (

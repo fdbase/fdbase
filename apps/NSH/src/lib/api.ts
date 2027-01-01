@@ -21,7 +21,7 @@ import { createExtensionsAndModelsApi } from "./extensionsAndModelsApi";
 import { nativeBridge } from "./native";
 import { t } from "./i18n";
 import { bytesToBase64, createMeetingsApi } from "./meetingsApi";
-import { createTablesApi } from "./tablesApi";
+import { createTablesApi, mapFieldType } from "./tablesApi";
 import type {
   ApprovalItem,
   BootstrapPayload,
