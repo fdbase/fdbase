@@ -64,11 +64,7 @@ public struct TableSummary: Sendable, Codable, Equatable, Hashable, Identifiable
         case id
         case orgID = "org_id"
         case spaceID = "space_id"
-        case slug
-        case name
-        case description
-        case icon
-        case views
+        case slug, name, description, icon, views
         case viewsJSON = "views_json"
         case recordCount = "record_count"
         case fieldCount = "field_count"
@@ -153,14 +149,11 @@ public struct TableField: Sendable, Codable, Equatable, Hashable, Identifiable {
         case fieldKey = "field_key"
         case name
         case fieldType = "field_type"
-        case type
-        case required
+        case type, required
         case optionsJSON = "options_json"
-        case options
-        case position
+        case options, position
         case widthPx = "width_px"
-        case indexed
-        case sensitive
+        case indexed, sensitive
     }
 
     public init(from decoder: any Decoder) throws {
@@ -198,34 +191,104 @@ public struct TableField: Sendable, Codable, Equatable, Hashable, Identifiable {
     }
 }
 
-/// View definition matching `fdbased` `tables.View`.
+/// Persisted multi-view definition matching Rust `TableViewConfig`.
 public struct TableViewSpec: Sendable, Codable, Equatable, Hashable, Identifiable {
     public let id: String
     public let tableID: String
     public let name: String
     public let kind: String
     public let position: Int
+    public let groupByField: String?
+    public let dateField: String?
+    public let endDateField: String?
+    public let coverField: String?
+    public let sortField: String?
+    public let sortDir: String?
+    public let filterField: String?
+    public let filterValue: String?
+    public let hierarchyEnabled: Bool?
+    public let locked: Bool?
+    public let ownerUserID: String?
+    public let hiddenFields: [String]?
+    public let fieldWidths: [String: Int]?
+    public let formConfig: AnyJSONValue?
+    public let dashboardConfig: AnyJSONValue?
+    public let legacyWidgets: AnyJSONValue?
+
+    public var viewKind: TableViewKind {
+        TableViewKind(rawValue: kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) ?? .grid
+    }
+
+    public var isLocked: Bool { locked ?? false }
+    public var isPersonal: Bool { ResilientDecode.nonBlank(ownerUserID) != nil }
+    public var isHierarchyEnabled: Bool { hierarchyEnabled ?? false }
 
     public init(
         id: String,
         tableID: String = "",
         name: String,
         kind: String = "grid",
-        position: Int = 0
+        position: Int = 0,
+        groupByField: String? = nil,
+        dateField: String? = nil,
+        endDateField: String? = nil,
+        coverField: String? = nil,
+        sortField: String? = nil,
+        sortDir: String? = nil,
+        filterField: String? = nil,
+        filterValue: String? = nil,
+        hierarchyEnabled: Bool? = nil,
+        locked: Bool? = nil,
+        ownerUserID: String? = nil,
+        hiddenFields: [String]? = nil,
+        fieldWidths: [String: Int]? = nil,
+        formConfig: AnyJSONValue? = nil,
+        dashboardConfig: AnyJSONValue? = nil,
+        legacyWidgets: AnyJSONValue? = nil
     ) {
         self.id = id
         self.tableID = tableID
         self.name = name
         self.kind = kind
         self.position = position
+        self.groupByField = groupByField
+        self.dateField = dateField
+        self.endDateField = endDateField
+        self.coverField = coverField
+        self.sortField = sortField
+        self.sortDir = sortDir
+        self.filterField = filterField
+        self.filterValue = filterValue
+        self.hierarchyEnabled = hierarchyEnabled
+        self.locked = locked
+        self.ownerUserID = ownerUserID
+        self.hiddenFields = hiddenFields
+        self.fieldWidths = fieldWidths
+        self.formConfig = formConfig
+        self.dashboardConfig = dashboardConfig
+        self.legacyWidgets = legacyWidgets
     }
 
     enum CodingKeys: String, CodingKey {
         case id
         case tableID = "table_id"
-        case name
-        case kind
-        case position
+        case name, kind, position
+        case groupByField = "group_by_field"
+        case dateField = "date_field"
+        case endDateField = "end_date_field"
+        case coverField = "cover_field"
+        case sortField = "sort_field"
+        case sortDir = "sort_dir"
+        case filterField = "filter_field"
+        case filterValue = "filter_value"
+        case hierarchyEnabled = "hierarchy_enabled"
+        case locked
+        case ownerUserID = "owner_user_id"
+        case hiddenFields = "hidden_fields"
+        case fieldWidths = "field_widths"
+        case formConfig = "form_config"
+        case dashboardConfig = "dashboard_config"
+        case legacyWidgets = "widgets"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -235,6 +298,46 @@ public struct TableViewSpec: Sendable, Codable, Equatable, Hashable, Identifiabl
         name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
         kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? "grid"
         position = try container.decodeIfPresent(Int.self, forKey: .position) ?? 0
+        groupByField = try container.decodeIfPresent(String.self, forKey: .groupByField)
+        dateField = try container.decodeIfPresent(String.self, forKey: .dateField)
+        endDateField = try container.decodeIfPresent(String.self, forKey: .endDateField)
+        coverField = try container.decodeIfPresent(String.self, forKey: .coverField)
+        sortField = try container.decodeIfPresent(String.self, forKey: .sortField)
+        sortDir = try container.decodeIfPresent(String.self, forKey: .sortDir)
+        filterField = try container.decodeIfPresent(String.self, forKey: .filterField)
+        filterValue = try container.decodeIfPresent(String.self, forKey: .filterValue)
+        hierarchyEnabled = try container.decodeIfPresent(Bool.self, forKey: .hierarchyEnabled)
+        locked = try container.decodeIfPresent(Bool.self, forKey: .locked)
+        ownerUserID = try container.decodeIfPresent(String.self, forKey: .ownerUserID)
+        hiddenFields = try container.decodeIfPresent([String].self, forKey: .hiddenFields)
+        fieldWidths = try container.decodeIfPresent([String: Int].self, forKey: .fieldWidths)
+        formConfig = try container.decodeIfPresent(AnyJSONValue.self, forKey: .formConfig)
+        dashboardConfig = try container.decodeIfPresent(AnyJSONValue.self, forKey: .dashboardConfig)
+        legacyWidgets = try container.decodeIfPresent(AnyJSONValue.self, forKey: .legacyWidgets)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        if !tableID.isEmpty { try container.encode(tableID, forKey: .tableID) }
+        try container.encode(name, forKey: .name)
+        try container.encode(kind, forKey: .kind)
+        if position != 0 { try container.encode(position, forKey: .position) }
+        try container.encodeIfPresent(groupByField, forKey: .groupByField)
+        try container.encodeIfPresent(dateField, forKey: .dateField)
+        try container.encodeIfPresent(endDateField, forKey: .endDateField)
+        try container.encodeIfPresent(coverField, forKey: .coverField)
+        try container.encodeIfPresent(sortField, forKey: .sortField)
+        try container.encodeIfPresent(sortDir, forKey: .sortDir)
+        try container.encodeIfPresent(filterField, forKey: .filterField)
+        try container.encodeIfPresent(filterValue, forKey: .filterValue)
+        try container.encodeIfPresent(hierarchyEnabled, forKey: .hierarchyEnabled)
+        try container.encodeIfPresent(locked, forKey: .locked)
+        try container.encodeIfPresent(ownerUserID, forKey: .ownerUserID)
+        try container.encodeIfPresent(hiddenFields, forKey: .hiddenFields)
+        try container.encodeIfPresent(fieldWidths, forKey: .fieldWidths)
+        try container.encodeIfPresent(formConfig, forKey: .formConfig)
+        try container.encodeIfPresent(dashboardConfig, forKey: .dashboardConfig)
     }
 }
 
@@ -269,6 +372,8 @@ public struct TableRecord: Sendable, Codable, Equatable, Hashable, Identifiable 
     public let tableID: String
     public let spaceID: String
     public let autoNumber: Int64
+    public let rowSeq: Int?
+    public let parentRecordID: String?
     public let data: [String: AnyJSONValue]
     public let bodyMarkdown: String
     public let computed: [String: AnyJSONValue]
@@ -276,6 +381,8 @@ public struct TableRecord: Sendable, Codable, Equatable, Hashable, Identifiable 
     public let version: Int?
     public let dataVersion: Int
     public let locked: Bool
+    public let createdBy: String?
+    public let updatedBy: String?
     public let createdAt: String?
     public let updatedAt: String?
 
@@ -284,6 +391,8 @@ public struct TableRecord: Sendable, Codable, Equatable, Hashable, Identifiable 
         tableID: String = "",
         spaceID: String = "",
         autoNumber: Int64 = 0,
+        rowSeq: Int? = nil,
+        parentRecordID: String? = nil,
         data: [String: AnyJSONValue] = [:],
         bodyMarkdown: String = "",
         computed: [String: AnyJSONValue] = [:],
@@ -291,13 +400,17 @@ public struct TableRecord: Sendable, Codable, Equatable, Hashable, Identifiable 
         version: Int? = nil,
         dataVersion: Int = 1,
         locked: Bool = false,
+        createdBy: String? = nil,
+        updatedBy: String? = nil,
         createdAt: String? = nil,
         updatedAt: String? = nil
     ) {
         self.id = id
         self.tableID = tableID
         self.spaceID = spaceID
-        self.autoNumber = autoNumber
+        self.rowSeq = rowSeq
+        self.autoNumber = autoNumber > 0 ? autoNumber : Int64(rowSeq ?? 0)
+        self.parentRecordID = parentRecordID
         self.data = data
         self.bodyMarkdown = bodyMarkdown
         self.computed = computed
@@ -305,6 +418,8 @@ public struct TableRecord: Sendable, Codable, Equatable, Hashable, Identifiable 
         self.version = version
         self.dataVersion = version ?? dataVersion
         self.locked = locked
+        self.createdBy = createdBy
+        self.updatedBy = updatedBy
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
@@ -314,6 +429,8 @@ public struct TableRecord: Sendable, Codable, Equatable, Hashable, Identifiable 
         case tableID = "table_id"
         case spaceID = "space_id"
         case autoNumber = "auto_number"
+        case rowSeq = "row_seq"
+        case parentRecordID = "parent_record_id"
         case data
         case bodyMarkdown = "body_markdown"
         case computed
@@ -321,6 +438,8 @@ public struct TableRecord: Sendable, Codable, Equatable, Hashable, Identifiable 
         case version
         case dataVersion = "data_version"
         case locked
+        case createdBy = "created_by"
+        case updatedBy = "updated_by"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
     }
@@ -330,7 +449,11 @@ public struct TableRecord: Sendable, Codable, Equatable, Hashable, Identifiable 
         id = ResilientDecode.stringOrInt(from: container, forKey: .id) ?? ""
         tableID = try container.decodeIfPresent(String.self, forKey: .tableID) ?? ""
         spaceID = try container.decodeIfPresent(String.self, forKey: .spaceID) ?? ""
-        autoNumber = try container.decodeIfPresent(Int64.self, forKey: .autoNumber) ?? 0
+        let decodedRowSeq = try container.decodeIfPresent(Int.self, forKey: .rowSeq)
+        rowSeq = decodedRowSeq
+        let decodedAutoNum = try container.decodeIfPresent(Int64.self, forKey: .autoNumber) ?? 0
+        autoNumber = decodedAutoNum > 0 ? decodedAutoNum : Int64(decodedRowSeq ?? 0)
+        parentRecordID = try container.decodeIfPresent(String.self, forKey: .parentRecordID)
         data = try container.decodeIfPresent([String: AnyJSONValue].self, forKey: .data) ?? [:]
         bodyMarkdown = try container.decodeIfPresent(String.self, forKey: .bodyMarkdown) ?? ""
         computed = try container.decodeIfPresent([String: AnyJSONValue].self, forKey: .computed) ?? [:]
@@ -340,6 +463,8 @@ public struct TableRecord: Sendable, Codable, Equatable, Hashable, Identifiable 
         version = rawVersion ?? rawDataVersion
         dataVersion = rawVersion ?? rawDataVersion ?? 1
         locked = try container.decodeIfPresent(Bool.self, forKey: .locked) ?? false
+        createdBy = try container.decodeIfPresent(String.self, forKey: .createdBy)
+        updatedBy = try container.decodeIfPresent(String.self, forKey: .updatedBy)
         createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt)
         updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt)
     }
@@ -349,9 +474,13 @@ public struct TableRecord: Sendable, Codable, Equatable, Hashable, Identifiable 
         try container.encode(id, forKey: .id)
         try container.encode(tableID, forKey: .tableID)
         try container.encode(spaceID, forKey: .spaceID)
+        try container.encodeIfPresent(rowSeq, forKey: .rowSeq)
+        try container.encodeIfPresent(parentRecordID, forKey: .parentRecordID)
         try container.encode(data, forKey: .data)
         try container.encode(bodyMarkdown, forKey: .bodyMarkdown)
         try container.encodeIfPresent(version, forKey: .version)
+        try container.encodeIfPresent(createdBy, forKey: .createdBy)
+        try container.encodeIfPresent(updatedBy, forKey: .updatedBy)
         try container.encodeIfPresent(createdAt, forKey: .createdAt)
         try container.encodeIfPresent(updatedAt, forKey: .updatedAt)
     }
@@ -407,12 +536,8 @@ public struct TableQueryRequest: Sendable, Codable, Equatable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case limit
-        case offset
-        case cursor
-        case search
+        case limit, offset, cursor, search
         case filterConjunction = "filter_conjunction"
-        case filters
-        case sorts
+        case filters, sorts
     }
 }

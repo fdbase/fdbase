@@ -44,6 +44,23 @@ extension URLSessionFDBAPIClient {
         }
     }
 
+    public func createTableField(
+        endpoint: ServerEndpoint,
+        tableID: String,
+        request: CreateTableFieldRequest
+    ) async throws -> TableField {
+        let safeID = try Self.validateSinglePathSegment(tableID, fieldName: "table_id")
+        let bodyData = try Self.codecPool.encode(request)
+        return try await executeAuthenticated(
+            endpoint: endpoint,
+            pathSegments: ["api", "v1", "tables", safeID, "fields"],
+            method: "POST",
+            bodyData: bodyData
+        ) { data, _ in
+            try Self.codecPool.decode(TableField.self, from: data)
+        }
+    }
+
     public func queryTableRecords(
         endpoint: ServerEndpoint,
         tableID: String,
@@ -128,6 +145,82 @@ extension URLSessionFDBAPIClient {
             method: "DELETE"
         ) { data, _ in
             Self.parseAnyBooleanFlag(from: data, keys: ["deleted", "ok"], defaultValue: true)
+        }
+    }
+
+    public func triggerButton(
+        endpoint: ServerEndpoint,
+        tableID: String,
+        recordID: String,
+        fieldKey: String,
+        request: TriggerTableButtonRequest = TriggerTableButtonRequest()
+    ) async throws -> TriggerTableButtonResponse {
+        let safeTableID = try Self.validateSinglePathSegment(tableID, fieldName: "table_id")
+        let safeRecordID = try Self.validateSinglePathSegment(recordID, fieldName: "record_id")
+        let safeFieldKey = try Self.validateSinglePathSegment(fieldKey, fieldName: "field_key")
+        let bodyData = try Self.codecPool.encode(request)
+        return try await executeAuthenticated(
+            endpoint: endpoint,
+            pathSegments: ["api", "v1", "tables", safeTableID, "records", safeRecordID, "button", safeFieldKey],
+            method: "POST",
+            bodyData: bodyData
+        ) { data, _ in
+            try Self.codecPool.decode(TriggerTableButtonResponse.self, from: data)
+        }
+    }
+
+    public func aiFillRecord(
+        endpoint: ServerEndpoint,
+        tableID: String,
+        recordID: String,
+        fieldKey: String
+    ) async throws -> AiFillRecordResponse {
+        let safeTableID = try Self.validateSinglePathSegment(tableID, fieldName: "table_id")
+        let safeRecordID = try Self.validateSinglePathSegment(recordID, fieldName: "record_id")
+        let safeFieldKey = try Self.validateSinglePathSegment(fieldKey, fieldName: "field_key")
+        return try await executeAuthenticated(
+            endpoint: endpoint,
+            pathSegments: ["api", "v1", "tables", safeTableID, "records", safeRecordID, "ai-fill", safeFieldKey],
+            method: "POST",
+            bodyData: Data("{}".utf8)
+        ) { data, _ in
+            try Self.codecPool.decode(AiFillRecordResponse.self, from: data)
+        }
+    }
+
+    public func batchAiFill(
+        endpoint: ServerEndpoint,
+        tableID: String,
+        fieldKey: String,
+        request: BatchAiFillRequest
+    ) async throws -> BatchAiFillResponse {
+        let safeTableID = try Self.validateSinglePathSegment(tableID, fieldName: "table_id")
+        let safeFieldKey = try Self.validateSinglePathSegment(fieldKey, fieldName: "field_key")
+        let bodyData = try Self.codecPool.encode(request)
+        return try await executeAuthenticated(
+            endpoint: endpoint,
+            pathSegments: ["api", "v1", "tables", safeTableID, "ai-fill", safeFieldKey],
+            method: "POST",
+            bodyData: bodyData
+        ) { data, _ in
+            try Self.codecPool.decode(BatchAiFillResponse.self, from: data)
+        }
+    }
+
+    public func aggregateTable(
+        endpoint: ServerEndpoint,
+        tableID: String,
+        request: TableAggregateRequest
+    ) async throws -> TableAggregateResponse {
+        let safeTableID = try Self.validateSinglePathSegment(tableID, fieldName: "table_id")
+        let bodyData = try Self.codecPool.encode(request)
+        return try await executeAuthenticated(
+            endpoint: endpoint,
+            pathSegments: ["api", "v1", "tables", safeTableID, "aggregate"],
+            method: "POST",
+            bodyData: bodyData
+        ) { data, _ in
+            try Self.codecPool.decode(TableAggregateResponse.self, from: data)
         }
     }
 }
