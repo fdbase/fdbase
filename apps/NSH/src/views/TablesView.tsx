@@ -12,14 +12,11 @@ import {
   effect,
   type JSX,
   type KeyEvent,
-  Scroll,
   signal,
   Storage,
-  Text,
   View,
 } from "nsh";
 import {
-  Button,
   CodeBlockHighlight,
   createRichEditor,
   type DataTableColumn,
@@ -33,18 +30,15 @@ import {
   TaskList,
 } from "nsh/base";
 import { ApiError, apiClient } from "../lib/api";
-import { resolvedBcp47, resolvedLocale, t } from "../lib/i18n";
+import { resolvedLocale, t } from "../lib/i18n";
 import {
   activeRouteParams,
   activeSpaceId,
   currentUser,
   dataRefreshTick,
-  navigate,
   newItemRequest,
-  openDeepLink,
   pushToast,
   toastUndo,
-  typographyPrefs,
 } from "../lib/store";
 import type {
   TableCellValue,
@@ -54,17 +48,7 @@ import type {
   TableSchema,
   TableViewMode,
 } from "../lib/types";
-import {
-  animateLayout,
-  MOTION,
-  ToneButton,
-  ToneEmpty,
-  ToneIcon,
-  ToneSegmented,
-  type ToneSegmentedItem,
-  ToneTooltip,
-} from "../ui";
-import { chromeCopy } from "./workspace/chrome/chromeI18n";
+import { animateLayout, ToneEmpty } from "../ui";
 import {
   type ChromeBreadcrumb,
   type PageChromeMeta,
@@ -72,11 +56,8 @@ import {
 } from "./workspace/chrome/WorkspacePageChrome";
 import {
   applyAdvancedTableQuery,
-  buildRecordMarkdownProjection,
   getRecordTitle,
   getTableStarterPresets,
-  parseTargetUri,
-  type RelationLinkItem,
   slugifyFieldKey,
   type TableFilterGroup,
   type TableGroupByConfig,
@@ -85,7 +66,6 @@ import {
 } from "./workspace/workspaceData";
 import { RowAsPageModal } from "./tables/RowAsPageModal";
 import { TableCalendarView } from "./tables/TableCalendarView";
-import { HiddenColumnsPopover } from "./tables/TableColumnHeaderMenu";
 import {
   buildCanonicalSelectOptionsJson,
   buildFieldOptionsJson,
@@ -98,7 +78,6 @@ import {
   formatStrongCellValue,
   isReadOnlyFieldKind,
   normalizeSavedView,
-  recordsToCsv,
   resolveExtendedFieldKind,
   type RollupAggregateOp,
   sanitizePartialRecordPatch,
@@ -107,6 +86,7 @@ import {
   toServerCompatibleFieldType,
 } from "./tables/tableContract";
 import { TableDashboardView } from "./tables/TableDashboardView";
+import { createTableExportActions } from "./tables/tableExportActions";
 import { groupRecordsByConfig, TableFilterSortBar } from "./tables/TableFilterSortBar";
 import {
   computeTableDerivedBatch,
@@ -142,8 +122,12 @@ import {
   toggleFrozenColumn,
 } from "./tables/tableGridHelpers";
 import { TableGridView } from "./tables/TableGridView";
+import { TableHeaderBar } from "./tables/TableHeaderBar";
 import { TableKanbanView } from "./tables/TableKanbanView";
 import { TableModals } from "./tables/TableModals";
+import { createRelationLinkOpener } from "./tables/tableRelationLink";
+import { createTableSavedViewActions } from "./tables/tableSavedViewActions";
+import { TablesSidebar } from "./tables/TablesSidebar";
 
 const PAGE_SIZE = 100;
 
@@ -160,20 +144,6 @@ const tableSessionCache = new Map<string, TableSessionCacheEntry>();
 function tableCacheKey(spaceId: string, tableId: string): string {
   return `${spaceId}:${tableId}`;
 }
-
-function dashboardViewLabel(): string {
-  const translated = (t as (key: string) => string)("tables.view.dashboard");
-  if (translated && translated !== "tables.view.dashboard") return translated;
-  return resolvedBcp47().toLowerCase().startsWith("zh") ? "仪表盘" : "Dashboard";
-}
-
-const viewSegments = (): readonly ToneSegmentedItem<TableViewMode>[] => [
-  { value: "grid", label: t("tables.view.grid"), testID: "tables-view-tab-grid" },
-  { value: "kanban", label: t("tables.view.kanban"), testID: "tables-view-tab-kanban" },
-  { value: "gallery", label: t("tables.view.gallery"), testID: "tables-view-tab-gallery" },
-  { value: "calendar", label: t("tables.view.calendar"), testID: "tables-view-tab-calendar" },
-  { value: "dashboard", label: dashboardViewLabel(), testID: "tables-view-tab-dashboard" },
-];
 
 function fieldMetaStorageKey(spaceId: string, tableId: string): string {
   return `fdbase.table.fieldMeta.${spaceId}.${tableId}`;
@@ -2076,140 +2046,37 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
 
   /* ── Saved Views (First-Class Dashboard Support) ───────────────────── */
 
-  const handleApplySavedView = (sv: ExtendedTableSavedView) => {
-    animateLayout(150);
-    activeSavedViewId.set(sv.id);
-    viewMode.set(sv.viewMode);
-    filterFieldKey.set(sv.filterField || "__all__");
-    filterValueRaw.set(sv.filterValue || "");
-    filterValueCommitted.set(sv.filterValue || "");
-    searchRaw.set(sv.searchQuery || "");
-    searchCommitted.set(sv.searchQuery || "");
-    advancedFilterGroup.set(sv.filter_group ?? null);
-    advancedSorts.set(sv.sorts ?? []);
-    groupByConfig.set(sv.group_by ?? null);
-    kanbanGroupByField.set(sv.kanban_group_by ?? null);
-    calendarDateField.set(sv.calendar_date_field ?? null);
-    if (sv.frozen_columns) frozenColumnKeys.set(sv.frozen_columns);
-    if (sv.hidden_columns && activeTable()) {
-      hiddenColumnKeys.set(sanitizeHiddenColumnKeys(activeTable()!.fields, sv.hidden_columns));
-    }
-    const primarySort = sv.sorts?.[0];
-    tableSort.set(
-      primarySort
-        ? {
-            key: primarySort.field,
-            direction: primarySort.dir === "desc" ? "descending" : "ascending",
-          }
-        : sv.sortKey && sv.sortDirection
-          ? { key: sv.sortKey, direction: sv.sortDirection }
-          : null,
-    );
-    if (
-      sv.filterField !== "__all__" ||
-      sv.filterValue ||
-      sv.searchQuery ||
-      (sv.filter_group && sv.filter_group.conditions.length > 0) ||
-      (sv.sorts && sv.sorts.length > 0) ||
-      sv.group_by?.field
-    ) {
-      filterBarOpen.set(true);
-    }
-  };
-
-  const handleResetToDefaultView = () => {
-    animateLayout(150);
-    activeSavedViewId.set(null);
-    viewMode.set(activeTable()?.default_view ?? "grid");
-    filterFieldKey.set("__all__");
-    filterValueRaw.set("");
-    filterValueCommitted.set("");
-    searchRaw.set("");
-    searchCommitted.set("");
-    advancedFilterGroup.set(null);
-    advancedSorts.set([]);
-    groupByConfig.set(null);
-    kanbanGroupByField.set(null);
-    calendarDateField.set(null);
-    tableSort.set(null);
-  };
-
-  const buildCurrentViewPayload = (id: string, name: string): ExtendedTableSavedView => {
-    const sort = tableSort();
-    const advSorts = effectiveSorts();
-    const currentMode = viewMode();
-    return {
-      id,
-      name,
-      viewMode: currentMode,
-      kind: currentMode,
-      filterField: filterFieldKey(),
-      filterValue: filterValueCommitted() || filterValueRaw(),
-      searchQuery: searchCommitted() || searchRaw(),
-      sortKey: advSorts[0]?.field ?? sort?.key ?? null,
-      sortDirection: advSorts[0]
-        ? advSorts[0].dir === "desc"
-          ? "descending"
-          : "ascending"
-        : (sort?.direction ?? null),
-      filter_group: advancedFilterGroup(),
-      sorts: advSorts,
-      group_by: groupByConfig(),
-      frozen_columns: frozenColumnKeys(),
-      hidden_columns: hiddenColumnKeys(),
-      ...(kanbanGroupByField() ? { kanban_group_by: kanbanGroupByField() } : {}),
-      ...(calendarDateField() ? { calendar_date_field: calendarDateField() } : {}),
-    };
-  };
-
-  const handlePersistCurrentAdvancedView = () => {
-    const tbl = activeTable();
-    if (!tbl) return;
-    const activeId = activeSavedViewId();
-    if (activeId) {
-      const existing = savedViews().find((v) => v.id === activeId);
-      if (existing) {
-        const updated = buildCurrentViewPayload(existing.id, existing.name);
-        const next = savedViews().map((v) => (v.id === existing.id ? updated : v));
-        void persistSavedViews(activeSpaceId(), tbl.id, next);
-        pushToast({
-          title: t("tables.savedViews.savedToast", { name: existing.name }),
-          severity: "success",
-        });
-        return;
-      }
-    }
-    saveViewName.set("");
-    saveViewError.set(null);
-    saveViewDialogOpen.set(true);
-  };
-
-  const handleConfirmSaveView = () => {
-    const tbl = activeTable();
-    if (!tbl) return;
-    const name = saveViewName().trim();
-    if (!name) {
-      saveViewError.set(t("tables.savedViews.enterName"));
-      return;
-    }
-    const created = buildCurrentViewPayload(`sv-${Date.now().toString(36)}`, name);
-    const next = [...savedViews(), created];
-    void persistSavedViews(activeSpaceId(), tbl.id, next);
-    activeSavedViewId.set(created.id);
-    saveViewDialogOpen.set(false);
-    saveViewName.set("");
-    saveViewError.set(null);
-    pushToast({ title: t("tables.savedViews.savedToast", { name }), severity: "success" });
-  };
-
-  const handleDeleteSavedView = (sv: TableSavedView) => {
-    const tbl = activeTable();
-    if (!tbl) return;
-    const next = savedViews().filter((v) => v.id !== sv.id);
-    void persistSavedViews(activeSpaceId(), tbl.id, next);
-    if (activeSavedViewId() === sv.id) activeSavedViewId.set(null);
-    pushToast({ title: t("tables.savedViews.deletedToast", { name: sv.name }), severity: "neutral" });
-  };
+  const {
+    handleApplySavedView,
+    handleResetToDefaultView,
+    handlePersistCurrentAdvancedView,
+    handleConfirmSaveView,
+    handleDeleteSavedView,
+  } = createTableSavedViewActions({
+    activeTable,
+    effectiveSorts,
+    savedViews,
+    activeSavedViewId,
+    viewMode,
+    filterBarOpen,
+    filterFieldKey,
+    filterValueRaw,
+    filterValueCommitted,
+    searchRaw,
+    searchCommitted,
+    advancedFilterGroup,
+    advancedSorts,
+    groupByConfig,
+    kanbanGroupByField,
+    calendarDateField,
+    frozenColumnKeys,
+    hiddenColumnKeys,
+    tableSort,
+    saveViewDialogOpen,
+    saveViewName,
+    saveViewError,
+    persistSavedViews,
+  });
 
   /* ── Table CRUD, Bulk CSV Import & CSV / Obsidian Export ───────────── */
 
@@ -2341,223 +2208,37 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     }
   };
 
-  const handleBulkImportRecords = async (rows: Record<string, unknown>[]): Promise<boolean> => {
-    const tbl = activeTable();
-    if (!tbl || rows.length === 0) return false;
-    importingRecords.set(true);
-    try {
-      const metaMap = fieldMetaByKey();
-      const sanitizedRows = rows.map((row) =>
-        sanitizePartialRecordPatch(row, tbl.fields, metaMap),
-      );
-      const res = await apiClient.bulkImportTableRecords(tbl.id, sanitizedRows);
-      pushToast({
-        title: zh()
-          ? `已成功导入 ${res.inserted} 条记录`
-          : `Imported ${res.inserted} records`,
-        severity: "success",
-      });
-      await loadRecordsForTable(tbl.id);
-      return true;
-    } catch (err) {
-      pushToast({
-        title: err instanceof Error ? err.message : zh() ? "导入失败" : "Import failed",
-        severity: "danger",
-      });
-      return false;
-    } finally {
-      importingRecords.set(false);
-    }
-  };
+  const {
+    handleBulkImportRecords,
+    handleExportTableCsv,
+    handleCopyObsidianProjection,
+    handleExportTableObsidian,
+  } = createTableExportActions({
+    activeTable,
+    fieldMetaByKey,
+    enrichedRecords: () => derivedBatch().enrichedRecords,
+    drawerRecord,
+    drawerDraftCells,
+    getRowMarkdown: () => rowEditorSession.getMarkdown(),
+    setImporting: (importing) => importingRecords.set(importing),
+    reloadRecords: loadRecordsForTable,
+  });
 
-  const handleExportTableCsv = async () => {
-    const tbl = activeTable();
-    if (!tbl) return;
-    try {
-      let csv: string;
-      try {
-        csv = await apiClient.exportTableCsv(tbl.id);
-      } catch (apiErr) {
-        const isNotFound = apiErr instanceof ApiError && apiErr.status === 404;
-        if (!isNotFound) throw apiErr;
-        csv = recordsToCsv(tbl, derivedBatch().enrichedRecords, fieldMetaByKey());
-      }
-      await Clipboard.writeText(csv);
-      pushToast({
-        title: zh() ? "已复制 CSV 到剪贴板" : "Copied CSV to clipboard",
-        description: zh()
-          ? `${csv.split(/\r?\n/).length} 行`
-          : `${csv.split(/\r?\n/).length} lines`,
-        severity: "success",
-        timeout: 2400,
-      });
-    } catch (err) {
-      pushToast({
-        title: err instanceof Error ? err.message : zh() ? "导出 CSV 失败" : "CSV export failed",
-        severity: "danger",
-      });
-    }
-  };
-
-  const handleCopyObsidianProjection = async () => {
-    const tbl = activeTable();
-    const rec = drawerRecord();
-    if (!tbl || !rec) return;
-    try {
-      let markdown: string;
-      try {
-        const exported = await apiClient.exportRecordMarkdown(tbl.id, rec.id);
-        if (typeof exported?.markdown !== "string") throw new Error(t("tables.mdCopyFailed"));
-        markdown = exported.markdown;
-      } catch (apiErr) {
-        const isNotFound = apiErr instanceof ApiError && apiErr.status === 404;
-        if (!isNotFound) throw apiErr;
-        markdown = buildRecordMarkdownProjection(tbl, {
-          ...rec,
-          cells: drawerDraftCells(),
-          body_markdown: rowEditorSession.getMarkdown(),
-        });
-      }
-      await Clipboard.writeText(markdown);
-      pushToast({
-        title: t("tables.mdCopied"),
-        description: t("tables.mdLines", { count: markdown.split("\n").length }),
-        severity: "success",
-        timeout: 2400,
-      });
-    } catch (err) {
-      pushToast({
-        title: t("tables.mdCopyFailed"),
-        description: err instanceof Error ? err.message : String(err),
-        severity: "danger",
-      });
-    }
-  };
-
-  const handleExportTableObsidian = async () => {
-    const tbl = activeTable();
-    if (!tbl) return;
-    try {
-      const bundle = await apiClient.exportTableObsidian(tbl.id);
-      const combined = bundle.files
-        .map((f) => `<!-- ${f.filename} (${f.source_uri}) -->\n${f.markdown}`)
-        .join("\n\n---\n\n");
-      await Clipboard.writeText(combined);
-      pushToast({
-        title: t("tables.exportedObsidian", { count: bundle.files.length }),
-        severity: "success",
-        timeout: 2600,
-      });
-    } catch (err) {
-      pushToast({
-        title: t("tables.exportObsidianFailed"),
-        description: err instanceof Error ? err.message : String(err),
-        severity: "danger",
-      });
-    }
-  };
-
-  const openRelationLink = (link: RelationLinkItem) => {
-    if (link.uri && link.uri.startsWith("fdb://")) {
-      const parsed = parseTargetUri(link.uri);
-      if (parsed.kind === "table" || parsed.kind === "tables") {
-        const targetId = parsed.targetId ?? undefined;
-        const localTable = targetId ? tables().find((tb) => tb.id === targetId) : null;
-        if (localTable) {
-          selectTable(localTable);
-          return;
-        }
-        navigate("workspace", { workspaceKind: "table", ...(targetId ? { tableId: targetId } : {}) });
-        return;
-      }
-      if (parsed.kind === "file" || parsed.kind === "files") {
-        navigate("workspace", {
-          workspaceKind: "file",
-          ...(parsed.targetId ? { fileId: parsed.targetId } : {}),
-        });
-        return;
-      }
-      if (parsed.kind === "page" || parsed.kind === "kb" || parsed.kind === "document") {
-        navigate("workspace", {
-          workspaceKind: "page",
-          ...(parsed.targetId ? { pageId: parsed.targetId } : {}),
-        });
-        return;
-      }
-      openDeepLink(link.uri);
-      return;
-    }
-    const matchingTable = tables().find(
-      (tb) => tb.name.toLowerCase() === link.label.toLowerCase() || tb.id === link.label,
-    );
-    if (matchingTable) {
-      selectTable(matchingTable);
-      return;
-    }
-    navigate("workspace", { workspaceKind: "page" });
-  };
+  const openRelationLink = createRelationLinkOpener({ tables, selectTable });
 
   return (
     <View class="flex-1 flex-row bg-background overflow-hidden" testID="tables-view">
-      {/* Left 272px Codync Table Roster (hidden when embedded in WorkspaceView) */}
-      <If when={!props.hideSidebar}>
-        <View class="w-[272px] bg-sidebar border-r border-border flex-col" testID="tables-sidebar">
-          <View class="h-[46px] px-4 flex-row items-center justify-between gap-2 border-b border-outline/40">
-            <Text class="text-sm font-semibold text-foreground">{t("tables.title")}</Text>
-            <Button
-              testID="tables-create-table-btn"
-              accessibilityLabel={t("tables.newTable")}
-              tooltip={<ToneTooltip label={t("tables.newTable")} />}
-              style={MOTION.press}
-              class="h-7 w-7 rounded-[6px] border border-border items-center justify-center hover:bg-tint-field active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring"
-              onPress={() => {
-                createTableName.set("");
-                createTableError.set(null);
-                createTableOpen.set(true);
-              }}
-            >
-              <ToneIcon name="plus" size={14} />
-            </Button>
-          </View>
-          <Scroll class="flex-1" contentClass="px-2 pb-3 gap-0.5">
-            <If
-              when={tables().length > 0}
-              else={
-                <View class="px-3 py-6">
-                  <Text class="text-xs text-ink-tertiary">{t("tables.emptyList")}</Text>
-                </View>
-              }
-            >
-              <Each of={tables()} key={(tb) => tb.id}>
-                {(tbl) => (
-                  <Button
-                    testID={`tables-roster-${tbl().id}`}
-                    accessibilityLabel={t("tables.switchToA11y", { name: tbl().name })}
-                    style={MOTION.press}
-                    class={`flex-row items-center gap-2.5 px-3 py-2 rounded-[8px] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring ${
-                      activeTableId() === tbl().id ? "bg-tint-strong" : "hover:bg-tint-field"
-                    }`}
-                    onPress={() => selectTable(tbl())}
-                  >
-                    <ToneIcon
-                      name="table-2"
-                      size={14}
-                      class={activeTableId() === tbl().id ? "tint-foreground" : "tint-ink-tertiary"}
-                    />
-                    <Text
-                      class={`text-sm truncate flex-1 ${
-                        activeTableId() === tbl().id ? "font-medium text-foreground" : "text-foreground"
-                      }`}
-                    >
-                      {tbl().name}
-                    </Text>
-                  </Button>
-                )}
-              </Each>
-            </If>
-          </Scroll>
-        </View>
-      </If>
+      <TablesSidebar
+        hideSidebar={props.hideSidebar}
+        tables={tables}
+        activeTableId={activeTableId}
+        onSelectTable={selectTable}
+        onCreateTable={() => {
+          createTableName.set("");
+          createTableError.set(null);
+          createTableOpen.set(true);
+        }}
+      />
 
       {/* Main Table Workspace */}
       <View class="relative flex-1 flex-col overflow-hidden bg-background">
@@ -2646,244 +2327,55 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
               },
             ]}
             headerSlot={
-              <View class="flex-col gap-2">
-                {/* Large Bold Notion Database Title */}
-                <View class="flex-row items-center gap-2 pt-0.5">
-                  <Text
-                    style={{
-                      fontSize: 30,
-                      lineHeight: 38,
-                      fontWeight: typographyPrefs().headingFontWeight,
-                    }}
-                    class="text-3xl font-bold text-foreground truncate"
-                    testID="tables-active-name"
-                  >
-                    {activeTable()?.name ?? ""}
-                  </Text>
-                </View>
-
-                {/* Single-row Database View Bar */}
-                <View
-                  class="h-[40px] flex-row items-center justify-between gap-2 border-b border-border"
-                  testID="tables-saved-views-bar"
-                >
-                  <View class="flex-row items-center gap-1.5 flex-1 min-w-0 overflow-hidden">
-                    <ToneSegmented
-                      items={viewSegments()}
-                      value={viewMode}
-                      accessibilityLabel={t("tables.viewSwitchA11y")}
-                      onChange={(mode) => viewMode.set(mode)}
-                    />
-
-                    <View class="w-[1px] h-4 bg-border mx-1 shrink-0" />
-
-                    <Button
-                      testID="tables-saved-view-default"
-                      selected={activeSavedViewId() === null}
-                      style={MOTION.press}
-                      class={`px-2 py-0.5 rounded-[6px] shrink-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring ${
-                        activeSavedViewId() === null ? "bg-tint-strong" : "hover:bg-tint-field"
-                      }`}
-                      onPress={handleResetToDefaultView}
-                    >
-                      <Text
-                        class={`text-xs ${
-                          activeSavedViewId() === null
-                            ? "font-medium text-foreground"
-                            : "text-ink-secondary"
-                        }`}
-                      >
-                        {t("tables.savedViews.default")}
-                      </Text>
-                    </Button>
-
-                    <Each of={savedViews()} key={(sv) => sv.id}>
-                      {(sv) => {
-                        const isActive = () => activeSavedViewId() === sv().id;
-                        return (
-                          <View
-                            class={`flex-row items-center rounded-[6px] shrink-0 ${
-                              isActive() ? "bg-tint-strong" : "bg-tint-group"
-                            }`}
-                          >
-                            <Button
-                              testID={`tables-saved-view-${sv().id}`}
-                              selected={isActive()}
-                              style={MOTION.press}
-                              class="pl-2 pr-1 py-0.5 rounded-l-[6px] hover:bg-tint-field active:scale-[0.97]"
-                              onPress={() => handleApplySavedView(sv())}
-                            >
-                              <Text
-                                class={`text-xs ${
-                                  isActive()
-                                    ? "font-medium text-foreground"
-                                    : "text-ink-secondary"
-                                }`}
-                              >
-                                {sv().name}
-                              </Text>
-                            </Button>
-                            <Button
-                              testID={`tables-saved-view-delete-${sv().id}`}
-                              accessibilityLabel={t("tables.savedViews.deleteA11y", {
-                                name: sv().name,
-                              })}
-                              style={MOTION.press}
-                              class="h-5 w-5 items-center justify-center rounded-full hover:bg-tint-field active:scale-[0.94] mr-0.5"
-                              onPress={() => handleDeleteSavedView(sv())}
-                            >
-                              <ToneIcon name="x" size={11} class="tint-ink-tertiary" />
-                            </Button>
-                          </View>
-                        );
-                      }}
-                    </Each>
-
-                    <Button
-                      testID="tables-save-view-btn"
-                      accessibilityLabel={chromeCopy().tableSaveViewA11y}
-                      tooltip={<ToneTooltip label={t("tables.savedViews.saveCurrent")} />}
-                      style={MOTION.press}
-                      class="h-6 w-6 rounded-[6px] items-center justify-center shrink-0 hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
-                      onPress={() => {
-                        saveViewName.set("");
-                        saveViewError.set(null);
-                        saveViewDialogOpen.set(true);
-                      }}
-                    >
-                      <ToneIcon name="plus" size={13} class="tint-ink-secondary" />
-                    </Button>
-                  </View>
-
-                  {/* Right: Compact Monochrome Icon Actions + Primary CTA */}
-                  <View class="flex-row items-center gap-1 shrink-0">
-                    <Button
-                      testID="tables-filter-toggle"
-                      accessibilityLabel={t("tables.filterRecords")}
-                      tooltip={<ToneTooltip label={t("tables.filterRecords")} />}
-                      style={MOTION.press}
-                      class={`h-7 w-7 rounded-[6px] items-center justify-center active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring ${
-                        filterBarOpen() ? "bg-tint-strong" : "hover:bg-tint-field"
-                      }`}
-                      onPress={() => {
-                        animateLayout(180);
-                        filterBarOpen.update((v) => !v);
-                      }}
-                    >
-                      <ToneIcon name="search" size={14} class="tint-ink-secondary" />
-                    </Button>
-
-                    <If when={viewMode() === "grid" && (activeTable()?.fields.length ?? 0) > 0}>
-                      <HiddenColumnsPopover
-                        fields={activeTable()?.fields ?? []}
-                        fieldMetaByKey={fieldMetaByKey()}
-                        hiddenKeys={hiddenColumnKeys()}
-                        onToggleColumn={(key) => {
-                          const tbl = activeTable();
-                          if (!tbl) return;
-                          persistHiddenColumns(
-                            toggleColumnVisibility(tbl.fields, hiddenColumnKeys(), key),
-                          );
-                        }}
-                        onRestoreAll={() => persistHiddenColumns(restoreAllHiddenColumns())}
-                      />
-                    </If>
-
-                    <Button
-                      testID="tables-manage-fields-btn"
-                      accessibilityLabel={t("tables.fields")}
-                      tooltip={<ToneTooltip label={t("tables.fields")} />}
-                      style={MOTION.press}
-                      class="h-7 w-7 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
-                      onPress={() => {
-                        resetFieldDialogDraft();
-                        fieldDialogOpen.set(true);
-                      }}
-                    >
-                      <ToneIcon name="blocks" size={14} class="tint-ink-secondary" />
-                    </Button>
-
-                    <Button
-                      testID="tables-import-btn"
-                      accessibilityLabel={zh() ? "导入 CSV / JSON" : "Import CSV / JSON"}
-                      tooltip={<ToneTooltip label={zh() ? "导入 CSV / JSON" : "Import CSV / JSON"} />}
-                      style={MOTION.press}
-                      class="h-7 w-7 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
-                      onPress={() => importDialogOpen.set(true)}
-                    >
-                      <ToneIcon name="upload" size={14} class="tint-ink-secondary" />
-                    </Button>
-
-                    <Button
-                      testID="tables-export-csv-btn"
-                      accessibilityLabel={zh() ? "导出 CSV" : "Export CSV"}
-                      tooltip={<ToneTooltip label={zh() ? "导出 CSV" : "Export CSV"} />}
-                      style={MOTION.press}
-                      class="h-7 w-7 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
-                      onPress={() => void handleExportTableCsv()}
-                    >
-                      <ToneIcon name="arrow-down" size={14} class="tint-ink-secondary" />
-                    </Button>
-
-                    <Button
-                      testID="tables-export-obsidian-btn"
-                      accessibilityLabel={t("tables.exportObsidian")}
-                      tooltip={<ToneTooltip label={t("tables.exportObsidian")} />}
-                      style={MOTION.press}
-                      class="h-7 w-7 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
-                      onPress={() => void handleExportTableObsidian()}
-                    >
-                      <ToneIcon name="file-text" size={14} class="tint-ink-secondary" />
-                    </Button>
-
-                    <Button
-                      testID="tables-rename-table-btn"
-                      accessibilityLabel={t("common.rename")}
-                      tooltip={<ToneTooltip label={t("common.rename")} />}
-                      style={MOTION.press}
-                      class="h-7 w-7 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
-                      onPress={() => {
-                        const tbl = activeTable();
-                        if (!tbl) return;
-                        renameTableName.set(tbl.name);
-                        renameTableError.set(null);
-                        renameTableOpen.set(true);
-                      }}
-                    >
-                      <ToneIcon name="pencil" size={14} class="tint-ink-secondary" />
-                    </Button>
-
-                    <Button
-                      testID="tables-delete-table-btn"
-                      accessibilityLabel={t("common.delete")}
-                      tooltip={<ToneTooltip label={t("common.delete")} />}
-                      style={MOTION.press}
-                      class="h-7 w-7 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
-                      onPress={() => {
-                        const tbl = activeTable();
-                        if (tbl) deleteTableTarget.set(tbl);
-                      }}
-                    >
-                      <ToneIcon name="trash-2" size={13} class="tint-ink-tertiary" />
-                    </Button>
-
-                    <View class="w-[1px] h-4 bg-border mx-0.5" />
-
-                    <ToneButton
-                      label={t("tables.newRecord")}
-                      variant={viewMode() === "dashboard" ? "secondary" : "primary"}
-                      size="sm"
-                      testID="tables-create-record-btn"
-                      onPress={() => {
-                        createRecTitle.set("");
-                        createRecStatus.set("");
-                        createRecError.set(null);
-                        createRecOpen.set(true);
-                      }}
-                    />
-                  </View>
-                </View>
-              </View>
+              <TableHeaderBar
+                activeTable={activeTable}
+                viewMode={viewMode}
+                savedViews={savedViews}
+                activeSavedViewId={activeSavedViewId}
+                filterBarOpen={filterBarOpen}
+                fieldMetaByKey={fieldMetaByKey}
+                hiddenColumnKeys={hiddenColumnKeys}
+                onViewModeChange={(mode) => viewMode.set(mode)}
+                onResetToDefaultView={handleResetToDefaultView}
+                onApplySavedView={handleApplySavedView}
+                onDeleteSavedView={handleDeleteSavedView}
+                onOpenSaveView={() => {
+                  saveViewName.set("");
+                  saveViewError.set(null);
+                  saveViewDialogOpen.set(true);
+                }}
+                onToggleFilterBar={() => filterBarOpen.update((v) => !v)}
+                onToggleColumn={(key) => {
+                  const tbl = activeTable();
+                  if (!tbl) return;
+                  persistHiddenColumns(toggleColumnVisibility(tbl.fields, hiddenColumnKeys(), key));
+                }}
+                onRestoreAllColumns={() => persistHiddenColumns(restoreAllHiddenColumns())}
+                onOpenFieldManager={() => {
+                  resetFieldDialogDraft();
+                  fieldDialogOpen.set(true);
+                }}
+                onOpenImport={() => importDialogOpen.set(true)}
+                onExportCsv={handleExportTableCsv}
+                onExportObsidian={handleExportTableObsidian}
+                onRequestRename={() => {
+                  const tbl = activeTable();
+                  if (!tbl) return;
+                  renameTableName.set(tbl.name);
+                  renameTableError.set(null);
+                  renameTableOpen.set(true);
+                }}
+                onRequestDelete={() => {
+                  const tbl = activeTable();
+                  if (tbl) deleteTableTarget.set(tbl);
+                }}
+                onRequestCreateRecord={() => {
+                  createRecTitle.set("");
+                  createRecStatus.set("");
+                  createRecError.set(null);
+                  createRecOpen.set(true);
+                }}
+              />
             }
           >
             {/* W21: On-demand Advanced AND/OR Filter Groups, Multi-Level Sort & Group-By Bar */}
