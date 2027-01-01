@@ -4,11 +4,15 @@
 //! and cleans up isolated `git worktree` checkouts under `<repo_root>/.fdbase-worktrees/<thread_id>`
 //! without polluting `git status` in the main repository.
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use cap_std::ambient_authority;
+use cap_std::fs::Dir as CapDir;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
@@ -19,6 +23,12 @@ use crate::task_executor::validate_path_in_allowed_roots;
 
 /// Hidden directory inside a repository holding isolated worktree checkouts.
 pub const WORKTREES_DIR_NAME: &str = ".fdbase-worktrees";
+
+/// Hidden trash directory under `.fdbase-worktrees/` used for atomic `rename` before background deletion.
+pub const WORKTREE_TRASH_DIR_NAME: &str = ".trash";
+
+/// Project root manifest listing relative paths/globs to safely copy into newly created worktrees.
+pub const WORKTREE_INCLUDE_FILENAME: &str = ".worktreeinclude";
 
 /// Git branch prefix assigned to managed worktree threads.
 pub const THREAD_BRANCH_PREFIX: &str = "fdbase/thread/";
@@ -32,8 +42,21 @@ pub const MAX_TOTAL_DIFF_BYTES: usize = 2 * 1024 * 1024;
 /// Bounded execution timeout for each git subprocess invocation.
 pub const DEFAULT_GIT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Default interval for periodic in-memory `git merge-tree` conflict detection (5 minutes).
+pub const DEFAULT_CONFLICT_POLL_INTERVAL: Duration = Duration::from_secs(300);
+
+/// Maximum character length for semantic worktree branch names (`<= 64` chars, at most 1 slash).
+pub const MAX_SEMANTIC_BRANCH_LEN: usize = 64;
+
+/// Collision fallback suffix range (`-2..=20`) when a semantic worktree/branch name already exists.
+pub const COLLISION_SUFFIX_MIN: u32 = 2;
+pub const COLLISION_SUFFIX_MAX: u32 = 20;
+
 const MAX_THREAD_ID_LEN: usize = 64;
 const MAX_GIT_REF_LEN: usize = 256;
+const MAX_WORKTREE_INCLUDE_FILES: usize = 500;
+const MAX_WORKTREE_INCLUDE_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_WORKTREE_INCLUDE_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Metadata describing a git worktree entry associated with a repository.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +121,644 @@ pub struct WorktreeCleanupResult {
     pub removed: bool,
     pub branch_deleted: bool,
     pub pruned: bool,
+}
+
+/// Policy controlling automatic worktree allocation for tasks targeting the same repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorktreeMode {
+    /// First task uses the main repo; 2nd+ concurrent tasks automatically get isolated worktrees.
+    #[default]
+    SideBySide,
+    /// Always allocate an isolated git worktree for every task.
+    Always,
+    /// Never allocate a worktree; run directly in the main repository.
+    Off,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Options for automatic worktree allocation (`sideBySide` / `always` / `off`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeAllocationOptions {
+    #[serde(default)]
+    pub mode: WorktreeMode,
+    /// Semantic branch hint (e.g., `feat/auth-flow` or `fix-login`); collisions retry `-2..20`.
+    pub semantic_name: Option<String>,
+    pub base_ref: Option<String>,
+    /// Shared folders inside `repo_root` to symlink into the worktree and exclude in `.git/info/exclude`.
+    #[serde(default)]
+    pub shared_folders: Vec<String>,
+    /// Whether to safely copy `.worktreeinclude` entries via `cap-std` (default `true`).
+    #[serde(default = "default_true")]
+    pub copy_worktree_include: bool,
+}
+
+impl Default for WorktreeAllocationOptions {
+    fn default() -> Self {
+        Self {
+            mode: WorktreeMode::SideBySide,
+            semantic_name: None,
+            base_ref: None,
+            shared_folders: Vec::new(),
+            copy_worktree_include: true,
+        }
+    }
+}
+
+/// Details of an isolated git worktree allocated for a task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IsolatedWorktreeAllocation {
+    pub thread: WorktreeThreadInfo,
+    pub include_report: WorktreeIncludeReport,
+    pub linked_shared_folders: Vec<String>,
+}
+
+/// Result of automatic worktree allocation for a task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorktreeAllocation {
+    /// Task runs directly in the main repository working tree.
+    MainRepo { repo_root: PathBuf },
+    /// Task received an isolated git worktree checkout.
+    Isolated(Box<IsolatedWorktreeAllocation>),
+}
+
+/// Report of `.worktreeinclude` entries copied via `cap-std` and entries rejected by safety guards.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeIncludeReport {
+    pub copied: Vec<String>,
+    pub skipped_sensitive: Vec<String>,
+    pub skipped_symlinks: Vec<String>,
+    pub skipped_invalid: Vec<String>,
+}
+
+/// Six-state anti-accidental-delete lifecycle for a worktree leaving active use (`Left` machine).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorktreeLeftState {
+    InUse,
+    Settling,
+    Removing,
+    Kept,
+    Removed,
+    Gone,
+}
+
+/// Reason a worktree was preserved (`Kept`) instead of removed by the six-state cleanup machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorktreeKeepReason {
+    Locked,
+    DirtyWorkingTree,
+    UnmergedCommits,
+    MainWorktree,
+}
+
+/// Audit report emitted by the six-state anti-accidental-delete worktree cleanup machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeSafeCleanupReport {
+    pub thread_id: String,
+    pub worktree_path: PathBuf,
+    pub branch: Option<String>,
+    pub state: WorktreeLeftState,
+    pub transitions: Vec<WorktreeLeftState>,
+    pub keep_reason: Option<WorktreeKeepReason>,
+    pub trash_path: Option<PathBuf>,
+    pub branch_deleted: bool,
+    pub pruned: bool,
+}
+
+/// One-way zero-lock conflict notice detected via in-memory `git merge-tree`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeConflictReport {
+    pub earlier_thread_id: String,
+    pub later_thread_id: String,
+    pub base_ref: String,
+    pub head_ref: String,
+    pub conflicted_files: Vec<String>,
+    pub ignored_lockfiles: Vec<String>,
+}
+
+/// Validates a semantic worktree branch name:
+/// - `1..=64` ASCII characters
+/// - At most ONE `/` separating two non-empty segments (`<prefix>/<slug>` or `<slug>`)
+/// - Passes `validate_git_ref` and forbids leading/trailing `-`, `.`, or `.lock`.
+pub fn validate_semantic_branch_name(name: &str) -> EdgeResult<()> {
+    if name.is_empty() || name.len() > MAX_SEMANTIC_BRANCH_LEN {
+        return Err(EdgeError::InvalidConfig(format!(
+            "semantic branch name must be 1..={MAX_SEMANTIC_BRANCH_LEN} characters"
+        )));
+    }
+    validate_git_ref(name)?;
+    let slash_count = name.chars().filter(|&c| c == '/').count();
+    if slash_count > 1 {
+        return Err(EdgeError::InvalidConfig(format!(
+            "semantic branch name allows at most one '/': '{name}'"
+        )));
+    }
+    for segment in name.split('/') {
+        if segment.is_empty()
+            || segment.starts_with('-')
+            || segment.starts_with('.')
+            || segment.ends_with('.')
+            || segment.ends_with(".lock")
+        {
+            return Err(EdgeError::InvalidConfig(format!(
+                "invalid semantic branch segment '{segment}' in '{name}'"
+            )));
+        }
+        if !segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            return Err(EdgeError::InvalidConfig(format!(
+                "semantic branch contains disallowed characters: '{name}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Normalizes free-form text into a valid lowercase semantic branch slug (preserving at most
+/// one `/` segment separator and clamping length to leave room for `-2..20` collision suffixes).
+pub fn normalize_semantic_slug(raw: &str) -> String {
+    let mut segments: Vec<String> = Vec::new();
+    for part in raw.split('/').take(2) {
+        let mut slug = String::new();
+        let mut prev_dash = false;
+        for ch in part.chars() {
+            let lc = ch.to_ascii_lowercase();
+            if lc.is_ascii_alphanumeric() {
+                slug.push(lc);
+                prev_dash = false;
+            } else if !slug.is_empty() && !prev_dash {
+                slug.push('-');
+                prev_dash = true;
+            }
+        }
+        let trimmed = slug.trim_matches('-').to_string();
+        if !trimmed.is_empty() {
+            segments.push(trimmed);
+        }
+    }
+    let joined = if segments.is_empty() {
+        "task".to_string()
+    } else {
+        segments.join("/")
+    };
+    let max_base = MAX_SEMANTIC_BRANCH_LEN - 3; // room for "-20"
+    let clamped = if joined.len() > max_base {
+        joined[..max_base]
+            .trim_end_matches(['-', '/', '.'])
+            .to_string()
+    } else {
+        joined
+    };
+    if clamped.is_empty() {
+        "task".to_string()
+    } else {
+        clamped
+    }
+}
+
+/// Resolves a collision-free semantic branch name: tries `base_name`, then appends `-2`..=`-20`.
+pub fn resolve_non_colliding_name(
+    base_name: &str,
+    is_taken: impl Fn(&str) -> bool,
+) -> EdgeResult<String> {
+    validate_semantic_branch_name(base_name)?;
+    if !is_taken(base_name) {
+        return Ok(base_name.to_string());
+    }
+    for n in COLLISION_SUFFIX_MIN..=COLLISION_SUFFIX_MAX {
+        let suffix = format!("-{n}");
+        let max_prefix = MAX_SEMANTIC_BRANCH_LEN.saturating_sub(suffix.len());
+        let prefix = if base_name.len() > max_prefix {
+            base_name[..max_prefix].trim_end_matches(['-', '/', '.'])
+        } else {
+            base_name
+        };
+        let candidate = format!("{prefix}{suffix}");
+        if validate_semantic_branch_name(&candidate).is_ok() && !is_taken(&candidate) {
+            return Ok(candidate);
+        }
+    }
+    Err(EdgeError::InvalidConfig(format!(
+        "exhausted semantic worktree names for '{base_name}' (-{COLLISION_SUFFIX_MIN}..{COLLISION_SUFFIX_MAX})"
+    )))
+}
+
+fn branch_to_worktree_dir_name(branch: &str) -> String {
+    branch.replace('/', "--")
+}
+
+/// Returns `true` if a relative path matches a sensitive credential/secret file that MUST NEVER
+/// be copied via `.worktreeinclude`.
+pub fn is_sensitive_credential_path(rel_path: &str) -> bool {
+    let normalized = rel_path.replace('\\', "/");
+    let lower = normalized.to_ascii_lowercase();
+    let segments: Vec<&str> = lower.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.is_empty() {
+        return true;
+    }
+    if segments.iter().any(|s| {
+        matches!(
+            *s,
+            ".git" | ".ssh" | ".aws" | ".gnupg" | ".fdbase-worktrees"
+        )
+    }) {
+        return true;
+    }
+    let base = segments[segments.len() - 1];
+    if matches!(base, ".env.example" | ".env.sample" | ".env.template") {
+        return false;
+    }
+    if base == ".env" || base.starts_with(".env.") {
+        return true;
+    }
+    if matches!(
+        base,
+        ".master.key"
+            | "release.secret"
+            | ".npmrc"
+            | ".netrc"
+            | ".pypirc"
+            | ".dockercfg"
+            | "credentials"
+            | "credentials.json"
+            | "secrets.json"
+    ) {
+        return true;
+    }
+    if base.ends_with(".pem")
+        || base.ends_with(".key")
+        || base.ends_with(".p12")
+        || base.ends_with(".pfx")
+        || base.ends_with(".jks")
+        || base.starts_with("id_rsa")
+        || base.starts_with("id_ed25519")
+        || base.starts_with("id_ecdsa")
+        || base.starts_with("id_dsa")
+    {
+        return true;
+    }
+    if (base.contains("private") && base.contains("key"))
+        || base.contains("secret")
+        || base.contains("credential")
+    {
+        return true;
+    }
+    false
+}
+
+fn validate_safe_relative_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\0')
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || trimmed.contains('\\')
+    {
+        return None;
+    }
+    let candidate = Path::new(trimmed);
+    let mut clean = PathBuf::new();
+    for comp in candidate.components() {
+        match comp {
+            Component::Normal(part) => clean.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+fn simple_glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (plen, tlen) = (p.len(), t.len());
+    let mut dp = vec![vec![false; tlen + 1]; plen + 1];
+    dp[0][0] = true;
+    for i in 1..=plen {
+        if p[i - 1] == '*' {
+            dp[i][0] = dp[i - 1][0];
+        }
+    }
+    for i in 1..=plen {
+        for j in 1..=tlen {
+            if p[i - 1] == '*' {
+                dp[i][j] = dp[i - 1][j] || dp[i][j - 1];
+            } else if p[i - 1] == '?' || p[i - 1] == t[j - 1] {
+                dp[i][j] = dp[i - 1][j - 1];
+            }
+        }
+    }
+    dp[plen][tlen]
+}
+
+fn path_matches_pattern(pattern: &str, rel_posix: &str) -> bool {
+    let pat = pattern
+        .trim()
+        .trim_start_matches("./")
+        .trim_end_matches('/');
+    if pat.is_empty() {
+        return false;
+    }
+    if pat.contains('/') {
+        simple_glob_match(pat, rel_posix)
+    } else {
+        let base = rel_posix.rsplit('/').next().unwrap_or(rel_posix);
+        simple_glob_match(pat, rel_posix) || simple_glob_match(pat, base)
+    }
+}
+
+fn copy_cap_file_checked(
+    src_dir: &CapDir,
+    dst_dir: &CapDir,
+    rel: &Path,
+    report: &mut WorktreeIncludeReport,
+    total_files: &mut usize,
+    total_bytes: &mut u64,
+) -> EdgeResult<()> {
+    let rel_str = rel.to_string_lossy().replace('\\', "/");
+    if is_sensitive_credential_path(&rel_str) {
+        report.skipped_sensitive.push(rel_str);
+        return Ok(());
+    }
+    let meta = match src_dir.symlink_metadata(rel) {
+        Ok(m) => m,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(EdgeError::Io(err)),
+    };
+    if meta.file_type().is_symlink() {
+        report.skipped_symlinks.push(rel_str);
+        return Ok(());
+    }
+    if meta.is_dir() {
+        for entry_res in src_dir.read_dir(rel)? {
+            let entry = entry_res?;
+            let child_rel = rel.join(entry.file_name());
+            copy_cap_file_checked(
+                src_dir,
+                dst_dir,
+                &child_rel,
+                report,
+                total_files,
+                total_bytes,
+            )?;
+        }
+        return Ok(());
+    }
+    if !meta.is_file() {
+        return Ok(());
+    }
+    if *total_files >= MAX_WORKTREE_INCLUDE_FILES
+        || meta.len() > MAX_WORKTREE_INCLUDE_FILE_BYTES
+        || total_bytes.saturating_add(meta.len()) > MAX_WORKTREE_INCLUDE_TOTAL_BYTES
+    {
+        report.skipped_invalid.push(rel_str);
+        return Ok(());
+    }
+    if let Some(parent) = rel.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        dst_dir.create_dir_all(parent)?;
+    }
+    if let Ok(dst_meta) = dst_dir.symlink_metadata(rel)
+        && dst_meta.file_type().is_symlink()
+    {
+        report.skipped_symlinks.push(rel_str);
+        return Ok(());
+    }
+    let mut reader = src_dir.open(rel)?;
+    let mut buf = Vec::with_capacity(meta.len().min(MAX_WORKTREE_INCLUDE_FILE_BYTES) as usize);
+    (&mut reader)
+        .take(MAX_WORKTREE_INCLUDE_FILE_BYTES + 1)
+        .read_to_end(&mut buf)?;
+    if buf.len() as u64 > MAX_WORKTREE_INCLUDE_FILE_BYTES {
+        report.skipped_invalid.push(rel_str);
+        return Ok(());
+    }
+    let mut writer = dst_dir.create(rel)?;
+    writer.write_all(&buf)?;
+    *total_files += 1;
+    *total_bytes = total_bytes.saturating_add(buf.len() as u64);
+    report.copied.push(rel_str);
+    Ok(())
+}
+
+fn walk_cap_for_glob(
+    src_dir: &CapDir,
+    current_rel: &Path,
+    pattern: &str,
+    dst_dir: &CapDir,
+    report: &mut WorktreeIncludeReport,
+    total_files: &mut usize,
+    total_bytes: &mut u64,
+) -> EdgeResult<()> {
+    let entries = if current_rel.as_os_str().is_empty() {
+        src_dir.entries()?
+    } else {
+        src_dir.read_dir(current_rel)?
+    };
+    for entry_res in entries {
+        let entry = entry_res?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if matches!(
+            name_str.as_ref(),
+            ".git" | ".fdbase-worktrees" | "target" | "node_modules"
+        ) {
+            continue;
+        }
+        let child_rel = if current_rel.as_os_str().is_empty() {
+            PathBuf::from(&name)
+        } else {
+            current_rel.join(&name)
+        };
+        let meta = match src_dir.symlink_metadata(&child_rel) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        let child_posix = child_rel.to_string_lossy().replace('\\', "/");
+        if meta.file_type().is_symlink() {
+            if path_matches_pattern(pattern, &child_posix) {
+                report.skipped_symlinks.push(child_posix);
+            }
+            continue;
+        }
+        if meta.is_dir() {
+            walk_cap_for_glob(
+                src_dir,
+                &child_rel,
+                pattern,
+                dst_dir,
+                report,
+                total_files,
+                total_bytes,
+            )?;
+        } else if meta.is_file() && path_matches_pattern(pattern, &child_posix) {
+            copy_cap_file_checked(
+                src_dir,
+                dst_dir,
+                &child_rel,
+                report,
+                total_files,
+                total_bytes,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Safely copies entries listed in `<repo_root>/.worktreeinclude` into `worktree_path` using
+/// `cap-std` capability-confined directory handles.
+///
+/// Rejects path traversal (`..`), absolute paths, symlinks, and sensitive credential files.
+pub fn copy_worktree_includes(
+    repo_root: &Path,
+    worktree_path: &Path,
+) -> EdgeResult<WorktreeIncludeReport> {
+    let mut report = WorktreeIncludeReport::default();
+    let src_dir = CapDir::open_ambient_dir(repo_root, ambient_authority())?;
+    let include_meta = match src_dir.symlink_metadata(WORKTREE_INCLUDE_FILENAME) {
+        Ok(m) => m,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(report),
+        Err(err) => return Err(EdgeError::Io(err)),
+    };
+    if include_meta.file_type().is_symlink() || !include_meta.is_file() {
+        report
+            .skipped_symlinks
+            .push(WORKTREE_INCLUDE_FILENAME.to_string());
+        return Ok(report);
+    }
+
+    let manifest = src_dir.read_to_string(WORKTREE_INCLUDE_FILENAME)?;
+    let dst_dir = CapDir::open_ambient_dir(worktree_path, ambient_authority())?;
+    let mut total_files = 0usize;
+    let mut total_bytes = 0u64;
+
+    for raw_line in manifest.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.contains("..")
+            || line.starts_with('/')
+            || line.starts_with('\\')
+            || line.contains('\0')
+        {
+            report.skipped_invalid.push(line.to_string());
+            continue;
+        }
+        if line.contains('*') || line.contains('?') {
+            walk_cap_for_glob(
+                &src_dir,
+                Path::new(""),
+                line,
+                &dst_dir,
+                &mut report,
+                &mut total_files,
+                &mut total_bytes,
+            )?;
+        } else if let Some(rel) = validate_safe_relative_path(line) {
+            // Verify no intermediate path component is a symlink.
+            let mut cursor = PathBuf::new();
+            let mut hit_symlink = false;
+            for comp in rel.components() {
+                cursor.push(comp);
+                if let Ok(m) = src_dir.symlink_metadata(&cursor)
+                    && m.file_type().is_symlink()
+                {
+                    hit_symlink = true;
+                    break;
+                }
+            }
+            if hit_symlink {
+                report.skipped_symlinks.push(line.to_string());
+                continue;
+            }
+            copy_cap_file_checked(
+                &src_dir,
+                &dst_dir,
+                &rel,
+                &mut report,
+                &mut total_files,
+                &mut total_bytes,
+            )?;
+        } else {
+            report.skipped_invalid.push(line.to_string());
+        }
+    }
+
+    Ok(report)
+}
+
+/// Parses `linguist-generated` file patterns from `.gitattributes` content.
+pub fn parse_gitattributes_generated_patterns(content: &str) -> Vec<String> {
+    let mut patterns = Vec::new();
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(pat) = parts.next() else {
+            continue;
+        };
+        let is_generated =
+            parts.any(|attr| attr == "linguist-generated" || attr == "linguist-generated=true");
+        if is_generated {
+            patterns.push(pat.to_string());
+        }
+    }
+    patterns
+}
+
+/// Returns `true` if `path` is a lockfile or matches a `.gitattributes` `linguist-generated`
+/// pattern and should be ignored during zero-lock `git merge-tree` conflict detection.
+pub fn is_ignored_conflict_path(path: &str, generated_patterns: &[String]) -> bool {
+    const LOCKFILE_NAMES: &[&str] = &[
+        "Cargo.lock",
+        "pnpm-lock.yaml",
+        "package-lock.json",
+        "yarn.lock",
+        "bun.lock",
+        "bun.lockb",
+        "poetry.lock",
+        "uv.lock",
+        "Pipfile.lock",
+        "Gemfile.lock",
+        "composer.lock",
+        "go.sum",
+        "flake.lock",
+        "Package.resolved",
+        "Podfile.lock",
+        "mix.lock",
+        "pubspec.lock",
+        "shrinkwrap.yaml",
+        "npm-shrinkwrap.json",
+    ];
+    let normalized = path.replace('\\', "/");
+    let base = normalized.rsplit('/').next().unwrap_or(&normalized);
+    if LOCKFILE_NAMES.contains(&base) || base.ends_with(".lock") {
+        return true;
+    }
+    generated_patterns
+        .iter()
+        .any(|pat| path_matches_pattern(pat, &normalized))
 }
 
 /// Validates a worktree thread identifier against `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`.
@@ -408,7 +1069,10 @@ async fn resolve_validated_repo_root(
     validate_path_in_allowed_roots(&toplevel_str, allowed_roots, true)
 }
 
-async fn ensure_worktrees_excluded(repo_root: &Path) -> EdgeResult<()> {
+async fn ensure_info_exclude_entries(repo_root: &Path, entries: &[String]) -> EdgeResult<()> {
+    if entries.is_empty() {
+        return Ok(());
+    }
     let git_common_bytes = run_git_checked(repo_root, &["rev-parse", "--git-common-dir"]).await?;
     let git_common_raw = String::from_utf8_lossy(&git_common_bytes)
         .trim()
@@ -432,28 +1096,160 @@ async fn ensure_worktrees_excluded(repo_root: &Path) -> EdgeResult<()> {
         Err(err) => return Err(EdgeError::Io(err)),
     };
 
-    let already_ignored = existing.lines().any(|line| {
-        let trimmed = line.trim();
-        matches!(
-            trimmed,
-            ".fdbase-worktrees"
-                | ".fdbase-worktrees/"
-                | "/.fdbase-worktrees"
-                | "/.fdbase-worktrees/"
-        )
-    });
-
-    if !already_ignored {
-        let mut updated = existing;
-        if !updated.is_empty() && !updated.ends_with('\n') {
-            updated.push('\n');
+    let mut updated = existing.clone();
+    let mut changed = false;
+    for entry in entries {
+        let trimmed_entry = entry.trim().trim_start_matches("./").trim_end_matches('/');
+        if trimmed_entry.is_empty() {
+            continue;
         }
-        updated.push_str(WORKTREES_DIR_NAME);
-        updated.push_str("/\n");
+        let variants = [
+            trimmed_entry.to_string(),
+            format!("{trimmed_entry}/"),
+            format!("/{trimmed_entry}"),
+            format!("/{trimmed_entry}/"),
+        ];
+        let already = updated
+            .lines()
+            .any(|line| variants.iter().any(|v| line.trim() == v));
+        if !already {
+            if !updated.is_empty() && !updated.ends_with('\n') {
+                updated.push('\n');
+            }
+            updated.push_str(trimmed_entry);
+            updated.push('\n');
+            changed = true;
+        }
+    }
+
+    if changed {
         tokio::fs::write(&exclude_path, updated).await?;
     }
 
     Ok(())
+}
+
+async fn ensure_worktrees_excluded(repo_root: &Path) -> EdgeResult<()> {
+    ensure_info_exclude_entries(repo_root, &[format!("{WORKTREES_DIR_NAME}/")]).await
+}
+
+/// Symlinks `shared_folders` from `repo_root` into `worktree_path` and registers each path in
+/// `.git/info/exclude` so `git add -A` inside the worktree never stages the shared symlinks.
+pub async fn link_shared_folders(
+    repo_root: &Path,
+    worktree_path: &Path,
+    shared_folders: &[String],
+) -> EdgeResult<Vec<String>> {
+    let canonical_repo = tokio::fs::canonicalize(repo_root).await?;
+    let canonical_wt = tokio::fs::canonicalize(worktree_path).await?;
+    let mut linked = Vec::new();
+    let mut exclude_entries = Vec::new();
+
+    for raw in shared_folders {
+        let Some(rel) = validate_safe_relative_path(raw) else {
+            return Err(EdgeError::InvalidConfig(format!(
+                "invalid shared folder relative path: '{raw}'"
+            )));
+        };
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if rel_str == ".git"
+            || rel_str.starts_with(".git/")
+            || rel_str == WORKTREES_DIR_NAME
+            || rel_str.starts_with(&format!("{WORKTREES_DIR_NAME}/"))
+        {
+            return Err(EdgeError::InvalidConfig(format!(
+                "forbidden shared folder path: '{rel_str}'"
+            )));
+        }
+
+        let src = canonical_repo.join(&rel);
+        let src_meta = match tokio::fs::symlink_metadata(&src).await {
+            Ok(m) => m,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(EdgeError::Io(err)),
+        };
+        if src_meta.file_type().is_symlink() || !src_meta.is_dir() {
+            continue;
+        }
+        let canonical_src = tokio::fs::canonicalize(&src).await?;
+        if !canonical_src.starts_with(&canonical_repo) {
+            return Err(EdgeError::Sandbox {
+                code: "SHARED_FOLDER_ESCAPE",
+                message: format!(
+                    "shared folder '{}' resolves outside repo root",
+                    rel.display()
+                ),
+            });
+        }
+
+        let dst = canonical_wt.join(&rel);
+        if let Some(parent) = dst.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        if tokio::fs::symlink_metadata(&dst).await.is_ok() {
+            continue;
+        }
+
+        #[cfg(unix)]
+        {
+            tokio::fs::symlink(&canonical_src, &dst).await?;
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_dir(&canonical_src, &dst)?;
+        }
+
+        linked.push(rel_str.clone());
+        exclude_entries.push(format!("/{rel_str}"));
+    }
+
+    if !exclude_entries.is_empty() {
+        ensure_info_exclude_entries(&canonical_repo, &exclude_entries).await?;
+    }
+
+    Ok(linked)
+}
+
+/// Unlinks shared-folder symlinks inside `worktree_path` prior to `.trash/` rename/removal so
+/// recursive deletion can NEVER follow or delete shared directories in the main repository.
+pub async fn unlink_shared_folder_symlinks(
+    repo_root: &Path,
+    worktree_path: &Path,
+    shared_folders: &[String],
+) -> EdgeResult<usize> {
+    let mut unlinked = 0usize;
+    for raw in shared_folders {
+        let Some(rel) = validate_safe_relative_path(raw) else {
+            continue;
+        };
+        let dst = worktree_path.join(&rel);
+        if let Ok(meta) = tokio::fs::symlink_metadata(&dst).await
+            && meta.file_type().is_symlink()
+        {
+            tokio::fs::remove_file(&dst).await?;
+            unlinked += 1;
+        }
+    }
+
+    // Also unlink any direct child symlink inside the worktree pointing back into `repo_root`.
+    let canonical_repo = tokio::fs::canonicalize(repo_root)
+        .await
+        .unwrap_or_else(|_| repo_root.to_path_buf());
+    if let Ok(mut rd) = tokio::fs::read_dir(worktree_path).await {
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let path = entry.path();
+            if let Ok(meta) = tokio::fs::symlink_metadata(&path).await
+                && meta.file_type().is_symlink()
+                && let Ok(target) = tokio::fs::read_link(&path).await
+                && target.starts_with(&canonical_repo)
+            {
+                let _ = tokio::fs::remove_file(&path).await;
+                unlinked += 1;
+            }
+        }
+    }
+
+    Ok(unlinked)
 }
 
 fn parse_name_status_z(raw: &[u8]) -> Vec<(FileChangeStatus, String)> {
@@ -965,6 +1761,515 @@ impl WorktreeManager {
             pruned,
         })
     }
+
+    /// Allocates either the main repo or an isolated worktree based on `options.mode`:
+    /// - `WorktreeMode::Off`: always returns `MainRepo`
+    /// - `WorktreeMode::SideBySide` (default): `active_tasks_on_repo == 0` -> `MainRepo`;
+    ///   `>= 1` -> isolated worktree with semantic naming (`-2..20`), `.worktreeinclude` copy,
+    ///   and `sharedFolders` symlinks excluded in `.git/info/exclude`.
+    /// - `WorktreeMode::Always`: always creates an isolated worktree.
+    pub async fn allocate_for_task(
+        repo_root: &Path,
+        active_tasks_on_repo: usize,
+        options: &WorktreeAllocationOptions,
+        allowed_roots: &[PathBuf],
+    ) -> EdgeResult<WorktreeAllocation> {
+        let toplevel = resolve_validated_repo_root(repo_root, allowed_roots).await?;
+        let needs_isolation = match options.mode {
+            WorktreeMode::Off => false,
+            WorktreeMode::SideBySide => active_tasks_on_repo >= 1,
+            WorktreeMode::Always => true,
+        };
+        if !needs_isolation {
+            return Ok(WorktreeAllocation::MainRepo {
+                repo_root: toplevel,
+            });
+        }
+
+        let effective_base = options.base_ref.as_deref().unwrap_or("HEAD");
+        validate_git_ref(effective_base)?;
+        ensure_worktrees_excluded(&toplevel).await?;
+
+        let worktrees_dir = toplevel.join(WORKTREES_DIR_NAME);
+        tokio::fs::create_dir_all(&worktrees_dir).await?;
+
+        let raw_base = options
+            .semantic_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let base_branch = match raw_base {
+            Some(explicit) if validate_semantic_branch_name(explicit).is_ok() => {
+                explicit.to_string()
+            }
+            Some(other) => normalize_semantic_slug(other),
+            None => "task".to_string(),
+        };
+
+        let existing_branches = list_local_branches(&toplevel).await?;
+        let branch_name = resolve_non_colliding_name(&base_branch, |candidate| {
+            let dir_name = branch_to_worktree_dir_name(candidate);
+            existing_branches.contains(candidate) || worktrees_dir.join(&dir_name).exists()
+        })?;
+        let dir_name = branch_to_worktree_dir_name(&branch_name);
+        let worktree_path = worktrees_dir.join(&dir_name);
+        let worktree_path_str = worktree_path.to_str().ok_or_else(|| {
+            EdgeError::InvalidConfig("worktree path is not valid UTF-8".to_string())
+        })?;
+
+        run_git_checked(
+            &toplevel,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                &branch_name,
+                "--",
+                worktree_path_str,
+                effective_base,
+            ],
+        )
+        .await?;
+
+        let canonical_wt = tokio::fs::canonicalize(&worktree_path).await?;
+        let head_bytes = run_git_checked(&canonical_wt, &["rev-parse", "--verify", "HEAD"]).await?;
+        let head_commit = String::from_utf8_lossy(&head_bytes).trim().to_string();
+
+        let include_report = if options.copy_worktree_include {
+            let src = toplevel.clone();
+            let dst = canonical_wt.clone();
+            tokio::task::spawn_blocking(move || copy_worktree_includes(&src, &dst))
+                .await
+                .map_err(|e| {
+                    EdgeError::InvalidConfig(format!("worktreeinclude copy join failed: {e}"))
+                })??
+        } else {
+            WorktreeIncludeReport::default()
+        };
+
+        let linked_shared_folders =
+            link_shared_folders(&toplevel, &canonical_wt, &options.shared_folders).await?;
+
+        let thread = WorktreeThreadInfo {
+            thread_id: dir_name,
+            repo_root: toplevel,
+            worktree_path: canonical_wt,
+            branch: Some(branch_name),
+            head_commit: if head_commit.is_empty() {
+                None
+            } else {
+                Some(head_commit)
+            },
+            base_ref: Some(effective_base.to_string()),
+            created_at: Some(Utc::now().to_rfc3339()),
+            locked: false,
+            prunable: false,
+            is_main: false,
+        };
+
+        Ok(WorktreeAllocation::Isolated(Box::new(
+            IsolatedWorktreeAllocation {
+                thread,
+                include_report,
+                linked_shared_folders,
+            },
+        )))
+    }
+
+    /// Six-state anti-accidental-delete cleanup machine:
+    /// `InUse -> Settling -> Removing -> Kept | Removed | Gone`.
+    ///
+    /// Only removes a worktree when it is unlocked, `git status --porcelain` is completely clean,
+    /// AND its `HEAD` commit is an ancestor of the main repository's `HEAD`. Before removing:
+    /// 1. Unlinks `shared_folders` symlinks without deleting main-repo targets.
+    /// 2. Atomically `rename`s the checkout into `.fdbase-worktrees/.trash/<id>-<ts>` and spawns a
+    ///    background no-timeout removal task.
+    /// 3. Runs `git worktree prune` and `git branch -d` (NEVER `-D`).
+    pub async fn safe_cleanup_worktree(
+        repo_root: &Path,
+        thread_id: &str,
+        shared_folders: &[String],
+        allowed_roots: &[PathBuf],
+    ) -> EdgeResult<WorktreeSafeCleanupReport> {
+        validate_thread_id(thread_id)?;
+        let toplevel = resolve_validated_repo_root(repo_root, allowed_roots).await?;
+        let worktrees_dir = toplevel.join(WORKTREES_DIR_NAME);
+        let expected_target = worktrees_dir.join(thread_id);
+
+        if expected_target == toplevel
+            || expected_target.parent() != Some(worktrees_dir.as_path())
+            || thread_id == WORKTREE_TRASH_DIR_NAME
+        {
+            return Err(EdgeError::Sandbox {
+                code: "WORKTREE_PATH_VIOLATION",
+                message: format!(
+                    "refusing safe cleanup outside '{WORKTREES_DIR_NAME}': '{}'",
+                    expected_target.display()
+                ),
+            });
+        }
+
+        let mut transitions = vec![WorktreeLeftState::InUse, WorktreeLeftState::Settling];
+
+        if !tokio::fs::try_exists(&expected_target).await? {
+            let _ = run_git_checked(&toplevel, &["worktree", "prune"]).await;
+            transitions.push(WorktreeLeftState::Gone);
+            return Ok(WorktreeSafeCleanupReport {
+                thread_id: thread_id.to_string(),
+                worktree_path: expected_target,
+                branch: None,
+                state: WorktreeLeftState::Gone,
+                transitions,
+                keep_reason: None,
+                trash_path: None,
+                branch_deleted: false,
+                pruned: true,
+            });
+        }
+
+        let canonical_worktrees_dir = tokio::fs::canonicalize(&worktrees_dir).await?;
+        let canonical_target = tokio::fs::canonicalize(&expected_target).await?;
+        if !canonical_target.starts_with(&canonical_worktrees_dir)
+            || canonical_target == canonical_worktrees_dir
+            || canonical_target == toplevel
+        {
+            return Err(EdgeError::Sandbox {
+                code: "WORKTREE_PATH_VIOLATION",
+                message: format!(
+                    "refusing safe cleanup on symlinked or main path '{}'",
+                    canonical_target.display()
+                ),
+            });
+        }
+
+        // Inspect porcelain listing for locked status and branch name.
+        let porcelain_bytes =
+            run_git_checked(&toplevel, &["worktree", "list", "--porcelain"]).await?;
+        let entries =
+            parse_worktree_porcelain(&String::from_utf8_lossy(&porcelain_bytes), &toplevel);
+        let matching = entries.iter().find(|e| {
+            std::fs::canonicalize(&e.worktree_path)
+                .map(|p| p == canonical_target)
+                .unwrap_or_else(|_| e.worktree_path == canonical_target)
+        });
+
+        let branch = matching.and_then(|e| e.branch.clone());
+
+        if matching.is_some_and(|e| e.is_main) {
+            transitions.push(WorktreeLeftState::Kept);
+            return Ok(WorktreeSafeCleanupReport {
+                thread_id: thread_id.to_string(),
+                worktree_path: canonical_target,
+                branch,
+                state: WorktreeLeftState::Kept,
+                transitions,
+                keep_reason: Some(WorktreeKeepReason::MainWorktree),
+                trash_path: None,
+                branch_deleted: false,
+                pruned: false,
+            });
+        }
+
+        if matching.is_some_and(|e| e.locked) {
+            transitions.push(WorktreeLeftState::Kept);
+            return Ok(WorktreeSafeCleanupReport {
+                thread_id: thread_id.to_string(),
+                worktree_path: canonical_target,
+                branch,
+                state: WorktreeLeftState::Kept,
+                transitions,
+                keep_reason: Some(WorktreeKeepReason::Locked),
+                trash_path: None,
+                branch_deleted: false,
+                pruned: false,
+            });
+        }
+
+        // Require completely clean `git status --porcelain`.
+        let status_bytes = run_git_checked(&canonical_target, &["status", "--porcelain"]).await?;
+        if !String::from_utf8_lossy(&status_bytes).trim().is_empty() {
+            transitions.push(WorktreeLeftState::Kept);
+            return Ok(WorktreeSafeCleanupReport {
+                thread_id: thread_id.to_string(),
+                worktree_path: canonical_target,
+                branch,
+                state: WorktreeLeftState::Kept,
+                transitions,
+                keep_reason: Some(WorktreeKeepReason::DirtyWorkingTree),
+                trash_path: None,
+                branch_deleted: false,
+                pruned: false,
+            });
+        }
+
+        // Require worktree HEAD to be merged into main repo HEAD (`merge-base --is-ancestor`).
+        let main_head_bytes =
+            run_git_checked(&toplevel, &["rev-parse", "--verify", "HEAD"]).await?;
+        let main_head = String::from_utf8_lossy(&main_head_bytes).trim().to_string();
+        let wt_head_bytes =
+            run_git_checked(&canonical_target, &["rev-parse", "--verify", "HEAD"]).await?;
+        let wt_head = String::from_utf8_lossy(&wt_head_bytes).trim().to_string();
+
+        let is_merged = run_git(
+            &toplevel,
+            &["merge-base", "--is-ancestor", &wt_head, &main_head],
+            DEFAULT_GIT_TIMEOUT,
+        )
+        .await?;
+        if !is_merged.success {
+            transitions.push(WorktreeLeftState::Kept);
+            return Ok(WorktreeSafeCleanupReport {
+                thread_id: thread_id.to_string(),
+                worktree_path: canonical_target,
+                branch,
+                state: WorktreeLeftState::Kept,
+                transitions,
+                keep_reason: Some(WorktreeKeepReason::UnmergedCommits),
+                trash_path: None,
+                branch_deleted: false,
+                pruned: false,
+            });
+        }
+
+        // Clean, merged, and unlocked -> Removing -> atomic rename to `.trash/` -> Removed.
+        transitions.push(WorktreeLeftState::Removing);
+        let _ = unlink_shared_folder_symlinks(&toplevel, &canonical_target, shared_folders).await?;
+
+        let trash_dir = canonical_worktrees_dir.join(WORKTREE_TRASH_DIR_NAME);
+        tokio::fs::create_dir_all(&trash_dir).await?;
+        let trash_dest = trash_dir.join(format!(
+            "{thread_id}-{}-{}",
+            Utc::now().timestamp_millis(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        tokio::fs::rename(&canonical_target, &trash_dest).await?;
+
+        // Background no-timeout deletion so large node_modules/target trees never block callers.
+        let trash_bg = trash_dest.clone();
+        tokio::spawn(async move {
+            let _ = tokio::fs::remove_dir_all(&trash_bg).await;
+        });
+
+        run_git_checked(&toplevel, &["worktree", "prune"]).await?;
+
+        let mut branch_deleted = false;
+        if let Some(ref b) = branch {
+            // Strictly use `-d` (safe delete only, NEVER `-D`).
+            let del_res =
+                run_git(&toplevel, &["branch", "-d", "--", b], DEFAULT_GIT_TIMEOUT).await?;
+            branch_deleted = del_res.success;
+        }
+
+        transitions.push(WorktreeLeftState::Removed);
+        Ok(WorktreeSafeCleanupReport {
+            thread_id: thread_id.to_string(),
+            worktree_path: canonical_target,
+            branch,
+            state: WorktreeLeftState::Removed,
+            transitions,
+            keep_reason: None,
+            trash_path: Some(trash_dest),
+            branch_deleted,
+            pruned: true,
+        })
+    }
+
+    /// Runs zero-lock in-memory `git merge-tree --write-tree --name-only <ref_a> <ref_b>` and
+    /// splits conflicted paths into `(real_code_conflicts, ignored_lockfiles)`.
+    pub async fn detect_ref_conflicts(
+        repo_root: &Path,
+        ref_a: &str,
+        ref_b: &str,
+        allowed_roots: &[PathBuf],
+    ) -> EdgeResult<(Vec<String>, Vec<String>)> {
+        validate_git_ref(ref_a)?;
+        validate_git_ref(ref_b)?;
+        let toplevel = resolve_validated_repo_root(repo_root, allowed_roots).await?;
+
+        let generated_patterns =
+            match tokio::fs::read_to_string(toplevel.join(".gitattributes")).await {
+                Ok(content) => parse_gitattributes_generated_patterns(&content),
+                Err(_) => Vec::new(),
+            };
+
+        let out = run_git(
+            &toplevel,
+            &["merge-tree", "--write-tree", "--name-only", ref_a, ref_b],
+            DEFAULT_GIT_TIMEOUT,
+        )
+        .await?;
+
+        if out.success {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        if out.exit_code != Some(1) {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(EdgeError::InvalidConfig(format!(
+                "git merge-tree failed (exit {:?}): {stderr}",
+                out.exit_code
+            )));
+        }
+
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let mut conflicts = BTreeSet::new();
+        let mut ignored = BTreeSet::new();
+        // Format of `git merge-tree --write-tree --name-only`:
+        // Line 0: merged tree OID
+        // Lines 1..blank: conflicted file paths (one per line)
+        // Lines after blank: human-readable conflict messages
+        for line in stdout.lines().skip(1) {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                break;
+            }
+            if is_ignored_conflict_path(trimmed, &generated_patterns) {
+                ignored.insert(trimmed.to_string());
+            } else {
+                conflicts.insert(trimmed.to_string());
+            }
+        }
+
+        Ok((
+            conflicts.into_iter().collect(),
+            ignored.into_iter().collect(),
+        ))
+    }
+
+    /// Scans all active managed worktrees in `repo_root` with zero-lock `git merge-tree` and
+    /// emits one-way conflict notices targeting the later-started thread whenever real code
+    /// conflicts exist (ignoring lockfiles and `linguist-generated` paths).
+    pub async fn scan_worktree_conflicts(
+        repo_root: &Path,
+        allowed_roots: &[PathBuf],
+    ) -> EdgeResult<Vec<WorktreeConflictReport>> {
+        let toplevel = resolve_validated_repo_root(repo_root, allowed_roots).await?;
+        let mut threads: Vec<WorktreeThreadInfo> = Self::list_threads(&toplevel, allowed_roots)
+            .await?
+            .into_iter()
+            .filter(|w| !w.is_main && !w.prunable)
+            .collect();
+
+        threads.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.thread_id.cmp(&b.thread_id))
+        });
+
+        let mut reports = Vec::new();
+        for i in 0..threads.len() {
+            for j in (i + 1)..threads.len() {
+                let earlier = &threads[i];
+                let later = &threads[j];
+                let Some(ref_a) = earlier.branch.as_deref().or(earlier.head_commit.as_deref())
+                else {
+                    continue;
+                };
+                let Some(ref_b) = later.branch.as_deref().or(later.head_commit.as_deref()) else {
+                    continue;
+                };
+                let (conflicted_files, ignored_lockfiles) =
+                    Self::detect_ref_conflicts(&toplevel, ref_a, ref_b, allowed_roots).await?;
+                if !conflicted_files.is_empty() {
+                    reports.push(WorktreeConflictReport {
+                        earlier_thread_id: earlier.thread_id.clone(),
+                        later_thread_id: later.thread_id.clone(),
+                        base_ref: ref_a.to_string(),
+                        head_ref: ref_b.to_string(),
+                        conflicted_files,
+                        ignored_lockfiles,
+                    });
+                }
+            }
+        }
+
+        Ok(reports)
+    }
+}
+
+/// Thread-safe concurrency tracker powering automatic `sideBySide` worktree allocation:
+/// the 1st concurrent task on a repository reuses `MainRepo`; the 2nd+ concurrent tasks
+/// automatically receive isolated worktrees without manual `thread_id` plumbing.
+#[derive(Debug, Default)]
+pub struct WorktreeSlotAllocator {
+    active_slots: Mutex<HashMap<PathBuf, HashSet<String>>>,
+    create_lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl WorktreeSlotAllocator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Allocates a slot for `task_id` on `repo_root` according to `options.mode`.
+    pub async fn allocate_slot(
+        &self,
+        repo_root: &Path,
+        task_id: &str,
+        options: &WorktreeAllocationOptions,
+        allowed_roots: &[PathBuf],
+    ) -> EdgeResult<WorktreeAllocation> {
+        let toplevel = resolve_validated_repo_root(repo_root, allowed_roots).await?;
+        let _guard = self.create_lock.lock().await;
+
+        let active_before = {
+            let mut map = self.active_slots.lock().map_err(|_| {
+                EdgeError::InvalidConfig("worktree slot allocator mutex poisoned".to_string())
+            })?;
+            let set = map.entry(toplevel.clone()).or_default();
+            let count = set.len();
+            set.insert(task_id.to_string());
+            count
+        };
+
+        let result =
+            WorktreeManager::allocate_for_task(&toplevel, active_before, options, allowed_roots)
+                .await;
+        if result.is_err()
+            && let Ok(mut map) = self.active_slots.lock()
+            && let Some(set) = map.get_mut(&toplevel)
+        {
+            set.remove(task_id);
+        }
+        result
+    }
+
+    /// Releases `task_id`'s active slot on `repo_root`.
+    pub fn release_slot(&self, repo_root: &Path, task_id: &str) {
+        let key = std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+        if let Ok(mut map) = self.active_slots.lock()
+            && let Some(set) = map.get_mut(&key)
+        {
+            set.remove(task_id);
+            if set.is_empty() {
+                map.remove(&key);
+            }
+        }
+    }
+
+    /// Returns the number of currently active tasks registered on `repo_root`.
+    pub fn active_count(&self, repo_root: &Path) -> usize {
+        let key = std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+        self.active_slots
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&key).map(HashSet::len))
+            .unwrap_or(0)
+    }
+}
+
+async fn list_local_branches(repo_root: &Path) -> EdgeResult<HashSet<String>> {
+    let out = run_git_checked(
+        repo_root,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    )
+    .await?;
+    let branches = String::from_utf8_lossy(&out)
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    Ok(branches)
 }
 
 async fn resolve_diff_base(repo_root: &Path, worktree_path: &Path) -> String {
@@ -1361,5 +2666,345 @@ bare
             .await
             .unwrap();
         assert!(String::from_utf8_lossy(&branches).trim().is_empty());
+    }
+
+    #[test]
+    fn semantic_branch_validation_and_collision_suffix_2_to_20() {
+        assert!(validate_semantic_branch_name("feat/auth-flow").is_ok());
+        assert!(validate_semantic_branch_name("fix-login").is_ok());
+        assert!(validate_semantic_branch_name("a/b/c").is_err());
+        assert!(validate_semantic_branch_name(&"a".repeat(65)).is_err());
+        assert_eq!(
+            normalize_semantic_slug("Feat/Fix OAuth Flow!"),
+            "feat/fix-oauth-flow"
+        );
+
+        let mut taken: HashSet<String> = HashSet::new();
+        let first = resolve_non_colliding_name("feat/pay", |c| taken.contains(c)).unwrap();
+        assert_eq!(first, "feat/pay");
+        taken.insert(first);
+
+        for expected_n in 2..=20 {
+            let next = resolve_non_colliding_name("feat/pay", |c| taken.contains(c)).unwrap();
+            assert_eq!(next, format!("feat/pay-{expected_n}"));
+            taken.insert(next);
+        }
+        // Exhausting base + -2..20 must return error.
+        assert!(resolve_non_colliding_name("feat/pay", |c| taken.contains(c)).is_err());
+    }
+
+    #[tokio::test]
+    async fn side_by_side_auto_allocation_worktreeinclude_shared_folders_and_six_state_cleanup() {
+        let tmp = tempdir().unwrap();
+        let repo_dir = tmp.path().join("repo");
+        fs::create_dir_all(&repo_dir).unwrap();
+        init_test_repo(&repo_dir).await;
+        let allowed_roots = vec![tmp.path().to_path_buf()];
+
+        // Prepare `.worktreeinclude` with safe config + forbidden secrets + symlink escape.
+        fs::write(repo_dir.join(".env.example"), "PORT=8080\n").unwrap();
+        fs::write(repo_dir.join(".env"), "API_KEY=super-secret\n").unwrap();
+        fs::write(repo_dir.join("server.key"), "PRIVATE-KEY\n").unwrap();
+        fs::create_dir_all(repo_dir.join("config")).unwrap();
+        fs::write(repo_dir.join("config/local.toml"), "mode = \"dev\"\n").unwrap();
+        let outside_secret = tmp.path().join("outside.txt");
+        fs::write(&outside_secret, "do-not-copy").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside_secret, repo_dir.join("escape_link.txt")).unwrap();
+        fs::write(
+            repo_dir.join(".worktreeinclude"),
+            ".env.example\n.env\nserver.key\nconfig/local.toml\nescape_link.txt\n../outside.txt\n",
+        )
+        .unwrap();
+
+        // Prepare shared folder that must be symlinked and excluded from `git add -A`.
+        fs::create_dir_all(repo_dir.join("shared_cache")).unwrap();
+        fs::write(repo_dir.join("shared_cache/item.bin"), "cached").unwrap();
+
+        let allocator = WorktreeSlotAllocator::new();
+        let opts = WorktreeAllocationOptions {
+            mode: WorktreeMode::SideBySide,
+            semantic_name: Some("feat/ui-polish".to_string()),
+            base_ref: None,
+            shared_folders: vec!["shared_cache".to_string()],
+            copy_worktree_include: true,
+        };
+
+        // 1st concurrent task reuses MainRepo.
+        let alloc1 = allocator
+            .allocate_slot(&repo_dir, "task-1", &opts, &allowed_roots)
+            .await
+            .unwrap();
+        assert!(matches!(alloc1, WorktreeAllocation::MainRepo { .. }));
+
+        // 2nd concurrent task automatically gets an isolated worktree!
+        let alloc2 = allocator
+            .allocate_slot(&repo_dir, "task-2", &opts, &allowed_roots)
+            .await
+            .unwrap();
+        let (wt2, include_report, linked) = match alloc2 {
+            WorktreeAllocation::Isolated(iso) => {
+                (iso.thread, iso.include_report, iso.linked_shared_folders)
+            }
+            other => panic!("expected Isolated worktree for 2nd concurrent task, got {other:?}"),
+        };
+        assert_eq!(wt2.branch.as_deref(), Some("feat/ui-polish"));
+        assert!(wt2.worktree_path.join(".env.example").exists());
+        assert!(wt2.worktree_path.join("config/local.toml").exists());
+        assert!(!wt2.worktree_path.join(".env").exists());
+        assert!(!wt2.worktree_path.join("server.key").exists());
+        assert!(!wt2.worktree_path.join("escape_link.txt").exists());
+        assert!(include_report.skipped_sensitive.iter().any(|s| s == ".env"));
+        assert!(
+            include_report
+                .skipped_sensitive
+                .iter()
+                .any(|s| s == "server.key")
+        );
+        assert!(
+            include_report
+                .skipped_invalid
+                .iter()
+                .any(|s| s == "../outside.txt")
+        );
+        #[cfg(unix)]
+        assert!(
+            include_report
+                .skipped_symlinks
+                .iter()
+                .any(|s| s == "escape_link.txt")
+        );
+        assert_eq!(linked, vec!["shared_cache".to_string()]);
+
+        // 3rd concurrent task with same semantic name collides and gets `-2`.
+        let alloc3 = allocator
+            .allocate_slot(&repo_dir, "task-3", &opts, &allowed_roots)
+            .await
+            .unwrap();
+        let wt3 = match alloc3 {
+            WorktreeAllocation::Isolated(iso) => iso.thread,
+            other => panic!("expected Isolated worktree for 3rd concurrent task, got {other:?}"),
+        };
+        assert_eq!(wt3.branch.as_deref(), Some("feat/ui-polish-2"));
+
+        // `git add -A` inside wt2 MUST NOT stage `shared_cache` because it is in `.git/info/exclude`.
+        run_git_checked(&wt2.worktree_path, &["add", "-A"])
+            .await
+            .unwrap();
+        let staged = run_git_checked(&wt2.worktree_path, &["diff", "--cached", "--name-only"])
+            .await
+            .unwrap();
+        let staged_text = String::from_utf8_lossy(&staged);
+        assert!(
+            !staged_text.contains("shared_cache"),
+            "shared_cache symlink must be excluded via .git/info/exclude, got: {staged_text}"
+        );
+
+        // Dirty worktree MUST be Kept (anti-accidental-delete).
+        let keep_dirty = WorktreeManager::safe_cleanup_worktree(
+            &repo_dir,
+            &wt2.thread_id,
+            &opts.shared_folders,
+            &allowed_roots,
+        )
+        .await
+        .unwrap();
+        assert_eq!(keep_dirty.state, WorktreeLeftState::Kept);
+        assert_eq!(
+            keep_dirty.keep_reason,
+            Some(WorktreeKeepReason::DirtyWorkingTree)
+        );
+        assert!(wt2.worktree_path.exists());
+
+        // Commit changes on wt2 -> now clean but UNMERGED -> MUST still be Kept!
+        run_git_checked(&wt2.worktree_path, &["commit", "-m", "unmerged work"])
+            .await
+            .unwrap();
+        let keep_unmerged = WorktreeManager::safe_cleanup_worktree(
+            &repo_dir,
+            &wt2.thread_id,
+            &opts.shared_folders,
+            &allowed_roots,
+        )
+        .await
+        .unwrap();
+        assert_eq!(keep_unmerged.state, WorktreeLeftState::Kept);
+        assert_eq!(
+            keep_unmerged.keep_reason,
+            Some(WorktreeKeepReason::UnmergedCommits)
+        );
+        assert!(wt2.worktree_path.exists());
+
+        // Clean + merged wt3 (no extra commits, remove untracked copied files first) -> Removed via `.trash/`!
+        let _ = fs::remove_file(wt3.worktree_path.join(".env.example"));
+        let _ = fs::remove_dir_all(wt3.worktree_path.join("config"));
+        let removed_rep = WorktreeManager::safe_cleanup_worktree(
+            &repo_dir,
+            &wt3.thread_id,
+            &opts.shared_folders,
+            &allowed_roots,
+        )
+        .await
+        .unwrap();
+        assert_eq!(removed_rep.state, WorktreeLeftState::Removed);
+        assert_eq!(
+            removed_rep.transitions,
+            vec![
+                WorktreeLeftState::InUse,
+                WorktreeLeftState::Settling,
+                WorktreeLeftState::Removing,
+                WorktreeLeftState::Removed,
+            ]
+        );
+        assert!(removed_rep.branch_deleted);
+        assert!(removed_rep.trash_path.is_some());
+        assert!(!wt3.worktree_path.exists());
+        // Main repo shared_cache MUST remain completely intact!
+        assert_eq!(
+            fs::read_to_string(repo_dir.join("shared_cache/item.bin")).unwrap(),
+            "cached"
+        );
+
+        // Second safe cleanup on already-removed path transitions to `Gone`.
+        let gone_rep = WorktreeManager::safe_cleanup_worktree(
+            &repo_dir,
+            &wt3.thread_id,
+            &opts.shared_folders,
+            &allowed_roots,
+        )
+        .await
+        .unwrap();
+        assert_eq!(gone_rep.state, WorktreeLeftState::Gone);
+
+        allocator.release_slot(&repo_dir, "task-1");
+        allocator.release_slot(&repo_dir, "task-2");
+        allocator.release_slot(&repo_dir, "task-3");
+        assert_eq!(allocator.active_count(&repo_dir), 0);
+    }
+
+    #[tokio::test]
+    async fn merge_tree_zero_lock_detects_real_source_conflicts_and_ignores_lockfiles() {
+        let tmp = tempdir().unwrap();
+        let repo_dir = tmp.path().join("repo");
+        fs::create_dir_all(&repo_dir).unwrap();
+        init_test_repo(&repo_dir).await;
+        fs::write(
+            repo_dir.join("Cargo.lock"),
+            "version = 3\n[[package]]\nname = \"a\"\n",
+        )
+        .unwrap();
+        fs::write(repo_dir.join("src.rs"), "pub fn val() -> i32 { 1 }\n").unwrap();
+        fs::write(repo_dir.join("gen.pb.rs"), "// generated v1\n").unwrap();
+        fs::write(
+            repo_dir.join(".gitattributes"),
+            "*.pb.rs linguist-generated=true\n",
+        )
+        .unwrap();
+        run_git_checked(&repo_dir, &["add", "."]).await.unwrap();
+        run_git_checked(&repo_dir, &["commit", "-m", "add lockfile and src"])
+            .await
+            .unwrap();
+
+        let allowed_roots = vec![tmp.path().to_path_buf()];
+
+        // Case 1: Lockfile + linguist-generated conflict ONLY -> MUST be ignored (0 real conflicts).
+        let t_lock_a = WorktreeManager::create_thread(&repo_dir, "lock-a", None, &allowed_roots)
+            .await
+            .unwrap();
+        let t_lock_b = WorktreeManager::create_thread(&repo_dir, "lock-b", None, &allowed_roots)
+            .await
+            .unwrap();
+
+        fs::write(
+            t_lock_a.worktree_path.join("Cargo.lock"),
+            "version = 3\n# branch A\n",
+        )
+        .unwrap();
+        fs::write(
+            t_lock_a.worktree_path.join("gen.pb.rs"),
+            "// generated branch A\n",
+        )
+        .unwrap();
+        run_git_checked(&t_lock_a.worktree_path, &["add", "."])
+            .await
+            .unwrap();
+        run_git_checked(&t_lock_a.worktree_path, &["commit", "-m", "lock a"])
+            .await
+            .unwrap();
+
+        fs::write(
+            t_lock_b.worktree_path.join("Cargo.lock"),
+            "version = 3\n# branch B\n",
+        )
+        .unwrap();
+        fs::write(
+            t_lock_b.worktree_path.join("gen.pb.rs"),
+            "// generated branch B\n",
+        )
+        .unwrap();
+        run_git_checked(&t_lock_b.worktree_path, &["add", "."])
+            .await
+            .unwrap();
+        run_git_checked(&t_lock_b.worktree_path, &["commit", "-m", "lock b"])
+            .await
+            .unwrap();
+
+        let (real_only_lock, ignored_lock) = WorktreeManager::detect_ref_conflicts(
+            &repo_dir,
+            t_lock_a.branch.as_deref().unwrap(),
+            t_lock_b.branch.as_deref().unwrap(),
+            &allowed_roots,
+        )
+        .await
+        .unwrap();
+        assert!(
+            real_only_lock.is_empty(),
+            "lockfile/generated-only conflicts must be ignored, got: {real_only_lock:?}"
+        );
+        assert!(ignored_lock.iter().any(|p| p == "Cargo.lock"));
+        assert!(ignored_lock.iter().any(|p| p == "gen.pb.rs"));
+
+        // Scan should emit ZERO notices when only lockfiles conflict.
+        let notices_clean = WorktreeManager::scan_worktree_conflicts(&repo_dir, &allowed_roots)
+            .await
+            .unwrap();
+        assert!(notices_clean.is_empty());
+
+        // Case 2: Real source conflict in `src.rs` -> MUST emit one-way notice with `src.rs`.
+        fs::write(
+            t_lock_a.worktree_path.join("src.rs"),
+            "pub fn val() -> i32 { 10 }\n",
+        )
+        .unwrap();
+        run_git_checked(&t_lock_a.worktree_path, &["add", "src.rs"])
+            .await
+            .unwrap();
+        run_git_checked(&t_lock_a.worktree_path, &["commit", "-m", "edit src a"])
+            .await
+            .unwrap();
+
+        fs::write(
+            t_lock_b.worktree_path.join("src.rs"),
+            "pub fn val() -> i32 { 20 }\n",
+        )
+        .unwrap();
+        run_git_checked(&t_lock_b.worktree_path, &["add", "src.rs"])
+            .await
+            .unwrap();
+        run_git_checked(&t_lock_b.worktree_path, &["commit", "-m", "edit src b"])
+            .await
+            .unwrap();
+
+        let notices = WorktreeManager::scan_worktree_conflicts(&repo_dir, &allowed_roots)
+            .await
+            .unwrap();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].conflicted_files, vec!["src.rs".to_string()]);
+        assert!(
+            notices[0]
+                .ignored_lockfiles
+                .iter()
+                .any(|p| p == "Cargo.lock")
+        );
     }
 }
