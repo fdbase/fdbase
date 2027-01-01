@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import {
+  NARROW_VIEWPORTS,
   STRESS_PHRASE,
   auditPageGeometry,
   checkOverlap,
   launchChromium,
+  loadGoldenFixtures,
   runMatrixAudit,
 } from './text-fit.mjs';
 
@@ -184,5 +186,36 @@ describe('text-fit Playwright geometric assertions', () => {
     const hit = result.violations.find((v) => v.rule === 'text-clipped');
     assert.ok(hit, `Expected text-clipped violation, got: ${JSON.stringify(result.violations)}`);
     assert.match(hit.selector, /#clipped-btn/);
+  });
+
+  it('loads golden long-words and bare-links fixtures and audits 688/768px narrow viewports cleanly', async () => {
+    const fixtures = loadGoldenFixtures();
+    assert.equal(Object.keys(fixtures.longWords.fields).length, 42);
+    assert.equal(fixtures.bareLinks.cases.length, 21);
+    assert.ok(fixtures.stressCorpus.length >= 44);
+
+    const narrowHtml = `<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 16px; font-family: system-ui, sans-serif; }
+    h1, p { margin: 0 0 8px; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+  </style>
+</head>
+<body>
+  <h1 data-text-fit-stress>Heading</h1>
+  <p data-text-fit-stress>Body link</p>
+</body>
+</html>`;
+
+    await page.goto(toDataUrl(narrowHtml));
+    const { matricesChecked, violations } = await runMatrixAudit(page, {
+      viewports: NARROW_VIEWPORTS,
+      injectStress: true,
+    });
+    assert.equal(matricesChecked, 8);
+    assert.deepEqual(violations, []);
   });
 });

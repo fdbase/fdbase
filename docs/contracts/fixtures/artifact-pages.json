@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "description": "25 extreme HTML artifact layout cases verifying artifactPageInset viewport rewriting and unobstructed #last bottom-bar interaction.",
+  "cases": [
+    { "id": "vh-full-height-flex", "feature": "100vh", "css": "body{margin:0;height:100vh;display:flex;flex-direction:column}", "expectLastVisible": true },
+    { "id": "dvh-full-height", "feature": "100dvh", "css": "main{min-height:100dvh;display:grid;grid-template-rows:1fr auto}", "expectLastVisible": true },
+    { "id": "svh-full-height", "feature": "100svh", "css": "main{height:100svh;overflow:auto}", "expectLastVisible": true },
+    { "id": "lvh-full-height", "feature": "100lvh", "css": "main{min-height:100lvh}", "expectLastVisible": true },
+    { "id": "fixed-bottom-bar", "feature": "fixed-bottom", "css": "#last{position:fixed;bottom:0;left:0;right:0;height:48px}", "expectLastVisible": true },
+    { "id": "fixed-bottom-right-fab", "feature": "fixed-bottom", "css": "#last{position:fixed;bottom:16px;right:16px;width:48px;height:48px}", "expectLastVisible": true },
+    { "id": "fixed-top-header", "feature": "fixed-top", "css": "header{position:fixed;top:0;left:0;right:0;height:52px}", "expectLastVisible": true },
+    { "id": "fixed-top-and-bottom", "feature": "fixed-both", "css": "header{position:fixed;top:0;height:48px}#last{position:fixed;bottom:0;height:48px}", "expectLastVisible": true },
+    { "id": "sticky-bottom-footer", "feature": "sticky-bottom", "css": "#last{position:sticky;bottom:0;height:44px}", "expectLastVisible": true },
+    { "id": "sticky-top-nav", "feature": "sticky-top", "css": "nav{position:sticky;top:0;height:44px}", "expectLastVisible": true },
+    { "id": "calc-vh-minus-header", "feature": "calc-vh", "css": ".panel{height:calc(100vh - 56px);overflow:auto}", "expectLastVisible": true },
+    { "id": "min-height-vh-scroll", "feature": "min-height-vh", "css": ".page{min-height:100vh;padding-bottom:12px}", "expectLastVisible": true },
+    { "id": "data-uri-svg-with-vh-text", "feature": "data-uri-preserve", "css": ".icon{background-image:url('data:image/svg+xml;utf8,<svg><text>100vh</text></svg>')}", "expectLastVisible": true },
+    { "id": "css-content-quoted-vh", "feature": "quoted-string-preserve", "css": ".badge::after{content:'100vh demo'}", "expectLastVisible": true },
+    { "id": "adopted-stylesheets-vh", "feature": "adoptedStyleSheets", "css": ":host{display:block;height:100vh}", "expectLastVisible": true },
+    { "id": "shadow-dom-fixed-footer", "feature": "shadow-dom", "css": "#last{position:fixed;bottom:0;width:100%}", "expectLastVisible": true },
+    { "id": "inset-zero-canvas", "feature": "inset-0", "css": ".canvas{position:fixed;inset:0}", "expectLastVisible": true },
+    { "id": "nested-scroll-container", "feature": "nested-scroll", "css": ".wrap{height:100vh;overflow:hidden}.inner{height:100%;overflow:auto}", "expectLastVisible": true },
+    { "id": "safe-area-inset-bottom", "feature": "env-safe-area", "css": "#last{position:fixed;bottom:env(safe-area-inset-bottom,0px)}", "expectLastVisible": true },
+    { "id": "transition-on-fixed-bar", "feature": "transition-no-jank", "css": "#last{position:fixed;bottom:0;transition:bottom 200ms ease}", "expectLastVisible": true },
+    { "id": "inline-style-bottom", "feature": "inline-style-restore", "css": "#last{position:fixed;bottom:8px}", "expectLastVisible": true },
+    { "id": "grid-viewport-dashboard", "feature": "grid-100vh", "css": ".dash{display:grid;height:100vh;grid-template-columns:220px 1fr}", "expectLastVisible": true },
+    { "id": "narrow-688-table", "feature": "narrow-overflow", "css": "table{width:100%;table-layout:fixed;word-break:break-word}", "expectLastVisible": true },
+    { "id": "transform-containing-block", "feature": "transform-parent", "css": ".card{transform:translateZ(0)}#last{position:fixed;bottom:0}", "expectLastVisible": true },
+    { "id": "negative-zindex-backdrop", "feature": "z-index", "css": ".bg{position:fixed;inset:0;z-index:-1}#last{position:relative;z-index:1}", "expectLastVisible": true }
+  ]
+}

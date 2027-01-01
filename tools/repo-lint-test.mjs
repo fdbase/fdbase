@@ -11,10 +11,14 @@ import {
   checkBrokenMdLinks,
   checkDecisionsLogIntegrity,
   checkDiffSize,
+  checkDisableNeedsReason,
   checkDocBudget,
   checkNoArchiveBacklink,
   checkNoBidiUnicode,
   checkNoCrossModDep,
+  checkNoEmptyCatch,
+  checkNoFixedSleep,
+  checkNoLocatorScreenshot,
   checkNoNativeDialogs,
   checkNoRawHex,
   checkNoRepoScreenshots,
@@ -23,6 +27,8 @@ import {
   checkNoTransitionAll,
   checkOpenApiSync,
   checkSecretFile,
+  checkSseShapeContract,
+  checkWhatsNewBudget,
   lintRepo,
 } from './repo-lint.mjs';
 
@@ -690,4 +696,95 @@ test('lintRepo full-repo mode enforces ADR-0002 official-plugin-boundary', () =>
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('disable-reason requires -- reason on eslint/stylelint/ts-expect-error directives', () => {
+  const bad = checkDisableNeedsReason(
+    'apps/web/src/views/Demo.tsx',
+    '// eslint-disable-next-line react-hooks/exhaustive-deps\n// @ts-expect-error\n',
+  );
+  assert.equal(bad.length, 2);
+  assert.ok(bad.every((f) => f.rule === 'disable-reason'));
+
+  const ok = checkDisableNeedsReason(
+    'apps/web/src/views/Demo.tsx',
+    '// eslint-disable-next-line react-hooks/exhaustive-deps -- ref is stable\n// @ts-expect-error -- legacy bridge\n',
+  );
+  assert.equal(ok.length, 0);
+});
+
+test('no-empty-catch rejects silent empty catch blocks and allows commented/handled catches', () => {
+  const bad = checkNoEmptyCatch('apps/web/src/lib/util.ts', 'try { run(); } catch (e) {}');
+  assert.equal(bad.length, 1);
+  assert.equal(bad[0].rule, 'no-empty-catch');
+
+  const okComment = checkNoEmptyCatch('apps/web/src/lib/util.ts', 'try { run(); } catch { /* intentional */ }');
+  assert.equal(okComment.length, 0);
+});
+
+test('fixed-sleep blocks waitForTimeout and setTimeout promises in e2e tests', () => {
+  const bad = checkNoFixedSleep(
+    'apps/web/e2e/new-flow.spec.ts',
+    'await page.waitForTimeout(500);\nawait new Promise((r) => setTimeout(r, 100));\n',
+  );
+  assert.equal(bad.length, 2);
+  assert.ok(bad.every((f) => f.rule === 'fixed-sleep'));
+
+  const ok = checkNoFixedSleep('apps/web/e2e/new-flow.spec.ts', 'await expect(btn).toBeVisible();\n');
+  assert.equal(ok.length, 0);
+});
+
+test('no-locator-screenshot blocks locator.screenshot and clip screenshots', () => {
+  const bad = checkNoLocatorScreenshot(
+    'apps/web/e2e/visual.spec.ts',
+    'await page.locator(".card").screenshot();\nawait page.screenshot({ clip: { x: 0, y: 0, width: 10, height: 10 } });\n',
+  );
+  assert.equal(bad.length, 2);
+  assert.ok(bad.every((f) => f.rule === 'no-locator-screenshot'));
+
+  const ok = checkNoLocatorScreenshot('apps/web/e2e/visual.spec.ts', 'await page.screenshot({ fullPage: true });\n');
+  assert.equal(ok.length, 0);
+});
+
+test('sse-shape-contract rejects deleting fields without bumping min_client_version', () => {
+  const prev = {
+    min_client_version: '0.9.0',
+    events: { heartbeat: { rev: 'number', timestamp: 'string', type: 'string' } },
+  };
+  const breakingNoBump = {
+    min_client_version: '0.9.0',
+    events: { heartbeat: { rev: 'number', type: 'string' } },
+  };
+  const rejected = checkSseShapeContract(prev, breakingNoBump);
+  assert.equal(rejected.length, 1);
+  assert.equal(rejected[0].rule, 'sse-shape-contract');
+  assert.match(rejected[0].message, /min_client_version/);
+
+  const breakingWithBump = {
+    min_client_version: '1.0.0',
+    events: { heartbeat: { rev: 'number', type: 'string' } },
+  };
+  assert.equal(checkSseShapeContract(prev, breakingWithBump).length, 0);
+});
+
+test('whats-new-budget enforces single latest entry and <= 300 KiB payload size', () => {
+  const ok = checkWhatsNewBudget(
+    'apps/web/src/shell/announcements.json',
+    JSON.stringify({ announcements: [{ version: 'v1.0.0', title: 'Release', highlights: ['ok'] }] }),
+  );
+  assert.equal(ok.length, 0);
+
+  const tooMany = checkWhatsNewBudget(
+    'apps/web/src/shell/announcements.json',
+    JSON.stringify({ announcements: [{ version: 'v1.0.1' }, { version: 'v1.0.0' }] }),
+  );
+  assert.equal(tooMany.length, 1);
+  assert.equal(tooMany[0].rule, 'whats-new-budget');
+
+  const tooBig = checkWhatsNewBudget(
+    'apps/web/src/shell/announcements.json',
+    JSON.stringify({ announcements: [{ version: 'v1.0.0', body: 'x'.repeat(301 * 1024) }] }),
+  );
+  assert.equal(tooBig.length, 1);
+  assert.equal(tooBig[0].rule, 'whats-new-budget');
 });

@@ -1,0 +1,152 @@
+{
+  "schemaVersion": 1,
+  "description": "21 deterministic bare-URL extraction and protocol-rejection test cases shared across Web, NSH, and iOS Markdown parsers and text-fit audits.",
+  "cases": [
+    {
+      "id": "https-simple",
+      "category": "extract",
+      "input": "See https://example.com/docs/getting-started for details.",
+      "expectedUrls": ["https://example.com/docs/getting-started"]
+    },
+    {
+      "id": "http-simple",
+      "category": "extract",
+      "input": "Legacy endpoint http://status.example.org/healthz is up.",
+      "expectedUrls": ["http://status.example.org/healthz"]
+    },
+    {
+      "id": "localhost-with-port",
+      "category": "extract",
+      "input": "Open http://localhost:8080/api/v1/health to verify the local daemon.",
+      "expectedUrls": ["http://localhost:8080/api/v1/health"]
+    },
+    {
+      "id": "loopback-ipv4-with-port",
+      "category": "extract",
+      "input": "Preview at http://127.0.0.1:5173/spaces/default?tab=bots#latest right now.",
+      "expectedUrls": ["http://127.0.0.1:5173/spaces/default?tab=bots#latest"]
+    },
+    {
+      "id": "balanced-parens-wiki",
+      "category": "punctuation",
+      "input": "Background: https://en.wikipedia.org/wiki/Rust_(programming_language) is canonical.",
+      "expectedUrls": ["https://en.wikipedia.org/wiki/Rust_(programming_language)"]
+    },
+    {
+      "id": "outer-parens-wrapper",
+      "category": "punctuation",
+      "input": "Reference (https://example.com/releases/v1.0.0) shipped yesterday.",
+      "expectedUrls": ["https://example.com/releases/v1.0.0"]
+    },
+    {
+      "id": "nested-parens-with-trailing-period",
+      "category": "punctuation",
+      "input": "Check (https://en.wikipedia.org/wiki/PostgreSQL_(DBMS)).",
+      "expectedUrls": ["https://en.wikipedia.org/wiki/PostgreSQL_(DBMS)"]
+    },
+    {
+      "id": "trailing-period-comma-semicolon",
+      "category": "punctuation",
+      "input": "Visit https://example.com/a., https://example.com/b;, and https://example.com/c!",
+      "expectedUrls": [
+        "https://example.com/a",
+        "https://example.com/b",
+        "https://example.com/c"
+      ]
+    },
+    {
+      "id": "trailing-question-and-colon",
+      "category": "punctuation",
+      "input": "Did you read https://example.com/changelog? And note https://example.com/faq:",
+      "expectedUrls": [
+        "https://example.com/changelog",
+        "https://example.com/faq"
+      ]
+    },
+    {
+      "id": "cjk-surrounding-punctuation",
+      "category": "cjk",
+      "input": "请访问https://example.com/zh/guide，或在（https://example.com/zh/faq）查看详情。",
+      "expectedUrls": [
+        "https://example.com/zh/guide",
+        "https://example.com/zh/faq"
+      ]
+    },
+    {
+      "id": "query-string-and-fragment",
+      "category": "extract",
+      "input": "Filter https://example.com/search?q=sse+resync&page=2&sort=desc#row-42 now.",
+      "expectedUrls": ["https://example.com/search?q=sse+resync&page=2&sort=desc#row-42"]
+    },
+    {
+      "id": "deep-long-unbreakable-url",
+      "category": "overflow",
+      "input": "Artifact https://releases.internal-engineering-platform.example.invalid/artifacts/2026/01/01/c18-quality-gates-fixtures-updater-verification-report-bundle-sha256-e3b0c44298fc1c149afbf4c8996fb924.tar.gz ready.",
+      "expectedUrls": [
+        "https://releases.internal-engineering-platform.example.invalid/artifacts/2026/01/01/c18-quality-gates-fixtures-updater-verification-report-bundle-sha256-e3b0c44298fc1c149afbf4c8996fb924.tar.gz"
+      ]
+    },
+    {
+      "id": "angle-bracket-autolink",
+      "category": "extract",
+      "input": "Autolink <https://example.com/rfc-3986> should strip angle brackets.",
+      "expectedUrls": ["https://example.com/rfc-3986"]
+    },
+    {
+      "id": "punycode-and-percent-encoded",
+      "category": "extract",
+      "input": "Encoded https://xn--bcher-kva.example.com/%E6%96%87%E6%A1%A3/index.html works.",
+      "expectedUrls": ["https://xn--bcher-kva.example.com/%E6%96%87%E6%A1%A3/index.html"]
+    },
+    {
+      "id": "reject-javascript-xss",
+      "category": "security-reject",
+      "input": "Click javascript:alert(document.cookie) to test XSS rejection.",
+      "expectedUrls": [],
+      "rejectedScheme": "javascript"
+    },
+    {
+      "id": "reject-mixed-case-javascript-xss",
+      "category": "security-reject",
+      "input": "Try JaVaScRiPt:void(0) and should never linkify.",
+      "expectedUrls": [],
+      "rejectedScheme": "javascript"
+    },
+    {
+      "id": "reject-data-uri-xss",
+      "category": "security-reject",
+      "input": "Payload data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg== is blocked.",
+      "expectedUrls": [],
+      "rejectedScheme": "data"
+    },
+    {
+      "id": "reject-vbscript-uri",
+      "category": "security-reject",
+      "input": "Legacy vbscript:msgbox(1) must be treated as plain text.",
+      "expectedUrls": [],
+      "rejectedScheme": "vbscript"
+    },
+    {
+      "id": "reject-file-scheme",
+      "category": "security-reject",
+      "input": "Local file:///etc/passwd must not become a clickable remote link.",
+      "expectedUrls": [],
+      "rejectedScheme": "file"
+    },
+    {
+      "id": "ignore-semver-and-source-filenames",
+      "category": "non-url",
+      "input": "Upgraded from v0.9.0 to v1.0.0 in service.rs and repo-lint.mjs.",
+      "expectedUrls": []
+    },
+    {
+      "id": "unbalanced-closing-bracket-and-quote",
+      "category": "punctuation",
+      "input": "Quoted \"https://example.com/path[1]\" and bracketed [https://example.com/path].",
+      "expectedUrls": [
+        "https://example.com/path[1]",
+        "https://example.com/path"
+      ]
+    }
+  ]
+}
