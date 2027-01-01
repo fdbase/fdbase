@@ -55,14 +55,22 @@ import { CreateBotDialog, CreateRoomDialog } from "./bots/BotsDialogs";
 import { BotsDrawer, type BotsDrawerMode, type BotsDrawerTab } from "./bots/BotsDrawer";
 import { BotsStreamPane } from "./bots/BotsStreamPane";
 import {
+  type BotHarnessStatus,
+  type BotStreamingReply,
+  type BotSummaryWithHarness,
   clearCompletedStreamsForThread,
+  type CreateBotPayloadWithHarness,
+  createBotWithHarness,
+  fetchBotHarnessStatus,
   findDirectThreadForBot,
+  formatLocalHarnessBadge,
   formatShortTime,
   hasActiveDutyTrigger,
+  type LocalHarnessBinding,
   reduceBotReplyDelta,
   reduceBotThinkingDelta,
   reduceBotToolStep,
-  type BotStreamingReply,
+  updateBotHarnessBinding,
 } from "./bots/botsData";
 import { extractApprovalIdsFromContent, type ToolTraceStep } from "./bots/MessageRichBlocks";
 
@@ -83,12 +91,13 @@ function formatThreadPreviewText(raw: string): string {
 }
 
 export function BotsView(): JSX.Element {
-  const bots = signal<BotSummary[]>([]);
+  const bots = signal<BotSummaryWithHarness[]>([]);
   const threads = signal<BotThreadSummary[]>([]);
   const messages = signal<BotThreadMessage[]>([]);
   const threadPreviews = signal<Record<string, string>>({});
   const teamTasks = signal<BotTeamTask[]>([]);
   const activeBindings = signal<BotPluginBinding[]>([]);
+  const harnessStatusByBotId = signal<Record<string, BotHarnessStatus>>({});
   const triggers = signal<BotTriggerDto[]>([]);
   const runsByTriggerId = signal<Record<string, BotTriggerRunDto[]>>({});
   const spaceApprovals = signal<ApprovalItem[]>([]);
@@ -108,6 +117,7 @@ export function BotsView(): JSX.Element {
   const loadError = signal<string | null>(null);
   const messagesLoading = signal(false);
   const bindingsLoading = signal(false);
+  const harnessStatusLoading = signal(false);
   const loadingRunsId = signal<string | null>(null);
   const runningTriggerId = signal<string | null>(null);
   const triggerSaving = signal(false);
@@ -128,7 +138,7 @@ export function BotsView(): JSX.Element {
     () => threads().find((th) => th.id === activeThreadId()) ?? null,
   );
 
-  const selectedBot = computed<BotSummary | null>(() => {
+  const selectedBot = computed<BotSummaryWithHarness | null>(() => {
     const id = selectedBotId();
     if (id) {
       const exact = bots().find((b) => b.id === id);
@@ -148,7 +158,7 @@ export function BotsView(): JSX.Element {
     return threads().filter((th) => th.title.toLowerCase().includes(q));
   });
 
-  const filteredBots = computed<BotSummary[]>(() => {
+  const filteredBots = computed<BotSummaryWithHarness[]>(() => {
     const q = rosterSearch().trim().toLowerCase();
     if (!q) return bots();
     return bots().filter(
@@ -159,13 +169,13 @@ export function BotsView(): JSX.Element {
     );
   });
 
-  const participantBots = computed<BotSummary[]>(() => {
+  const participantBots = computed<BotSummaryWithHarness[]>(() => {
     const th = activeThread();
     if (!th) return [];
     const byId = new Map(bots().map((b) => [b.id, b]));
     return th.participant_bot_ids
       .map((id) => byId.get(id))
-      .filter((b): b is BotSummary => Boolean(b));
+      .filter((b): b is BotSummaryWithHarness => Boolean(b));
   });
 
   const activeStreamingReplies = computed<BotStreamingReply[]>(() => {
@@ -269,6 +279,29 @@ export function BotsView(): JSX.Element {
     }
   };
 
+  const loadBotHarnessStatus = async (botId: string) => {
+    const spaceId = activeSpaceId();
+    if (!spaceId || !botId) return;
+    harnessStatusLoading.set(true);
+    try {
+      const status = await fetchBotHarnessStatus(spaceId, botId);
+      harnessStatusByBotId.update((prev) => ({ ...prev, [botId]: status }));
+      if (status.local_harness_binding !== undefined) {
+        bots.update((list) =>
+          list.map((b) =>
+            b.id === botId
+              ? { ...b, local_harness_binding: status.local_harness_binding ?? null }
+              : b,
+          ),
+        );
+      }
+    } catch {
+      // ignore when harness endpoint is unavailable or unstubbed
+    } finally {
+      harnessStatusLoading.set(false);
+    }
+  };
+
   const loadAll = async () => {
     const spaceId = activeSpaceId();
     if (!spaceId) return;
@@ -320,6 +353,12 @@ export function BotsView(): JSX.Element {
       const currentBot = selectedBot();
       if (currentBot) {
         selectedBotId.set(currentBot.id);
+        void loadBotHarnessStatus(currentBot.id);
+      }
+      for (const b of nextBots as BotSummaryWithHarness[]) {
+        if (b.local_harness_binding && b.id !== currentBot?.id) {
+          void loadBotHarnessStatus(b.id);
+        }
       }
     } catch (err) {
       loadError.set(err instanceof Error ? err.message : "无法加载 AI 同事工作台数据");
@@ -447,12 +486,15 @@ export function BotsView(): JSX.Element {
     }
   };
 
-  const handleCreateBot = async (payload: CreateBotRequest) => {
+  const handleCreateBot = async (payload: CreateBotPayloadWithHarness) => {
     const spaceId = activeSpaceId();
     if (!spaceId) return;
-    const created = await apiClient.createBot(spaceId, payload);
+    const created = await createBotWithHarness(spaceId, payload);
     bots.update((prev) => [created, ...prev]);
     selectedBotId.set(created.id);
+    if (created.local_harness_binding) {
+      void loadBotHarnessStatus(created.id);
+    }
     pushToast({ title: `已创建 AI 同事：${created.name}`, severity: "success" });
   };
 
@@ -591,6 +633,7 @@ export function BotsView(): JSX.Element {
       if (bot) {
         selectedBotId.set(bot.id);
         void loadBindings(bot.id);
+        void loadBotHarnessStatus(bot.id);
       }
     } else if (mode === "triggers") {
       const bot = selectedBot();
@@ -616,21 +659,33 @@ export function BotsView(): JSX.Element {
   const handleSelectDrawerBot = (botId: string) => {
     selectedBotId.set(botId);
     void loadBindings(botId);
+    void loadBotHarnessStatus(botId);
   };
 
   const handleSaveBotAndBindings = async (
     botId: string,
     patch: UpdateBotRequest,
     bindingsPayload: BotPluginBindingInput[],
+    localHarnessBinding: LocalHarnessBinding | null,
   ) => {
     const spaceId = activeSpaceId();
     if (!spaceId) return;
     try {
-      const [updatedBot, updatedBindings] = await Promise.all([
+      const [updatedBot, updatedBindings, updatedHarness] = await Promise.all([
         apiClient.updateBot(spaceId, botId, patch),
         apiClient.setBotBindings(spaceId, botId, bindingsPayload),
+        updateBotHarnessBinding(spaceId, botId, localHarnessBinding).catch(() => null),
       ]);
-      bots.update((list) => list.map((b) => (b.id === updatedBot.id ? updatedBot : b)));
+      if (updatedHarness) {
+        harnessStatusByBotId.update((prev) => ({ ...prev, [botId]: updatedHarness }));
+      }
+      const mergedBot: BotSummaryWithHarness = {
+        ...updatedBot,
+        local_harness_binding: updatedHarness
+          ? (updatedHarness.local_harness_binding ?? null)
+          : localHarnessBinding,
+      };
+      bots.update((list) => list.map((b) => (b.id === mergedBot.id ? mergedBot : b)));
       activeBindings.set(updatedBindings);
       pushToast({ title: `已保存 ${updatedBot.name} 设定与权限`, severity: "success" });
     } catch (err) {
@@ -932,6 +987,11 @@ export function BotsView(): JSX.Element {
                     const isFocused = () => selectedBot()?.id === bot().id;
                     const isOnDuty = () => hasActiveDutyTrigger(triggers(), bot().id);
                     const dot = () => botAttentionDots()[bot().id];
+                    const harnessBadge = () =>
+                      formatLocalHarnessBadge(
+                        bot().local_harness_binding,
+                        harnessStatusByBotId()[bot().id],
+                      );
                     return (
                       <Button
                         selected={isFocused()}
@@ -960,14 +1020,24 @@ export function BotsView(): JSX.Element {
                           <Text class="text-xs text-ink-tertiary truncate flex-1">
                             {`@${bot().slug}`}
                           </Text>
-                          <If when={isOnDuty()}>
-                            <Text
-                              testID={`bots-duty-${bot().id}`}
-                              class="text-[11px] font-medium text-added shrink-0"
-                            >
-                              值班中
-                            </Text>
-                          </If>
+                          <View class="flex-row items-center gap-1.5 shrink-0">
+                            <If when={Boolean(harnessBadge())}>
+                              <View testID={`bots-roster-harness-${bot().id}`} class="shrink-0">
+                                <ToneBadge
+                                  label={harnessBadge()!.shortLabel}
+                                  tone={harnessBadge()!.tone}
+                                />
+                              </View>
+                            </If>
+                            <If when={isOnDuty()}>
+                              <Text
+                                testID={`bots-duty-${bot().id}`}
+                                class="text-[11px] font-medium text-added shrink-0"
+                              >
+                                值班中
+                              </Text>
+                            </If>
+                          </View>
                         </View>
                       </Button>
                     );
@@ -985,6 +1055,7 @@ export function BotsView(): JSX.Element {
         selectedBot={selectedBot()}
         bots={bots()}
         participantBots={participantBots()}
+        harnessStatusByBotId={harnessStatusByBotId()}
         messages={messages()}
         streamingReplies={activeStreamingReplies()}
         liveToolSteps={activeLiveToolSteps()}
@@ -1018,6 +1089,8 @@ export function BotsView(): JSX.Element {
         mode={drawerMode()}
         bots={bots()}
         selectedBot={selectedBot()}
+        harnessStatus={selectedBot() ? (harnessStatusByBotId()[selectedBot()!.id] ?? null) : null}
+        harnessStatusLoading={harnessStatusLoading()}
         bindings={activeBindings()}
         bindingsLoading={bindingsLoading()}
         tasks={teamTasks()}

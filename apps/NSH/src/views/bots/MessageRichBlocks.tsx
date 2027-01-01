@@ -24,10 +24,26 @@ export interface ToolTraceStep {
   approvalId?: string | null;
 }
 
+export interface NodeDiffPatchItem {
+  path: string;
+  diff: string;
+  language?: string | null;
+  worktreeId?: string | null;
+  added: number;
+  deleted: number;
+}
+
 export type MessageContentSegment =
   | { kind: "text"; content: string }
   | { kind: "code"; language: string; code: string }
-  | { kind: "tool_trace"; steps: ToolTraceStep[] };
+  | { kind: "tool_trace"; steps: ToolTraceStep[] }
+  | {
+      kind: "diff_patch";
+      patches: NodeDiffPatchItem[];
+      nodeSlug?: string | null;
+      harness?: string | null;
+      summary?: string | null;
+    };
 
 export function normalizeToolStepStatus(raw?: string | null): ToolTraceStep["status"] {
   const val = String(raw ?? "").trim().toLowerCase();
@@ -173,10 +189,29 @@ export function parseMessageSegments(content: string): MessageContentSegment[] {
   const flushFence = () => {
     const body = fenceBuf.join("\n");
     const lang = fenceLang.trim();
-    if (lang.toLowerCase() === "tool_trace") {
+    const lowerLang = lang.toLowerCase();
+    if (lowerLang === "tool_trace") {
       const steps = parseToolTraceBlock(body);
       if (steps.length > 0) {
         segments.push({ kind: "tool_trace", steps });
+      }
+    } else if (
+      lowerLang === "diff_patch" ||
+      lowerLang === "node_run_task" ||
+      lowerLang === "diff" ||
+      lowerLang === "patch"
+    ) {
+      const parsed = parseDiffPatchBlock(body, lowerLang);
+      if (parsed && parsed.patches.length > 0) {
+        segments.push({
+          kind: "diff_patch",
+          patches: parsed.patches,
+          nodeSlug: parsed.nodeSlug,
+          harness: parsed.harness,
+          summary: parsed.summary,
+        });
+      } else {
+        segments.push({ kind: "code", language: lang || "diff", code: body });
       }
     } else {
       segments.push({ kind: "code", language: lang || "text", code: body });
@@ -224,6 +259,113 @@ export function extractApprovalIdsFromContent(content: string): string[] {
     }
   }
   return ids;
+}
+
+export function countDiffPatchStats(diff: string): { added: number; deleted: number } {
+  let added = 0;
+  let deleted = 0;
+  for (const line of diff.split(/\r?\n/)) {
+    if (line.startsWith("+++") || line.startsWith("---")) continue;
+    if (line.startsWith("+")) added += 1;
+    else if (line.startsWith("-")) deleted += 1;
+  }
+  return { added, deleted };
+}
+
+export function parseDiffPatchBlock(
+  raw: string,
+  lang = "diff",
+): {
+  patches: NodeDiffPatchItem[];
+  nodeSlug?: string | null;
+  harness?: string | null;
+  summary?: string | null;
+} | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith("{") || trimmed.startsWith("[") || lang === "diff_patch" || lang === "node_run_task") {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object") {
+        const rec = Array.isArray(parsed) ? null : (parsed as Record<string, unknown>);
+        const rawList = Array.isArray(parsed)
+          ? parsed
+          : Array.isArray(rec?.diff_patches)
+            ? (rec.diff_patches as unknown[])
+            : Array.isArray(rec?.patches)
+              ? (rec.patches as unknown[])
+              : rec && typeof rec.diff === "string"
+                ? [rec]
+                : [];
+        const patches: NodeDiffPatchItem[] = [];
+        for (const item of rawList) {
+          if (!item || typeof item !== "object") continue;
+          const obj = item as Record<string, unknown>;
+          const diff = typeof obj.diff === "string" ? obj.diff : "";
+          if (!diff.trim()) continue;
+          const path =
+            typeof obj.path === "string" && obj.path.trim()
+              ? obj.path.trim()
+              : "patch.diff";
+          const stats = countDiffPatchStats(diff);
+          patches.push({
+            path,
+            diff,
+            language: typeof obj.language === "string" ? obj.language : null,
+            worktreeId: typeof obj.worktree_id === "string" ? obj.worktree_id : null,
+            added: stats.added,
+            deleted: stats.deleted,
+          });
+        }
+        if (patches.length > 0) {
+          return {
+            patches,
+            nodeSlug: typeof rec?.node_slug === "string" ? rec.node_slug : null,
+            harness: typeof rec?.harness === "string" ? rec.harness : null,
+            summary: typeof rec?.summary === "string" ? rec.summary : null,
+          };
+        }
+      }
+    } catch {
+      // fall through to unified diff parser
+    }
+  }
+
+  const lines = trimmed.split(/\r?\n/);
+  const hasDiffMarkers = lines.some(
+    (l) =>
+      l.startsWith("diff --git ") ||
+      l.startsWith("@@ ") ||
+      l.startsWith("+++ ") ||
+      l.startsWith("--- "),
+  );
+  if (!hasDiffMarkers) return null;
+
+  let path = "workspace.patch";
+  for (const line of lines) {
+    const gitMatch = /^diff --git a\/.+ b\/(.+)$/.exec(line);
+    if (gitMatch?.[1]) {
+      path = gitMatch[1].trim();
+      break;
+    }
+    const plusMatch = /^\+\+\+ (?:b\/)?(.+)$/.exec(line);
+    if (plusMatch?.[1] && plusMatch[1].trim() !== "/dev/null") {
+      path = plusMatch[1].trim();
+      break;
+    }
+  }
+  const stats = countDiffPatchStats(trimmed);
+  return {
+    patches: [
+      {
+        path,
+        diff: trimmed,
+        added: stats.added,
+        deleted: stats.deleted,
+      },
+    ],
+  };
 }
 
 export function formatQuotedMessage(senderLabel: string, content: string): string {
@@ -454,6 +596,9 @@ export function InlineApprovalCard(props: {
       payloadPreview: props.approval.payload_preview,
     });
 
+  const isLocalNodeDispatch = () =>
+    String(props.approval.tool_name ?? "").toLowerCase().includes("node_run_task");
+
   return (
     <View
       testID={props.testID ?? `inline-approval-${props.approval.id}`}
@@ -478,16 +623,23 @@ export function InlineApprovalCard(props: {
             </Text>
           </If>
         </View>
-        <ToneBadge
-          label={
-            props.approval.status === "pending"
-              ? "待审批"
-              : props.approval.status === "approved"
-                ? "已批准"
-                : "已驳回"
-          }
-          tone={props.approval.status === "pending" ? "warning" : "neutral"}
-        />
+        <View class="flex-row items-center gap-1.5 shrink-0">
+          <If when={isLocalNodeDispatch()}>
+            <View testID={`inline-approval-hitl-gate-${props.approval.id}`}>
+              <ToneBadge label="L1 HITL 本机门禁" tone="accent" />
+            </View>
+          </If>
+          <ToneBadge
+            label={
+              props.approval.status === "pending"
+                ? "待审批"
+                : props.approval.status === "approved"
+                  ? "已批准"
+                  : "已驳回"
+            }
+            tone={props.approval.status === "pending" ? "warning" : "neutral"}
+          />
+        </View>
       </View>
 
       <If when={Boolean(presentation().payloadPreview)}>
@@ -516,6 +668,129 @@ export function InlineApprovalCard(props: {
             testID={`approval-approve-${props.approval.id}`}
             onPress={() => void submit("approved")}
           />
+        </View>
+      </If>
+    </View>
+  );
+}
+
+export function DiffPatchCollapsible(props: {
+  patches: NodeDiffPatchItem[];
+  nodeSlug?: string | null;
+  harness?: string | null;
+  summary?: string | null;
+  testID?: string;
+}): JSX.Element {
+  const expanded = signal(false);
+  const copiedPath = signal<string | null>(null);
+
+  const totalAdded = () => props.patches.reduce((sum, p) => sum + p.added, 0);
+  const totalDeleted = () => props.patches.reduce((sum, p) => sum + p.deleted, 0);
+
+  const headline = () => {
+    const target = [props.nodeSlug, props.harness].filter(Boolean).join(" · ");
+    const prefix = target ? `本机委托变更 (${target})` : "本机委托变更 DiffPatch";
+    return `${prefix} · ${props.patches.length} 个文件`;
+  };
+
+  const handleCopyDiff = async (patch: NodeDiffPatchItem) => {
+    await copyTextSafe(patch.diff);
+    copiedPath.set(patch.path);
+    setTimeout(() => {
+      if (copiedPath() === patch.path) copiedPath.set(null);
+    }, 1800);
+  };
+
+  return (
+    <View testID={props.testID} class="gap-1.5 w-full">
+      <Button
+        testID={props.testID ? `${props.testID}-toggle` : undefined}
+        style={AGENT_MOTION.hover}
+        onPress={() => expanded.update((v) => !v)}
+        class="w-full px-3 py-1.5 rounded-[10px] border border-border bg-tint-field hover:bg-tint-strong flex-row items-center justify-between gap-2"
+      >
+        <View class="flex-row items-center gap-2 min-w-0 flex-1">
+          <ToneIcon name="git-branch" size={13} class="tint-ink-secondary shrink-0" />
+          <Text class="text-xs font-medium text-foreground truncate">{headline()}</Text>
+        </View>
+        <View class="flex-row items-center gap-2 shrink-0">
+          <Text class="text-[11px] font-mono text-added tabular-nums">{`+${totalAdded()}`}</Text>
+          <Text class="text-[11px] font-mono text-destructive tabular-nums">{`-${totalDeleted()}`}</Text>
+          <ToneIcon
+            name={expanded() ? "chevron-down" : "chevron-right"}
+            size={12}
+            class="tint-ink-tertiary"
+          />
+        </View>
+      </Button>
+
+      <If when={expanded()}>
+        <View
+          testID={props.testID ? `${props.testID}-body` : undefined}
+          style={G2}
+          class="rounded-[10px] border border-border bg-code-bg overflow-hidden gap-2 p-2.5"
+        >
+          <If when={Boolean(props.summary)}>
+            <Text class="text-xs text-ink-secondary px-0.5">{props.summary ?? ""}</Text>
+          </If>
+          <Each of={props.patches} key={(p, idx) => `${p.path}:${idx}`}>
+            {(patch) => (
+              <View class="rounded-[8px] border border-border bg-background overflow-hidden">
+                <View class="px-2.5 py-1.5 border-b border-border flex-row items-center justify-between gap-2">
+                  <Text class="text-xs font-mono font-medium text-foreground truncate flex-1">
+                    {patch().path}
+                  </Text>
+                  <View class="flex-row items-center gap-2 shrink-0">
+                    <Text class="text-[11px] font-mono text-added tabular-nums">
+                      {`+${patch().added}`}
+                    </Text>
+                    <Text class="text-[11px] font-mono text-destructive tabular-nums">
+                      {`-${patch().deleted}`}
+                    </Text>
+                    <Button
+                      style={AGENT_MOTION.press}
+                      onPress={() => void handleCopyDiff(patch())}
+                      class="px-1.5 py-0.5 rounded-[6px] hover:bg-tint-field"
+                    >
+                      <Text
+                        class={`text-[11px] ${
+                          copiedPath() === patch().path ? "text-added font-medium" : "text-ink-tertiary"
+                        }`}
+                      >
+                        {copiedPath() === patch().path ? "已复制" : "复制"}
+                      </Text>
+                    </Button>
+                  </View>
+                </View>
+                <View class="px-2.5 py-2 gap-0.5">
+                  <Each of={patch().diff.split(/\r?\n/)} key={(_, lineIdx) => String(lineIdx)}>
+                    {(line) => {
+                      const colorClass = () => {
+                        const text = line();
+                        if (text.startsWith("+") && !text.startsWith("+++")) return "text-added";
+                        if (text.startsWith("-") && !text.startsWith("---")) return "text-destructive";
+                        if (text.startsWith("@@") || text.startsWith("diff --git")) {
+                          return "text-ink-tertiary";
+                        }
+                        return "text-foreground";
+                      };
+                      return (
+                        <Text
+                          style={{
+                            fontSize: typographyPrefs().codeFontSize,
+                            fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily),
+                          }}
+                          class={`text-xs font-mono leading-relaxed ${colorClass()}`}
+                        >
+                          {line() || " "}
+                        </Text>
+                      );
+                    }}
+                  </Each>
+                </View>
+              </View>
+            )}
+          </Each>
         </View>
       </If>
     </View>
@@ -557,46 +832,77 @@ export function MessageRichBody(props: {
               when={seg().kind === "tool_trace"}
               else={
                 <If
-                  when={seg().kind === "code"}
+                  when={seg().kind === "diff_patch"}
                   else={
                     <If
-                      when={!props.isUser}
+                      when={seg().kind === "code"}
                       else={
-                        <Text
-                          style={{ fontWeight: typographyPrefs().uiFontWeight }}
-                          class="text-base text-foreground leading-relaxed"
+                        <If
+                          when={!props.isUser}
+                          else={
+                            <Text
+                              style={{ fontWeight: typographyPrefs().uiFontWeight }}
+                              class="text-base text-foreground leading-relaxed"
+                            >
+                              {(seg() as { kind: "text"; content: string }).content}
+                            </Text>
+                          }
                         >
-                          {(seg() as { kind: "text"; content: string }).content}
-                        </Text>
+                          <TextView
+                            markdown={(seg() as { kind: "text"; content: string }).content}
+                            selectable={true}
+                            codeBlockLanguageLabel={true}
+                            streamingCaret={
+                              props.streaming && idx() === segments().length - 1 ? (
+                                <View class="w-1.5 h-3.5 bg-foreground rounded-sm" />
+                              ) : undefined
+                            }
+                            styles={{
+                              root: { fontWeight: typographyPrefs().uiFontWeight },
+                              heading: { fontWeight: typographyPrefs().headingFontWeight },
+                              code: {
+                                fontSize: typographyPrefs().codeFontSize,
+                                fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily),
+                              },
+                            }}
+                            class="text-base text-foreground"
+                          />
+                        </If>
                       }
                     >
-                      <TextView
-                        markdown={(seg() as { kind: "text"; content: string }).content}
-                        selectable={true}
-                        codeBlockLanguageLabel={true}
-                        streamingCaret={
-                          props.streaming && idx() === segments().length - 1 ? (
-                            <View class="w-1.5 h-3.5 bg-foreground rounded-sm" />
-                          ) : undefined
+                      <CodeBlockCard
+                        language={(seg() as { kind: "code"; language: string; code: string }).language}
+                        code={(seg() as { kind: "code"; language: string; code: string }).code}
+                        testIDPrefix={
+                          props.testIDPrefix ? `${props.testIDPrefix}-code-${idx()}` : undefined
                         }
-                        styles={{
-                          root: { fontWeight: typographyPrefs().uiFontWeight },
-                          heading: { fontWeight: typographyPrefs().headingFontWeight },
-                          code: {
-                            fontSize: typographyPrefs().codeFontSize,
-                            fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily),
-                          },
-                        }}
-                        class="text-base text-foreground"
                       />
                     </If>
                   }
                 >
-                  <CodeBlockCard
-                    language={(seg() as { kind: "code"; language: string; code: string }).language}
-                    code={(seg() as { kind: "code"; language: string; code: string }).code}
-                    testIDPrefix={
-                      props.testIDPrefix ? `${props.testIDPrefix}-code-${idx()}` : undefined
+                  <DiffPatchCollapsible
+                    patches={
+                      (
+                        seg() as {
+                          kind: "diff_patch";
+                          patches: NodeDiffPatchItem[];
+                          nodeSlug?: string | null;
+                          harness?: string | null;
+                          summary?: string | null;
+                        }
+                      ).patches
+                    }
+                    nodeSlug={
+                      (seg() as { kind: "diff_patch"; nodeSlug?: string | null }).nodeSlug
+                    }
+                    harness={
+                      (seg() as { kind: "diff_patch"; harness?: string | null }).harness
+                    }
+                    summary={
+                      (seg() as { kind: "diff_patch"; summary?: string | null }).summary
+                    }
+                    testID={
+                      props.testIDPrefix ? `${props.testIDPrefix}-diff-${idx()}` : undefined
                     }
                   />
                 </If>

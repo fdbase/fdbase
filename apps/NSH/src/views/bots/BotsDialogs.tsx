@@ -5,21 +5,36 @@
  */
 import { type JSX, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import type { BotSummary, CreateBotRequest, CreateBotThreadRequest } from "../../lib/types";
-import { MOTION, ToneBadge, ToneButton, ToneDialog, ToneIcon, ToneInput } from "../../ui";
+import type { BotSummary, CreateBotThreadRequest } from "../../lib/types";
+import {
+  EngineIcon,
+  MOTION,
+  ToneBadge,
+  ToneButton,
+  ToneDialog,
+  ToneIcon,
+  ToneInput,
+  ToneSwitch,
+} from "../../ui";
 import {
   BOT_ROLE_PRESETS,
   type BotRolePreset,
+  type CreateBotPayloadWithHarness,
   formatHarnessEngineLabel,
+  formatLocalHarnessLabel,
   HARNESS_ENGINES,
   type HarnessEngineOption,
+  LOCAL_HARNESS_KINDS,
+  localHarnessEngineIconId,
+  type LocalHarnessKind,
+  serializeLocalHarnessBinding,
   slugifyBotName,
 } from "./botsData";
 
 export interface CreateBotDialogProps {
   open: boolean;
   onClose: () => void;
-  onCreate: (payload: CreateBotRequest) => Promise<void>;
+  onCreate: (payload: CreateBotPayloadWithHarness) => Promise<void>;
 }
 
 export function CreateBotDialog(props: CreateBotDialogProps): JSX.Element {
@@ -32,7 +47,7 @@ export function CreateBotDialog(props: CreateBotDialogProps): JSX.Element {
 
 interface CreateBotDialogInnerProps {
   onClose: () => void;
-  onCreate: (payload: CreateBotRequest) => Promise<void>;
+  onCreate: (payload: CreateBotPayloadWithHarness) => Promise<void>;
 }
 
 function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
@@ -45,6 +60,14 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
   const engine = signal<HarnessEngineOption>(initial.defaultEngine);
   const systemPrompt = signal(initial.systemPrompt);
   const showAdvanced = signal(false);
+
+  // Local Compute-Node Harness Routing Binding (ROADMAP §7 P1-1)
+  const localBindingEnabled = signal(false);
+  const localHarnessKind = signal<LocalHarnessKind>("zeroclaw");
+  const computeNodeId = signal("");
+  const workspaceDir = signal("");
+  const fallbackToCloud = signal(true);
+
   const submitting = signal(false);
   const errorMsg = signal<string | null>(null);
 
@@ -66,6 +89,13 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
       return;
     }
     const finalSlug = (slug().trim() || slugifyBotName(trimmedName)).replace(/^@+/, "");
+    const localBinding = serializeLocalHarnessBinding({
+      enabled: localBindingEnabled(),
+      harness: localHarnessKind(),
+      computeNodeId: computeNodeId(),
+      workspaceDir: workspaceDir(),
+      fallbackToCloud: fallbackToCloud(),
+    });
     submitting.set(true);
     errorMsg.set(null);
     try {
@@ -76,6 +106,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
         harness_engine: engine(),
         system_prompt: systemPrompt().trim() || description().trim(),
         enabled: true,
+        ...(localBinding ? { local_harness_binding: localBinding } : {}),
       });
       props.onClose();
     } catch (err) {
@@ -91,7 +122,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
       title="新建 AI 同事"
       description="选一套角色预设，30 秒创建可 @ 协作的具名同事。"
       testID="bots-create-bot-dialog"
-      widthClass="w-[500px]"
+      widthClass="w-[520px]"
       onClose={props.onClose}
       footer={
         <>
@@ -170,6 +201,109 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
         onChange={(v) => description.set(v)}
         onSubmit={() => void handleSubmit()}
       />
+
+      {/* Local Compute-Node Harness Routing Binding Section */}
+      <View
+        testID="bots-create-local-harness-section"
+        class="gap-2.5 rounded-[12px] border border-border bg-tint-group p-3"
+      >
+        <View class="flex-row items-center justify-between gap-2">
+          <View class="gap-0.5 flex-1">
+            <Text class="text-xs font-medium text-foreground">本机算力执行器绑定</Text>
+            <Text class="text-[11px] text-ink-tertiary">
+              云端默认直接对话，或绑定本机 Harness 经 L1 HITL 审批执行代码任务
+            </Text>
+          </View>
+        </View>
+
+        <View class="flex-row items-center gap-1.5">
+          <ToneButton
+            size="sm"
+            variant="secondary"
+            selected={!localBindingEnabled()}
+            label="云端默认"
+            testID="bots-create-routing-cloud"
+            onPress={() => localBindingEnabled.set(false)}
+          />
+          <ToneButton
+            size="sm"
+            variant="secondary"
+            selected={localBindingEnabled()}
+            label="指定本机 Harness"
+            testID="bots-create-routing-local"
+            onPress={() => localBindingEnabled.set(true)}
+          />
+        </View>
+
+        <If when={localBindingEnabled()}>
+          <View testID="bots-create-local-harness-fields" class="gap-2.5 pt-0.5">
+            <View class="gap-1.5">
+              <Text class="text-xs font-medium text-ink-secondary">本机执行器（内置 ZeroClaw 置顶）</Text>
+              <View class="flex-row flex-wrap items-center gap-1.5">
+                <Each of={LOCAL_HARNESS_KINDS} key={(k) => k}>
+                  {(kind) => {
+                    const active = () => localHarnessKind() === kind();
+                    return (
+                      <Button
+                        selected={active()}
+                        testID={`bots-create-local-harness-${kind()}`}
+                        style={MOTION.press}
+                        onPress={() => localHarnessKind.set(kind())}
+                        class={`flex-row items-center gap-1.5 rounded-[8px] border px-2.5 py-1.5 active:scale-[0.98] ${
+                          active()
+                            ? "bg-tint-strong border-outline"
+                            : "bg-background border-border hover:bg-tint-field"
+                        }`}
+                      >
+                        <EngineIcon engineId={localHarnessEngineIconId(kind())} size={13} />
+                        <Text
+                          class={`text-xs ${
+                            active() ? "font-medium text-foreground" : "text-ink-secondary"
+                          }`}
+                        >
+                          {formatLocalHarnessLabel(kind())}
+                        </Text>
+                      </Button>
+                    );
+                  }}
+                </Each>
+              </View>
+            </View>
+
+            <ToneInput
+              label="目标计算节点 ID"
+              value={computeNodeId()}
+              placeholder="例如：desktop-mac-studio（留空则执行时指定）"
+              testID="bots-create-local-node-input"
+              onChange={(v) => computeNodeId.set(v)}
+            />
+
+            <ToneInput
+              label="工作区目录"
+              value={workspaceDir()}
+              placeholder="例如：services/api（须位于节点已授权根目录内）"
+              testID="bots-create-local-workdir-input"
+              onChange={(v) => workspaceDir.set(v)}
+            />
+
+            <View class="flex-row items-center justify-between gap-2 pt-0.5">
+              <View class="gap-0.5 flex-1 pr-2">
+                <Text class="text-xs font-medium text-foreground">节点离线时自动回退云端</Text>
+                <Text class="text-[11px] text-ink-tertiary">
+                  关闭后，节点离线将暂停执行以避免静默降级
+                </Text>
+              </View>
+              <ToneSwitch
+                size="sm"
+                checked={fallbackToCloud()}
+                accessibilityLabel="节点离线时自动回退云端"
+                testID="bots-create-local-fallback-switch"
+                onChange={(next) => fallbackToCloud.set(next)}
+              />
+            </View>
+          </View>
+        </If>
+      </View>
 
       <View class="gap-2">
         <Button
