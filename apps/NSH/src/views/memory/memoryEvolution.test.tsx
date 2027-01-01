@@ -230,13 +230,17 @@ allowed_kinds: [fact, decision, procedure]
     expect(split.regular.length).toBe(1);
 
     const suggestion = suggestMemoryFromMessage({
-      content: "我们最终决定在生产环境启用 PG17 记忆驱动。",
+      content:
+        "我们最终决定在生产环境启用 **PG17** `memory-default` 驱动，详见 [ADR-0006 架构](fdb://page/doc-adr-0006)。",
       spaceId: "default",
       conversationId: "conv-1",
       messageId: "msg-1",
     });
     expect(suggestion.category).toBe("decision");
     expect(suggestion.tier).toBe("hot_index");
+    expect(suggestion.content).toBe(
+      "我们最终决定在生产环境启用 PG17 memory-default 驱动，详见 ADR-0006 架构。",
+    );
     expect(suggestion.sourceUri).toContain("fdb://default/conversations/conv-1");
 
     const batch = extractDreamBatchFromApproval({

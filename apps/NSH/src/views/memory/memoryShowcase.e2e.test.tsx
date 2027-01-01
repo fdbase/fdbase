@@ -399,7 +399,7 @@ function buildMemoryShowcaseNetwork(): Record<
       added_count: 0,
       updated_count: 0,
       retired_count: 0,
-      circuit_breaker_reason: "单轮变更超过 30% 熔断阈值，已自动中止保护热层",
+      circuit_breaker_reason: "单轮变更超过 1/4（25%）熔断阈值，已自动中止保护热层",
       created_at: "2026-04-03T22:15:00.000Z",
     },
   ];

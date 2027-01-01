@@ -70,7 +70,7 @@ export function MemoryInlineDreamApprovalCard(
     <View
       testID={`dream-batch-card-${props.batch.approval_id}`}
       style={G2}
-      class="w-full rounded-[14px] bg-panel border border-outline p-3.5 gap-2.5"
+      class="w-full rounded-[14px] bg-panel border border-outline px-3.5 py-2.5 gap-2"
     >
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
@@ -107,7 +107,7 @@ export function MemoryInlineDreamApprovalCard(
           <Button
             testID={`dream-batch-select-all-${props.batch.approval_id}`}
             style={MOTION.press}
-            class="flex-row items-center gap-1.5 px-1.5 py-0.5 rounded-[6px] hover:bg-tint-field"
+            class="flex-row items-center gap-1.5 px-1 py-0.5 rounded-[6px] hover:bg-tint-field"
             onPress={toggleAll}
           >
             <View
@@ -127,22 +127,22 @@ export function MemoryInlineDreamApprovalCard(
         </View>
       </If>
 
-      <View class="gap-1.5">
+      {/* Flattened horizontal-divider list (zero nested card borders) */}
+      <View class="border-t border-border/70">
         <Each of={props.batch.proposals} key={(p) => p.id}>
           {(prop) => {
             const checked = () => selectedIds().has(prop().id);
             return (
               <View
                 testID={`dream-proposal-${prop().id}`}
-                style={G2}
-                class="rounded-[10px] bg-surface border border-border px-3 py-2 gap-1"
+                class="border-b border-border/60 py-1.5 gap-0.5"
               >
-                <View class="flex-row items-center justify-between gap-2">
+                <View class="flex-row items-center gap-1.5">
                   <Button
                     testID={`dream-proposal-toggle-${prop().id}`}
                     disabled={!isPending()}
                     style={MOTION.press}
-                    class="flex-row items-center gap-2 flex-1 min-w-0"
+                    class="flex-row items-center gap-1.5 flex-1 min-w-0"
                     onPress={() => {
                       if (isPending()) toggleOne(prop().id);
                     }}
@@ -175,10 +175,10 @@ export function MemoryInlineDreamApprovalCard(
                   </Button>
                 </View>
 
-                <Text class="text-xs text-foreground">{prop().content}</Text>
+                <Text class="text-xs text-foreground leading-snug pl-5">{prop().content}</Text>
 
                 <If when={Boolean(prop().verbatim_quote)}>
-                  <Text class="text-[11px] text-ink-tertiary">
+                  <Text class="text-[11px] text-ink-tertiary truncate pl-5">
                     {`${t("memory.inline.dreamQuoteLabel")}：「${prop().verbatim_quote}」`}
                   </Text>
                 </If>
@@ -189,7 +189,7 @@ export function MemoryInlineDreamApprovalCard(
       </View>
 
       <If when={isPending()}>
-        <View class="flex-row items-center justify-end gap-2">
+        <View class="flex-row items-center justify-end gap-2 pt-0.5">
           <ToneButton
             label={t("memory.inline.dreamRejectAll")}
             variant="ghost"

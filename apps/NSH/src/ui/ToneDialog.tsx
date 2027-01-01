@@ -4,8 +4,10 @@
  * damped spring panel entrance (`spring(420, 34)`).
  */
 import { createMotion, effect, type JSX, Text, View } from "nsh";
-import { Dialog } from "nsh/base";
-import { G2 } from "./motion";
+import { Button, Dialog } from "nsh/base";
+import { t } from "../lib/i18n";
+import { G2, MOTION } from "./motion";
+import { ToneIcon } from "./ToneIcon";
 
 export interface ToneDialogProps {
   open: boolean;
@@ -13,6 +15,7 @@ export interface ToneDialogProps {
   description?: string;
   role?: "dialog" | "alertdialog";
   widthClass?: string;
+  showCloseButton?: boolean;
   testID?: string;
   onClose: () => void;
   footer?: JSX.Element;
@@ -48,10 +51,23 @@ export function ToneDialog(props: ToneDialogProps): JSX.Element {
         style={{ ...G2, ...panelMotion.style }}
         class={`rounded-[16px] bg-sheet border border-outline shadow-tone-l p-5 gap-4 max-w-full ${props.widthClass ?? "w-[460px]"}`}
       >
-        <View class="gap-1">
-          <Text class="text-lg font-semibold text-foreground">{props.title}</Text>
-          <If when={Boolean(props.description)}>
-            <Text class="text-sm text-ink-secondary">{props.description}</Text>
+        <View class="flex-row items-start justify-between gap-3">
+          <View class="gap-1 flex-1 min-w-0">
+            <Text class="text-lg font-semibold text-foreground">{props.title}</Text>
+            <If when={Boolean(props.description)}>
+              <Text class="text-sm text-ink-secondary">{props.description}</Text>
+            </If>
+          </View>
+          <If when={Boolean(props.showCloseButton)}>
+            <Button
+              testID={props.testID ? `${props.testID}-close-x` : "tone-dialog-close-x"}
+              accessibilityLabel={t("common.close")}
+              style={MOTION.press}
+              class="h-7 w-7 shrink-0 rounded-full border border-border items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
+              onPress={props.onClose}
+            >
+              <ToneIcon name="x" size={14} class="tint-ink-secondary" />
+            </Button>
           </If>
         </View>
         <If when={Boolean(props.children)}>
