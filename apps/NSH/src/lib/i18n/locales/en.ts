@@ -1,7 +1,8 @@
 import { agentExtraEn } from "./agentExtra";
-import { workflowsEn } from "./workflowsEn";
 import { calendarEn } from "./calendarEn";
+import { settingsRedesignEn } from "./settingsRedesign";
 import { sidePaneEn } from "../../../shell/sidepane/sidePaneLocale";
+import { workflowsEn } from "./workflowsEn";
 import type { MessageCatalog } from "./zh-CN";
 export const en: MessageCatalog = {
   /* ── Common / Shared ─────────────────────────────────────────────── */
@@ -993,15 +994,15 @@ export const en: MessageCatalog = {
   /* ── Settings ────────────────────────────────────────────────────── */
   "settings.group.general": "General",
   "settings.group.local": "Local",
-  "settings.nav.appearance": "General & Appearance",
+  "settings.nav.appearance": "Appearance",
   "settings.nav.ai": "AI & Models",
-  "settings.nav.servers": "Servers",
+  "settings.nav.servers": "Servers & Sync",
   "settings.nav.plugins": "Plugins",
   "settings.nav.approvals": "Approval Log",
-  "settings.nav.trust": "Trusted Folders",
+  "settings.nav.trust": "Permissions",
   "settings.nav.audio": "Meeting Audio",
   "settings.nav.compute": "Compute Nodes",
-  "settings.nav.diagnostics": "Diagnostics",
+  "settings.nav.diagnostics": "Diagnostics & Privacy",
 
   "settings.appearance.label": "Appearance",
   "settings.appearance.a11y": "Appearance mode",
@@ -1053,7 +1054,7 @@ export const en: MessageCatalog = {
   "settings.typography.previewBody": "Crisp type scaling and variable weights keep CJK and Latin prose legible across every pane. 中英文混排实时生效。",
   "settings.typography.previewCode": "const theme = buildRuntimeTheme({ uiFontSize: 14, uiFontWeight: 400 });",
 
-  "settings.diag.title": "Diagnostics",
+  "settings.diag.title": "Diagnostics & Privacy",
   "settings.diag.version": "Version",
   "settings.diag.appVersion": "Desktop Version",
   "settings.diag.serverVersion": "Server Version",
@@ -1670,8 +1671,8 @@ export const en: MessageCatalog = {
   "settings.nav.providers": "Models & Providers",
   "settings.nav.mcp": "MCP Servers",
   "settings.nav.skills": "Skills",
-  "settings.nav.harness": "Local Harness",
-  "settings.nav.usage": "Usage & Fallback",
+  "settings.nav.harness": "Local Engines",
+  "settings.nav.usage": "Usage",
   "settings.nav.network": "Proxy & CA",
   "settings.scope.instance": "Current Instance",
   "settings.scope.edge": "Local Edge",
@@ -2171,5 +2172,5 @@ export const en: MessageCatalog = {
   "home.checklist.stepChat": "Start your first AI conversation",
   "home.checklist.stepChatCta": "Start Chat",
   "home.checklist.progress": "{done} / {total} completed",
-  ...agentExtraEn, ...calendarEn, ...workflowsEn, ...sidePaneEn,
+  ...agentExtraEn, ...calendarEn, ...workflowsEn, ...sidePaneEn, ...settingsRedesignEn,
 };

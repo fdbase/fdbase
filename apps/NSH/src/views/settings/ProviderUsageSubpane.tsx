@@ -28,6 +28,7 @@ import {
   ToneSwitch,
 } from "../../ui";
 import { StyledSelect } from "../workspace/StyledSelect";
+import { SettingsGroupCard, SettingsPageHeader } from "./SettingsPrimitives";
 import { settingsHighlightAnchor } from "./settingsSearchIndex";
 
 export interface ProviderUsageSubpaneProps {
@@ -123,36 +124,25 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
 
   const hasUsage = () => Boolean(summary() && summary()!.total_requests > 0);
 
+  const headerActions = (
+    <>
+      <ToneSegmented items={rangeItems()} value={range} accessibilityLabel={t("settings.usage.title")} onChange={(next) => range.set(next)} />
+      <ToneButton variant="ghost" size="sm" label={t("common.refresh")} busy={loading()} testID="usage-refresh-btn" onPress={() => void loadUsage()} />
+    </>
+  );
+
   return (
-    <View testID="provider-usage-subpane" class="gap-4">
-      <View class="flex-row items-center justify-between gap-3 flex-wrap">
-        <Text class="text-lg font-semibold text-foreground">{t("settings.usage.title")}</Text>
-        <View class="flex-row items-center gap-2">
-          <ToneSegmented
-            items={rangeItems()}
-            value={range}
-            accessibilityLabel={t("settings.usage.title")}
-            onChange={(next) => range.set(next)}
-          />
-          <ToneButton
-            variant="ghost"
-            size="sm"
-            label={t("common.refresh")}
-            busy={loading()}
-            testID="usage-refresh-btn"
-            onPress={() => void loadUsage()}
-          />
-        </View>
-      </View>
+    <View testID="provider-usage-subpane" class="gap-5">
+      <SettingsPageHeader title={t("settings.usage.title")} subtitle={t("settings.usage.subtitle")} actions={headerActions} />
 
       <If when={Boolean(errorMsg())}>
-        <View style={G2} class="rounded-[12px] bg-surface px-4 py-2.5">
+        <SettingsGroupCard class="px-4 py-2.5">
           <Text class="text-xs text-destructive">{errorMsg()}</Text>
-        </View>
+        </SettingsGroupCard>
       </If>
 
       {/* KPI Strip */}
-      <View style={G2} class="rounded-[16px] bg-surface overflow-hidden flex-row">
+      <SettingsGroupCard class="flex-row">
         <View class="flex-1 px-4 py-3 border-r border-border gap-0.5">
           <Text class="text-xs text-ink-tertiary">{t("settings.usage.totalRequests")}</Text>
           <Text class="text-lg font-semibold text-foreground tabular-nums" testID="usage-total-requests">
@@ -177,30 +167,30 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
             {formatCompactTokens(totalTokens())}
           </Text>
         </View>
-      </View>
+      </SettingsGroupCard>
 
       <If
         when={hasUsage()}
         else={
-          <View style={G2} class="rounded-[16px] bg-surface px-4 py-6 items-center">
+          <SettingsGroupCard class="px-4 py-6 items-center">
             <Text class="text-sm text-ink-tertiary">{t("settings.usage.empty")}</Text>
-          </View>
+          </SettingsGroupCard>
         }
       >
         {/* By Provider */}
-        <If when={(summary()?.by_provider.length ?? 0) > 0}>
+        <If when={(summary()?.by_provider?.length ?? 0) > 0}>
           <View class="gap-1.5">
             <Text class="text-xs font-medium text-ink-tertiary px-1">
               {t("settings.usage.byProvider")}
             </Text>
-            <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
+            <View style={G2} class="rounded-[12px] bg-surface overflow-hidden">
               <Each of={summary()?.by_provider ?? []} key={(r) => r.provider_id ?? r.provider_name}>
                 {(row, idx) => {
                   const rowTokens = () => row().prompt_tokens + row().completion_tokens;
                   const pct = () => clampPct((rowTokens() / maxProviderTokens()) * 100);
                   return (
                     <View
-                      class={`px-4 py-2.5 gap-1.5 ${idx() < (summary()?.by_provider.length ?? 0) - 1 ? "border-b border-border" : ""}`}
+                      class={`px-4 py-2.5 gap-1.5 ${idx() < (summary()?.by_provider?.length ?? 0) - 1 ? "border-b border-border" : ""}`}
                     >
                       <View class="flex-row items-center justify-between gap-2">
                         <Text class="text-sm font-medium text-foreground truncate">
@@ -225,16 +215,16 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
         </If>
 
         {/* By Model */}
-        <If when={(summary()?.by_model.length ?? 0) > 0}>
+        <If when={(summary()?.by_model?.length ?? 0) > 0}>
           <View class="gap-1.5">
             <Text class="text-xs font-medium text-ink-tertiary px-1">
               {t("settings.usage.byModel")}
             </Text>
-            <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
+            <View style={G2} class="rounded-[12px] bg-surface overflow-hidden">
               <Each of={summary()?.by_model ?? []} key={(m) => m.model}>
                 {(row, idx) => (
                   <View
-                    class={`min-h-[42px] px-4 py-2 flex-row items-center justify-between gap-3 ${idx() < (summary()?.by_model.length ?? 0) - 1 ? "border-b border-border" : ""}`}
+                    class={`min-h-[42px] px-4 py-2 flex-row items-center justify-between gap-3 ${idx() < (summary()?.by_model?.length ?? 0) - 1 ? "border-b border-border" : ""}`}
                   >
                     <Text class="text-sm font-mono text-foreground truncate flex-1">
                       {row().model}
@@ -250,12 +240,12 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
         </If>
 
         {/* By Day Trend */}
-        <If when={(summary()?.by_day.length ?? 0) > 0}>
+        <If when={(summary()?.by_day?.length ?? 0) > 0}>
           <View class="gap-1.5">
             <Text class="text-xs font-medium text-ink-tertiary px-1">
               {t("settings.usage.byDay")}
             </Text>
-            <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
+            <View style={G2} class="rounded-[12px] bg-surface overflow-hidden">
               <Each of={(summary()?.by_day ?? []).slice(-14)} key={(d) => d.day}>
                 {(row, idx) => {
                   const listLen = () => Math.min(14, summary()?.by_day.length ?? 0);
@@ -292,7 +282,7 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
           <Text class="text-xs font-medium text-ink-tertiary px-1">
             {t("settings.usage.localLimits")}
           </Text>
-          <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
+          <View style={G2} class="rounded-[12px] bg-surface overflow-hidden">
             <Each of={localLimits()} key={(l) => `${l.provider}:${l.profileId ?? ""}`}>
               {(limit, idx) => {
                 const pct = () => {

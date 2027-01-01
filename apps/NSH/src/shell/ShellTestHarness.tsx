@@ -20,6 +20,7 @@ import {
   dispatchBotStreamEvent,
   dispatchEdgeEvent,
   effectiveSidebarCollapsed,
+  exitSettings,
   flushPendingDeepLink,
   handleWindowBoundsChange,
   handleWindowFocusChange,
@@ -473,6 +474,18 @@ function ShellHarness() {
                 const flushed = flushPendingDeepLink();
                 testLog.set(`staleDl:flushed=${String(flushed)}`);
               }}
+            />
+            <ToneButton
+              variant="secondary"
+              label="进入记忆页"
+              testID="test-go-memory"
+              onPress={() => navigate("memory")}
+            />
+            <ToneButton
+              variant="secondary"
+              label="退出设置"
+              testID="test-exit-settings"
+              onPress={() => exitSettings()}
             />
             <ToneButton
               variant="secondary"

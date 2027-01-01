@@ -6,8 +6,10 @@ import { batch, computed, signal, Storage } from "nsh";
 import { animateLayout } from "../../ui/motion";
 import { nativeBridge } from "../native";
 import type {
+  CanonicalSettingsSection,
   ComputeNodeStatus,
   RouteParams,
+  SettingsSection,
   SidebarMode,
   WorkbenchRoute,
 } from "../types";
@@ -41,6 +43,40 @@ export const VALID_ROUTES = new Set<WorkbenchRoute>([
   "plugins",
   "settings",
 ]);
+
+/** Normalizes legacy settings section IDs onto the canonical 14-item navigation set. */
+export function canonicalizeSettingsSection(
+  section?: SettingsSection | null,
+): CanonicalSettingsSection {
+  switch (section) {
+    case "providers":
+    case "ai":
+      return "models";
+    case "network":
+      return "general";
+    case "harness":
+      return "engines";
+    case "trust":
+      return "permissions";
+    case "general":
+    case "appearance":
+    case "models":
+    case "plugins":
+    case "mcp":
+    case "skills":
+    case "engines":
+    case "permissions":
+    case "servers":
+    case "compute":
+    case "audio":
+    case "usage":
+    case "approvals":
+    case "diagnostics":
+      return section;
+    default:
+      return "general";
+  }
+}
 
 /** Maps legacy parallel routes (`pages`/`tables`/`files`) into the unified `workspace` route. */
 export function resolveCanonicalRoute(
@@ -80,8 +116,25 @@ export function resolveCanonicalRoute(
   if (route === "approvals") {
     return {
       route: "settings",
-      params: { ...params, settingsSection: params.settingsSection ?? "approvals" },
+      params: {
+        ...params,
+        settingsSection: canonicalizeSettingsSection(params.settingsSection ?? "approvals"),
+      },
     };
+  }
+  if (route === "settings") {
+    const requested = params.settingsSection;
+    if (requested) {
+      const canonicalSection = canonicalizeSettingsSection(requested);
+      const nextParams: RouteParams = {
+        ...params,
+        settingsSection: canonicalSection,
+      };
+      if (requested === "network" && !nextParams.anchor) {
+        nextParams.anchor = "network-proxy";
+      }
+      return { route, params: nextParams };
+    }
   }
   return { route, params };
 }
@@ -90,10 +143,14 @@ export function resolveCanonicalRoute(
 
 const historyStack = signal<HistoryEntry[]>([{ route: "home", params: {} }]);
 const historyIndex = signal<number>(0);
+const lastWorkspaceEntry = signal<HistoryEntry>({ route: "home", params: {} });
 
 export function resetNavigationHistory(entry: HistoryEntry): void {
   historyStack.set([entry]);
   historyIndex.set(0);
+  if (entry.route !== "settings") {
+    lastWorkspaceEntry.set(entry);
+  }
 }
 
 export const activeEntry = computed<HistoryEntry>(
@@ -101,6 +158,7 @@ export const activeEntry = computed<HistoryEntry>(
 );
 export const activeRoute = computed<WorkbenchRoute>(() => activeEntry().route);
 export const activeRouteParams = computed<RouteParams>(() => activeEntry().params);
+export const previousWorkspaceRoute = computed<WorkbenchRoute>(() => lastWorkspaceEntry().route);
 export const canGoBack = computed<boolean>(() => historyIndex() > 0);
 export const canGoForward = computed<boolean>(() => historyIndex() < historyStack().length - 1);
 
@@ -297,6 +355,12 @@ export function navigate(
   batch(() => {
     const stack = historyStack().slice(0, historyIndex() + 1);
     const current = stack[stack.length - 1];
+    if (current && current.route !== "settings") {
+      lastWorkspaceEntry.set(current);
+    }
+    if (canonical.route !== "settings") {
+      lastWorkspaceEntry.set(canonical);
+    }
     if (
       current &&
       current.route === canonical.route &&
@@ -312,10 +376,24 @@ export function navigate(
   void nativeBridge.appStatePatch({ activeRoute: canonical.route }).catch(() => undefined);
 }
 
+/** Exits dedicated Settings view and returns to the previous non-settings workspace route. */
+export function exitSettings(): void {
+  const target = lastWorkspaceEntry();
+  if (target && target.route !== "settings") {
+    navigate(target.route, target.params);
+    return;
+  }
+  navigate("home");
+}
+
 export function goBack(): void {
   if (historyIndex() > 0) {
     bumpNavigationGeneration();
     historyIndex.update((i) => i - 1);
+    const landed = activeEntry();
+    if (landed.route !== "settings") {
+      lastWorkspaceEntry.set(landed);
+    }
   }
 }
 
@@ -323,6 +401,10 @@ export function goForward(): void {
   if (historyIndex() < historyStack().length - 1) {
     bumpNavigationGeneration();
     historyIndex.update((i) => i + 1);
+    const landed = activeEntry();
+    if (landed.route !== "settings") {
+      lastWorkspaceEntry.set(landed);
+    }
   }
 }
 

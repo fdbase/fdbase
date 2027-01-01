@@ -54,22 +54,29 @@ export interface RouteParams {
   settingsSection?: SettingsSection; anchor?: string;
 }
 
-export type SettingsSection =
-  | "ai"
-  | "servers"
-  | "providers"
+export type CanonicalSettingsSection =
+  | "general"
+  | "appearance"
+  | "models"
+  | "plugins"
   | "mcp"
   | "skills"
-  | "harness"
-  | "usage"
-  | "network"
+  | "engines"
+  | "permissions"
+  | "servers"
   | "compute"
-  | "trust"
   | "audio"
-  | "plugins"
+  | "usage"
   | "approvals"
-  | "appearance"
   | "diagnostics";
+
+export type SettingsSection =
+  | CanonicalSettingsSection
+  | "ai"
+  | "providers"
+  | "harness"
+  | "network"
+  | "trust";
 
 export type BootState = "booting" | "ready" | "onboarding" | "local_failed";
 

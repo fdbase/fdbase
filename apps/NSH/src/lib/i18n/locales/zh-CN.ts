@@ -1,7 +1,8 @@
 import { agentExtraZhCN } from "./agentExtra";
-import { workflowsZhCN } from "./workflowsZhCN";
 import { calendarZhCN } from "./calendarZhCN";
+import { settingsRedesignZhCN } from "./settingsRedesign";
 import { sidePaneZhCN } from "../../../shell/sidepane/sidePaneLocale";
+import { workflowsZhCN } from "./workflowsZhCN";
 export const zhCN = {
   /* ── Common / Shared ─────────────────────────────────────────────── */
   "common.cancel": "取消",
@@ -992,15 +993,15 @@ export const zhCN = {
   /* ── Settings ────────────────────────────────────────────────────── */
   "settings.group.general": "通用",
   "settings.group.local": "本机",
-  "settings.nav.appearance": "通用与外观",
+  "settings.nav.appearance": "外观",
   "settings.nav.ai": "AI 与模型",
-  "settings.nav.servers": "服务器",
+  "settings.nav.servers": "服务器与同步",
   "settings.nav.plugins": "插件",
   "settings.nav.approvals": "审批记录",
-  "settings.nav.trust": "工作区目录",
+  "settings.nav.trust": "权限与目录",
   "settings.nav.audio": "会议录音",
   "settings.nav.compute": "算力节点",
-  "settings.nav.diagnostics": "诊断",
+  "settings.nav.diagnostics": "诊断与隐私",
 
   "settings.appearance.label": "外观",
   "settings.appearance.a11y": "外观模式",
@@ -1052,7 +1053,7 @@ export const zhCN = {
   "settings.typography.previewBody": "清晰克制的字号与可变字重，让中英文混排与长文档阅读始终舒适。Typography adapts live across views.",
   "settings.typography.previewCode": "const theme = buildRuntimeTheme({ uiFontSize: 14, uiFontWeight: 400 });",
 
-  "settings.diag.title": "诊断",
+  "settings.diag.title": "诊断与隐私",
   "settings.diag.version": "版本",
   "settings.diag.appVersion": "桌面端版本",
   "settings.diag.serverVersion": "服务端版本",
@@ -1668,9 +1669,9 @@ export const zhCN = {
   /* ── Settings Scopes, Search & Extended Sections (ZC-27/ZC-30) ────── */
   "settings.nav.providers": "模型与供应商",
   "settings.nav.mcp": "MCP 服务",
-  "settings.nav.skills": "Skills 技能",
-  "settings.nav.harness": "本地 Harness",
-  "settings.nav.usage": "用量与容灾",
+  "settings.nav.skills": "技能",
+  "settings.nav.harness": "本地引擎",
+  "settings.nav.usage": "用量统计",
   "settings.nav.network": "代理与证书",
   "settings.scope.instance": "当前实例",
   "settings.scope.edge": "本机 Edge",
@@ -2170,7 +2171,7 @@ export const zhCN = {
   "home.checklist.stepChat": "发起第一条 AI 对话",
   "home.checklist.stepChatCta": "开始对话",
   "home.checklist.progress": "已完成 {done} / {total}",
-  ...agentExtraZhCN, ...calendarZhCN, ...workflowsZhCN, ...sidePaneZhCN,
+  ...agentExtraZhCN, ...calendarZhCN, ...workflowsZhCN, ...sidePaneZhCN, ...settingsRedesignZhCN,
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

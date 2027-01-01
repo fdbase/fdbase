@@ -73,6 +73,9 @@ export function WorkbenchShell(props: WorkbenchShellProps): JSX.Element {
     }
   };
 
+  const isDedicatedSettings = () => activeRoute() === "settings";
+  const showSidePane = () => !isDedicatedSettings() && effectiveSidePaneVisible();
+
   const quitTitle = () => {
     const rec = activeRecording();
     const runs = activeRunCount();
@@ -153,12 +156,19 @@ export function WorkbenchShell(props: WorkbenchShellProps): JSX.Element {
         class={`flex-1 flex-row overflow-hidden ${
           zenMode()
             ? ""
-            : effectiveSidebarCollapsed() || bootState() !== "ready"
+            : isDedicatedSettings() || effectiveSidebarCollapsed() || bootState() !== "ready"
               ? "px-2 pb-2"
               : "pr-2 pb-2"
         }`}
       >
-        <If when={!zenMode() && !effectiveSidebarCollapsed() && bootState() === "ready"}>
+        <If
+          when={
+            !zenMode() &&
+            !isDedicatedSettings() &&
+            !effectiveSidebarCollapsed() &&
+            bootState() === "ready"
+          }
+        >
           <Sidebar />
         </If>
 
@@ -187,7 +197,7 @@ export function WorkbenchShell(props: WorkbenchShellProps): JSX.Element {
             <ResizablePanel
               testID="workbench-main-panel"
               minSize={360}
-              visible={!(effectiveSidePaneVisible() && sidePaneFullscreen())}
+              visible={!(showSidePane() && sidePaneFullscreen())}
               class="flex-1 min-w-0 overflow-hidden"
             >
               <View
@@ -204,14 +214,14 @@ export function WorkbenchShell(props: WorkbenchShellProps): JSX.Element {
               </View>
             </ResizablePanel>
 
-            {/* Right Global Companion Side Pane: independent G² rounded card (keep-alive mounted across collapse/suspend) */}
+            {/* Right Global Companion Side Pane: independent G² rounded card (hidden in dedicated Settings mode) */}
             <ResizablePanel
               testID="workbench-sidepane-panel"
               size={sidePaneFullscreen() ? undefined : sidePaneWidth()}
               minSize={SIDE_PANE_MIN_WIDTH}
               maxSize={SIDE_PANE_MAX_WIDTH}
               fixed={!sidePaneFullscreen()}
-              visible={effectiveSidePaneVisible()}
+              visible={showSidePane()}
               class="flex-col overflow-hidden bg-chrome"
               onResize={({ size }) => {
                 if (!sidePaneFullscreen()) {

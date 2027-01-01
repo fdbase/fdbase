@@ -1,12 +1,10 @@
 /**
- * ServersSettingsPane — Clean Codync grouped rows for Local PG17 supervisor,
+ * ServersSettingsPane — ZCode-style grouped rows for Local PG17 supervisor,
  * saved server profiles (with enterprise policy lock badges), LAN discovery,
- * TLS cert inspection, Pair Code & OIDC login, and collapsible Trusted Network
- * Proxy / Custom CA configuration (`ZC-23`).
+ * TLS cert inspection, Pair Code & OIDC login, and encrypted backup/sync.
+ * (Network Proxy & Custom CA now live in `GeneralSettingsPane`.)
  */
 import { type JSX, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
-import { FileDialog } from "nsh/desktop";
 import { apiClient } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
@@ -20,10 +18,10 @@ import {
   switchServer,
 } from "../../lib/store";
 import type { CertInfo, LanService, ServerProbeResult, ServerProfile } from "../../lib/types";
-import { ToneBadge, ToneButton, ToneDialog, ToneIcon, ToneInput, ToneSwitch } from "../../ui";
+import { ToneBadge, ToneButton, ToneDialog, ToneInput } from "../../ui";
 import { animateAgentLayout, G2 } from "../agent/motionPresets";
 import { BackupAndSyncSection } from "./BackupAndSyncSection";
-import { settingsHighlightAnchor } from "./settingsSearchIndex";
+import { SettingsGroupCard, SettingsPageHeader } from "./SettingsPrimitives";
 
 export function ServersSettingsPane(): JSX.Element {
   const busyLocal = signal(false);
@@ -44,64 +42,6 @@ export function ServersSettingsPane(): JSX.Element {
   const oidcSlug = signal("default");
   const savingServer = signal(false);
   const redeemingPair = signal(false);
-
-  // Collapsible Trusted Network Proxy & Custom CA (`ZC-23`)
-  const proxySectionOpen = signal(false);
-  const proxyEnabled = signal(false);
-  const httpProxy = signal("");
-  const httpsProxy = signal("");
-  const noProxy = signal("");
-  const customCaPath = signal("");
-  const savingProxy = signal(false);
-
-  const loadProxyConfig = async () => {
-    try {
-      const state = await nativeBridge.networkProxyGet();
-      proxyEnabled.set(Boolean(state.config.enabled));
-      httpProxy.set(state.config.httpProxy ?? "");
-      httpsProxy.set(state.config.httpsProxy ?? "");
-      noProxy.set(state.config.noProxy ?? "");
-      customCaPath.set(state.config.customCaPath ?? "");
-      if (state.config.enabled || state.config.customCaPath) {
-        proxySectionOpen.set(true);
-      }
-    } catch {
-      // ignore if native bridge unavailable in minimal test harness
-    }
-  };
-
-  void loadProxyConfig();
-
-  const handlePickCaFile = async () => {
-    try {
-      const picked = await FileDialog.openFile();
-      if (picked) customCaPath.set(picked);
-    } catch {
-      // ignore cancelled file dialog
-    }
-  };
-
-  const handleSaveProxy = async () => {
-    savingProxy.set(true);
-    try {
-      await nativeBridge.networkProxySet({
-        enabled: proxyEnabled(),
-        httpProxy: httpProxy().trim() || null,
-        httpsProxy: httpsProxy().trim() || null,
-        noProxy: noProxy().trim() || null,
-        customCaPath: customCaPath().trim() || null,
-      });
-      pushToast({ title: t("settings.network.savedToast"), severity: "success" });
-    } catch (err) {
-      pushToast({
-        title: t("settings.network.saveFailed"),
-        description: err instanceof Error ? err.message : String(err),
-        severity: "danger",
-      });
-    } finally {
-      savingProxy.set(false);
-    }
-  };
 
   const refreshLocalStatus = async () => {
     const status = await nativeBridge.localServerStatus();
@@ -298,11 +238,14 @@ export function ServersSettingsPane(): JSX.Element {
     srv.allowLocalCli === false || srv.allowLocalLlm === false || srv.allowComputeNode === false;
 
   return (
-    <View class="gap-5">
-      <Text class="text-2xl font-semibold text-foreground">{t("settings.servers.title")}</Text>
+    <View testID="servers-settings-pane" class="gap-6">
+      <SettingsPageHeader
+        title={t("settings.nav.servers")}
+        subtitle={t("settings.servers.subtitle")}
+      />
 
       {/* Local PG17 Group */}
-      <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
+      <SettingsGroupCard>
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-3">
           <View class="flex-1 min-w-0 gap-0.5">
             <View class="flex-row items-center gap-2">
@@ -363,7 +306,7 @@ export function ServersSettingsPane(): JSX.Element {
             <Text class="text-xs text-destructive">{localServerStatus().error}</Text>
           </View>
         </If>
-      </View>
+      </SettingsGroupCard>
 
       {/* Server Profiles Group */}
       <View class="gap-2">
@@ -390,7 +333,7 @@ export function ServersSettingsPane(): JSX.Element {
           </View>
         </View>
 
-        <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
+        <SettingsGroupCard>
           <Each of={servers()} key={(s) => s.id}>
             {(srv, idx) => {
               const isCurrent = () => activeServerId() === srv().id;
@@ -476,12 +419,12 @@ export function ServersSettingsPane(): JSX.Element {
               }}
             </Each>
           </If>
-        </View>
+        </SettingsGroupCard>
       </View>
 
       <If when={certInfo()}>
         {(cert) => (
-          <View style={G2} class="rounded-[14px] bg-code-bg p-3 gap-1">
+          <View style={G2} class="rounded-[12px] bg-code-bg p-3 gap-1">
             <Text class="text-xs font-medium text-foreground">SPKI SHA-256</Text>
             <Text class="text-xs font-mono text-foreground">{cert().spkiSha256 || "—"}</Text>
             <Text class="text-xs text-ink-tertiary">
@@ -521,7 +464,7 @@ export function ServersSettingsPane(): JSX.Element {
 
       {/* Collapsible Add Server & Auth Panel */}
       <If when={addServerOpen()}>
-        <View style={G2} class="rounded-[16px] bg-surface p-4 gap-3">
+        <SettingsGroupCard class="p-4 gap-3">
           <View class="flex-row gap-2">
             <ToneInput
               label={t("settings.servers.nameLabel")}
@@ -605,108 +548,10 @@ export function ServersSettingsPane(): JSX.Element {
               />
             </View>
           </View>
-        </View>
+        </SettingsGroupCard>
       </If>
 
       <BackupAndSyncSection />
-
-      {/* Collapsible Trusted Network Proxy & Custom CA (`ZC-23`) */}
-      <View
-        style={G2}
-        testID="servers-network-proxy-card"
-        class={`rounded-[16px] bg-surface overflow-hidden ${settingsHighlightAnchor() === "network-proxy" ? "outline-2 outline-ring" : ""}`}
-      >
-        <Button
-          testID="servers-network-proxy-toggle"
-          accessibilityLabel={t("settings.network.title")}
-          onPress={() => {
-            animateAgentLayout(160);
-            proxySectionOpen.update((v) => !v);
-          }}
-          class="min-h-[50px] px-4 py-3 flex-row items-center justify-between gap-3 hover:bg-tint-field"
-        >
-          <View class="flex-row items-center gap-2 min-w-0">
-            <ToneIcon
-              name={proxySectionOpen() || settingsHighlightAnchor() === "network-proxy" ? "chevron-down" : "chevron-right"}
-              size={14}
-              class="tint-ink-tertiary"
-            />
-            <Text class="text-sm font-medium text-foreground">{t("settings.network.title")}</Text>
-            <If when={proxyEnabled()}>
-              <ToneBadge label={t("settings.runtime.proxyActive")} tone="success" />
-            </If>
-          </View>
-        </Button>
-
-        <If when={proxySectionOpen() || settingsHighlightAnchor() === "network-proxy"}>
-          <View class="px-4 pb-4 pt-2 border-t border-border gap-3">
-            <View class="flex-row items-center justify-between gap-3">
-              <Text class="text-sm text-foreground">{t("settings.network.enableProxy")}</Text>
-              <ToneSwitch
-                size="sm"
-                checked={proxyEnabled()}
-                accessibilityLabel={t("settings.network.enableProxy")}
-                testID="servers-proxy-enable-switch"
-                onChange={(checked) => proxyEnabled.set(checked)}
-              />
-            </View>
-            <View class="flex-row gap-2.5">
-              <ToneInput
-                label={t("settings.network.httpProxyLabel")}
-                value={httpProxy()}
-                placeholder="http://127.0.0.1:7890"
-                class="flex-1"
-                testID="servers-http-proxy-input"
-                onChange={(v) => httpProxy.set(v)}
-              />
-              <ToneInput
-                label={t("settings.network.httpsProxyLabel")}
-                value={httpsProxy()}
-                placeholder="http://127.0.0.1:7890"
-                class="flex-1"
-                testID="servers-https-proxy-input"
-                onChange={(v) => httpsProxy.set(v)}
-              />
-            </View>
-            <ToneInput
-              label={t("settings.network.noProxyLabel")}
-              value={noProxy()}
-              placeholder={t("settings.network.noProxyPlaceholder")}
-              testID="servers-no-proxy-input"
-              onChange={(v) => noProxy.set(v)}
-            />
-            <View class="flex-row items-end gap-2">
-              <ToneInput
-                label={t("settings.network.customCaLabel")}
-                value={customCaPath()}
-                placeholder={t("settings.network.customCaPlaceholder")}
-                class="flex-1"
-                testID="servers-custom-ca-input"
-                onChange={(v) => customCaPath.set(v)}
-              />
-              <ToneButton
-                variant="secondary"
-                size="sm"
-                label={t("settings.network.chooseCaFile")}
-                onPress={() => void handlePickCaFile()}
-              />
-            </View>
-            <View class="flex-row items-center justify-between gap-2 pt-1">
-              <Text class="text-xs text-ink-tertiary flex-1">
-                {t("settings.network.reconnectNotice")}
-              </Text>
-              <ToneButton
-                variant="primary"
-                size="sm"
-                label={t("settings.network.save")}
-                busy={savingProxy()}
-                testID="servers-proxy-save-btn"
-                onPress={() => void handleSaveProxy()}
-              />
-            </View>
-          </View>
-        </If>
-      </View>
 
       <ToneDialog
         open={Boolean(deleteTarget())}
