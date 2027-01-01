@@ -20,7 +20,6 @@ import type {
   GatewayModelItem,
 } from "../../lib/types";
 import {
-  EngineIcon,
   MOTION,
   resolveMotionStyle,
   ToneBadge,
@@ -29,8 +28,8 @@ import {
   ToneIcon,
   type ToneIconName,
   ToneInput,
-  ToneSwitch,
 } from "../../ui";
+import { BotLocalHarnessSection } from "./BotLocalHarnessSection";
 import {
   accessLevelToCapabilities,
   BOT_CAPABILITY_MATRIX,
@@ -41,18 +40,12 @@ import {
   type CreateBotPayloadWithHarness,
   CURATED_BOT_AVATARS,
   formatHarnessEngineLabel,
-  formatLocalHarnessLabel,
-  formatWorktreeModeLabel,
   HARNESS_ENGINES,
   type HarnessEngineOption,
-  LOCAL_HARNESS_KINDS,
-  localHarnessEngineIconId,
   type LocalHarnessKind,
-  mergeComputeNodeOptions,
   resolveBotAvatarIcon,
   serializeLocalHarnessBinding,
   slugifyBotName,
-  WORKTREE_MODE_OPTIONS,
   type WorktreeModeOption,
 } from "./botsData";
 import { bt } from "./botsI18n";
@@ -166,24 +159,6 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
 
   const submitting = signal(false);
   const errorMsg = signal<string | null>(null);
-
-  const resolvedAvailableNodes = computed<BotComputeNodeOption[]>(() =>
-    mergeComputeNodeOptions(props.availableComputeNodes, props.availableNodes),
-  );
-
-  const selectedComputeNodeOption = computed<BotComputeNodeOption | null>(() => {
-    const nodes = resolvedAvailableNodes();
-    if (nodes.length === 0) return null;
-    const pickedSlug = computeNodeId().trim();
-    if (pickedSlug) {
-      return nodes.find((n) => n.slug === pickedSlug) ?? null;
-    }
-    return nodes.find((n) => n.online) ?? nodes[0] ?? null;
-  });
-
-  const quickPickAllowedRoots = computed<string[]>(
-    () => selectedComputeNodeOption()?.allowed_roots ?? [],
-  );
 
   const activePreset = computed<BotRolePreset>(
     () => BOT_ROLE_PRESETS.find((p) => p.id === selectedPresetId()) ?? BOT_ROLE_PRESETS[0],
@@ -398,250 +373,25 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
         </View>
 
         {/* Unified Local Compute-Node Harness Binding Section */}
-        <View
-          testID="bots-create-local-harness-section"
-          class="gap-2.5 rounded-lg border border-border bg-tint-group p-3"
-        >
-          <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-xs font-medium text-foreground">本机算力挂载</Text>
-          </View>
-
-          <View class="flex-row items-center gap-1.5">
-            <ToneButton
-              size="sm"
-              variant="secondary"
-              selected={!localBindingEnabled()}
-              label="云端默认"
-              testID="bots-create-routing-cloud"
-              onPress={() => localBindingEnabled.set(false)}
-            />
-            <ToneButton
-              size="sm"
-              variant="secondary"
-              selected={localBindingEnabled()}
-              label="挂载本机算力"
-              testID="bots-create-routing-local"
-              onPress={() => localBindingEnabled.set(true)}
-            />
-          </View>
-
-          <If when={localBindingEnabled()}>
-            <View testID="bots-create-local-harness-fields" class="gap-2.5 pt-0.5">
-              <View class="gap-1.5">
-                <Text class="text-xs font-medium text-ink-secondary">本机执行器</Text>
-                <View class="flex-row flex-wrap items-center gap-1.5">
-                  <Each of={LOCAL_HARNESS_KINDS} key={(k) => k}>
-                    {(kind) => {
-                      const active = () => localHarnessKind() === kind();
-                      return (
-                        <Button
-                          selected={active()}
-                          testID={`bots-create-local-harness-${kind()}`}
-                          style={resolveMotionStyle(MOTION.press)}
-                          onPress={() => localHarnessKind.set(kind())}
-                          class={`flex-row items-center gap-1.5 rounded-md border px-2.5 py-1.5 active:scale-[0.98] ${
-                            active()
-                              ? "bg-tint-strong border-outline"
-                              : "bg-background border-border hover:bg-tint-field"
-                          }`}
-                        >
-                          <EngineIcon engineId={localHarnessEngineIconId(kind())} size={13} />
-                          <Text
-                            class={`text-xs ${
-                              active() ? "font-medium text-foreground" : "text-ink-secondary"
-                            }`}
-                          >
-                            {formatLocalHarnessLabel(kind())}
-                          </Text>
-                        </Button>
-                      );
-                    }}
-                  </Each>
-                </View>
-              </View>
-
-              <View class="gap-1.5">
-                <Text class="text-xs font-medium text-ink-secondary">目标计算节点</Text>
-                <View
-                  testID="bots-create-local-node-picker"
-                  class="flex-row flex-wrap items-center gap-1.5"
-                >
-                  <Button
-                    selected={!computeNodeId().trim()}
-                    testID="bots-create-local-node-auto"
-                    style={resolveMotionStyle(MOTION.press)}
-                    onPress={() => computeNodeId.set("")}
-                    class={`flex-row items-center gap-1.5 rounded-md border px-2.5 py-1 active:scale-[0.98] ${
-                      !computeNodeId().trim()
-                        ? "bg-tint-strong border-outline"
-                        : "bg-background border-border hover:bg-tint-field"
-                    }`}
-                  >
-                    <View class="w-1.5 h-1.5 rounded-full bg-added" />
-                    <Text
-                      class={`text-xs ${
-                        !computeNodeId().trim()
-                          ? "font-medium text-foreground"
-                          : "text-ink-secondary"
-                      }`}
-                    >
-                      自动匹配在线节点
-                    </Text>
-                  </Button>
-                  <Each of={resolvedAvailableNodes()} key={(n) => n.slug}>
-                    {(node) => {
-                      const selected = () => computeNodeId().trim() === node().slug;
-                      return (
-                        <Button
-                          selected={selected()}
-                          testID={`bots-create-local-node-pick-${node().slug}`}
-                          style={resolveMotionStyle(MOTION.press)}
-                          onPress={() => computeNodeId.set(node().slug)}
-                          class={`flex-row items-center gap-1.5 rounded-md border px-2.5 py-1 active:scale-[0.98] ${
-                            selected()
-                              ? "bg-tint-strong border-outline"
-                              : "bg-background border-border hover:bg-tint-field"
-                          }`}
-                        >
-                          <View
-                            class={`w-1.5 h-1.5 rounded-full ${
-                              node().online ? "bg-added" : "bg-ink-tertiary/40"
-                            }`}
-                          />
-                          <Text
-                            class={`text-xs ${
-                              selected()
-                                ? "font-medium text-foreground"
-                                : "text-ink-secondary"
-                            }`}
-                          >
-                            {node().name}
-                          </Text>
-                        </Button>
-                      );
-                    }}
-                  </Each>
-                </View>
-                <ToneInput
-                  value={computeNodeId()}
-                  placeholder="留空自动匹配在线节点，或手动输入节点 slug"
-                  testID="bots-create-local-node-input"
-                  onChange={(v) => computeNodeId.set(v)}
-                />
-              </View>
-
-              <View class="gap-1.5">
-                <Text class="text-xs font-medium text-ink-secondary">工作区目录</Text>
-                <If when={quickPickAllowedRoots().length > 0}>
-                  <View
-                    testID="bots-create-local-roots-picker"
-                    class="flex-row flex-wrap items-center gap-1.5"
-                  >
-                    <Each of={quickPickAllowedRoots()} key={(r) => r}>
-                      {(root, idx) => {
-                        const selected = () => workspaceDir().trim() === root();
-                        return (
-                          <Button
-                            selected={selected()}
-                            testID={`bots-create-local-root-pick-${idx()}`}
-                            style={resolveMotionStyle(MOTION.press)}
-                            onPress={() => workspaceDir.set(root())}
-                            class={`rounded-md border px-2 py-1 active:scale-[0.98] ${
-                              selected()
-                                ? "bg-tint-strong border-outline"
-                                : "bg-background border-border hover:bg-tint-field"
-                            }`}
-                          >
-                            <Text
-                              class={`text-xs font-mono ${
-                                selected()
-                                  ? "font-medium text-foreground"
-                                  : "text-ink-secondary"
-                              }`}
-                            >
-                              {root()}
-                            </Text>
-                          </Button>
-                        );
-                      }}
-                    </Each>
-                  </View>
-                </If>
-                <ToneInput
-                  value={workspaceDir()}
-                  placeholder="例如：services/api（须位于节点已授权根目录内）"
-                  testID="bots-create-local-workdir-input"
-                  onChange={(v) => workspaceDir.set(v)}
-                />
-              </View>
-
-              <View class="flex-row items-center justify-between gap-2">
-                <View class="gap-1 flex-1">
-                  <Text class="text-xs font-medium text-ink-secondary">Worktree 隔离</Text>
-                  <View class="flex-row flex-wrap items-center gap-1">
-                    <Each of={WORKTREE_MODE_OPTIONS} key={(m) => m}>
-                      {(mode) => (
-                        <ToneButton
-                          size="sm"
-                          variant="secondary"
-                          selected={worktreeMode() === mode()}
-                          label={formatWorktreeModeLabel(mode())}
-                          testID={`bots-create-local-wt-${mode()}`}
-                          onPress={() => worktreeMode.set(mode())}
-                        />
-                      )}
-                    </Each>
-                  </View>
-                </View>
-
-                <View class="gap-1 items-end">
-                  <Text class="text-xs font-medium text-ink-secondary">最大并发</Text>
-                  <View class="flex-row items-center gap-1.5">
-                    <ToneButton
-                      size="sm"
-                      variant="secondary"
-                      label="-"
-                      disabled={maxConcurrentTasks() <= 1}
-                      testID="bots-create-local-concurrency-dec"
-                      onPress={() =>
-                        maxConcurrentTasks.update((n) => clampMaxConcurrentTasks(n - 1))
-                      }
-                    />
-                    <Text class="text-xs font-medium text-foreground tabular-nums w-[20px] text-center">
-                      {String(maxConcurrentTasks())}
-                    </Text>
-                    <ToneButton
-                      size="sm"
-                      variant="secondary"
-                      label="+"
-                      disabled={maxConcurrentTasks() >= 16}
-                      testID="bots-create-local-concurrency-inc"
-                      onPress={() =>
-                        maxConcurrentTasks.update((n) => clampMaxConcurrentTasks(n + 1))
-                      }
-                    />
-                  </View>
-                </View>
-              </View>
-
-              <View class="flex-row items-center justify-between gap-2 pt-0.5">
-                <View class="gap-0.5 flex-1 pr-2">
-                  <Text class="text-xs font-medium text-foreground">节点离线时自动回退云端</Text>
-                  <Text class="text-xs text-ink-tertiary">
-                    关闭后离线将暂停执行
-                  </Text>
-                </View>
-                <ToneSwitch
-                  size="sm"
-                  checked={fallbackToCloud()}
-                  accessibilityLabel="节点离线时自动回退云端"
-                  testID="bots-create-local-fallback-switch"
-                  onChange={(next) => fallbackToCloud.set(next)}
-                />
-              </View>
-            </View>
-          </If>
-        </View>
+        <BotLocalHarnessSection
+          testIDPrefix="bots-create"
+          enabled={localBindingEnabled()}
+          harnessKind={localHarnessKind()}
+          computeNodeId={computeNodeId()}
+          workspaceDir={workspaceDir()}
+          fallbackToCloud={fallbackToCloud()}
+          worktreeMode={worktreeMode()}
+          maxConcurrentTasks={maxConcurrentTasks()}
+          availableComputeNodes={props.availableComputeNodes}
+          availableNodes={props.availableNodes}
+          onChangeEnabled={(v) => localBindingEnabled.set(v)}
+          onChangeHarnessKind={(v) => localHarnessKind.set(v)}
+          onChangeComputeNodeId={(v) => computeNodeId.set(v)}
+          onChangeWorkspaceDir={(v) => workspaceDir.set(v)}
+          onChangeFallbackToCloud={(v) => fallbackToCloud.set(v)}
+          onChangeWorktreeMode={(v) => worktreeMode.set(v)}
+          onChangeMaxConcurrentTasks={(v) => maxConcurrentTasks.set(v)}
+        />
 
         {/* Collapsible Advanced Configuration */}
         <View class="gap-2">

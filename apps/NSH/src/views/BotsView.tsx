@@ -41,7 +41,6 @@ import type {
   BotThreadSummary,
   BotTriggerDto,
   BotTriggerRunDto,
-  CreateBotRequest,
   CreateBotThreadRequest,
   GatewayModelItem,
   McpServerSummary,
@@ -71,6 +70,7 @@ import { BotsRosterSidebar, type BotsRosterFilter } from "./bots/BotsRosterSideb
 import { BotsStreamPane } from "./bots/BotsStreamPane";
 import {
   cancelBotThreadRun,
+  collectAvailableComputeNodes,
   createBotTeamTaskFull,
   createBotThreadFull,
   createBotTriggerFull,
@@ -80,8 +80,8 @@ import {
   listBotThreadMessagesSinceRev,
   listSpaceSkills,
   postBotThreadMessageClean,
+  prepareBotMessagePostPayload,
   runBotTriggerWithContext,
-  serializeComposerAttachmentsForBot,
   type CreateBotTeamTaskFullRequest,
   type CreateBotTriggerFullRequest,
   type SpaceSkillSummary,
@@ -93,7 +93,6 @@ import {
   updateBotTriggerFull,
 } from "./bots/botsApiExt";
 import {
-  type BotComputeNodeOption,
   type BotHarnessStatus,
   type BotRolePreset,
   type BotSummaryWithHarness,
@@ -102,7 +101,6 @@ import {
   fetchBotHarnessStatus,
   findDirectThreadForBot,
   type LocalHarnessBinding,
-  mergeComputeNodeOptions,
   updateBotHarnessBinding,
 } from "./bots/botsData";
 import {
@@ -330,15 +328,7 @@ export function BotsView(): JSX.Element {
   const activeQueuedMessages = computed(() =>
     activeThreadId() ? (queuedByThreadId()[activeThreadId()!] ?? []) : [],
   );
-  const availableComputeNodes = computed<BotComputeNodeOption[]>(() => {
-    const collected: BotComputeNodeOption[] = [];
-    for (const status of Object.values(harnessStatusByBotId())) {
-      if (Array.isArray(status.available_nodes)) {
-        collected.push(...status.available_nodes);
-      }
-    }
-    return mergeComputeNodeOptions(collected);
-  });
+  const availableComputeNodes = computed(() => collectAvailableComputeNodes(harnessStatusByBotId()));
   const selectedModel = computed(() =>
     selectedModelId() ? gatewayModels().find((m) => m.id === selectedModelId()) ?? null : null,
   );
@@ -579,14 +569,9 @@ export function BotsView(): JSX.Element {
       harnessStatusByBotId.update((prev) => ({ ...prev, [botId]: status }));
       if (status.local_harness_binding !== undefined) {
         const nextBinding = status.local_harness_binding ?? null;
-        const nextBindingKey = JSON.stringify(nextBinding);
         const existing = bots().find((b) => b.id === botId);
-        if (existing && JSON.stringify(existing.local_harness_binding ?? null) !== nextBindingKey) {
-          bots.update((list) =>
-            list.map((b) =>
-              b.id === botId ? { ...b, local_harness_binding: nextBinding } : b,
-            ),
-          );
+        if (existing && JSON.stringify(existing.local_harness_binding ?? null) !== JSON.stringify(nextBinding)) {
+          bots.update((list) => list.map((b) => (b.id === botId ? { ...b, local_harness_binding: nextBinding } : b)));
         }
       }
     } catch {
@@ -595,30 +580,13 @@ export function BotsView(): JSX.Element {
       harnessStatusLoading.set(false);
     }
   };
-  const handleSaveLocalHarness = async (
-    botId: string,
-    localHarnessBinding: LocalHarnessBinding | null,
-  ) => {
+  const handleSaveLocalHarness = async (botId: string, binding: LocalHarnessBinding | null) => {
     const s = activeSpaceId();
     if (!s) return;
-    const updatedHarness = await updateBotHarnessBinding(s, botId, localHarnessBinding).catch(
-      () => null,
-    );
-    if (updatedHarness) {
-      harnessStatusByBotId.update((prev) => ({ ...prev, [botId]: updatedHarness }));
-    }
-    bots.update((list) =>
-      list.map((b) =>
-        b.id === botId
-          ? {
-              ...b,
-              local_harness_binding: updatedHarness
-                ? (updatedHarness.local_harness_binding ?? null)
-                : localHarnessBinding,
-            }
-          : b,
-      ),
-    );
+    const updated = await updateBotHarnessBinding(s, botId, binding).catch(() => null);
+    if (updated) harnessStatusByBotId.update((prev) => ({ ...prev, [botId]: updated }));
+    const nextBinding = updated ? (updated.local_harness_binding ?? null) : binding;
+    bots.update((list) => list.map((b) => (b.id === botId ? { ...b, local_harness_binding: nextBinding } : b)));
   };
   const handleOpenDrawer = (mode: BotsDrawerTab) => {
     drawerMode.set(mode);
@@ -1161,16 +1129,15 @@ export function BotsView(): JSX.Element {
   };
 
   const handleSendMessage = async (text: string, meta?: ComposerSendPayloadMeta) => {
-    const rawAttachments =
-      meta?.attachments && meta.attachments.length > 0 ? meta.attachments : attachments();
-    const serializedAttachments = serializeComposerAttachmentsForBot(rawAttachments);
-    const trimmed =
-      text.trim() ||
-      (serializedAttachments.length > 0
-        ? serializedAttachments.map((a) => `[附件: ${a.name}]`).join(" ")
-        : "");
+    const payload = prepareBotMessagePostPayload({
+      text,
+      attachments: meta?.attachments?.length ? meta.attachments : attachments(),
+      reasoningEffort: supportedEffortLevels().length > 0 ? reasoningEffort() : undefined,
+      explicitModelOverride: explicitModelOverride(),
+    });
     const s = activeSpaceId();
-    if (!trimmed || !s || sending()) return;
+    if (!payload || !s || sending()) return;
+    const trimmed = payload.content;
 
     streamError.set(null);
     partialInterrupted.set(false);
@@ -1218,19 +1185,7 @@ export function BotsView(): JSX.Element {
     activeSendAbort = controller;
     sending.set(true);
     try {
-      const modelOverride = explicitModelOverride()?.trim() || undefined;
-      const res = await postBotThreadMessageClean(
-        s,
-        targetTid,
-        {
-          content: trimmed,
-          reasoning_effort:
-            supportedEffortLevels().length > 0 ? reasoningEffort() : undefined,
-          ...(modelOverride ? { model: modelOverride } : {}),
-          ...(serializedAttachments.length > 0 ? { attachments: serializedAttachments } : {}),
-        },
-        controller.signal,
-      );
+      const res = await postBotThreadMessageClean(s, targetTid, payload, controller.signal);
       if (activeSendAbort !== controller) return;
       const appended = [
         res.user_message,

@@ -103,6 +103,7 @@ import {
   BotsPartialInterruptedBanner,
   BotsSseReconnectBanner,
 } from "./BotsRecoveryBanner";
+import { BotsSystemMessageCard } from "./BotsSystemMessageCard";
 import {
   extractUserQuoteBlocks,
   insertDateDividers,
@@ -719,20 +720,9 @@ function BotMessageRow(props: {
     isUser() ? extractUserQuoteBlocks(props.message.content) : { quotes: [], body: "" },
   );
 
-  const renderPayload = () => {
-    if (isUser()) return props.message.content;
-    const p = parsed();
-    return p ? p.cleanText : props.message.content;
-  };
-
-  const copyPayload = () => {
-    const raw = renderPayload();
-    return isUser() ? raw : stripHarnessStatusFences(raw);
-  };
-
-  const systemHasRichBlocks = () =>
-    isSystem() &&
-    (/```/.test(props.message.content) || props.message.content.includes("\n"));
+  const renderPayload = () =>
+    isUser() ? props.message.content : (parsed()?.cleanText ?? props.message.content);
+  const copyPayload = () => (isUser() ? renderPayload() : stripHarnessStatusFences(renderPayload()));
 
   return (
     <If
@@ -935,44 +925,14 @@ function BotMessageRow(props: {
         </View>
       }
     >
-      <If
-        when={systemHasRichBlocks()}
-        else={
-          <View testID={`bots-msg-${props.message.id}`} class="w-full items-center py-2">
-            <View class="flex-row items-center gap-2 w-full">
-              <View class="flex-1 h-[1px] bg-border" />
-              <View class="rounded-full bg-tint-field px-3 py-1 shrink-0">
-                <Text class="text-xs text-ink-secondary">{props.message.content}</Text>
-              </View>
-              <View class="flex-1 h-[1px] bg-border" />
-            </View>
-          </View>
-        }
-      >
-        <View
-          testID={`bots-msg-${props.message.id}`}
-          style={G2}
-          class="w-full my-1.5 rounded-xl border border-border bg-tint-group px-3.5 py-2.5 gap-1.5"
-        >
-          <View class="flex-row items-center justify-between gap-2">
-            <View class="flex-row items-center gap-1.5">
-              <ToneIcon name="info" size={12} class="tint-ink-secondary shrink-0" />
-              <Text class="text-xs font-medium text-ink-secondary">系统执行回报</Text>
-            </View>
-            <Text class="text-xs text-ink-tertiary tabular-nums">
-              {formatShortTime(props.message.created_at)}
-            </Text>
-          </View>
-          <MessageRichBody
-            content={props.message.content}
-            isUser={false}
-            onSaveAsPage={props.onSaveCodeAsPage}
-            onOpenFileLink={props.onOpenFileLink}
-            onOpenFdbUri={props.onOpenFdbUri}
-            testIDPrefix={`bots-msg-${props.message.id}`}
-          />
-        </View>
-      </If>
+      <BotsSystemMessageCard
+        messageId={props.message.id}
+        content={props.message.content}
+        timestamp={formatShortTime(props.message.created_at)}
+        onSaveCodeAsPage={props.onSaveCodeAsPage}
+        onOpenFileLink={props.onOpenFileLink}
+        onOpenFdbUri={props.onOpenFdbUri}
+      />
     </If>
   );
 }

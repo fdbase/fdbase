@@ -17,6 +17,11 @@ import type {
   RunBotTriggerResponse,
 } from "../../lib/types";
 import { type ComposerAttachment, utf8ByteLength } from "../agent/composerAttachments";
+import {
+  type BotComputeNodeOption,
+  type BotHarnessStatus,
+  mergeComputeNodeOptions,
+} from "./botsData";
 
 export interface UpdateBotFullRequest {
   name?: string | null;
@@ -93,6 +98,42 @@ export function serializeComposerAttachmentsForBot(
     });
   }
   return out;
+}
+
+/** Collects and deduplicates `available_nodes` across all loaded `BotHarnessStatus` entries. */
+export function collectAvailableComputeNodes(
+  statusByBotId: Record<string, BotHarnessStatus>,
+): BotComputeNodeOption[] {
+  const collected: BotComputeNodeOption[] = [];
+  for (const status of Object.values(statusByBotId)) {
+    if (Array.isArray(status.available_nodes)) {
+      collected.push(...status.available_nodes);
+    }
+  }
+  return mergeComputeNodeOptions(collected);
+}
+
+/** Builds a clean `PostBotThreadMessageCleanRequest` from composer text, attachments, effort, and explicit model override. */
+export function prepareBotMessagePostPayload(input: {
+  text: string;
+  attachments: readonly ComposerAttachment[];
+  reasoningEffort?: ReasoningEffortLevel;
+  explicitModelOverride?: string | null;
+}): PostBotThreadMessageCleanRequest | null {
+  const serializedAttachments = serializeComposerAttachmentsForBot(input.attachments);
+  const content =
+    input.text.trim() ||
+    (serializedAttachments.length > 0
+      ? serializedAttachments.map((a) => `[附件: ${a.name}]`).join(" ")
+      : "");
+  if (!content) return null;
+  const model = input.explicitModelOverride?.trim() || undefined;
+  return {
+    content,
+    ...(input.reasoningEffort !== undefined ? { reasoning_effort: input.reasoningEffort } : {}),
+    ...(model ? { model } : {}),
+    ...(serializedAttachments.length > 0 ? { attachments: serializedAttachments } : {}),
+  };
 }
 
 export interface ListBotTeamTasksParams {
