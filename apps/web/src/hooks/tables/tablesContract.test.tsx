@@ -558,11 +558,18 @@ describe('Kanban, Calendar, Gallery, Saved Views & fdb:// URI helpers', () => {
     const proj = buildRecordMarkdownProjection(table, [], rec);
     expect(proj.source_uri).toBe(uri);
 
+    // Shape 1: Web RowPageDrawer `fdb://space/<space>/table/<table_id>[/record/<record_id>]`
     expect(parseFdbTableUri(uri)).toEqual({
       spaceSegment: 'spc-456',
       tableId: 'tbl-123',
       recordId: 'rec-789',
     });
+    expect(parseFdbTableUri('fdb://space/spc-456/table/tbl-123')).toEqual({
+      spaceSegment: 'spc-456',
+      tableId: 'tbl-123',
+    });
+
+    // Shape 2: Obsidian projection `fdb://<space>/table/<table_id>[/record(s)/<record_id>]`
     expect(
       parseFdbTableUri('fdb://my-space/table/tbl-123/records/rec-789'),
     ).toEqual({
@@ -574,5 +581,28 @@ describe('Kanban, Calendar, Gallery, Saved Views & fdb:// URI helpers', () => {
       spaceSegment: 'my-space',
       tableId: 'tbl-123',
     });
+
+    // Shape 3: Global Search table hit `fdb://<space>/tables/table/<table_id>[/record/<record_id>]`
+    expect(parseFdbTableUri('fdb://spc-456/tables/table/tbl-123')).toEqual({
+      spaceSegment: 'spc-456',
+      tableId: 'tbl-123',
+    });
+    expect(
+      parseFdbTableUri('fdb://spc-456/tables/table/tbl-123/record/rec-789'),
+    ).toEqual({
+      spaceSegment: 'spc-456',
+      tableId: 'tbl-123',
+      recordId: 'rec-789',
+    });
+
+    // Shape 4: Global Search record hit `fdb://<space>/tables/record/<record_id>#<table_id>`
+    expect(
+      parseFdbTableUri('fdb://spc-456/tables/record/rec-789#tbl-123'),
+    ).toEqual({
+      spaceSegment: 'spc-456',
+      tableId: 'tbl-123',
+      recordId: 'rec-789',
+    });
+    expect(parseFdbTableUri('fdb://spc-456/tables/record/rec-789')).toBeNull();
   });
 });

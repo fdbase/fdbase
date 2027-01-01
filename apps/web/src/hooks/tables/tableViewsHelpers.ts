@@ -281,7 +281,8 @@ export interface ParsedFdbTableUri {
 export function parseFdbTableUri(rawUri: string): ParsedFdbTableUri | null {
   const trimmed = rawUri.trim();
   if (!trimmed.startsWith('fdb://')) return null;
-  const [pathPart] = trimmed.slice('fdb://'.length).split('#', 2);
+  const [pathPart, rawFragment] = trimmed.slice('fdb://'.length).split('#', 2);
+  const fragment = rawFragment?.trim() || undefined;
   const segs = pathPart.split('/').filter(Boolean);
   if (segs.length < 3) return null;
 
@@ -292,8 +293,26 @@ export function parseFdbTableUri(rawUri: string): ParsedFdbTableUri | null {
     rest = segs.slice(2);
   }
 
-  const kind = rest[0]?.toLowerCase();
-  if (kind !== 'table' && kind !== 'tables') return null;
+  const head = rest[0]?.toLowerCase();
+  if (head !== 'table' && head !== 'tables') return null;
+
+  const secondLower = rest[1]?.toLowerCase();
+
+  // Shape 4: Global Search record hit `fdb://<space>/tables/record/<record_id>#<table_id>`
+  if (
+    head === 'tables' &&
+    (secondLower === 'record' || secondLower === 'records')
+  ) {
+    const recordId = rest[2]?.trim();
+    if (!recordId || !fragment) return null;
+    return { spaceSegment, tableId: fragment, recordId };
+  }
+
+  // Shape 3: Global Search table hit `fdb://<space>/tables/table/<table_id>[/record/<record_id>]`
+  if (head === 'tables' && secondLower === 'table') {
+    rest = rest.slice(1);
+  }
+
   const tableId = rest[1]?.trim();
   if (!tableId) return null;
 
@@ -305,7 +324,11 @@ export function parseFdbTableUri(rawUri: string): ParsedFdbTableUri | null {
     }
   } else if (rest.length === 3) {
     const candidate = rest[2].trim();
-    if (candidate && candidate.toLowerCase() !== 'record' && candidate.toLowerCase() !== 'records') {
+    if (
+      candidate &&
+      candidate.toLowerCase() !== 'record' &&
+      candidate.toLowerCase() !== 'records'
+    ) {
       recordId = candidate;
     }
   }
