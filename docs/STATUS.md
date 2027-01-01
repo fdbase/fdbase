@@ -9,20 +9,18 @@ description: L3 运行态短快照；查看当前正式版本基线、主线推�
 ## 当前正式版本基线
 
 - **最新正式版本**：`v1.0.0+`（6 合 1 纯 Rust Apache-2.0 Monorepo：`server/`、`plugins/`、`apps/{web,NSH,ios,android}/`、`site/`、`deploy/`、`docs/`、`tools/`）
-- **核心引擎**：单一纯 Rust `fdbase`（`fdbased`，Release 单二进制基线 `22.7 MiB` / `23,826,560 B` arm64，警戒红线 `<= 26 MiB`，零 SQLite / 零 `aws-lc-rs`）+ PostgreSQL 17（支持 `fdbase local` 免 Docker 便携运行与 `--features embed-web`）、15 个可开关 Core Plugins、去 SQLite 内置默认 Agent（`fdbase-agent-zeroclaw`）、`MemoryHub` 热冷分层记忆中枢、3 个零厂商纯 Rust 官方引擎与 OpenAPI 3.1（`docs/openapi.json`）
+- **核心引擎**：单一纯 Rust `fdbase`（`fdbased`，Release 单二进制基线 `22.7 MiB` / `23,826,560 B` arm64，警戒红线 `<= 26 MiB`，零 SQLite / 零 `aws-lc-rs`）+ PostgreSQL 17（支持 `fdbase local` 免 Docker 便携运行与 `--features embed-web`）、15 个可开关 Core Plugins、去 SQLite 内置默认 Agent（`fdbase-agent-zeroclaw`）、`MemoryHub` 热冷分层记忆中枢、3 个零厂商纯 Rust 官方引擎 + 2 个外部参考插件（`ext-auth-browser`、`ext-channel-im-bridge`）与 OpenAPI 3.1（`docs/openapi.json`）
 - **文档治理**：全中文 L0–L4 五层上下文体系（总览见 [docs/README.md](README.md)，已定决策见 [docs/DECISIONS.md](DECISIONS.md)，完整路线见 [ROADMAP.md](../ROADMAP.md)）
 
-## 已成型主干能力（ADR-0001 – ADR-0007）
+## 已闭环主干基线（ADR-0001–ADR-0007 + ROADMAP §7 P0/P1/P2 全量完成）
 
-1. **NSH 原生桌面与内置 ZeroClaw（[ADR-0001](adr/0001-desktop-agent-harness-and-plugin-convergence.md)、[ADR-0003](adr/0003-nsh-native-desktop-architecture.md)、[ADR-0007](adr/0007-builtin-zeroclaw-default-agent.md)）**：`apps/NSH/` 全面取代旧 Electron，进程内 `fdbase-nshm` 嵌入 `edge-core`/`edge-audio` 与便携 PG17；内置 `fdbase-agent-zeroclaw`（Phase 1 + Phase 2 `Z-01`–`Z-06` 全部落地，零 SQLite 门禁）统一接管云端沙箱（含 `SKILL.md` 注入、`SopGraph` DAG、`node_run_task` RBAC+HITL 委托与真实 LLM `summarize()`）与本机默认 Harness（`zeroclaw_local/` 12 模块 `<= 600` 行、接通 Space `MemoryHub`、空 `PATH` 自动默认置顶），并保留 `claude`/`codex`/`pi`/ACP/PTY 自由切换。
-2. **双对话核心插件与 ZCode 级对话体验（`core.chat` & `core.bots`）**：独立双入口共享对话底座；`core.bots` 支持群聊 `@mention`/`@all`、8 项能力矩阵、7×24 Cron/事件触发守护进程、ReAct 工具调用与内联 HITL 审批；Web + NSH 双端已落地流式思维链（`thinking_delta` / `reasoning_effort`）、`GET /api/v1/gateway/models` 能力目录、连续工具折叠组、单框 Composer 与分组模型选择器。
-3. **双容器工作台与记忆中枢（[ADR-0002](adr/0002-unified-workspace-and-plugin-constitution.md)、[ADR-0004](adr/0004-composable-widget-canvas-and-home.md)、[ADR-0005](adr/0005-unified-knowledge-workspace-and-resource-plugins.md)、[ADR-0006](adr/0006-memory-hub-tiered-architecture-and-harness-isolation.md)）**：落地 `ManifestV2` 宪法、可编排 Bento 主页（8 Core Plugin 小组件 + 双向 Wire 同步）、Notion 级统一工作区（`workspace_nodes`、Row-as-Page、Saved Views、Obsidian 投影）及 `MemoryHub` 热冷分层与本地 Harness 记忆隔离。
+1. **NSH 原生桌面与内置 ZeroClaw（ADR-0001 / ADR-0003 / ADR-0007）**：`apps/NSH/` 进程内零 IPC `fdbase-nshm` 嵌入 `edge-core`/`edge-audio` 与便携 PG17；内置 `fdbase-agent-zeroclaw`（`Z-01`–`Z-06` 全量落地，零 SQLite 门禁）统一接管云端沙箱与本机默认 Harness；已收口 `MeetingsView`（离线录音→听写→纪要→Page/Table/MemoryHub）、`ApprovalsView`（独立 HITL 审批中心）、`ExtensionSlotHost`（6 大声明式安全 UI 槽位接入导航壳）、60 秒开箱引导与本机模型配置 Vault 一键导入、macOS 签名公证/自动增量更新及 PG17 + `blobs` 加密备份/恢复/远端同步。
+2. **双对话核心插件与第二层对话体验（`core.chat` & `core.bots` · P0-2 / P1-1 / P1-3）**：Web + NSH 双端对齐富附件输入、`@` Space 资源引用、`/` Slash 命令、右侧实时资产/Diff 分屏预览、编辑重发/重生成/压缩分割线；`core.bots` 打通 `node_run_task` RBAC+HITL 委托与本机 Harness 路由绑定；`apps/web/src/views/ChatCanvas.tsx` 瘦身至 312 行（`<= 400` 行红线）；iOS `FeatureBots`（6/6 测试全绿）补齐 macOS NSH + Web + iOS 三端主力闭环。
+3. **双容器工作台、记忆中枢与插件生态（ADR-0002 / ADR-0004 / ADR-0005 / ADR-0006 · P0-1 / P2-3）**：Bento Home（T1–T10）、Notion 级统一工作区（`workspace_nodes`、Row-as-Page、Saved Views、Obsidian 投影）与 `MemoryHub` 热冷分层全部就绪；社区插件脚手架 `plugins/templates/starter-plugin` + `scaffold-plugin.sh` 与外部参考插件 `ext-auth-browser`、`ext-channel-im-bridge`（`plugins/examples/`）独立落地并通过校验。
 
-## 当前主线推进焦点（详单见 [ROADMAP.md §7](../ROADMAP.md)）
+## 下一阶段关注重点
 
-- **P0（立即收口）**：知识工作区缺陷清零与防复发门禁（[WORKSPACE_NOTION_POLISH_TASKS.md](WORKSPACE_NOTION_POLISH_TASKS.md) `W1`–`W10`：修 `+` Double-Toggle、全界面零 Emoji + 线性 SVG、5 处对齐错位、新建类型与空页起步器）；对话基座第二层打磨（文件与图片附件、`@` 工作区资源引用、右侧实时资产/Diff 分屏预览、编辑重发与压缩分割线）；（Bento Home & 多维表第 5 视图「仪表盘」`T1`–`T10` 已收口）。
-- **P1（核心护城河）**：`core.bots` 面板绑定本机 Harness 路由；NSH Meetings 离线录音纪要闭环与全局 Approvals / UI 槽位；外部认证浏览器按 MCP/插件解耦接入；1–2 个高频 IM 审批通道与 iOS `FeatureBots` 补齐（Android 战略暂缓）。
-- **P2（对外开放准备）**：60 秒开箱引导与本机常见 AI 工具模型配置一键导入；macOS 签名公证 + `fdbase-updater` 应用内自动更新；便携 PG17 加密备份与恢复；`ChatCanvas.tsx` 薄视图瘦身。
+- **长稳体验与实机回归**：持续推进 macOS NSH + Web + iOS 三端联动实机联调、签名公证流水线演练与 [MEMORY_EVOLUTION_PLAYBOOK.md](MEMORY_EVOLUTION_PLAYBOOK.md) M1–M8 记忆演进。
 
 ## 常用本地校验命令速查
 

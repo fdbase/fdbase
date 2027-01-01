@@ -11,6 +11,8 @@ import {
   activeRoute,
   appearanceMode,
   currentUser,
+  extensionSlotContributions,
+  handleExtensionSlotAction,
   navigate,
   notificationDot,
   notificationsOpen,
@@ -20,7 +22,7 @@ import {
   sidebarMode,
 } from "../lib/store";
 import type { WorkbenchRoute } from "../lib/types";
-import { MOTION, ToneIcon, type ToneIconName, ToneTooltip } from "../ui";
+import { ExtensionSlotHost, MOTION, ToneIcon, type ToneIconName, ToneTooltip } from "../ui";
 
 interface NavItemSpec {
   route: WorkbenchRoute;
@@ -35,7 +37,9 @@ const PRIMARY_ITEMS: NavItemSpec[] = [
   { route: "workspace", labelKey: "nav.workspace", icon: "book-open", shortcut: "⌘3" },
   { route: "memory", labelKey: "nav.memory", icon: "brain", shortcut: "⌘4" },
   { route: "bots", labelKey: "nav.bots", icon: "users", shortcut: "⌘5" },
-  { route: "plugins", labelKey: "nav.plugins", icon: "blocks", shortcut: "⌘6" },
+  { route: "meetings", labelKey: "nav.meetings", icon: "mic", shortcut: "⌘6" },
+  { route: "approvals", labelKey: "nav.approvals", icon: "shield", shortcut: "⌘7" },
+  { route: "plugins", labelKey: "nav.plugins", icon: "blocks", shortcut: "⌘8" },
 ];
 
 function isRouteSelected(itemRoute: WorkbenchRoute, current: WorkbenchRoute): boolean {
@@ -74,10 +78,11 @@ export function Sidebar(): JSX.Element {
           {(item) => {
             const isSelected = () => isRouteSelected(item().route, activeRoute());
             const showDot = () =>
-              item().route === "agent" &&
-              (pendingApprovalsCount() > 0 || notificationDot() !== "none");
+              (item().route === "approvals" && pendingApprovalsCount() > 0) ||
+              (item().route === "agent" &&
+                (pendingApprovalsCount() > 0 || notificationDot() !== "none"));
             const dotClass = () =>
-              pendingApprovalsCount() > 0
+              item().route === "approvals" || pendingApprovalsCount() > 0
                 ? "bg-warning"
                 : notificationDot() === "failed"
                   ? "bg-dot-failed"
@@ -149,6 +154,14 @@ export function Sidebar(): JSX.Element {
             );
           }}
         </Each>
+        <If when={isExpanded()}>
+          <ExtensionSlotHost
+            slot="sidebar_panel"
+            contributions={extensionSlotContributions()}
+            onAction={handleExtensionSlotAction}
+            class="pt-2"
+          />
+        </If>
       </View>
 
       {/* Bottom Rail: Settings + User avatar Popover */}

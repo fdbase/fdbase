@@ -6,6 +6,10 @@
  */
 import { batch, computed, setColorScheme, signal, Storage } from "nsh";
 import { ToastManager } from "nsh/base";
+import type {
+  ExtensionSlotActionEvent,
+  ExtensionSlotContribution,
+} from "../ui/ExtensionSlotHost";
 import { animateLayout } from "../ui/motion";
 import { apiClient, configureApiClient } from "./api";
 import { applyPersistedLocale, PREF_LOCALE, t } from "./i18n";
@@ -68,6 +72,8 @@ const VALID_ROUTES = new Set<WorkbenchRoute>([
   "memory",
   "agent",
   "bots",
+  "meetings",
+  "approvals",
   "plugins",
   "settings",
 ]);
@@ -143,6 +149,32 @@ export const commandPaletteOpen = signal<boolean>(false);
 export const quickCaptureOpen = signal<boolean>(false);
 export const notificationsOpen = signal<boolean>(false);
 export const quitConfirmOpen = signal<boolean>(false);
+
+/** Declarative ManifestV2 UI slot contributions rendered by `ExtensionSlotHost`. */
+export const extensionSlotContributions = signal<ExtensionSlotContribution[]>([]);
+
+export function setExtensionSlotContributions(items: ExtensionSlotContribution[]): void {
+  extensionSlotContributions.set(items);
+}
+
+export function handleExtensionSlotAction(event: ExtensionSlotActionEvent): void {
+  const { action } = event;
+  if (action.actionType === "navigate" && action.route && VALID_ROUTES.has(action.route as WorkbenchRoute)) {
+    navigate(action.route as WorkbenchRoute);
+    return;
+  }
+  if (action.actionType === "command" && action.command) {
+    if (action.command === "quick_capture") {
+      quickCaptureOpen.set(true);
+    } else if (action.command === "command_palette") {
+      commandPaletteOpen.set(true);
+    } else if (action.command === "toggle_inspector") {
+      toggleInspector();
+    } else {
+      pushToast({ title: action.label, description: action.command, severity: "neutral" });
+    }
+  }
+}
 
 /** Pending `fdb://pair` payload received via deep link for onboarding/settings pre-fill. */
 export const pendingPairLink = signal<PendingPairLink | null>(null);

@@ -5,6 +5,27 @@ export {
   resolveEngineIconKey,
 } from "./EngineIcon";
 export {
+  type DeclarativeActionBarNode,
+  type DeclarativeActionType,
+  type DeclarativeAlertNode,
+  type DeclarativeCardNode,
+  type DeclarativeListItem,
+  type DeclarativeListNode,
+  type DeclarativeMetricNode,
+  type DeclarativeTableColumn,
+  type DeclarativeTableNode,
+  type DeclarativeUiAction,
+  type DeclarativeUiNode,
+  EXTENSION_UI_SLOTS,
+  type ExtensionSlotActionEvent,
+  type ExtensionSlotContribution,
+  ExtensionSlotHost,
+  type ExtensionSlotHostProps,
+  type ExtensionUiSlotId,
+  sanitizeExtensionContributions,
+  validateDeclarativeUiNode,
+} from "./ExtensionSlotHost";
+export {
   PLUGIN_ICON_ASSETS,
   PluginIcon,
   type PluginIconKey,
