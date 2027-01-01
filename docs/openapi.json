@@ -7098,6 +7098,86 @@
         ]
       }
     },
+    "/api/v1/me/memory/preference-opt-in": {
+      "get": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Returns the caller's user-level cross-space preference `opt-in` status (default `false`).",
+        "operationId": "get_preference_opt_in",
+        "responses": {
+          "200": {
+            "description": "Cross-space preference opt-in status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserCrossSpacePreferenceConfigView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Updates the caller's user-level cross-space preference `opt-in` setting.",
+        "operationId": "update_preference_opt_in",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePreferenceOptInRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated cross-space preference opt-in status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserCrossSpacePreferenceConfigView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/meetings": {
       "get": {
         "tags": [
@@ -14587,6 +14667,73 @@
         ]
       }
     },
+    "/api/v1/spaces/{space_id}/memory/batch-import": {
+      "post": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Batch-imports external memories into a Space with automatic secret redaction, prompt-injection\nscreening, canonical fingerprint deduplication, and tombstone skipping.",
+        "operationId": "batch_import_memory",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryBatchImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Batch import summary report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryBatchImportResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid batch payload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/spaces/{space_id}/memory/config": {
       "get": {
         "tags": [
@@ -14709,6 +14856,367 @@
         ]
       }
     },
+    "/api/v1/spaces/{space_id}/memory/dream-runs": {
+      "get": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Lists recent memory dream runs and their proposals for a Space.",
+        "operationId": "list_dream_runs",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dream runs for space",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MemoryDreamRunView"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/memory/dream-runs/trigger": {
+      "post": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Triggers a memory consolidation dream run for a Space.",
+        "description": "When optional Core Plugin `core.memory_dreamer` is disabled for the Space, silently skips\nwith 0 LLM calls and 0 database mutations.",
+        "operationId": "trigger_dream_run",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TriggerDreamRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Dream run result or silent skip when plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriggerDreamRunResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid trigger payload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/memory/dream-runs/{run_id}/proposals/decide": {
+      "post": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Decides a team Space dream run's batch HITL proposals (partial selection, select-all, or reject).",
+        "operationId": "decide_dream_run_proposals",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "path",
+            "description": "Dream run ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryDreamBatchDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Dream batch proposals decided and approved subset applied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryDreamBatchDecisionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid proposal selection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Dream run not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Approval already decided",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/memory/dream-runs/{run_id}/undo": {
+      "post": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Precisely rolls back every memory entry applied by `run_id` (M3 personal Space 1-click undo).",
+        "operationId": "undo_dream_run",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "path",
+            "description": "Dream run ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dream run rolled back",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryDreamUndoResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Dream run not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/memory/forget-subject": {
+      "post": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Thoroughly forgets all Space memories matching `subject_identifier` (and optional keywords),\nrecords anti-resurrection tombstones, purges version snapshots, and returns a verifiable\nSHA-256 [`RightToBeForgottenProofView`].",
+        "operationId": "forget_memory_subject",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ForgetMemorySubjectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Verifiable Right-to-be-Forgotten compliance proof",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RightToBeForgottenProofView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid subject_identifier",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/spaces/{space_id}/memory/ingest": {
       "post": {
         "tags": [
@@ -14739,7 +15247,7 @@
         },
         "responses": {
           "201": {
-            "description": "Memory entry ingested",
+            "description": "Memory entry ingested (may include non-blocking X-FDBase-Memory-Warning header)",
             "content": {
               "application/json": {
                 "schema": {
@@ -14774,6 +15282,262 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Rejected by Space SKILL.md memory policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/memory/metrics": {
+      "get": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Returns the 5 North-Star memory quality, utilization, cache, and dream governance metrics\nfor a Space.",
+        "operationId": "get_memory_metrics",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Space North-Star memory metrics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryNorthStarMetricsView"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/memory/policy": {
+      "get": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Returns the resolved Space `SKILL.md` memory policy, parse warnings, and builtin templates.",
+        "operationId": "get_memory_policy",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Resolved Space memory policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryPolicyView"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Updates the Space's bound `strategy_skill_slug` and returns the newly resolved policy.",
+        "operationId": "update_memory_policy",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMemoryPolicyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated Space memory policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryPolicyView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid policy slug",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/memory/projection/writeback": {
+      "post": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Applies a controlled external writeback from a projected Markdown file through `MemoryHub` CAS.\nReturns `409 Conflict` with [`MemoryConflictBody`] if `expected_rev` is stale.",
+        "operationId": "memory_projection_writeback",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryProjectionWritebackRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Memory entry updated via CAS",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryEntryView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid projection payload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Memory entry not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Optimistic lock CAS revision conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryConflictBody"
                 }
               }
             }
@@ -14831,6 +15595,63 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/memory/search-history": {
+      "post": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Searches raw Space conversation history by keyword and optional time window, returning\nconcise snippets with canonical `fdb://` provenance URIs.",
+        "operationId": "search_memory_history",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemorySearchHistoryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Matching raw conversation snippets",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemorySearchHistoryResponse"
                 }
               }
             }
@@ -15249,6 +16070,63 @@
           },
           "404": {
             "description": "Space not found or core.tables plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/workspace/memory-projection": {
+      "get": {
+        "tags": [
+          "Workspace"
+        ],
+        "summary": "Lists read-only virtual memory projection nodes (`memory/MEMORY.md` and\n`memory/topics/<topic_path>.md`) for a space when both `core.workspace` and `core.gitkb`\nare enabled; silently returns an empty node list when either plugin is disabled.",
+        "operationId": "list_workspace_memory_projection_nodes",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Virtual memory projection nodes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceNodeListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
             "content": {
               "application/json": {
                 "schema": {
@@ -22744,6 +23622,116 @@
           }
         }
       },
+      "DreamAction": {
+        "type": "string",
+        "description": "Supported mutation actions proposed by the dream model.",
+        "enum": [
+          "add",
+          "update",
+          "move_cold",
+          "retire"
+        ]
+      },
+      "DreamEvidenceTurnInput": {
+        "type": "object",
+        "description": "Conversation turn input for evidence sanitization during `trigger_dream_run`.",
+        "required": [
+          "role",
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "source_uri": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DreamProposalDraft": {
+        "type": "object",
+        "description": "Candidate proposal parsed from the tool-less dream model output.",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/DreamAction"
+          },
+          "content": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MemoryKind"
+          },
+          "source_uri": {
+            "type": "string"
+          },
+          "summary_line": {
+            "type": "string"
+          },
+          "target_entry_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "tier": {
+            "$ref": "#/components/schemas/MemoryTier"
+          },
+          "topic_path": {
+            "type": "string"
+          },
+          "verbatim_quote": {
+            "type": "string"
+          }
+        }
+      },
+      "DreamSanitizeStatsView": {
+        "type": "object",
+        "description": "Sanitization statistics returned by `POST /api/v1/spaces/{space_id}/memory/dream-runs/trigger`.",
+        "required": [
+          "turns_total",
+          "turns_dropped",
+          "code_blocks_stripped",
+          "quoted_lines_stripped",
+          "long_blocks_stripped",
+          "cleaned_evidence_chars"
+        ],
+        "properties": {
+          "cleaned_evidence_chars": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "code_blocks_stripped": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "long_blocks_stripped": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "quoted_lines_stripped": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "turns_dropped": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "turns_total": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
       "ErrorBody": {
         "type": "object",
         "description": "Wire error payload returned by HTTP endpoints.",
@@ -23011,6 +23999,38 @@
           },
           "updated_at": {
             "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ForgetMemorySubjectRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/spaces/{space_id}/memory/forget-subject`.",
+        "required": [
+          "subject_identifier"
+        ],
+        "properties": {
+          "keywords": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "subject_identifier": {
+            "type": "string"
+          },
+          "window_end": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "window_start": {
+            "type": [
+              "string",
+              "null"
+            ],
             "format": "date-time"
           }
         }
@@ -23584,6 +24604,45 @@
             "format": "date-time"
           },
           "version": {
+            "type": "string"
+          }
+        }
+      },
+      "HistoryMessageSnippetView": {
+        "type": "object",
+        "description": "Raw conversation message snippet returned by `search-history`.",
+        "required": [
+          "message_id",
+          "conversation_id",
+          "role",
+          "author_name",
+          "snippet",
+          "source_uri",
+          "created_at"
+        ],
+        "properties": {
+          "author_name": {
+            "type": "string"
+          },
+          "conversation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "message_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "role": {
+            "type": "string"
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "source_uri": {
             "type": "string"
           }
         }
@@ -24399,6 +25458,146 @@
           "system"
         ]
       },
+      "MemoryBatchImportError": {
+        "type": "object",
+        "description": "Per-item error entry in [`MemoryBatchImportResponse`].",
+        "required": [
+          "index",
+          "reason"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "MemoryBatchImportItem": {
+        "type": "object",
+        "description": "Single item in a batch memory import request.",
+        "required": [
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MemoryKind"
+          },
+          "source_label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_uri": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "summary_line": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tier": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MemoryTier"
+              }
+            ]
+          },
+          "topic_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "MemoryBatchImportRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/spaces/{space_id}/memory/batch-import`.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MemoryBatchImportItem"
+            }
+          }
+        }
+      },
+      "MemoryBatchImportResponse": {
+        "type": "object",
+        "description": "Summary report returned by `POST /api/v1/spaces/{space_id}/memory/batch-import`.",
+        "required": [
+          "total_items",
+          "imported_count",
+          "skipped_duplicate_count",
+          "skipped_tombstone_count",
+          "redacted_count",
+          "rejected_count",
+          "imported_entry_ids",
+          "errors"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MemoryBatchImportError"
+            }
+          },
+          "imported_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "imported_entry_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "redacted_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rejected_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "skipped_duplicate_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "skipped_tombstone_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total_items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
       "MemoryConflictBody": {
         "type": "object",
         "description": "Conflict response body returned on HTTP 409 when `expected_rev` CAS check fails.",
@@ -24422,6 +25621,272 @@
           },
           "latest": {
             "$ref": "#/components/schemas/MemoryEntryView"
+          }
+        }
+      },
+      "MemoryDreamBatchDecisionRequest": {
+        "type": "object",
+        "description": "Request payload for deciding proposals on a team Space dream run.",
+        "properties": {
+          "approved_proposal_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "decision_note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rejected_proposal_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "select_all": {
+            "type": "boolean"
+          }
+        }
+      },
+      "MemoryDreamBatchDecisionResponse": {
+        "type": "object",
+        "description": "Response payload for `POST /api/v1/spaces/{space_id}/memory/dream-runs/{run_id}/proposals/decide`.",
+        "required": [
+          "run_id",
+          "approved_count",
+          "rejected_count",
+          "applied_entry_ids",
+          "status"
+        ],
+        "properties": {
+          "applied_entry_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "approval_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "approved_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rejected_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "MemoryDreamProposalView": {
+        "type": "object",
+        "description": "Proposal view inside a dream run response (aligned with `useMemoryHub.ts`).",
+        "required": [
+          "id",
+          "run_id",
+          "action",
+          "content",
+          "verbatim_quote",
+          "status"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "source_uri": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "summary_line": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_entry_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "tier": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "topic_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "verbatim_quote": {
+            "type": "string"
+          }
+        }
+      },
+      "MemoryDreamRunView": {
+        "type": "object",
+        "description": "Dream run view returned by `GET /api/v1/spaces/{space_id}/memory/dream-runs`.",
+        "required": [
+          "id",
+          "space_id",
+          "trigger_reason",
+          "status",
+          "created_at",
+          "applied_count",
+          "proposed_count",
+          "rejected_count",
+          "proposals"
+        ],
+        "properties": {
+          "applied_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "approval_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "proposals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MemoryDreamProposalView"
+            }
+          },
+          "proposed_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "rejected_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "status": {
+            "type": "string"
+          },
+          "trigger_reason": {
+            "type": "string"
+          },
+          "trip_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "undo_applied_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "MemoryDreamUndoResponse": {
+        "type": "object",
+        "description": "Response payload for `POST /api/v1/spaces/{space_id}/memory/dream-runs/{run_id}/undo`.",
+        "required": [
+          "run_id",
+          "undone",
+          "reverted_count",
+          "reverted_entry_ids",
+          "already_undone",
+          "undo_applied_at"
+        ],
+        "properties": {
+          "already_undone": {
+            "type": "boolean"
+          },
+          "reverted_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reverted_entry_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "undo_applied_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "undone": {
+            "type": "boolean"
           }
         }
       },
@@ -24633,6 +26098,248 @@
           "episode"
         ]
       },
+      "MemoryNorthStarMetricsView": {
+        "type": "object",
+        "description": "E7 5 North-Star memory metrics view (aligned with `useMemoryHub.ts`).",
+        "required": [
+          "recall_top5_hit_rate",
+          "follow_up_reask_rate",
+          "prewrite_false_reject_rate",
+          "avg_hot_tier_utilization",
+          "max_hot_tier_utilization",
+          "hot_tier_over_cap_spaces",
+          "hot_tier_truncation_events",
+          "prompt_cache_hit_rate",
+          "dream_proposal_acceptance_rate",
+          "dream_run_undo_rate"
+        ],
+        "properties": {
+          "avg_hot_tier_utilization": {
+            "type": "number",
+            "format": "double"
+          },
+          "dream_proposal_acceptance_rate": {
+            "type": "number",
+            "format": "double"
+          },
+          "dream_run_undo_rate": {
+            "type": "number",
+            "format": "double"
+          },
+          "follow_up_reask_rate": {
+            "type": "number",
+            "format": "double"
+          },
+          "hot_tier_over_cap_spaces": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "hot_tier_truncation_events": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "max_hot_tier_utilization": {
+            "type": "number",
+            "format": "double"
+          },
+          "prewrite_false_reject_rate": {
+            "type": "number",
+            "format": "double"
+          },
+          "prompt_cache_hit_rate": {
+            "type": "number",
+            "format": "double"
+          },
+          "recall_top5_hit_rate": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "MemoryPolicyTemplateView": {
+        "type": "object",
+        "description": "Builtin G0 `SKILL.md` memory policy template summary.",
+        "required": [
+          "slug",
+          "name",
+          "description",
+          "write_mode",
+          "hot_token_cap",
+          "auto_dream",
+          "retention_days",
+          "redact_mode",
+          "require_source_uri",
+          "allowed_kinds"
+        ],
+        "properties": {
+          "allowed_kinds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "auto_dream": {
+            "type": "boolean"
+          },
+          "description": {
+            "type": "string"
+          },
+          "hot_token_cap": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "redact_mode": {
+            "type": "string"
+          },
+          "require_source_uri": {
+            "type": "boolean"
+          },
+          "retention_days": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "slug": {
+            "type": "string"
+          },
+          "write_mode": {
+            "type": "string"
+          }
+        }
+      },
+      "MemoryPolicyView": {
+        "type": "object",
+        "description": "Resolved executable Space memory policy (aligned with `useMemoryHub.ts`).",
+        "required": [
+          "space_id",
+          "policy_slug",
+          "strategy_skill_slug",
+          "write_mode",
+          "hot_token_cap",
+          "auto_dream",
+          "retention_days",
+          "redact_mode",
+          "require_source_uri",
+          "allowed_kinds",
+          "warnings",
+          "builtin_templates"
+        ],
+        "properties": {
+          "allowed_kinds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "auto_dream": {
+            "type": "boolean"
+          },
+          "builtin_templates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MemoryPolicyTemplateView"
+            }
+          },
+          "hot_token_cap": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "policy_slug": {
+            "type": "string"
+          },
+          "redact_mode": {
+            "type": "string"
+          },
+          "require_source_uri": {
+            "type": "boolean"
+          },
+          "retention_days": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "strategy_skill_slug": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MemoryPolicyWarningView"
+            }
+          },
+          "write_mode": {
+            "type": "string"
+          }
+        }
+      },
+      "MemoryPolicyWarningView": {
+        "type": "object",
+        "description": "Policy parse warning returned by `GET/PUT /api/v1/spaces/{space_id}/memory/policy`.",
+        "required": [
+          "field",
+          "message"
+        ],
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "MemoryProjectionWritebackRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/spaces/{space_id}/memory/projection/writeback`.\n\nAccepts either a raw projected Markdown document (`markdown` with YAML frontmatter containing\n`fdbase_id` and `version_rev`) OR explicit structured CAS fields (`entry_id`, `expected_rev`,\n`content`, `topic_path`).",
+        "properties": {
+          "content": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "entry_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "expected_rev": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "markdown": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "topic_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "MemoryProviderConfigView": {
         "type": "object",
         "description": "Effective per-Space memory provider binding configuration.",
@@ -24757,6 +26464,63 @@
             "items": {
               "$ref": "#/components/schemas/MemoryRecallHit"
             }
+          }
+        }
+      },
+      "MemorySearchHistoryRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/spaces/{space_id}/memory/search-history`.",
+        "properties": {
+          "conversation_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "keyword": {
+            "type": "string"
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "MemorySearchHistoryResponse": {
+        "type": "object",
+        "description": "Response payload for `POST /api/v1/spaces/{space_id}/memory/search-history`.",
+        "required": [
+          "snippets",
+          "total"
+        ],
+        "properties": {
+          "snippets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HistoryMessageSnippetView"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       },
@@ -27312,6 +29076,81 @@
           }
         }
       },
+      "RightToBeForgottenProofView": {
+        "type": "object",
+        "description": "Verifiable RTBF audit certificate with SHA-256 checksum (aligned with `useMemoryHub.ts`).",
+        "required": [
+          "schema_version",
+          "proof_id",
+          "org_id",
+          "space_id",
+          "subject_identifier",
+          "operator_id",
+          "window_start",
+          "window_end",
+          "generated_at",
+          "purged_entry_count",
+          "purged_version_count",
+          "tombstone_fingerprint_count",
+          "tombstone_fingerprints_digest",
+          "sha256_checksum"
+        ],
+        "properties": {
+          "generated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "operator_id": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "proof_id": {
+            "type": "string"
+          },
+          "purged_entry_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "purged_version_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "schema_version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "sha256_checksum": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "subject_identifier": {
+            "type": "string"
+          },
+          "tombstone_fingerprint_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "tombstone_fingerprints_digest": {
+            "type": "string"
+          },
+          "window_end": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "window_start": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "Role": {
         "type": "string",
         "description": "Role assigned to an authenticated principal within an organization.",
@@ -29376,6 +31215,90 @@
           "container"
         ]
       },
+      "TriggerDreamRunRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/spaces/{space_id}/memory/dream-runs/trigger`.",
+        "properties": {
+          "evidence_turns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DreamEvidenceTurnInput"
+            },
+            "description": "Optional raw conversation turns to pass through M2 evidence sanitization."
+          },
+          "governance_tier": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional explicit governance tier override (`personal_private` or `team_shared`).\nWhen omitted, inferred from Space membership count (`<= 1` => personal, `> 1` => team)."
+          },
+          "proposals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DreamProposalDraft"
+            },
+            "description": "Candidate dream proposals evaluated through the 4 deterministic audit gates."
+          },
+          "trigger_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "TriggerDreamRunResponse": {
+        "type": "object",
+        "description": "Response payload for `POST /api/v1/spaces/{space_id}/memory/dream-runs/trigger`.",
+        "required": [
+          "skipped",
+          "llm_calls"
+        ],
+        "properties": {
+          "approval_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "llm_calls": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "run": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MemoryDreamRunView"
+              }
+            ]
+          },
+          "sanitize_stats": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DreamSanitizeStatsView"
+              }
+            ]
+          },
+          "skip_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "skipped": {
+            "type": "boolean"
+          }
+        }
+      },
       "TriggerUpdateRequest": {
         "type": "object",
         "description": "Request payload to initiate an instance update.",
@@ -30278,6 +32201,19 @@
           }
         }
       },
+      "UpdateMemoryPolicyRequest": {
+        "type": "object",
+        "description": "Request payload for `PUT /api/v1/spaces/{space_id}/memory/policy`.",
+        "required": [
+          "policy_slug"
+        ],
+        "properties": {
+          "policy_slug": {
+            "type": "string",
+            "description": "Policy slug (e.g. `memory-default-personal`, `memory-enterprise-strict`, or custom Space skill slug)."
+          }
+        }
+      },
       "UpdateMemoryProviderConfigRequest": {
         "type": "object",
         "description": "Request payload to update a Space's active memory driver and strategy skill binding.",
@@ -30452,6 +32388,18 @@
                 "$ref": "#/components/schemas/SpaceId"
               }
             ]
+          }
+        }
+      },
+      "UpdatePreferenceOptInRequest": {
+        "type": "object",
+        "description": "Request payload for `PUT /api/v1/me/memory/preference-opt-in`.",
+        "required": [
+          "opt_in_enabled"
+        ],
+        "properties": {
+          "opt_in_enabled": {
+            "type": "boolean"
           }
         }
       },
@@ -31086,6 +33034,29 @@
           "total_requests": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "UserCrossSpacePreferenceConfigView": {
+        "type": "object",
+        "description": "Response payload for `GET/PUT /api/v1/me/memory/preference-opt-in`.",
+        "required": [
+          "opt_in_enabled",
+          "allowed_kind"
+        ],
+        "properties": {
+          "allowed_kind": {
+            "type": "string"
+          },
+          "opt_in_enabled": {
+            "type": "boolean"
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
           }
         }
       },

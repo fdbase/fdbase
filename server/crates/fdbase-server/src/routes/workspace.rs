@@ -1,7 +1,4 @@
 //! Unified Knowledge Workspace (`core.workspace`) HTTP routes (ADR-0005 Phase 1 & ADR-0006 M4).
-//!
-//! Pending standalone route mount (intentionally not mounted in `lib.rs` / `openapi.rs` in M4):
-//! - `GET /api/v1/spaces/{space_id}/workspace/memory-projection` -> `list_workspace_memory_projection_nodes`
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -80,8 +77,18 @@ pub async fn list_workspace_nodes(
 /// Lists read-only virtual memory projection nodes (`memory/MEMORY.md` and
 /// `memory/topics/<topic_path>.md`) for a space when both `core.workspace` and `core.gitkb`
 /// are enabled; silently returns an empty node list when either plugin is disabled.
-///
-/// Pending mount path: `GET /api/v1/spaces/{space_id}/workspace/memory-projection`
+#[utoipa::path(
+    get,
+    path = "/api/v1/spaces/{space_id}/workspace/memory-projection",
+    tag = "Workspace",
+    security(("bearer_auth" = [])),
+    params(("space_id" = SpaceId, Path, description = "Space ID")),
+    responses(
+        (status = 200, description = "Virtual memory projection nodes", body = WorkspaceNodeListResponse),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody)
+    )
+)]
 pub async fn list_workspace_memory_projection_nodes(
     State(state): State<AppState>,
     AuthPrincipal(principal): AuthPrincipal,

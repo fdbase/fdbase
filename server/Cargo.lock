@@ -1337,6 +1337,7 @@ dependencies = [
  "fdbase-mod-gitkb",
  "fdbase-mod-kb",
  "fdbase-mod-meetings",
+ "fdbase-mod-memory-dreamer",
  "fdbase-mod-ontology",
  "fdbase-mod-projects",
  "fdbase-mod-refinery",
