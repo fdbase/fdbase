@@ -2,16 +2,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { humanizeApiError } from '../api/client';
 import type { SpaceId } from '../api/types';
 import {
+  cancelWorkflowRun,
   createWorkflow,
   deleteWorkflow,
   getWorkflowRun,
   listWorkflowRuns,
   listWorkflows,
   resumeWorkflowRun,
+  retryWorkflowRun,
   triggerWorkflow,
   updateWorkflow,
+  type CancelWorkflowRunRequest,
   type CreateWorkflowRequest,
   type ResumeWorkflowRequest,
+  type RetryWorkflowRunRequest,
   type UpdateWorkflowRequest,
   type WorkflowDefinitionSummary,
   type WorkflowId,
@@ -27,6 +31,8 @@ export type WorkflowsPhase =
   | 'saving'
   | 'running'
   | 'resuming'
+  | 'cancelling'
+  | 'retrying'
   | 'deleting';
 
 export function useWorkflows(spaceId: SpaceId | null) {
@@ -37,6 +43,8 @@ export function useWorkflows(spaceId: SpaceId | null) {
   const [runs, setRuns] = useState<WorkflowRunSummary[]>([]);
   const [selectedRunDetail, setSelectedRunDetail] =
     useState<WorkflowRunDetail | null>(null);
+  const [latestRunDetail, setLatestRunDetail] =
+    useState<WorkflowRunDetail | null>(null);
   const [phase, setPhase] = useState<WorkflowsPhase>('idle');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -45,6 +53,7 @@ export function useWorkflows(spaceId: SpaceId | null) {
     setSelectedWorkflowId(null);
     setRuns([]);
     setSelectedRunDetail(null);
+    setLatestRunDetail(null);
     setError(null);
     setNotice(null);
   }, [spaceId]);
@@ -56,30 +65,27 @@ export function useWorkflows(spaceId: SpaceId | null) {
         setSelectedWorkflowId(null);
         setRuns([]);
         setSelectedRunDetail(null);
+        setLatestRunDetail(null);
         return [];
       }
-
       setPhase('loading');
       setError(null);
       try {
         const list = await listWorkflows(spaceId, signal);
         if (signal?.aborted) return [];
         setWorkflows(list);
-        setSelectedWorkflowId((prev) => {
-          if (prev && list.some((wf) => wf.id === prev)) {
-            return prev;
-          }
-          return list[0]?.id ?? null;
-        });
+        setSelectedWorkflowId((prev) =>
+          prev && list.some((wf) => wf.id === prev)
+            ? prev
+            : (list[0]?.id ?? null),
+        );
         return list;
       } catch (err) {
         if (signal?.aborted) return [];
         setError(humanizeApiError(err));
         return [];
       } finally {
-        if (!signal?.aborted) {
-          setPhase('idle');
-        }
+        if (!signal?.aborted) setPhase('idle');
       }
     },
     [spaceId],
@@ -92,6 +98,7 @@ export function useWorkflows(spaceId: SpaceId | null) {
     ): Promise<WorkflowRunSummary[]> => {
       if (!spaceId) {
         setRuns([]);
+        setLatestRunDetail(null);
         return [];
       }
       try {
@@ -102,6 +109,15 @@ export function useWorkflows(spaceId: SpaceId | null) {
         );
         if (signal?.aborted) return [];
         setRuns(list);
+        if (list.length > 0) {
+          getWorkflowRun(list[0].id, signal)
+            .then((detail) => {
+              if (!signal?.aborted) setLatestRunDetail(detail);
+            })
+            .catch(() => {});
+        } else {
+          setLatestRunDetail(null);
+        }
         return list;
       } catch (err) {
         if (signal?.aborted) return [];
@@ -120,6 +136,8 @@ export function useWorkflows(spaceId: SpaceId | null) {
 
   useEffect(() => {
     if (!spaceId) return;
+    setSelectedRunDetail(null);
+    setLatestRunDetail(null);
     const controller = new AbortController();
     void loadRuns(selectedWorkflowId, controller.signal);
     return () => controller.abort();
@@ -127,9 +145,7 @@ export function useWorkflows(spaceId: SpaceId | null) {
 
   const lastResyncEpochRef = useRef(resyncEpoch);
   useEffect(() => {
-    if (resyncEpoch === 0 || resyncEpoch === lastResyncEpochRef.current) {
-      return;
-    }
+    if (resyncEpoch === 0 || resyncEpoch === lastResyncEpochRef.current) return;
     lastResyncEpochRef.current = resyncEpoch;
     if (!spaceId) return;
     const controller = new AbortController();
@@ -137,6 +153,42 @@ export function useWorkflows(spaceId: SpaceId | null) {
     void loadRuns(selectedWorkflowId, controller.signal);
     return () => controller.abort();
   }, [loadRuns, loadWorkflows, resyncEpoch, selectedWorkflowId, spaceId]);
+
+  const syncRunDetail = useCallback((detail: WorkflowRunDetail) => {
+    setSelectedRunDetail(detail);
+    setLatestRunDetail((prev) =>
+      !prev || prev.run.id === detail.run.id ? detail : prev,
+    );
+    setRuns((prev) =>
+      prev.some((item) => item.id === detail.run.id)
+        ? prev.map((item) => (item.id === detail.run.id ? detail.run : item))
+        : [detail.run, ...prev],
+    );
+  }, []);
+
+  const runMutation = useCallback(
+    async <T,>(
+      nextPhase: WorkflowsPhase,
+      task: () => Promise<T>,
+      successNotice?: (result: T) => string | null,
+    ): Promise<T> => {
+      setPhase(nextPhase);
+      setError(null);
+      setNotice(null);
+      try {
+        const res = await task();
+        const msg = successNotice?.(res);
+        if (msg) setNotice(msg);
+        return res;
+      } catch (err) {
+        setError(humanizeApiError(err));
+        throw err;
+      } finally {
+        setPhase('idle');
+      }
+    },
+    [],
+  );
 
   const refresh = useCallback(async () => {
     const list = await loadWorkflows();
@@ -147,169 +199,163 @@ export function useWorkflows(spaceId: SpaceId | null) {
     await loadRuns(targetId);
     if (selectedRunDetail) {
       try {
-        const refreshed = await getWorkflowRun(selectedRunDetail.run.id);
-        setSelectedRunDetail(refreshed);
+        syncRunDetail(await getWorkflowRun(selectedRunDetail.run.id));
       } catch {
         setSelectedRunDetail(null);
       }
     }
-  }, [loadRuns, loadWorkflows, selectedRunDetail, selectedWorkflowId]);
+  }, [
+    loadRuns,
+    loadWorkflows,
+    selectedRunDetail,
+    selectedWorkflowId,
+    syncRunDetail,
+  ]);
 
   const handleCreateWorkflow = useCallback(
-    async (req: CreateWorkflowRequest): Promise<WorkflowDefinitionSummary> => {
-      setPhase('saving');
-      setError(null);
-      setNotice(null);
-      try {
-        const created = await createWorkflow(req);
-        setWorkflows((prev) => [created, ...prev]);
-        setSelectedWorkflowId(created.id);
-        setNotice(`已创建工作流「${created.name}」。`);
-        await loadRuns(created.id);
-        return created;
-      } catch (err) {
-        setError(humanizeApiError(err));
-        throw err;
-      } finally {
-        setPhase('idle');
-      }
-    },
-    [loadRuns],
+    (req: CreateWorkflowRequest) =>
+      runMutation(
+        'saving',
+        async () => {
+          const created = await createWorkflow(req);
+          setWorkflows((prev) => [created, ...prev]);
+          setSelectedWorkflowId(created.id);
+          await loadRuns(created.id);
+          return created;
+        },
+        (created) => `已创建工作流「${created.name}」。`,
+      ),
+    [loadRuns, runMutation],
   );
 
   const handleUpdateWorkflow = useCallback(
-    async (
-      id: WorkflowId,
-      req: UpdateWorkflowRequest,
-    ): Promise<WorkflowDefinitionSummary> => {
-      setPhase('saving');
-      setError(null);
-      setNotice(null);
-      try {
-        const updated = await updateWorkflow(id, req);
-        setWorkflows((prev) =>
-          prev.map((item) => (item.id === updated.id ? updated : item)),
-        );
-        setNotice(`已更新工作流「${updated.name}」。`);
-        return updated;
-      } catch (err) {
-        setError(humanizeApiError(err));
-        throw err;
-      } finally {
-        setPhase('idle');
-      }
-    },
-    [],
+    (id: WorkflowId, req: UpdateWorkflowRequest) =>
+      runMutation(
+        'saving',
+        async () => {
+          const updated = await updateWorkflow(id, req);
+          setWorkflows((prev) =>
+            prev.map((item) => (item.id === updated.id ? updated : item)),
+          );
+          return updated;
+        },
+        (updated) => `已更新工作流「${updated.name}」（v${updated.version}）。`,
+      ),
+    [runMutation],
   );
 
   const handleDeleteWorkflow = useCallback(
-    async (id: WorkflowId): Promise<void> => {
-      setPhase('deleting');
-      setError(null);
-      setNotice(null);
-      try {
-        await deleteWorkflow(id);
-        setWorkflows((prev) => {
-          const next = prev.filter((item) => item.id !== id);
-          if (selectedWorkflowId === id) {
-            setSelectedWorkflowId(next[0]?.id ?? null);
-          }
-          return next;
-        });
-        setSelectedRunDetail(null);
-        setNotice('工作流已删除。');
-      } catch (err) {
-        setError(humanizeApiError(err));
-        throw err;
-      } finally {
-        setPhase('idle');
-      }
-    },
-    [selectedWorkflowId],
+    (id: WorkflowId) =>
+      runMutation(
+        'deleting',
+        async () => {
+          await deleteWorkflow(id);
+          setWorkflows((prev) => {
+            const next = prev.filter((item) => item.id !== id);
+            if (selectedWorkflowId === id) {
+              setSelectedWorkflowId(next[0]?.id ?? null);
+            }
+            return next;
+          });
+          setSelectedRunDetail(null);
+          setLatestRunDetail(null);
+        },
+        () => '工作流已删除。',
+      ),
+    [runMutation, selectedWorkflowId],
   );
 
   const triggerSelected = useCallback(
-    async (inputJson?: unknown): Promise<WorkflowRunDetail | null> => {
+    async (
+      inputJson?: unknown,
+      idempotencyKey?: string | null,
+    ): Promise<WorkflowRunDetail | null> => {
       if (!selectedWorkflowId) return null;
-      setPhase('running');
-      setError(null);
-      setNotice(null);
-      try {
-        const detail = await triggerWorkflow(selectedWorkflowId, inputJson);
-        setSelectedRunDetail(detail);
-        setRuns((prev) => [
-          detail.run,
-          ...prev.filter((r) => r.id !== detail.run.id),
-        ]);
-        if (detail.run.status === 'waiting_approval') {
-          setNotice('工作流已挂起，等待 HITL 审批确认后继续执行。');
-        } else if (detail.run.status === 'succeeded') {
-          setNotice('工作流执行完成，所有节点检查点已落盘。');
-        } else if (detail.run.status === 'failed') {
-          setNotice('工作流执行失败，请在运行账本中查看失败节点详情。');
-        } else {
-          setNotice('已触发工作流运行。');
-        }
-        return detail;
-      } catch (err) {
-        setError(humanizeApiError(err));
-        throw err;
-      } finally {
-        setPhase('idle');
-      }
+      return runMutation(
+        'running',
+        async () => {
+          const detail = await triggerWorkflow(selectedWorkflowId, inputJson, {
+            idempotencyKey,
+          });
+          setLatestRunDetail(detail);
+          syncRunDetail(detail);
+          return detail;
+        },
+        (detail) => {
+          if (detail.run.status === 'waiting_approval') {
+            return '工作流已挂起，等待审批确认后继续执行。';
+          }
+          if (detail.run.status === 'succeeded') {
+            return '工作流执行完成，所有节点检查点已落盘。';
+          }
+          if (detail.run.status === 'failed') {
+            return '工作流执行失败，请在运行账本中查看失败节点详情。';
+          }
+          return '已触发工作流运行。';
+        },
+      );
     },
-    [selectedWorkflowId],
+    [runMutation, selectedWorkflowId, syncRunDetail],
   );
 
   const openRunDetail = useCallback(
-    async (runId: WorkflowRunId): Promise<WorkflowRunDetail> => {
-      setPhase('loading');
-      setError(null);
-      try {
+    (runId: WorkflowRunId) =>
+      runMutation('loading', async () => {
         const detail = await getWorkflowRun(runId);
-        setSelectedRunDetail(detail);
-        setRuns((prev) =>
-          prev.map((item) => (item.id === detail.run.id ? detail.run : item)),
-        );
+        syncRunDetail(detail);
         return detail;
-      } catch (err) {
-        setError(humanizeApiError(err));
-        throw err;
-      } finally {
-        setPhase('idle');
-      }
-    },
-    [],
+      }),
+    [runMutation, syncRunDetail],
   );
 
   const handleResumeRun = useCallback(
-    async (
-      runId: WorkflowRunId,
-      req: ResumeWorkflowRequest,
-    ): Promise<WorkflowRunDetail> => {
-      setPhase('resuming');
-      setError(null);
-      setNotice(null);
-      try {
-        const detail = await resumeWorkflowRun(runId, req);
-        setSelectedRunDetail(detail);
-        setRuns((prev) =>
-          prev.map((item) => (item.id === detail.run.id ? detail.run : item)),
-        );
-        setNotice(
+    (runId: WorkflowRunId, req: ResumeWorkflowRequest) =>
+      runMutation(
+        'resuming',
+        async () => {
+          const detail = await resumeWorkflowRun(runId, req);
+          syncRunDetail(detail);
+          return detail;
+        },
+        () =>
           req.approved === false
             ? '已拒绝该审批节点，工作流已终止。'
             : '已从断点恢复工作流执行。',
-        );
-        return detail;
-      } catch (err) {
-        setError(humanizeApiError(err));
-        throw err;
-      } finally {
-        setPhase('idle');
-      }
-    },
-    [],
+      ),
+    [runMutation, syncRunDetail],
+  );
+
+  const handleCancelRun = useCallback(
+    (runId: WorkflowRunId, req?: CancelWorkflowRunRequest) =>
+      runMutation(
+        'cancelling',
+        async () => {
+          const detail = await cancelWorkflowRun(runId, req);
+          syncRunDetail(detail);
+          return detail;
+        },
+        () => '已取消该工作流运行。',
+      ),
+    [runMutation, syncRunDetail],
+  );
+
+  const handleRetryRun = useCallback(
+    (runId: WorkflowRunId, req?: RetryWorkflowRunRequest) =>
+      runMutation(
+        'retrying',
+        async () => {
+          const detail = await retryWorkflowRun(runId, req);
+          syncRunDetail(detail);
+          return detail;
+        },
+        (detail) =>
+          detail.run.status === 'waiting_approval'
+            ? '已重试工作流，当前等待审批确认。'
+            : detail.run.status === 'succeeded'
+              ? '重试执行完成。'
+              : '已重新提交工作流执行。',
+      ),
+    [runMutation, syncRunDetail],
   );
 
   const selectedWorkflow = useMemo<WorkflowDefinitionSummary | null>(
@@ -324,6 +370,7 @@ export function useWorkflows(spaceId: SpaceId | null) {
     selectedWorkflow,
     runs,
     selectedRunDetail,
+    activeDagRunDetail: selectedRunDetail ?? latestRunDetail,
     clearSelectedRunDetail: () => setSelectedRunDetail(null),
     phase,
     error,
@@ -336,6 +383,8 @@ export function useWorkflows(spaceId: SpaceId | null) {
     triggerSelected,
     openRunDetail,
     resumeRun: handleResumeRun,
+    cancelRun: handleCancelRun,
+    retryRun: handleRetryRun,
     refresh,
   };
 }

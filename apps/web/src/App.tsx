@@ -36,6 +36,7 @@ import {
   resolveSectionContextTitle,
   SECTION_PLUGIN_MAP,
 } from './lib/appSectionConfig';
+import { resolveFdbUriNavigation } from './lib/fdbUriNavigation';
 import { ChatCanvas } from './views/ChatCanvas';
 import { matchRouteMeetingLink } from './views/meetings/formatters';
 import './styles/app.css';
@@ -777,9 +778,7 @@ function WorkspaceApp() {
           onGoForward={handleGoForward}
           onOpenCommandPalette={() => setOverlay({ kind: 'command_palette' })}
           onOpenApprovalLog={() => handleNavigateSection('approvals')}
-          onJumpToConversation={(convId) => {
-            handleSelectConversationWithHistory(convId);
-          }}
+          onJumpToConversation={handleSelectConversationWithHistory}
           desktopInspectorOpen={overlay.kind === 'desktop_inspector'}
           onOpenDesktopInspector={() =>
             setOverlay((prev) =>
@@ -879,13 +878,13 @@ function WorkspaceApp() {
                 <ChatCanvas
                   conversation={selectedConversation}
                   onCreateConversation={() => handleOpenNewConversation()}
+                  onSelectConversation={handleSelectConversationWithHistory}
                   onJumpToApprovals={(approvalId) => {
-                    if (approvalId) {
-                      setSelectedApprovalId(approvalId);
-                    }
+                    if (approvalId) setSelectedApprovalId(approvalId);
                     handleNavigateSection('approvals');
                   }}
                   onOpenDocument={handleOpenDocument}
+                  onOpenTable={handleOpenTable}
                   onNavigateSection={handleNavigateSection}
                   onNavigateFdbUri={handleNavigateFdbUri}
                 />

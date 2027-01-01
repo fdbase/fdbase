@@ -8,7 +8,9 @@ use chrono::{DateTime, Utc};
 use fdbase_proto::dto::events::SystemEvent;
 use fdbase_proto::dto::plugins::CORE_PLUGIN_WORKSPACE;
 use fdbase_proto::dto::workspace::{WorkspaceNode, WorkspaceNodeListResponse};
-use fdbase_proto::{AppError, ErrorBody, OrgId, SpaceId, SpaceRole, UserId, WorkspaceNodeId};
+use fdbase_proto::{
+    AppError, DocumentId, ErrorBody, OrgId, SpaceId, SpaceRole, UserId, WorkspaceNodeId,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::Row;
@@ -376,7 +378,7 @@ pub async fn permanent_delete_workspace_node(
     {
         let singular = format!("%/table/{tid}");
         let plural = format!("%/tables/{tid}");
-        let still_referenced: bool = sqlx::query_scalar(
+        let table_still_referenced: bool = sqlx::query_scalar(
             "SELECT EXISTS( \
                  SELECT 1 FROM workspace_nodes \
                  WHERE org_id = $1 AND space_id = $2 AND node_kind = 'table' \
@@ -395,7 +397,7 @@ pub async fn permanent_delete_workspace_node(
             ))
         })?;
 
-        if !still_referenced {
+        if !table_still_referenced {
             let del = sqlx::query(
                 "DELETE FROM data_tables WHERE id = $1 AND org_id = $2 AND space_id = $3",
             )
@@ -414,6 +416,23 @@ pub async fn permanent_delete_workspace_node(
             }
         }
     }
+
+    let still_referenced: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+             SELECT 1 FROM workspace_nodes
+             WHERE org_id = $1 AND space_id = $2 AND target_uri = $3
+         )",
+    )
+    .bind(principal.org_id.as_uuid())
+    .bind(space_id.as_uuid())
+    .bind(&target_uri)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|err| {
+        AppError::Internal(format!(
+            "failed checking remaining workspace node references for '{target_uri}': {err}"
+        ))
+    })?;
 
     services
         .core
@@ -449,6 +468,34 @@ pub async fn permanent_delete_workspace_node(
             resource_kind: "table".to_string(),
             resource_id: tid.to_string(),
         });
+    }
+
+    if !still_referenced
+        && matches!(node_kind.as_str(), "page" | "file")
+        && let Some(doc_uuid) = super::extract_target_uuid(
+            &target_uri,
+            &["page", "pages", "file", "files", "doc", "kb"],
+        )
+    {
+        let doc_id = DocumentId::from_uuid(doc_uuid);
+        match services.kb.get_document(&principal, doc_id).await {
+            Ok(doc) if doc.space_id == space_id => {
+                match services.kb.delete_document(&principal, doc_id).await {
+                    Ok(()) => {
+                        services.core.events.publish(SystemEvent::Removed {
+                            org_id: principal.org_id,
+                            space_id: Some(space_id),
+                            resource_kind: "kb_document".to_string(),
+                            resource_id: doc_id.to_string(),
+                        });
+                    }
+                    Err(AppError::NotFound(_)) => {}
+                    Err(err) => return Err(err.into()),
+                }
+            }
+            Ok(_) | Err(AppError::NotFound(_)) => {}
+            Err(err) => return Err(err.into()),
+        }
     }
 
     services

@@ -456,3 +456,47 @@ export function createFileDragCounter() {
     },
   };
 }
+
+/** Partitions classified paste/drop attachments into local paths vs file/clipboard items honoring the 10-attachment cap. */
+export function partitionClassifiedAttachments(
+  existing: readonly ComposerAttachment[],
+  classified: readonly ComposerAttachment[],
+): {
+  localPaths: string[];
+  fileItems: Array<{
+    name?: string;
+    size?: number;
+    type?: string;
+    textContent?: string;
+    kind?: "image" | "pdf" | "code" | "file" | "clipboard-text";
+    uri?: string;
+  }>;
+} {
+  const { next } = mergeAttachments(existing, classified);
+  const prevIds = new Set(existing.map((a) => a.id));
+  const accepted = next.filter((a) => !prevIds.has(a.id));
+  const localPaths: string[] = [];
+  const fileItems: Array<{
+    name?: string;
+    size?: number;
+    type?: string;
+    textContent?: string;
+    kind?: "image" | "pdf" | "code" | "file" | "clipboard-text";
+    uri?: string;
+  }> = [];
+  for (const a of accepted) {
+    if (a.uri && !a.textContent && a.kind !== "clipboard-text" && !a.uri.startsWith("http")) {
+      localPaths.push(a.uri);
+    } else {
+      fileItems.push({
+        name: a.name,
+        size: a.sizeBytes,
+        type: a.mimeType,
+        textContent: a.textContent,
+        kind: a.kind === "clipboard-text" ? "clipboard-text" : a.kind === "image" ? "image" : "file",
+        uri: a.uri,
+      });
+    }
+  }
+  return { localPaths, fileItems };
+}

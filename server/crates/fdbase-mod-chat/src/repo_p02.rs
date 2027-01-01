@@ -38,6 +38,22 @@ impl ChatRepo {
             .await
             .map_err(|err| AppError::Internal(format!("failed starting edit tx: {err}")))?;
 
+        let conv_locked: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM conversations WHERE id = $1 AND org_id = $2 FOR UPDATE",
+        )
+        .bind(conversation_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| {
+            AppError::Internal(format!("failed locking conversation for edit: {err}"))
+        })?;
+        if conv_locked.is_none() {
+            return Err(AppError::NotFound(format!(
+                "conversation '{conversation_id}' not found"
+            )));
+        }
+
         let target_row = sqlx::query(
             r"
             SELECT
@@ -48,7 +64,7 @@ impl ChatRepo {
                 NULL::TEXT AS reply_role,
                 NULL::TEXT AS reply_content
             FROM messages
-            WHERE id = $1 AND conversation_id = $2 AND org_id = $3
+            WHERE id = $1 AND conversation_id = $2 AND org_id = $3 AND rewound_at IS NULL
             FOR UPDATE
             ",
         )
@@ -222,6 +238,22 @@ impl ChatRepo {
                 AppError::Internal(format!("failed starting regenerate tx: {err}"))
             })?;
 
+        let conv_locked: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM conversations WHERE id = $1 AND org_id = $2 FOR UPDATE",
+        )
+        .bind(conversation_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| {
+            AppError::Internal(format!("failed locking conversation for regenerate: {err}"))
+        })?;
+        if conv_locked.is_none() {
+            return Err(AppError::NotFound(format!(
+                "conversation '{conversation_id}' not found"
+            )));
+        }
+
         let target_row = sqlx::query(
             r"
             SELECT
@@ -232,7 +264,7 @@ impl ChatRepo {
                 NULL::TEXT AS reply_role,
                 NULL::TEXT AS reply_content
             FROM messages
-            WHERE id = $1 AND conversation_id = $2 AND org_id = $3
+            WHERE id = $1 AND conversation_id = $2 AND org_id = $3 AND rewound_at IS NULL
             FOR UPDATE
             ",
         )
@@ -308,6 +340,7 @@ impl ChatRepo {
                     WHERE conversation_id = $1
                       AND org_id = $2
                       AND role = 'user'
+                      AND rewound_at IS NULL
                       AND (created_at < $3 OR (created_at = $3 AND id < $4))
                     ORDER BY created_at DESC, id DESC
                     LIMIT 1
@@ -439,6 +472,7 @@ impl ChatRepo {
              AND c.org_id = m.org_id
             WHERE m.org_id = $1
               AND m.space_id = $2
+              AND m.rewound_at IS NULL
               AND ($3::UUID IS NULL OR m.conversation_id = $3)
               AND (
                   $4::BOOLEAN
@@ -491,6 +525,7 @@ impl ChatRepo {
              AND c.org_id = m.org_id
             WHERE m.org_id = $1
               AND m.space_id = $2
+              AND m.rewound_at IS NULL
               AND ($3::UUID IS NULL OR m.conversation_id = $3)
               AND (
                   $4::BOOLEAN
@@ -586,6 +621,7 @@ impl ChatRepo {
             FROM messages
             WHERE conversation_id = $1
               AND org_id = $2
+              AND rewound_at IS NULL
               AND metadata_json ? 'compaction'
             ORDER BY created_at ASC, id ASC
             LIMIT $3
@@ -629,6 +665,7 @@ impl ChatRepo {
             WHERE conversation_id = $1
               AND org_id = $2
               AND role = 'user'
+              AND rewound_at IS NULL
             ORDER BY created_at ASC, id ASC
             LIMIT 1
             ",
@@ -640,6 +677,43 @@ impl ChatRepo {
         .map_err(|err| AppError::Internal(format!("failed fetching first user message: {err}")))?;
 
         Ok(content)
+    }
+
+    /// Atomically updates a conversation title ONLY when its current title is still a generic
+    /// placeholder (preventing auto-title from racing with and overwriting manual user renames).
+    /// Returns `true` if the title was updated.
+    pub(crate) async fn update_conversation_title_if_placeholder(
+        &self,
+        org_id: OrgId,
+        conversation_id: ConversationId,
+        title: &str,
+    ) -> Result<bool, AppError> {
+        let result = sqlx::query(
+            r"
+            UPDATE conversations
+            SET title = $1,
+                updated_at = now()
+            WHERE id = $2
+              AND org_id = $3
+              AND (
+                  btrim(title) = ''
+                  OR lower(btrim(title)) IN ('new conversation', 'untitled', 'new chat')
+                  OR btrim(title) IN ('新对话', '未命名对话')
+              )
+            ",
+        )
+        .bind(title)
+        .bind(conversation_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .execute(self.db.pool())
+        .await
+        .map_err(|err| {
+            AppError::Internal(format!(
+                "failed conditionally updating conversation title: {err}"
+            ))
+        })?;
+
+        Ok(result.rows_affected() > 0)
     }
 
     /// Updates only the title of a conversation scoped to `org_id`.
@@ -673,7 +747,7 @@ impl ChatRepo {
     }
 
     /// Deletes all messages strictly after `(anchor_created_at, anchor_id)` (or including the
-    /// anchor message itself when `include_target` is `true`).
+    /// anchor message itself when `include_target` is `true`) under a parent conversation row lock.
     pub(crate) async fn truncate_messages_from(
         &self,
         org_id: OrgId,
@@ -682,6 +756,27 @@ impl ChatRepo {
         anchor_id: MessageId,
         include_target: bool,
     ) -> Result<u64, AppError> {
+        let mut tx = self
+            .db
+            .pool()
+            .begin()
+            .await
+            .map_err(|err| AppError::Internal(format!("failed starting truncate tx: {err}")))?;
+        let conv_locked: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM conversations WHERE id = $1 AND org_id = $2 FOR UPDATE",
+        )
+        .bind(conversation_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| {
+            AppError::Internal(format!("failed locking conversation for truncate: {err}"))
+        })?;
+        if conv_locked.is_none() {
+            return Err(AppError::NotFound(format!(
+                "conversation '{conversation_id}' not found"
+            )));
+        }
         let sql = if include_target {
             "DELETE FROM messages WHERE conversation_id = $1 AND org_id = $2 AND (created_at, id) >= ($3, $4)"
         } else {
@@ -692,9 +787,12 @@ impl ChatRepo {
             .bind(org_id.as_uuid())
             .bind(anchor_created_at)
             .bind(anchor_id.as_uuid())
-            .execute(self.db.pool())
+            .execute(&mut *tx)
             .await
             .map_err(|err| AppError::Internal(format!("failed truncating messages: {err}")))?;
+        tx.commit()
+            .await
+            .map_err(|err| AppError::Internal(format!("failed committing truncate tx: {err}")))?;
         Ok(res.rows_affected())
     }
 }

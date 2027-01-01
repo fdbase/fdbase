@@ -95,13 +95,16 @@ pub struct CreateDocumentRequest {
 }
 
 /// Request payload to update a document's title, folder placement, or markdown body.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct UpdateDocumentRequest {
     pub title: Option<String>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     #[schema(value_type = Option<FolderId>, nullable = true)]
     pub folder_id: Option<Option<FolderId>>,
     pub content_md: Option<String>,
+    /// Optional optimistic concurrency check; returns `409 Conflict` if mismatched.
+    #[serde(default)]
+    pub expected_version: Option<i32>,
 }
 
 /// Full-text search hit returned by PG17 `tsvector` search.

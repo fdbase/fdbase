@@ -75,17 +75,27 @@ export interface AgentThreadOpsContext {
   terminalCwd: Signal<string>;
   threadError: Signal<string | null>;
   loadingThreads: Signal<boolean>;
+  loadingOlderMessages?: Signal<boolean>;
+  hasMoreMessages?: Signal<boolean>;
   supportedEffortLevels: Accessor<ReasoningEffortLevel[]>;
   localTranscripts: Map<string, ChatMessage[]>;
   flushAndDisposeCoalescer: () => void;
   drainNextQueuedMessage: () => void;
   onModelSwitched: (label: string) => void;
+  onSelectConversation?: (id: string) => Promise<void>;
 }
+
+const MESSAGES_PAGE_LIMIT = 50;
 
 export function createAgentThreadOps(ctx: AgentThreadOpsContext) {
   let engineTouched = false;
-  const pendingDeleteTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const pendingDeleteTimers = new Map<
+    string,
+    { timer: ReturnType<typeof setTimeout>; commit: () => void }
+  >();
   const scrollPositions = new Map<string, SavedScrollPosition>();
+  const callSelectConversation = (id: string) =>
+    ctx.onSelectConversation ? ctx.onSelectConversation(id) : selectConversation(id);
 
   const saveScrollPosition = (convId: string, pos: SavedScrollPosition) => {
     if (!convId) return;
@@ -102,27 +112,6 @@ export function createAgentThreadOps(ctx: AgentThreadOpsContext) {
   const getScrollPosition = (convId: string): SavedScrollPosition | null => {
     if (!convId) return null;
     return scrollPositions.get(convId) ?? null;
-  };
-
-  const loadGatewayModels = async () => {
-    try {
-      const res = await apiClient.listGatewayModels();
-      const list = res.models ?? [];
-      batch(() => {
-        ctx.gatewayModels.set(list);
-        if (list.length > 0) {
-          const curId = ctx.selectedModelId();
-          const current = curId ? list.find((m) => m.id === curId) : null;
-          const nextModel = current ?? resolveDefaultGatewayModel(list);
-          if (nextModel) {
-            ctx.selectedModelId.set(nextModel.id);
-            ctx.reasoningEffort.set(syncEffortForModel(nextModel, ctx.reasoningEffort()));
-          }
-        }
-      });
-    } catch {
-      // keep existing catalog if unavailable
-    }
   };
 
   const selectGatewayModel = (model: GatewayModelItem) => {
@@ -242,7 +231,35 @@ export function createAgentThreadOps(ctx: AgentThreadOpsContext) {
       ctx.localTranscripts.set(id, persistedLocal);
     }
     if (ctx.activeConversationId() !== id) return;
+    ctx.hasMoreMessages?.set(serverRes.messages.length >= MESSAGES_PAGE_LIMIT);
     ctx.messages.set(mergeConversationMessages(serverRes.messages, persistedLocal));
+  };
+
+  const loadOlderMessages = async (): Promise<boolean> => {
+    const convId = ctx.activeConversationId();
+    if (!convId || ctx.loadingOlderMessages?.() || ctx.hasMoreMessages?.() === false) return false;
+    const current = ctx.messages();
+    const oldest = current.find((m) => Boolean(m.created_at));
+    if (!oldest?.created_at) return false;
+    ctx.loadingOlderMessages?.set(true);
+    try {
+      const res = await apiClient.listMessages(convId, {
+        limit: MESSAGES_PAGE_LIMIT,
+        before: oldest.created_at,
+      });
+      if (ctx.activeConversationId() !== convId) return false;
+      const fetched = res.messages ?? [];
+      ctx.hasMoreMessages?.set(fetched.length >= MESSAGES_PAGE_LIMIT);
+      if (fetched.length === 0) return false;
+      const merged = mergeConversationMessages(fetched, ctx.messages());
+      ctx.localTranscripts.set(convId, merged);
+      ctx.messages.set(merged);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      ctx.loadingOlderMessages?.set(false);
+    }
   };
 
   const switchAdjacentConversation = async (direction: "prev" | "next") => {
@@ -250,14 +267,14 @@ export function createAgentThreadOps(ctx: AgentThreadOpsContext) {
     if (list.length <= 1) return;
     const curIdx = list.findIndex((c) => c.id === ctx.activeConversationId());
     if (curIdx < 0) {
-      await selectConversation(list[0].id);
+      await callSelectConversation(list[0].id);
       return;
     }
     const nextIdx =
       direction === "prev"
         ? (curIdx - 1 + list.length) % list.length
         : (curIdx + 1) % list.length;
-    await selectConversation(list[nextIdx].id);
+    await callSelectConversation(list[nextIdx].id);
   };
 
   const loadThreads = async () => {
@@ -325,9 +342,9 @@ export function createAgentThreadOps(ctx: AgentThreadOpsContext) {
             : convRes.conversations[0]?.id ?? "";
 
       if (targetId && targetId !== ctx.activeConversationId()) {
-        await selectConversation(targetId);
+        await callSelectConversation(targetId);
       } else if (targetId && ctx.messages().length === 0) {
-        await selectConversation(targetId);
+        await callSelectConversation(targetId);
       }
     } finally {
       ctx.loadingThreads.set(false);
@@ -372,8 +389,13 @@ export function createAgentThreadOps(ctx: AgentThreadOpsContext) {
       ctx.conversations.update((list) =>
         list.map((c) => (c.id === id ? { ...c, ...updated } : c)),
       );
-    } catch {
-      if (prev.length === 0) ctx.conversations.set(prev);
+    } catch (err) {
+      ctx.conversations.set(prev);
+      pushToast({
+        title: t("agent.err.execFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
     }
   };
 
@@ -406,21 +428,22 @@ export function createAgentThreadOps(ctx: AgentThreadOpsContext) {
       }
     });
 
-    const existingTimer = pendingDeleteTimers.get(id);
-    if (existingTimer) clearTimeout(existingTimer);
+    const existing = pendingDeleteTimers.get(id);
+    if (existing) clearTimeout(existing.timer);
 
-    const timer = setTimeout(() => {
+    const commitDelete = () => {
       pendingDeleteTimers.delete(id);
       ctx.localTranscripts.delete(id);
       clearPersistedTranscript(id);
       void apiClient.deleteConversation(id).catch(() => undefined);
-    }, 5500);
-    pendingDeleteTimers.set(id, timer);
+    };
+    const timer = setTimeout(commitDelete, 5500);
+    pendingDeleteTimers.set(id, { timer, commit: commitDelete });
 
     toastUndo(t("pages.deletedToast", { title: target.title }), () => {
       const pending = pendingDeleteTimers.get(id);
       if (pending) {
-        clearTimeout(pending);
+        clearTimeout(pending.timer);
         pendingDeleteTimers.delete(id);
       }
       animateAgentLayout(160);
@@ -432,7 +455,7 @@ export function createAgentThreadOps(ctx: AgentThreadOpsContext) {
     });
 
     if (ctx.activeConversationId() && ctx.activeConversationId() !== prevActive) {
-      void selectConversation(ctx.activeConversationId());
+      void callSelectConversation(ctx.activeConversationId());
     }
   };
 
@@ -458,20 +481,21 @@ export function createAgentThreadOps(ctx: AgentThreadOpsContext) {
     });
 
     const batchKey = `batch-${Date.now()}`;
-    const timer = setTimeout(() => {
+    const commitBatch = () => {
       pendingDeleteTimers.delete(batchKey);
       for (const id of deletableIds) {
         ctx.localTranscripts.delete(id);
         clearPersistedTranscript(id);
         void apiClient.deleteConversation(id).catch(() => undefined);
       }
-    }, 6000);
-    pendingDeleteTimers.set(batchKey, timer);
+    };
+    const timer = setTimeout(commitBatch, 6000);
+    pendingDeleteTimers.set(batchKey, { timer, commit: commitBatch });
 
     toastUndo(t("agent.threads.selectedCount", { count: deletableIds.length }), () => {
       const pending = pendingDeleteTimers.get(batchKey);
       if (pending) {
-        clearTimeout(pending);
+        clearTimeout(pending.timer);
         pendingDeleteTimers.delete(batchKey);
       }
       animateAgentLayout(160);
@@ -481,6 +505,10 @@ export function createAgentThreadOps(ctx: AgentThreadOpsContext) {
         ctx.messages.set(prevMessages);
       });
     });
+
+    if (ctx.activeConversationId() && ctx.activeConversationId() !== prevActive) {
+      void callSelectConversation(ctx.activeConversationId());
+    }
 
     return { deleted: deletableIds.length, skippedRunning };
   };
@@ -518,17 +546,22 @@ export function createAgentThreadOps(ctx: AgentThreadOpsContext) {
     pushToast({ title: t("agent.context.compactedDivider"), severity: "success" });
   };
 
-  const dispose = () => {
-    for (const timer of pendingDeleteTimers.values()) {
-      clearTimeout(timer);
-    }
+  const flushPendingDeletes = () => {
+    const entries = Array.from(pendingDeleteTimers.values());
     pendingDeleteTimers.clear();
+    for (const entry of entries) {
+      clearTimeout(entry.timer);
+      entry.commit();
+    }
+  };
+
+  const dispose = () => {
+    flushPendingDeletes();
   };
 
   return {
     saveScrollPosition,
     getScrollPosition,
-    loadGatewayModels,
     selectGatewayModel,
     selectEngine,
     cycleReasoningEffort,
@@ -540,6 +573,8 @@ export function createAgentThreadOps(ctx: AgentThreadOpsContext) {
     promoteQueuedMessage,
     toggleQueuePaused,
     selectConversation,
+    loadOlderMessages,
+    flushPendingDeletes,
     switchAdjacentConversation,
     loadThreads,
     createNewThread,

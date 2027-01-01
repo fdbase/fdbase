@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::bridge::ChatHistoryMessage;
 use crate::domain::{HISTORY_CONTEXT_LIMIT, make_preview};
-use crate::p02::CompactionRecord;
+use crate::p02::{CompactionRecord, escape_like_pattern};
 use crate::service::{DEFAULT_HISTORY_TOKEN_BUDGET, compact_history_with_report};
 
 /// Wider bounded fetch window (200 messages) fed into `plan_compaction` instead of naive
@@ -58,6 +58,7 @@ impl ChatRepo {
         search_filter: Option<&str>,
     ) -> Result<Vec<ConversationSummary>, AppError> {
         let is_org_admin = matches!(principal.role, Role::Owner | Role::Admin);
+        let like_pattern = search_filter.map(|q| format!("%{}%", escape_like_pattern(q)));
 
         let rows = sqlx::query(
             r"
@@ -106,9 +107,9 @@ impl ChatRepo {
               )
               AND (
                   $3::TEXT IS NULL
-                  OR c.title ILIKE '%' || $3 || '%'
-                  OR c.last_message_preview ILIKE '%' || $3 || '%'
-                  OR c.agent_name ILIKE '%' || $3 || '%'
+                  OR c.title ILIKE $3 ESCAPE '\'
+                  OR c.last_message_preview ILIKE $3 ESCAPE '\'
+                  OR c.agent_name ILIKE $3 ESCAPE '\'
               )
             ORDER BY COALESCE(c.last_message_at, c.created_at) DESC, c.created_at DESC
             LIMIT 500
@@ -116,7 +117,7 @@ impl ChatRepo {
         )
         .bind(principal.org_id.as_uuid())
         .bind(space_id.map(|id| id.as_uuid()))
-        .bind(search_filter)
+        .bind(like_pattern.as_deref())
         .bind(is_org_admin)
         .bind(principal.user_id.as_uuid())
         .fetch_all(self.db.pool())
@@ -331,8 +332,10 @@ impl ChatRepo {
             LEFT JOIN messages r
               ON r.id = m.reply_to_id
              AND r.conversation_id = m.conversation_id
+             AND r.rewound_at IS NULL
             WHERE m.conversation_id = $1
               AND m.org_id = $2
+              AND m.rewound_at IS NULL
               AND ($3::TIMESTAMPTZ IS NULL OR m.created_at < $3)
             ORDER BY m.created_at DESC, m.id DESC
             LIMIT $4
@@ -398,7 +401,7 @@ impl ChatRepo {
         Ok(())
     }
 
-    /// Verifies that `message_id` belongs to `(org_id, conversation_id)`.
+    /// Verifies that `message_id` belongs to `(org_id, conversation_id)` and is not rewound.
     pub(crate) async fn ensure_message_in_conversation(
         &self,
         org_id: OrgId,
@@ -406,7 +409,7 @@ impl ChatRepo {
         message_id: MessageId,
     ) -> Result<(), AppError> {
         let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM messages WHERE id = $1 AND conversation_id = $2 AND org_id = $3)",
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE id = $1 AND conversation_id = $2 AND org_id = $3 AND rewound_at IS NULL)",
         )
         .bind(message_id.as_uuid())
         .bind(conversation_id.as_uuid())
@@ -421,6 +424,43 @@ impl ChatRepo {
             )));
         }
         Ok(())
+    }
+
+    /// Fetches a single active (non-rewound) message within `(org_id, conversation_id)`.
+    pub(crate) async fn get_message_in_conversation(
+        &self,
+        org_id: OrgId,
+        conversation_id: ConversationId,
+        message_id: MessageId,
+    ) -> Result<MessageView, AppError> {
+        let row = sqlx::query(
+            r"
+            SELECT
+                id, conversation_id, org_id, space_id, role, author_user_id, author_name,
+                content, reply_to_id, approval_id, status, metadata_json, created_at,
+                NULL::TEXT AS reply_author_name,
+                NULL::TEXT AS reply_role,
+                NULL::TEXT AS reply_content
+            FROM messages
+            WHERE id = $1
+              AND conversation_id = $2
+              AND org_id = $3
+              AND rewound_at IS NULL
+            ",
+        )
+        .bind(message_id.as_uuid())
+        .bind(conversation_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .fetch_optional(self.db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed fetching message: {err}")))?;
+
+        match row {
+            Some(r) => row_to_message_view(&r),
+            None => Err(AppError::NotFound(format!(
+                "message '{message_id}' not found in conversation '{conversation_id}'"
+            ))),
+        }
     }
 
     /// Inserts a new message row into `messages`.
@@ -599,6 +639,7 @@ impl ChatRepo {
             FROM messages
             WHERE conversation_id = $1
               AND org_id = $2
+              AND rewound_at IS NULL
               AND ($3::UUID IS NULL OR id <> $3)
               AND status IN ('completed', 'cancelled')
               AND content <> ''
@@ -645,7 +686,7 @@ impl ChatRepo {
                 NULL::TEXT AS reply_role,
                 NULL::TEXT AS reply_content
             FROM messages
-            WHERE conversation_id = $1 AND org_id = $2 AND role = 'user'
+            WHERE conversation_id = $1 AND org_id = $2 AND role = 'user' AND rewound_at IS NULL
             ORDER BY created_at DESC, id DESC
             LIMIT 1
             ",
@@ -675,7 +716,7 @@ impl ChatRepo {
                 NULL::TEXT AS reply_role,
                 NULL::TEXT AS reply_content
             FROM messages
-            WHERE conversation_id = $1 AND org_id = $2
+            WHERE conversation_id = $1 AND org_id = $2 AND rewound_at IS NULL
             ORDER BY created_at DESC, id DESC
             LIMIT 1
             ",

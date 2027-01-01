@@ -9,6 +9,7 @@
  * - Running threads are protected from accidental deletion.
  */
 import {
+  cleanup,
   Clipboard,
   computed,
   effect,
@@ -54,9 +55,7 @@ type ThreadFilter = "all" | "pinned" | "running";
 export function formatThreadRelativeTime(iso?: string | null, nowMs = Date.now()): string {
   if (!iso) return "";
   const parsed = Date.parse(iso);
-  if (!Number.isFinite(parsed)) {
-    return iso.slice(11, 16) || "";
-  }
+  if (!Number.isFinite(parsed)) return iso.slice(11, 16) || "";
   const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1000));
   if (diffSec < 60) return "<1m";
   const mins = Math.floor(diffSec / 60);
@@ -66,9 +65,7 @@ export function formatThreadRelativeTime(iso?: string | null, nowMs = Date.now()
   const days = Math.floor(hrs / 24);
   if (days < 30) return `${days}d`;
   const d = new Date(parsed);
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  return `${mm}-${dd}`;
+  return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
 function groupHeaderLabel(bucket: ThreadTimeBucket): string {
@@ -94,6 +91,11 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
   const lastClickedId = signal<string | null>(null);
   const confirmBatchDeleteOpen = signal(false);
   let searchReqSeq = 0;
+  let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearSearchDebounce = () => {
+    if (searchDebounceTimer !== null) { clearTimeout(searchDebounceTimer); searchDebounceTimer = null; }
+  };
+  cleanup(clearSearchDebounce);
 
   const pinnedSet = computed(() => new Set(props.store.pinnedConversationIds()));
   const runningSet = computed(() => new Set(props.store.runningConversationIds()));
@@ -133,37 +135,24 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
   const runSearch = async (rawQuery: string) => {
     const trimmed = rawQuery.trim();
     const reqId = ++searchReqSeq;
-    if (!trimmed) {
-      searchHits.set([]);
-      searchLoading.set(false);
-      return;
-    }
+    if (!trimmed) { searchHits.set([]); searchLoading.set(false); return; }
     searchLoading.set(true);
     try {
       const hits = await props.store.searchThreadsAndMessages(trimmed);
-      if (reqId === searchReqSeq) {
-        searchHits.set(hits);
-      }
+      if (reqId === searchReqSeq) searchHits.set(hits);
     } catch {
-      if (reqId === searchReqSeq) {
-        searchHits.set([]);
-      }
+      if (reqId === searchReqSeq) searchHits.set([]);
     } finally {
-      if (reqId === searchReqSeq) {
-        searchLoading.set(false);
-      }
+      if (reqId === searchReqSeq) searchLoading.set(false);
     }
   };
 
   const closeSearch = () => {
     if (!searchOpen()) return;
     animateAgentLayout(160);
+    clearSearchDebounce();
     searchReqSeq += 1;
-    searchOpen.set(false);
-    searchQuery.set("");
-    committedQuery.set("");
-    searchHits.set([]);
-    searchLoading.set(false);
+    searchOpen.set(false); searchQuery.set(""); committedQuery.set(""); searchHits.set([]); searchLoading.set(false);
   };
 
   const commitRename = async () => {
@@ -340,7 +329,9 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
             onChange={(val) => searchQuery.set(val)}
             onCommittedChange={(val) => {
               committedQuery.set(val);
-              void runSearch(val);
+              clearSearchDebounce();
+              if (!val.trim()) { void runSearch(""); return; }
+              searchDebounceTimer = setTimeout(() => { searchDebounceTimer = null; void runSearch(val); }, 180);
             }}
           />
           <View class="flex-row items-center gap-1">

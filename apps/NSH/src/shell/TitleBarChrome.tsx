@@ -54,6 +54,7 @@ const ROUTE_TITLE_KEYS: Record<WorkbenchRoute, MessageKey> = {
   bots: "nav.bots",
   calendar: "nav.calendar",
   meetings: "nav.meetings",
+  workflows: "nav.workflows",
   approvals: "nav.approvals",
   plugins: "nav.plugins",
   settings: "nav.settings",

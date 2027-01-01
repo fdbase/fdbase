@@ -199,9 +199,10 @@ export function DiffPatchCollapsible(props: {
   nodeSlug?: string | null;
   harness?: string | null;
   summary?: string | null;
+  defaultExpanded?: boolean;
   testID?: string;
 }): JSX.Element {
-  const expanded = signal(false);
+  const expanded = signal(Boolean(props.defaultExpanded));
   const layoutMode = signal<"unified" | "split">("unified");
   const copiedPath = signal<string | null>(null);
 

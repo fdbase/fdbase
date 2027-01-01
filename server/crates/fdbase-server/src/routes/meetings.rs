@@ -16,12 +16,15 @@ use serde::Deserialize;
 use serde_json::json;
 use utoipa::{IntoParams, ToSchema};
 
+use std::sync::Arc;
+
 use crate::auth::AuthPrincipal;
 use crate::error::ApiResult;
 use crate::routes::meetings_v2::{
     build_content_disposition, parse_byte_range, sync_meeting_to_memory,
 };
 use crate::state::AppState;
+use crate::workflow_scheduler::fire_workflow_event_triggers_async;
 
 /// Query parameters for `GET /api/v1/meetings`.
 #[derive(Debug, Default, Deserialize, IntoParams)]
@@ -235,7 +238,6 @@ pub async fn update_meeting(
         .meetings
         .update_meeting(&principal, id, req)
         .await?;
-
     let target_id = id.to_string();
     let _ = services
         .core
@@ -257,7 +259,7 @@ pub async fn update_meeting(
         )
         .await;
 
-    // Best-effort async MemoryHub sync when transitioning into `completed` for the first time
+    // Best-effort async MemoryHub sync & workflow event dispatch when transitioning into `completed`
     if existing.meeting.status != MeetingStatus::Completed
         && updated.meeting.status == MeetingStatus::Completed
     {
@@ -271,8 +273,18 @@ pub async fn update_meeting(
                 _ = sync_meeting_to_memory(&memory, &bg_principal, &bg_detail, &[]) => {}
             }
         });
+        fire_workflow_event_triggers_async(
+            Arc::clone(services),
+            principal,
+            updated.meeting.space_id,
+            "meetings.completed",
+            json!({
+                "meeting_id": updated.meeting.id,
+                "title": updated.meeting.title,
+                "summary_md": updated.meeting.summary_md,
+            }),
+        );
     }
-
     Ok(Json(updated))
 }
 

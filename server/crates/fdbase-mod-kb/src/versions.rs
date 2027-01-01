@@ -1,8 +1,8 @@
 //! KB page version history snapshots (W18): automatic deduplicated snapshotting on meaningful
 //! edits, newest-first listing, full snapshot retrieval, and reversible restore.
 //!
-//! Backed by an idempotent PostgreSQL 17 `kb_page_versions` table initialized lazily via
-//! `CREATE TABLE IF NOT EXISTS` so no existing SQL migration files need modification.
+//! Backed by PostgreSQL 17 `kb_page_versions` (created by migration `0044_kb_page_versions.sql`,
+//! with an idempotent `CREATE TABLE IF NOT EXISTS` safety guard for isolated unit harnesses).
 
 use chrono::{DateTime, Utc};
 use fdbase_platform::db::DbPool;

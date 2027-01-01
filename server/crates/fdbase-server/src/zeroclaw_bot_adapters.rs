@@ -224,7 +224,12 @@ impl AgentModelProvider for GatewayBotModelProvider {
                     completion_tokens,
                     total_tokens: prompt_tokens.saturating_add(completion_tokens),
                     latency_ms,
-                    model: model_override.unwrap_or_else(|| "default".to_string()),
+                    model: if turn.model.trim().is_empty() {
+                        model_override.unwrap_or_else(|| "default".to_string())
+                    } else {
+                        turn.model
+                    },
+                    context_window: turn.context_window,
                 },
                 finish_reason: turn.finish_reason,
             })

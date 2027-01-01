@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use fdbase_core::CoreServices;
-use fdbase_core::gateway::{ChatMessage, StreamDelta};
+use fdbase_core::gateway::StreamDelta;
 use fdbase_core::prompt::PromptNonce;
 use fdbase_ext::{MemoryHub, SkillStore, ToolAccessLevel, ToolRegistry, ToolScopeCeiling};
 use fdbase_mod_chat::{
@@ -294,42 +294,42 @@ impl ChatLlmBridge for CoreChatBridge {
             let strategy_ref = strategy_skill
                 .as_ref()
                 .map(|(slug, md)| (slug.as_str(), md.as_str()));
-            let messages: Vec<ChatMessage> = assemble_gateway_turn_messages(
+            let gateway_messages = assemble_gateway_turn_messages(
                 &nonce,
                 space_id,
                 strategy_ref,
                 Some(frozen_opening.as_str()),
                 warm_patch.as_deref(),
                 turn_messages,
-            )
-            .into_iter()
-            .map(|msg| ChatMessage {
-                role: msg.role,
-                content: msg.content,
-            })
-            .collect();
+            );
 
-            let usage = core
+            let turn = core
                 .gateway
-                .stream_chat(
+                .stream_chat_with_tools(
                     principal,
                     Some(space_id),
                     provider_id,
                     model_override,
-                    &messages,
+                    &gateway_messages,
+                    &[],
                     cancel,
                     delta_tx,
                 )
                 .await?;
 
+            let resolved_model = if turn.model.trim().is_empty() {
+                effective_model
+            } else {
+                turn.model
+            };
             Ok(StreamUsage {
-                prompt_tokens: usage.prompt_tokens,
-                completion_tokens: usage.completion_tokens,
-                latency_ms: usage.latency_ms,
-                model: effective_model,
-                context_window: fdbase_core::gateway::context_window_for_model(
-                    model_override.unwrap_or_default(),
-                ),
+                prompt_tokens: turn.usage.prompt_tokens,
+                completion_tokens: turn.usage.completion_tokens,
+                latency_ms: turn.usage.latency_ms,
+                context_window: turn
+                    .context_window
+                    .or_else(|| fdbase_core::gateway::context_window_for_model(&resolved_model)),
+                model: resolved_model,
             })
         })
     }
@@ -482,6 +482,11 @@ impl ChatLlmBridge for CoreChatBridge {
                 .await?;
             let _ = forwarder.await;
 
+            let resolved_model = if turn.model.trim().is_empty() {
+                effective_model
+            } else {
+                turn.model
+            };
             Ok(LlmTurnOutput {
                 content: turn.content,
                 thinking: turn.thinking,
@@ -498,8 +503,10 @@ impl ChatLlmBridge for CoreChatBridge {
                     prompt_tokens: turn.usage.prompt_tokens,
                     completion_tokens: turn.usage.completion_tokens,
                     latency_ms: turn.usage.latency_ms,
-                    model: effective_model,
-                    context_window: turn.context_window,
+                    context_window: turn.context_window.or_else(|| {
+                        fdbase_core::gateway::context_window_for_model(&resolved_model)
+                    }),
+                    model: resolved_model,
                 },
                 finish_reason: turn.finish_reason,
             })

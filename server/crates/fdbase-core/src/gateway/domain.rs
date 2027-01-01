@@ -130,6 +130,8 @@ pub struct StreamTurnOutput {
     pub tool_calls: Vec<ToolCallRequest>,
     pub usage: CompletionUsage,
     pub finish_reason: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
     #[serde(default)]
     pub context_window: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

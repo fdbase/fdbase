@@ -31,6 +31,10 @@ pub const MAX_WORKSPACE_REF_EXCERPT_CHARS: usize = 6_000;
 /// Maximum characters for an auto-generated conversation title.
 pub const MAX_AUTO_TITLE_CHARS: usize = 48;
 
+/// Maximum characters of extracted text/excerpt retained inside `messages.metadata_json`
+/// so regenerate can restore rich context without bloating PG17 JSONB rows.
+pub const MAX_METADATA_EXCERPT_CHARS: usize = 2_000;
+
 /// Maximum number of attachments allowed on a single chat message.
 pub const MAX_ATTACHMENTS_PER_MESSAGE: usize = 16;
 
@@ -232,9 +236,10 @@ pub struct ParsedWorkspaceRef {
     pub canonical_uri: String,
 }
 
-/// Parses a workspace reference URI in either:
+/// Parses a workspace reference URI in any of:
 /// - `fdb://page/<uuid>`, `fdb://table/<uuid>`, `fdb://file/<uuid>`
 /// - `fdb://<space_uuid>/page/<uuid>`, `fdb://<space_uuid>/table/<uuid>`, `fdb://<space_uuid>/file/<uuid>`
+/// - Legacy 4-segment `fdb://<space_uuid>/kb/doc/<uuid>` (mapped to `WorkspaceRefKind::Page`)
 ///
 /// Rejects non-`fdb://` schemes, path traversal, unknown resource kinds, and invalid UUIDs.
 pub fn parse_workspace_ref_uri(raw: &str) -> Result<ParsedWorkspaceRef, AppError> {
@@ -257,6 +262,16 @@ pub fn parse_workspace_ref_uri(raw: &str) -> Result<ParsedWorkspaceRef, AppError
                 AppError::BadRequest(format!("invalid space UUID in workspace_ref '{trimmed}'"))
             })?;
             (Some(SpaceId::from_uuid(space_uuid)), *kind, *id)
+        }
+        [space_raw, module_raw, subkind_raw, id]
+            if module_raw.eq_ignore_ascii_case("kb")
+                && (subkind_raw.eq_ignore_ascii_case("doc")
+                    || subkind_raw.eq_ignore_ascii_case("page")) =>
+        {
+            let space_uuid = Uuid::parse_str(space_raw).map_err(|_| {
+                AppError::BadRequest(format!("invalid space UUID in workspace_ref '{trimmed}'"))
+            })?;
+            (Some(SpaceId::from_uuid(space_uuid)), "page", *id)
         }
         _ => {
             return Err(AppError::BadRequest(format!(
@@ -365,43 +380,142 @@ pub fn build_workspace_refs_system_context(refs: &[WorkspaceRefContext]) -> Stri
     out
 }
 
-/// Serializes compact attachment metadata (excluding large extracted text bodies) for
-/// `messages.metadata_json.attachments`.
+/// Serializes compact attachment metadata (with bounded extracted text excerpt for regeneration)
+/// for `messages.metadata_json.attachments`.
 #[must_use]
 pub fn attachments_metadata_json(attachments: &[ChatAttachment]) -> Value {
     let items: Vec<Value> = attachments
         .iter()
         .map(|att| {
-            json!({
+            let excerpt = att
+                .extracted_text
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| truncate_utf8(s, MAX_METADATA_EXCERPT_CHARS));
+            let mut obj = json!({
                 "id": att.id,
                 "name": att.name,
                 "mime_type": att.mime_type,
                 "kind": att.effective_kind(),
                 "size_bytes": att.size_bytes,
                 "blob_key": att.blob_key,
-                "has_extracted_text": att.extracted_text.as_ref().is_some_and(|s| !s.trim().is_empty()),
-            })
+                "has_extracted_text": excerpt.is_some(),
+            });
+            if let Some(text) = excerpt
+                && let Some(map) = obj.as_object_mut()
+            {
+                map.insert("extracted_text".to_string(), json!(text));
+            }
+            obj
         })
         .collect();
     Value::Array(items)
 }
 
-/// Serializes compact `@` workspace reference metadata for `messages.metadata_json.workspace_refs`.
+/// Serializes compact `@` workspace reference metadata (with bounded content excerpt for
+/// regeneration) for `messages.metadata_json.workspace_refs`.
 #[must_use]
 pub fn workspace_refs_metadata_json(refs: &[WorkspaceRefContext]) -> Value {
     let items: Vec<Value> = refs
         .iter()
         .map(|r| {
-            json!({
+            let trimmed_excerpt = r.content_excerpt.trim();
+            let mut obj = json!({
                 "uri": r.uri,
                 "kind": r.kind,
                 "resource_id": r.resource_id,
                 "space_id": r.space_id,
                 "title": r.title,
-            })
+            });
+            if !trimmed_excerpt.is_empty()
+                && let Some(map) = obj.as_object_mut()
+            {
+                map.insert(
+                    "content_excerpt".to_string(),
+                    json!(truncate_utf8(trimmed_excerpt, MAX_METADATA_EXCERPT_CHARS)),
+                );
+            }
+            obj
         })
         .collect();
     Value::Array(items)
+}
+
+/// Restores `citations`, `attachments`, and `workspace_refs` from an anchored user message's
+/// `metadata_json`, strictly scoped to `expected_space_id`, so regenerate turns preserve context.
+#[must_use]
+pub fn restore_rich_context_from_metadata(
+    metadata: &Value,
+    expected_space_id: SpaceId,
+) -> (Vec<crate::bridge::ChatCitationContext>, RichMessageContext) {
+    let citations: Vec<crate::bridge::ChatCitationContext> = metadata
+        .get("citations")
+        .and_then(|v| {
+            serde_json::from_value::<Vec<fdbase_proto::dto::kb::DocumentCitation>>(v.clone()).ok()
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|c| c.space_id == expected_space_id)
+        .map(|citation| {
+            let prompt_content = citation.excerpt.clone();
+            crate::bridge::ChatCitationContext {
+                citation,
+                prompt_content,
+            }
+        })
+        .collect();
+
+    let raw_attachments: Vec<ChatAttachment> = metadata
+        .get("attachments")
+        .and_then(|v| serde_json::from_value::<Vec<ChatAttachment>>(v.clone()).ok())
+        .unwrap_or_default();
+    let attachments = validate_and_normalize_attachments(raw_attachments).unwrap_or_default();
+
+    let workspace_refs: Vec<WorkspaceRefContext> = metadata
+        .get("workspace_refs")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let uri = item.get("uri")?.as_str()?.to_string();
+                    let kind: WorkspaceRefKind =
+                        serde_json::from_value(item.get("kind")?.clone()).ok()?;
+                    let resource_id = item.get("resource_id")?.as_str()?.to_string();
+                    let space_id: SpaceId =
+                        serde_json::from_value(item.get("space_id")?.clone()).ok()?;
+                    if space_id != expected_space_id {
+                        return None;
+                    }
+                    let title = item.get("title")?.as_str()?.to_string();
+                    let content_excerpt = item
+                        .get("content_excerpt")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("Referenced workspace resource: {title}"));
+                    let metadata_val = item.get("metadata").cloned().unwrap_or(Value::Null);
+                    Some(WorkspaceRefContext {
+                        uri,
+                        kind,
+                        resource_id,
+                        space_id,
+                        title,
+                        content_excerpt,
+                        metadata: metadata_val,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let rich = RichMessageContext {
+        citations: Vec::new(),
+        attachments,
+        workspace_refs,
+    };
+    (citations, rich)
 }
 
 /// Structured context-compaction event & persisted summary record for visual divider rendering.
@@ -711,11 +825,96 @@ mod tests {
         let file = parse_workspace_ref_uri(&format!("fdb://file/{doc_id}"))?;
         assert_eq!(file.kind, WorkspaceRefKind::File);
 
+        let legacy_kb_doc = parse_workspace_ref_uri(&format!("fdb://{space_id}/kb/doc/{doc_id}"))?;
+        assert_eq!(legacy_kb_doc.kind, WorkspaceRefKind::Page);
+        assert_eq!(legacy_kb_doc.resource_id, doc_id);
+        assert_eq!(legacy_kb_doc.embedded_space_id, Some(space_id));
+        assert_eq!(legacy_kb_doc.canonical_uri, format!("fdb://page/{doc_id}"));
+
+        let legacy_kb_page =
+            parse_workspace_ref_uri(&format!("fdb://{space_id}/KB/PAGE/{doc_id}"))?;
+        assert_eq!(legacy_kb_page.kind, WorkspaceRefKind::Page);
+        assert_eq!(legacy_kb_page.embedded_space_id, Some(space_id));
+
+        assert!(parse_workspace_ref_uri(&format!("fdb://{space_id}/other/doc/{doc_id}")).is_err());
         assert!(parse_workspace_ref_uri("https://example.com/page/123").is_err());
         assert!(parse_workspace_ref_uri("fdb://page/../etc/passwd").is_err());
         assert!(parse_workspace_ref_uri("fdb://unknown/not-a-uuid").is_err());
         assert!(parse_workspace_ref_uri(&format!("fdb://secret/{doc_id}")).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn restore_rich_context_from_metadata_recovers_citations_attachments_and_refs_within_space() {
+        let space_a = SpaceId::new();
+        let space_b = SpaceId::new();
+        let doc_a = fdbase_proto::DocumentId::new();
+        let doc_b = fdbase_proto::DocumentId::new();
+
+        let attachments = vec![ChatAttachment {
+            id: Some("att-1".to_string()),
+            name: "design.md".to_string(),
+            mime_type: "text/markdown".to_string(),
+            kind: Some(ChatAttachmentKind::Document),
+            size_bytes: Some(256),
+            blob_key: None,
+            extracted_text: Some("Important design constraint".to_string()),
+        }];
+        let refs = vec![
+            WorkspaceRefContext {
+                uri: format!("fdb://page/{doc_a}"),
+                kind: WorkspaceRefKind::Page,
+                resource_id: doc_a.to_string(),
+                space_id: space_a,
+                title: "Architecture".to_string(),
+                content_excerpt: "PG17 single SSOT".to_string(),
+                metadata: json!({}),
+            },
+            WorkspaceRefContext {
+                uri: format!("fdb://page/{doc_b}"),
+                kind: WorkspaceRefKind::Page,
+                resource_id: doc_b.to_string(),
+                space_id: space_b,
+                title: "Other Space Secret".to_string(),
+                content_excerpt: "Must not leak".to_string(),
+                metadata: json!({}),
+            },
+        ];
+        let meta = json!({
+            "citations": [
+                {
+                    "document_id": doc_a,
+                    "title": "Architecture",
+                    "space_id": space_a,
+                    "excerpt": "Zero SQLite"
+                },
+                {
+                    "document_id": doc_b,
+                    "title": "Cross-Space Doc",
+                    "space_id": space_b,
+                    "excerpt": "Forbidden"
+                }
+            ],
+            "attachments": attachments_metadata_json(&attachments),
+            "workspace_refs": workspace_refs_metadata_json(&refs),
+        });
+
+        let (restored_citations, restored_rich) =
+            restore_rich_context_from_metadata(&meta, space_a);
+        assert_eq!(restored_citations.len(), 1);
+        assert_eq!(restored_citations[0].citation.document_id, doc_a);
+        assert_eq!(restored_citations[0].prompt_content, "Zero SQLite");
+        assert_eq!(restored_rich.attachments.len(), 1);
+        assert_eq!(
+            restored_rich.attachments[0].extracted_text.as_deref(),
+            Some("Important design constraint")
+        );
+        assert_eq!(restored_rich.workspace_refs.len(), 1);
+        assert_eq!(restored_rich.workspace_refs[0].space_id, space_a);
+        assert_eq!(
+            restored_rich.workspace_refs[0].content_excerpt,
+            "PG17 single SSOT"
+        );
     }
 
     #[test]

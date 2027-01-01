@@ -23,12 +23,25 @@ function jumpToAttributionUri(uri: string): void {
   const rest = clean.slice("fdb://".length);
   const [pathPart, anchor] = rest.split("#", 2);
   const segs = pathPart.split("/").filter(Boolean);
-  if (segs.length < 3) {
+  if (segs.length < 2) {
     navigate("memory", {});
     return;
   }
-  const provider = (segs[1] ?? "").toLowerCase();
-  const id = segs.slice(segs.length >= 4 ? 3 : 2).join("/");
+  const first = segs[0].toLowerCase();
+  const isTwoSegResource =
+    first === "page" ||
+    first === "pages" ||
+    first === "table" ||
+    first === "tables" ||
+    first === "file" ||
+    first === "files" ||
+    first === "conversations" ||
+    first === "agent" ||
+    first === "memory";
+  const provider = isTwoSegResource ? first : (segs[1] ?? "").toLowerCase();
+  const id = isTwoSegResource
+    ? segs.slice(1).join("/")
+    : segs.slice(segs.length >= 4 ? 3 : 2).join("/");
   if (provider === "tables" || provider === "table") {
     navigate("tables", { tableId: id, ...(anchor ? { anchor } : {}) });
   } else if (provider === "files" || provider === "file") {
@@ -101,7 +114,7 @@ export function MemoryInlineAttribution(props: MemoryInlineAttributionProps): JS
                         />
                       </If>
                       <If when={Boolean(item().topic_path)}>
-                        <Text class="text-[11px] font-mono text-ink-secondary">
+                        <Text class="text-xs font-mono text-ink-secondary">
                           {item().topic_path ?? ""}
                         </Text>
                       </If>
@@ -116,7 +129,7 @@ export function MemoryInlineAttribution(props: MemoryInlineAttributionProps): JS
                       class="px-2 py-0.5 rounded-[6px] hover:bg-tint-field shrink-0"
                       onPress={() => jumpToAttributionUri(item().source_uri!)}
                     >
-                      <Text class="text-[11px] font-mono text-cobalt">
+                      <Text class="text-xs font-mono text-cobalt">
                         {item().source_label || item().source_uri}
                       </Text>
                     </Button>

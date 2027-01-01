@@ -1269,6 +1269,10 @@ mod tests {
             depends_on: vec!["fetch_context".to_string()],
             requires_approval: true,
             config_json: json!({"target": "ontology"}),
+            when: Some(json!({"step": "check", "branch": "true"})),
+            timeout_secs: Some(60),
+            max_retries: Some(2),
+            continue_on_error: false,
         };
         let def = workflows::WorkflowDefinitionSummary {
             id: workflow_id,
@@ -1282,6 +1286,8 @@ mod tests {
             enabled: true,
             has_webhook_secret: true,
             version: 2,
+            next_run_at: None,
+            last_run_at: Some(now),
             created_by: Some(user_id),
             created_at: now,
             updated_at: now,
@@ -1291,6 +1297,20 @@ mod tests {
         assert!(def_val.get("webhook_secret").is_none());
         let decoded_def: workflows::WorkflowDefinitionSummary = serde_json::from_value(def_val)?;
         assert_eq!(def, decoded_def);
+
+        // Backward-compatibility: legacy WorkflowStepSpec JSON without v2 fields must deserialize.
+        let legacy_step: workflows::WorkflowStepSpec = serde_json::from_value(json!({
+            "step_key": "legacy",
+            "name": "Legacy Step",
+            "kind": "compute",
+            "depends_on": [],
+            "requires_approval": false,
+            "config_json": {"operation": "echo"}
+        }))?;
+        assert!(legacy_step.when.is_none());
+        assert!(legacy_step.timeout_secs.is_none());
+        assert!(legacy_step.max_retries.is_none());
+        assert!(!legacy_step.continue_on_error);
 
         let create_req = workflows::CreateWorkflowRequest {
             space_id,
@@ -1325,6 +1345,7 @@ mod tests {
             step_key: "approve_write".to_string(),
             step_name: "Approve Write Action".to_string(),
             kind: crate::WorkflowStepKind::WriteAction,
+            step_order: 1,
             status: crate::WorkflowStepStatus::WaitingApproval,
             attempt_count: 1,
             input_json: json!({"env": "prod"}),
@@ -1341,8 +1362,11 @@ mod tests {
             space_id,
             trigger_kind: crate::WorkflowTriggerKind::Manual,
             status: crate::WorkflowRunStatus::WaitingApproval,
+            workflow_version: 2,
+            idempotency_key: Some("idem-123".to_string()),
             input_json: json!({"env": "prod"}),
             output_json: json!({}),
+            checkpoint_json: json!({"completed_steps": ["fetch_context"]}),
             current_step_key: Some("approve_write".to_string()),
             waiting_approval_id: Some(approval_id),
             error_message: None,
@@ -1360,7 +1384,19 @@ mod tests {
 
         let trigger_req = workflows::TriggerWorkflowRequest {
             input_json: Some(json!({"env": "staging"})),
+            idempotency_key: Some("req-001".to_string()),
         };
+        let cancel_req = workflows::CancelWorkflowRunRequest {
+            reason: Some("operator cancelled".to_string()),
+        };
+        let decoded_cancel: workflows::CancelWorkflowRunRequest =
+            serde_json::from_str(&serde_json::to_string(&cancel_req)?)?;
+        assert_eq!(cancel_req, decoded_cancel);
+
+        let retry_req = workflows::RetryWorkflowRunRequest { from_scratch: true };
+        let decoded_retry: workflows::RetryWorkflowRunRequest =
+            serde_json::from_str(&serde_json::to_string(&retry_req)?)?;
+        assert_eq!(retry_req, decoded_retry);
         let decoded_trigger: workflows::TriggerWorkflowRequest =
             serde_json::from_str(&serde_json::to_string(&trigger_req)?)?;
         assert_eq!(trigger_req, decoded_trigger);

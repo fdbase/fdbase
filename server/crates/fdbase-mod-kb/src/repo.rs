@@ -10,7 +10,36 @@ use sqlx::postgres::PgRow;
 use sqlx::{Decode, Postgres, Row, Type};
 use uuid::Uuid;
 
-use crate::domain::{DISPLAY_EXCERPT_MAX_CHARS, make_excerpt};
+use crate::domain::{DISPLAY_EXCERPT_MAX_CHARS, escape_ilike_pattern, make_excerpt};
+
+/// SQL predicate excluding documents whose `workspace_nodes` entry has been soft-archived
+/// into Trash and has no active (`archived_at IS NULL`) replacement node.
+const EXCLUDE_ARCHIVED_WORKSPACE_NODES_SQL: &str = "NOT (
+    EXISTS (
+        SELECT 1 FROM workspace_nodes wn
+        WHERE wn.org_id = kb_documents.org_id
+          AND wn.space_id = kb_documents.space_id
+          AND wn.archived_at IS NOT NULL
+          AND wn.target_uri IN (
+              'fdb://' || kb_documents.space_id::text || '/page/' || kb_documents.id::text,
+              'fdb://' || kb_documents.space_id::text || '/file/' || kb_documents.id::text,
+              'fdb://' || kb_documents.space_id::text || '/kb/doc/' || kb_documents.id::text,
+              'fdb://' || kb_documents.space_id::text || '/pages/' || kb_documents.id::text
+          )
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM workspace_nodes wn_active
+        WHERE wn_active.org_id = kb_documents.org_id
+          AND wn_active.space_id = kb_documents.space_id
+          AND wn_active.archived_at IS NULL
+          AND wn_active.target_uri IN (
+              'fdb://' || kb_documents.space_id::text || '/page/' || kb_documents.id::text,
+              'fdb://' || kb_documents.space_id::text || '/file/' || kb_documents.id::text,
+              'fdb://' || kb_documents.space_id::text || '/kb/doc/' || kb_documents.id::text,
+              'fdb://' || kb_documents.space_id::text || '/pages/' || kb_documents.id::text
+          )
+    )
+)";
 
 /// Raw search hit row returned by PostgreSQL before snippet formatting.
 #[derive(Debug, Clone)]
@@ -72,6 +101,7 @@ pub(crate) struct UpdateDocumentParams<'a> {
     pub(crate) content_md: &'a str,
     pub(crate) size_bytes: i64,
     pub(crate) updated_by: UserId,
+    pub(crate) expected_version: Option<i32>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -218,7 +248,7 @@ impl KbRepo {
         &self,
         params: ListDocumentsParams,
     ) -> Result<Vec<DocumentSummary>, AppError> {
-        let rows = sqlx::query(
+        let sql = format!(
             "SELECT id, org_id, space_id, folder_id, title, kind, mime_type, size_bytes,
                     content_md, version, created_by, updated_by, created_at, updated_at
              FROM kb_documents
@@ -229,17 +259,19 @@ impl KbRepo {
                    SELECT 1 FROM space_members sm
                    WHERE sm.space_id = kb_documents.space_id AND sm.user_id = $5
                ))
+               AND {EXCLUDE_ARCHIVED_WORKSPACE_NODES_SQL}
              ORDER BY updated_at DESC, created_at DESC
-             LIMIT 500",
-        )
-        .bind(params.org_id.as_uuid())
-        .bind(params.space_id.map(|id| id.as_uuid()))
-        .bind(params.folder_id.map(|id| id.as_uuid()))
-        .bind(params.is_org_admin)
-        .bind(params.user_id.as_uuid())
-        .fetch_all(self.db.pool())
-        .await
-        .map_err(|err| AppError::Internal(format!("failed listing kb documents: {err}")))?;
+             LIMIT 500"
+        );
+        let rows = sqlx::query(&sql)
+            .bind(params.org_id.as_uuid())
+            .bind(params.space_id.map(|id| id.as_uuid()))
+            .bind(params.folder_id.map(|id| id.as_uuid()))
+            .bind(params.is_org_admin)
+            .bind(params.user_id.as_uuid())
+            .fetch_all(self.db.pool())
+            .await
+            .map_err(|err| AppError::Internal(format!("failed listing kb documents: {err}")))?;
         rows.iter().map(row_to_document_summary).collect()
     }
 
@@ -330,6 +362,7 @@ impl KbRepo {
              SET title = $1, folder_id = $2, content_md = $3, size_bytes = $4,
                  version = version + 1, updated_by = $5, updated_at = now()
              WHERE id = $6 AND org_id = $7
+               AND ($8::INT IS NULL OR version = $8)
              RETURNING id, org_id, space_id, folder_id, title, kind, mime_type, size_bytes,
                        blob_key, content_md, version, created_by, updated_by, created_at, updated_at",
         )
@@ -340,15 +373,38 @@ impl KbRepo {
         .bind(params.updated_by.as_uuid())
         .bind(params.doc_id.as_uuid())
         .bind(params.org_id.as_uuid())
+        .bind(params.expected_version)
         .fetch_optional(self.db.pool())
         .await
         .map_err(|err| AppError::Internal(format!("failed updating kb document: {err}")))?;
         match row {
             Some(r) => row_to_document_detail(&r),
-            None => Err(AppError::NotFound(format!(
-                "document '{}' not found",
-                params.doc_id
-            ))),
+            None => {
+                if let Some(expected) = params.expected_version {
+                    let current: Option<i32> = sqlx::query_scalar(
+                        "SELECT version FROM kb_documents WHERE id = $1 AND org_id = $2",
+                    )
+                    .bind(params.doc_id.as_uuid())
+                    .bind(params.org_id.as_uuid())
+                    .fetch_optional(self.db.pool())
+                    .await
+                    .map_err(|err| {
+                        AppError::Internal(format!(
+                            "failed checking kb document version after conflict: {err}"
+                        ))
+                    })?;
+                    if let Some(actual) = current {
+                        return Err(AppError::Conflict(format!(
+                            "document '{}' version conflict: expected {expected}, actual {actual}",
+                            params.doc_id
+                        )));
+                    }
+                }
+                Err(AppError::NotFound(format!(
+                    "document '{}' not found",
+                    params.doc_id
+                )))
+            }
         }
     }
 
@@ -377,12 +433,13 @@ impl KbRepo {
         &self,
         params: SearchDocumentsParams<'_>,
     ) -> Result<Vec<SearchHitRow>, AppError> {
-        let rows = sqlx::query(
+        let ilike_pattern = format!("%{}%", escape_ilike_pattern(params.query));
+        let sql = format!(
             "SELECT id, org_id, space_id, folder_id, title, kind, mime_type, size_bytes,
                     content_md, version, created_by, updated_by, created_at, updated_at,
                     (ts_rank(search_tsv, plainto_tsquery('simple', $3))
-                     + CASE WHEN title ILIKE '%' || $3 || '%' THEN 1.0 ELSE 0.0 END
-                     + CASE WHEN content_md ILIKE '%' || $3 || '%' THEN 0.25 ELSE 0.0 END
+                     + CASE WHEN title ILIKE $7 ESCAPE '\\' THEN 1.0 ELSE 0.0 END
+                     + CASE WHEN content_md ILIKE $7 ESCAPE '\\' THEN 0.25 ELSE 0.0 END
                     )::REAL AS rank
              FROM kb_documents
              WHERE org_id = $1
@@ -391,21 +448,24 @@ impl KbRepo {
                    SELECT 1 FROM space_members sm
                    WHERE sm.space_id = kb_documents.space_id AND sm.user_id = $6
                ))
+               AND {EXCLUDE_ARCHIVED_WORKSPACE_NODES_SQL}
                AND (search_tsv @@ plainto_tsquery('simple', $3)
-                    OR title ILIKE '%' || $3 || '%'
-                    OR content_md ILIKE '%' || $3 || '%')
+                    OR title ILIKE $7 ESCAPE '\\'
+                    OR content_md ILIKE $7 ESCAPE '\\')
              ORDER BY rank DESC, updated_at DESC
-             LIMIT $4",
-        )
-        .bind(params.org_id.as_uuid())
-        .bind(params.space_id.map(|id| id.as_uuid()))
-        .bind(params.query)
-        .bind(params.limit)
-        .bind(params.is_org_admin)
-        .bind(params.user_id.as_uuid())
-        .fetch_all(self.db.pool())
-        .await
-        .map_err(|err| AppError::Internal(format!("failed searching kb documents: {err}")))?;
+             LIMIT $4"
+        );
+        let rows = sqlx::query(&sql)
+            .bind(params.org_id.as_uuid())
+            .bind(params.space_id.map(|id| id.as_uuid()))
+            .bind(params.query)
+            .bind(params.limit)
+            .bind(params.is_org_admin)
+            .bind(params.user_id.as_uuid())
+            .bind(&ilike_pattern)
+            .fetch_all(self.db.pool())
+            .await
+            .map_err(|err| AppError::Internal(format!("failed searching kb documents: {err}")))?;
 
         let mut hits = Vec::with_capacity(rows.len());
         for row in &rows {

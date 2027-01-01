@@ -152,6 +152,8 @@ export interface AgentWorkbenchStore {
   selectedBgTaskId: Signal<string | null>;
   inspectedSubagent: Signal<UnifiedToolStep | null>;
   loadingThreads: Signal<boolean>;
+  loadingOlderMessages?: Signal<boolean>;
+  hasMoreMessages?: Signal<boolean>;
   loadingDiff: Signal<boolean>;
   loadingWorktrees: Signal<boolean>;
   invertedMessages: Accessor<ChatMessage[]>;
@@ -175,6 +177,8 @@ export interface AgentWorkbenchStore {
   promoteQueuedMessage(id: string): void;
   toggleQueuePaused(): void;
   selectConversation(id: string): Promise<void>;
+  loadOlderMessages?(): Promise<boolean>;
+  flushPendingDeletes?(): void;
   switchAdjacentConversation(direction: "prev" | "next"): Promise<void>;
   createNewThread(title?: string): Promise<ConversationItem | null>;
   renameThread(id: string, title: string): Promise<void>;

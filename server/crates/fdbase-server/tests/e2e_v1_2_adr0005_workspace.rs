@@ -14,13 +14,18 @@
 
 mod common;
 
-use axum::http::{Method, StatusCode};
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
 use common::{
-    PG_TEST_LOCK, build_pg_app, cleanup_tenant, seed_isolated_org_and_login, send_json, send_status,
+    PG_TEST_LOCK, build_pg_app, cleanup_tenant, seed_isolated_org_and_login, send_json, send_raw,
+    send_status,
 };
 use fdbase_proto::dto::auth::{AuthResponse, CreateMemberRequest, LoginRequest, UserSummary};
 use fdbase_proto::dto::events::SystemEvent;
-use fdbase_proto::dto::kb::{CreateDocumentRequest, DocumentDetail};
+use fdbase_proto::dto::kb::{
+    CreateDocumentRequest, DocumentDetail, DocumentSummary, KbSearchHit, UpdateDocumentRequest,
+};
+use fdbase_proto::dto::memory::{MemoryIngestRequest, MemoryKind};
 use fdbase_proto::dto::plugins::{
     CORE_PLUGIN_WORKSPACE, PluginListResponse, PluginSummary, UpdatePluginStateRequest,
 };
@@ -35,7 +40,11 @@ use fdbase_proto::dto::workspace::{
     CreateWorkspaceNodeRequest, DeleteWorkspaceNodeResponse, ReorderWorkspaceNodesRequest,
     WorkspaceNode, WorkspaceNodeListResponse, WorkspaceNodeReorderItem,
 };
-use fdbase_proto::{FieldType, Role, SpaceRole};
+use fdbase_proto::{
+    FieldType, GlobalSearchResponse, Principal, Role, SessionId, SpaceRole, ToolDescriptor,
+    ToolRiskLevel,
+};
+use fdbase_server::routes::workspace::PermanentDeleteWorkspaceNodeResponse;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -686,7 +695,8 @@ async fn e2e_notion_m1_covers_duplicate_and_table_saved_views()
         );
     }
 
-    // 2. Create real KB document and workspace page node with cover_url & cover_position.
+    // 2. Create real KB document (auto-registers active workspace page node) and configure
+    //    parent/position/icon/cover_url/cover_position on it.
     let src_doc: DocumentDetail = send_json(
         &app,
         Method::POST,
@@ -701,8 +711,11 @@ async fn e2e_notion_m1_covers_duplicate_and_table_saved_views()
         StatusCode::CREATED,
     )
     .await?;
+    let _ = rx.recv().await?;
 
-    let page_node: WorkspaceNode = send_json(
+    let expected_page_uri = format!("fdb://{space_id}/page/{}", src_doc.id);
+    // Explicit duplicate POST for the already auto-registered target_uri remains strict 409 Conflict.
+    let (dup_auto_st, _) = send_status(
         &app,
         Method::POST,
         &format!("/api/v1/spaces/{space_id}/workspace/nodes"),
@@ -712,13 +725,46 @@ async fn e2e_notion_m1_covers_duplicate_and_table_saved_views()
             position: Some(100.0),
             provider_plugin: "core.workspace".to_string(),
             node_kind: "page".to_string(),
-            target_uri: format!("fdb://{space_id}/page/{}", src_doc.id),
+            target_uri: expected_page_uri.clone(),
             title_cache: Some(src_doc.title.clone()),
             icon: Some("book-open".to_string()),
             cover_url: Some("preset:warm-sand".to_string()),
             cover_position: Some(0.25),
         }),
-        StatusCode::CREATED,
+    )
+    .await?;
+    assert_eq!(dup_auto_st, StatusCode::CONFLICT);
+
+    let initial_nodes: WorkspaceNodeListResponse = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/spaces/{space_id}/workspace/nodes"),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    let auto_page = initial_nodes
+        .nodes
+        .iter()
+        .find(|n| n.target_uri == expected_page_uri)
+        .ok_or("POST /api/v1/kb/documents must auto-register active workspace page node")?;
+    assert_eq!(auto_page.node_kind, "page");
+    assert_eq!(auto_page.title_cache, "Design Spec");
+
+    let page_node: WorkspaceNode = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/workspace/nodes/{}", auto_page.id),
+        Some(&owner.token),
+        Some(&json!({
+            "parent_id": parent_node.id,
+            "position": 100.0,
+            "icon": "book-open",
+            "cover_url": "preset:warm-sand",
+            "cover_position": 0.25
+        })),
+        StatusCode::OK,
     )
     .await?;
     assert_eq!(page_node.cover_url.as_deref(), Some("preset:warm-sand"));
@@ -1116,5 +1162,572 @@ async fn e2e_notion_m1_covers_duplicate_and_table_saved_views()
     state.shutdown.cancel();
     cleanup_tenant(&db, &owner, &tmp_dir).await;
     cleanup_tenant(&db, &org2, &tmp_dir).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_workspace_lifecycle_trash_cascade_search_downloads_and_tools()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _guard = PG_TEST_LOCK.lock().await;
+    let Some((state, app, db, tmp_dir)) = build_pg_app().await? else {
+        return Ok(());
+    };
+
+    let owner = seed_isolated_org_and_login(&app, &db, "ws-polish-owner").await?;
+    let space_id = owner.space_id;
+    let services = state.require_services()?;
+
+    let space_b: SpaceSummary = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/spaces",
+        Some(&owner.token),
+        Some(&CreateSpaceRequest {
+            slug: None,
+            name: "WS Polish Space B".to_string(),
+            description: None,
+            accent_color: None,
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+
+    let (_outsider, outsider_token) =
+        create_member_and_login(&app, &owner.token, "ws-polish-outsider", Role::Member).await?;
+
+    // 1. Seed a memory entry and verify list_workspace_nodes enforces RBAC & plugin enabled FIRST.
+    let _ = services
+        .memory
+        .ingest(
+            owner.org_id,
+            space_id,
+            Some(owner.user_id),
+            MemoryIngestRequest {
+                kind: MemoryKind::Fact,
+                content: "Confidential space memory".to_string(),
+                source_uri: format!("fdb://{space_id}/memory/manual"),
+                source_label: Some("manual".to_string()),
+                tags: Vec::new(),
+                strategy_skill_slug: None,
+                tier: None,
+                topic_path: None,
+                summary_line: Some("Confidential memory".to_string()),
+                author_kind: None,
+            },
+        )
+        .await?;
+
+    let (outsider_st, _) = send_status::<()>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/spaces/{space_id}/workspace/nodes"),
+        Some(&outsider_token),
+        None,
+    )
+    .await?;
+    assert_eq!(outsider_st, StatusCode::FORBIDDEN);
+
+    // 2. POST /api/v1/kb/documents auto-registers active workspace_nodes page row.
+    let page_doc: DocumentDetail = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/kb/documents",
+        Some(&owner.token),
+        Some(&CreateDocumentRequest {
+            space_id,
+            folder_id: None,
+            title: "产品规划 2026".to_string(),
+            content_md: Some("Target 100% coverage with user_id tracking.".to_string()),
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    assert_eq!(page_doc.version, 1);
+
+    let decoy_doc: DocumentDetail = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/kb/documents",
+        Some(&owner.token),
+        Some(&CreateDocumentRequest {
+            space_id,
+            folder_id: None,
+            title: "Decoy 1000 Plan".to_string(),
+            content_md: Some("Tracks userXid and 1000 entries.".to_string()),
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+
+    // 3. POST /api/v1/kb/upload auto-registers active workspace_nodes file row with paperclip icon.
+    let boundary = "----FDBaseWsPolishBoundary";
+    let multipart_body = format!(
+        "--{boundary}\r\n\
+         Content-Disposition: form-data; name=\"space_id\"\r\n\r\n\
+         {space_id}\r\n\
+         --{boundary}\r\n\
+         Content-Disposition: form-data; name=\"file\"; filename=\"架构图说明.txt\"\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\r\n\
+         Uploaded architecture notes\r\n\
+         --{boundary}--\r\n"
+    );
+    let upload_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/kb/upload")
+        .header(header::AUTHORIZATION, format!("Bearer {}", owner.token))
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(multipart_body))?;
+    let (up_st, _, up_bytes) = send_raw(&app, upload_req).await?;
+    assert_eq!(up_st, StatusCode::CREATED);
+    let file_doc: DocumentDetail = serde_json::from_slice(&up_bytes)?;
+    let file_blob_key = file_doc
+        .blob_key
+        .clone()
+        .ok_or("uploaded file must have blob_key")?;
+    assert!(services.blobs.exists(&file_blob_key).await?);
+
+    let tree: WorkspaceNodeListResponse = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/spaces/{space_id}/workspace/nodes"),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    let page_node = tree
+        .nodes
+        .iter()
+        .find(|n| n.target_uri == format!("fdb://{space_id}/page/{}", page_doc.id))
+        .cloned()
+        .ok_or("missing auto-registered page workspace node")?;
+    assert_eq!(page_node.node_kind, "page");
+    assert_eq!(page_node.title_cache, "产品规划 2026");
+
+    let file_node = tree
+        .nodes
+        .iter()
+        .find(|n| n.target_uri == format!("fdb://{space_id}/file/{}", file_doc.id))
+        .cloned()
+        .ok_or("missing auto-registered file workspace node")?;
+    assert_eq!(file_node.node_kind, "file");
+    assert_eq!(file_node.icon.as_deref(), Some("paperclip"));
+    assert_eq!(file_node.title_cache, "架构图说明.txt");
+
+    // 4. PATCH /api/v1/kb/documents/{id}: expected_version 409 mismatch + title_cache sync.
+    let (stale_st, _) = send_status(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/kb/documents/{}", page_doc.id),
+        Some(&owner.token),
+        Some(&UpdateDocumentRequest {
+            title: Some("Stale Update".to_string()),
+            folder_id: None,
+            content_md: None,
+            expected_version: Some(99),
+        }),
+    )
+    .await?;
+    assert_eq!(stale_st, StatusCode::CONFLICT);
+
+    let updated_page: DocumentDetail = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/kb/documents/{}", page_doc.id),
+        Some(&owner.token),
+        Some(&UpdateDocumentRequest {
+            title: Some("产品规划 2026 终版".to_string()),
+            folder_id: None,
+            content_md: None,
+            expected_version: Some(1),
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(updated_page.version, 2);
+
+    let tree_after_rename: WorkspaceNodeListResponse = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/spaces/{space_id}/workspace/nodes"),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    let renamed_node = tree_after_rename
+        .nodes
+        .iter()
+        .find(|n| n.id == page_node.id)
+        .ok_or("page node missing after rename")?;
+    assert_eq!(renamed_node.title_cache, "产品规划 2026 终版");
+
+    // 5. Download emits RFC 5987 UTF-8 Content-Disposition header.
+    let dl_req = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/v1/kb/documents/{}/download", file_doc.id))
+        .header(header::AUTHORIZATION, format!("Bearer {}", owner.token))
+        .body(Body::empty())?;
+    let (dl_st, dl_headers, _) = send_raw(&app, dl_req).await?;
+    assert_eq!(dl_st, StatusCode::OK);
+    let cd = dl_headers
+        .get(header::CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .ok_or("missing Content-Disposition header")?;
+    assert!(cd.starts_with("attachment; filename=\""));
+    assert!(
+        cd.contains("filename*=UTF-8''%E6%9E%B6%E6%9E%84%E5%9B%BE%E8%AF%B4%E6%98%8E.txt"),
+        "expected RFC 5987 UTF-8 filename in Content-Disposition, got: {cd}"
+    );
+
+    // 6. ILIKE wildcard escaping in /api/v1/kb/search.
+    let pct_hits: Vec<KbSearchHit> = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/kb/search?space_id={space_id}&q=100%25"),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(pct_hits.len(), 1);
+    assert_eq!(pct_hits[0].document.id, page_doc.id);
+
+    let uid_hits: Vec<KbSearchHit> = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/kb/search?space_id={space_id}&q=user_id"),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(uid_hits.len(), 1);
+    assert_eq!(uid_hits[0].document.id, page_doc.id);
+
+    // 7. Archiving a workspace node excludes it from KB search, SearchHub, list_documents, and kb_search tool.
+    let _: DeleteWorkspaceNodeResponse = send_json::<(), _>(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/workspace/nodes/{}", page_node.id),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+
+    let trashed_kb_search: Vec<KbSearchHit> = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/kb/search?space_id={space_id}&q=user_id"),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert!(trashed_kb_search.is_empty());
+
+    let trashed_global_search: GlobalSearchResponse = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/search?space_id={space_id}&q=user_id"),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert!(
+        !trashed_global_search
+            .hits
+            .iter()
+            .any(|h| h.id == page_doc.id.to_string()),
+        "trashed workspace page must not leak into global SearchHub"
+    );
+
+    let listed_docs: Vec<DocumentSummary> = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/kb/documents?space_id={space_id}"),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert!(!listed_docs.iter().any(|d| d.id == page_doc.id));
+
+    let owner_principal = Principal {
+        user_id: owner.user_id,
+        org_id: owner.org_id,
+        role: Role::Owner,
+        email: owner.email.clone(),
+        display_name: "Owner".to_string(),
+        session_id: SessionId::new(),
+    };
+    let tool_search_trashed = services
+        .tools
+        .execute_read_only(
+            "kb_search",
+            &owner_principal,
+            space_id,
+            json!({ "query": "user_id" }),
+        )
+        .await?;
+    assert_eq!(
+        tool_search_trashed.result_json["hits"]
+            .as_array()
+            .map(Vec::len),
+        Some(0)
+    );
+
+    // Restoring makes the page searchable again.
+    let _: WorkspaceNode = send_json::<(), _>(
+        &app,
+        Method::POST,
+        &format!(
+            "/api/v1/spaces/{space_id}/workspace/nodes/{}/restore",
+            page_node.id
+        ),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    let restored_hits: Vec<KbSearchHit> = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/kb/search?space_id={space_id}&q=user_id"),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(restored_hits.len(), 1);
+
+    // 8. Permanent delete from Trash cascades to kb_documents + BlobStore blob.
+    let _: DeleteWorkspaceNodeResponse = send_json::<(), _>(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/workspace/nodes/{}", file_node.id),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    let purged_file: PermanentDeleteWorkspaceNodeResponse = send_json::<(), _>(
+        &app,
+        Method::DELETE,
+        &format!(
+            "/api/v1/spaces/{space_id}/workspace/nodes/{}/permanent",
+            file_node.id
+        ),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert!(purged_file.deleted);
+    assert!(
+        !services.blobs.exists(&file_blob_key).await?,
+        "permanent trash delete must cascade-delete uploaded blob"
+    );
+    let (purged_doc_st, _) = send_status::<()>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/kb/documents/{}", file_doc.id),
+        Some(&owner.token),
+        None,
+    )
+    .await?;
+    assert_eq!(purged_doc_st, StatusCode::NOT_FOUND);
+
+    // 9. DELETE /api/v1/kb/documents/{id} removes matching workspace_nodes so no dangling node remains.
+    let (del_decoy_st, _) = send_status::<()>(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/kb/documents/{}", decoy_doc.id),
+        Some(&owner.token),
+        None,
+    )
+    .await?;
+    assert_eq!(del_decoy_st, StatusCode::NO_CONTENT);
+    let tree_after_doc_del: WorkspaceNodeListResponse = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/spaces/{space_id}/workspace/nodes"),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert!(
+        !tree_after_doc_del
+            .nodes
+            .iter()
+            .any(|n| n.target_uri.contains(&decoy_doc.id.to_string())),
+        "deleting kb document must remove its workspace tree node"
+    );
+
+    // 10. New workspace agent tools: workspace_list, workspace_create_page, workspace_update_page.
+    let tools_list: Vec<ToolDescriptor> = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/tools?space_id={space_id}"),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    let ws_list_desc = tools_list
+        .iter()
+        .find(|t| t.name == "workspace_list")
+        .ok_or("missing workspace_list tool")?;
+    assert_eq!(ws_list_desc.module_id, "workspace");
+    assert_eq!(ws_list_desc.risk_level, ToolRiskLevel::ReadOnly);
+
+    let ws_create_desc = tools_list
+        .iter()
+        .find(|t| t.name == "workspace_create_page")
+        .ok_or("missing workspace_create_page tool")?;
+    assert_eq!(ws_create_desc.module_id, "workspace");
+    assert_eq!(
+        ws_create_desc.risk_level,
+        ToolRiskLevel::WriteRequiresApproval
+    );
+
+    let ws_update_desc = tools_list
+        .iter()
+        .find(|t| t.name == "workspace_update_page")
+        .ok_or("missing workspace_update_page tool")?;
+    assert_eq!(ws_update_desc.module_id, "workspace");
+    assert_eq!(
+        ws_update_desc.risk_level,
+        ToolRiskLevel::WriteRequiresApproval
+    );
+    assert!(tools_list.iter().any(|t| t.name == "kb_search"));
+    assert!(tools_list.iter().any(|t| t.name == "kb_read"));
+
+    // Write tools must be blocked on execute_read_only without HITL approval.
+    let blocked_write = services
+        .tools
+        .execute_read_only(
+            "workspace_create_page",
+            &owner_principal,
+            space_id,
+            json!({ "title": "Blocked Without Approval" }),
+        )
+        .await;
+    assert!(matches!(
+        blocked_write,
+        Err(fdbase_proto::AppError::Forbidden(_))
+    ));
+
+    let created_out = services
+        .tools
+        .execute_approved(
+            "workspace_create_page",
+            &owner_principal,
+            space_id,
+            json!({
+                "title": "Agent Created Page",
+                "content_md": "# Hello from tool",
+                "parent_id": page_node.id.to_string(),
+                "icon": "sparkles"
+            }),
+        )
+        .await?;
+    assert!(created_out.ok);
+    let created_doc_id = created_out.result_json["document_id"]
+        .as_str()
+        .ok_or("missing document_id")?
+        .to_string();
+
+    let list_out = services
+        .tools
+        .execute_read_only(
+            "workspace_list",
+            &owner_principal,
+            space_id,
+            json!({ "node_kind": "page" }),
+        )
+        .await?;
+    let listed_nodes = list_out.result_json["nodes"]
+        .as_array()
+        .ok_or("missing nodes array")?;
+    assert!(listed_nodes.iter().any(|n| {
+        n["target_uri"]
+            .as_str()
+            .is_some_and(|u| u.ends_with(&created_doc_id))
+            && n["title"].as_str() == Some("Agent Created Page")
+    }));
+
+    // workspace_update_page enforces expected_version conflict and cross-space isolation.
+    let stale_tool_err = services
+        .tools
+        .execute_approved(
+            "workspace_update_page",
+            &owner_principal,
+            space_id,
+            json!({
+                "document_id": created_doc_id,
+                "title": "Should Conflict",
+                "expected_version": 99
+            }),
+        )
+        .await;
+    assert!(matches!(
+        stale_tool_err,
+        Err(fdbase_proto::AppError::Conflict(_))
+    ));
+
+    let cross_space_err = services
+        .tools
+        .execute_approved(
+            "workspace_update_page",
+            &owner_principal,
+            space_b.id,
+            json!({
+                "document_id": created_doc_id,
+                "title": "Cross Space"
+            }),
+        )
+        .await;
+    assert!(matches!(
+        cross_space_err,
+        Err(fdbase_proto::AppError::Forbidden(_))
+    ));
+
+    let updated_out = services
+        .tools
+        .execute_approved(
+            "workspace_update_page",
+            &owner_principal,
+            space_id,
+            json!({
+                "document_id": created_doc_id,
+                "title": "Agent Updated Page",
+                "content_md": "# Updated body",
+                "expected_version": 1
+            }),
+        )
+        .await?;
+    assert_eq!(updated_out.result_json["version"].as_i64(), Some(2));
+
+    let list_after_update = services
+        .tools
+        .execute_read_only("workspace_list", &owner_principal, space_id, json!({}))
+        .await?;
+    assert!(
+        list_after_update.result_json["nodes"]
+            .as_array()
+            .ok_or("missing nodes")?
+            .iter()
+            .any(|n| n["title"].as_str() == Some("Agent Updated Page"))
+    );
+
+    state.shutdown.cancel();
+    cleanup_tenant(&db, &owner, &tmp_dir).await;
     Ok(())
 }

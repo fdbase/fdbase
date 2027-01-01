@@ -5154,6 +5154,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Optimistic lock version conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -16479,12 +16489,89 @@
         ]
       }
     },
+    "/api/v1/workflows/runs/{run_id}/cancel": {
+      "post": {
+        "tags": [
+          "Workflows"
+        ],
+        "summary": "Cancels an active (`pending`, `running`, or `waiting_approval`) workflow run and closes any\nlinked pending kernel approval.",
+        "operationId": "cancel_run",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "description": "Workflow run ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/WorkflowRunId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelWorkflowRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Cancelled workflow run detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowRunDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workflow run not found or plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Workflow run is already terminal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/workflows/runs/{run_id}/resume": {
       "post": {
         "tags": [
           "Workflows"
         ],
-        "summary": "Resumes a suspended `WaitingApproval` workflow run after explicit approval or rejection.",
+        "summary": "Resumes a suspended `WaitingApproval` workflow run after explicit approval or rejection,\nsynchronously closing any linked kernel `approvals` record so no ghost approval remains.",
         "operationId": "resume_run",
         "parameters": [
           {
@@ -16540,6 +16627,83 @@
           },
           "409": {
             "description": "Workflow run is not waiting for approval",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/workflows/runs/{run_id}/retry": {
+      "post": {
+        "tags": [
+          "Workflows"
+        ],
+        "summary": "Retries a `failed` or `cancelled` workflow run from the failed step (`from_scratch = false`)\nor from the beginning (`from_scratch = true`).",
+        "operationId": "retry_run",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "description": "Workflow run ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/WorkflowRunId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryWorkflowRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Retried workflow run detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowRunDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workflow run not found or plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Workflow run is not in a retryable state",
             "content": {
               "application/json": {
                 "schema": {
@@ -16741,7 +16905,7 @@
         "tags": [
           "Workflows"
         ],
-        "summary": "Triggers a workflow manually and drives execution until completion or HITL pause.",
+        "summary": "Triggers a workflow manually and drives execution until completion or HITL pause\n(or queues asynchronously when `?async=true`).",
         "operationId": "trigger_workflow",
         "parameters": [
           {
@@ -16751,6 +16915,15 @@
             "required": true,
             "schema": {
               "$ref": "#/components/schemas/WorkflowId"
+            }
+          },
+          {
+            "name": "async",
+            "in": "query",
+            "description": "When `true`, creates the run immediately and drives DAG execution asynchronously in the background.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -16819,6 +16992,7 @@
           "Workflows"
         ],
         "summary": "Triggers a workflow via webhook after constant-time `X-Webhook-Secret` verification.",
+        "description": "Works both for unauthenticated external webhook callers (authenticating solely via\n`X-Webhook-Secret`) and authenticated callers supplying `Authorization: Bearer <jwt>`.\nSupports `Idempotency-Key` header deduplication and optional `?async=true`.",
         "operationId": "webhook_trigger",
         "parameters": [
           {
@@ -16828,6 +17002,15 @@
             "required": true,
             "schema": {
               "$ref": "#/components/schemas/WorkflowId"
+            }
+          },
+          {
+            "name": "async",
+            "in": "query",
+            "description": "When `true`, creates the run immediately and drives DAG execution asynchronously in the background.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -16882,6 +17065,7 @@
           }
         },
         "security": [
+          {},
           {
             "bearer_auth": []
           }
@@ -18952,6 +19136,18 @@
           }
         }
       },
+      "CancelWorkflowRunRequest": {
+        "type": "object",
+        "description": "Request payload to cancel an active (`pending`, `running`, or `waiting_approval`) workflow run.",
+        "properties": {
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "CanvasLayout": {
         "type": "object",
         "description": "Top-level layout JSON document stored inside `widget_canvases.layout_json`.",
@@ -19180,7 +19376,8 @@
           "image",
           "pdf",
           "code",
-          "document"
+          "document",
+          "other"
         ]
       },
       "ChatMessageSearchHitDto": {
@@ -19245,6 +19442,16 @@
                 "type": "string",
                 "enum": [
                   "message_started"
+                ]
+              },
+              "user_message_id": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/MessageId"
+                  }
                 ]
               }
             }
@@ -27066,6 +27273,16 @@
           }
         }
       },
+      "RetryWorkflowRunRequest": {
+        "type": "object",
+        "description": "Request payload to retry a `failed` or `cancelled` workflow run.",
+        "properties": {
+          "from_scratch": {
+            "type": "boolean",
+            "description": "When true, resets all steps and re-runs from the first step; when false (default),\npreserves already-succeeded steps and retries from the failed/cancelled checkpoint."
+          }
+        }
+      },
       "RightToBeForgottenProofView": {
         "type": "object",
         "description": "Verifiable RTBF audit certificate with SHA-256 checksum (aligned with `useMemoryHub.ts`).",
@@ -29280,6 +29497,12 @@
         "type": "object",
         "description": "Request payload to manually or programmatically trigger a workflow run.",
         "properties": {
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "input_json": {}
         }
       },
@@ -29799,6 +30022,14 @@
               "string",
               "null"
             ]
+          },
+          "expected_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Optional optimistic concurrency check; returns `409 Conflict` if mismatched."
           },
           "folder_id": {
             "oneOf": [
@@ -31672,8 +31903,22 @@
           "id": {
             "$ref": "#/components/schemas/WorkflowId"
           },
+          "last_run_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
           "name": {
             "type": "string"
+          },
+          "next_run_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
           },
           "org_id": {
             "$ref": "#/components/schemas/OrgId"
@@ -31757,6 +32002,7 @@
           "started_at"
         ],
         "properties": {
+          "checkpoint_json": {},
           "current_step_key": {
             "type": [
               "string",
@@ -31778,6 +32024,12 @@
           },
           "id": {
             "$ref": "#/components/schemas/WorkflowRunId"
+          },
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "input_json": {},
           "org_id": {
@@ -31819,6 +32071,10 @@
           },
           "workflow_id": {
             "$ref": "#/components/schemas/WorkflowId"
+          },
+          "workflow_version": {
+            "type": "integer",
+            "format": "int32"
           }
         }
       },
@@ -31829,7 +32085,11 @@
           "compute",
           "condition",
           "write_action",
-          "notify"
+          "notify",
+          "tool_call",
+          "ai_prompt",
+          "http_request",
+          "delay"
         ]
       },
       "WorkflowStepRunId": {
@@ -31905,6 +32165,10 @@
           },
           "step_name": {
             "type": "string"
+          },
+          "step_order": {
+            "type": "integer",
+            "format": "int32"
           }
         }
       },
@@ -31918,6 +32182,10 @@
         ],
         "properties": {
           "config_json": {},
+          "continue_on_error": {
+            "type": "boolean",
+            "description": "When true, step failure does not abort the run and this step can run even if an\nupstream dependency was skipped or failed (e.g. diamond branch fan-in joins)."
+          },
           "depends_on": {
             "type": "array",
             "items": {
@@ -31927,6 +32195,15 @@
           "kind": {
             "$ref": "#/components/schemas/WorkflowStepKind"
           },
+          "max_retries": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Optional maximum automatic retries on transient step failure (`0..=5`).",
+            "minimum": 0
+          },
           "name": {
             "type": "string"
           },
@@ -31935,6 +32212,18 @@
           },
           "step_key": {
             "type": "string"
+          },
+          "timeout_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Optional per-step execution timeout in seconds (`1..=3600`).",
+            "minimum": 0
+          },
+          "when": {
+            "description": "Optional branch guard controlling whether this step executes or is skipped.\nSupports `{\"step\": \"check\", \"branch\": \"true\"}`, `{\"step\": \"check\", \"matched\": true}`,\n`{\"field\": \"...\", \"eq\": ...}`, or `{\"all\": [...]}` / `{\"any\": [...]}` / `{\"not\": {...}}`."
           }
         }
       },

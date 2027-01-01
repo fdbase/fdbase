@@ -15,7 +15,6 @@ import {
   Bot,
   Brain,
   CalendarDays,
-  FileText,
   Folder,
   GitBranch,
   Laptop,
@@ -56,6 +55,11 @@ import {
   useAppSession,
   useAppWorkspace,
 } from '../state/app-store';
+import {
+  buildSearchHitEntries,
+  groupPaletteEntries,
+  type PaletteEntry,
+} from './commandPaletteHelpers';
 import type { NavSection } from './NavRail';
 import './command-palette.css';
 
@@ -74,57 +78,6 @@ export interface CommandPaletteProps {
   onOpenMemoryInspector?: () => void;
   onOpenDesktopInspector?: (tab?: DesktopInspectorTab) => void;
   botsEnabled?: boolean;
-}
-
-interface PaletteEntry {
-  id: string;
-  group:
-    | 'actions'
-    | 'plugins'
-    | 'conversations'
-    | 'documents'
-    | 'tables'
-    | 'calendar'
-    | 'spaces';
-  title: string;
-  subtitle?: string;
-  badge?: string;
-  gradeBadge?: string;
-  uriBadge?: string;
-  hasAttention?: boolean;
-  icon: ReactNode;
-  onSelect: () => void;
-}
-
-const GROUP_LABELS: Record<PaletteEntry['group'], string> = {
-  actions: '快捷操作',
-  plugins: '插件动作',
-  conversations: '对话',
-  documents: '知识工作区',
-  tables: '多维表格',
-  calendar: '日程日历',
-  spaces: '空间',
-};
-
-function classifySearchHit(
-  hit: GlobalSearchHit,
-): 'conversations' | 'documents' | 'tables' | 'calendar' {
-  if (hit.kind === 'conversation' || hit.module_id === 'chat') {
-    return 'conversations';
-  }
-  if (hit.kind === 'table' || hit.module_id === 'tables') {
-    return 'tables';
-  }
-  if (
-    hit.kind === 'calendar_event' ||
-    hit.kind === 'event' ||
-    hit.module_id === 'calendar' ||
-    hit.module_id === 'core.calendar' ||
-    hit.uri.includes('/calendar/')
-  ) {
-    return 'calendar';
-  }
-  return 'documents';
 }
 
 export function CommandPalette({
@@ -550,74 +503,19 @@ export function CommandPalette({
     }
 
     if (trimmed) {
-      // Unified GET /api/v1/search hits grouped by 对话 / 知识库 / 数据表
-      for (const hit of searchHits) {
-        const group = classifySearchHit(hit);
-        const spaceName = spaceNameMap.get(hit.space_id);
-        const subtitle = hit.snippet || spaceName || hit.uri;
-
-        if (group === 'conversations') {
-          const existingConv = conversationById.get(hit.id);
-          result.push({
-            id: `hit-conv-${hit.id}`,
-            group: 'conversations',
-            title: hit.title || '未命名对话',
-            subtitle,
-            uriBadge: hit.uri,
-            hasAttention: Boolean(
-              existingConv && existingConv.pending_approval_count > 0,
-            ),
-            icon: <MessageSquare size={15} strokeWidth={1.75} />,
-            onSelect: () => {
-              if (existingConv && onSelectConversation) {
-                onSelectConversation(existingConv);
-              } else {
-                onSelectConversationId?.(hit.id);
-              }
-              onNavigate?.('chat');
-            },
-          });
-        } else if (group === 'tables') {
-          result.push({
-            id: `hit-table-${hit.id}`,
-            group: 'tables',
-            title: hit.title,
-            subtitle,
-            uriBadge: hit.uri,
-            icon: <Table2 size={15} strokeWidth={1.75} />,
-            onSelect: () => {
-              onSelectTable?.(hit.id);
-              onNavigate?.('tables');
-            },
-          });
-        } else if (group === 'calendar') {
-          result.push({
-            id: `hit-cal-${hit.id}`,
-            group: 'calendar',
-            title: hit.title,
-            subtitle,
-            uriBadge: hit.uri,
-            icon: <CalendarDays size={15} strokeWidth={1.75} />,
-            onSelect: () => {
-              onSelectCalendarEvent?.(hit.id as CalendarEventId);
-              onNavigate?.('calendar');
-            },
-          });
-        } else {
-          result.push({
-            id: `hit-doc-${hit.id}`,
-            group: 'documents',
-            title: hit.title,
-            subtitle,
-            uriBadge: hit.uri,
-            icon: <FileText size={15} strokeWidth={1.75} />,
-            onSelect: () => {
-              onSelectDocument?.(hit.id);
-              onNavigate?.('kb');
-            },
-          });
-        }
-      }
+      result.push(
+        ...buildSearchHitEntries({
+          searchHits,
+          spaceNameMap,
+          conversationById,
+          onSelectConversation,
+          onSelectConversationId,
+          onSelectTable,
+          onSelectCalendarEvent,
+          onSelectDocument,
+          onNavigate,
+        }),
+      );
     } else {
       // When query is empty, show recent conversations for quick switching.
       for (const conv of conversations.slice(0, 8)) {
@@ -752,49 +650,10 @@ export function CommandPalette({
   };
 
   // Group entries in display order while preserving flat index for keyboard nav.
-  const groupedSections = useMemo(() => {
-    const order: PaletteEntry['group'][] = effectiveQuery.trim()
-      ? [
-          'conversations',
-          'documents',
-          'tables',
-          'calendar',
-          'plugins',
-          'actions',
-          'spaces',
-        ]
-      : [
-          'actions',
-          'plugins',
-          'conversations',
-          'documents',
-          'tables',
-          'calendar',
-          'spaces',
-        ];
-    const sections: Array<{
-      group: PaletteEntry['group'];
-      label: string;
-      items: Array<{ entry: PaletteEntry; flatIndex: number }>;
-    }> = [];
-
-    for (const group of order) {
-      const items: Array<{ entry: PaletteEntry; flatIndex: number }> = [];
-      entries.forEach((entry, idx) => {
-        if (entry.group === group) {
-          items.push({ entry, flatIndex: idx });
-        }
-      });
-      if (items.length > 0) {
-        sections.push({
-          group,
-          label: GROUP_LABELS[group],
-          items,
-        });
-      }
-    }
-    return sections;
-  }, [effectiveQuery, entries]);
+  const groupedSections = useMemo(
+    () => groupPaletteEntries(entries, Boolean(effectiveQuery.trim())),
+    [effectiveQuery, entries],
+  );
 
   return (
     <Dialog.Root open={isOpen} onOpenChange={setOpen}>

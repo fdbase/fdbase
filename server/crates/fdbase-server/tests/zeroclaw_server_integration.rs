@@ -231,6 +231,7 @@ fn model_resp(text: &str, tool_calls: Vec<AgentToolCall>) -> ModelTurnResponse {
             total_tokens: 37,
             latency_ms: 10,
             model: "test-zeroclaw".to_string(),
+            context_window: None,
         },
         finish_reason: "stop".to_string(),
     }

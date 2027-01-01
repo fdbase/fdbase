@@ -1,13 +1,16 @@
 //! Pure domain validation, deterministic Kahn DAG topological ordering, runtime context
-//! reconstruction, template interpolation, and deterministic step evaluation.
+//! reconstruction, template interpolation, and HITL approval payload builders.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use fdbase_proto::dto::workflows::{WorkflowStepRunSummary, WorkflowStepSpec};
 use fdbase_proto::{AppError, WorkflowStepKind, WorkflowStepStatus};
-use serde_json::{Map, Number, Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+
+pub use crate::eval::{check_step_skip_reason, evaluate_pure_step, evaluate_step, evaluate_when};
+pub use crate::pattern::match_safe_regex;
 
 /// Maximum number of steps allowed in a single workflow definition.
 pub const MAX_WORKFLOW_STEPS: usize = 64;
@@ -15,6 +18,14 @@ pub const MAX_WORKFLOW_STEPS: usize = 64;
 pub const MAX_WORKFLOW_NAME_LEN: usize = 160;
 /// Maximum character length of a step key identifier.
 pub const MAX_STEP_KEY_LEN: usize = 64;
+/// Maximum allowed per-step timeout in seconds (1 hour).
+pub const MAX_STEP_TIMEOUT_SECS: u64 = 3_600;
+/// Default per-step timeout in seconds when `timeout_secs` is omitted.
+pub const DEFAULT_STEP_TIMEOUT_SECS: u64 = 120;
+/// Maximum allowed per-step automatic retries.
+pub const MAX_STEP_RETRIES: u32 = 5;
+/// Maximum allowed `when` nesting depth.
+pub(crate) const MAX_WHEN_DEPTH: usize = 8;
 
 /// Non-persisted runtime execution context rebuilt strictly from PG17 `workflow_runs.input_json`
 /// and persisted `workflow_step_runs` outputs. Zero hidden in-memory-only state.
@@ -22,6 +33,7 @@ pub const MAX_STEP_KEY_LEN: usize = 64;
 pub struct WorkflowRuntimeContext {
     pub run_input: Value,
     pub prior_outputs: HashMap<String, Value>,
+    pub step_statuses: HashMap<String, WorkflowStepStatus>,
 }
 
 impl WorkflowRuntimeContext {
@@ -29,7 +41,9 @@ impl WorkflowRuntimeContext {
     #[must_use]
     pub fn from_persisted(run_input: Value, step_runs: &[WorkflowStepRunSummary]) -> Self {
         let mut prior_outputs = HashMap::new();
+        let mut step_statuses = HashMap::with_capacity(step_runs.len());
         for step in step_runs {
+            step_statuses.insert(step.step_key.clone(), step.status);
             if step.status == WorkflowStepStatus::Succeeded {
                 prior_outputs.insert(step.step_key.clone(), step.output_json.clone());
             }
@@ -37,12 +51,20 @@ impl WorkflowRuntimeContext {
         Self {
             run_input,
             prior_outputs,
+            step_statuses,
         }
     }
 
-    /// Records a newly committed step output into the in-flight runtime map.
+    /// Records a newly committed step output and marks its status as `Succeeded`.
     pub fn record_step_output(&mut self, step_key: String, output: Value) {
+        self.step_statuses
+            .insert(step_key.clone(), WorkflowStepStatus::Succeeded);
         self.prior_outputs.insert(step_key, output);
+    }
+
+    /// Records a step's non-succeeded status (e.g. `Skipped` or `Failed`).
+    pub fn record_step_status(&mut self, step_key: String, status: WorkflowStepStatus) {
+        self.step_statuses.insert(step_key, status);
     }
 }
 
@@ -55,6 +77,21 @@ pub enum StepEvalOutput {
         summary: String,
         payload_json: Value,
     },
+}
+
+/// Returns `true` if the step kind performs external or side-effecting I/O and should be
+/// delegated to [`crate::executor::WorkflowStepExecutor`].
+#[must_use]
+pub const fn is_side_effecting_step(kind: WorkflowStepKind) -> bool {
+    matches!(
+        kind,
+        WorkflowStepKind::WriteAction
+            | WorkflowStepKind::Notify
+            | WorkflowStepKind::ToolCall
+            | WorkflowStepKind::AiPrompt
+            | WorkflowStepKind::HttpRequest
+            | WorkflowStepKind::Delay
+    )
 }
 
 /// Validates and trims a workflow definition name.
@@ -78,8 +115,7 @@ pub fn validate_step_key(key: &str) -> Result<String, AppError> {
     let trimmed = key.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_STEP_KEY_LEN {
         return Err(AppError::BadRequest(format!(
-            "step_key '{}' must be 1..={MAX_STEP_KEY_LEN} characters",
-            key
+            "step_key '{key}' must be 1..={MAX_STEP_KEY_LEN} characters"
         )));
     }
     if !trimmed
@@ -94,7 +130,8 @@ pub fn validate_step_key(key: &str) -> Result<String, AppError> {
 }
 
 /// Validates a workflow's step list: non-empty, `<= 64` steps, valid unique `step_key`s,
-/// valid `depends_on` references, no self-dependencies, and strictly acyclic (DAG).
+/// valid `depends_on` references, bounded `timeout_secs` / `max_retries`, valid `when` shapes,
+/// no self-dependencies, and strictly acyclic (DAG).
 pub fn validate_steps(steps: &[WorkflowStepSpec]) -> Result<Vec<WorkflowStepSpec>, AppError> {
     if steps.is_empty() {
         return Err(AppError::BadRequest(
@@ -125,6 +162,26 @@ pub fn validate_steps(steps: &[WorkflowStepSpec]) -> Result<Vec<WorkflowStepSpec
             )));
         }
 
+        if let Some(timeout) = step.timeout_secs
+            && (timeout == 0 || timeout > MAX_STEP_TIMEOUT_SECS)
+        {
+            return Err(AppError::BadRequest(format!(
+                "step '{step_key}' timeout_secs must be between 1 and {MAX_STEP_TIMEOUT_SECS}"
+            )));
+        }
+
+        if let Some(retries) = step.max_retries
+            && retries > MAX_STEP_RETRIES
+        {
+            return Err(AppError::BadRequest(format!(
+                "step '{step_key}' max_retries cannot exceed {MAX_STEP_RETRIES}"
+            )));
+        }
+
+        if let Some(when_val) = &step.when {
+            validate_when_expr(&step_key, when_val, 0)?;
+        }
+
         let mut dedup_deps = Vec::with_capacity(step.depends_on.len());
         let mut dep_seen = HashSet::with_capacity(step.depends_on.len());
         for raw_dep in &step.depends_on {
@@ -151,6 +208,10 @@ pub fn validate_steps(steps: &[WorkflowStepSpec]) -> Result<Vec<WorkflowStepSpec
             depends_on: dedup_deps,
             requires_approval: step.requires_approval,
             config_json: step.config_json.clone(),
+            when: step.when.clone(),
+            timeout_secs: step.timeout_secs,
+            max_retries: step.max_retries,
+            continue_on_error: step.continue_on_error,
         });
     }
 
@@ -165,15 +226,86 @@ pub fn validate_steps(steps: &[WorkflowStepSpec]) -> Result<Vec<WorkflowStepSpec
         }
     }
 
-    // Verify acyclicity via deterministic Kahn topological sort.
     let _ = topological_order(&normalized)?;
     Ok(normalized)
 }
 
+fn validate_when_expr(step_key: &str, expr: &Value, depth: usize) -> Result<(), AppError> {
+    if depth > MAX_WHEN_DEPTH {
+        return Err(AppError::BadRequest(format!(
+            "step '{step_key}' when expression exceeds max nesting depth {MAX_WHEN_DEPTH}"
+        )));
+    }
+    let Some(obj) = expr.as_object() else {
+        return Err(AppError::BadRequest(format!(
+            "step '{step_key}' when condition must be a JSON object"
+        )));
+    };
+    if let Some(items) = obj.get("all").or_else(|| obj.get("any")) {
+        let Some(arr) = items.as_array() else {
+            return Err(AppError::BadRequest(format!(
+                "step '{step_key}' when 'all'/'any' must be an array"
+            )));
+        };
+        if arr.is_empty() {
+            return Err(AppError::BadRequest(format!(
+                "step '{step_key}' when 'all'/'any' array must not be empty"
+            )));
+        }
+        for child in arr {
+            validate_when_expr(step_key, child, depth + 1)?;
+        }
+        return Ok(());
+    }
+    if let Some(child) = obj.get("not") {
+        return validate_when_expr(step_key, child, depth + 1);
+    }
+    if obj.contains_key("step") {
+        let target = obj
+            .get("step")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                AppError::BadRequest(format!(
+                    "step '{step_key}' when.step must be a non-empty string"
+                ))
+            })?;
+        if target == step_key {
+            return Err(AppError::BadRequest(format!(
+                "step '{step_key}' when.step cannot reference itself"
+            )));
+        }
+        if obj.get("branch").is_none()
+            && obj.get("matched").is_none()
+            && obj.get("status").is_none()
+        {
+            return Err(AppError::BadRequest(format!(
+                "step '{step_key}' when.step requires one of: branch, matched, status"
+            )));
+        }
+        return Ok(());
+    }
+    if obj.contains_key("field") {
+        let has_op = [
+            "eq", "neq", "gt", "gte", "lt", "lte", "contains", "in", "exists", "regex",
+        ]
+        .iter()
+        .any(|op| obj.contains_key(*op));
+        if !has_op {
+            return Err(AppError::BadRequest(format!(
+                "step '{step_key}' when.field requires a comparison operator (eq, neq, gt, gte, lt, lte, contains, in, exists, regex)"
+            )));
+        }
+        return Ok(());
+    }
+
+    Err(AppError::BadRequest(format!(
+        "step '{step_key}' when condition must specify 'step', 'field', 'all', 'any', or 'not'"
+    )))
+}
+
 /// Computes a deterministic topological execution order via Kahn's algorithm.
-///
-/// Ties among ready steps are broken deterministically by original definition index.
-/// Returns `AppError::BadRequest` if any cycle or invalid dependency exists.
 pub fn topological_order(steps: &[WorkflowStepSpec]) -> Result<Vec<WorkflowStepSpec>, AppError> {
     let n = steps.len();
     let mut index_by_key: HashMap<&str, usize> = HashMap::with_capacity(n);
@@ -336,274 +468,83 @@ pub fn lookup_path(
     traverse_json_path(run_input, trimmed)
 }
 
-/// Pure deterministic evaluator for a single workflow step.
-pub fn evaluate_step(
+/// Builds the HITL approval metadata (`title`, `summary`, `payload_json`) for any step that
+/// has `requires_approval: true`, without executing its side effects.
+#[must_use]
+pub fn build_approval_metadata(
     step: &WorkflowStepSpec,
+    resolved_config: &Value,
     run_input: &Value,
     prior_outputs: &HashMap<String, Value>,
-) -> Result<StepEvalOutput, AppError> {
-    match step.kind {
-        WorkflowStepKind::Compute => eval_compute(step, run_input, prior_outputs),
-        WorkflowStepKind::Condition => eval_condition(step, run_input, prior_outputs),
-        WorkflowStepKind::Notify => eval_notify(step, run_input, prior_outputs),
-        WorkflowStepKind::WriteAction => eval_write_action(step, run_input, prior_outputs),
-    }
-}
-
-fn eval_compute(
-    step: &WorkflowStepSpec,
-    run_input: &Value,
-    prior_outputs: &HashMap<String, Value>,
-) -> Result<StepEvalOutput, AppError> {
+) -> (String, String, Value) {
     let cfg = &step.config_json;
-    let op = cfg
-        .get("operation")
-        .and_then(Value::as_str)
-        .unwrap_or("echo")
-        .trim()
-        .to_ascii_lowercase();
-
-    let output = match op.as_str() {
-        "add" => {
-            let nums = extract_numeric_operands(cfg, run_input, prior_outputs)?;
-            let sum: f64 = nums.iter().copied().sum();
-            json!({
-                "operation": "add",
-                "result": f64_to_json_number(sum)?,
-            })
+    let action_label = match step.kind {
+        WorkflowStepKind::WriteAction => resolved_config
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("write_action")
+            .trim()
+            .to_string(),
+        WorkflowStepKind::ToolCall => resolved_config
+            .get("tool")
+            .or_else(|| resolved_config.get("tool_name"))
+            .and_then(Value::as_str)
+            .unwrap_or("tool_call")
+            .trim()
+            .to_string(),
+        WorkflowStepKind::HttpRequest => {
+            let method = resolved_config
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("GET");
+            let url = resolved_config
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            format!("{method} {url}").trim().to_string()
         }
-        "multiply" => {
-            let nums = extract_numeric_operands(cfg, run_input, prior_outputs)?;
-            let product = nums.iter().copied().fold(1.0_f64, |acc, v| acc * v);
-            json!({
-                "operation": "multiply",
-                "result": f64_to_json_number(product)?,
-            })
-        }
-        "concat" => {
-            let sep = cfg.get("separator").and_then(Value::as_str).unwrap_or("");
-            let values = cfg.get("values").and_then(Value::as_array).ok_or_else(|| {
-                AppError::BadRequest(format!(
-                    "compute step '{}' with operation 'concat' requires a 'values' array",
-                    step.step_key
-                ))
-            })?;
-            let rendered: Vec<String> = values
-                .iter()
-                .map(|v| {
-                    let resolved = resolve_template_value(v, run_input, prior_outputs);
-                    value_to_display_string(&resolved)
-                })
-                .collect();
-            json!({
-                "operation": "concat",
-                "result": rendered.join(sep),
-            })
-        }
-        "template" => {
-            let tpl = cfg.get("template").and_then(Value::as_str).ok_or_else(|| {
-                AppError::BadRequest(format!(
-                    "compute step '{}' with operation 'template' requires a 'template' string",
-                    step.step_key
-                ))
-            })?;
-            let rendered = render_template_str(tpl, run_input, prior_outputs);
-            json!({
-                "operation": "template",
-                "rendered": rendered,
-                "result": rendered,
-            })
-        }
-        "merge" | "set" => {
-            let mut merged = Map::new();
-            if let Some(sources) = cfg.get("sources").and_then(Value::as_array) {
-                for src in sources {
-                    let resolved = resolve_template_value(src, run_input, prior_outputs);
-                    if let Value::Object(obj) = resolved {
-                        for (k, v) in obj {
-                            merged.insert(k, v);
-                        }
-                    }
-                }
-            }
-            if let Some(base) = cfg.get("base") {
-                let resolved = resolve_template_value(base, run_input, prior_outputs);
-                if let Value::Object(obj) = resolved {
-                    for (k, v) in obj {
-                        merged.insert(k, v);
-                    }
-                }
-            }
-            let fields_src = cfg.get("fields").or_else(|| cfg.get("values"));
-            if let Some(fields) = fields_src {
-                let resolved = resolve_template_value(fields, run_input, prior_outputs);
-                if let Value::Object(obj) = resolved {
-                    for (k, v) in obj {
-                        merged.insert(k, v);
-                    }
-                }
-            }
-            Value::Object(merged)
-        }
-        "echo" => {
-            let target = cfg
-                .get("payload")
-                .or_else(|| cfg.get("value"))
-                .or_else(|| cfg.get("fields"));
-            if let Some(val) = target {
-                resolve_template_value(val, run_input, prior_outputs)
-            } else {
-                let mut resolved = resolve_template_value(cfg, run_input, prior_outputs);
-                if let Value::Object(ref mut map) = resolved {
-                    map.remove("operation");
-                }
-                resolved
-            }
-        }
-        other => {
-            return Err(AppError::BadRequest(format!(
-                "unsupported compute operation '{other}' in step '{}'",
-                step.step_key
-            )));
-        }
+        other => other.as_str().to_string(),
     };
 
-    Ok(StepEvalOutput::Completed(output))
-}
-
-fn eval_condition(
-    step: &WorkflowStepSpec,
-    run_input: &Value,
-    prior_outputs: &HashMap<String, Value>,
-) -> Result<StepEvalOutput, AppError> {
-    let cfg = &step.config_json;
-    let field = cfg.get("field").and_then(Value::as_str).ok_or_else(|| {
-        AppError::BadRequest(format!(
-            "condition step '{}' requires a 'field' string",
-            step.step_key
-        ))
-    })?;
-
-    let actual = if field.trim().starts_with("{{") && field.trim().ends_with("}}") {
-        resolve_template_string_to_value(field, run_input, prior_outputs)
-    } else {
-        lookup_path(field, run_input, prior_outputs).unwrap_or(Value::Null)
-    };
-
-    let matched = if let Some(expected) = cfg.get("eq") {
-        let rhs = resolve_template_value(expected, run_input, prior_outputs);
-        values_equal(&actual, &rhs)
-    } else if let Some(expected) = cfg.get("neq") {
-        let rhs = resolve_template_value(expected, run_input, prior_outputs);
-        !values_equal(&actual, &rhs)
-    } else if let Some(expected) = cfg.get("gt") {
-        let rhs = resolve_template_value(expected, run_input, prior_outputs);
-        compare_numbers(&actual, &rhs).is_some_and(|ord| ord.is_gt())
-    } else if let Some(expected) = cfg.get("lt") {
-        let rhs = resolve_template_value(expected, run_input, prior_outputs);
-        compare_numbers(&actual, &rhs).is_some_and(|ord| ord.is_lt())
-    } else if let Some(expected) = cfg.get("contains") {
-        let rhs = resolve_template_value(expected, run_input, prior_outputs);
-        value_contains(&actual, &rhs)
-    } else {
-        return Err(AppError::BadRequest(format!(
-            "condition step '{}' requires one of: eq, neq, gt, lt, contains",
-            step.step_key
-        )));
-    };
-
-    let branch = if matched {
-        cfg.get("true_branch")
-            .and_then(Value::as_str)
-            .unwrap_or("true")
-    } else {
-        cfg.get("false_branch")
-            .and_then(Value::as_str)
-            .unwrap_or("false")
-    };
-
-    Ok(StepEvalOutput::Completed(json!({
-        "matched": matched,
-        "branch": branch,
-        "field": field,
-        "actual": actual,
-    })))
-}
-
-fn eval_notify(
-    step: &WorkflowStepSpec,
-    run_input: &Value,
-    prior_outputs: &HashMap<String, Value>,
-) -> Result<StepEvalOutput, AppError> {
-    let cfg = &step.config_json;
-    let channel = cfg
-        .get("channel")
+    let title = cfg
+        .get("title")
         .and_then(Value::as_str)
-        .unwrap_or("in_app")
-        .trim()
-        .to_string();
-    let raw_message = cfg
-        .get("message")
+        .map(|t| render_template_str(t, run_input, prior_outputs))
+        .unwrap_or_else(|| format!("Approve workflow step: {}", step.name));
+    let summary = cfg
+        .get("summary")
         .and_then(Value::as_str)
-        .unwrap_or(&step.name);
-    let message = render_template_str(raw_message, run_input, prior_outputs);
-
-    Ok(StepEvalOutput::Completed(json!({
-        "delivered": true,
-        "channel": channel,
-        "message": message,
-    })))
-}
-
-fn eval_write_action(
-    step: &WorkflowStepSpec,
-    run_input: &Value,
-    prior_outputs: &HashMap<String, Value>,
-) -> Result<StepEvalOutput, AppError> {
-    let cfg = &step.config_json;
-    let action = cfg
-        .get("action")
-        .and_then(Value::as_str)
-        .unwrap_or("write_action")
-        .trim()
-        .to_string();
-    let raw_payload = cfg.get("payload").unwrap_or(cfg);
-    let payload_json = resolve_template_value(raw_payload, run_input, prior_outputs);
-
-    if step.requires_approval {
-        let title = cfg
-            .get("title")
-            .and_then(Value::as_str)
-            .map(|t| render_template_str(t, run_input, prior_outputs))
-            .unwrap_or_else(|| format!("Approve workflow step: {}", step.name));
-        let summary = cfg
-            .get("summary")
-            .and_then(Value::as_str)
-            .map(|s| render_template_str(s, run_input, prior_outputs))
-            .unwrap_or_else(|| {
-                format!(
-                    "Workflow step '{}' ({}) requests approval for action '{}'",
-                    step.step_key, step.name, action
-                )
-            });
-        return Ok(StepEvalOutput::NeedsApproval {
-            title,
-            summary,
-            payload_json: json!({
-                "action": action,
-                "payload": payload_json,
-            }),
+        .map(|s| render_template_str(s, run_input, prior_outputs))
+        .unwrap_or_else(|| {
+            format!(
+                "Workflow step '{}' ({}) requests approval for '{}' ({})",
+                step.step_key, step.name, action_label, step.kind
+            )
         });
-    }
 
-    Ok(StepEvalOutput::Completed(json!({
-        "executed": true,
-        "action": action,
-        "payload": payload_json,
-    })))
+    let payload_json = match step.kind {
+        WorkflowStepKind::WriteAction => {
+            let payload = resolved_config
+                .get("payload")
+                .cloned()
+                .unwrap_or_else(|| resolved_config.clone());
+            json!({ "action": action_label, "payload": payload })
+        }
+        WorkflowStepKind::ToolCall => {
+            let arguments = resolved_config
+                .get("arguments")
+                .or_else(|| resolved_config.get("args"))
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            json!({ "tool": action_label, "arguments": arguments })
+        }
+        _ => resolved_config.clone(),
+    };
+
+    (title, summary, payload_json)
 }
 
-fn resolve_template_string_to_value(
+pub(crate) fn resolve_template_string_to_value(
     s: &str,
     run_input: &Value,
     prior_outputs: &HashMap<String, Value>,
@@ -620,7 +561,7 @@ fn resolve_template_string_to_value(
     Value::String(render_template_str(s, run_input, prior_outputs))
 }
 
-fn traverse_json_path(root: &Value, path: &str) -> Option<Value> {
+pub(crate) fn traverse_json_path(root: &Value, path: &str) -> Option<Value> {
     let mut current = root;
     for segment in path.split('.') {
         if segment.is_empty() {
@@ -638,108 +579,12 @@ fn traverse_json_path(root: &Value, path: &str) -> Option<Value> {
     Some(current.clone())
 }
 
-fn value_to_display_string(val: &Value) -> String {
+pub(crate) fn value_to_display_string(val: &Value) -> String {
     match val {
         Value::Null => String::new(),
         Value::Bool(b) => b.to_string(),
         Value::Number(n) => n.to_string(),
         Value::String(s) => s.clone(),
         other => other.to_string(),
-    }
-}
-
-fn extract_numeric_operands(
-    cfg: &Value,
-    run_input: &Value,
-    prior_outputs: &HashMap<String, Value>,
-) -> Result<Vec<f64>, AppError> {
-    if let Some(arr) = cfg.get("values").and_then(Value::as_array) {
-        if arr.is_empty() {
-            return Err(AppError::BadRequest(
-                "arithmetic compute step requires non-empty 'values'".into(),
-            ));
-        }
-        let mut out = Vec::with_capacity(arr.len());
-        for item in arr {
-            let resolved = resolve_template_value(item, run_input, prior_outputs);
-            out.push(value_as_f64(&resolved)?);
-        }
-        return Ok(out);
-    }
-
-    let left = cfg
-        .get("lhs")
-        .or_else(|| cfg.get("a"))
-        .or_else(|| cfg.get("left"))
-        .or_else(|| cfg.get("value"));
-    let right = cfg
-        .get("rhs")
-        .or_else(|| cfg.get("b"))
-        .or_else(|| cfg.get("right"))
-        .or_else(|| cfg.get("factor"))
-        .or_else(|| cfg.get("delta"));
-
-    match (left, right) {
-        (Some(l), Some(r)) => {
-            let rl = resolve_template_value(l, run_input, prior_outputs);
-            let rr = resolve_template_value(r, run_input, prior_outputs);
-            Ok(vec![value_as_f64(&rl)?, value_as_f64(&rr)?])
-        }
-        _ => Err(AppError::BadRequest(
-            "arithmetic compute step requires 'values' array or 'lhs'/'rhs' operands".into(),
-        )),
-    }
-}
-
-fn value_as_f64(val: &Value) -> Result<f64, AppError> {
-    match val {
-        Value::Number(n) => n
-            .as_f64()
-            .ok_or_else(|| AppError::BadRequest(format!("invalid numeric operand '{n}'"))),
-        Value::String(s) => s
-            .trim()
-            .parse::<f64>()
-            .map_err(|_| AppError::BadRequest(format!("non-numeric operand '{s}'"))),
-        other => Err(AppError::BadRequest(format!(
-            "expected numeric operand, got '{other}'"
-        ))),
-    }
-}
-
-fn f64_to_json_number(v: f64) -> Result<Value, AppError> {
-    if !v.is_finite() {
-        return Err(AppError::BadRequest(
-            "arithmetic compute result is not finite".into(),
-        ));
-    }
-    if v.fract() == 0.0 && v >= (i64::MIN as f64) && v <= (i64::MAX as f64) {
-        return Ok(Value::Number(Number::from(v as i64)));
-    }
-    Number::from_f64(v)
-        .map(Value::Number)
-        .ok_or_else(|| AppError::BadRequest("failed converting arithmetic result to JSON".into()))
-}
-
-fn values_equal(a: &Value, b: &Value) -> bool {
-    if a == b {
-        return true;
-    }
-    if let (Ok(na), Ok(nb)) = (value_as_f64(a), value_as_f64(b)) {
-        return (na - nb).abs() < f64::EPSILON;
-    }
-    false
-}
-
-fn compare_numbers(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
-    let na = value_as_f64(a).ok()?;
-    let nb = value_as_f64(b).ok()?;
-    na.partial_cmp(&nb)
-}
-
-fn value_contains(haystack: &Value, needle: &Value) -> bool {
-    match haystack {
-        Value::String(s) => s.contains(&value_to_display_string(needle)),
-        Value::Array(items) => items.iter().any(|item| values_equal(item, needle)),
-        _ => false,
     }
 }

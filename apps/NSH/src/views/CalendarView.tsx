@@ -8,16 +8,16 @@ import { type JSX, Text, View } from "nsh";
 import { t } from "../lib/i18n";
 import { activeSpaceId } from "../lib/store";
 import { ToneButton, ToneEmpty, ToneIcon } from "../ui";
-import { CalendarEventSheet } from "./calendar/CalendarEventSheet";
-import { CalendarIcsDialog } from "./calendar/CalendarIcsDialog";
-import { CalendarManagerDialog } from "./calendar/CalendarManagerDialog";
 import {
   CalendarAgendaView,
   CalendarConflictsSheet,
-  CalendarMonthGrid,
-  CalendarWeekView,
-} from "./calendar/CalendarMonthWeekViews";
+} from "./calendar/CalendarAgendaAndConflicts";
+import { CalendarEventSheet } from "./calendar/CalendarEventSheet";
+import { CalendarIcsDialog } from "./calendar/CalendarIcsDialog";
+import { CalendarManagerDialog } from "./calendar/CalendarManagerDialog";
+import { CalendarMonthGrid } from "./calendar/CalendarMonthGrid";
 import { CalendarToolbar } from "./calendar/CalendarToolbar";
+import { CalendarWeekView } from "./calendar/CalendarWeekView";
 import { useCalendarController } from "./calendar/useCalendarController";
 
 export function CalendarView(): JSX.Element {

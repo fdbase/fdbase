@@ -195,13 +195,17 @@ pub fn preset_bot_templates() -> Vec<PresetBotTemplate> {
             system_prompt: "你是「每日工作区简报 Bot」，负责在只读权限下巡检工作区日程、项目任务与知识库近期更新。输出结构化晨报：1) 今日关键日程与会议准备；2) 高优阻塞项与到期任务；3) 昨日新增或更新的核心文档摘要。严禁编造不存在的数据，所有结论须引用真实记录标题。".to_string(),
             harness_engine: "zeroclaw".to_string(),
             permission_matrix: vec![
-                builtin_binding("core.calendar", &["calendar.events.list"], false),
+                builtin_binding("core.calendar", &["calendar_list_events"], false),
                 builtin_binding(
                     "core.tables",
-                    &["tables.records.list", "tables.records.query", "tables.schema.read"],
+                    &["table_list", "table_get_schema", "table_query"],
                     false,
                 ),
-                builtin_binding("core.workspace", &["kb.documents.list", "kb.documents.search"], false),
+                builtin_binding(
+                    "core.workspace",
+                    &["workspace_list", "kb_search", "kb_read"],
+                    false,
+                ),
             ],
             default_trigger: PresetBotTriggerTemplate {
                 name: "工作日 09:00 晨报巡检".to_string(),
@@ -221,14 +225,19 @@ pub fn preset_bot_templates() -> Vec<PresetBotTemplate> {
             system_prompt: "你是「知识库整理与待办巡检 Bot」，负责盘点知识库结构健康度与项目待办逾期情况。默认仅以只读方式生成整理清单、重复文档提醒与待办跟进建议；任何写操作（归档文档或更新任务状态）必须走人工确认（HITL），严禁静默删除数据。".to_string(),
             harness_engine: "zeroclaw".to_string(),
             permission_matrix: vec![
-                builtin_binding("core.workspace", &["kb.documents.list", "kb.documents.search"], false),
+                builtin_binding(
+                    "core.workspace",
+                    &["workspace_list", "kb_search", "kb_read"],
+                    false,
+                ),
                 builtin_binding(
                     "core.tables",
                     &[
-                        "tables.records.list",
-                        "tables.records.query",
-                        "tables.schema.read",
-                        "tables.records.update",
+                        "table_list",
+                        "table_get_schema",
+                        "table_query",
+                        "table_create_record",
+                        "table_update_record",
                     ],
                     true,
                 ),
@@ -843,7 +852,7 @@ mod tests {
             "patrol bot write capability must require HITL approval"
         );
 
-        // Verify setup template dotted capabilities actually unlock bot tools via bot_tools.
+        // Verify setup template capabilities unlock bot tools via bot_tools.
         let to_dto =
             |p: &PresetBotPermissionBinding| fdbase_proto::dto::bots::BotPluginBindingDto {
                 id: uuid::Uuid::new_v4(),
@@ -885,6 +894,45 @@ mod tests {
             crate::bot_tools::evaluate_write_policy(&patrol_bindings, "core.tables"),
             crate::bot_tools::WritePolicyDecision::RequireHitl
         );
+
+        let registered_workspace_tools = [
+            "workspace_list",
+            "workspace_create_page",
+            "workspace_update_page",
+            "kb_search",
+            "kb_read",
+        ];
+        for tpl in &templates {
+            let ws = tpl
+                .permission_matrix
+                .iter()
+                .find(|b| b.plugin_id == "core.workspace");
+            assert!(
+                ws.is_some(),
+                "every preset duty bot must bind core.workspace"
+            );
+            if let Some(ws) = ws {
+                assert!(
+                    ws.allowed_capabilities
+                        .iter()
+                        .all(|cap| registered_workspace_tools.contains(&cap.as_str())),
+                    "unexpected workspace capability in {}: {:?}",
+                    tpl.template_id,
+                    ws.allowed_capabilities
+                );
+                assert!(
+                    ws.allowed_capabilities
+                        .contains(&"workspace_list".to_string())
+                );
+                assert!(ws.allowed_capabilities.contains(&"kb_search".to_string()));
+
+                let dto = to_dto(ws);
+                assert!(
+                    crate::bot_tools::binding_allows_read(&dto),
+                    "preset workspace binding must grant read access"
+                );
+            }
+        }
     }
 
     #[test]

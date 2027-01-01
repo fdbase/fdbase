@@ -1,9 +1,11 @@
-import type { KeyboardEvent } from 'react';
+import { useCallback, useRef, useState, type KeyboardEvent } from 'react';
+import { humanizeApiError } from '../api/client';
 import type {
   ApprovalId,
   ConversationId,
   ConversationSummary,
   DocumentId,
+  MessageId,
   TableId,
 } from '../api/types';
 import { useChatCanvas } from '../hooks/useChatCanvas';
@@ -15,6 +17,7 @@ import { ChatComposerPanel } from './chat/ChatComposerPanel';
 import { ChatEmptyState } from './chat/ChatEmptyState';
 import { ChatMessageList } from './chat/ChatMessageList';
 import { ChatSessionSidebar } from './chat/ChatSessionSidebar';
+import type { LocalRunPermissionItem } from './chat-local-harness';
 import { useChatAttachments } from './chat/useChatAttachments';
 import { useChatSessionController } from './chat/useChatSessionController';
 import './chat-canvas.css';
@@ -44,6 +47,8 @@ export function LiveChatCanvas({
   const { activeSpaceId, spaces, isPluginEnabled } = useAppWorkspace();
   const { conversations } = useAppConversations();
   const attachmentsCtrl = useChatAttachments(conversation?.id ?? null);
+  const submittingRef = useRef(false);
+  const [submitPhase, setSubmitPhase] = useState<'idle' | 'submitting'>('idle');
 
   const chat = useChatCanvas(conversation, {
     onLocalSlashCommand: (action) => {
@@ -73,7 +78,9 @@ export function LiveChatCanvas({
     textareaRef: chat.textareaRef,
     handleComposerChange: chat.handleComposerChange,
     scrollToBottom: chat.scrollToBottom,
+    scrollToBottomIfPinned: chat.scrollToBottomIfPinned,
     onCreateConversation,
+    onSelectConversation,
     onJumpToApprovals,
     onOpenDocument,
     onOpenTable,
@@ -81,21 +88,53 @@ export function LiveChatCanvas({
     onNavigateFdbUri,
   });
 
-  const handleSubmitMessage = async () => {
+  const handleQueueMessage = useCallback(() => {
+    if (chat.draft.trim().length === 0 && attachmentsCtrl.attachments.length === 0) {
+      return;
+    }
+    const queuedAttachments =
+      attachmentsCtrl.attachments.length > 0
+        ? attachmentsCtrl.takeAttachmentsForQueue()
+        : undefined;
+    chat.handleQueueDraft(queuedAttachments);
+  }, [attachmentsCtrl, chat]);
+
+  const handleSubmitMessage = useCallback(async () => {
+    if (submittingRef.current) return;
     if (session.isLocalEngineSelected) {
       await session.handleSendLocalRun();
       return;
     }
-    const prepared = await attachmentsCtrl.prepareAttachmentsForSend(
-      conversation?.space_id ?? null,
-    );
-    await chat.handleSend({
-      extraContext: prepared.contextBlock,
-      extraDocIds: prepared.uploadedDocIds,
-      attachments: prepared.attachments,
-      workspaceRefs: prepared.workspaceRefs,
-    });
-  };
+    if (chat.isStreaming) {
+      handleQueueMessage();
+      return;
+    }
+    submittingRef.current = true;
+    setSubmitPhase('submitting');
+    try {
+      const prepared = await attachmentsCtrl.prepareAttachmentsForSend(
+        conversation?.space_id ?? null,
+      );
+      if (prepared.failedUploads.length > 0) {
+        const message = prepared.failedUploads
+          .map((item) => `附件「${item.name}」上传失败：${item.reason}`)
+          .join('；');
+        chat.reportStreamError(message);
+        return;
+      }
+      await chat.handleSend({
+        extraContext: prepared.contextBlock,
+        extraDocIds: prepared.uploadedDocIds,
+        attachments: prepared.attachments,
+        workspaceRefs: prepared.workspaceRefs,
+      });
+    } catch (err) {
+      chat.reportStreamError(humanizeApiError(err));
+    } finally {
+      submittingRef.current = false;
+      setSubmitPhase('idle');
+    }
+  }, [attachmentsCtrl, chat, conversation?.space_id, handleQueueMessage, session]);
 
   const handleTextareaKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -105,7 +144,8 @@ export function LiveChatCanvas({
       !chat.skillPickerOpen &&
       !chat.mentionOpen &&
       e.key === 'Enter' &&
-      !e.shiftKey
+      !e.shiftKey &&
+      !e.altKey
     ) {
       e.preventDefault();
       void session.handleSendLocalRun();
@@ -117,7 +157,7 @@ export function LiveChatCanvas({
       !chat.mentionOpen &&
       e.key === 'Enter' &&
       !e.shiftKey &&
-      attachmentsCtrl.attachments.length > 0
+      !e.altKey
     ) {
       e.preventDefault();
       void handleSubmitMessage();
@@ -125,6 +165,29 @@ export function LiveChatCanvas({
     }
     chat.handleComposerKeyDown(e);
   };
+
+  const handleEditAndResend = useCallback(
+    (msgId: MessageId, content: string) => void chat.editAndResendMessage(msgId, content),
+    [chat],
+  );
+  const handleRegenerate = useCallback(
+    (msgId: MessageId) => void chat.regenerateAssistantMessage(msgId),
+    [chat],
+  );
+  const handleDecideApproval = useCallback(
+    (id: ApprovalId, decision: 'approve' | 'reject') => void chat.handleDecideInline(id, decision),
+    [chat],
+  );
+  const handleRespondLocalPermission = useCallback(
+    (runId: string, perm: LocalRunPermissionItem, decision: 'allow_once' | 'deny') =>
+      void session.handleRespondLocalPermission(runId, perm, decision),
+    [session],
+  );
+  const handleScrollToBottomSmooth = useCallback(() => chat.scrollToBottom('smooth'), [chat]);
+  const handleRetryLoad = useCallback(() => {
+    if (conversation?.id) void chat.loadHistory(conversation.id);
+  }, [chat, conversation?.id]);
+  const handleLoadOlderHistory = useCallback(() => void chat.loadOlderHistory(), [chat]);
 
   if (!conversation) {
     const activeSpaceName =
@@ -181,6 +244,9 @@ export function LiveChatCanvas({
           messages={chat.messages}
           loadingMessages={chat.loadingMessages}
           loadError={chat.loadError}
+          hasMoreHistory={chat.hasMoreHistory}
+          loadingOlderHistory={chat.loadingOlderHistory}
+          olderHistoryError={chat.olderHistoryError}
           compactionDividers={session.compactionDividers}
           localTurns={session.conversationLocalTurns}
           unattachedApprovals={chat.unattachedApprovals}
@@ -194,20 +260,15 @@ export function LiveChatCanvas({
           isAnyStreaming={isAnyStreaming}
           showScrollBottom={chat.showScrollBottom}
           onStreamScroll={chat.handleStreamScroll}
-          onScrollToBottom={() => chat.scrollToBottom('smooth')}
-          onRetryLoad={() => void chat.loadHistory(conversation.id)}
+          onScrollToBottom={handleScrollToBottomSmooth}
+          onRetryLoad={handleRetryLoad}
+          onLoadOlderHistory={handleLoadOlderHistory}
           onPickStarter={session.fillComposerDraft}
           onQuote={chat.handleQuoteMessage}
-          onEditAndResend={(msgId, content) =>
-            void chat.editAndResendMessage(msgId, content)
-          }
-          onRegenerate={(msgId) => void chat.regenerateAssistantMessage(msgId)}
-          onDecideApproval={(id, decision) =>
-            void chat.handleDecideInline(id, decision)
-          }
-          onRespondLocalPermission={(runId, perm, decision) =>
-            void session.handleRespondLocalPermission(runId, perm, decision)
-          }
+          onEditAndResend={handleEditAndResend}
+          onRegenerate={handleRegenerate}
+          onDecideApproval={handleDecideApproval}
+          onRespondLocalPermission={handleRespondLocalPermission}
           onJumpToApprovals={onJumpToApprovals}
           onArtifactAction={session.handleArtifactAction}
           onOpenFdbUri={session.handleOpenFdbUri}
@@ -223,6 +284,8 @@ export function LiveChatCanvas({
           textareaRef={chat.textareaRef}
           draft={chat.draft}
           isAnyStreaming={isAnyStreaming}
+          isSubmitting={submitPhase === 'submitting'}
+          hasSplitPane={Boolean(session.splitPaneArtifact)}
           isLocalEngineSelected={session.isLocalEngineSelected}
           activeHarnessLabel={session.activeHarness?.label}
           selectedEngine={session.selectedEngine}
@@ -271,6 +334,8 @@ export function LiveChatCanvas({
             session.setLocalRunError(null);
             chat.clearStreamError();
           }}
+          attachmentNotice={attachmentsCtrl.attachmentNotice}
+          onClearAttachmentNotice={attachmentsCtrl.clearAttachmentNotice}
           voiceStatus={session.voiceStatus}
           voiceNotice={session.voiceNotice}
           onClearVoiceNotice={() => session.setVoiceNotice(null)}
@@ -289,6 +354,7 @@ export function LiveChatCanvas({
           onRemoveCitedResource={chat.removeCitedResource}
           attachments={attachmentsCtrl.attachments}
           onAddFiles={(files) => void attachmentsCtrl.addFiles(files)}
+          onPasteImage={(file) => void attachmentsCtrl.addFiles([file])}
           onRemoveAttachment={attachmentsCtrl.removeAttachment}
           onChange={chat.handleComposerChange}
           onPaste={attachmentsCtrl.handlePaste}
@@ -296,7 +362,7 @@ export function LiveChatCanvas({
           onCompositionEnd={chat.handleComposerCompositionEnd}
           onKeyDown={handleTextareaKeyDown}
           onSubmit={() => void handleSubmitMessage()}
-          onQueueSubmit={chat.handleQueueDraft}
+          onQueueSubmit={handleQueueMessage}
           onStop={() =>
             void (session.isLocalEngineSelected
               ? session.handleStopLocalRun()
@@ -318,7 +384,6 @@ export function LiveChatCanvas({
 }
 
 export type ChatCanvasProps = LiveChatCanvasProps;
-
 export function ChatCanvas(props: ChatCanvasProps) {
   return <LiveChatCanvas {...props} />;
 }

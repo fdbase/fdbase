@@ -1,21 +1,7 @@
-import { useState, type KeyboardEvent } from 'react';
-import {
-  Check,
-  CornerUpLeft,
-  FileText,
-  MessageSquareQuote,
-  Pencil,
-  RotateCcw,
-  X,
-} from 'lucide-react';
+import { memo, useCallback, useState, type KeyboardEvent } from 'react';
+import { Check, CornerUpLeft, FileText, MessageSquareQuote, Pencil, RotateCcw, X } from 'lucide-react';
 import type {
-  ApprovalId,
-  ApprovalSummary,
-  ConversationSummary,
-  DocumentCitation,
-  DocumentId,
-  MessageId,
-  MessageView,
+  ApprovalId, ApprovalSummary, ConversationSummary, DocumentCitation, DocumentId, MessageId, MessageView,
 } from '../../api/types';
 import {
   MemoryBookkeepingSlot,
@@ -77,7 +63,7 @@ export interface ChatMessageItemProps {
   readonly onNavigateSection?: (section: NavSection) => void;
 }
 
-export function ChatMessageItem({
+export const ChatMessageItem = memo(function ChatMessageItem({
   message: msg,
   conversation,
   showTimeDivider,
@@ -140,6 +126,19 @@ export function ChatMessageItem({
     onEditAndResend(msg.id, trimmed);
   };
 
+  const handlePreviewDiff = useCallback(
+    (payload: { path: string; diff: string; language?: string }) => {
+      onOpenSplitPane({
+        kind: 'diff',
+        id: `${msg.id}-${payload.path}`,
+        path: payload.path,
+        diff: payload.diff,
+        language: payload.language,
+      });
+    },
+    [msg.id, onOpenSplitPane],
+  );
+
   const handleEditKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') {
@@ -147,14 +146,14 @@ export function ChatMessageItem({
       setEditDraft(null);
       return;
     }
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || !e.shiftKey)) {
+    if (e.key === 'Enter' && !e.altKey && (e.metaKey || e.ctrlKey || !e.shiftKey)) {
       e.preventDefault();
       commitEdit();
     }
   };
 
   return (
-    <div className="chat-turn-group">
+    <div className="chat-turn-group" data-history-row="">
       {showTimeDivider ? (
         <div className="chat-time-divider tabular-nums">
           {formatTimeDivider(msg.created_at)}
@@ -345,15 +344,7 @@ export function ChatMessageItem({
                 isStreaming={msg.status === 'streaming'}
                 onArtifactAction={onArtifactAction}
                 onOpenFdbUri={onOpenFdbUri}
-                onPreviewDiff={(payload) =>
-                  onOpenSplitPane({
-                    kind: 'diff',
-                    id: `${msg.id}-${payload.path}`,
-                    path: payload.path,
-                    diff: payload.diff,
-                    language: payload.language,
-                  })
-                }
+                onPreviewDiff={handlePreviewDiff}
               />
             )
           ) : msg.status === 'streaming' &&
@@ -400,4 +391,4 @@ export function ChatMessageItem({
       </article>
     </div>
   );
-}
+});

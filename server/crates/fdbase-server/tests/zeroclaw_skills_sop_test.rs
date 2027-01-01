@@ -138,6 +138,7 @@ fn model_resp(text: &str) -> ModelTurnResponse {
             total_tokens: 30,
             latency_ms: 8,
             model: "test-zeroclaw".to_string(),
+            context_window: None,
         },
         finish_reason: "stop".to_string(),
     }

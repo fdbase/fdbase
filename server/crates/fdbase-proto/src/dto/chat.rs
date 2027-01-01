@@ -112,6 +112,8 @@ pub enum ChatStreamEvent {
     MessageStarted {
         message_id: MessageId,
         conversation_id: ConversationId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_message_id: Option<MessageId>,
     },
     ThinkingDelta {
         delta: String,
@@ -139,4 +141,45 @@ pub enum ChatStreamEvent {
         code: String,
         message: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn message_started_user_message_id_serializes_and_remains_backward_compatible()
+    -> Result<(), serde_json::Error> {
+        let msg_id = MessageId::new();
+        let conv_id = ConversationId::new();
+        let user_msg_id = MessageId::new();
+
+        let with_user = ChatStreamEvent::MessageStarted {
+            message_id: msg_id,
+            conversation_id: conv_id,
+            user_message_id: Some(user_msg_id),
+        };
+        let encoded = serde_json::to_value(&with_user)?;
+        assert_eq!(encoded["type"], "message_started");
+        assert_eq!(encoded["user_message_id"], user_msg_id.to_string());
+        let decoded: ChatStreamEvent = serde_json::from_value(encoded)?;
+        assert_eq!(decoded, with_user);
+
+        let without_user = ChatStreamEvent::MessageStarted {
+            message_id: msg_id,
+            conversation_id: conv_id,
+            user_message_id: None,
+        };
+        let encoded_none = serde_json::to_value(&without_user)?;
+        assert!(encoded_none.get("user_message_id").is_none());
+
+        let legacy_json = serde_json::json!({
+            "type": "message_started",
+            "message_id": msg_id,
+            "conversation_id": conv_id,
+        });
+        let legacy_decoded: ChatStreamEvent = serde_json::from_value(legacy_json)?;
+        assert_eq!(legacy_decoded, without_user);
+        Ok(())
+    }
 }

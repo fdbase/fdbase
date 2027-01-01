@@ -3,13 +3,6 @@
    Strictly theme.css tokens only: zero raw colors, off-scale values, or wildcard transitions.
    ========================================================================== */
 
-.chat-canvas {
-  display: flex;
-  flex-direction: row;
-  min-width: 0;
-  position: relative;
-}
-
 .chat-main-column {
   flex: 1;
   min-width: 0;
@@ -526,4 +519,55 @@
   border-top: 1px solid var(--border);
   font-size: var(--badge-text);
   color: var(--tertiary);
+}
+
+/* Narrow-viewport responsive layout */
+@media (max-width: 960px) {
+  .chat-split-pane {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    width: min(420px, 100%);
+    max-width: 100%;
+    min-width: 0;
+    box-shadow: var(--shadow-l);
+  }
+
+  .chat-session-sidebar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    z-index: 30;
+    box-shadow: var(--shadow-l);
+  }
+}
+
+@media (max-width: 680px) {
+  .chat-stream {
+    padding: var(--space-16) var(--space-12) var(--edge-size);
+  }
+
+  .zcode-composer-region {
+    padding: var(--space-8) var(--space-12) var(--space-12);
+  }
+
+  .zcode-composer-toolbar {
+    flex-wrap: wrap;
+  }
+
+  .chat-row.is-user {
+    padding-left: var(--space-12);
+  }
+
+  .chat-row.is-agent {
+    padding-right: var(--space-12);
+  }
+
+  .chat-edit-box {
+    min-width: 0;
+    width: 100%;
+  }
 }

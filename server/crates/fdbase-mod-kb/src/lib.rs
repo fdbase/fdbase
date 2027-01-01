@@ -298,6 +298,7 @@ mod tests {
                         "# 微核设计 v2\nFDBase Rust microkernel uses PostgreSQL 17 tsvector and 中文混合检索."
                             .to_string(),
                     ),
+                    expected_version: Some(1),
                 },
             )
             .await?;
@@ -306,6 +307,21 @@ mod tests {
             updated_doc_a.size_bytes,
             updated_doc_a.content_md.len() as i64
         );
+
+        // Optimistic lock mismatch returns 409 Conflict
+        let stale_update = service
+            .update_document(
+                &principal,
+                doc_a.id,
+                UpdateDocumentRequest {
+                    title: Some("Stale Title".to_string()),
+                    folder_id: None,
+                    content_md: None,
+                    expected_version: Some(1),
+                },
+            )
+            .await;
+        assert!(matches!(stale_update, Err(AppError::Conflict(_))));
 
         let (md_name, md_mime, md_bytes) = service.download_file(&principal, doc_a.id).await?;
         assert_eq!(md_name, "微核架构指南 v2.md");
@@ -321,6 +337,7 @@ mod tests {
                     title: Some(updated_doc_a.title.clone()),
                     folder_id: None,
                     content_md: Some(updated_doc_a.content_md.clone()),
+                    expected_version: None,
                 },
             )
             .await?;
@@ -437,6 +454,83 @@ mod tests {
             .await?;
         assert_eq!(uploaded_text_hits.len(), 1);
         assert_eq!(uploaded_text_hits[0].document.id, text_upload.id);
+
+        // 4b. ILIKE wildcard escaping: 100% and user_id must match literally, not as wildcards.
+        let literal_pct_doc = service
+            .create_document(
+                &principal,
+                CreateDocumentRequest {
+                    space_id: space_a,
+                    folder_id: None,
+                    title: "SLA 100% metric".to_string(),
+                    content_md: Some(
+                        "Columns include user_id and literal 100% target.".to_string(),
+                    ),
+                },
+            )
+            .await?;
+        let decoy_doc = service
+            .create_document(
+                &principal,
+                CreateDocumentRequest {
+                    space_id: space_a,
+                    folder_id: None,
+                    title: "SLA 1000 metric".to_string(),
+                    content_md: Some("Columns include userXid and 1000 items.".to_string()),
+                },
+            )
+            .await?;
+
+        let pct_hits = service
+            .search(&principal, Some(space_a), "100%", 10)
+            .await?;
+        assert_eq!(pct_hits.len(), 1);
+        assert_eq!(pct_hits[0].document.id, literal_pct_doc.id);
+
+        let underscore_hits = service
+            .search(&principal, Some(space_a), "user_id", 10)
+            .await?;
+        assert_eq!(underscore_hits.len(), 1);
+        assert_eq!(underscore_hits[0].document.id, literal_pct_doc.id);
+
+        let bare_pct_hits = service.search(&principal, Some(space_a), "%", 10).await?;
+        assert_eq!(bare_pct_hits.len(), 1);
+        assert_eq!(bare_pct_hits[0].document.id, literal_pct_doc.id);
+
+        // 4c. Archived workspace node excludes doc from search_documents & list_documents.
+        sqlx::query(
+            "INSERT INTO workspace_nodes
+                 (org_id, space_id, position, provider_plugin, node_kind, target_uri, title_cache, archived_at)
+             VALUES ($1, $2, 100.0, 'core.workspace', 'page', $3, $4, now())",
+        )
+        .bind(principal.org_id.as_uuid())
+        .bind(space_a.as_uuid())
+        .bind(format!("fdb://{space_a}/page/{}", literal_pct_doc.id))
+        .bind(&literal_pct_doc.title)
+        .execute(db.pool())
+        .await?;
+
+        let after_archive_search = service
+            .search(&principal, Some(space_a), "user_id", 10)
+            .await?;
+        assert!(
+            after_archive_search.is_empty(),
+            "archived workspace page must not leak into kb search"
+        );
+        let after_archive_list = service
+            .list_documents(&principal, Some(space_a), None)
+            .await?;
+        assert!(
+            !after_archive_list
+                .iter()
+                .any(|d| d.id == literal_pct_doc.id),
+            "archived workspace page must not leak into list_documents"
+        );
+
+        service
+            .delete_document(&principal, literal_pct_doc.id)
+            .await?;
+        service.delete_document(&principal, decoy_doc.id).await?;
 
         // 5. Cross-space citation isolation!
         let doc_b = service

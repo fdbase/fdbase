@@ -17,6 +17,7 @@ import { PageEditorCanvas, PagesView } from "./PagesView";
 import { PluginsView } from "./PluginsView";
 import { SettingsView } from "./SettingsView";
 import { TableCanvas, TablesView } from "./TablesView";
+import { WorkflowsView } from "./workflows/WorkflowsView";
 import { WorkspaceView } from "./WorkspaceView";
 
 export {
@@ -34,6 +35,7 @@ export {
   SettingsView,
   TableCanvas,
   TablesView,
+  WorkflowsView,
   WorkspaceView,
 };
 
@@ -64,6 +66,9 @@ export function WorkbenchViewRouter(): JSX.Element {
       </If>
       <If when={activeRoute() === "meetings"}>
         <MeetingsView />
+      </If>
+      <If when={activeRoute() === "workflows"}>
+        <WorkflowsView />
       </If>
       <If when={activeRoute() === "plugins"}>
         <PluginsView />

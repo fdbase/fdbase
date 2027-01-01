@@ -29,7 +29,8 @@ use fdbase_proto::dto::plugins::{CORE_PLUGIN_WORKFLOWS, PluginSummary, UpdatePlu
 use fdbase_proto::dto::setup::{SetupInitRequest, SetupInitResponse};
 use fdbase_proto::dto::spaces::{CreateSpaceRequest, SpaceSummary};
 use fdbase_proto::dto::workflows::{
-    CreateWorkflowRequest, ResumeWorkflowRequest, TriggerWorkflowRequest, UpdateWorkflowRequest,
+    CancelWorkflowRunRequest, CreateWorkflowRequest, ResumeWorkflowRequest,
+    RetryWorkflowRunRequest, TriggerWorkflowRequest, UpdateWorkflowRequest,
     WorkflowDefinitionSummary, WorkflowRunDetail, WorkflowRunSummary, WorkflowStepSpec,
 };
 use fdbase_proto::{
@@ -331,27 +332,49 @@ async fn http_json<Req: Serialize, Resp: DeserializeOwned>(
     Ok(parsed)
 }
 
+fn make_step(
+    step_key: &str,
+    name: &str,
+    kind: WorkflowStepKind,
+    depends_on: Vec<String>,
+    requires_approval: bool,
+    config_json: serde_json::Value,
+) -> WorkflowStepSpec {
+    WorkflowStepSpec {
+        step_key: step_key.to_string(),
+        name: name.to_string(),
+        kind,
+        depends_on,
+        requires_approval,
+        config_json,
+        when: None,
+        timeout_secs: None,
+        max_retries: None,
+        continue_on_error: false,
+    }
+}
+
 fn three_step_hitl_steps() -> Vec<WorkflowStepSpec> {
     vec![
-        WorkflowStepSpec {
-            step_key: "step_1".to_string(),
-            name: "Calculate Total".to_string(),
-            kind: WorkflowStepKind::Compute,
-            depends_on: vec![],
-            requires_approval: false,
-            config_json: json!({
+        make_step(
+            "step_1",
+            "Calculate Total",
+            WorkflowStepKind::Compute,
+            vec![],
+            false,
+            json!({
                 "operation": "multiply",
                 "lhs": "{{input.amount}}",
                 "rhs": 4
             }),
-        },
-        WorkflowStepSpec {
-            step_key: "step_2".to_string(),
-            name: "Approve Ledger Write".to_string(),
-            kind: WorkflowStepKind::WriteAction,
-            depends_on: vec!["step_1".to_string()],
-            requires_approval: true,
-            config_json: json!({
+        ),
+        make_step(
+            "step_2",
+            "Approve Ledger Write",
+            WorkflowStepKind::WriteAction,
+            vec!["step_1".to_string()],
+            true,
+            json!({
                 "action": "ledger.post",
                 "title": "Approve ledger write for {{steps.step_1.result}}",
                 "summary": "Write computed total {{steps.step_1.result}} to ledger",
@@ -359,18 +382,18 @@ fn three_step_hitl_steps() -> Vec<WorkflowStepSpec> {
                     "calculated_total": "{{steps.step_1.result}}"
                 }
             }),
-        },
-        WorkflowStepSpec {
-            step_key: "step_3".to_string(),
-            name: "Synthesize Final Receipt".to_string(),
-            kind: WorkflowStepKind::Compute,
-            depends_on: vec!["step_2".to_string()],
-            requires_approval: false,
-            config_json: json!({
+        ),
+        make_step(
+            "step_3",
+            "Synthesize Final Receipt",
+            WorkflowStepKind::Compute,
+            vec!["step_2".to_string()],
+            false,
+            json!({
                 "operation": "template",
                 "template": "total={{steps.step_1.result}};approved={{steps.step_2.approved}};executed={{steps.step_2.executed}}"
             }),
-        },
+        ),
     ]
 }
 
@@ -485,6 +508,7 @@ async fn e2e_v0_6_workflow_real_process_hard_restart_hitl_resume()
         Some(&token_1),
         Some(&TriggerWorkflowRequest {
             input_json: Some(json!({ "amount": 15 })),
+            idempotency_key: None,
         }),
         reqwest::StatusCode::OK,
     )
@@ -666,22 +690,22 @@ async fn e2e_v0_6_workflow_hitl_rejection_and_dag_validation()
             trigger_kind: Some(WorkflowTriggerKind::Manual),
             trigger_config_json: None,
             steps: vec![
-                WorkflowStepSpec {
-                    step_key: "a".to_string(),
-                    name: "Step A".to_string(),
-                    kind: WorkflowStepKind::Compute,
-                    depends_on: vec!["b".to_string()],
-                    requires_approval: false,
-                    config_json: json!({ "operation": "echo", "value": 1 }),
-                },
-                WorkflowStepSpec {
-                    step_key: "b".to_string(),
-                    name: "Step B".to_string(),
-                    kind: WorkflowStepKind::Compute,
-                    depends_on: vec!["a".to_string()],
-                    requires_approval: false,
-                    config_json: json!({ "operation": "echo", "value": 2 }),
-                },
+                make_step(
+                    "a",
+                    "Step A",
+                    WorkflowStepKind::Compute,
+                    vec!["b".to_string()],
+                    false,
+                    json!({ "operation": "echo", "value": 1 }),
+                ),
+                make_step(
+                    "b",
+                    "Step B",
+                    WorkflowStepKind::Compute,
+                    vec!["a".to_string()],
+                    false,
+                    json!({ "operation": "echo", "value": 2 }),
+                ),
             ],
             enabled: Some(true),
             webhook_secret: None,
@@ -722,6 +746,7 @@ async fn e2e_v0_6_workflow_hitl_rejection_and_dag_validation()
         Some(&tenant.token),
         Some(&TriggerWorkflowRequest {
             input_json: Some(json!({ "amount": 10 })),
+            idempotency_key: None,
         }),
         StatusCode::OK,
     )
@@ -794,18 +819,18 @@ async fn e2e_v0_6_workflow_webhook_vault_secret_and_rbac() -> Result<(), Box<dyn
             description: Some("Vault secret & RBAC test".to_string()),
             trigger_kind: Some(WorkflowTriggerKind::Webhook),
             trigger_config_json: None,
-            steps: vec![WorkflowStepSpec {
-                step_key: "step_1".to_string(),
-                name: "Multiply Payload".to_string(),
-                kind: WorkflowStepKind::Compute,
-                depends_on: vec![],
-                requires_approval: false,
-                config_json: json!({
+            steps: vec![make_step(
+                "step_1",
+                "Multiply Payload",
+                WorkflowStepKind::Compute,
+                vec![],
+                false,
+                json!({
                     "operation": "multiply",
                     "lhs": "{{input.amount}}",
                     "rhs": 2
                 }),
-            }],
+            )],
             enabled: Some(true),
             webhook_secret: Some(raw_secret.to_string()),
         }),
@@ -1006,7 +1031,10 @@ async fn e2e_v0_6_workflow_webhook_vault_secret_and_rbac() -> Result<(), Box<dyn
         Method::POST,
         &format!("/api/v1/workflows/{}/trigger", wf.id),
         Some(&viewer_token),
-        Some(&TriggerWorkflowRequest { input_json: None }),
+        Some(&TriggerWorkflowRequest {
+            input_json: None,
+            idempotency_key: None,
+        }),
     )
     .await?;
     assert_eq!(st_trigger, StatusCode::FORBIDDEN);
@@ -1128,6 +1156,7 @@ async fn e2e_v0_6_workflow_plugin_toggle_lossless_and_space_delete()
         Some(&tenant.token),
         Some(&TriggerWorkflowRequest {
             input_json: Some(json!({ "amount": 7 })),
+            idempotency_key: None,
         }),
         StatusCode::OK,
     )
@@ -1320,6 +1349,616 @@ async fn e2e_v0_6_workflow_plugin_toggle_lossless_and_space_delete()
         step_count, 0,
         "expected 0 workflow_step_runs after space delete"
     );
+
+    cleanup_tenant(&db, &tenant, &tmp_dir).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_v0_6_workflow_v2_branching_external_webhook_idempotency_and_ssrf()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _guard = PG_TEST_LOCK.lock().await;
+    let Some((_state, app, db, tmp_dir)) = build_pg_app().await? else {
+        return Ok(());
+    };
+    let tenant = seed_isolated_org_and_login(&app, &db, "wf-v2-branch").await?;
+
+    // 1. Condition true/false branch skipping + real Notify + ToolCall + Delay + AiPrompt
+    let mut high_branch = make_step(
+        "high_notify",
+        "Notify High Amount",
+        WorkflowStepKind::Notify,
+        vec!["check_amount".to_string()],
+        false,
+        json!({
+            "channel": "in_app",
+            "title": "High Order",
+            "message": "Order total {{input.amount}} exceeded threshold"
+        }),
+    );
+    high_branch.when = Some(json!({ "step": "check_amount", "branch": "high" }));
+
+    let mut low_branch = make_step(
+        "low_notify",
+        "Notify Low Amount",
+        WorkflowStepKind::Notify,
+        vec!["check_amount".to_string()],
+        false,
+        json!({
+            "channel": "in_app",
+            "message": "Small order {{input.amount}}"
+        }),
+    );
+    low_branch.when = Some(json!({ "step": "check_amount", "branch": "low" }));
+
+    let mut join_step = make_step(
+        "list_tables_tool",
+        "Inspect Space Tables",
+        WorkflowStepKind::ToolCall,
+        vec!["high_notify".to_string(), "low_notify".to_string()],
+        false,
+        json!({
+            "tool": "table_list",
+            "arguments": {}
+        }),
+    );
+    join_step.continue_on_error = true;
+
+    let delay_step = make_step(
+        "short_delay",
+        "Bounded Delay",
+        WorkflowStepKind::Delay,
+        vec!["list_tables_tool".to_string()],
+        false,
+        json!({ "ms": 5 }),
+    );
+
+    let ai_step = make_step(
+        "ai_summary",
+        "AI Summary",
+        WorkflowStepKind::AiPrompt,
+        vec!["short_delay".to_string()],
+        false,
+        json!({ "prompt": "Summarize order amount {{input.amount}} in one sentence." }),
+    );
+
+    let secret = "whsec_external_unauth_v2_98765";
+    let branch_wf: WorkflowDefinitionSummary = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/workflows",
+        Some(&tenant.token),
+        Some(&CreateWorkflowRequest {
+            space_id: tenant.space_id,
+            name: "V2 Branching External Webhook".to_string(),
+            description: Some(
+                "Tests when-branching, external webhook, idempotency, real executors".into(),
+            ),
+            trigger_kind: Some(WorkflowTriggerKind::Webhook),
+            trigger_config_json: None,
+            steps: vec![
+                make_step(
+                    "check_amount",
+                    "Check Threshold",
+                    WorkflowStepKind::Condition,
+                    vec![],
+                    false,
+                    json!({
+                        "field": "input.amount",
+                        "gte": 100,
+                        "true_branch": "high",
+                        "false_branch": "low"
+                    }),
+                ),
+                high_branch,
+                low_branch,
+                join_step,
+                delay_step,
+                ai_step,
+            ],
+            enabled: Some(true),
+            webhook_secret: Some(secret.to_string()),
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+
+    // 2. Unauthenticated external webhook (NO Authorization header!) with X-Webhook-Secret + Idempotency-Key
+    let ext_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/v1/workflows/{}/webhook", branch_wf.id))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("X-Webhook-Secret", secret)
+        .header("Idempotency-Key", "ext-webhook-idem-001")
+        .body(Body::from(serde_json::to_vec(&json!({ "amount": 250 }))?))?;
+    let (ext_status, _, ext_bytes) = send_raw(&app, ext_req).await?;
+    assert_eq!(
+        ext_status,
+        StatusCode::OK,
+        "expected unauthenticated external webhook with X-Webhook-Secret to return 200, body={}",
+        String::from_utf8_lossy(&ext_bytes)
+    );
+    let high_run: WorkflowRunDetail = serde_json::from_slice(&ext_bytes)?;
+    assert_eq!(high_run.run.status, WorkflowRunStatus::Succeeded);
+    assert_eq!(high_run.run.trigger_kind, WorkflowTriggerKind::Webhook);
+    assert_eq!(
+        high_run.run.idempotency_key.as_deref(),
+        Some("ext-webhook-idem-001")
+    );
+    assert_eq!(
+        find_step(&high_run, "high_notify")?.status,
+        WorkflowStepStatus::Succeeded
+    );
+    assert!(
+        find_step(&high_run, "high_notify")?.output_json["event_rev"]
+            .as_u64()
+            .is_some()
+    );
+    assert_eq!(
+        find_step(&high_run, "low_notify")?.status,
+        WorkflowStepStatus::Skipped
+    );
+    assert_eq!(
+        find_step(&high_run, "list_tables_tool")?.status,
+        WorkflowStepStatus::Succeeded
+    );
+    assert_eq!(
+        find_step(&high_run, "list_tables_tool")?.output_json["ok"],
+        json!(true)
+    );
+    assert_eq!(
+        find_step(&high_run, "short_delay")?.output_json["delayed"],
+        json!(true)
+    );
+    assert_eq!(
+        find_step(&high_run, "ai_summary")?.status,
+        WorkflowStepStatus::Succeeded
+    );
+    assert!(
+        find_step(&high_run, "ai_summary")?.output_json["response"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+
+    // Duplicate Idempotency-Key returns the exact same run ID without re-executing
+    let dup_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/v1/workflows/{}/webhook", branch_wf.id))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("X-Webhook-Secret", secret)
+        .header("Idempotency-Key", "ext-webhook-idem-001")
+        .body(Body::from(serde_json::to_vec(&json!({ "amount": 5 }))?))?;
+    let (dup_status, _, dup_bytes) = send_raw(&app, dup_req).await?;
+    assert_eq!(dup_status, StatusCode::OK);
+    let dup_run: WorkflowRunDetail = serde_json::from_slice(&dup_bytes)?;
+    assert_eq!(dup_run.run.id, high_run.run.id);
+
+    // Unauthenticated webhook with wrong secret returns 401
+    let bad_secret_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/v1/workflows/{}/webhook", branch_wf.id))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("X-Webhook-Secret", "whsec_wrong")
+        .body(Body::from(serde_json::to_vec(&json!({ "amount": 5 }))?))?;
+    let (bad_status, _, _) = send_raw(&app, bad_secret_req).await?;
+    assert_eq!(bad_status, StatusCode::UNAUTHORIZED);
+
+    // False branch (`amount: 20`): low_notify runs, high_notify is Skipped
+    let low_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/v1/workflows/{}/webhook", branch_wf.id))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("X-Webhook-Secret", secret)
+        .header("Idempotency-Key", "ext-webhook-idem-002")
+        .body(Body::from(serde_json::to_vec(&json!({ "amount": 20 }))?))?;
+    let (low_status, _, low_bytes) = send_raw(&app, low_req).await?;
+    assert_eq!(low_status, StatusCode::OK);
+    let low_run: WorkflowRunDetail = serde_json::from_slice(&low_bytes)?;
+    assert_eq!(low_run.run.status, WorkflowRunStatus::Succeeded);
+    assert_eq!(
+        find_step(&low_run, "high_notify")?.status,
+        WorkflowStepStatus::Skipped
+    );
+    assert_eq!(
+        find_step(&low_run, "low_notify")?.status,
+        WorkflowStepStatus::Succeeded
+    );
+
+    // 3. SSRF protection on HttpRequest steps (IMDS, loopback, file:// must all be rejected)
+    for (label, bad_url) in [
+        ("imds", "http://169.254.169.254/latest/meta-data/"),
+        ("loopback", "http://127.0.0.1:8080/healthz"),
+        ("file_scheme", "file:///etc/passwd"),
+    ] {
+        let ssrf_wf: WorkflowDefinitionSummary = send_json(
+            &app,
+            Method::POST,
+            "/api/v1/workflows",
+            Some(&tenant.token),
+            Some(&CreateWorkflowRequest {
+                space_id: tenant.space_id,
+                name: format!("SSRF Probe {label}"),
+                description: None,
+                trigger_kind: Some(WorkflowTriggerKind::Manual),
+                trigger_config_json: None,
+                steps: vec![make_step(
+                    "fetch",
+                    "Blocked Fetch",
+                    WorkflowStepKind::HttpRequest,
+                    vec![],
+                    false,
+                    json!({ "method": "GET", "url": bad_url }),
+                )],
+                enabled: Some(true),
+                webhook_secret: None,
+            }),
+            StatusCode::CREATED,
+        )
+        .await?;
+
+        let ssrf_run: WorkflowRunDetail = send_json(
+            &app,
+            Method::POST,
+            &format!("/api/v1/workflows/{}/trigger", ssrf_wf.id),
+            Some(&tenant.token),
+            Some(&TriggerWorkflowRequest::default()),
+            StatusCode::OK,
+        )
+        .await?;
+        assert_eq!(
+            ssrf_run.run.status,
+            WorkflowRunStatus::Failed,
+            "expected SSRF target '{bad_url}' to fail the workflow run"
+        );
+        let step_err = find_step(&ssrf_run, "fetch")?
+            .error_message
+            .as_deref()
+            .unwrap_or("");
+        assert!(
+            step_err.contains("blocked") || step_err.contains("unsupported URL scheme"),
+            "expected SSRF rejection error for '{bad_url}', got: {step_err}"
+        );
+    }
+
+    cleanup_tenant(&db, &tenant, &tmp_dir).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_v0_6_workflow_v2_bidirectional_approval_tools_cancel_retry_and_events()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _guard = PG_TEST_LOCK.lock().await;
+    let Some((state, app, db, tmp_dir)) = build_pg_app().await? else {
+        return Ok(());
+    };
+    let tenant = seed_isolated_org_and_login(&app, &db, "wf-v2-sync").await?;
+
+    // 1. Verify all 4 workflow Agent tools are registered and visible in `/api/v1/tools`
+    let tools: Vec<ToolDescriptor> = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/tools?space_id={}", tenant.space_id),
+        Some(&tenant.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    for expected in [
+        "workflow_trigger",
+        "workflow_list",
+        "workflow_get",
+        "workflow_run_status",
+    ] {
+        assert!(
+            tools.iter().any(|t| t.name == expected),
+            "expected tool '{expected}' in /api/v1/tools"
+        );
+    }
+
+    // 2. Create 3-step HITL workflow
+    let wf: WorkflowDefinitionSummary = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/workflows",
+        Some(&tenant.token),
+        Some(&CreateWorkflowRequest {
+            space_id: tenant.space_id,
+            name: "Bi-Directional HITL Sync".to_string(),
+            description: None,
+            trigger_kind: Some(WorkflowTriggerKind::Manual),
+            trigger_config_json: None,
+            steps: three_step_hitl_steps(),
+            enabled: Some(true),
+            webhook_secret: None,
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+
+    // 3. Bi-directional approval sync: trigger -> resume directly via workflow endpoint ->
+    //    verify kernel approval record is synchronously closed (no ghost pending approval!)
+    let run_a: WorkflowRunDetail = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workflows/{}/trigger", wf.id),
+        Some(&tenant.token),
+        Some(&TriggerWorkflowRequest {
+            input_json: Some(json!({ "amount": 12 })),
+            idempotency_key: None,
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(run_a.run.status, WorkflowRunStatus::WaitingApproval);
+    let approval_a_id = run_a
+        .run
+        .waiting_approval_id
+        .ok_or("expected waiting_approval_id on run_a")?;
+
+    let resumed_a: WorkflowRunDetail = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workflows/runs/{}/resume", run_a.run.id),
+        Some(&tenant.token),
+        Some(&ResumeWorkflowRequest {
+            step_run_id: None,
+            approved: Some(true),
+            note: Some("approved directly via workflow resume".into()),
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(resumed_a.run.status, WorkflowRunStatus::Succeeded);
+    assert_eq!(
+        find_step(&resumed_a, "step_3")?.output_json["result"],
+        json!("total=48;approved=true;executed=true")
+    );
+
+    let approval_a_after: ApprovalSummary = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/approvals/{approval_a_id}"),
+        Some(&tenant.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(
+        approval_a_after.status,
+        ApprovalStatus::Approved,
+        "resuming via workflow ledger MUST synchronously close the kernel approval"
+    );
+
+    // 4. Execute `workflow_trigger`, `workflow_list`, `workflow_get`, `workflow_run_status`
+    //    directly via ToolRegistry and verify `workflow_trigger` creates a real kernel approval!
+    let services = state.require_services()?;
+    let owner_principal = fdbase_proto::Principal {
+        user_id: tenant.user_id,
+        org_id: tenant.org_id,
+        role: fdbase_proto::Role::Owner,
+        email: tenant.email.clone(),
+        display_name: "Test Owner".to_string(),
+        session_id: fdbase_proto::SessionId::new(),
+    };
+    let full_ceiling = fdbase_ext::ToolScopeCeiling::new(
+        true,
+        fdbase_ext::ToolAccessLevel::Allow,
+        fdbase_ext::ToolAccessLevel::Allow,
+    );
+
+    let list_out = services
+        .tools
+        .execute_with_ceiling(
+            "workflow_list",
+            &owner_principal,
+            tenant.space_id,
+            json!({}),
+            full_ceiling,
+            false,
+        )
+        .await?;
+    assert!(list_out.ok);
+    assert!(
+        list_out.result_json["workflows"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|w| w["workflow_id"] == json!(wf.id)))
+    );
+
+    let get_out = services
+        .tools
+        .execute_with_ceiling(
+            "workflow_get",
+            &owner_principal,
+            tenant.space_id,
+            json!({ "workflow_id": wf.id }),
+            full_ceiling,
+            false,
+        )
+        .await?;
+    assert!(get_out.ok);
+    assert_eq!(get_out.result_json["workflow"]["id"], json!(wf.id));
+
+    let trigger_out = services
+        .tools
+        .execute_with_ceiling(
+            "workflow_trigger",
+            &owner_principal,
+            tenant.space_id,
+            json!({ "workflow_id": wf.id, "input_json": { "amount": 9 } }),
+            full_ceiling,
+            true,
+        )
+        .await?;
+    assert!(trigger_out.ok);
+    assert_eq!(trigger_out.result_json["pending_approval"], json!(true));
+    let tool_run_id_str = trigger_out.result_json["run"]["id"]
+        .as_str()
+        .ok_or("missing run.id in workflow_trigger output")?
+        .to_string();
+    let tool_approval_id_str = trigger_out.result_json["waiting_approval_id"]
+        .as_str()
+        .ok_or("workflow_trigger MUST create & attach a kernel waiting_approval_id")?
+        .to_string();
+
+    let tool_approval: ApprovalSummary = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/approvals/{tool_approval_id_str}"),
+        Some(&tenant.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(tool_approval.status, ApprovalStatus::Pending);
+
+    let status_out = services
+        .tools
+        .execute_with_ceiling(
+            "workflow_run_status",
+            &owner_principal,
+            tenant.space_id,
+            json!({ "run_id": tool_run_id_str }),
+            full_ceiling,
+            false,
+        )
+        .await?;
+    assert!(status_out.ok);
+    assert_eq!(
+        status_out.result_json["run"]["status"],
+        json!("waiting_approval")
+    );
+
+    // 5. Cancel + Retry lifecycle:
+    //    Cancel the pending run -> closes linked approval -> Retry resumes from step_2 -> Approve completes!
+    let cancelled: WorkflowRunDetail = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workflows/runs/{tool_run_id_str}/cancel"),
+        Some(&tenant.token),
+        Some(&CancelWorkflowRunRequest {
+            reason: Some("paused for budget check".into()),
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(cancelled.run.status, WorkflowRunStatus::Cancelled);
+
+    let approval_after_cancel: ApprovalSummary = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/approvals/{tool_approval_id_str}"),
+        Some(&tenant.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(approval_after_cancel.status, ApprovalStatus::Rejected);
+
+    let retried: WorkflowRunDetail = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workflows/runs/{tool_run_id_str}/retry"),
+        Some(&tenant.token),
+        Some(&RetryWorkflowRunRequest {
+            from_scratch: false,
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(retried.run.status, WorkflowRunStatus::WaitingApproval);
+    let fresh_approval_id = retried
+        .run
+        .waiting_approval_id
+        .ok_or("expected fresh waiting_approval_id after retry")?;
+    assert_ne!(fresh_approval_id.to_string(), tool_approval_id_str);
+
+    // Approve via Approvals Center -> completes retried run cleanly
+    let _approved_fresh: ApprovalSummary = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/approvals/{fresh_approval_id}/decide"),
+        Some(&tenant.token),
+        Some(&DecideApprovalRequest {
+            decision: ApprovalDecision::Approve,
+            note: Some("approved after retry".into()),
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+
+    let final_retried: WorkflowRunDetail = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/workflows/runs/{tool_run_id_str}"),
+        Some(&tenant.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(final_retried.run.status, WorkflowRunStatus::Succeeded);
+    assert_eq!(
+        find_step(&final_retried, "step_3")?.output_json["result"],
+        json!("total=36;approved=true;executed=true")
+    );
+
+    // 6. Async trigger (`?async=true`) returns immediately and completes in background
+    let fast_wf: WorkflowDefinitionSummary = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/workflows",
+        Some(&tenant.token),
+        Some(&CreateWorkflowRequest {
+            space_id: tenant.space_id,
+            name: "Async Compute Flow".to_string(),
+            description: None,
+            trigger_kind: Some(WorkflowTriggerKind::Manual),
+            trigger_config_json: None,
+            steps: vec![make_step(
+                "s1",
+                "Add Numbers",
+                WorkflowStepKind::Compute,
+                vec![],
+                false,
+                json!({ "operation": "add", "lhs": "{{input.a}}", "rhs": "{{input.b}}" }),
+            )],
+            enabled: Some(true),
+            webhook_secret: None,
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+
+    let async_run: WorkflowRunDetail = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workflows/{}/trigger?async=true", fast_wf.id),
+        Some(&tenant.token),
+        Some(&TriggerWorkflowRequest {
+            input_json: Some(json!({ "a": 19, "b": 23 })),
+            idempotency_key: Some("async-trigger-001".into()),
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+
+    let mut settled = async_run.clone();
+    for _ in 0..40 {
+        if settled.run.status == WorkflowRunStatus::Succeeded {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        settled = send_json::<(), _>(
+            &app,
+            Method::GET,
+            &format!("/api/v1/workflows/runs/{}", async_run.run.id),
+            Some(&tenant.token),
+            None,
+            StatusCode::OK,
+        )
+        .await?;
+    }
+    assert_eq!(settled.run.status, WorkflowRunStatus::Succeeded);
+    assert_eq!(find_step(&settled, "s1")?.output_json["result"], json!(42));
 
     cleanup_tenant(&db, &tenant, &tmp_dir).await;
     Ok(())

@@ -48,13 +48,37 @@ import {
   useAppSession,
 } from '../state/app-store';
 import type { ToolTraceStep } from '../views/chat/ThinkingRow';
-import type { MentionResourceItem } from '../views/chat/types';
+import type { ChatAttachment, MentionResourceItem } from '../views/chat/types';
+import {
+  buildCanonicalWorkspaceRef,
+  prepareChatAttachmentBatch,
+} from '../views/chat/useChatAttachments';
 import {
   decodeModelKey,
   encodeModelKey,
   findSelectedModel,
   syncEffortWithModel,
 } from '../views/chat/modelCatalog';
+import {
+  buildSlashCommandOptions,
+  buildSpaceMentionResources,
+  detectMentionTrigger,
+  detectSlashFilter,
+  extractCitations,
+  extractPersistedThinking,
+  extractPersistedToolSteps,
+  extractUserMessageIdFromMetadata,
+  findMatchingServerUserMessageId,
+  HISTORY_PAGE_SIZE,
+  MAX_MENTION_RESULTS,
+  settleRunningToolSteps,
+  type MentionTrigger,
+} from './chatCanvasHelpers';
+import {
+  applyApprovalRequiredToSteps,
+  applyToolCompletedToSteps,
+  remapRecordKey,
+} from './chatStreamReducers';
 import {
   createStreamDeltaCoalescer,
   dequeueComposerMessage,
@@ -64,6 +88,13 @@ import {
 } from './streamCoalescer';
 import { useGatewayModels } from './useGatewayModels';
 import { useSmartScrollAnchor } from './useSmartScrollAnchor';
+
+export {
+  extractCitations,
+  extractPersistedThinking,
+  extractPersistedToolSteps,
+  type MentionTrigger,
+};
 
 /* ==========================================================================
    Discriminated Union State Types & Shared Interfaces
@@ -92,7 +123,26 @@ export interface SendMessageExtras {
   readonly extraDocIds?: readonly string[];
   readonly attachments?: readonly ChatAttachmentInput[];
   readonly workspaceRefs?: readonly string[];
+  readonly citedDocs?: readonly DocumentSummary[];
+  readonly citedResources?: readonly MentionResourceItem[];
+  readonly activeSkill?: SkillSummary | null;
+  readonly replyTo?: QuoteTarget | null;
 }
+
+export interface QueuedChatPayload {
+  readonly rawText: string;
+  readonly rawAttachments?: readonly ChatAttachment[];
+  readonly citedDocs: readonly DocumentSummary[];
+  readonly citedResources: readonly MentionResourceItem[];
+  readonly activeSkill: SkillSummary | null;
+  readonly replyTo: QuoteTarget | null;
+}
+
+export type OlderHistoryPhase =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'available' }
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'error'; readonly message: string };
 
 export interface UseChatCanvasOptions {
   readonly onLocalSlashCommand?: (action: LocalSlashAction) => void;
@@ -110,12 +160,6 @@ export interface SlashCommandOption {
   isBuiltin?: boolean;
   localAction?: LocalSlashAction;
   skill?: SkillSummary;
-}
-
-export interface MentionTrigger {
-  start: number;
-  end: number;
-  query: string;
 }
 
 export type ChatHistoryPhase =
@@ -147,153 +191,6 @@ export interface ModelSelectOption {
 }
 
 /* ==========================================================================
-   Pure Helpers
-   ========================================================================== */
-
-export function extractCitations(metadata: unknown): DocumentCitation[] {
-  if (typeof metadata !== 'object' || metadata === null) return [];
-  const record = metadata as Record<string, unknown>;
-  if (!Array.isArray(record.citations)) return [];
-  const result: DocumentCitation[] = [];
-  for (const item of record.citations) {
-    if (typeof item !== 'object' || item === null) continue;
-    const c = item as Record<string, unknown>;
-    if (typeof c.document_id === 'string' && typeof c.title === 'string') {
-      result.push({
-        document_id: c.document_id,
-        title: c.title,
-        space_id: typeof c.space_id === 'string' ? c.space_id : '',
-        excerpt: typeof c.excerpt === 'string' ? c.excerpt : '',
-      });
-    }
-  }
-  return result;
-}
-
-function normalizeTraceStatus(
-  raw: Record<string, unknown>,
-): ToolTraceStep['status'] {
-  if (
-    raw.status === 'running' ||
-    raw.status === 'completed' ||
-    raw.status === 'failed' ||
-    raw.status === 'pending_approval'
-  ) {
-    return raw.status;
-  }
-  if (raw.status === 'ok') return 'completed';
-  if (typeof raw.ok === 'boolean') {
-    return raw.ok ? 'completed' : 'failed';
-  }
-  return 'completed';
-}
-
-export function extractPersistedToolSteps(metadata: unknown): ToolTraceStep[] {
-  if (typeof metadata !== 'object' || metadata === null) return [];
-  const record = metadata as Record<string, unknown>;
-  const rawList = Array.isArray(record.tool_trace)
-    ? record.tool_trace
-    : Array.isArray(record.tool_calls)
-      ? record.tool_calls
-      : [];
-  const steps: ToolTraceStep[] = [];
-  for (let i = 0; i < rawList.length; i += 1) {
-    const item = rawList[i];
-    if (typeof item !== 'object' || item === null) continue;
-    const t = item as Record<string, unknown>;
-    if (typeof t.tool_name !== 'string' || !t.tool_name.trim()) continue;
-    steps.push({
-      id: typeof t.id === 'string' ? t.id : `${t.tool_name}-${i}`,
-      tool_name: t.tool_name,
-      status: normalizeTraceStatus(t),
-      arguments: t.arguments,
-      summary: typeof t.summary === 'string' ? t.summary : undefined,
-      duration_ms:
-        typeof t.duration_ms === 'number' && Number.isFinite(t.duration_ms)
-          ? t.duration_ms
-          : undefined,
-      output: t.output !== undefined ? t.output : t.result_json,
-    });
-  }
-  return steps;
-}
-
-export function extractPersistedThinking(
-  metadata: unknown,
-): { readonly content: string; readonly elapsedMs?: number } | null {
-  if (typeof metadata !== 'object' || metadata === null) return null;
-  const record = metadata as Record<string, unknown>;
-  const raw =
-    typeof record.thinking === 'string'
-      ? record.thinking
-      : typeof record.reasoning === 'string'
-        ? record.reasoning
-        : typeof record.reasoning_content === 'string'
-          ? record.reasoning_content
-          : '';
-  if (!raw.trim()) return null;
-  const elapsed =
-    typeof record.thinking_elapsed_ms === 'number' &&
-    Number.isFinite(record.thinking_elapsed_ms)
-      ? record.thinking_elapsed_ms
-      : typeof record.reasoning_elapsed_ms === 'number' &&
-          Number.isFinite(record.reasoning_elapsed_ms)
-        ? record.reasoning_elapsed_ms
-        : undefined;
-  return { content: raw, elapsedMs: elapsed };
-}
-
-function buildToolArgsTemplate(schema: unknown): string {
-  if (typeof schema !== 'object' || schema === null) return '{}';
-  const obj = schema as Record<string, unknown>;
-  const props = obj.properties;
-  if (typeof props !== 'object' || props === null) return '{}';
-  const propEntries = Object.entries(props as Record<string, unknown>);
-  if (propEntries.length === 0) return '{}';
-  const required = Array.isArray(obj.required)
-    ? obj.required.filter((k): k is string => typeof k === 'string')
-    : [];
-  const keysToInclude = required.length > 0 ? required : [propEntries[0][0]];
-  const sample: Record<string, unknown> = {};
-  for (const key of keysToInclude) {
-    const propDef = (props as Record<string, unknown>)[key];
-    const propType =
-      typeof propDef === 'object' && propDef !== null
-        ? (propDef as Record<string, unknown>).type
-        : undefined;
-    if (propType === 'number' || propType === 'integer') {
-      sample[key] = 0;
-    } else if (propType === 'boolean') {
-      sample[key] = false;
-    } else if (propType === 'array') {
-      sample[key] = [];
-    } else if (propType === 'object') {
-      sample[key] = {};
-    } else {
-      sample[key] = '';
-    }
-  }
-  return JSON.stringify(sample);
-}
-
-function detectSlashFilter(text: string): string | null {
-  if (!text.startsWith('/') || text.includes('\n')) return null;
-  if (text.startsWith('/approve ')) return null;
-  if (/^\/tool\s+\S+\s+[{[]/.test(text)) return null;
-  return text.slice(1).trim().toLowerCase();
-}
-
-function detectMentionTrigger(text: string, caret: number): MentionTrigger | null {
-  const before = text.slice(0, caret);
-  const match = before.match(/(?:^|\s)@([^\s@]*)$/);
-  if (!match) return null;
-  const query = match[1] ?? '';
-  const atIndex = caret - query.length - 1;
-  if (atIndex < 0) return null;
-  return { start: atIndex, end: caret, query };
-}
-
-/* ==========================================================================
    useChatCanvas Hook
    ========================================================================== */
 
@@ -316,6 +213,10 @@ export function useChatCanvas(
   const [historyPhase, setHistoryPhase] = useState<ChatHistoryPhase>({
     kind: 'idle',
   });
+  const [olderHistoryPhase, setOlderHistoryPhase] = useState<OlderHistoryPhase>({
+    kind: 'none',
+  });
+  const [historyPrependCount, setHistoryPrependCount] = useState(0);
 
   const [draft, setDraft] = useState('');
   const [replyTo, setReplyTo] = useState<QuoteTarget | null>(null);
@@ -332,7 +233,10 @@ export function useChatCanvas(
   const [selectedModel, setSelectedModel] = useState<string>('');
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>('medium');
   const [lastUsage, setLastUsage] = useState<TokenUsage | null>(null);
-  const [queuedMessages, setQueuedMessages] = useState<readonly QueuedComposerMessage[]>([]);
+  const [queuedMessages, setQueuedMessages] = useState<
+    readonly QueuedComposerMessage<QueuedChatPayload>[]
+  >([]);
+  const [queueDrainTick, setQueueDrainTick] = useState(0);
 
   // Knowledge base @ citations (Page / Table / File), Space SKILL.md capsules & Agent tools
   const [spaceDocs, setSpaceDocs] = useState<DocumentSummary[]>([]);
@@ -368,6 +272,9 @@ export function useChatCanvas(
   const activeStreamAbortRef = useRef<AbortController | null>(null);
   const approvalResyncTimerRef = useRef<number | null>(null);
   const manualStopRef = useRef(false);
+  const sendingRef = useRef(false);
+  const drainingQueueRef = useRef(false);
+  const drainTokenRef = useRef(0);
   const conversationIdRef = useRef<string | null>(conversation?.id ?? null);
 
   useEffect(() => {
@@ -456,24 +363,14 @@ export function useChatCanvas(
     showScrollBottom,
     handleScroll: handleStreamScroll,
     scrollToBottom,
+    scrollToBottomIfPinned,
     pinToBottom,
+    captureHistoryAnchor,
   } = useSmartScrollAnchor({
     resetKey: conversation?.id ?? null,
     contentSignature: streamSignature,
+    historyAnchorCount: historyPrependCount,
   });
-
-  // Auto-resize textarea height cleanly.
-  const resizeTextarea = useCallback(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    const nextHeight = Math.min(Math.max(el.scrollHeight, 24), 180);
-    el.style.height = `${nextHeight}px`;
-  }, []);
-
-  useEffect(() => {
-    resizeTextarea();
-  }, [draft, resizeTextarea]);
 
   // Load messages when active conversation changes.
   const loadHistory = useCallback(
@@ -482,10 +379,13 @@ export function useChatCanvas(
         setHistoryPhase({ kind: 'loading' });
       }
       try {
-        const list = await listMessages(convId, { limit: 100 }, signal);
+        const list = await listMessages(convId, { limit: HISTORY_PAGE_SIZE }, signal);
         if (signal?.aborted || conversationIdRef.current !== convId) return;
         setMessages(list);
         setHistoryPhase({ kind: 'idle' });
+        setOlderHistoryPhase(
+          list.length >= HISTORY_PAGE_SIZE ? { kind: 'available' } : { kind: 'none' },
+        );
         pinToBottom();
         requestAnimationFrame(() => scrollToBottom('auto'));
       } catch (err) {
@@ -500,13 +400,48 @@ export function useChatCanvas(
 
   const conversationId = conversation?.id ?? null;
 
+  const loadOlderHistory = useCallback(async () => {
+    if (!conversationId || olderHistoryPhase.kind === 'loading' || messages.length === 0) {
+      return;
+    }
+    const oldest = messages[0];
+    if (!oldest || oldest.id.startsWith('local-') || !oldest.created_at) return;
+    captureHistoryAnchor();
+    setOlderHistoryPhase({ kind: 'loading' });
+    try {
+      const older = await listMessages(conversationId, {
+        limit: HISTORY_PAGE_SIZE,
+        before: oldest.created_at,
+      });
+      if (conversationIdRef.current !== conversationId) return;
+      if (older.length > 0) {
+        setMessages((prev) => {
+          const existingIds = new Set(prev.map((m) => m.id));
+          const uniqueOlder = older.filter((m) => !existingIds.has(m.id));
+          return uniqueOlder.length > 0 ? [...uniqueOlder, ...prev] : prev;
+        });
+        setHistoryPrependCount((c) => c + 1);
+      }
+      setOlderHistoryPhase(
+        older.length >= HISTORY_PAGE_SIZE ? { kind: 'available' } : { kind: 'none' },
+      );
+    } catch (err) {
+      if (conversationIdRef.current !== conversationId) return;
+      setOlderHistoryPhase({ kind: 'error', message: humanizeApiError(err) });
+    }
+  }, [captureHistoryAnchor, conversationId, messages, olderHistoryPhase.kind]);
+
   useEffect(() => {
-    // Abort any in-flight stream when switching conversations.
     if (activeStreamAbortRef.current) {
       activeStreamAbortRef.current.abort();
       activeStreamAbortRef.current = null;
     }
+    drainTokenRef.current += 1;
+    drainingQueueRef.current = false;
+    sendingRef.current = false;
 
+    setMessages([]);
+    setOlderHistoryPhase({ kind: 'none' });
     setStreamPhase({ kind: 'idle' });
     setReplyTo(null);
     setCitedDocs([]);
@@ -520,7 +455,6 @@ export function useChatCanvas(
     setLastUsage(null);
 
     if (!conversationId) {
-      setMessages([]);
       setHistoryPhase({ kind: 'idle' });
       return;
     }
@@ -663,9 +597,25 @@ export function useChatCanvas(
   const handleStopStream = useCallback(async () => {
     if (!conversation) return;
     manualStopRef.current = true;
+    sendingRef.current = false;
     activeStreamAbortRef.current?.abort();
     activeStreamAbortRef.current = null;
     setStreamPhase({ kind: 'idle' });
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.status === 'streaming' ? { ...m, status: 'cancelled' } : m,
+      ),
+    );
+    setStreamedToolTraces((prev) => {
+      let changed = false;
+      const next: Record<MessageId, LiveToolTraceStep[]> = {};
+      for (const [msgId, steps] of Object.entries(prev)) {
+        const settled = settleRunningToolSteps(steps, 'failed', '已停止');
+        if (settled !== steps) changed = true;
+        next[msgId] = settled ?? steps;
+      }
+      return changed ? next : prev;
+    });
     try {
       await stopConversationStream(conversation.id);
     } catch {
@@ -685,32 +635,44 @@ export function useChatCanvas(
       } | {
         readonly kind: 'edit';
         readonly messageId: MessageId;
+        readonly rollbackMessages?: readonly MessageView[];
       } | {
         readonly kind: 'regenerate';
         readonly messageId: MessageId;
+        readonly rollbackMessages?: readonly MessageView[];
       } = { kind: 'send' },
     ) => {
-      if (!conversation) return;
+      if (!conversation || sendingRef.current) return;
       const trimmed = rawText.trim();
       const extraContext = extra?.extraContext?.trim() ?? '';
       const hasAttachments = Boolean(extra?.attachments && extra.attachments.length > 0);
       if (streamMode.kind !== 'regenerate' && !trimmed && !extraContext && !hasAttachments) return;
+      sendingRef.current = true;
 
       const displayPrompt = trimmed || '请分析已附加的文件内容。';
       const targetConvId = conversation.id;
       const nowIso = new Date().toISOString();
       const optimisticUserId = `local-user-${Date.now()}`;
       const optimisticAssistantId = `local-assistant-${Date.now()}`;
-      const currentReply = clearComposer ? replyTo : null;
-      const currentCitedResources = clearComposer ? citedResources : [];
-      const currentCitedDocs = clearComposer
-        ? [
-            ...citedDocs,
-            ...currentCitedResources
-              .map((r) => r.doc)
-              .filter((d): d is DocumentSummary => Boolean(d)),
-          ]
-        : [];
+      const currentReply = extra?.replyTo !== undefined ? extra.replyTo : clearComposer ? replyTo : null;
+      const currentCitedResources =
+        extra?.citedResources !== undefined
+          ? [...extra.citedResources]
+          : clearComposer
+            ? citedResources
+            : [];
+      const baseCitedDocs =
+        extra?.citedDocs !== undefined
+          ? [...extra.citedDocs]
+          : clearComposer
+            ? citedDocs
+            : [];
+      const currentCitedDocs = [
+        ...baseCitedDocs,
+        ...currentCitedResources
+          .map((r) => r.doc)
+          .filter((d): d is DocumentSummary => Boolean(d)),
+      ];
       const uniqueCitedDocs = Array.from(
         new Map(currentCitedDocs.map((d) => [d.id, d])).values(),
       );
@@ -721,7 +683,12 @@ export function useChatCanvas(
         citedTables.length > 0
           ? `[引用数据表]\n${citedTables.map((t) => `- ${t.title} (${t.uri})`).join('\n')}`
           : '';
-      const currentSkill = clearComposer ? activeSkill : null;
+      const currentSkill =
+        extra?.activeSkill !== undefined
+          ? extra.activeSkill
+          : clearComposer
+            ? activeSkill
+            : null;
       const promptParts = [
         currentSkill
           ? `[Active Skill: /${currentSkill.slug} - ${currentSkill.name}]\n${currentSkill.content_md}`
@@ -813,8 +780,33 @@ export function useChatCanvas(
       const controller = new AbortController();
       activeStreamAbortRef.current = controller;
 
+      let trackedUserId: MessageId | null =
+        streamMode.kind === 'regenerate' ? null : optimisticUserId;
       let trackedAssistantId = optimisticAssistantId;
       let thinkingStartedAt: number | null = null;
+      let receivedTerminalEvent = false;
+      let receivedDoneEvent = false;
+      let hasAssistantOutput = false;
+      const rollbackMessages =
+        streamMode.kind === 'edit' || streamMode.kind === 'regenerate'
+          ? streamMode.rollbackMessages
+          : undefined;
+
+      const settleToolsFor = (
+        targetId: MessageId,
+        finalStatus: 'completed' | 'failed',
+        fallbackSummary?: string,
+      ) => {
+        setStreamedToolTraces((prev) => {
+          const settled = settleRunningToolSteps(
+            prev[targetId],
+            finalStatus,
+            fallbackSummary,
+          );
+          if (!settled || settled === prev[targetId]) return prev;
+          return { ...prev, [targetId]: settled };
+        });
+      };
 
       const coalescer = createStreamDeltaCoalescer((batch) => {
         if (conversationIdRef.current !== targetConvId) return;
@@ -840,6 +832,7 @@ export function useChatCanvas(
           });
         }
         if (batch.text) {
+          hasAssistantOutput = true;
           setMessages((prev) =>
             prev.map((m) =>
               m.id === targetId
@@ -881,28 +874,35 @@ export function useChatCanvas(
         switch (ev.type) {
           case 'message_started': {
             coalescer.flush();
-            const prevId = trackedAssistantId;
+            const prevAssistantId = trackedAssistantId;
             trackedAssistantId = ev.message_id;
+            const prevUserId = trackedUserId;
+            const nextUserId =
+              ev.user_message_id && prevUserId ? ev.user_message_id : null;
+            if (nextUserId) {
+              trackedUserId = nextUserId;
+            }
             setMessages((prev) =>
-              prev.map((m) =>
-                m.id === prevId ? { ...m, id: ev.message_id } : m,
-              ),
+              prev.map((m) => {
+                if (m.id === prevAssistantId) {
+                  return { ...m, id: ev.message_id };
+                }
+                if (prevUserId && nextUserId && m.id === prevUserId) {
+                  return { ...m, id: nextUserId };
+                }
+                return m;
+              }),
             );
-            setStreamedToolTraces((prev) => {
-              if (!prev[prevId]) return prev;
-              const next = { ...prev, [ev.message_id]: prev[prevId] };
-              delete next[prevId];
-              return next;
-            });
-            setStreamedThinking((prev) => {
-              if (!prev[prevId]) return prev;
-              const next = { ...prev, [ev.message_id]: prev[prevId] };
-              delete next[prevId];
-              return next;
-            });
+            setStreamedToolTraces((prev) =>
+              remapRecordKey(prev, prevAssistantId, ev.message_id),
+            );
+            setStreamedThinking((prev) =>
+              remapRecordKey(prev, prevAssistantId, ev.message_id),
+            );
             break;
           }
           case 'delta': {
+            if (ev.text) hasAssistantOutput = true;
             coalescer.pushText(ev.text);
             break;
           }
@@ -912,6 +912,7 @@ export function useChatCanvas(
           }
           case 'tool_started': {
             coalescer.flush();
+            hasAssistantOutput = true;
             const targetId = trackedAssistantId;
             finishThinkingFor(targetId);
             const startedAt = Date.now();
@@ -931,79 +932,26 @@ export function useChatCanvas(
           }
           case 'tool_completed': {
             coalescer.flush();
+            hasAssistantOutput = true;
             const targetId = trackedAssistantId;
-            const out = ev.output;
-            const finishedAt = Date.now();
-            setStreamedToolTraces((prev) => {
-              const current = [...(prev[targetId] ?? [])];
-              let idx = -1;
-              for (let i = current.length - 1; i >= 0; i -= 1) {
-                if (
-                  current[i].tool_name === out.tool_name &&
-                  (current[i].status === 'running' ||
-                    current[i].status === 'pending_approval')
-                ) {
-                  idx = i;
-                  break;
-                }
-              }
-              if (idx >= 0) {
-                const startedAt = current[idx].startedAt;
-                current[idx] = {
-                  ...current[idx],
-                  status: out.ok ? 'completed' : 'failed',
-                  summary: out.summary,
-                  output: out.result_json,
-                  duration_ms:
-                    typeof startedAt === 'number'
-                      ? Math.max(0, finishedAt - startedAt)
-                      : current[idx].duration_ms,
-                };
-              } else {
-                current.push({
-                  id: `${out.tool_name}-${current.length}`,
-                  tool_name: out.tool_name,
-                  status: out.ok ? 'completed' : 'failed',
-                  summary: out.summary,
-                  output: out.result_json,
-                });
-              }
-              return { ...prev, [targetId]: current };
-            });
+            setStreamedToolTraces((prev) => ({
+              ...prev,
+              [targetId]: applyToolCompletedToSteps(prev[targetId], ev.output),
+            }));
             break;
           }
           case 'approval_required': {
             coalescer.flush();
+            hasAssistantOutput = true;
             const targetId = trackedAssistantId;
             setStreamedApprovals((prev) => ({
               ...prev,
               [ev.approval.id]: ev.approval,
             }));
-            setStreamedToolTraces((prev) => {
-              const current = [...(prev[targetId] ?? [])];
-              let updated = false;
-              for (let i = current.length - 1; i >= 0; i -= 1) {
-                if (current[i].status === 'running') {
-                  current[i] = {
-                    ...current[i],
-                    status: 'pending_approval',
-                    summary: ev.approval.title || current[i].summary,
-                  };
-                  updated = true;
-                  break;
-                }
-              }
-              if (!updated && ev.approval.action_kind) {
-                current.push({
-                  id: `approval-${ev.approval.id}`,
-                  tool_name: ev.approval.action_kind,
-                  status: 'pending_approval',
-                  summary: ev.approval.title,
-                  arguments: ev.approval.payload_json,
-                });
-              }
-              return { ...prev, [targetId]: current };
-            });
+            setStreamedToolTraces((prev) => ({
+              ...prev,
+              [targetId]: applyApprovalRequiredToSteps(prev[targetId], ev.approval),
+            }));
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === targetId ? { ...m, approval_id: ev.approval.id } : m,
@@ -1014,36 +962,63 @@ export function useChatCanvas(
           }
           case 'completed': {
             coalescer.flush();
+            receivedTerminalEvent = true;
+            hasAssistantOutput = true;
             const targetId = trackedAssistantId;
             trackedAssistantId = ev.message.id;
             finishThinkingFor(targetId);
+            settleToolsFor(targetId, 'completed');
             if (ev.usage) {
               setLastUsage(ev.usage);
             }
+            const fallbackUserId =
+              trackedUserId && trackedUserId.startsWith('local-user-')
+                ? (extractUserMessageIdFromMetadata(ev.message.metadata_json) ??
+                  (streamMode.kind === 'edit' ? streamMode.messageId : null))
+                : null;
+            const prevLocalUserId = trackedUserId;
+            if (fallbackUserId) {
+              trackedUserId = fallbackUserId;
+            }
             setMessages((prev) =>
-              prev.map((m) => (m.id === targetId ? ev.message : m)),
+              prev.map((m) => {
+                if (m.id === targetId) return ev.message;
+                if (prevLocalUserId && fallbackUserId && m.id === prevLocalUserId) {
+                  return { ...m, id: fallbackUserId };
+                }
+                return m;
+              }),
             );
             if (targetId !== ev.message.id) {
-              setStreamedToolTraces((prev) => {
-                if (!prev[targetId]) return prev;
-                const next = { ...prev, [ev.message.id]: prev[targetId] };
-                delete next[targetId];
-                return next;
-              });
-              setStreamedThinking((prev) => {
-                if (!prev[targetId]) return prev;
-                const next = {
-                  ...prev,
-                  [ev.message.id]: { ...prev[targetId], isStreaming: false },
-                };
-                delete next[targetId];
-                return next;
-              });
+              setStreamedToolTraces((prev) =>
+                remapRecordKey(prev, targetId, ev.message.id),
+              );
+              setStreamedThinking((prev) =>
+                remapRecordKey(prev, targetId, ev.message.id, (val) => ({
+                  ...val,
+                  isStreaming: false,
+                })),
+              );
+            }
+            if (trackedUserId && trackedUserId.startsWith('local-user-')) {
+              const unresolvedLocalId = trackedUserId;
+              const assistantServerId = ev.message.id;
+              void listMessages(targetConvId, { limit: 20 })
+                .then((recent) => {
+                  if (conversationIdRef.current !== targetConvId) return;
+                  const realUserId = findMatchingServerUserMessageId(recent, assistantServerId);
+                  if (!realUserId) return;
+                  setMessages((prev) =>
+                    prev.map((m) => (m.id === unresolvedLocalId ? { ...m, id: realUserId } : m)),
+                  );
+                })
+                .catch(() => {});
             }
             break;
           }
           case 'done': {
             coalescer.flush();
+            receivedDoneEvent = true;
             finishThinkingFor(trackedAssistantId);
             if (ev.usage) {
               setLastUsage(ev.usage);
@@ -1052,8 +1027,10 @@ export function useChatCanvas(
           }
           case 'cancelled': {
             coalescer.flush();
+            receivedTerminalEvent = true;
             const targetId = trackedAssistantId;
             finishThinkingFor(targetId);
+            settleToolsFor(targetId, 'failed', '已停止');
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === targetId ? { ...m, status: 'cancelled' } : m,
@@ -1075,17 +1052,23 @@ export function useChatCanvas(
           }
           case 'error': {
             coalescer.flush();
+            receivedTerminalEvent = true;
             const targetId = trackedAssistantId;
             finishThinkingFor(targetId);
+            settleToolsFor(targetId, 'failed', '执行失败');
             setStreamPhase({
               kind: 'error',
               message: ev.message || '生成回复时发生错误。',
             });
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === targetId ? { ...m, status: 'failed' } : m,
-              ),
-            );
+            if (rollbackMessages && !hasAssistantOutput) {
+              setMessages([...rollbackMessages]);
+            } else {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === targetId ? { ...m, status: 'failed' } : m,
+                ),
+              );
+            }
             break;
           }
         }
@@ -1152,39 +1135,90 @@ export function useChatCanvas(
         coalescer.flush();
         finishThinkingFor(trackedAssistantId);
         if (conversationIdRef.current === targetConvId) {
+          if (!receivedTerminalEvent) {
+            const targetId = trackedAssistantId;
+            if (receivedDoneEvent) {
+              settleToolsFor(targetId, 'completed');
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === targetId && m.status === 'streaming'
+                    ? { ...m, status: 'completed' }
+                    : m,
+                ),
+              );
+            } else {
+              const eofStatus = hasAssistantOutput ? 'cancelled' : 'failed';
+              settleToolsFor(targetId, 'failed', '连接已中断');
+              if (rollbackMessages && !hasAssistantOutput) {
+                setMessages([...rollbackMessages]);
+              } else {
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === targetId && m.status === 'streaming'
+                      ? { ...m, status: eofStatus }
+                      : m,
+                  ),
+                );
+              }
+              if (!hasAssistantOutput) {
+                setStreamPhase({
+                  kind: 'error',
+                  message: '流式连接意外中断，未收到完整回复。',
+                });
+              }
+            }
+          }
           void refreshConversations();
         }
       } catch (err) {
+        const sameConversation = conversationIdRef.current === targetConvId;
+        if (sameConversation) {
+          coalescer.flush();
+        }
         coalescer.cancel();
         finishThinkingFor(trackedAssistantId);
         const aborted =
           controller.signal.aborted ||
           (err instanceof DOMException && err.name === 'AbortError');
-        if (aborted) {
-          const targetId = trackedAssistantId;
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === targetId && m.status === 'streaming'
-                ? { ...m, status: 'cancelled' }
-                : m,
-            ),
+        if (sameConversation) {
+          settleToolsFor(
+            trackedAssistantId,
+            'failed',
+            aborted ? '已停止' : '执行失败',
           );
-        } else if (conversationIdRef.current === targetConvId) {
+        }
+        if (aborted) {
+          if (sameConversation) {
+            const targetId = trackedAssistantId;
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === targetId && m.status === 'streaming'
+                  ? { ...m, status: 'cancelled' }
+                  : m,
+              ),
+            );
+          }
+        } else if (sameConversation) {
           const msg = humanizeApiError(err);
           setStreamPhase({ kind: 'error', message: msg });
-          const targetId = trackedAssistantId;
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === targetId && m.status === 'streaming'
-                ? { ...m, status: 'failed' }
-                : m,
-            ),
-          );
+          if (rollbackMessages && !hasAssistantOutput) {
+            setMessages([...rollbackMessages]);
+          } else {
+            const targetId = trackedAssistantId;
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === targetId && m.status === 'streaming'
+                  ? { ...m, status: 'failed' }
+                  : m,
+              ),
+            );
+          }
         }
       } finally {
         coalescer.cancel();
         if (activeStreamAbortRef.current === controller) {
           activeStreamAbortRef.current = null;
+          sendingRef.current = false;
         }
         if (conversationIdRef.current === targetConvId) {
           setStreamPhase((prev) =>
@@ -1194,30 +1228,38 @@ export function useChatCanvas(
       }
     },
     [
-      activeSkill,
-      citedDocs,
-      citedResources,
-      conversation,
-      effortSync.effectiveEffort,
-      effortSync.visible,
-      pinToBottom,
-      refreshApprovals,
-      refreshConversations,
-      replyTo,
-      selectedModel,
-      selectedProviderId,
-      user?.display_name,
-      user?.id,
+      activeSkill, citedDocs, citedResources, conversation,
+      effortSync.effectiveEffort, effortSync.visible, pinToBottom,
+      refreshApprovals, refreshConversations, replyTo, selectedModel,
+      selectedProviderId, user?.display_name, user?.id,
     ],
   );
 
-  const handleQueueDraft = useCallback(() => {
-    const trimmed = draft.trim();
-    if (!trimmed) return;
-    setQueuedMessages((prev) => enqueueComposerMessage(prev, trimmed));
-    setDraft('');
-    setPopover({ kind: 'none' });
-  }, [draft]);
+  const handleQueueDraft = useCallback(
+    (rawAttachments?: readonly ChatAttachment[]) => {
+      const trimmed = draft.trim();
+      const attCount = rawAttachments?.length ?? 0;
+      if (!trimmed && attCount === 0) return;
+      const payload: QueuedChatPayload = {
+        rawText: trimmed,
+        rawAttachments: attCount > 0 ? [...(rawAttachments ?? [])] : undefined,
+        citedDocs: [...citedDocs],
+        citedResources: [...citedResources],
+        activeSkill,
+        replyTo,
+      };
+      setQueuedMessages((prev) =>
+        enqueueComposerMessage(prev, trimmed, { attachmentCount: attCount, payload }),
+      );
+      setDraft('');
+      setReplyTo(null);
+      setCitedDocs([]);
+      setCitedResources([]);
+      setActiveSkill(null);
+      setPopover({ kind: 'none' });
+    },
+    [activeSkill, citedDocs, citedResources, draft, replyTo],
+  );
 
   const handleRemoveQueued = useCallback((id: string) => {
     setQueuedMessages((prev) => removeQueuedComposerMessage(prev, id));
@@ -1251,12 +1293,13 @@ export function useChatCanvas(
       const trimmed = nextContent.trim();
       if (!trimmed) return;
       const idx = messages.findIndex((m) => m.id === messageId);
-      if (idx >= 0) {
-        setMessages((prev) => prev.slice(0, idx));
-      }
+      if (idx < 0) return;
+      const rollbackMessages = [...messages];
+      setMessages((prev) => prev.slice(0, idx));
       await sendMessageText(trimmed, false, undefined, {
         kind: 'edit',
         messageId,
+        rollbackMessages,
       });
     },
     [conversation, isStreaming, messages, sendMessageText],
@@ -1267,10 +1310,12 @@ export function useChatCanvas(
       if (!conversation || isStreaming) return;
       const idx = messages.findIndex((m) => m.id === assistantMessageId);
       if (idx < 0) return;
+      const rollbackMessages = [...messages];
       setMessages((prev) => prev.slice(0, idx));
       await sendMessageText('', false, undefined, {
         kind: 'regenerate',
         messageId: assistantMessageId,
+        rollbackMessages,
       });
     },
     [conversation, isStreaming, messages, sendMessageText],
@@ -1281,8 +1326,12 @@ export function useChatCanvas(
       activeStreamAbortRef.current.abort();
       activeStreamAbortRef.current = null;
     }
+    drainTokenRef.current += 1;
+    drainingQueueRef.current = false;
+    sendingRef.current = false;
     setStreamPhase({ kind: 'idle' });
     setMessages([]);
+    setOlderHistoryPhase({ kind: 'none' });
     setDraft('');
     setReplyTo(null);
     setCitedDocs([]);
@@ -1296,101 +1345,73 @@ export function useChatCanvas(
     setLastUsage(null);
   }, []);
 
-  // Auto-drain next queued message when active stream completes cleanly.
+  // Auto-drain next queued message sequentially when active stream completes cleanly.
   useEffect(() => {
-    if (streamPhase.kind !== 'idle' || manualStopRef.current) return;
-    if (queuedMessages.length === 0) return;
+    if (
+      streamPhase.kind !== 'idle' ||
+      manualStopRef.current ||
+      !conversation ||
+      drainingQueueRef.current ||
+      sendingRef.current ||
+      queuedMessages.length === 0
+    ) {
+      return;
+    }
     const { next, remaining } = dequeueComposerMessage(queuedMessages);
     if (!next) return;
+    const drainToken = drainTokenRef.current;
+    drainingQueueRef.current = true;
     setQueuedMessages(remaining);
-    void sendMessageText(next.text, false);
-  }, [queuedMessages, sendMessageText, streamPhase.kind]);
+    const targetConvId = conversation.id;
+    const spaceId = conversation.space_id;
+    const queuedPayload = next.payload;
+    void (async () => {
+      try {
+        let extra: SendMessageExtras | undefined = queuedPayload
+          ? {
+              citedDocs: queuedPayload.citedDocs,
+              citedResources: queuedPayload.citedResources,
+              activeSkill: queuedPayload.activeSkill,
+              replyTo: queuedPayload.replyTo,
+            }
+          : undefined;
+        if (queuedPayload?.rawAttachments && queuedPayload.rawAttachments.length > 0) {
+          const prepared = await prepareChatAttachmentBatch(queuedPayload.rawAttachments, spaceId);
+          if (drainTokenRef.current !== drainToken || conversationIdRef.current !== targetConvId) {
+            return;
+          }
+          if (prepared.failedUploads.length > 0) {
+            const reason = prepared.failedUploads
+              .map((f) => `附件「${f.name}」上传失败：${f.reason}`)
+              .join('；');
+            setStreamPhase({ kind: 'error', message: reason });
+            return;
+          }
+          extra = {
+            ...extra,
+            extraContext: prepared.contextBlock,
+            extraDocIds: prepared.uploadedDocIds,
+            attachments: prepared.attachments,
+            workspaceRefs: prepared.workspaceRefs,
+          };
+        }
+        if (drainTokenRef.current !== drainToken || conversationIdRef.current !== targetConvId) {
+          return;
+        }
+        await sendMessageText(queuedPayload?.rawText ?? next.text, false, extra, { kind: 'send' });
+      } finally {
+        if (drainTokenRef.current === drainToken) {
+          drainingQueueRef.current = false;
+          setQueueDrainTick((t) => t + 1);
+        }
+      }
+    })();
+  }, [conversation, queueDrainTick, queuedMessages, sendMessageText, streamPhase.kind]);
 
-  const slashOptions = useMemo<SlashCommandOption[]>(() => {
-    const items: SlashCommandOption[] = [
-      {
-        id: 'builtin-summarize',
-        display: '/summarize',
-        insertText: '请帮我总结当前对话的核心结论、关键决策与后续待办事项。',
-        description: '提炼当前对话摘要、决策与行动清单',
-        badge: '命令',
-        riskLevel: 'read_only',
-        isBuiltin: true,
-      },
-      {
-        id: 'builtin-compact',
-        display: '/compact',
-        insertText: '',
-        description: '压缩长对话上下文，生成可展开回看的摘要分割线',
-        badge: '上下文',
-        riskLevel: 'read_only',
-        isBuiltin: true,
-        localAction: 'compact',
-      },
-      {
-        id: 'builtin-new',
-        display: '/new',
-        insertText: '',
-        description: '在当前空间新建一段空白对话',
-        badge: '会话',
-        riskLevel: 'read_only',
-        isBuiltin: true,
-        localAction: 'new',
-      },
-      {
-        id: 'builtin-clear',
-        display: '/clear',
-        insertText: '',
-        description: '清空当前视图消息与草稿上下文',
-        badge: '会话',
-        riskLevel: 'read_only',
-        isBuiltin: true,
-        localAction: 'clear',
-      },
-      {
-        id: 'builtin-search',
-        display: '/search',
-        insertText: '',
-        description: '打开会话侧边栏并按关键词全文检索历史对话',
-        badge: '检索',
-        riskLevel: 'read_only',
-        isBuiltin: true,
-        localAction: 'search',
-      },
-    ];
-    for (const skill of spaceSkills) {
-      items.push({
-        id: `skill-${skill.id}`,
-        display: `/${skill.slug} · ${skill.name}`,
-        insertText: '',
-        description: skill.description || '空间技能胶囊',
-        badge: '技能',
-        riskLevel: 'read_only',
-        skill,
-      });
-    }
-    items.push({
-      id: 'builtin-approve',
-      display: '/approve <说明>',
-      insertText: '/approve ',
-      description: '触发人工审批流，在对话中生成待确认审批卡片',
-      badge: '需审批',
-      riskLevel: 'write_requires_approval',
-      isBuiltin: true,
-    });
-    for (const tool of availableTools) {
-      const argsTemplate = buildToolArgsTemplate(tool.parameters_schema);
-      items.push({
-        id: `tool-${tool.name}`,
-        display: `/tool ${tool.name}`,
-        insertText: `/tool ${tool.name} ${argsTemplate}`,
-        description: tool.description,
-        badge: tool.risk_level === 'read_only' ? '只读' : '需审批',
-        riskLevel: tool.risk_level,
-      });
-    }
-    return items;
-  }, [availableTools, spaceSkills]);
+  const slashOptions = useMemo<SlashCommandOption[]>(
+    () => buildSlashCommandOptions(spaceSkills, availableTools),
+    [availableTools, spaceSkills],
+  );
 
   const slashFilter = useMemo(() => detectSlashFilter(draft), [draft]);
   const slashOpen = popover.kind === 'slash' && slashFilter !== null;
@@ -1420,47 +1441,25 @@ export function useChatCanvas(
 
   const mentionQuery = popover.kind === 'kb_mentions' ? popover.query : '';
 
-  const spaceResources = useMemo<MentionResourceItem[]>(() => {
-    const items: MentionResourceItem[] = [];
-    const fileExtRe = /\.(pdf|docx?|xlsx?|pptx?|csv|png|jpe?g|webp|zip|tsx?|jsx?|go|py|json|ya?ml)$/i;
-    for (const doc of spaceDocs) {
-      const isFile = fileExtRe.test(doc.title.trim());
-      items.push({
-        id: doc.id,
-        kind: isFile ? 'file' : 'page',
-        title: doc.title,
-        subtitle: doc.excerpt || (isFile ? '空间文件' : '知识库页面'),
-        spaceId: doc.space_id,
-        uri: `fdb://${doc.space_id}/kb/doc/${doc.id}`,
-        doc,
-      });
-    }
-    for (const table of spaceTables) {
-      items.push({
-        id: table.id,
-        kind: 'table',
-        title: table.name,
-        subtitle: table.description || '多维数据表',
-        spaceId: table.space_id,
-        uri: `fdb://${table.space_id}/table/${table.id}`,
-        table,
-      });
-    }
-    return items;
-  }, [spaceDocs, spaceTables]);
+  const spaceResources = useMemo<MentionResourceItem[]>(
+    () => buildSpaceMentionResources(spaceDocs, spaceTables),
+    [spaceDocs, spaceTables],
+  );
 
   const filteredMentionResources = useMemo(() => {
     const citedSet = new Set(citedResources.map((r) => `${r.kind}:${r.id}`));
     const q = mentionQuery.trim().toLowerCase();
-    return spaceResources.filter((item) => {
-      if (citedSet.has(`${item.kind}:${item.id}`)) return false;
-      if (!q) return true;
-      return (
-        item.title.toLowerCase().includes(q) ||
-        item.subtitle.toLowerCase().includes(q) ||
-        item.kind.includes(q)
-      );
-    });
+    return spaceResources
+      .filter((item) => {
+        if (citedSet.has(`${item.kind}:${item.id}`)) return false;
+        if (!q) return true;
+        return (
+          item.title.toLowerCase().includes(q) ||
+          item.subtitle.toLowerCase().includes(q) ||
+          item.kind.includes(q)
+        );
+      })
+      .slice(0, MAX_MENTION_RESULTS);
   }, [citedResources, mentionQuery, spaceResources]);
 
   const filteredMentionDocs = useMemo(() => {
@@ -1560,13 +1559,14 @@ export function useChatCanvas(
 
   const handleSelectMentionDoc = useCallback(
     (doc: DocumentSummary) => {
+      const refKind = doc.kind === 'file' ? 'file' : 'page';
       handleSelectMentionResource({
         id: doc.id,
-        kind: 'page',
+        kind: refKind,
         title: doc.title,
-        subtitle: doc.excerpt || '知识库页面',
+        subtitle: doc.excerpt || (refKind === 'file' ? '空间文件' : '知识库页面'),
         spaceId: doc.space_id,
-        uri: `fdb://${doc.space_id}/kb/doc/${doc.id}`,
+        uri: buildCanonicalWorkspaceRef(doc.space_id, doc.id, refKind),
         doc,
       });
     },
@@ -1665,7 +1665,7 @@ export function useChatCanvas(
           }
           return;
         }
-        if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+        if ((e.key === 'Enter' && !e.shiftKey && !e.altKey) || e.key === 'Tab') {
           const target = spaceSkills[clampedSkillIdx];
           if (target) {
             e.preventDefault();
@@ -1712,7 +1712,7 @@ export function useChatCanvas(
           }
           return;
         }
-        if (e.key === 'Enter' && !e.shiftKey) {
+        if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
           const target = filteredMentionResources[clampedMentionIdx];
           if (target) {
             e.preventDefault();
@@ -1759,7 +1759,7 @@ export function useChatCanvas(
           }
           return;
         }
-        if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+        if ((e.key === 'Enter' && !e.shiftKey && !e.altKey) || e.key === 'Tab') {
           const target = filteredSlashOptions[clampedSlashIdx];
           if (target) {
             e.preventDefault();
@@ -1774,7 +1774,7 @@ export function useChatCanvas(
         }
       }
 
-      if (e.key === 'Enter' && !e.shiftKey) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         void handleSend();
       }
@@ -1847,6 +1847,10 @@ export function useChatCanvas(
     );
   }, []);
 
+  const reportStreamError = useCallback((message: string) => {
+    setStreamPhase({ kind: 'error', message });
+  }, []);
+
   const handleModelSelectChange = useCallback(
     (raw: string) => {
       const decoded = decodeModelKey(raw);
@@ -1885,79 +1889,31 @@ export function useChatCanvas(
     lastUsage?.context_window ?? activeModelEntry?.context_window ?? null;
 
   return {
-    streamContainerRef,
-    textareaRef,
-    messages,
+    streamContainerRef, textareaRef, messages, loadHistory, loadOlderHistory,
     loadingMessages: historyPhase.kind === 'loading',
     loadError: historyPhase.kind === 'error' ? historyPhase.message : null,
-    loadHistory,
-    draft,
-    replyTo,
-    setReplyTo,
-    handleQuoteMessage,
-    isStreaming,
+    hasMoreHistory: olderHistoryPhase.kind === 'available' || olderHistoryPhase.kind === 'error',
+    loadingOlderHistory: olderHistoryPhase.kind === 'loading',
+    olderHistoryError: olderHistoryPhase.kind === 'error' ? olderHistoryPhase.message : null,
+    draft, replyTo, setReplyTo, handleQuoteMessage, isStreaming,
     streamError: streamPhase.kind === 'error' ? streamPhase.message : null,
-    clearStreamError,
-    spaceDocs,
-    spaceResources,
-    citedDocs,
-    citedResources,
-    removeCitedDoc,
-    removeCitedResource,
-    spaceSkills,
-    activeSkill,
-    setActiveSkill,
-    slashOpen,
-    skillPickerOpen,
-    mentionOpen,
-    filteredSlashOptions,
-    clampedSlashIdx,
-    clampedSkillIdx,
-    filteredMentionDocs,
-    filteredMentionResources,
-    clampedMentionIdx,
-    closePopover,
-    setPopoverActiveIdx,
-    toggleSlashPopover,
-    toggleSkillPicker,
-    toggleMentionPicker,
-    handleSelectSkill,
-    handleSelectSlashOption,
-    handleSelectMentionDoc,
-    handleSelectMentionResource,
-    handleComposerChange,
-    handleComposerCompositionStart,
-    handleComposerCompositionEnd,
-    handleComposerKeyDown,
-    streamedToolTraces,
-    streamedThinking,
-    messageById,
-    approvalById,
-    unattachedApprovals,
-    decidingId,
-    decideErrors,
-    handleDecideInline,
-    handleStopStream,
-    handleSend,
-    editAndResendMessage,
-    regenerateAssistantMessage,
-    clearLocalView,
-    queuedMessages,
-    handleQueueDraft,
-    handleRemoveQueued,
-    handleClearQueued,
-    showScrollBottom,
-    scrollToBottom,
-    handleStreamScroll,
-    gatewayModels,
-    recentModelKeys,
-    modelOptions,
-    currentModelSelectValue,
-    handleModelSelectChange,
+    clearStreamError, reportStreamError,
+    spaceDocs, spaceResources, citedDocs, citedResources, removeCitedDoc, removeCitedResource,
+    spaceSkills, activeSkill, setActiveSkill,
+    slashOpen, skillPickerOpen, mentionOpen,
+    filteredSlashOptions, clampedSlashIdx, clampedSkillIdx,
+    filteredMentionDocs, filteredMentionResources, clampedMentionIdx,
+    closePopover, setPopoverActiveIdx, toggleSlashPopover, toggleSkillPicker, toggleMentionPicker,
+    handleSelectSkill, handleSelectSlashOption, handleSelectMentionDoc, handleSelectMentionResource,
+    handleComposerChange, handleComposerCompositionStart, handleComposerCompositionEnd, handleComposerKeyDown,
+    streamedToolTraces, streamedThinking, messageById, approvalById, unattachedApprovals,
+    decidingId, decideErrors, handleDecideInline,
+    handleStopStream, handleSend, editAndResendMessage, regenerateAssistantMessage, clearLocalView,
+    queuedMessages, handleQueueDraft, handleRemoveQueued, handleClearQueued,
+    showScrollBottom, scrollToBottom, scrollToBottomIfPinned, handleStreamScroll,
+    gatewayModels, recentModelKeys, modelOptions, currentModelSelectValue, handleModelSelectChange,
     reasoningEffort: effortSync.effectiveEffort,
     supportedEffortLevels: effortSync.supportedLevels,
-    setReasoningEffort,
-    usedTokens,
-    contextWindow,
+    setReasoningEffort, usedTokens, contextWindow,
   };
 }

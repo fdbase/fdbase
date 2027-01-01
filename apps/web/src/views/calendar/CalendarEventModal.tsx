@@ -1,34 +1,25 @@
-import { useEffect, useState, type KeyboardEvent } from 'react';
-import { ExternalLink, Link2, Plus, Repeat, Trash2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Trash2 } from 'lucide-react';
 import type {
   CalendarEventId,
-  CalendarEventStatus,
   CalendarEventSummary,
-  CalendarEventTransparency,
   CalendarId,
   CreateCalendarEventRequest,
   UpdateCalendarEventRequest,
 } from '../../api/types';
-import { isImeComposingKeyEvent } from '../../lib/ime';
+import { ModalDialog, type SelectOption } from '../../primitives';
 import {
-  BaseSwitch,
-  ModalDialog,
-  Select,
-  type SelectOption,
-} from '../../primitives';
+  CalendarEventFormFields,
+  type EventFormState,
+} from './CalendarEventFormFields';
 import {
-  EVENT_STATUS_OPTIONS,
-  EVENT_TRANSPARENCY_OPTIONS,
-  RRULE_PRESET_OPTIONS,
   buildEventTimestamps,
   classifyRrule,
   eventToFormInputs,
-  formatDateTimeCompact,
   isSupportedLinkedUri,
   parseCommaSeparatedList,
   resolveRruleValue,
   toLocalDateTimeInput,
-  toggleAllDayInputs,
 } from './calendarHelpers';
 
 export interface EventModalDraft {
@@ -57,27 +48,6 @@ export interface CalendarEventModalProps {
   ) => Promise<void>;
   onDelete: (id: CalendarEventId) => Promise<void>;
   onNavigateFdbUri?: (uri: string) => void;
-}
-
-interface EventFormState {
-  calendarId: CalendarId;
-  title: string;
-  startsAtLocal: string;
-  endsAtLocal: string;
-  allDay: boolean;
-  rrulePreset: string;
-  customRrule: string;
-  location: string;
-  description: string;
-  status: CalendarEventStatus;
-  transparency: CalendarEventTransparency;
-  attendees: string[];
-  attendeeInput: string;
-  linkedUris: string[];
-  uriInput: string;
-  scope: 'series' | 'exclude_occurrence';
-  deleteConfirm: boolean;
-  validationError: string | null;
 }
 
 function buildInitialForm(draft: EventModalDraft): EventFormState {
@@ -169,6 +139,10 @@ export function CalendarEventModal({
       draft.occurrenceStartsAt &&
       draft.sourceEvent?.rrule?.trim(),
   );
+
+  const patchForm = (patch: Partial<EventFormState>) => {
+    setForm((prev) => (prev ? { ...prev, ...patch } : prev));
+  };
 
   const commitAttendeeInput = () => {
     if (!form) return;
@@ -329,36 +303,9 @@ export function CalendarEventModal({
       await onDelete(draft.editingId);
       onClose();
     } catch (err) {
-      if (form) {
-        setForm({
-          ...form,
-          validationError: err instanceof Error ? err.message : '删除日程失败',
-        });
-      }
-    }
-  };
-
-  const handleTitleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (isImeComposingKeyEvent(event)) return;
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      void handleSubmit();
-    }
-  };
-
-  const handleAttendeeKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (isImeComposingKeyEvent(event)) return;
-    if (event.key === 'Enter' || event.key === ',' || event.key === '，') {
-      event.preventDefault();
-      commitAttendeeInput();
-    }
-  };
-
-  const handleUriKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (isImeComposingKeyEvent(event)) return;
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      commitUriInput();
+      patchForm({
+        validationError: err instanceof Error ? err.message : '删除日程失败',
+      });
     }
   };
 
@@ -394,7 +341,7 @@ export function CalendarEventModal({
                     type="button"
                     className="cal-btn-secondary"
                     disabled={busy}
-                    onClick={() => setForm({ ...form, deleteConfirm: true })}
+                    onClick={() => patchForm({ deleteConfirm: true })}
                   >
                     <Trash2 size={14} strokeWidth={1.75} />
                     <span>删除日程</span>
@@ -431,352 +378,17 @@ export function CalendarEventModal({
       }
     >
       {draft && form ? (
-        <div className="cal-form">
-          {form.validationError ? (
-            <div className="cal-inline-error" role="alert">
-              {form.validationError}
-            </div>
-          ) : null}
-
-          {isRecurringOccurrence && draft.occurrenceStartsAt ? (
-            <div className="cal-recurring-scope" role="radiogroup" aria-label="重复日程编辑范围">
-              <div className="cal-recurring-scope-head">
-                <Repeat size={13} strokeWidth={1.75} />
-                <span>
-                  重复日程（本次实例：
-                  {formatDateTimeCompact(draft.occurrenceStartsAt, form.allDay)}）
-                </span>
-              </div>
-              <div className="cal-recurring-scope-options">
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={form.scope === 'series'}
-                  className={`cal-scope-pill${form.scope === 'series' ? ' is-active' : ''}`}
-                  onClick={() =>
-                    setForm({ ...form, scope: 'series', validationError: null })
-                  }
-                >
-                  编辑整个系列
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={form.scope === 'exclude_occurrence'}
-                  className={`cal-scope-pill${form.scope === 'exclude_occurrence' ? ' is-active' : ''}`}
-                  onClick={() =>
-                    setForm({
-                      ...form,
-                      scope: 'exclude_occurrence',
-                      validationError: null,
-                    })
-                  }
-                >
-                  仅取消此日实例（加入 EXDATE）
-                </button>
-              </div>
-            </div>
-          ) : null}
-
-          {isExcludingOnly ? (
-            <div className="cal-exclude-notice">
-              将把本次发生时间加入该重复系列的排除列表（EXDATE），不会影响系列中的其他日期。
-            </div>
-          ) : (
-            <>
-              <label className="cal-field">
-                <span className="cal-label">标题</span>
-                <input
-                  type="text"
-                  className="cal-input"
-                  placeholder="例如：产品周会"
-                  value={form.title}
-                  onChange={(e) =>
-                    setForm({
-                      ...form,
-                      title: e.target.value,
-                      validationError: null,
-                    })
-                  }
-                  onKeyDown={handleTitleKeyDown}
-                />
-              </label>
-
-              <div className="cal-form-row cal-form-row--3">
-                <label className="cal-field">
-                  <span className="cal-label">所属日历</span>
-                  <Select
-                    ariaLabel="所属日历"
-                    value={form.calendarId}
-                    onChange={(val) =>
-                      setForm({
-                        ...form,
-                        calendarId: val,
-                        validationError: null,
-                      })
-                    }
-                    options={calendarOptions}
-                  />
-                </label>
-
-                <label className="cal-field">
-                  <span className="cal-label">状态</span>
-                  <Select
-                    ariaLabel="日程状态"
-                    value={form.status}
-                    onChange={(val) =>
-                      setForm({
-                        ...form,
-                        status: val as CalendarEventStatus,
-                      })
-                    }
-                    options={EVENT_STATUS_OPTIONS}
-                  />
-                </label>
-
-                <label className="cal-field">
-                  <span className="cal-label">忙闲状态</span>
-                  <Select
-                    ariaLabel="忙闲状态"
-                    value={form.transparency}
-                    onChange={(val) =>
-                      setForm({
-                        ...form,
-                        transparency: val as CalendarEventTransparency,
-                      })
-                    }
-                    options={EVENT_TRANSPARENCY_OPTIONS}
-                  />
-                </label>
-              </div>
-
-              <div className="cal-field-inline">
-                <span className="cal-label">全天事件</span>
-                <BaseSwitch
-                  checked={form.allDay}
-                  onCheckedChange={(checked) => {
-                    const nextInputs = toggleAllDayInputs(
-                      checked,
-                      form.startsAtLocal,
-                      form.endsAtLocal,
-                    );
-                    setForm({
-                      ...form,
-                      allDay: checked,
-                      startsAtLocal: nextInputs.startsAtLocal,
-                      endsAtLocal: nextInputs.endsAtLocal,
-                      validationError: null,
-                    });
-                  }}
-                  ariaLabel="全天事件"
-                />
-              </div>
-
-              <div className="cal-form-row">
-                <label className="cal-field">
-                  <span className="cal-label">
-                    {form.allDay ? '开始日期' : '开始时间'}
-                  </span>
-                  <input
-                    type={form.allDay ? 'date' : 'datetime-local'}
-                    className="cal-input tabular-nums"
-                    value={form.startsAtLocal}
-                    onChange={(e) =>
-                      setForm({
-                        ...form,
-                        startsAtLocal: e.target.value,
-                        validationError: null,
-                      })
-                    }
-                  />
-                </label>
-
-                <label className="cal-field">
-                  <span className="cal-label">
-                    {form.allDay ? '结束日期' : '结束时间'}
-                  </span>
-                  <input
-                    type={form.allDay ? 'date' : 'datetime-local'}
-                    className="cal-input tabular-nums"
-                    value={form.endsAtLocal}
-                    onChange={(e) =>
-                      setForm({
-                        ...form,
-                        endsAtLocal: e.target.value,
-                        validationError: null,
-                      })
-                    }
-                  />
-                </label>
-              </div>
-
-              <label className="cal-field">
-                <span className="cal-label">重复规则</span>
-                <Select
-                  ariaLabel="重复规则"
-                  value={form.rrulePreset}
-                  onChange={(val) => setForm({ ...form, rrulePreset: val })}
-                  options={RRULE_PRESET_OPTIONS}
-                />
-              </label>
-
-              {form.rrulePreset === '__custom__' ? (
-                <label className="cal-field">
-                  <span className="cal-label">自定义 RRULE</span>
-                  <input
-                    type="text"
-                    className="cal-input"
-                    placeholder="例如：FREQ=WEEKLY;BYDAY=MO,WE,FR"
-                    value={form.customRrule}
-                    onChange={(e) =>
-                      setForm({ ...form, customRrule: e.target.value })
-                    }
-                  />
-                </label>
-              ) : null}
-
-              <label className="cal-field">
-                <span className="cal-label">地点</span>
-                <input
-                  type="text"
-                  className="cal-input"
-                  placeholder="会议室或线上链接"
-                  value={form.location}
-                  onChange={(e) =>
-                    setForm({ ...form, location: e.target.value })
-                  }
-                />
-              </label>
-
-              <div className="cal-field">
-                <span className="cal-label">参与者</span>
-                {form.attendees.length > 0 ? (
-                  <div className="cal-chip-list">
-                    {form.attendees.map((person) => (
-                      <span key={person} className="cal-chip">
-                        <span className="cal-chip-text">{person}</span>
-                        <button
-                          type="button"
-                          className="cal-chip-remove"
-                          aria-label={`移除参与者 ${person}`}
-                          onClick={() =>
-                            setForm({
-                              ...form,
-                              attendees: form.attendees.filter(
-                                (p) => p !== person,
-                              ),
-                            })
-                          }
-                        >
-                          <X size={11} strokeWidth={2} />
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
-                <div className="cal-inline-add-row">
-                  <input
-                    type="text"
-                    className="cal-input"
-                    placeholder="输入姓名或邮箱，回车或逗号添加"
-                    value={form.attendeeInput}
-                    onChange={(e) =>
-                      setForm({ ...form, attendeeInput: e.target.value })
-                    }
-                    onKeyDown={handleAttendeeKeyDown}
-                    onBlur={commitAttendeeInput}
-                  />
-                  <button
-                    type="button"
-                    className="cal-btn-secondary"
-                    onClick={commitAttendeeInput}
-                    disabled={!form.attendeeInput.trim()}
-                  >
-                    <Plus size={13} strokeWidth={2} />
-                    <span>添加</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="cal-field">
-                <span className="cal-label">关联资源（fdb:// 或 https://）</span>
-                {form.linkedUris.length > 0 ? (
-                  <div className="cal-uri-list">
-                    {form.linkedUris.map((uri) => (
-                      <div key={uri} className="cal-uri-row">
-                        <button
-                          type="button"
-                          className="cal-uri-jump"
-                          onClick={() => handleOpenLinkedUri(uri)}
-                          title={`打开 ${uri}`}
-                        >
-                          {uri.startsWith('fdb://') ? (
-                            <Link2 size={12} strokeWidth={1.75} />
-                          ) : (
-                            <ExternalLink size={12} strokeWidth={1.75} />
-                          )}
-                          <span className="cal-uri-text">{uri}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="cal-chip-remove"
-                          aria-label={`移除链接 ${uri}`}
-                          onClick={() =>
-                            setForm({
-                              ...form,
-                              linkedUris: form.linkedUris.filter(
-                                (u) => u !== uri,
-                              ),
-                            })
-                          }
-                        >
-                          <X size={12} strokeWidth={2} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-                <div className="cal-inline-add-row">
-                  <input
-                    type="text"
-                    className="cal-input"
-                    placeholder="例如：fdb://default/kb/doc-1 或 https://..."
-                    value={form.uriInput}
-                    onChange={(e) =>
-                      setForm({
-                        ...form,
-                        uriInput: e.target.value,
-                        validationError: null,
-                      })
-                    }
-                    onKeyDown={handleUriKeyDown}
-                  />
-                  <button
-                    type="button"
-                    className="cal-btn-secondary"
-                    onClick={commitUriInput}
-                    disabled={!form.uriInput.trim()}
-                  >
-                    <Plus size={13} strokeWidth={2} />
-                    <span>添加</span>
-                  </button>
-                </div>
-              </div>
-
-              <label className="cal-field">
-                <span className="cal-label">备注说明</span>
-                <textarea
-                  className="cal-textarea"
-                  placeholder="补充议程或关联上下文"
-                  value={form.description}
-                  onChange={(e) =>
-                    setForm({ ...form, description: e.target.value })
-                  }
-                />
-              </label>
-            </>
-          )}
-        </div>
+        <CalendarEventFormFields
+          form={form}
+          calendarOptions={calendarOptions}
+          isRecurringOccurrence={isRecurringOccurrence}
+          occurrenceStartsAt={draft.occurrenceStartsAt}
+          onPatchForm={patchForm}
+          onSubmit={() => void handleSubmit()}
+          onCommitAttendee={commitAttendeeInput}
+          onCommitUri={commitUriInput}
+          onOpenLinkedUri={handleOpenLinkedUri}
+        />
       ) : null}
     </ModalDialog>
   );

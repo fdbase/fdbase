@@ -452,6 +452,7 @@ async fn plugin_toggle_hides_routes_tools_search_and_preserves_pg17_data_lossles
             title: Some("Mutated".to_string()),
             folder_id: None,
             content_md: None,
+            expected_version: None,
         }),
     )
     .await?;

@@ -91,6 +91,10 @@ impl ApprovalService {
         let (kind, title, summary) = validate_text(&req.action_kind, &req.title, &req.summary)?;
         self.verify_space_exists(req.space_id, principal.org_id)
             .await?;
+        if let Some(conv_id) = req.conversation_id {
+            self.verify_conversation_in_space(conv_id, req.space_id, principal.org_id)
+                .await?;
+        }
         let risk = req.risk_level.unwrap_or(ApprovalRiskLevel::High);
         let payload = req.payload_json.unwrap_or_else(|| json!({}));
         let sql = format!(
@@ -220,6 +224,10 @@ impl ApprovalService {
         let (kind, title, summary) = validate_text(&req.action_kind, &req.title, &req.summary)?;
         self.verify_space_exists(req.space_id, principal.org_id)
             .await?;
+        if let Some(conv_id) = req.conversation_id {
+            self.verify_conversation_in_space(conv_id, req.space_id, principal.org_id)
+                .await?;
+        }
         let p = evaluate_effective_ceiling(
             req.caller_ceiling,
             req.message_trust_level,
@@ -442,6 +450,30 @@ impl ApprovalService {
             return Err(AppError::NotFound(format!("space '{space_id}' not found")));
         }
         Ok(())
+    }
+
+    async fn verify_conversation_in_space(
+        &self,
+        conversation_id: ConversationId,
+        space_id: SpaceId,
+        org_id: OrgId,
+    ) -> Result<(), AppError> {
+        let conv_space_id: Option<Uuid> =
+            sqlx::query_scalar("SELECT space_id FROM conversations WHERE id = $1 AND org_id = $2")
+                .bind(conversation_id.as_uuid())
+                .bind(org_id.as_uuid())
+                .fetch_optional(self.db.pool())
+                .await
+                .map_err(|e| db_err("verifying approval conversation scope", e))?;
+        match conv_space_id {
+            Some(found_space_id) if found_space_id == space_id.as_uuid() => Ok(()),
+            Some(_) => Err(AppError::Forbidden(format!(
+                "conversation '{conversation_id}' does not belong to space '{space_id}'"
+            ))),
+            None => Err(AppError::NotFound(format!(
+                "conversation '{conversation_id}' not found"
+            ))),
+        }
     }
 
     async fn classify_conflict(&self, id: ApprovalId, org_id: OrgId) -> Result<AppError, AppError> {

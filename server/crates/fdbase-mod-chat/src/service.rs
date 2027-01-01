@@ -29,9 +29,8 @@ use crate::domain::{
     validate_updated_title,
 };
 use crate::p02::{
-    CompactionRecord, RichMessageContext, SearchMessagesResult, attachments_metadata_json,
-    should_auto_title, suggest_conversation_title, validate_and_normalize_attachments,
-    workspace_refs_metadata_json,
+    CompactionRecord, RichMessageContext, attachments_metadata_json, should_auto_title,
+    suggest_conversation_title, validate_and_normalize_attachments, workspace_refs_metadata_json,
 };
 use crate::repo::ChatRepo;
 use crate::zeroclaw::{ChatEngine, ZeroClawChatOptions};
@@ -47,6 +46,8 @@ pub mod plan_work_repo;
 mod plan_work_service;
 #[path = "service_finalize.rs"]
 mod service_finalize;
+#[path = "service_p02.rs"]
+mod service_p02;
 #[path = "work_capsule.rs"]
 pub mod work_capsule;
 
@@ -305,6 +306,31 @@ impl ChatService {
             .await
     }
 
+    /// Fetches a single active (non-rewound) message within a conversation.
+    pub async fn get_message(
+        &self,
+        principal: &Principal,
+        conversation_id: ConversationId,
+        message_id: MessageId,
+    ) -> Result<MessageView, AppError> {
+        let _ = self.get_conversation(principal, conversation_id).await?;
+        self.repo
+            .get_message_in_conversation(principal.org_id, conversation_id, message_id)
+            .await
+    }
+
+    /// Finds the most recent active (non-rewound) user message in a conversation.
+    pub async fn find_last_user_message(
+        &self,
+        principal: &Principal,
+        conversation_id: ConversationId,
+    ) -> Result<Option<MessageView>, AppError> {
+        let _ = self.get_conversation(principal, conversation_id).await?;
+        self.repo
+            .find_last_user_message(principal.org_id, conversation_id)
+            .await
+    }
+
     /// Lists messages in a conversation in chronological order (`created_at ASC`), supporting
     /// cursor pagination via `before` and enriching `metadata_json` with an optional
     /// `reply_to_preview` when `reply_to_id` is set.
@@ -432,59 +458,86 @@ impl ChatService {
         stream_tx: mpsc::Sender<ChatStreamEvent>,
         compaction_tx: Option<mpsc::Sender<CompactionRecord>>,
     ) -> Result<MessageView, AppError> {
-        validate_message_content(&req.content)?;
-        rich_context.attachments = validate_and_normalize_attachments(rich_context.attachments)?;
-
-        let mut conv = self.get_conversation(principal, conversation_id).await?;
-        if let Some(reply_to_id) = req.reply_to_id {
-            self.repo
-                .ensure_message_in_conversation(principal.org_id, conversation_id, reply_to_id)
-                .await?;
-        }
-        if let Some(provider_id) = req.provider_id {
-            self.repo
-                .ensure_provider_in_org(principal.org_id, provider_id)
-                .await?;
+        if cancel.is_cancelled() {
+            let _ = stream_tx.send(ChatStreamEvent::Cancelled).await;
+            return Err(AppError::BadRequest(
+                "chat stream cancelled before start".into(),
+            ));
         }
 
-        // Auto-title placeholder conversations from the first user message.
-        if should_auto_title(&conv.title) {
-            let suggested = suggest_conversation_title(&req.content);
-            if !suggested.is_empty()
-                && suggested != conv.title
-                && self
-                    .repo
-                    .update_conversation_title(principal.org_id, conversation_id, &suggested)
-                    .await
-                    .is_ok()
-            {
-                conv.title = suggested;
+        let setup_res: Result<(ConversationSummary, MessageView), AppError> = async {
+            validate_message_content(&req.content)?;
+            let _ = detect_tool_command(&req.content)?;
+            rich_context.attachments =
+                validate_and_normalize_attachments(std::mem::take(&mut rich_context.attachments))?;
+
+            let mut conv = self.get_conversation(principal, conversation_id).await?;
+            if let Some(reply_to_id) = req.reply_to_id {
+                self.repo
+                    .ensure_message_in_conversation(principal.org_id, conversation_id, reply_to_id)
+                    .await?;
             }
+            if let Some(provider_id) = req.provider_id {
+                self.repo
+                    .ensure_provider_in_org(principal.org_id, provider_id)
+                    .await?;
+            }
+
+            // Atomically auto-title placeholder conversations from the first user message
+            // without racing against or overwriting a manually renamed title.
+            if should_auto_title(&conv.title) {
+                let suggested = suggest_conversation_title(&req.content);
+                if !suggested.is_empty()
+                    && suggested != conv.title
+                    && self
+                        .repo
+                        .update_conversation_title_if_placeholder(
+                            principal.org_id,
+                            conversation_id,
+                            &suggested,
+                        )
+                        .await
+                        .unwrap_or(false)
+                {
+                    conv.title = suggested;
+                }
+            }
+
+            let citation_dtos: Vec<_> = citations.iter().map(|c| c.citation.clone()).collect();
+            let user_metadata = build_user_message_metadata(&citation_dtos, &rich_context);
+
+            let user_msg = self
+                .repo
+                .insert_message(
+                    conversation_id,
+                    principal.org_id,
+                    conv.space_id,
+                    MessageRole::User,
+                    Some(principal.user_id),
+                    &principal.display_name,
+                    &req.content,
+                    req.reply_to_id,
+                    None,
+                    MessageStatus::Completed,
+                    user_metadata,
+                )
+                .await?;
+            Ok((conv, user_msg))
         }
+        .await;
 
-        let citation_dtos: Vec<_> = citations.iter().map(|c| c.citation.clone()).collect();
-        let user_metadata = build_user_message_metadata(&citation_dtos, &rich_context);
-
-        let user_msg = self
-            .repo
-            .insert_message(
-                conversation_id,
-                principal.org_id,
-                conv.space_id,
-                MessageRole::User,
-                Some(principal.user_id),
-                &principal.display_name,
-                &req.content,
-                req.reply_to_id,
-                None,
-                MessageStatus::Completed,
-                user_metadata,
-            )
-            .await?;
+        let (conv, user_msg) = match setup_res {
+            Ok(pair) => pair,
+            Err(err) => {
+                Self::emit_stream_error(&stream_tx, &err).await;
+                return Err(err);
+            }
+        };
 
         self.run_assistant_turn_for_user_message(
             principal,
             &conv,
+            Some(user_msg.id),
             &user_msg.content,
             &citations,
             &rich_context,
@@ -502,75 +555,13 @@ impl ChatService {
         .await
     }
 
-    /// Regenerates the assistant reply for the latest user message without duplicating it.
-    #[allow(clippy::too_many_arguments)]
-    // reason: regeneration shares streaming bridges and optional model overrides with send_message_stream
-    pub async fn regenerate_last_message_stream(
-        &self,
-        principal: &Principal,
-        conversation_id: ConversationId,
-        provider_id: Option<fdbase_proto::ProviderId>,
-        model_override: Option<&str>,
-        reasoning_effort: Option<&str>,
-        cancel: CancellationToken,
-        llm: Arc<dyn ChatLlmBridge>,
-        approvals: Arc<dyn ChatApprovalBridge>,
-        events: Arc<dyn ChatEventBridge>,
-        tools: Option<Arc<dyn ChatToolBridge>>,
-        stream_tx: mpsc::Sender<ChatStreamEvent>,
-    ) -> Result<MessageView, AppError> {
-        let conv = self.get_conversation(principal, conversation_id).await?;
-        if let Some(pid) = provider_id {
-            self.repo
-                .ensure_provider_in_org(principal.org_id, pid)
-                .await?;
-        }
-        let last_user_msg = self
-            .repo
-            .find_last_user_message(principal.org_id, conversation_id)
-            .await?
-            .ok_or_else(|| {
-                AppError::BadRequest("conversation has no user message to regenerate from".into())
-            })?;
-        let _ = self
-            .repo
-            .truncate_messages_from(
-                principal.org_id,
-                conversation_id,
-                last_user_msg.created_at,
-                last_user_msg.id,
-                false,
-            )
-            .await?;
-        self.repo
-            .refresh_conversation_preview(principal.org_id, conversation_id)
-            .await?;
-        self.run_assistant_turn_for_user_message(
-            principal,
-            &conv,
-            &last_user_msg.content,
-            &[],
-            &RichMessageContext::default(),
-            provider_id,
-            model_override,
-            reasoning_effort,
-            cancel,
-            llm,
-            approvals,
-            events,
-            tools,
-            stream_tx,
-            None,
-        )
-        .await
-    }
-
     #[allow(clippy::too_many_arguments)]
     // reason: shared assistant turn pipeline for send_message_stream and regenerate_last_message_stream
-    async fn run_assistant_turn_for_user_message(
+    pub(super) async fn run_assistant_turn_for_user_message(
         &self,
         principal: &Principal,
         conv: &ConversationSummary,
+        user_message_id: Option<MessageId>,
         user_content: &str,
         citations: &[ChatCitationContext],
         rich_context: &RichMessageContext,
@@ -586,7 +577,7 @@ impl ChatService {
         compaction_tx: Option<mpsc::Sender<CompactionRecord>>,
     ) -> Result<MessageView, AppError> {
         let conversation_id = conv.id;
-        let assistant_msg = self
+        let assistant_msg = match self
             .repo
             .insert_message(
                 conversation_id,
@@ -601,11 +592,19 @@ impl ChatService {
                 MessageStatus::Streaming,
                 json!({}),
             )
-            .await?;
+            .await
+        {
+            Ok(msg) => msg,
+            Err(err) => {
+                Self::emit_stream_error(&stream_tx, &err).await;
+                return Err(err);
+            }
+        };
 
         self.drive_turn_for_existing_assistant(
             principal,
             conv,
+            user_message_id,
             user_content,
             assistant_msg.id,
             citations,
@@ -624,215 +623,9 @@ impl ChatService {
         )
         .await
     }
-
-    /// Transactionally edits an existing user message, truncates all subsequent turns in the
-    /// conversation, increments the monotonic `rev` counter, and streams a fresh assistant reply.
-    #[allow(clippy::too_many_arguments)] // reason: edit-and-resend orchestration mirrors streaming send with rich context and bridges
-    pub async fn edit_message_and_resend(
-        &self,
-        principal: &Principal,
-        conversation_id: ConversationId,
-        message_id: MessageId,
-        new_content: String,
-        provider_id: Option<ProviderId>,
-        model_override: Option<String>,
-        reasoning_effort: Option<String>,
-        citations: Vec<ChatCitationContext>,
-        mut rich_context: RichMessageContext,
-        cancel: CancellationToken,
-        llm: Arc<dyn ChatLlmBridge>,
-        approvals: Arc<dyn ChatApprovalBridge>,
-        events: Arc<dyn ChatEventBridge>,
-        tools: Option<Arc<dyn ChatToolBridge>>,
-        stream_tx: mpsc::Sender<ChatStreamEvent>,
-        compaction_tx: Option<mpsc::Sender<CompactionRecord>>,
-    ) -> Result<MessageView, AppError> {
-        validate_message_content(&new_content)?;
-        rich_context.attachments = validate_and_normalize_attachments(rich_context.attachments)?;
-
-        let conv = self.get_conversation(principal, conversation_id).await?;
-        if let Some(pid) = provider_id {
-            self.repo
-                .ensure_provider_in_org(principal.org_id, pid)
-                .await?;
-        }
-
-        let citation_dtos: Vec<_> = citations.iter().map(|c| c.citation.clone()).collect();
-        let extra_user_metadata = build_user_message_metadata(&citation_dtos, &rich_context);
-
-        let (updated_user_msg, assistant_msg, next_rev) = self
-            .repo
-            .truncate_for_edit_and_insert_assistant(
-                principal.org_id,
-                conversation_id,
-                conv.space_id,
-                message_id,
-                &new_content,
-                Some(&extra_user_metadata),
-                &conv.agent_name,
-            )
-            .await?;
-
-        let extra_assistant_meta = json!({
-            "rev": next_rev,
-            "edited_from_message_id": updated_user_msg.id,
-        });
-
-        self.drive_turn_for_existing_assistant(
-            principal,
-            &conv,
-            &updated_user_msg.content,
-            assistant_msg.id,
-            &citations,
-            &rich_context,
-            provider_id,
-            model_override.as_deref(),
-            reasoning_effort.as_deref(),
-            Some(extra_assistant_meta),
-            cancel,
-            llm,
-            approvals,
-            events,
-            tools,
-            stream_tx,
-            compaction_tx,
-        )
-        .await
-    }
-
-    /// Transactionally truncates from a target user or assistant message, increments the monotonic
-    /// `rev` counter, and regenerates the assistant response from the preceding user turn.
-    #[allow(clippy::too_many_arguments)] // reason: regenerate orchestration requires streaming bridges and model overrides
-    pub async fn regenerate_message(
-        &self,
-        principal: &Principal,
-        conversation_id: ConversationId,
-        target_message_id: MessageId,
-        provider_id: Option<ProviderId>,
-        model_override: Option<String>,
-        reasoning_effort: Option<String>,
-        cancel: CancellationToken,
-        llm: Arc<dyn ChatLlmBridge>,
-        approvals: Arc<dyn ChatApprovalBridge>,
-        events: Arc<dyn ChatEventBridge>,
-        tools: Option<Arc<dyn ChatToolBridge>>,
-        stream_tx: mpsc::Sender<ChatStreamEvent>,
-        compaction_tx: Option<mpsc::Sender<CompactionRecord>>,
-    ) -> Result<MessageView, AppError> {
-        let conv = self.get_conversation(principal, conversation_id).await?;
-        if let Some(pid) = provider_id {
-            self.repo
-                .ensure_provider_in_org(principal.org_id, pid)
-                .await?;
-        }
-
-        let (anchor_user_msg, assistant_msg, next_rev) = self
-            .repo
-            .truncate_for_regenerate_and_insert_assistant(
-                principal.org_id,
-                conversation_id,
-                conv.space_id,
-                target_message_id,
-                &conv.agent_name,
-            )
-            .await?;
-
-        let extra_assistant_meta = json!({
-            "rev": next_rev,
-            "regenerated": true,
-            "regenerated_from_message_id": target_message_id,
-        });
-
-        self.drive_turn_for_existing_assistant(
-            principal,
-            &conv,
-            &anchor_user_msg.content,
-            assistant_msg.id,
-            &[],
-            &RichMessageContext::default(),
-            provider_id,
-            model_override.as_deref(),
-            reasoning_effort.as_deref(),
-            Some(extra_assistant_meta),
-            cancel,
-            llm,
-            approvals,
-            events,
-            tools,
-            stream_tx,
-            compaction_tx,
-        )
-        .await
-    }
-
-    /// Generates and persists a concise conversation title from the first user message.
-    ///
-    /// When `force` is `false`, preserves custom non-placeholder titles unchanged.
-    pub async fn auto_title_conversation(
-        &self,
-        principal: &Principal,
-        conversation_id: ConversationId,
-        force: bool,
-    ) -> Result<ConversationSummary, AppError> {
-        let conv = self.get_conversation(principal, conversation_id).await?;
-        if !force && !should_auto_title(&conv.title) {
-            return Ok(conv);
-        }
-
-        let Some(first_user_msg) = self
-            .repo
-            .get_first_user_message(principal.org_id, conversation_id)
-            .await?
-        else {
-            return Ok(conv);
-        };
-
-        let suggested = suggest_conversation_title(&first_user_msg);
-        if suggested.is_empty() || suggested == conv.title {
-            return Ok(conv);
-        }
-
-        self.repo
-            .update_conversation_title(principal.org_id, conversation_id, &suggested)
-            .await?;
-        self.get_conversation(principal, conversation_id).await
-    }
-
-    /// Full-text searches chat messages scoped strictly to `space_id` within `principal.org_id`.
-    pub async fn search_messages(
-        &self,
-        principal: &Principal,
-        space_id: SpaceId,
-        query: &str,
-        conversation_id: Option<ConversationId>,
-        limit: i64,
-        offset: i64,
-    ) -> Result<SearchMessagesResult, AppError> {
-        let trimmed = query.trim();
-        if trimmed.is_empty() {
-            return Err(AppError::BadRequest(
-                "search query must not be empty".into(),
-            ));
-        }
-        self.repo
-            .search_messages(principal, space_id, trimmed, conversation_id, limit, offset)
-            .await
-    }
-
-    /// Lists structured long-context compaction records persisted in a conversation's history.
-    pub async fn list_compactions(
-        &self,
-        principal: &Principal,
-        conversation_id: ConversationId,
-    ) -> Result<Vec<CompactionRecord>, AppError> {
-        let _ = self.get_conversation(principal, conversation_id).await?;
-        self.repo
-            .list_compaction_records(principal.org_id, conversation_id, 100)
-            .await
-    }
 }
 
-fn build_user_message_metadata(
+pub(super) fn build_user_message_metadata(
     citation_dtos: &[DocumentCitation],
     rich_context: &RichMessageContext,
 ) -> Value {

@@ -30,9 +30,9 @@ pub use p02::{
     SearchMessagesResult, WORKSPACE_REFS_CONTEXT_HEADER, WorkspaceRefContext, WorkspaceRefKind,
     attach_compaction_metadata, attachments_metadata_json, build_attachments_system_context,
     build_search_snippet, build_workspace_refs_system_context, escape_like_pattern,
-    extract_compaction_record, parse_workspace_ref_uri, should_auto_title,
-    suggest_conversation_title, truncate_utf8, validate_and_normalize_attachments,
-    workspace_refs_metadata_json,
+    extract_compaction_record, parse_workspace_ref_uri, restore_rich_context_from_metadata,
+    should_auto_title, suggest_conversation_title, truncate_utf8,
+    validate_and_normalize_attachments, workspace_refs_metadata_json,
 };
 pub use service::{
     ApprovalTrigger, ChatService, ToolTraceStep, compact_history_for_llm,
@@ -187,7 +187,9 @@ mod tests {
         }
 
         match outcome {
-            StreamDriveOutcome::Cancelled { partial_content } => {
+            StreamDriveOutcome::Cancelled {
+                partial_content, ..
+            } => {
                 assert!(
                     partial_content.starts_with("chunk-1"),
                     "expected at least chunk-1 before cancellation, got '{partial_content}'"
@@ -1097,6 +1099,737 @@ mod tests {
             resumed_rejected.metadata_json["approval_status"],
             "rejected"
         );
+
+        sqlx::query("DELETE FROM orgs WHERE id = $1")
+            .bind(principal.org_id.as_uuid())
+            .execute(db.pool())
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pg17_resume_after_approval_rejects_cross_space_idor_and_avoids_64_chunk_deadlock()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let Some(database_url) = fdbase_platform::db::resolve_test_database_url() else {
+            return Ok(());
+        };
+
+        let db = DbPool::connect(&database_url, 4).await?;
+        let migrations_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+        let _ = db.run_migrations(&migrations_dir, "0.1.0").await?;
+
+        let suffix = Uuid::new_v4().simple().to_string();
+        let (principal, space_a) = seed_org_user_space(&db, &format!("idor-{suffix}")).await?;
+        let space_b = SpaceId::new();
+        sqlx::query(
+            "INSERT INTO spaces (id, org_id, slug, name, created_by) VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(space_b.as_uuid())
+        .bind(principal.org_id.as_uuid())
+        .bind(format!("space-b-{suffix}"))
+        .bind("Secret Space B")
+        .bind(principal.user_id.as_uuid())
+        .execute(db.pool())
+        .await?;
+
+        let svc_zc = ChatService::new(db.clone()).with_engine(ChatEngine::ZeroClaw);
+        let svc_react = ChatService::new(db.clone()).with_engine(ChatEngine::React);
+
+        let conv_b = svc_zc
+            .create_conversation(
+                &principal,
+                CreateConversationRequest {
+                    space_id: space_b,
+                    title: Some("Space B Conv".to_string()),
+                    agent_name: None,
+                    agent_color: None,
+                    provider_id: None,
+                    model_override: None,
+                },
+            )
+            .await?;
+        let conv_a = svc_zc
+            .create_conversation(
+                &principal,
+                CreateConversationRequest {
+                    space_id: space_a,
+                    title: Some("Space A Conv".to_string()),
+                    agent_name: None,
+                    agent_color: None,
+                    provider_id: None,
+                    model_override: None,
+                },
+            )
+            .await?;
+
+        let pg_approvals = PgTestApprovalBridge { db: db.clone() };
+        let mut approval_a = pg_approvals
+            .request_approval(
+                &principal,
+                CreateApprovalRequest {
+                    space_id: space_a,
+                    conversation_id: Some(conv_a.id),
+                    action_kind: "tool.tables_create_record".to_string(),
+                    title: "Create row".to_string(),
+                    summary: "Create row in space A".to_string(),
+                    payload_json: Some(serde_json::json!({ "tool_name": "tables_create_record" })),
+                    risk_level: Some(ApprovalRiskLevel::High),
+                    expires_at: None,
+                },
+            )
+            .await?;
+        approval_a.status = ApprovalStatus::Approved;
+
+        // 1. Cross-space IDOR must be rejected with AppError::Forbidden in both engines.
+        let mock_llm = Arc::new(MockChatBridges::new());
+        let idor_zc = svc_zc
+            .resume_after_approval(
+                &principal,
+                conv_b.id,
+                &approval_a,
+                None,
+                mock_llm.clone(),
+                None,
+                mock_llm.clone(),
+            )
+            .await;
+        assert!(matches!(idor_zc, Err(AppError::Forbidden(_))));
+
+        let idor_react = svc_react
+            .resume_after_approval(
+                &principal,
+                conv_b.id,
+                &approval_a,
+                None,
+                mock_llm.clone(),
+                None,
+                mock_llm.clone(),
+            )
+            .await;
+        assert!(matches!(idor_react, Err(AppError::Forbidden(_))));
+
+        // 2. React resume_after_approval with >64 chunks (128 chunks) must NEVER deadlock
+        //    on the bounded channel and must pass an empty tool list.
+        let chunks: Vec<String> = (0..128).map(|i| format!("c{i}-")).collect();
+        let expected_text = chunks.concat();
+        let high_chunk_llm = Arc::new(MockChatBridges::new().with_chunks(chunks));
+        let tool_bridge = Arc::new(MockReactToolBridge::new());
+
+        let resumed = tokio::time::timeout(
+            Duration::from_secs(5),
+            svc_react.resume_after_approval(
+                &principal,
+                conv_a.id,
+                &approval_a,
+                None,
+                high_chunk_llm.clone(),
+                Some(tool_bridge),
+                high_chunk_llm.clone(),
+            ),
+        )
+        .await??;
+        assert_eq!(resumed.content, expected_text);
+        let calls = high_chunk_llm.recorded_turn_calls();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0].1.is_empty(),
+            "react::resume_after_approval must not pass unconsumed readonly_tools"
+        );
+
+        sqlx::query("DELETE FROM orgs WHERE id = $1")
+            .bind(principal.org_id.as_uuid())
+            .execute(db.pool())
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pg17_rewound_messages_are_hidden_across_queries_search_clamps_and_like_escapes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let Some(database_url) = fdbase_platform::db::resolve_test_database_url() else {
+            return Ok(());
+        };
+
+        let db = DbPool::connect(&database_url, 4).await?;
+        let migrations_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+        let _ = db.run_migrations(&migrations_dir, "0.1.0").await?;
+
+        let suffix = Uuid::new_v4().simple().to_string();
+        let (principal, space_id) = seed_org_user_space(&db, &format!("rewind-{suffix}")).await?;
+        let service = ChatService::new(db.clone());
+        let pg_approvals: Arc<dyn ChatApprovalBridge> =
+            Arc::new(PgTestApprovalBridge { db: db.clone() });
+
+        let conv_special = service
+            .create_conversation(
+                &principal,
+                CreateConversationRequest {
+                    space_id,
+                    title: Some("100%_exact_match".to_string()),
+                    agent_name: None,
+                    agent_color: None,
+                    provider_id: None,
+                    model_override: None,
+                },
+            )
+            .await?;
+        let conv_other = service
+            .create_conversation(
+                &principal,
+                CreateConversationRequest {
+                    space_id,
+                    title: Some("1000XexactYmatch".to_string()),
+                    agent_name: None,
+                    agent_color: None,
+                    provider_id: None,
+                    model_override: None,
+                },
+            )
+            .await?;
+
+        // Escaped LIKE wildcard search matches ONLY the literal `100%_exact` conversation.
+        let matched = service
+            .list_conversations(&principal, Some(space_id), Some("100%_exact"))
+            .await?;
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].id, conv_special.id);
+
+        let llm = Arc::new(MockChatBridges::new().with_chunks(vec!["Reply one".to_string()]));
+        let (tx1, _rx1) = mpsc::channel(16);
+        let reply1 = service
+            .send_message_stream(
+                &principal,
+                conv_other.id,
+                SendMessageRequest {
+                    content: "Active visible message alpha".to_string(),
+                    reply_to_id: None,
+                    provider_id: None,
+                    model_override: None,
+                    referenced_doc_ids: Vec::new(),
+                    reasoning_effort: None,
+                },
+                CancellationToken::new(),
+                llm.clone(),
+                Arc::clone(&pg_approvals),
+                llm.clone(),
+                tx1,
+            )
+            .await?;
+
+        let (tx2, _rx2) = mpsc::channel(16);
+        let reply2 = service
+            .send_message_stream(
+                &principal,
+                conv_other.id,
+                SendMessageRequest {
+                    content: "Ghost rewound message zombie_token_999".to_string(),
+                    reply_to_id: Some(reply1.id),
+                    provider_id: None,
+                    model_override: None,
+                    referenced_doc_ids: Vec::new(),
+                    reasoning_effort: None,
+                },
+                CancellationToken::new(),
+                llm.clone(),
+                Arc::clone(&pg_approvals),
+                llm.clone(),
+                tx2,
+            )
+            .await?;
+
+        // Attach a compaction record on reply2, then soft-delete the 2nd turn via `rewound_at`.
+        sqlx::query(
+            "UPDATE messages SET metadata_json = metadata_json || $1::jsonb, rewound_at = NOW() WHERE conversation_id = $2 AND created_at > $3",
+        )
+        .bind(serde_json::json!({
+            "compaction": {
+                "summary": "Rewound compaction divider",
+                "compacted_count": 2,
+                "created_at": Utc::now(),
+            }
+        }))
+        .bind(conv_other.id.as_uuid())
+        .bind(reply1.created_at)
+        .execute(db.pool())
+        .await?;
+
+        let visible_msgs = service
+            .list_messages(&principal, conv_other.id, 50, None)
+            .await?;
+        assert_eq!(visible_msgs.len(), 2);
+        assert!(
+            visible_msgs
+                .iter()
+                .all(|m| !m.content.contains("zombie_token_999"))
+        );
+
+        let last_user = service
+            .find_last_user_message(&principal, conv_other.id)
+            .await?
+            .ok_or("expected active user message")?;
+        assert_eq!(last_user.content, "Active visible message alpha");
+
+        assert!(matches!(
+            service
+                .get_message(&principal, conv_other.id, reply2.id)
+                .await,
+            Err(AppError::NotFound(_))
+        ));
+
+        // Search must exclude rewound rows AND clamp negative limit/offset cleanly without PG error.
+        let search_ghost = service
+            .search_messages(&principal, space_id, "zombie_token_999", None, -10, -5)
+            .await?;
+        assert_eq!(search_ghost.total, 0);
+        assert!(search_ghost.hits.is_empty());
+
+        let search_active = service
+            .search_messages(&principal, space_id, "alpha", None, -10, -5)
+            .await?;
+        assert_eq!(search_active.total, 1);
+        assert_eq!(search_active.hits.len(), 1);
+
+        let compactions = service.list_compactions(&principal, conv_other.id).await?;
+        assert!(compactions.is_empty());
+
+        sqlx::query("DELETE FROM orgs WHERE id = $1")
+            .bind(principal.org_id.as_uuid())
+            .execute(db.pool())
+            .await?;
+        Ok(())
+    }
+
+    struct FailingAndSpaceFilteredToolBridge {
+        all_tools: Vec<fdbase_proto::ToolDescriptor>,
+        space_tools: Vec<fdbase_proto::ToolDescriptor>,
+    }
+
+    impl ChatToolBridge for FailingAndSpaceFilteredToolBridge {
+        fn list_tools(&self) -> Vec<fdbase_proto::ToolDescriptor> {
+            self.all_tools.clone()
+        }
+
+        fn list_tools_for_space<'a>(
+            &'a self,
+            _principal: &'a Principal,
+            _space_id: SpaceId,
+        ) -> BoxFuture<'a, Result<Vec<fdbase_proto::ToolDescriptor>, AppError>> {
+            let allowed = self.space_tools.clone();
+            Box::pin(async move { Ok(allowed) })
+        }
+
+        fn invoke_tool<'a>(
+            &'a self,
+            _principal: &'a Principal,
+            _space_id: SpaceId,
+            invocation: fdbase_proto::ToolInvocation,
+        ) -> BoxFuture<'a, Result<fdbase_proto::ToolExecutionOutput, AppError>> {
+            Box::pin(async move {
+                Err(AppError::Internal(format!(
+                    "simulated failure in {}",
+                    invocation.tool_name
+                )))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn pg17_zombie_prevention_single_sse_error_space_tool_filter_and_tool_completed_on_fail()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let Some(database_url) = fdbase_platform::db::resolve_test_database_url() else {
+            return Ok(());
+        };
+
+        let db = DbPool::connect(&database_url, 4).await?;
+        let migrations_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+        let _ = db.run_migrations(&migrations_dir, "0.1.0").await?;
+
+        let suffix = Uuid::new_v4().simple().to_string();
+        let (principal, space_id) = seed_org_user_space(&db, &format!("zombie-{suffix}")).await?;
+        let service = ChatService::new(db.clone()).with_engine(ChatEngine::React);
+        let pg_approvals: Arc<dyn ChatApprovalBridge> =
+            Arc::new(PgTestApprovalBridge { db: db.clone() });
+
+        let conv = service
+            .create_conversation(
+                &principal,
+                CreateConversationRequest {
+                    space_id,
+                    title: Some("Zombie & Tool Guard".to_string()),
+                    agent_name: None,
+                    agent_color: None,
+                    provider_id: None,
+                    model_override: None,
+                },
+            )
+            .await?;
+
+        let enabled_tool = fdbase_proto::ToolDescriptor {
+            name: "kb_search".to_string(),
+            module_id: "kb".to_string(),
+            description: "Search KB".to_string(),
+            risk_level: fdbase_proto::ToolRiskLevel::ReadOnly,
+            parameters_schema: serde_json::json!({}),
+        };
+        let disabled_tool = fdbase_proto::ToolDescriptor {
+            name: "disabled_space_tool".to_string(),
+            module_id: "tables".to_string(),
+            description: "Disabled in this space".to_string(),
+            risk_level: fdbase_proto::ToolRiskLevel::ReadOnly,
+            parameters_schema: serde_json::json!({}),
+        };
+        let tool_bridge: Arc<dyn ChatToolBridge> = Arc::new(FailingAndSpaceFilteredToolBridge {
+            all_tools: vec![enabled_tool.clone(), disabled_tool],
+            space_tools: vec![enabled_tool],
+        });
+        let llm = Arc::new(MockChatBridges::new());
+
+        // 1. Malformed `/tool` command fails before DB insert, emits EXACTLY ONE Error, zero zombies.
+        let (tx1, mut rx1) = mpsc::channel(16);
+        let bad_tool_res = service
+            .send_message_stream_with_citations_and_tools(
+                &principal,
+                conv.id,
+                SendMessageRequest {
+                    content: "/tool kb_search {not-json".to_string(),
+                    reply_to_id: None,
+                    provider_id: None,
+                    model_override: None,
+                    referenced_doc_ids: Vec::new(),
+                    reasoning_effort: None,
+                },
+                Vec::new(),
+                CancellationToken::new(),
+                llm.clone(),
+                Arc::clone(&pg_approvals),
+                llm.clone(),
+                Some(Arc::clone(&tool_bridge)),
+                tx1,
+            )
+            .await;
+        assert!(matches!(bad_tool_res, Err(AppError::BadRequest(_))));
+        let mut errs1 = 0usize;
+        while let Ok(ev) = rx1.try_recv() {
+            if matches!(ev, ChatStreamEvent::Error { .. }) {
+                errs1 += 1;
+            }
+        }
+        assert_eq!(errs1, 1, "expected exactly one SSE Error event");
+
+        // 2. Explicit `/tool disabled_space_tool` must be rejected by `list_tools_for_space`,
+        //    leaving zero streaming zombies.
+        let (tx2, mut rx2) = mpsc::channel(16);
+        let disabled_res = service
+            .send_message_stream_with_citations_and_tools(
+                &principal,
+                conv.id,
+                SendMessageRequest {
+                    content: "/tool disabled_space_tool {}".to_string(),
+                    reply_to_id: None,
+                    provider_id: None,
+                    model_override: None,
+                    referenced_doc_ids: Vec::new(),
+                    reasoning_effort: None,
+                },
+                Vec::new(),
+                CancellationToken::new(),
+                llm.clone(),
+                Arc::clone(&pg_approvals),
+                llm.clone(),
+                Some(Arc::clone(&tool_bridge)),
+                tx2,
+            )
+            .await;
+        assert!(matches!(disabled_res, Err(AppError::NotFound(_))));
+        let mut errs2 = 0usize;
+        while let Ok(ev) = rx2.try_recv() {
+            if matches!(ev, ChatStreamEvent::Error { .. }) {
+                errs2 += 1;
+            }
+        }
+        assert_eq!(errs2, 1);
+
+        // 3. Explicit `/tool kb_search {}` whose invoke_tool returns Err MUST emit ToolCompleted { ok: false }
+        //    and single Error, and mark assistant row Failed (not streaming).
+        let (tx3, mut rx3) = mpsc::channel(16);
+        let explicit_fail = service
+            .send_message_stream_with_citations_and_tools(
+                &principal,
+                conv.id,
+                SendMessageRequest {
+                    content: "/tool kb_search {}".to_string(),
+                    reply_to_id: None,
+                    provider_id: None,
+                    model_override: None,
+                    referenced_doc_ids: Vec::new(),
+                    reasoning_effort: None,
+                },
+                Vec::new(),
+                CancellationToken::new(),
+                llm.clone(),
+                Arc::clone(&pg_approvals),
+                llm.clone(),
+                Some(Arc::clone(&tool_bridge)),
+                tx3,
+            )
+            .await;
+        assert!(explicit_fail.is_err());
+        let mut saw_failed_completed_explicit = false;
+        let mut errs3 = 0usize;
+        while let Ok(ev) = rx3.try_recv() {
+            match ev {
+                ChatStreamEvent::ToolCompleted { output }
+                    if output.tool_name == "kb_search" && !output.ok =>
+                {
+                    saw_failed_completed_explicit = true;
+                }
+                ChatStreamEvent::Error { .. } => errs3 += 1,
+                _ => {}
+            }
+        }
+        assert!(saw_failed_completed_explicit);
+        assert_eq!(errs3, 1);
+
+        // 4. ReAct readonly tool failure MUST also emit ToolCompleted { ok: false }.
+        let react_llm = Arc::new(MockChatBridges::new().with_scripted_turns(vec![
+            scripted_turn(
+                "",
+                vec![LlmToolCall {
+                    id: "call_fail_1".to_string(),
+                    name: "kb_search".to_string(),
+                    arguments: serde_json::json!({ "q": "fail" }),
+                }],
+            ),
+            scripted_turn("Recovered after tool failure.", Vec::new()),
+        ]));
+        let (tx4, mut rx4) = mpsc::channel(16);
+        let recovered = service
+            .send_message_stream_with_citations_and_tools(
+                &principal,
+                conv.id,
+                SendMessageRequest {
+                    content: "Search with failing tool".to_string(),
+                    reply_to_id: None,
+                    provider_id: None,
+                    model_override: None,
+                    referenced_doc_ids: Vec::new(),
+                    reasoning_effort: None,
+                },
+                Vec::new(),
+                CancellationToken::new(),
+                react_llm.clone(),
+                Arc::clone(&pg_approvals),
+                react_llm.clone(),
+                Some(Arc::clone(&tool_bridge)),
+                tx4,
+            )
+            .await?;
+        assert_eq!(recovered.status, MessageStatus::Completed);
+        let mut saw_failed_completed_react = false;
+        while let Ok(ev) = rx4.try_recv() {
+            if let ChatStreamEvent::ToolCompleted { output } = ev
+                && output.tool_name == "kb_search"
+                && !output.ok
+            {
+                saw_failed_completed_react = true;
+            }
+        }
+        assert!(saw_failed_completed_react);
+
+        // Verify ZERO messages remain stuck in `status = 'streaming'`.
+        let streaming_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::BIGINT FROM messages WHERE conversation_id = $1 AND status = 'streaming'",
+        )
+        .bind(conv.id.as_uuid())
+        .fetch_one(db.pool())
+        .await?;
+        assert_eq!(streaming_count, 0);
+
+        sqlx::query("DELETE FROM orgs WHERE id = $1")
+            .bind(principal.org_id.as_uuid())
+            .execute(db.pool())
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pg17_message_started_user_id_regenerate_context_restore_and_atomic_auto_title()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let Some(database_url) = fdbase_platform::db::resolve_test_database_url() else {
+            return Ok(());
+        };
+
+        let db = DbPool::connect(&database_url, 4).await?;
+        let migrations_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+        let _ = db.run_migrations(&migrations_dir, "0.1.0").await?;
+
+        let suffix = Uuid::new_v4().simple().to_string();
+        let (principal, space_id) = seed_org_user_space(&db, &format!("regen-{suffix}")).await?;
+        let service = ChatService::new(db.clone());
+        let pg_approvals: Arc<dyn ChatApprovalBridge> =
+            Arc::new(PgTestApprovalBridge { db: db.clone() });
+
+        let conv = service
+            .create_conversation(
+                &principal,
+                CreateConversationRequest {
+                    space_id,
+                    title: None, // placeholder -> eligible for auto-title
+                    agent_name: None,
+                    agent_color: None,
+                    provider_id: None,
+                    model_override: None,
+                },
+            )
+            .await?;
+
+        let doc_id = fdbase_proto::DocumentId::new();
+        let citations = vec![ChatCitationContext {
+            citation: fdbase_proto::dto::kb::DocumentCitation {
+                document_id: doc_id,
+                title: "Spec v1".to_string(),
+                space_id,
+                excerpt: "Citation fact: PG17".to_string(),
+            },
+            prompt_content: "Citation fact: PG17".to_string(),
+        }];
+        let rich = RichMessageContext {
+            citations: Vec::new(),
+            attachments: vec![ChatAttachment {
+                id: Some("a1".to_string()),
+                name: "notes.txt".to_string(),
+                mime_type: "text/plain".to_string(),
+                kind: Some(ChatAttachmentKind::Document),
+                size_bytes: Some(64),
+                blob_key: None,
+                extracted_text: Some("Attachment fact: ZeroClaw".to_string()),
+            }],
+            workspace_refs: vec![WorkspaceRefContext {
+                uri: format!("fdb://page/{doc_id}"),
+                kind: WorkspaceRefKind::Page,
+                resource_id: doc_id.to_string(),
+                space_id,
+                title: "Roadmap".to_string(),
+                content_excerpt: "WorkspaceRef fact: ADR-0006".to_string(),
+                metadata: serde_json::json!({}),
+            }],
+        };
+
+        let llm = Arc::new(MockChatBridges::new().with_scripted_turns(vec![
+            scripted_turn("Initial answer", Vec::new()),
+            scripted_turn("Regenerated answer", Vec::new()),
+        ]));
+
+        let (tx1, mut rx1) = mpsc::channel(16);
+        let first_reply = service
+            .send_message_stream_with_rich_context(
+                &principal,
+                conv.id,
+                SendMessageRequest {
+                    content: "Explain the architecture constraints".to_string(),
+                    reply_to_id: None,
+                    provider_id: None,
+                    model_override: None,
+                    referenced_doc_ids: Vec::new(),
+                    reasoning_effort: None,
+                },
+                citations,
+                rich,
+                CancellationToken::new(),
+                llm.clone(),
+                Arc::clone(&pg_approvals),
+                llm.clone(),
+                None,
+                tx1,
+                None,
+            )
+            .await?;
+
+        let msgs_after_send = service.list_messages(&principal, conv.id, 50, None).await?;
+        assert_eq!(msgs_after_send.len(), 2);
+        let user_msg_id = msgs_after_send[0].id;
+
+        let mut started_user_id_1 = None;
+        while let Ok(ev) = rx1.try_recv() {
+            if let ChatStreamEvent::MessageStarted {
+                user_message_id, ..
+            } = ev
+            {
+                started_user_id_1 = user_message_id;
+            }
+        }
+        assert_eq!(started_user_id_1, Some(user_msg_id));
+
+        // Manually rename the conversation; `auto_title_conversation(force: false)` must NOT overwrite it.
+        let renamed = service
+            .update_conversation(
+                &principal,
+                conv.id,
+                UpdateConversationRequest {
+                    title: Some("User Manual Title".to_string()),
+                    provider_id: None,
+                    model_override: None,
+                },
+            )
+            .await?;
+        assert_eq!(renamed.title, "User Manual Title");
+        let after_auto = service
+            .auto_title_conversation(&principal, conv.id, false)
+            .await?;
+        assert_eq!(after_auto.title, "User Manual Title");
+
+        // Regenerate from the assistant message: must NOT duplicate user message, must emit
+        // `MessageStarted { user_message_id: Some(user_msg_id) }`, and must restore rich context!
+        let (tx2, mut rx2) = mpsc::channel(16);
+        let regen_reply = service
+            .regenerate_message(
+                &principal,
+                conv.id,
+                first_reply.id,
+                None,
+                None,
+                None,
+                CancellationToken::new(),
+                llm.clone(),
+                Arc::clone(&pg_approvals),
+                llm.clone(),
+                None,
+                tx2,
+                None,
+            )
+            .await?;
+        assert_eq!(regen_reply.content, "Regenerated answer");
+
+        let msgs_after_regen = service.list_messages(&principal, conv.id, 50, None).await?;
+        let user_count = msgs_after_regen
+            .iter()
+            .filter(|m| m.role == MessageRole::User)
+            .count();
+        assert_eq!(user_count, 1, "regenerate must not duplicate user message");
+
+        let mut started_user_id_2 = None;
+        while let Ok(ev) = rx2.try_recv() {
+            if let ChatStreamEvent::MessageStarted {
+                user_message_id, ..
+            } = ev
+            {
+                started_user_id_2 = user_message_id;
+            }
+        }
+        assert_eq!(started_user_id_2, Some(user_msg_id));
+
+        let turn_calls = llm.recorded_turn_calls();
+        assert_eq!(turn_calls.len(), 2);
+        let regen_system_text: String = turn_calls[1]
+            .0
+            .iter()
+            .filter(|m| m.role == MessageRole::System)
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(regen_system_text.contains("Citation fact: PG17"));
+        assert!(regen_system_text.contains("Attachment fact: ZeroClaw"));
+        assert!(regen_system_text.contains("WorkspaceRef fact: ADR-0006"));
 
         sqlx::query("DELETE FROM orgs WHERE id = $1")
             .bind(principal.org_id.as_uuid())

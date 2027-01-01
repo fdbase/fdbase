@@ -14,6 +14,7 @@ export type WorkbenchRoute =
   | "bots"
   | "calendar"
   | "meetings"
+  | "workflows"
   | "approvals"
   | "plugins"
   | "settings";
@@ -30,6 +31,8 @@ export interface RouteParams {
   botId?: string;
   threadId?: string;
   eventId?: string;
+  workflowId?: string;
+  runId?: string;
   openCreateBot?: boolean;
   initialPrompt?: string;
   settingsSection?: SettingsSection;
@@ -886,11 +889,24 @@ export interface ChatToolCall {
   started_at?: number;
 }
 
+export interface ChatAttachmentInput {
+  kind: "image" | "pdf" | "code" | "document";
+  name: string;
+  mime_type?: string | null;
+  size_bytes?: number | null;
+  blob_key?: string | null;
+  extracted_text?: string | null;
+}
+
 export interface ChatMessageAttachment {
   id: string;
   name: string;
   size_bytes?: number;
   uri?: string;
+  kind?: "image" | "pdf" | "code" | "document" | "file";
+  mime_type?: string | null;
+  blob_key?: string | null;
+  extracted_text?: string | null;
 }
 
 export interface ChatMessage {
@@ -952,30 +968,15 @@ export interface ChatToolExecutionOutputWire {
 }
 
 export type ChatStreamEvent =
-  | { type: "message_started"; message_id: string; conversation_id?: string }
+  | { type: "message_started"; message_id: string; user_message_id?: string; conversation_id?: string }
   | { type: "delta"; text: string; thinking?: string }
   | { type: "thinking_delta"; delta?: string; text?: string; elapsed_ms?: number }
-  | {
-      type: "tool_started";
-      tool?: ChatToolCall;
-      tool_name?: string;
-      arguments?: unknown;
-      call_id?: string;
-    }
-  | {
-      type: "tool_completed";
-      tool?: ChatToolCall;
-      output?: ChatToolExecutionOutputWire;
-      call_id?: string;
-    }
-  | { type: "approval_required"; approval: ApprovalItem }
-  | { type: "compaction"; summary?: string; compacted_count: number; created_at?: string }
-  | {
-      type: "completed";
-      message?: ChatMessage & { metadata_json?: Record<string, unknown> };
-      usage?: ChatTokenUsage;
-    }
-  | { type: "cancelled" }
+  | { type: "tool_started"; tool?: ChatToolCall; tool_name?: string; arguments?: unknown; call_id?: string }
+  | { type: "tool_completed"; tool?: ChatToolCall; output?: ChatToolExecutionOutputWire; call_id?: string }
+  | { type: "approval_required"; approval: ApprovalItem | Record<string, unknown> }
+  | { type: "compaction"; id?: string; anchor_message_id?: string | null; summary?: string; compacted_count: number; created_at?: string; tokens_before?: number | null; tokens_after?: number | null }
+  | { type: "completed"; message?: ChatMessage & { metadata_json?: Record<string, unknown> }; usage?: ChatTokenUsage }
+  | { type: "cancelled"; message_id?: string; partial_content?: string }
   | { type: "error"; message: string; code?: string; retry_after_secs?: number };
 
 export type BotAttentionDot = "none" | "unread" | "pending_approval" | "failed";
@@ -2483,381 +2484,6 @@ export interface GatewayModelsResponse {
   models: GatewayModelItem[];
 }
 
-/* ── P2-1 Local AI Tool Probing & Controlled Vault Import ────────────── */
-
-export type LocalAiToolKind =
-  | "ollama"
-  | "claude_code"
-  | "codex"
-  | "z_code"
-  | "open_ai_compatible";
-
-export interface RedactedProviderCandidate {
-  id: string;
-  sourceTool: LocalAiToolKind;
-  name: string;
-  kind: string;
-  baseUrl: string;
-  defaultModel: string;
-  models: string[];
-  hasApiKey: boolean;
-  sourceHint: string;
-}
-
-export interface LocalAiProbeOptions {
-  homeDir?: string;
-  ollamaBaseUrl?: string;
-  timeoutMs?: number;
-  skipOllamaHttp?: boolean;
-}
-
-export interface ImportLocalProviderRequest {
-  candidateId: string;
-  serverId?: string;
-  serverUrl?: string;
-  bearerToken?: string;
-  nameOverride?: string;
-  defaultModelOverride?: string;
-  isDefault?: boolean;
-  probe?: LocalAiProbeOptions;
-}
-
-export interface ImportLocalProviderResult {
-  candidateId: string;
-  imported: boolean;
-  providerId?: string | null;
-  name: string;
-  kind: string;
-  baseUrl: string;
-  defaultModel: string;
-  models: string[];
-  hasApiKey: boolean;
-}
-
-/* ── P2-2 In-App Incremental Updater ─────────────────────────────────── */
-
-export type DesktopUpdaterPhase =
-  | "idle"
-  | "checking"
-  | "up_to_date"
-  | "available"
-  | "downloading"
-  | "verified"
-  | "ready_to_restart"
-  | "error";
-
-export interface DesktopUpdaterStatus {
-  phase: DesktopUpdaterPhase;
-  currentVersion: string;
-  latestVersion?: string | null;
-  updateAvailable: boolean;
-  channel?: string | null;
-  notesMd: string;
-  publishedAt?: string | null;
-  artifactUrl?: string | null;
-  expectedSha256?: string | null;
-  downloadedPath?: string | null;
-  verifiedSha256?: string | null;
-  lastCheckedAt?: string | null;
-  error?: string | null;
-}
-
-export interface UpdaterCheckRequest {
-  serverId?: string;
-  serverUrl?: string;
-  bearerToken?: string;
-}
-
-export interface UpdaterDownloadRequest {
-  serverId?: string;
-  version?: string;
-  artifactUrl?: string;
-  expectedSha256?: string;
-  bearerToken?: string;
-}
-
-export interface UpdaterRestartRequest {
-  dryRun?: boolean;
-}
-
-export interface UpdaterRestartResult {
-  scheduled: boolean;
-  dryRun: boolean;
-  targetVersion: string;
-  artifactPath: string;
-  verifiedSha256: string;
-  handoffMarkerPath: string;
-}
-
-/* ── P2-2 Portable PG17 + Blobs Encrypted Backup & Remote Sync ───────── */
-
-export interface BackupCreateRequest {
-  outputPath: string;
-  passphrase: string;
-  dataDir?: string;
-  pgDumpPath?: string;
-  pgDatabaseUrl?: string;
-}
-
-export interface BackupSummary {
-  backupId: string;
-  archivePath: string;
-  archiveSizeBytes: number;
-  archiveSha256: string;
-  createdAt: string;
-  pgDumpIncluded: boolean;
-  blobCount: number;
-  blobTotalBytes: number;
-}
-
-export interface BackupVerifyRequest {
-  archivePath: string;
-  passphrase: string;
-}
-
-export interface BackupVerifyResult {
-  valid: boolean;
-  backupId: string;
-  createdAt: string;
-  engine: string;
-  pgDumpIncluded: boolean;
-  blobCount: number;
-  blobTotalBytes: number;
-  verifiedFiles: number;
-  archiveSha256: string;
-}
-
-export interface BackupRestoreRequest {
-  archivePath: string;
-  passphrase: string;
-  targetDataDir?: string;
-  pgDatabaseUrl?: string;
-}
-
-export interface RestoreSummary {
-  backupId: string;
-  targetDataDir: string;
-  restoredBlobs: number;
-  restoredBytes: number;
-  pgDumpRestoredPath?: string | null;
-  pgRestoreExecuted: boolean;
-}
-
-export interface BackupSyncRemoteRequest {
-  archivePath: string;
-  serverId?: string;
-  serverUrl?: string;
-  bearerToken?: string;
-}
-
-export interface RemoteBackupSyncResult {
-  synced: boolean;
-  serverUrl: string;
-  backupId: string;
-  archiveSha256: string;
-  bytesUploaded: number;
-  remoteStatus: number;
-  remoteRef?: string | null;
-}
-/* ── Local Intelligence Discovery (`edge-core/src/discovery.rs`) ──────── */
-
-export interface DiscoveredCliAgent {
-  id: string;
-  display_name: string;
-  binary: string;
-  resolved_path?: string | null;
-  available: boolean;
-  version?: string | null;
-  protocol: string;
-  auth_ready: boolean;
-  capabilities: string[];
-}
-
-export interface DiscoveredLocalModelDetail {
-  name: string;
-  size_bytes?: number | null;
-  parameter_size?: string | null;
-  quantization?: string | null;
-  family?: string | null;
-  modified_at?: string | null;
-}
-
-export interface DiscoveredLocalModelServer {
-  engine: string;
-  base_url: string;
-  probe_url: string;
-  protocol: string;
-  status: string;
-  latency_ms?: number | null;
-  models: string[];
-  model_details?: DiscoveredLocalModelDetail[] | null;
-}
-
-export interface DiscoveredLocalAsr {
-  engine: string;
-  available: boolean;
-  http_online: boolean;
-  base_url: string;
-  probe_url: string;
-  latency_ms?: number | null;
-  cli_available: boolean;
-  cli_path?: string | null;
-  cli_version?: string | null;
-  models: string[];
-  capabilities: string[];
-}
-
-export interface LocalIntelligenceDiscoveryResult {
-  discovered_at: string;
-  installed_agents: DiscoveredCliAgent[];
-  cli_agents: DiscoveredCliAgent[];
-  local_models: DiscoveredLocalModelServer[];
-  local_asr?: DiscoveredLocalAsr | null;
-}
-
-/* ── Core Calendar (`/api/v1/calendar/*`) ─────────────────────────────── */
-
-export type CalendarEventStatus = "confirmed" | "tentative" | "cancelled";
-export type CalendarEventTransparency = "opaque" | "transparent";
-
-export interface CalendarSummary {
-  id: string;
-  org_id: string;
-  space_id: string;
-  name: string;
-  description: string;
-  color: string;
-  timezone: string;
-  is_default: boolean;
-  created_by?: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface CreateCalendarRequest {
-  space_id: string;
-  name: string;
-  description?: string;
-  color?: string;
-  timezone?: string;
-}
-
-export interface UpdateCalendarRequest {
-  name?: string;
-  description?: string;
-  color?: string;
-  timezone?: string;
-}
-
-export interface CalendarEventSummary {
-  id: string;
-  calendar_id: string;
-  org_id: string;
-  space_id: string;
-  title: string;
-  description: string;
-  location: string;
-  starts_at: string;
-  ends_at: string;
-  all_day: boolean;
-  timezone: string;
-  rrule?: string | null;
-  status: CalendarEventStatus;
-  transparency?: CalendarEventTransparency;
-  exdates?: string[];
-  attendees: string[];
-  linked_uris: string[];
-  external_uid?: string | null;
-  created_by?: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface CalendarEventOccurrence {
-  event_id: string;
-  calendar_id: string;
-  space_id: string;
-  title: string;
-  location: string;
-  starts_at: string;
-  ends_at: string;
-  all_day: boolean;
-  status: CalendarEventStatus;
-  transparency?: CalendarEventTransparency;
-  is_recurring: boolean;
-  rrule?: string | null;
-}
-
-export interface CreateCalendarEventRequest {
-  calendar_id: string;
-  title: string;
-  description?: string;
-  location?: string;
-  starts_at: string;
-  ends_at: string;
-  all_day?: boolean;
-  timezone?: string;
-  rrule?: string;
-  status?: CalendarEventStatus;
-  transparency?: CalendarEventTransparency;
-  exdates?: string[];
-  attendees?: string[];
-  linked_uris?: string[];
-}
-
-export interface UpdateCalendarEventRequest {
-  calendar_id?: string;
-  title?: string;
-  description?: string;
-  location?: string;
-  starts_at?: string;
-  ends_at?: string;
-  all_day?: boolean;
-  timezone?: string;
-  rrule?: string | null;
-  status?: CalendarEventStatus;
-  transparency?: CalendarEventTransparency;
-  exdates?: string[];
-  attendees?: string[];
-  linked_uris?: string[];
-}
-
-export interface CalendarConflict {
-  event_a: CalendarEventOccurrence;
-  event_b: CalendarEventOccurrence;
-  overlap_start: string;
-  overlap_end: string;
-}
-
-export interface FreeBusyResponse {
-  space_id: string;
-  range_start: string;
-  range_end: string;
-  occurrences: CalendarEventOccurrence[];
-  conflicts: CalendarConflict[];
-  truncated?: boolean;
-}
-
-export interface CalendarFreeSlot {
-  starts_at: string;
-  ends_at: string;
-}
-
-export interface FindFreeSlotsResponse {
-  space_id: string;
-  timezone: string;
-  duration_minutes: number;
-  slots: CalendarFreeSlot[];
-}
-
-export interface ImportIcsRequest {
-  calendar_id: string;
-  ics_content: string;
-}
-
-export interface ImportIcsResponse {
-  imported_count: number;
-  updated_count: number;
-  events: CalendarEventSummary[];
-}
+export * from "./desktopRuntimeTypes";
+export * from "./calendarTypes";
 

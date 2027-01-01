@@ -487,9 +487,15 @@ describe("HomeView Polish, Deep Links, Undo & Silent Refresh (T6/T7/T9)", () => 
     expect(visibleToasts().length).toBeGreaterThan(0);
 
     clearAllToasts();
+    const toastsBeforeWorkflows = visibleToasts().length;
     dispatchHomeWidgetUri("fdb://default/workflows");
-    expect(activeRoute()).toBe("plugins");
-    expect(visibleToasts().length).toBeGreaterThan(0);
+    expect(activeRoute()).toBe("workflows");
+    expect(visibleToasts().length).toBe(toastsBeforeWorkflows);
+
+    dispatchHomeWidgetUri("fdb://default/workflows/runs/run-42");
+    expect(activeRoute()).toBe("workflows");
+    expect(activeRouteParams().runId).toBe("run-42");
+    expect(visibleToasts().length).toBe(toastsBeforeWorkflows);
 
     clearAllToasts();
     dispatchHomeWidgetUri("fdb://default/unknown_plugin");

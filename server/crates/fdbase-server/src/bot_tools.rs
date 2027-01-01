@@ -101,8 +101,23 @@ fn capability_verb(raw: &str) -> String {
 }
 
 fn is_write_capability(raw: &str) -> bool {
+    let trimmed = raw.trim().to_ascii_lowercase();
     matches!(
-        capability_verb(raw).as_str(),
+        trimmed.as_str(),
+        "workspace_create_page"
+            | "workspace_update_page"
+            | "table_create_record"
+            | "table_update_record"
+            | "table_delete_record"
+            | "table_create"
+            | "tables_create_row"
+            | "tables_update_row"
+            | "tables_delete_row"
+            | "tables_create_table"
+            | "calendar_create_event"
+            | "meetings_create_action_item"
+    ) || matches!(
+        capability_verb(&trimmed).as_str(),
         "*" | "write"
             | "create"
             | "insert"
@@ -117,13 +132,31 @@ fn is_write_capability(raw: &str) -> bool {
 }
 
 fn is_read_capability(raw: &str) -> bool {
+    let trimmed = raw.trim().to_ascii_lowercase();
     matches!(
-        capability_verb(raw).as_str(),
+        trimmed.as_str(),
+        "workspace_list"
+            | "kb_search"
+            | "kb_read"
+            | "kb_search_documents"
+            | "kb_read_document"
+            | "table_list"
+            | "table_get_schema"
+            | "table_query"
+            | "table_aggregate"
+            | "tables_list"
+            | "tables_get_schema"
+            | "tables_query_rows"
+            | "tables_aggregate"
+            | "calendar_list_events"
+            | "meetings_search"
+    ) || matches!(
+        capability_verb(&trimmed).as_str(),
         "*" | "read" | "search" | "list" | "query" | "get" | "view" | "aggregate" | "schema"
-    ) || is_write_capability(raw)
+    ) || is_write_capability(&trimmed)
 }
 
-/// Returns whether a plugin binding grants read-level access (`enabled` + short or dotted read/write/wildcard cap).
+/// Returns whether a plugin binding grants read-level access (`enabled` + short, dotted, or registered tool cap).
 #[must_use]
 pub fn binding_allows_read(binding: &BotPluginBindingDto) -> bool {
     if !binding.enabled {
@@ -135,7 +168,7 @@ pub fn binding_allows_read(binding: &BotPluginBindingDto) -> bool {
         .any(|cap| is_read_capability(cap))
 }
 
-/// Returns whether a plugin binding grants write-level access (`enabled` + short or dotted write/create/update/delete/wildcard cap).
+/// Returns whether a plugin binding grants write-level access (`enabled` + short, dotted, or registered write tool cap).
 #[must_use]
 pub fn binding_allows_write(binding: &BotPluginBindingDto) -> bool {
     if !binding.enabled {

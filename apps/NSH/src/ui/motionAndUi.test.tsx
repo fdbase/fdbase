@@ -40,8 +40,8 @@ describe("Markdown reading preset (ZC-03)", () => {
     expect(TONE_MARKDOWN_CLASSES.heading1).toContain("text-xl");
     expect(TONE_MARKDOWN_CLASSES.heading2).toContain("text-lg");
     expect(TONE_MARKDOWN_CLASSES.link).toContain("text-cobalt");
-    expect(TONE_MARKDOWN_STREAMING_OPTIONS).toEqual({ streaming: true });
-    expect(TONE_MARKDOWN_STATIC_OPTIONS).toEqual({ streaming: false });
+    expect(TONE_MARKDOWN_STREAMING_OPTIONS).toMatchObject({ streaming: true });
+    expect(TONE_MARKDOWN_STATIC_OPTIONS).toMatchObject({ streaming: false });
     expect(getToneMarkdownOptions(true).streaming).toBe(true);
     expect(getToneMarkdownOptions(false).streaming).toBe(false);
 

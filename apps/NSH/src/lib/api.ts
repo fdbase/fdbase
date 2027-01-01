@@ -3,11 +3,21 @@
  * (`/api/v1/kb/folders`, `/api/v1/kb/documents`, `/api/v1/kb/upload`, `/api/v1/tables`,
  * `/api/v1/spaces/{id}/memory`, `/api/v1/conversations`, `/api/v1/approvals`, `/api/v1/search`).
  */
+import { createCalendarApi } from "./calendarApi";
 import {
   normalizeServerCanvasRecord,
   normalizeServerResolvedWidget,
   toServerCanvasLayout,
 } from "./canvasWireAdapter";
+import {
+  consumeSseStream,
+  executeChatSsePost,
+  type InputApprovalDecision,
+  normalizeApprovalDecisionWire,
+  normalizeServerApproval,
+  normalizeServerChatMessage,
+} from "./chatApiHelpers";
+import { createExtensionsAndModelsApi } from "./extensionsAndModelsApi";
 import { nativeBridge } from "./native";
 import { t } from "./i18n";
 import { bytesToBase64, createMeetingsApi } from "./meetingsApi";
@@ -23,12 +33,11 @@ import type {
   BotThreadSummary,
   BotTriggerDto,
   BotTriggerRunDto,
-  CalendarEventSummary,
-  CalendarSummary,
   CanvasLayout,
   CanvasRecord,
   CanvasResolveResponse,
   CanvasSourcesResponse,
+  ChatAttachmentInput,
   ChatMessage,
   ChatMessageAttachment,
   ChatStreamEvent,
@@ -38,28 +47,13 @@ import type {
   CreateBotTeamTaskRequest,
   CreateBotThreadRequest,
   CreateBotTriggerRequest,
-  CreateCalendarEventRequest,
-  CreateCalendarRequest,
-  CreateMcpServerRequest,
   CreateProviderRequest,
-  CreateSkillRequest,
   CreateWorkspaceNodeRequest,
   FetchProviderModelsRequest,
   FetchProviderModelsResponse,
-  FindFreeSlotsResponse,
   FitoutInstallSummary,
-  FreeBusyResponse,
-  GatewayModelItem,
-  GatewayModelsResponse,
   ImportFitoutRequest,
-  ImportIcsRequest,
-  ImportIcsResponse,
-  InvokeMcpToolRequest,
   KbNode,
-  McpDiscoveredTool,
-  McpServerSummary,
-  McpSyncResponse,
-  McpToolCallResponse,
   MemoryAuthorKind,
   MemoryConflictBody,
   MemoryDreamRun,
@@ -85,8 +79,6 @@ import type {
   RunBotTriggerRequest,
   RunBotTriggerResponse,
   SearchHit,
-  SkillScanReport,
-  SkillSummary,
   SpaceItem,
   SystemEvent,
   SystemSettingsView,
@@ -97,12 +89,8 @@ import type {
   UnifiedExtensionEntry,
   UpdateBotRequest,
   UpdateBotTriggerRequest,
-  UpdateCalendarEventRequest,
-  UpdateCalendarRequest,
-  UpdateMcpServerRequest,
   UpdateMemoryProviderConfigRequest,
   UpdateProviderRequest,
-  UpdateSkillRequest,
   UpdateSystemSettingsRequest,
   UpdateWorkspaceNodeRequest,
   UsageSummary,
@@ -447,55 +435,7 @@ function mapMemoryEntry(raw: ServerMemoryEntry): MemoryEntry {
 
 /* ── SSE Stream Parser ────────────────────────────────────────────────── */
 
-async function consumeSse(
-  response: Response,
-  onData: (eventType: string, data: string, id?: string) => void,
-  signal?: AbortSignal,
-): Promise<void> {
-  const reader = response.body?.getReader();
-  if (!reader) return;
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let currentEvent = "message";
-  let currentId: string | undefined;
-  let dataLines: string[] = [];
-
-  const flush = () => {
-    if (dataLines.length > 0) {
-      onData(currentEvent, dataLines.join("\n"), currentId);
-      dataLines = [];
-      currentEvent = "message";
-    }
-  };
-
-  try {
-    while (!signal?.aborted) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() ?? "";
-      for (const line of lines) {
-        if (line === "") {
-          flush();
-        } else if (line.startsWith("event:")) {
-          currentEvent = line.slice(6).trim();
-        } else if (line.startsWith("id:")) {
-          currentId = line.slice(3).trim();
-        } else if (line.startsWith("data:")) {
-          dataLines.push(line.slice(5).trimStart());
-        }
-      }
-    }
-    flush();
-  } finally {
-    try {
-      reader.releaseLock();
-    } catch {
-      // ignore
-    }
-  }
-}
+const consumeSse = consumeSseStream;
 
 export const apiClient = {
   get: <T>(path: string, signal?: AbortSignal) => request<T>("GET", path, undefined, { signal }),
@@ -1217,21 +1157,51 @@ export const apiClient = {
       },
     ),
 
-  decideDreamBatchApproval: (
+  decideDreamBatchApproval: async (
     approvalId: string,
-    decision: "approved" | "rejected",
+    decision: InputApprovalDecision,
     selectedProposalIds: string[],
-    note?: string,
-  ): Promise<ApprovalItem> =>
-    request<ApprovalItem>(
+    opts?: string | { note?: string; spaceId?: string; runId?: string; totalProposalCount?: number },
+  ): Promise<ApprovalItem> => {
+    const wireDecision = normalizeApprovalDecisionWire(decision);
+    const parsed = typeof opts === "string" ? { note: opts } : (opts ?? {});
+    const { note, spaceId, runId, totalProposalCount } = parsed;
+    if (spaceId && runId) {
+      const selectAll =
+        wireDecision === "approve" &&
+        typeof totalProposalCount === "number" &&
+        totalProposalCount > 0 &&
+        selectedProposalIds.length >= totalProposalCount;
+      const res = await request<Record<string, unknown>>(
+        "POST",
+        `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/dream-runs/${encodeURIComponent(runId)}/proposals/decide`,
+        {
+          approved_proposal_ids: wireDecision === "approve" ? selectedProposalIds : [],
+          select_all: selectAll,
+          ...(note ? { decision_note: note } : {}),
+        },
+      );
+      return normalizeServerApproval({
+        ...res,
+        id: String(res.approval_id ?? approvalId),
+        run_id: String(res.run_id ?? runId),
+        status: wireDecision === "reject" ? "rejected" : "approved",
+      });
+    }
+    const raw = await request<Record<string, unknown>>(
       "POST",
       `/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`,
       {
-        decision,
-        selected_proposal_ids: selectedProposalIds,
+        decision: wireDecision,
         ...(note ? { note } : {}),
       },
-    ),
+    );
+    return normalizeServerApproval({
+      ...raw,
+      id: String(raw.id ?? approvalId),
+      status: raw.status ?? (wireDecision === "reject" ? "rejected" : "approved"),
+    });
+  },
 
   /* ── Conversations, Bots, Approvals & Plugins ─────────────────────── */
   listConversations: async (spaceId: string): Promise<{ conversations: ConversationItem[] }> => {
@@ -1263,80 +1233,21 @@ export const apiClient = {
   deleteConversation: (conversationId: string) =>
     request<void>("DELETE", `/api/v1/conversations/${encodeURIComponent(conversationId)}`),
 
-  listMessages: async (conversationId: string): Promise<{ messages: ChatMessage[] }> => {
-    const raw = await request<Record<string, unknown>[] | { messages: ChatMessage[] }>(
+  listMessages: async (
+    conversationId: string,
+    opts?: { limit?: number; before?: string },
+  ): Promise<{ messages: ChatMessage[] }> => {
+    const qs = new URLSearchParams();
+    if (opts?.limit && Number.isFinite(opts.limit)) qs.set("limit", String(Math.max(1, Math.floor(opts.limit))));
+    if (opts?.before) qs.set("before", opts.before);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const raw = await request<Record<string, unknown>[] | { messages: Record<string, unknown>[] }>(
       "GET",
-      `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages`,
+      `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages${suffix}`,
     );
-    if (!Array.isArray(raw)) return { messages: raw.messages ?? [] };
+    const list = Array.isArray(raw) ? raw : (raw.messages ?? []);
     return {
-      messages: raw.map((m) => {
-        const meta =
-          m.metadata_json && typeof m.metadata_json === "object"
-            ? (m.metadata_json as Record<string, unknown>)
-            : m.metadata && typeof m.metadata === "object"
-              ? (m.metadata as Record<string, unknown>)
-              : undefined;
-        const thinkingText =
-          typeof meta?.thinking === "string" && meta.thinking.trim().length > 0
-            ? meta.thinking
-            : undefined;
-        const thinkingElapsed =
-          typeof meta?.thinking_elapsed_ms === "number" && Number.isFinite(meta.thinking_elapsed_ms)
-            ? meta.thinking_elapsed_ms
-            : undefined;
-        const rawTrace = Array.isArray(meta?.tool_trace) ? meta.tool_trace : [];
-        const toolCalls =
-          rawTrace.length > 0
-            ? rawTrace.map((entry, idx) => {
-                const rec = (entry && typeof entry === "object"
-                  ? entry
-                  : {}) as Record<string, unknown>;
-                const ok = typeof rec.ok === "boolean" ? rec.ok : rec.status !== "failed";
-                return {
-                  id: typeof rec.id === "string" && rec.id ? rec.id : `${String(m.id ?? "msg")}-tool-${idx}`,
-                  name: String(rec.tool_name ?? rec.name ?? "tool"),
-                  status: (ok ? "completed" : "failed") as "completed" | "failed",
-                  summary: typeof rec.summary === "string" ? rec.summary : undefined,
-                  args:
-                    typeof rec.arguments === "string" ||
-                    (rec.arguments !== null &&
-                      typeof rec.arguments === "object" &&
-                      !Array.isArray(rec.arguments))
-                      ? (rec.arguments as string | Record<string, unknown>)
-                      : undefined,
-                  output: typeof rec.summary === "string" ? rec.summary : undefined,
-                  duration_ms:
-                    typeof rec.duration_ms === "number" && Number.isFinite(rec.duration_ms)
-                      ? rec.duration_ms
-                      : undefined,
-                };
-              })
-            : undefined;
-        return {
-          id: String(m.id ?? ""),
-          conversation_id: String(m.conversation_id ?? conversationId),
-          role: (m.role as ChatMessage["role"]) ?? "assistant",
-          content: String(m.content ?? ""),
-          bot_name: m.author_name ? String(m.author_name) : undefined,
-          thinking: thinkingText,
-          thinking_elapsed_ms: thinkingElapsed,
-          thinking_done: thinkingText ? true : undefined,
-          tool_calls: toolCalls,
-          metadata: meta,
-          attachments: Array.isArray(m.attachments)
-            ? (m.attachments as ChatMessageAttachment[])
-            : Array.isArray(meta?.attachments)
-              ? (meta.attachments as ChatMessageAttachment[])
-              : undefined,
-          workspace_refs: Array.isArray(m.workspace_refs)
-            ? (m.workspace_refs as string[])
-            : Array.isArray(meta?.workspace_refs)
-              ? (meta.workspace_refs as string[])
-              : undefined,
-          created_at: String(m.created_at ?? ""),
-        };
-      }),
+      messages: list.map((m) => normalizeServerChatMessage(m, conversationId)),
     };
   },
 
@@ -1353,19 +1264,22 @@ export const apiClient = {
       model_override?: string | null;
       reasoning_effort?: ReasoningEffortLevel | null;
       referenced_doc_ids?: string[];
-      attachments?: unknown[];
+      attachments?: ChatAttachmentInput[];
+      workspace_refs?: string[];
     },
-  ) =>
-    request<{
-      conversation_id?: string;
-      user_message?: ChatMessage;
-      assistant_message?: ChatMessage;
-      truncated_count?: number;
-    }>(
-      "POST",
-      `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/edit`,
+    onEvent?: (ev: ChatStreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<void> =>
+    executeChatSsePost({
+      url: `${getApiOrigin()}/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/edit`,
+      token: clientConfig.getToken(),
       body,
-    ),
+      onEvent,
+      signal,
+      onUnauthorized: clientConfig.onUnauthorized,
+      errorLabel: "Edit and resend failed",
+      makeApiError: (status, msg, code, data) => new ApiError(status, msg, code, data),
+    }),
 
   regenerateMessage: (
     conversationId: string,
@@ -1375,15 +1289,19 @@ export const apiClient = {
       model_override?: string | null;
       reasoning_effort?: ReasoningEffortLevel | null;
     },
-  ) =>
-    request<{
-      conversation_id?: string;
-      assistant_message?: ChatMessage;
-    }>(
-      "POST",
-      `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/regenerate`,
-      body ?? {},
-    ),
+    onEvent?: (ev: ChatStreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<void> =>
+    executeChatSsePost({
+      url: `${getApiOrigin()}/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/regenerate`,
+      token: clientConfig.getToken(),
+      body: body ?? {},
+      onEvent,
+      signal,
+      onUnauthorized: clientConfig.onUnauthorized,
+      errorLabel: "Regenerate failed",
+      makeApiError: (status, msg, code, data) => new ApiError(status, msg, code, data),
+    }),
 
   autoTitleConversation: (conversationId: string, force = false) =>
     request<{ conversation_id?: string; title?: string; generated?: boolean }>(
@@ -1397,6 +1315,7 @@ export const apiClient = {
   ): Promise<{
     compactions: {
       id?: string;
+      anchor_message_id?: string | null;
       summary: string;
       compacted_count: number;
       created_at: string;
@@ -1408,6 +1327,7 @@ export const apiClient = {
       |
         {
           id?: string;
+          anchor_message_id?: string | null;
           summary: string;
           compacted_count: number;
           created_at: string;
@@ -1417,6 +1337,7 @@ export const apiClient = {
       | {
           compactions?: {
             id?: string;
+            anchor_message_id?: string | null;
             summary: string;
             compacted_count: number;
             created_at: string;
@@ -1590,33 +1511,31 @@ export const apiClient = {
   },
 
   listApprovals: async (spaceId: string): Promise<{ approvals: ApprovalItem[] }> => {
-    const raw = await request<Record<string, unknown>[] | { approvals: ApprovalItem[] }>(
+    const raw = await request<Record<string, unknown>[] | { approvals: Record<string, unknown>[] }>(
       "GET",
       `/api/v1/approvals?space_id=${encodeURIComponent(spaceId)}`,
     );
-    if (!Array.isArray(raw)) return { approvals: raw.approvals ?? [] };
-    return {
-      approvals: raw.map((a) => ({
-        id: String(a.id ?? ""),
-        conversation_id: a.conversation_id ? String(a.conversation_id) : undefined,
-        title: String(a.title ?? a.action_kind ?? t("common.actionApproval")),
-        tool_name: String(a.action_kind ?? a.tool_name ?? ""),
-        payload_preview:
-          typeof a.summary === "string" && a.summary
-            ? a.summary
-            : JSON.stringify(a.payload_json ?? {}),
-        risk_level: (a.risk_level as ApprovalItem["risk_level"]) ?? "medium",
-        status: (a.status as ApprovalItem["status"]) ?? "pending",
-        created_at: String(a.created_at ?? ""),
-      })),
-    };
+    const list = Array.isArray(raw) ? raw : (raw.approvals ?? []);
+    return { approvals: list.map((a) => normalizeServerApproval(a)) };
   },
 
-  decideApproval: (approvalId: string, decision: "approved" | "rejected", note?: string) =>
-    request<ApprovalItem>("POST", `/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`, {
-      decision,
-      note,
-    }),
+  decideApproval: async (
+    approvalId: string,
+    decision: InputApprovalDecision,
+    note?: string,
+  ): Promise<ApprovalItem> => {
+    const wireDecision = normalizeApprovalDecisionWire(decision);
+    const raw = await request<Record<string, unknown>>(
+      "POST",
+      `/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`,
+      { decision: wireDecision, ...(note ? { note } : {}) },
+    );
+    return normalizeServerApproval({
+      ...raw,
+      id: String(raw?.id ?? approvalId),
+      status: raw?.status ?? (wireDecision === "reject" ? "rejected" : "approved"),
+    });
+  },
 
   listPlugins: async (spaceId?: string): Promise<{ plugins: PluginItem[] }> => {
     const q = spaceId ? `?space_id=${encodeURIComponent(spaceId)}` : "";
@@ -1669,7 +1588,7 @@ export const apiClient = {
     request<FitoutInstallSummary>("POST", "/api/v1/fitout/import", payload),
 
   /* ── Streaming Chat Turn SSE ──────────────────────────────────────── */
-  async streamChat(
+  streamChat(
     conversationId: string,
     payload: {
       content: string;
@@ -1678,129 +1597,70 @@ export const apiClient = {
       provider_id?: string | null;
       model_override?: string | null;
       reasoning_effort?: ReasoningEffortLevel | null;
-      attachments?: ChatMessageAttachment[];
+      attachments?: (ChatAttachmentInput | ChatMessageAttachment)[];
       workspace_refs?: string[];
     },
     onEvent: (ev: ChatStreamEvent) => void,
     signal?: AbortSignal,
   ): Promise<void> {
-    const origin = getApiOrigin();
-    const token = clientConfig.getToken();
-    const res = await fetch(`${origin}/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/stream`, {
-      method: "POST",
-      headers: {
-        Accept: "text/event-stream",
-        "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify(payload),
+    return executeChatSsePost({
+      url: `${getApiOrigin()}/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/stream`,
+      token: clientConfig.getToken(),
+      body: payload,
+      onEvent,
       signal,
+      onUnauthorized: clientConfig.onUnauthorized,
+      errorLabel: "Stream failed",
+      makeApiError: (status, msg, code, data) => new ApiError(status, msg, code, data),
     });
-    if (res.status === 401) {
-      clientConfig.onUnauthorized?.();
-      throw new ApiError(401, t("common.sessionExpired"), "UNAUTHORIZED");
-    }
-    if (!res.ok) {
-      let msg = `Stream failed (HTTP ${res.status})`;
-      let code: string | undefined;
-      let errData: Record<string, unknown> = {};
-      try {
-        const errJson = (await res.json()) as Record<string, unknown>;
-        errData = errJson;
-        if (typeof errJson.message === "string") msg = errJson.message;
-        else if (typeof errJson.error === "string") msg = errJson.error;
-        if (typeof errJson.code === "string") code = errJson.code;
-      } catch {
-        // keep status text
-      }
-      const retryAfterHeader = res.headers.get("retry-after");
-      if (retryAfterHeader) {
-        const parsedRetry = Number(retryAfterHeader);
-        if (Number.isFinite(parsedRetry) && parsedRetry > 0) {
-          errData = { ...errData, retry_after_secs: parsedRetry };
-        }
-      }
-      throw new ApiError(res.status, msg, code, errData);
-    }
-    await consumeSse(
-      res,
-      (eventType, data) => {
-        let parsed: Record<string, unknown>;
-        try {
-          parsed = JSON.parse(data) as Record<string, unknown>;
-        } catch {
-          // ignore malformed keepalive frame
-          return;
-        }
-        onEvent({ type: (parsed.type as string) ?? eventType, ...parsed } as ChatStreamEvent);
-      },
-      signal,
-    );
   },
 
-  /** Regenerates the latest assistant reply or edits-and-resends a user prompt over SSE. */
-  async regenerateChatMessage(
+  /** Compatibility SSE helper delegating to `/messages/{id}/edit` or `/messages/{id}/regenerate`. */
+  regenerateChatMessage(
     conversationId: string,
     req: RegenerateMessageRequest = {},
     onEvent?: (ev: ChatStreamEvent) => void,
     signal?: AbortSignal,
   ): Promise<void> {
-    const origin = getApiOrigin();
-    const token = clientConfig.getToken();
-    const res = await fetch(
-      `${origin}/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/regenerate`,
-      {
-        method: "POST",
-        headers: {
-          Accept: "text/event-stream",
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    const messageId = req.message_id?.trim() ?? "";
+    const effort = (req.reasoning_effort ?? null) as ReasoningEffortLevel | null;
+    if (messageId && req.content && req.content.trim()) {
+      return apiClient.editMessageAndResend(
+        conversationId,
+        messageId,
+        {
+          content: req.content.trim(),
+          provider_id: req.provider_id ?? null,
+          model_override: req.model_override ?? null,
+          reasoning_effort: effort,
         },
-        body: JSON.stringify(req),
+        onEvent,
         signal,
-      },
-    );
-    if (res.status === 401) {
-      clientConfig.onUnauthorized?.();
-      throw new ApiError(401, t("common.sessionExpired"), "UNAUTHORIZED");
+      );
     }
-    if (!res.ok) {
-      let msg = `Regenerate failed (HTTP ${res.status})`;
-      let code: string | undefined;
-      let errData: Record<string, unknown> = {};
-      try {
-        const errJson = (await res.json()) as Record<string, unknown>;
-        errData = errJson;
-        if (typeof errJson.message === "string") msg = errJson.message;
-        else if (typeof errJson.error === "string") msg = errJson.error;
-        if (typeof errJson.code === "string") code = errJson.code;
-      } catch {
-        // keep status text
-      }
-      const retryAfterHeader = res.headers.get("retry-after");
-      if (retryAfterHeader) {
-        const parsedRetry = Number(retryAfterHeader);
-        if (Number.isFinite(parsedRetry) && parsedRetry > 0) {
-          errData = { ...errData, retry_after_secs: parsedRetry };
-        }
-      }
-      throw new ApiError(res.status, msg, code, errData);
+    if (messageId) {
+      return apiClient.regenerateMessage(
+        conversationId,
+        messageId,
+        {
+          provider_id: req.provider_id ?? null,
+          model_override: req.model_override ?? null,
+          reasoning_effort: effort,
+        },
+        onEvent,
+        signal,
+      );
     }
-    await consumeSse(
-      res,
-      (eventType, data) => {
-        if (!onEvent) return;
-        let parsed: Record<string, unknown>;
-        try {
-          parsed = JSON.parse(data) as Record<string, unknown>;
-        } catch {
-          // ignore malformed keepalive frame
-          return;
-        }
-        onEvent({ type: (parsed.type as string) ?? eventType, ...parsed } as ChatStreamEvent);
-      },
+    return executeChatSsePost({
+      url: `${getApiOrigin()}/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/regenerate`,
+      token: clientConfig.getToken(),
+      body: req,
+      onEvent,
       signal,
-    );
+      onUnauthorized: clientConfig.onUnauthorized,
+      errorLabel: "Regenerate failed",
+      makeApiError: (status, msg, code, data) => new ApiError(status, msg, code, data),
+    });
   },
 
   /* ── System Event Stream SSE (backoff 1s→2s→5s→10s + dropGrace 5s) ── */
@@ -2335,307 +2195,10 @@ export const apiClient = {
     };
   },
 
-  /* ── PG17 Outbound MCP Servers (`/api/v1/mcp/servers`) ────────────── */
-  listMcpServers: async (spaceId?: string, signal?: AbortSignal): Promise<McpServerSummary[]> => {
-    const qs = spaceId ? `?space_id=${encodeURIComponent(spaceId)}` : "";
-    const raw = await request<
-      McpServerSummary[] | { servers?: McpServerSummary[]; items?: McpServerSummary[] }
-    >("GET", `/api/v1/mcp/servers${qs}`, undefined, { signal });
-    if (Array.isArray(raw)) return raw;
-    return raw.servers ?? raw.items ?? [];
-  },
-
-  createMcpServer: (body: CreateMcpServerRequest) =>
-    request<McpServerSummary>("POST", "/api/v1/mcp/servers", body),
-
-  updateMcpServer: (serverId: string, body: UpdateMcpServerRequest) =>
-    request<McpServerSummary>(
-      "PATCH",
-      `/api/v1/mcp/servers/${encodeURIComponent(serverId)}`,
-      body,
-    ),
-
-  deleteMcpServer: (serverId: string) =>
-    request<void>("DELETE", `/api/v1/mcp/servers/${encodeURIComponent(serverId)}`),
-
-  syncMcpServer: (serverId: string) =>
-    request<McpSyncResponse>(
-      "POST",
-      `/api/v1/mcp/servers/${encodeURIComponent(serverId)}/sync`,
-    ),
-
-  /** Tests connectivity and refreshes discovered tools via `POST /api/v1/mcp/servers/{id}/sync`. */
-  testMcpServer: (serverId: string) =>
-    request<McpSyncResponse>(
-      "POST",
-      `/api/v1/mcp/servers/${encodeURIComponent(serverId)}/sync`,
-    ),
-
-  /** Returns discovered tools for an MCP server (syncing live when `refresh: true`). */
-  listMcpServerTools: async (
-    serverId: string,
-    opts?: { refresh?: boolean; spaceId?: string; signal?: AbortSignal },
-  ): Promise<McpDiscoveredTool[]> => {
-    if (opts?.refresh) {
-      const synced = await request<McpSyncResponse>(
-        "POST",
-        `/api/v1/mcp/servers/${encodeURIComponent(serverId)}/sync`,
-        undefined,
-        { signal: opts.signal },
-      );
-      return Array.isArray(synced.server?.discovered_tools) ? synced.server.discovered_tools : [];
-    }
-    const qs = opts?.spaceId ? `?space_id=${encodeURIComponent(opts.spaceId)}` : "";
-    const raw = await request<
-      McpServerSummary[] | { servers?: McpServerSummary[]; items?: McpServerSummary[] }
-    >("GET", `/api/v1/mcp/servers${qs}`, undefined, {
-      signal: opts?.signal,
-    });
-    const servers = Array.isArray(raw) ? raw : (raw.servers ?? raw.items ?? []);
-    const matched = servers.find((s) => s.id === serverId);
-    if (matched) {
-      return Array.isArray(matched.discovered_tools) ? matched.discovered_tools : [];
-    }
-    const synced = await request<McpSyncResponse>(
-      "POST",
-      `/api/v1/mcp/servers/${encodeURIComponent(serverId)}/sync`,
-      undefined,
-      { signal: opts?.signal },
-    );
-    return Array.isArray(synced.server?.discovered_tools) ? synced.server.discovered_tools : [];
-  },
-
-  invokeMcpTool: (serverId: string, body: InvokeMcpToolRequest) =>
-    request<McpToolCallResponse>(
-      "POST",
-      `/api/v1/mcp/servers/${encodeURIComponent(serverId)}/invoke`,
-      body,
-    ),
-
-  /* ── PG17 Space SKILL.md Management (`/api/v1/skills`) ────────────── */
-  listSkills: async (spaceId?: string, signal?: AbortSignal): Promise<SkillSummary[]> => {
-    const qs = spaceId ? `?space_id=${encodeURIComponent(spaceId)}` : "";
-    const raw = await request<
-      SkillSummary[] | { skills?: SkillSummary[]; items?: SkillSummary[] }
-    >("GET", `/api/v1/skills${qs}`, undefined, { signal });
-    if (Array.isArray(raw)) return raw;
-    return raw.skills ?? raw.items ?? [];
-  },
-
-  createSkill: (body: CreateSkillRequest) =>
-    request<SkillSummary>("POST", "/api/v1/skills", body),
-
-  updateSkill: (skillId: string, body: UpdateSkillRequest) =>
-    request<SkillSummary>("PATCH", `/api/v1/skills/${encodeURIComponent(skillId)}`, body),
-
-  deleteSkill: (skillId: string) =>
-    request<void>("DELETE", `/api/v1/skills/${encodeURIComponent(skillId)}`),
-
-  scanSkill: (contentMd: string) =>
-    request<SkillScanReport>("POST", "/api/v1/skills/scan", { content_md: contentMd }),
+  ...createExtensionsAndModelsApi(request),
 
   /* ── Meetings V2 (`/api/v1/meetings`) ─────────────────────────────── */
   ...createMeetingsApi(request, getApiOrigin),
 
-  /* ── Core Calendar (`/api/v1/calendar/*`) ─────────────────────────── */
-  listCalendars: async (spaceId: string, signal?: AbortSignal): Promise<CalendarSummary[]> => {
-    const raw = await request<
-      CalendarSummary[] | { calendars?: CalendarSummary[]; items?: CalendarSummary[] }
-    >("GET", `/api/v1/calendar/calendars?space_id=${encodeURIComponent(spaceId)}`, undefined, {
-      signal,
-    });
-    if (Array.isArray(raw)) return raw;
-    return raw.calendars ?? raw.items ?? [];
-  },
-
-  createCalendar: (body: CreateCalendarRequest) =>
-    request<CalendarSummary>("POST", "/api/v1/calendar/calendars", body),
-
-  ensureDefaultCalendar: (spaceId: string) =>
-    request<CalendarSummary>("POST", "/api/v1/calendar/calendars/ensure-default", {
-      space_id: spaceId,
-    }),
-
-  updateCalendar: (calendarId: string, body: UpdateCalendarRequest) =>
-    request<CalendarSummary>(
-      "PATCH",
-      `/api/v1/calendar/calendars/${encodeURIComponent(calendarId)}`,
-      body,
-    ),
-
-  deleteCalendar: (calendarId: string) =>
-    request<void>("DELETE", `/api/v1/calendar/calendars/${encodeURIComponent(calendarId)}`),
-
-  listCalendarEvents: async (
-    params: { space_id: string; calendar_id?: string; start?: string; end?: string },
-    signal?: AbortSignal,
-  ): Promise<CalendarEventSummary[]> => {
-    const qs = new URLSearchParams();
-    qs.set("space_id", params.space_id);
-    if (params.calendar_id) qs.set("calendar_id", params.calendar_id);
-    if (params.start) qs.set("start", params.start);
-    if (params.end) qs.set("end", params.end);
-    const raw = await request<
-      CalendarEventSummary[] | { events?: CalendarEventSummary[]; items?: CalendarEventSummary[] }
-    >("GET", `/api/v1/calendar/events?${qs.toString()}`, undefined, { signal });
-    if (Array.isArray(raw)) return raw;
-    return raw.events ?? raw.items ?? [];
-  },
-
-  getCalendarEvent: (eventId: string, signal?: AbortSignal) =>
-    request<CalendarEventSummary>(
-      "GET",
-      `/api/v1/calendar/events/${encodeURIComponent(eventId)}`,
-      undefined,
-      { signal },
-    ),
-
-  createCalendarEvent: (body: CreateCalendarEventRequest) =>
-    request<CalendarEventSummary>("POST", "/api/v1/calendar/events", body),
-
-  updateCalendarEvent: (eventId: string, body: UpdateCalendarEventRequest) =>
-    request<CalendarEventSummary>(
-      "PATCH",
-      `/api/v1/calendar/events/${encodeURIComponent(eventId)}`,
-      body,
-    ),
-
-  deleteCalendarEvent: (eventId: string) =>
-    request<void>("DELETE", `/api/v1/calendar/events/${encodeURIComponent(eventId)}`),
-
-  getCalendarFreeBusy: (
-    params: { space_id: string; start: string; end: string; calendar_id?: string },
-    signal?: AbortSignal,
-  ) => {
-    const qs = new URLSearchParams();
-    qs.set("space_id", params.space_id);
-    qs.set("start", params.start);
-    qs.set("end", params.end);
-    if (params.calendar_id) qs.set("calendar_id", params.calendar_id);
-    return request<FreeBusyResponse>(
-      "GET",
-      `/api/v1/calendar/freebusy?${qs.toString()}`,
-      undefined,
-      { signal },
-    );
-  },
-
-  findCalendarFreeSlots: (
-    params: {
-      space_id: string;
-      start: string;
-      end: string;
-      duration_minutes?: number;
-      calendar_id?: string;
-      timezone?: string;
-      work_start_hour?: number;
-      work_end_hour?: number;
-      max_results?: number;
-    },
-    signal?: AbortSignal,
-  ) => {
-    const qs = new URLSearchParams();
-    qs.set("space_id", params.space_id);
-    qs.set("start", params.start);
-    qs.set("end", params.end);
-    qs.set("duration_minutes", String(params.duration_minutes ?? 30));
-    if (params.calendar_id) qs.set("calendar_id", params.calendar_id);
-    if (params.timezone) qs.set("timezone", params.timezone);
-    if (params.work_start_hour !== undefined) {
-      qs.set("work_start_hour", String(params.work_start_hour));
-    }
-    if (params.work_end_hour !== undefined) {
-      qs.set("work_end_hour", String(params.work_end_hour));
-    }
-    if (params.max_results !== undefined) {
-      qs.set("max_results", String(params.max_results));
-    }
-    return request<FindFreeSlotsResponse>(
-      "GET",
-      `/api/v1/calendar/free-slots?${qs.toString()}`,
-      undefined,
-      { signal },
-    );
-  },
-
-  importCalendarIcs: (body: ImportIcsRequest) =>
-    request<ImportIcsResponse>("POST", "/api/v1/calendar/import.ics", body),
-
-  exportCalendarIcs: (calendarId: string, signal?: AbortSignal) =>
-    requestText(
-      "GET",
-      `/api/v1/calendar/calendars/${encodeURIComponent(calendarId)}/export.ics`,
-      { signal, accept: "text/calendar, text/plain" },
-    ),
-
-  /* ── ZCode Gateway Models Catalog ─────────────────────────────────── */
-  listGatewayModels: async (signal?: AbortSignal): Promise<GatewayModelsResponse> => {
-    try {
-      const raw = await request<GatewayModelsResponse | GatewayModelItem[]>(
-        "GET",
-        "/api/v1/gateway/models",
-        undefined,
-        { signal },
-      );
-      const list = Array.isArray(raw) ? raw : Array.isArray(raw?.models) ? raw.models : [];
-      return { models: list };
-    } catch {
-      // Graceful fallback to existing `/api/v1/providers` endpoint if gateway models catalog is unavailable
-      try {
-        const providers = await request<
-          {
-            id: string;
-            name: string;
-            kind: string;
-            default_model?: string;
-            models?: string[];
-            is_default?: boolean;
-            enabled?: boolean;
-          }[]
-        >("GET", "/api/v1/providers", undefined, { signal });
-        if (!Array.isArray(providers)) return { models: [] };
-        const fallbackModels: GatewayModelItem[] = [];
-        for (const p of providers) {
-          if (p.enabled === false) continue;
-          const ids = new Set<string>();
-          if (p.default_model) ids.add(p.default_model);
-          for (const m of p.models ?? []) {
-            if (m) ids.add(m);
-          }
-          for (const modelId of ids) {
-            const lower = modelId.toLowerCase();
-            const thinking =
-              lower.includes("claude") ||
-              lower.includes("o1") ||
-              lower.includes("o3") ||
-              lower.includes("r1") ||
-              lower.includes("thinking") ||
-              lower.includes("reasoner") ||
-              lower.includes("gemini-2.5") ||
-              lower.includes("gemini-3") ||
-              lower.includes("glm-5");
-            fallbackModels.push({
-              id: modelId,
-              display_name: modelId,
-              provider_id: p.id,
-              provider_name: p.name,
-              provider_kind: p.kind,
-              capabilities: {
-                thinking,
-                vision: lower.includes("claude") || lower.includes("gpt-4") || lower.includes("gemini"),
-                tool_use: true,
-              },
-              context_window: 128_000,
-              supported_effort_levels: thinking ? ["off", "low", "medium", "high"] : [],
-              default_effort: thinking ? "medium" : null,
-              is_default: Boolean(p.is_default && modelId === p.default_model),
-            });
-          }
-        }
-        return { models: fallbackModels };
-      } catch {
-        return { models: [] };
-      }
-    }
-  },
+  ...createCalendarApi({ request, requestText }),
 };

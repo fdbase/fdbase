@@ -1,9 +1,13 @@
 //! Knowledge Base folder tree, markdown document CRUD, binary upload/download, and hybrid
 //! full-text search HTTP routes.
 
+#[path = "kb_download.rs"]
+mod download;
+
+pub use download::{__path_download_document, download_document};
+
 use axum::extract::{Multipart, Path, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::IntoResponse;
+use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use fdbase_mod_kb::{DEFAULT_VERSION_LIST_LIMIT, PageVersionDetail, PageVersionListResponse};
@@ -25,6 +29,7 @@ use crate::auth::AuthPrincipal;
 use crate::bot_trigger_scheduler::fire_bot_event_triggers_async;
 use crate::error::ApiResult;
 use crate::state::{AppState, RuntimeServices};
+use crate::workflow_scheduler::fire_workflow_event_triggers_async;
 
 const DEFAULT_SEARCH_LIMIT: i64 = 20;
 
@@ -52,7 +57,7 @@ pub fn version_router() -> Router<AppState> {
         )
 }
 
-async fn require_kb_space_access(
+pub(super) async fn require_kb_space_access(
     services: &RuntimeServices,
     principal: &Principal,
     space_id: SpaceId,
@@ -344,6 +349,19 @@ pub async fn create_document(
     let services = state.require_services()?;
     require_kb_space_access(services, &principal, req.space_id, SpaceRole::Editor).await?;
     let doc = services.kb.create_document(&principal, req).await?;
+    services
+        .core
+        .workspace
+        .ensure_document_node(
+            &principal,
+            doc.space_id,
+            doc.id,
+            "page",
+            &doc.title,
+            None,
+            None,
+        )
+        .await?;
 
     let target_id = doc.id.to_string();
     let _ = services
@@ -409,7 +427,8 @@ pub async fn get_document(
         (status = 200, description = "Document updated", body = DocumentDetail),
         (status = 400, description = "Invalid input", body = ErrorBody),
         (status = 403, description = "Forbidden", body = ErrorBody),
-        (status = 404, description = "Document not found", body = ErrorBody)
+        (status = 404, description = "Document not found", body = ErrorBody),
+        (status = 409, description = "Optimistic lock version conflict", body = ErrorBody)
     )
 )]
 pub async fn update_document(
@@ -427,15 +446,36 @@ pub async fn update_document(
     let existing = services.kb.get_document(&principal, id).await?;
     require_kb_space_access(services, &principal, existing.space_id, SpaceRole::Editor).await?;
     let updated = services.kb.update_document(&principal, id, req).await?;
+    services
+        .core
+        .workspace
+        .sync_title_cache_for_document(
+            principal.org_id,
+            updated.space_id,
+            updated.id,
+            &updated.title,
+        )
+        .await?;
     fire_bot_event_triggers_async(
         Arc::clone(services),
-        principal,
+        principal.clone(),
         updated.space_id,
         "page.updated",
         format!(
             "Knowledge Base page updated: {} (v{})",
             updated.title, updated.version
         ),
+    );
+    fire_workflow_event_triggers_async(
+        Arc::clone(services),
+        principal,
+        updated.space_id,
+        "workspace.doc.updated",
+        json!({
+            "document_id": updated.id,
+            "title": updated.title,
+            "version": updated.version,
+        }),
     );
     Ok(Json(updated))
 }
@@ -467,6 +507,11 @@ pub async fn delete_document(
     let existing = services.kb.get_document(&principal, id).await?;
     require_kb_space_access(services, &principal, existing.space_id, SpaceRole::Editor).await?;
     services.kb.delete_document(&principal, id).await?;
+    services
+        .core
+        .workspace
+        .remove_nodes_for_document(&principal, existing.space_id, id)
+        .await?;
     services.core.events.publish(SystemEvent::Removed {
         org_id: principal.org_id,
         space_id: Some(existing.space_id),
@@ -595,6 +640,19 @@ pub async fn upload_file(
             &principal, space_id, folder_id, &filename, &mime_type, bytes,
         )
         .await?;
+    services
+        .core
+        .workspace
+        .ensure_document_node(
+            &principal,
+            doc.space_id,
+            doc.id,
+            "file",
+            &doc.title,
+            Some("paperclip"),
+            None,
+        )
+        .await?;
 
     let target_id = doc.id.to_string();
     let _ = services
@@ -628,58 +686,6 @@ pub async fn upload_file(
     );
 
     Ok((StatusCode::CREATED, Json(doc)))
-}
-
-/// Downloads a document's raw binary or markdown payload.
-#[utoipa::path(
-    get,
-    path = "/api/v1/kb/documents/{id}/download",
-    tag = "Knowledge Base",
-    security(("bearer_auth" = [])),
-    params(("id" = DocumentId, Path, description = "Document ID")),
-    responses(
-        (status = 200, description = "Raw document bytes", content_type = "application/octet-stream"),
-        (status = 403, description = "Forbidden", body = ErrorBody),
-        (status = 404, description = "Document not found", body = ErrorBody)
-    )
-)]
-pub async fn download_document(
-    State(state): State<AppState>,
-    AuthPrincipal(principal): AuthPrincipal,
-    Path(id): Path<DocumentId>,
-) -> ApiResult<impl IntoResponse> {
-    let services = state.require_services()?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_WORKSPACE)
-        .await?;
-    let existing = services.kb.get_document(&principal, id).await?;
-    require_kb_space_access(services, &principal, existing.space_id, SpaceRole::Viewer).await?;
-
-    let (filename, mime_type, bytes) = services.kb.download_file(&principal, id).await?;
-
-    let mut headers = HeaderMap::new();
-    let content_type = HeaderValue::from_str(&mime_type)
-        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
-    headers.insert(header::CONTENT_TYPE, content_type);
-
-    let safe_ascii_name: String = filename
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let disposition_str = format!("attachment; filename=\"{safe_ascii_name}\"");
-    if let Ok(val) = HeaderValue::from_str(&disposition_str) {
-        headers.insert(header::CONTENT_DISPOSITION, val);
-    }
-
-    Ok((headers, bytes))
 }
 
 /// Searches knowledge base documents with hybrid PG17 `tsvector` + CJK `ILIKE` matching.
@@ -838,6 +844,16 @@ pub async fn restore_page_version(
     let restored = services
         .kb
         .restore_page_version(&principal, space_id, page_id, version_id)
+        .await?;
+    services
+        .core
+        .workspace
+        .sync_title_cache_for_document(
+            principal.org_id,
+            restored.space_id,
+            restored.id,
+            &restored.title,
+        )
         .await?;
 
     let target_id = restored.id.to_string();

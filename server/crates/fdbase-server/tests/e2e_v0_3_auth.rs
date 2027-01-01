@@ -1751,6 +1751,7 @@ async fn share_links_zero_plaintext_passcode_instant_revocation_and_strict_isola
             title: Some("Tampered".to_string()),
             folder_id: None,
             content_md: None,
+            expected_version: None,
         }),
     )
     .await?;

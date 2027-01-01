@@ -1,4 +1,6 @@
+import { useEffect, useRef } from 'react';
 import { File, FileText, Table2, X } from 'lucide-react';
+import { MAX_MENTION_RESULTS } from '../../hooks/chatCanvasHelpers';
 import type { MentionResourceItem, MentionResourceKind } from './types';
 
 interface ChatResourceMentionPopoverProps {
@@ -42,9 +44,19 @@ export function ChatResourceMentionPopover({
   onSelect,
   onClose,
 }: ChatResourceMentionPopoverProps) {
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const activeEl = listRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeIndex, open]);
+
   if (!open) return null;
 
-  const visibleItems = items.slice(0, 10);
+  const visibleItems = items.slice(0, MAX_MENTION_RESULTS);
 
   return (
     <div
@@ -70,7 +82,7 @@ export function ChatResourceMentionPopover({
             : '无匹配资源'}
         </div>
       ) : (
-        <div className="composer-mention-list">
+        <div ref={listRef} className="composer-mention-list">
           {visibleItems.map((item, idx) => {
             const isActive = idx === activeIndex;
             return (

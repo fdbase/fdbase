@@ -20,6 +20,7 @@ import type {
 } from '../../plugins/types';
 import { CodeBlockCard } from './CodeBlockCard';
 import {
+  isSafeMarkdownImageSrc,
   isWebLink,
   remendStreamingMarkdown,
   sanitizeHref,
@@ -130,7 +131,11 @@ const MarkdownBlockView = memo(function MarkdownBlockView({
       p: ({ children }) => <p className="md-paragraph">{children}</p>,
       hr: () => <hr className="md-hr" />,
       ul: ({ children }) => <ul className="md-list md-ul">{children}</ul>,
-      ol: ({ children }) => <ol className="md-list md-ol">{children}</ol>,
+      ol: ({ children, start }) => (
+        <ol className="md-list md-ol" start={start}>
+          {children}
+        </ol>
+      ),
       li: ({ children, className }) => (
         <li
           className={
@@ -196,6 +201,27 @@ const MarkdownBlockView = memo(function MarkdownBlockView({
           );
         }
         return <span className="md-unsafe-link">{children}</span>;
+      },
+      img: ({ src, alt, title }) => {
+        const rawSrc = typeof src === 'string' ? src : '';
+        const cleaned = sanitizeHref(rawSrc);
+        if (!isSafeMarkdownImageSrc(cleaned)) {
+          return (
+            <span className="md-unsafe-link">
+              {alt || '[已拦截不安全图片]'}
+            </span>
+          );
+        }
+        return (
+          <img
+            src={cleaned}
+            alt={alt ?? ''}
+            title={title}
+            className="md-image"
+            loading="lazy"
+            referrerPolicy="no-referrer"
+          />
+        );
       },
       pre: ({ children }) => {
         const onlyChild = Children.toArray(children)[0];

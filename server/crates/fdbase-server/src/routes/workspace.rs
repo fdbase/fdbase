@@ -51,6 +51,17 @@ pub async fn list_workspace_nodes(
     Path(space_id): Path<SpaceId>,
 ) -> ApiResult<Json<WorkspaceNodeListResponse>> {
     let services = state.require_services()?;
+    services
+        .core
+        .plugins
+        .require_plugin_enabled(principal.org_id, Some(space_id), CORE_PLUGIN_WORKSPACE)
+        .await?;
+    services
+        .core
+        .spaces
+        .require_space_access(&principal, space_id, fdbase_proto::SpaceRole::Viewer)
+        .await?;
+
     let entries = services
         .memory
         .list_entries(
@@ -478,7 +489,7 @@ fn format_duplicate_title(base: &str) -> String {
     format!("{}{DUPLICATE_SUFFIX}", &prefix[..end])
 }
 
-fn extract_target_uuid(target_uri: &str, allowed_segments: &[&str]) -> Option<Uuid> {
+pub(crate) fn extract_target_uuid(target_uri: &str, allowed_segments: &[&str]) -> Option<Uuid> {
     let trimmed = target_uri.trim();
     let without_scheme = trimmed.strip_prefix("fdb://")?;
     let clean = without_scheme
