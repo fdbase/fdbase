@@ -104,7 +104,7 @@ test('shared server crate, server/Cargo.toml, migrations, or bins changes trigge
   }
 });
 
-test('monorepo subprojects (plugins, desktop, ios, android, site, scripts) route to scoped gates', () => {
+test('monorepo subprojects (plugins, desktop, ios, site, scripts) route to scoped gates', () => {
   const pluginGates = planGates(['plugins/crates/fdbase-plugin-sdk/src/lib.rs']);
   assert.deepEqual(
     pluginGates.map((g) => g.name),
@@ -128,10 +128,6 @@ test('monorepo subprojects (plugins, desktop, ios, android, site, scripts) route
   );
   assert.deepEqual(iosGates[2].args, ['apps/ios/scripts/check-ios-constitution.py']);
   assert.deepEqual(iosGates[3].args, ['apps/ios/scripts/check-ios-openapi-parity.py']);
-  assert.deepEqual(
-    planGates(['apps/android/app/src/main/kotlin/App.kt']).map((g) => g.name),
-    ['repo-lint', 'android-fast'],
-  );
   assert.deepEqual(
     planGates(['site/src/App.tsx']).map((g) => g.name),
     ['repo-lint', 'site-fast'],
@@ -189,7 +185,6 @@ test('isHeavyGate and CLI flags --no-cache / --no-queue work as expected', () =>
   assert.equal(isHeavyGate('web-build'), true);
   assert.equal(isHeavyGate('desktop-fast'), true);
   assert.equal(isHeavyGate('ios-fast'), true);
-  assert.equal(isHeavyGate('android-fast'), true);
   assert.equal(isHeavyGate('site-fast'), true);
   assert.equal(isHeavyGate('repo-lint'), false);
   assert.equal(isHeavyGate('cargo-fmt'), false);

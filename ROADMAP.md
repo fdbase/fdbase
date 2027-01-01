@@ -156,7 +156,7 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态只维护 **1 
   - **外部认证浏览器能力解耦接入**：外部参考插件 `ext-auth-browser`（迁入 `plugins/examples/`）以纯 Rust MCP stdio 独立解耦，内核零捆绑重型浏览器自动化。
 - [x] **P1-3 · 移动端战略聚焦与外部通道解耦（已完成）**
   - **外部 IM / 渠道统一走 MCP / `SKILL.md` / 社区插件**：坚持 [DECISIONS.md #13 & #21](docs/DECISIONS.md) 官方主仓极简边界，不在主仓维护独立 `core.channels` 或第三方 IM 桥接；
-  - **移动端聚焦 iOS、战略暂缓 Android**：[`apps/ios/`](apps/ios/) 补齐 `FeatureBots`（Bot 群聊、值班推送与流式思考/模型切换，6/6 测试全绿），形成 **macOS NSH + Web + iOS** 三端主力闭环；[`apps/android/`](apps/android/) 保持架构占位与 Tone Tokens 同步。
+  - **移动端聚焦 iOS、战略暂缓并归档 Android**：[`apps/ios/`](apps/ios/) 补齐 `FeatureBots`（Bot 群聊、值班推送与流式思考/模型切换，6/6 测试全绿），形成 **macOS NSH + Web + iOS** 三端主力闭环；原 `apps/android/` 已归档至 `archive/android-v1-baseline` 分支与 `archive-android-v1-baseline` 标签并移出主干（见 [DECISIONS.md #22](docs/DECISIONS.md)）。
 - [x] **P1-4 · 记忆演化与 100x 知识工作区闭环（关联 [MEMORY_EVOLUTION_PLAYBOOK.md](docs/MEMORY_EVOLUTION_PLAYBOOK.md) & [WORKSPACE_NOTION_POLISH_TASKS.md](docs/WORKSPACE_NOTION_POLISH_TASKS.md)，已完成）**
   - **Memory Evolution（内置整理开关 + 内联记忆体验）**：后台整理与批量 HITL 提案审批收归 `MemoryHub` 内置设置，打通对话流内联记忆引用/一键沉淀/静默记账折叠，以及多端（Web / NSH / iOS / Android）Memory 视图与契约同步；
   - **100x 统一工作区打磨**：`core.workspace` 统一承载目录树、块级 Markdown 编辑器与基础文件，配合 AND/OR 组合筛选、表格公式与汇总字段、页面版本历史与回收站。

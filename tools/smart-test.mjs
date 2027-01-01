@@ -48,7 +48,6 @@ export function isHeavyGate(name) {
     name === 'web-build' ||
     name === 'desktop-fast' ||
     name === 'ios-fast' ||
-    name === 'android-fast' ||
     name === 'site-fast'
   );
 }
@@ -134,7 +133,6 @@ export function planGates(changedFiles, { toolTestFiles = null, scriptTestFiles 
   let hasPlugins = false;
   let hasDesktop = false;
   let hasIos = false;
-  let hasAndroid = false;
   let hasSite = false;
   let hasGlobalRust = false;
   const changedCrates = new Set();
@@ -152,8 +150,6 @@ export function planGates(changedFiles, { toolTestFiles = null, scriptTestFiles 
       hasDesktop = true;
     } else if (file.startsWith('apps/ios/')) {
       hasIos = true;
-    } else if (file.startsWith('apps/android/')) {
-      hasAndroid = true;
     } else if (file.startsWith('plugins/')) {
       hasPlugins = true;
     } else if (file.startsWith('site/')) {
@@ -301,14 +297,6 @@ export function planGates(changedFiles, { toolTestFiles = null, scriptTestFiles 
       name: 'ios-openapi-parity',
       cmd: 'python3',
       args: ['apps/ios/scripts/check-ios-openapi-parity.py'],
-    });
-  }
-
-  if (hasAndroid) {
-    gates.push({
-      name: 'android-fast',
-      cmd: 'make',
-      args: ['-C', 'apps/android', 'fast'],
     });
   }
 

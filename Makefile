@@ -9,7 +9,7 @@ SMOKE_URL ?= http://127.0.0.1:8080
 .PHONY: help dev-db dev-db-down dev-server dev-web wt-add wt-land wt-remove wt-list \
         sandbox-env sandbox-clean change-plan smart-fast fast check \
         lint-repo lint-arch test-tools test-plugins test-desktop test-ios \
-        test-android test-site eval hooks seed-worktree \
+        test-site eval hooks seed-worktree \
         build-web build-rust build-all build-desktop install-desktop docker-build docker-up docker-down \
         smoke soak openapi api-client api-client-check clean
 
@@ -32,7 +32,6 @@ help:
 	@echo "  make test-plugins  Run plugins/ Rust workspace fmt, clippy, and tests"
 	@echo "  make test-desktop  Run apps/NSH/ native desktop fast verification suite"
 	@echo "  make test-ios      Run apps/ios/ fast verification suite"
-	@echo "  make test-android  Run apps/android/ fast verification suite"
 	@echo "  make test-site     Run site/ fast verification suite"
 	@echo "  make eval          Run deterministic 10/10 Mock LLM state-assertion eval suite"
 	@echo "  make hooks         Configure git core.hooksPath to .githooks"
@@ -118,9 +117,6 @@ test-desktop:
 
 test-ios:
 	$(MAKE) -C apps/ios fast
-
-test-android:
-	$(MAKE) -C apps/android fast
 
 test-site:
 	$(MAKE) -C site fast

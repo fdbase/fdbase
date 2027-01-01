@@ -559,7 +559,6 @@ test('no-repo-screenshots blocks stray screenshots and allows whitelisted asset 
     'apps/web/e2e/__snapshots__/home.png',
     'site/public/screenshots/hub-ai-light.webp',
     'apps/ios/App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-Light.png',
-    'apps/android/app/src/test/snapshots/images/feature_hub_light.png',
     'apps/NSH/assets/icon.png',
     'assets/banner.jpg',
     'server/crates/fdbase-core/src/lib.rs',

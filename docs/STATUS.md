@@ -8,7 +8,7 @@ description: L3 运行态短快照；查看当前正式版本基线、主线推�
 
 ## 当前正式版本基线
 
-- **最新正式版本**：`v1.0.0+`（6 合 1 纯 Rust Monorepo，核心遵循 FDBase Open Source License，SDK 与 `plugins/` 遵循纯 Apache-2.0：`server/`、`plugins/`、`apps/{web,NSH,ios,android}/`、`site/`、`deploy/`、`docs/`、`tools/`）
+- **最新正式版本**：`v1.0.0+`（纯 Rust Monorepo，核心遵循 FDBase Open Source License，SDK 与 `plugins/` 遵循纯 Apache-2.0：`server/`、`plugins/`、`packages/`、`apps/{web,NSH,ios}/`、`site/`、`deploy/`、`docs/`、`tools/`；战略暂缓的 `apps/android/` 已按 [DECISIONS.md #22](DECISIONS.md) 归档至 `archive/android-v1-baseline`）
 - **核心引擎**：单一纯 Rust `fdbase`（`fdbased`，零 SQLite / 零 `aws-lc-rs`）+ PostgreSQL 17（支持 `fdbase local` 免 Docker 便携运行与 `--features embed-web`）、**7 个精简可开关 Core Plugins**（`core.chat`、`core.bots`、`core.workspace`、`core.tables`、`core.meetings`、`core.workflows`、`core.calendar`）、内置平台能力（Local Harness / Compute Node、去 SQLite 默认 Agent `fdbase-agent-zeroclaw`、`MemoryHub` 热冷分层记忆中枢）、精简 `plugins/` 底座（`fdbase-plugin-sdk`、通用模板/主题、脚手架与轻量示例）与 OpenAPI 3.1（`docs/openapi.json`）
 - **文档治理**：全中文 L0–L4 五层上下文体系（总览见 [docs/README.md](README.md)，已定决策见 [docs/DECISIONS.md](DECISIONS.md)，完整路线见 [ROADMAP.md](../ROADMAP.md)）
 
