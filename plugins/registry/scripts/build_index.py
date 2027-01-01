@@ -31,38 +31,46 @@ POINTER_SCHEMA_VERSION = "fdbase.registry.pointer/v1"
 DEFAULT_EXPIRES_DAYS = 30
 
 ALLOWED_PRESET_MODES = {"opc", "enterprise"}
-# Canonical post-Stage-3A (#230) & post-Stage-3B (#268) compiled-in L3 built-in modules in fdbase.
+# Canonical 7 retained Core Plugins in fdbase:
+# core.chat, core.bots, core.workspace, core.tables, core.meetings, core.workflows, core.calendar
 KNOWN_BUILTIN_MODULES = {
-    "kb",
+    "chat",
+    "bots",
+    "workspace",
     "tables",
-    "ontology",
-    "connectors",
-    "collab",
-    "dev-studio",
+    "meetings",
     "workflows",
-    "git-kb",
-    "kb-connectors",
-    "ext-refinery",
-    "channels",
+    "calendar",
 }
 RETIRED_BUILTIN_MODULE_REPLACEMENTS = {
-    "conversations": "workspace-hub-chat",
-    "ext-conversations": "workspace-hub-chat",
-    "hub": "workspace-hub-chat",
-    "hub-chat": "workspace-hub-chat",
-    "agent-rooms": "workspace-hub-chat",
-    "agentrooms": "workspace-hub-chat",
-    "ext-agentrooms": "workspace-hub-chat",
-    "mod-calendar": "workspace-calendar",
-    "calendar": "workspace-calendar",
-    "ext-calendar": "workspace-calendar",
-    "projects": "workspace-projects",
-    "ext-projects": "workspace-projects",
-    "meetings": "workspace-meetings",
-    "ext-meetings": "workspace-meetings",
-    "cloud-assets": "ext-conn-gdrive / ext-conn-feishu-drive",
-    "cloudassets": "ext-conn-gdrive / ext-conn-feishu-drive",
-    "ext-cloudassets": "ext-conn-gdrive / ext-conn-feishu-drive",
+    "kb": "core.workspace",
+    "collab": "(retired in core plugin pruning)",
+    "refinery": "(retired in core plugin pruning)",
+    "ext-refinery": "(retired in core plugin pruning)",
+    "ontology": "(retired in core plugin pruning)",
+    "projects": "(retired in core plugin pruning)",
+    "ext-projects": "(retired in core plugin pruning)",
+    "git-kb": "core.workspace",
+    "gitkb": "core.workspace",
+    "connectors": "external MCP / SKILL.md",
+    "kb-connectors": "external MCP / SKILL.md",
+    "channels": "external MCP / SKILL.md",
+    "dev-studio": "(retired in core plugin pruning)",
+    "devstudio": "(retired in core plugin pruning)",
+    "memory-dreamer": "(retired in core plugin pruning)",
+    "conversations": "chat",
+    "ext-conversations": "chat",
+    "hub": "chat",
+    "hub-chat": "chat",
+    "agent-rooms": "bots",
+    "agentrooms": "bots",
+    "ext-agentrooms": "bots",
+    "mod-calendar": "calendar",
+    "ext-calendar": "calendar",
+    "ext-meetings": "meetings",
+    "cloud-assets": "external MCP / SKILL.md",
+    "cloudassets": "external MCP / SKILL.md",
+    "ext-cloudassets": "external MCP / SKILL.md",
     "samples": "(retired in fdbase #263/#264)",
     "ext-samples": "(retired in fdbase #263/#264)",
 }
@@ -839,8 +847,8 @@ def validate_preset(
             for mod_slug in mod_list:
                 if mod_slug in RETIRED_BUILTIN_MODULE_REPLACEMENTS:
                     errors.append(
-                        f"{prefix}.builtin_modules.{direction}: retired post-Stage-3A/3B module slug '{mod_slug}' "
-                        f"must not be referenced (migrated to {RETIRED_BUILTIN_MODULE_REPLACEMENTS[mod_slug]})"
+                        f"{prefix}.builtin_modules.{direction}: retired built-in module slug '{mod_slug}' "
+                        f"must not be referenced (replaced by {RETIRED_BUILTIN_MODULE_REPLACEMENTS[mod_slug]})"
                     )
                 elif mod_slug not in KNOWN_BUILTIN_MODULES:
                     errors.append(

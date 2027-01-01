@@ -1,54 +1,20 @@
 {
   "schema_version": "fdbase.registry.index/v1",
-  "seq": 2,
+  "seq": 3,
   "published_at": "2026-12-31T00:00:00Z",
   "expires_at": "2027-12-31T00:00:00Z",
   "key_id": "fdbase-registry-2026",
   "revoked_key_ids": [],
   "entries": [
     {
-      "id": "ext-office-refinery",
-      "slug": "ext-office-refinery",
-      "version": "1.0.0",
-      "tier": "sidecar",
-      "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/ext-office-refinery-v1.0.0/ext-office-refinery-1.0.0.fdbpkg",
-      "sha256": "63e2bc460a537b825f9421d62a27328404c73b85b152afb221d9b6b3e723c0d7",
-      "signature_b64": "9MRfYikSMY6OWaGPPGygny7R1Mcbnq2nL+vrSD80SD29KidWbLLy/wcscMAr7Msu1TKtwtDXKx6ei3iuCaG/Iw==",
-      "size_bytes": 3120000,
-      "key_id": "fdbase-registry-2026"
-    },
-
-    {
-      "id": "ext-matrix-extractor",
-      "slug": "ext-matrix-extractor",
-      "version": "1.0.0",
-      "tier": "sidecar",
-      "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/ext-matrix-extractor-v1.0.0/ext-matrix-extractor-1.0.0.fdbpkg",
-      "sha256": "e9cbdead66efba94957427821a2e94e898b6cf4615107ffe1999e111a8785ae4",
-      "signature_b64": "8kEZyeS7rSs8jT+TqcPaLHiBoirA2ml+uhFTk6D4ToJv18T7mJPic3dS3mnwelOz8TzZywVgtGMeFk9ZcOQESA==",
-      "size_bytes": 2890000,
-      "key_id": "fdbase-registry-2026"
-    },
-    {
-      "id": "ext-webhook-ingest",
-      "slug": "ext-webhook-ingest",
-      "version": "1.0.0",
-      "tier": "sidecar",
-      "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/ext-webhook-ingest-v1.0.0/ext-webhook-ingest-1.0.0.fdbpkg",
-      "sha256": "eaa4f32cf56824c37aeeb5340f256b282da90cad17fe47e2769c2ff96bb2780b",
-      "signature_b64": "D02fjVAGNOizEkaeoopRVOAOFuv3mitDTUd0rWA3w3b+ggNf5OMUwL+H2W9sOcudfQxlNeicdXeC+dNuMz5FOQ==",
-      "size_bytes": 2240000,
-      "key_id": "fdbase-registry-2026"
-    },
-    {
       "id": "fdbase.template.crm-pipeline",
       "slug": "crm-pipeline",
       "version": "1.0.0",
       "tier": "declarative",
       "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/assets-v1.0.0/template-crm-pipeline-1.0.0.json",
-      "sha256": "18232aba86f5aa46c091cf9c12ba2b82bc7156ddc19f54fcc078146e792e5402",
+      "sha256": "46cbb4779c99b4aecdebb95205aabec11c06d74645c1214a551aba19dcb4bc3b",
       "signature_b64": "BpENdgCs89lCYMHx1PYXWukt3tHcGjhwQcjmUd7vjXptJHeH+AvQblCemA3eWwAmvzrQgy2Lmm1EseGsgpZDtA==",
-      "size_bytes": 3847,
+      "size_bytes": 3621,
       "key_id": "fdbase-registry-2026"
     },
     {
@@ -57,9 +23,9 @@
       "version": "1.0.0",
       "tier": "declarative",
       "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/assets-v1.0.0/template-project-sprint-1.0.0.json",
-      "sha256": "41fb89fd6d2d1242285ab9da29c77dc03ea8117e5b0e6973d29281514c0ae2c1",
+      "sha256": "53c9824ca95ac289c9d006aa5a5da6bbcfc8b23ab111c825be0618b8dfcb551d",
       "signature_b64": "qM1Uw/QZl5J9IQ2nR/LX3KFnDPeTMJSxbhUnSrBSQT/Ji7ms+DE08Mupej1sqoFNE8FupOBseTvFtw4kbEL6iA==",
-      "size_bytes": 3888,
+      "size_bytes": 3665,
       "key_id": "fdbase-registry-2026"
     },
     {
@@ -68,9 +34,9 @@
       "version": "1.0.0",
       "tier": "declarative",
       "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/assets-v1.0.0/template-kb-wiki-ops-1.0.0.json",
-      "sha256": "821739e6ac44dd9c1aec858b0854d312156ffd3e660b15fe1ae2f74135bc8653",
+      "sha256": "c643da31daa733cf34afcd1c6241f441da60e36b75f2e24b7331288835b8b59c",
       "signature_b64": "41KjlsRY7D75dGyvOzfJQKgwOJY/4cAFzk1PPArrJsFW9xXnlO3dKYL7mTiGsICKzySFvRt/4ne5KFfKbAnQug==",
-      "size_bytes": 3135,
+      "size_bytes": 2819,
       "key_id": "fdbase-registry-2026"
     },
     {
@@ -79,9 +45,9 @@
       "version": "1.0.0",
       "tier": "declarative",
       "download_url": "https://github.com/fdbase/fdbase-plugins/releases/download/assets-v1.0.0/template-finance-approval-1.0.0.json",
-      "sha256": "86dabed45328276172f312270c4b55d8908f65a5477c64be864a2cc5ed61f414",
+      "sha256": "367a38c3f221ead45cdf7c5f00befd10e29bff7eeb56d55bf3c74d95f8aa2be4",
       "signature_b64": "VckUgkdyFMO9kyel8jwB49A4j+z6W3vGEQ/GS/jk+T0rlY7SAXvkfVHe3/5tUxWLU9848xikqmf3k81l1YjHlA==",
-      "size_bytes": 4063,
+      "size_bytes": 3794,
       "key_id": "fdbase-registry-2026"
     },
     {

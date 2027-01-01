@@ -5,21 +5,23 @@
   "mode": "opc",
   "name": {
     "en": "Personal AI Starter",
-    "zh-CN": "个人 AI 知识馆（极简起步）"
+    "zh-CN": "个人 AI 工作台（极简起步）"
   },
   "description": {
-    "en": "Minimal quiet workspace for solo users with Knowledge Base, multidimensional Tables, and MCP / Skills studio without enterprise office clutter.",
-    "zh-CN": "单人极简静默工作台：内置个人 AI 知识馆、多维表与 MCP/技能扩展，关闭重度办公与团队协作模块。"
+    "en": "Minimal quiet workspace for solo users with Chat, Bots, unified Workspace, and multidimensional Tables.",
+    "zh-CN": "单人极简静默工作台：内置对话、AI Bots、统一工作区与多维表，按需启用会议、工作流与日历。"
   },
   "builtin_modules": {
     "enable": [
-      "kb",
-      "tables",
-      "dev-studio"
+      "chat",
+      "bots",
+      "workspace",
+      "tables"
     ],
     "disable": [
-      "collab",
-      "channels"
+      "meetings",
+      "workflows",
+      "calendar"
     ]
   },
   "plugins": [],

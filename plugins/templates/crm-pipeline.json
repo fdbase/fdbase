@@ -4,7 +4,9 @@
   "version": "1.0.0",
   "asset_kind": "template",
   "requires_plugins": [
-    "ext-webhook-ingest"
+    "core.workspace",
+    "core.tables",
+    "core.workflows"
   ],
   "theme_tokens": {},
   "config_json": {
@@ -55,7 +57,7 @@
       { "slug": "forecast-grid", "table": "deals", "kind": "grid", "sort_by": "expected_close_date" },
       { "slug": "enterprise-accounts", "table": "accounts", "kind": "grid", "filter": { "tier": "Enterprise" } }
     ],
-    "kb_folders": [
+    "workspace_folders": [
       "Sales Playbooks",
       "Customer Proposals",
       "Discovery Call Notes",
@@ -66,7 +68,7 @@
         "id": "wf_crm_inbound_lead",
         "name": "Signed Webhook Inbound Lead Capture",
         "trigger": {
-          "plugin": "ext-webhook-ingest",
+          "plugin": "core.workflows",
           "route": "/webhook/ingest/crm-lead"
         },
         "target_table": "contacts",
@@ -86,15 +88,8 @@
         },
         "requires_human_approval": true,
         "approver_role": "sales_director",
-        "notify_via": "webhook_or_mcp"
+        "notify_via": "core.chat"
       }
-    ],
-    "ontology": {
-      "entities": ["Account", "Contact", "Deal"],
-      "relations": [
-        { "from": "Contact", "type": "WORKS_AT", "to": "Account" },
-        { "from": "Deal", "type": "BELONGS_TO", "to": "Account" }
-      ]
-    }
+    ]
   }
 }
