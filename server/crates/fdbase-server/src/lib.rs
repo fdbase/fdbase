@@ -64,13 +64,37 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::system::system_version),
         )
         .route("/api/v1/openapi.json", get(routes::system::openapi_json))
-        // Setup wizard (public)
+        // Setup wizard (public) & 60-second onboarding
         .route("/api/v1/setup/status", get(routes::setup::setup_status))
         .route("/api/v1/setup/init", post(routes::setup::setup_init))
-        // Local desktop zero-config bootstrap (enabled only in `fdbase local`)
+        .route(
+            "/api/v1/setup/templates",
+            get(routes::setup::list_setup_templates),
+        )
+        .route(
+            "/api/v1/setup/templates/bootstrap",
+            post(routes::setup::bootstrap_setup_templates),
+        )
+        .route(
+            "/api/v1/setup/import-local-providers",
+            post(routes::setup::import_local_providers),
+        )
+        // Local desktop zero-config bootstrap & portable encrypted backup/restore/sync
         .route(
             "/api/v1/local/bootstrap-session",
             post(routes::local::bootstrap_session),
+        )
+        .route(
+            "/api/v1/local/backups",
+            post(routes::local::create_encrypted_backup),
+        )
+        .route(
+            "/api/v1/local/backups/verify-or-restore",
+            post(routes::local::verify_or_restore_backup),
+        )
+        .route(
+            "/api/v1/local/backups/sync-remote",
+            post(routes::local::sync_backup_to_remote),
         )
         // Auth, sessions, API tokens, OIDC & org members
         .route("/api/v1/auth/login", post(routes::auth::login))
@@ -288,9 +312,26 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::chat::stream_message),
         )
         .route(
+            "/api/v1/conversations/{id}/messages/{message_id}/edit",
+            post(routes::chat::edit_message_and_resend),
+        )
+        .route(
+            "/api/v1/conversations/{id}/messages/{message_id}/regenerate",
+            post(routes::chat::regenerate_message),
+        )
+        .route(
+            "/api/v1/conversations/{id}/auto-title",
+            post(routes::chat::auto_title_conversation),
+        )
+        .route(
+            "/api/v1/conversations/{id}/compactions",
+            get(routes::chat::list_compactions),
+        )
+        .route(
             "/api/v1/conversations/{id}/stop",
             post(routes::chat::stop_stream),
         )
+        .route("/api/v1/chat/search", get(routes::chat::search_messages))
         // Knowledge base & files
         .route(
             "/api/v1/kb/folders",
@@ -667,6 +708,18 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/channels/cards/callback",
             post(routes::channels::handle_card_callback),
         )
+        .route(
+            "/api/v1/channels/webhook/inbound",
+            post(routes::channels::inbound_webhook),
+        )
+        .route(
+            "/api/v1/channels/approvals/callback",
+            post(routes::channels::approval_callback),
+        )
+        .route(
+            "/api/v1/channels/approvals/dispatch",
+            post(routes::channels::dispatch_approval_notification),
+        )
         // Developer Studio Probes (core.devstudio)
         .route(
             "/api/v1/devstudio/probes",
@@ -734,6 +787,15 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/events/stream", get(routes::events::events_stream))
         // Continuous updater
         .route("/api/v1/updater/check", get(routes::updater::check_updates))
+        .route(
+            "/api/v1/updater/verify-manifest",
+            post(routes::updater::verify_manifest),
+        )
+        .route(
+            "/api/v1/updater/progress",
+            get(routes::updater::get_update_progress),
+        )
+        .route("/api/v1/updater/apply", post(routes::updater::apply_update))
         .route(
             "/api/v1/updater/releases",
             get(routes::updater::list_releases),

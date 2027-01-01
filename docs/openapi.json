@@ -2475,6 +2475,168 @@
         ]
       }
     },
+    "/api/v1/channels/approvals/callback": {
+      "post": {
+        "tags": [
+          "Channels"
+        ],
+        "summary": "Verifies a signed external HITL approval callback (`approve` / `reject` / `comment`),\nbridges terminal actions to the L1 `approvals` service state machine, and records an audit log.",
+        "operationId": "approval_callback",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalCallbackRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Approval callback verified and bridged to L1 approvals",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalCallbackResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid approval callback payload or token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid signature, expired card/timestamp, or replayed nonce",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Channel binding disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Card not found or plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Card already resolved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/channels/approvals/dispatch": {
+      "post": {
+        "tags": [
+          "Channels"
+        ],
+        "summary": "Dispatches a signed vendor-agnostic [`OutboundApprovalCard`] for a pending L1 HITL approval.",
+        "operationId": "dispatch_approval_notification",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DispatchApprovalNotificationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Signed outbound approval notification card generated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutboundApprovalCard"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid dispatch request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Channel binding, approval, or plugin not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Channel binding disabled or missing signing secret",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/channels/bindings": {
       "get": {
         "tags": [
@@ -2882,6 +3044,190 @@
           },
           "409": {
             "description": "Card already resolved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/channels/webhook/inbound": {
+      "post": {
+        "tags": [
+          "Channels"
+        ],
+        "summary": "Receives and verifies a standardized vendor-agnostic inbound webhook message from an external\nIM bridge or webhook plugin (HMAC-SHA256 + `±300s` timestamp skew + nonce replay guard).",
+        "operationId": "inbound_webhook",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InboundWebhookRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Inbound webhook message verified and accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboundWebhookResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid inbound message payload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid signature, expired timestamp, chat mismatch, or replayed nonce",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Channel binding disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Channel binding not found or plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/chat/search": {
+      "get": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Full-text searches chat messages scoped strictly to the specified Space.",
+        "operationId": "search_messages",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "query",
+            "description": "Space ID to scope the search to (mandatory Space boundary).",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Full-text / substring query string.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "conversation_id",
+            "in": "query",
+            "description": "Optional conversation ID filter within the space.",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/ConversationId"
+                }
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum hits to return (1..=100, default 20).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Pagination offset (default 0).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching chat messages",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchMessagesResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid search query",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
             "content": {
               "application/json": {
                 "schema": {
@@ -4376,6 +4722,133 @@
         ]
       }
     },
+    "/api/v1/conversations/{id}/auto-title": {
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Automatically derives and persists a concise conversation title from the first user message.",
+        "operationId": "auto_title_conversation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Conversation ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConversationId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoTitleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated conversation summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationSummary"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conversation not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/conversations/{id}/compactions": {
+      "get": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Lists structured long-context compaction divider & summary records for a conversation.",
+        "operationId": "list_compactions",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Conversation ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConversationId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Compaction records for the conversation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CompactionRecordDto"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conversation not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/conversations/{id}/messages": {
       "get": {
         "tags": [
@@ -4467,7 +4940,7 @@
         "tags": [
           "Chat"
         ],
-        "summary": "Streams a chat completion or HITL approval gate as Server-Sent Events (`event: chat`).",
+        "summary": "Streams a chat completion or HITL approval gate as Server-Sent Events (`event: chat` and\noptional `event: compaction` frames).",
         "description": "Disconnecting the HTTP client drops the SSE stream and immediately triggers the bound\n`CancellationToken`, reclaiming the upstream LLM task cleanly via `TaskTracker`.",
         "operationId": "stream_message",
         "parameters": [
@@ -4520,6 +4993,170 @@
           },
           "404": {
             "description": "Conversation not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/conversations/{id}/messages/{message_id}/edit": {
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Transactionally edits an existing user message, truncates all subsequent turns with a monotonic\n`rev` bump, and streams a regenerated assistant reply as SSE (`event: chat` / `event: compaction`).",
+        "operationId": "edit_message_and_resend",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Conversation ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConversationId"
+            }
+          },
+          {
+            "name": "message_id",
+            "in": "path",
+            "description": "Target user message ID to edit",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/MessageId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditMessageAndResendRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "SSE stream of ChatStreamEvent payloads after edit-and-resend",
+            "content": {
+              "text/event-stream": {}
+            }
+          },
+          "400": {
+            "description": "Invalid edit request or non-user target message",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conversation or message not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/conversations/{id}/messages/{message_id}/regenerate": {
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Transactionally truncates from a target message, increments `rev`, and streams a regenerated\nassistant response as SSE (`event: chat` / `event: compaction`).",
+        "operationId": "regenerate_message",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Conversation ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConversationId"
+            }
+          },
+          {
+            "name": "message_id",
+            "in": "path",
+            "description": "Target user or assistant message ID to regenerate from",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/MessageId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegenerateMessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "SSE stream of ChatStreamEvent payloads after regeneration",
+            "content": {
+              "text/event-stream": {}
+            }
+          },
+          "400": {
+            "description": "Invalid regenerate target",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conversation or message not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -6572,6 +7209,204 @@
           },
           "404": {
             "description": "Space or folder not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/local/backups": {
+      "post": {
+        "tags": [
+          "Local"
+        ],
+        "summary": "Creates a portable AES-256-GCM encrypted backup archive (Argon2id key derivation) bundling the\nlocal PG17 logical dump and `<data_dir>/blobs` with SHA-256 manifest checksums.",
+        "operationId": "create_encrypted_backup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateEncryptedBackupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Encrypted backup archive created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateEncryptedBackupResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid backup parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/local/backups/sync-remote": {
+      "post": {
+        "tags": [
+          "Local"
+        ],
+        "summary": "Pushes an encrypted backup archive from `<data_dir>/backups/` to a remote self-hosted `fdbased`\ninstance over HTTPS with strict SSRF, TLS, and org-admin permission checks.",
+        "operationId": "sync_backup_to_remote",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncBackupToRemoteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Encrypted backup synced to remote instance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteSyncReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid sync request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden, SSRF blocked, or non-HTTPS remote rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/local/backups/verify-or-restore": {
+      "post": {
+        "tags": [
+          "Local"
+        ],
+        "summary": "Verifies (and optionally restores) an AES-256-GCM encrypted backup archive, detecting wrong\npassphrases, header/ciphertext tampering, and inner SHA-256 manifest mismatches.",
+        "operationId": "verify_or_restore_backup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyOrRestoreBackupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Backup verified or restored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyOrRestoreBackupResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid backup input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden, wrong passphrase, or tampered archive",
             "content": {
               "application/json": {
                 "schema": {
@@ -11684,6 +12519,72 @@
         ]
       }
     },
+    "/api/v1/setup/import-local-providers": {
+      "post": {
+        "tags": [
+          "Setup"
+        ],
+        "summary": "Batch-imports locally detected AI provider configurations into the organization gateway,\nencrypting all API keys via Vault AES-256-GCM and returning strictly redacted summaries.",
+        "operationId": "import_local_providers",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportLocalProvidersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Redacted batch import summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportLocalProvidersResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid import payload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/setup/init": {
       "post": {
         "tags": [
@@ -11764,6 +12665,93 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/setup/templates": {
+      "get": {
+        "tags": [
+          "Setup"
+        ],
+        "summary": "Returns the catalog of built-in ready-to-run duty bot templates for 60-second onboarding.",
+        "operationId": "list_setup_templates",
+        "responses": {
+          "200": {
+            "description": "Preset duty bot template catalog",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupTemplatesResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/setup/templates/bootstrap": {
+      "post": {
+        "tags": [
+          "Setup"
+        ],
+        "summary": "Instantiates selected (or all) preset duty bot templates with their safe RBAC matrices and\ndefault Cron triggers inside the specified space.",
+        "operationId": "bootstrap_setup_templates",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BootstrapSetupTemplatesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Preset duty bots initialized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BootstrapSetupTemplatesResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid template selection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
       }
     },
     "/api/v1/shares": {
@@ -14395,6 +15383,160 @@
         ]
       }
     },
+    "/api/v1/spaces/{space_id}/bots/{bot_id}/harness": {
+      "get": {
+        "tags": [
+          "Bots"
+        ],
+        "summary": "Returns a named bot's local compute-node harness binding and live node presence status.",
+        "description": "Wave 2 OpenAPI registration note: add `routes::bots::get_bot_harness_status` to `openapi.rs`.",
+        "operationId": "get_bot_harness_status",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "bot_id",
+            "in": "path",
+            "description": "Bot ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bot local harness binding and live node status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotHarnessStatusDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Bot not found or plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "Bots"
+        ],
+        "summary": "Sets, updates, or clears a named bot's local compute-node harness routing binding.",
+        "description": "Wave 2 OpenAPI registration note: add `routes::bots::update_bot_harness_binding` to `openapi.rs`.",
+        "operationId": "update_bot_harness_binding",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "bot_id",
+            "in": "path",
+            "description": "Bot ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateBotHarnessBindingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated bot harness binding and live node status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotHarnessStatusDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid local harness binding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Bot not found or plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/spaces/{space_id}/bots/{bot_id}/triggers": {
       "post": {
         "tags": [
@@ -16921,6 +18063,72 @@
         ]
       }
     },
+    "/api/v1/updater/apply": {
+      "post": {
+        "tags": [
+          "Updater"
+        ],
+        "summary": "Downloads, cryptographically verifies (SHA-256 + Ed25519), and atomically applies a release\nartifact with automatic rollback protection on post-swap `/healthz` failure.",
+        "operationId": "apply_update",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Update applied or safely rolled back",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplyUpdateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid update request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden or cryptographic verification failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/updater/check": {
       "get": {
         "tags": [
@@ -17031,6 +18239,52 @@
         ]
       }
     },
+    "/api/v1/updater/progress": {
+      "get": {
+        "tags": [
+          "Updater"
+        ],
+        "summary": "Returns the live download, verification, apply, and rollback state machine snapshot.",
+        "operationId": "get_update_progress",
+        "responses": {
+          "200": {
+            "description": "Current update progress snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateProgressSnapshot"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/updater/releases": {
       "get": {
         "tags": [
@@ -17079,6 +18333,72 @@
           },
           "403": {
             "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/updater/verify-manifest": {
+      "post": {
+        "tags": [
+          "Updater"
+        ],
+        "summary": "Verifies a raw release manifest and its detached Ed25519 signature before parsing, enforcing\nanti-rollback `seq`, expiry, and SemVer compatibility against the running instance.",
+        "operationId": "verify_manifest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyManifestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Manifest cryptographically verified",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyManifestResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid manifest encoding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Signature, expiry, or seq check failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -18303,6 +19623,224 @@
           }
         }
       },
+      "ApplyUpdateOutcome": {
+        "type": "object",
+        "description": "Outcome of executing an atomic apply with automatic rollback protection.",
+        "required": [
+          "phase",
+          "target_version",
+          "backup_path",
+          "rollback_performed",
+          "message"
+        ],
+        "properties": {
+          "backup_path": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/UpdatePhase"
+          },
+          "rollback_performed": {
+            "type": "boolean"
+          },
+          "target_version": {
+            "type": "string"
+          }
+        }
+      },
+      "ApplyUpdateRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/updater/apply`.",
+        "required": [
+          "target_version",
+          "artifact_url",
+          "expected_sha256",
+          "signature_b64",
+          "target_binary_path"
+        ],
+        "properties": {
+          "artifact_url": {
+            "type": "string"
+          },
+          "expected_sha256": {
+            "type": "string"
+          },
+          "health_timeout_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "healthz_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional `/healthz` URL probed after swap; probe failure triggers automatic rollback."
+          },
+          "mode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UpdateMode"
+              }
+            ]
+          },
+          "public_key_override": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "signature_b64": {
+            "type": "string"
+          },
+          "target_binary_path": {
+            "type": "string",
+            "description": "Target executable path to atomically swap (must not contain `..`)."
+          },
+          "target_version": {
+            "type": "string"
+          }
+        }
+      },
+      "ApplyUpdateResponse": {
+        "type": "object",
+        "description": "Response returned by `POST /api/v1/updater/apply`.",
+        "required": [
+          "outcome"
+        ],
+        "properties": {
+          "job": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UpdateJobSummary"
+              }
+            ]
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/ApplyUpdateOutcome"
+          }
+        }
+      },
+      "ApprovalActionKind": {
+        "type": "string",
+        "description": "Standardized action kind triggered from an external IM approval card.",
+        "enum": [
+          "approve",
+          "reject",
+          "comment"
+        ]
+      },
+      "ApprovalCallbackAction": {
+        "type": "object",
+        "description": "Standardized HITL approval action submitted by an external IM reviewer.",
+        "required": [
+          "action",
+          "approval_id",
+          "actor_external_id",
+          "channel_id",
+          "callback_token"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ApprovalActionKind"
+          },
+          "actor_external_id": {
+            "type": "string"
+          },
+          "approval_id": {
+            "$ref": "#/components/schemas/ApprovalId"
+          },
+          "callback_token": {
+            "type": "string"
+          },
+          "channel_id": {
+            "$ref": "#/components/schemas/ChannelBindingId"
+          },
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ApprovalCallbackRequest": {
+        "type": "object",
+        "description": "Signed request envelope for `POST /api/v1/channels/approvals/callback`.",
+        "required": [
+          "action",
+          "timestamp",
+          "nonce",
+          "signature"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ApprovalCallbackAction"
+          },
+          "nonce": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ApprovalCallbackResponse": {
+        "type": "object",
+        "description": "HTTP response returned by `POST /api/v1/channels/approvals/callback`.",
+        "required": [
+          "card",
+          "action",
+          "verified",
+          "approval_bridged"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ApprovalCallbackAction"
+          },
+          "approval_bridged": {
+            "type": "boolean"
+          },
+          "approval_status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ApprovalStatus"
+              }
+            ]
+          },
+          "bridge_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "card": {
+            "$ref": "#/components/schemas/ChannelImCardSummary"
+          },
+          "verified": {
+            "type": "boolean"
+          }
+        }
+      },
       "ApprovalDecision": {
         "type": "string",
         "description": "Decision action submitted by a reviewer on a pending approval.",
@@ -18532,6 +20070,46 @@
           }
         }
       },
+      "AutoTitleRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/conversations/{id}/auto-title`.",
+        "properties": {
+          "force": {
+            "type": "boolean",
+            "description": "When `true`, overwrites even custom non-placeholder titles."
+          }
+        }
+      },
+      "BackupBlobEntry": {
+        "type": "object",
+        "description": "Metadata entry for a single portable blob stored inside an encrypted backup archive.",
+        "required": [
+          "key",
+          "size_bytes",
+          "sha256"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "BackupRestoreMode": {
+        "type": "string",
+        "description": "Mode for `POST /api/v1/local/backups/verify-or-restore`.",
+        "enum": [
+          "verify_only",
+          "restore"
+        ]
+      },
       "BatchTransitionTasksRequest": {
         "type": "object",
         "description": "Request payload to transition multiple tasks to a target lifecycle status.",
@@ -18574,6 +20152,138 @@
           "updated_count": {
             "type": "integer",
             "minimum": 0
+          }
+        }
+      },
+      "BootstrapSetupTemplatesRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/setup/templates/bootstrap`.",
+        "required": [
+          "space_id"
+        ],
+        "properties": {
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional model override applied to instantiated preset bots."
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "template_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional subset of `template_id`s to instantiate; when omitted or empty, installs all 2 defaults."
+          }
+        }
+      },
+      "BootstrapSetupTemplatesResponse": {
+        "type": "object",
+        "description": "Response returned by `POST /api/v1/setup/templates/bootstrap`.",
+        "required": [
+          "space_id",
+          "created"
+        ],
+        "properties": {
+          "created": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BootstrappedPresetBot"
+            }
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          }
+        }
+      },
+      "BootstrappedPresetBot": {
+        "type": "object",
+        "description": "Single instantiated preset bot + trigger receipt.",
+        "required": [
+          "template_id",
+          "bot",
+          "trigger",
+          "bindings_applied"
+        ],
+        "properties": {
+          "bindings_applied": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "bot": {
+            "$ref": "#/components/schemas/BotSummary"
+          },
+          "template_id": {
+            "type": "string"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/BotTriggerDto"
+          }
+        }
+      },
+      "BotHarnessStatusDto": {
+        "type": "object",
+        "description": "Runtime routing status for a bot's local harness binding and target compute node presence.",
+        "required": [
+          "bot_id",
+          "bot_slug",
+          "harness_engine",
+          "node_online",
+          "routing_mode",
+          "status_message"
+        ],
+        "properties": {
+          "bot_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "bot_slug": {
+            "type": "string"
+          },
+          "harness_engine": {
+            "type": "string"
+          },
+          "local_harness_binding": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LocalHarnessBinding"
+              }
+            ]
+          },
+          "node_capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "node_last_seen_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "node_online": {
+            "type": "boolean"
+          },
+          "node_protocol_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "routing_mode": {
+            "type": "string"
+          },
+          "status_message": {
+            "type": "string"
           }
         }
       },
@@ -18739,6 +20449,16 @@
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "local_harness_binding": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LocalHarnessBinding"
+              }
+            ]
           },
           "model": {
             "type": [
@@ -19853,6 +21573,100 @@
           "custom"
         ]
       },
+      "ChatAttachmentInput": {
+        "type": "object",
+        "description": "Rich attachment payload accepted by `stream_message` and `edit_message_and_resend`.",
+        "required": [
+          "kind",
+          "name"
+        ],
+        "properties": {
+          "blob_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "extracted_text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ChatAttachmentKindDto"
+          },
+          "mime_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "ChatAttachmentKindDto": {
+        "type": "string",
+        "description": "Kind of rich attachment supplied on a chat turn.",
+        "enum": [
+          "image",
+          "pdf",
+          "code",
+          "document"
+        ]
+      },
+      "ChatMessageSearchHitDto": {
+        "type": "object",
+        "description": "Single full-text search hit returned by `GET /api/v1/chat/search`.",
+        "required": [
+          "message_id",
+          "conversation_id",
+          "conversation_title",
+          "space_id",
+          "role",
+          "snippet",
+          "rank",
+          "created_at"
+        ],
+        "properties": {
+          "conversation_id": {
+            "$ref": "#/components/schemas/ConversationId"
+          },
+          "conversation_title": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "message_id": {
+            "$ref": "#/components/schemas/MessageId"
+          },
+          "rank": {
+            "type": "number",
+            "format": "float"
+          },
+          "role": {
+            "$ref": "#/components/schemas/MessageRole"
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          }
+        }
+      },
       "ChatStreamEvent": {
         "oneOf": [
           {
@@ -20373,6 +22187,59 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "CompactionRecordDto": {
+        "type": "object",
+        "description": "Structured long-context compaction divider & summary review payload.",
+        "required": [
+          "summary",
+          "compacted_count",
+          "created_at"
+        ],
+        "properties": {
+          "anchor_message_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MessageId"
+              }
+            ]
+          },
+          "compacted_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "redaction_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "summary": {
+            "type": "string"
+          },
+          "tokens_after": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "tokens_before": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
           }
         }
       },
@@ -20920,6 +22787,16 @@
               "null"
             ]
           },
+          "local_harness_binding": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LocalHarnessBinding"
+              }
+            ]
+          },
           "model": {
             "type": [
               "string",
@@ -21363,6 +23240,71 @@
           },
           "title": {
             "type": "string"
+          }
+        }
+      },
+      "CreateEncryptedBackupRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/local/backups`.",
+        "required": [
+          "passphrase"
+        ],
+        "properties": {
+          "filename": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional custom archive filename (must be a safe single filename without path separators)."
+          },
+          "include_blobs": {
+            "type": "boolean",
+            "description": "Whether to include local `<data_dir>/blobs` files (default true)."
+          },
+          "include_pg_dump": {
+            "type": "boolean",
+            "description": "Whether to include a live `pg_dump` snapshot when `DATABASE_URL` is configured (default true)."
+          },
+          "passphrase": {
+            "type": "string",
+            "description": "User passphrase (>= 12 chars) used to derive the AES-256-GCM key via Argon2id."
+          },
+          "source_instance": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional human-readable label for the source machine/instance."
+          }
+        }
+      },
+      "CreateEncryptedBackupResponse": {
+        "type": "object",
+        "description": "Response returned by `POST /api/v1/local/backups`.",
+        "required": [
+          "backup_filename",
+          "backup_path",
+          "archive_size_bytes",
+          "archive_sha256",
+          "manifest"
+        ],
+        "properties": {
+          "archive_sha256": {
+            "type": "string"
+          },
+          "archive_size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "backup_filename": {
+            "type": "string"
+          },
+          "backup_path": {
+            "type": "string"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/EncryptedBackupManifest"
           }
         }
       },
@@ -22470,6 +24412,57 @@
           }
         }
       },
+      "DetectedLocalProviderInput": {
+        "type": "object",
+        "description": "Single locally detected AI provider candidate submitted for Vault-encrypted import.",
+        "required": [
+          "source_tool",
+          "name",
+          "kind",
+          "base_url",
+          "default_model"
+        ],
+        "properties": {
+          "api_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Raw API key encrypted immediately into Vault (AES-256-GCM) and NEVER logged or echoed."
+          },
+          "base_url": {
+            "type": "string"
+          },
+          "default_model": {
+            "type": "string"
+          },
+          "is_default": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ProviderKind"
+          },
+          "models": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "source_tool": {
+            "type": "string",
+            "description": "Local tool source label (e.g. `\"ollama\"`, `\"zcode\"`, `\"claude_code\"`, `\"codex\"`)."
+          }
+        }
+      },
       "DevStudioProbeId": {
         "type": "string",
         "format": "uuid",
@@ -22526,6 +24519,41 @@
           },
           "summary": {
             "type": "string"
+          }
+        }
+      },
+      "DispatchApprovalNotificationRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/channels/approvals/dispatch`.",
+        "required": [
+          "channel_id",
+          "approval_id"
+        ],
+        "properties": {
+          "approval_id": {
+            "$ref": "#/components/schemas/ApprovalId"
+          },
+          "channel_id": {
+            "$ref": "#/components/schemas/ChannelBindingId"
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ttl_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
           }
         }
       },
@@ -22741,6 +24769,123 @@
           "version": {
             "type": "integer",
             "format": "int32"
+          }
+        }
+      },
+      "EditMessageAndResendRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/conversations/{id}/messages/{message_id}/edit`.",
+        "required": [
+          "content"
+        ],
+        "properties": {
+          "attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatAttachmentInput"
+            }
+          },
+          "content": {
+            "type": "string"
+          },
+          "model_override": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProviderId"
+              }
+            ]
+          },
+          "reasoning_effort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "referenced_doc_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DocumentId"
+            }
+          },
+          "workspace_refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "EncryptedBackupManifest": {
+        "type": "object",
+        "description": "Integrity manifest embedded inside the encrypted tar.gz payload.",
+        "required": [
+          "format_version",
+          "created_at",
+          "source_instance",
+          "fdbase_version",
+          "pg_dump_included",
+          "pg_dump_size_bytes",
+          "blob_count",
+          "total_blob_bytes",
+          "blobs",
+          "manifest_digest_sha256"
+        ],
+        "properties": {
+          "blob_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "blobs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BackupBlobEntry"
+            }
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "fdbase_version": {
+            "type": "string"
+          },
+          "format_version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "manifest_digest_sha256": {
+            "type": "string"
+          },
+          "pg_dump_included": {
+            "type": "boolean"
+          },
+          "pg_dump_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pg_dump_size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "source_instance": {
+            "type": "string"
+          },
+          "total_blob_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -23645,6 +25790,210 @@
           }
         }
       },
+      "ImportLocalProvidersRequest": {
+        "type": "object",
+        "description": "Batch request payload for `POST /api/v1/setup/import-local-providers`.",
+        "required": [
+          "providers"
+        ],
+        "properties": {
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DetectedLocalProviderInput"
+            }
+          },
+          "skip_duplicates": {
+            "type": "boolean",
+            "description": "When true, skips entries whose `(name, base_url)` already exists in the org."
+          }
+        }
+      },
+      "ImportLocalProvidersResponse": {
+        "type": "object",
+        "description": "Redacted batch import summary returned by `POST /api/v1/setup/import-local-providers`.",
+        "required": [
+          "imported_count",
+          "skipped_count",
+          "failed_count",
+          "results"
+        ],
+        "properties": {
+          "failed_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "imported_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportedProviderResult"
+            }
+          },
+          "skipped_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "ImportedProviderResult": {
+        "type": "object",
+        "description": "Redacted per-provider import outcome (never exposes raw API keys).",
+        "required": [
+          "source_tool",
+          "name",
+          "kind",
+          "status"
+        ],
+        "properties": {
+          "api_key_hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ProviderKind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "provider": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProviderSummary"
+              }
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_tool": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "InboundMessage": {
+        "type": "object",
+        "description": "Standardized inbound message normalized from any external IM or webhook adapter.",
+        "required": [
+          "channel_id",
+          "external_message_id",
+          "external_chat_id",
+          "actor_external_id",
+          "text",
+          "received_at"
+        ],
+        "properties": {
+          "actor_display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "actor_external_id": {
+            "type": "string"
+          },
+          "channel_id": {
+            "$ref": "#/components/schemas/ChannelBindingId"
+          },
+          "external_chat_id": {
+            "type": "string"
+          },
+          "external_message_id": {
+            "type": "string"
+          },
+          "metadata": {},
+          "received_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "reply_to_external_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "InboundWebhookRequest": {
+        "type": "object",
+        "description": "Signed request envelope for `POST /api/v1/channels/webhook/inbound`.",
+        "required": [
+          "message",
+          "timestamp",
+          "nonce",
+          "signature"
+        ],
+        "properties": {
+          "message": {
+            "$ref": "#/components/schemas/InboundMessage"
+          },
+          "nonce": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "InboundWebhookResponse": {
+        "type": "object",
+        "description": "Verified acknowledgement returned by `POST /api/v1/channels/webhook/inbound`.",
+        "required": [
+          "accepted",
+          "verified",
+          "channel_id",
+          "space_id",
+          "message"
+        ],
+        "properties": {
+          "accepted": {
+            "type": "boolean"
+          },
+          "channel_id": {
+            "$ref": "#/components/schemas/ChannelBindingId"
+          },
+          "conversation_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ConversationId"
+              }
+            ]
+          },
+          "message": {
+            "$ref": "#/components/schemas/InboundMessage"
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "verified": {
+            "type": "boolean"
+          }
+        }
+      },
       "InvokeMcpToolRequest": {
         "type": "object",
         "description": "Request payload to invoke a discovered tool on an MCP server.",
@@ -23703,6 +26052,48 @@
             }
           }
         }
+      },
+      "LocalHarnessBinding": {
+        "type": "object",
+        "description": "Strongly-typed local compute-node harness binding attached to a named bot.",
+        "required": [
+          "harness"
+        ],
+        "properties": {
+          "compute_node_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional target compute node slug/identifier (e.g. `desktop-mac-studio`)."
+          },
+          "fallback_to_cloud": {
+            "type": "boolean",
+            "description": "When `true` (default), gracefully fall back to cloud execution if the target node is offline."
+          },
+          "harness": {
+            "$ref": "#/components/schemas/LocalHarnessKind",
+            "description": "Preferred local harness executor on the bound compute node."
+          },
+          "workspace_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional preferred workspace directory inside the node's authorized roots."
+          }
+        }
+      },
+      "LocalHarnessKind": {
+        "type": "string",
+        "description": "Supported local compute-node harness executors bindable to a named bot (ROADMAP §7 P1-1).",
+        "enum": [
+          "zeroclaw",
+          "claude",
+          "codex",
+          "pi",
+          "acp"
+        ]
       },
       "LoginRequest": {
         "type": "object",
@@ -25797,6 +28188,75 @@
           }
         }
       },
+      "OutboundApprovalCard": {
+        "type": "object",
+        "description": "Standardized outbound approval card payload delivered to external IM plugins or webhooks.\n\nCarries a clear human-readable approval summary, compact `<= 32B` action token, expiration\ntimestamp, and HMAC-SHA256 signature so external bridges can verify kernel authenticity.",
+        "required": [
+          "card_id",
+          "channel_id",
+          "space_id",
+          "approval_id",
+          "provider_kind",
+          "external_chat_id",
+          "title",
+          "summary",
+          "rendered_markdown",
+          "action_token",
+          "available_actions",
+          "expires_at",
+          "signed_timestamp",
+          "callback_signature"
+        ],
+        "properties": {
+          "action_token": {
+            "type": "string"
+          },
+          "approval_id": {
+            "$ref": "#/components/schemas/ApprovalId"
+          },
+          "available_actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApprovalActionKind"
+            }
+          },
+          "callback_signature": {
+            "type": "string"
+          },
+          "card_id": {
+            "$ref": "#/components/schemas/ChannelCardId"
+          },
+          "channel_id": {
+            "$ref": "#/components/schemas/ChannelBindingId"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "external_chat_id": {
+            "type": "string"
+          },
+          "provider_kind": {
+            "$ref": "#/components/schemas/ChannelProviderKind"
+          },
+          "rendered_markdown": {
+            "type": "string"
+          },
+          "signed_timestamp": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "OverlayLayerKind": {
         "type": "string",
         "description": "Layer targeting for an RFC 7396 overlay merge patch.",
@@ -26297,6 +28757,116 @@
           },
           "user_message": {
             "$ref": "#/components/schemas/BotThreadMessageDto"
+          }
+        }
+      },
+      "PresetBotPermissionBinding": {
+        "type": "object",
+        "description": "Safe plugin capability binding bundled inside a preset duty bot template.",
+        "required": [
+          "plugin_id",
+          "plugin_driver",
+          "allowed_capabilities",
+          "required_role",
+          "hitl_required"
+        ],
+        "properties": {
+          "allowed_capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "hitl_required": {
+            "type": "boolean"
+          },
+          "plugin_driver": {
+            "type": "string"
+          },
+          "plugin_id": {
+            "type": "string"
+          },
+          "required_role": {
+            "type": "string"
+          }
+        }
+      },
+      "PresetBotTemplate": {
+        "type": "object",
+        "description": "Ready-to-run practical duty bot template offered during 60-second first-run onboarding.",
+        "required": [
+          "template_id",
+          "slug",
+          "name",
+          "description",
+          "avatar_emoji",
+          "system_prompt",
+          "harness_engine",
+          "permission_matrix",
+          "default_trigger"
+        ],
+        "properties": {
+          "avatar_emoji": {
+            "type": "string"
+          },
+          "default_trigger": {
+            "$ref": "#/components/schemas/PresetBotTriggerTemplate"
+          },
+          "description": {
+            "type": "string"
+          },
+          "harness_engine": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "permission_matrix": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PresetBotPermissionBinding"
+            }
+          },
+          "slug": {
+            "type": "string"
+          },
+          "system_prompt": {
+            "type": "string"
+          },
+          "template_id": {
+            "type": "string"
+          }
+        }
+      },
+      "PresetBotTriggerTemplate": {
+        "type": "object",
+        "description": "Default Cron trigger definition bundled inside a preset duty bot template.",
+        "required": [
+          "name",
+          "kind",
+          "cron_expr",
+          "prompt_template",
+          "enabled",
+          "require_hitl"
+        ],
+        "properties": {
+          "cron_expr": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "prompt_template": {
+            "type": "string"
+          },
+          "require_hitl": {
+            "type": "boolean"
           }
         }
       },
@@ -27106,6 +29676,34 @@
           }
         }
       },
+      "RegenerateMessageRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/conversations/{id}/messages/{message_id}/regenerate`.",
+        "properties": {
+          "model_override": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProviderId"
+              }
+            ]
+          },
+          "reasoning_effort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "ReleaseArtifact": {
         "type": "object",
         "description": "Single platform binary artifact entry inside a [`SignedReleaseManifest`].",
@@ -27137,6 +29735,39 @@
           },
           "url": {
             "type": "string"
+          }
+        }
+      },
+      "RemoteSyncReceipt": {
+        "type": "object",
+        "description": "Receipt returned after pushing an encrypted backup to a remote self-hosted `fdbased` instance.",
+        "required": [
+          "remote_url",
+          "status_code",
+          "archive_size_bytes",
+          "archive_sha256",
+          "synced_at"
+        ],
+        "properties": {
+          "archive_sha256": {
+            "type": "string"
+          },
+          "archive_size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "remote_url": {
+            "type": "string"
+          },
+          "status_code": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "synced_at": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -27267,6 +29898,29 @@
               "null"
             ],
             "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "RestoreBackupReceipt": {
+        "type": "object",
+        "description": "Receipt returned after writing restored blobs and/or PG dump to a target directory.",
+        "required": [
+          "manifest",
+          "restored_blobs"
+        ],
+        "properties": {
+          "manifest": {
+            "$ref": "#/components/schemas/EncryptedBackupManifest"
+          },
+          "pg_dump_restored_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "restored_blobs": {
+            "type": "integer",
             "minimum": 0
           }
         }
@@ -27448,6 +30102,26 @@
         "properties": {
           "content_md": {
             "type": "string"
+          }
+        }
+      },
+      "SearchMessagesResponse": {
+        "type": "object",
+        "description": "Paginated full-text message search response for `GET /api/v1/chat/search`.",
+        "required": [
+          "hits",
+          "total"
+        ],
+        "properties": {
+          "hits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatMessageSearchHitDto"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -27692,6 +30366,21 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "SetupTemplatesResponse": {
+        "type": "object",
+        "description": "Response returned by `GET /api/v1/setup/templates`.",
+        "required": [
+          "templates"
+        ],
+        "properties": {
+          "templates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PresetBotTemplate"
+            }
           }
         }
       },
@@ -28165,6 +30854,29 @@
           },
           "title": {
             "type": "string"
+          }
+        }
+      },
+      "SyncBackupToRemoteRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/local/backups/sync-remote`.",
+        "required": [
+          "backup_filename",
+          "remote_url",
+          "remote_bearer_token"
+        ],
+        "properties": {
+          "backup_filename": {
+            "type": "string",
+            "description": "Safe filename of an existing encrypted backup inside `<data_dir>/backups/`."
+          },
+          "remote_bearer_token": {
+            "type": "string",
+            "description": "Bearer token for authenticating against the remote self-hosted `fdbased` instance."
+          },
+          "remote_url": {
+            "type": "string",
+            "description": "HTTPS URL of the target self-hosted `fdbased` instance backup receive endpoint."
           }
         }
       },
@@ -29512,6 +32224,23 @@
           }
         }
       },
+      "UpdateBotHarnessBindingRequest": {
+        "type": "object",
+        "description": "Request payload for setting or clearing a bot's local harness binding.",
+        "properties": {
+          "local_harness_binding": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LocalHarnessBinding",
+                "description": "Pass `Some(binding)` to bind/update local harness routing, or `None` to revert to cloud-only."
+              }
+            ]
+          }
+        }
+      },
       "UpdateBotRequest": {
         "type": "object",
         "description": "Request to partially update an existing named bot.",
@@ -29538,6 +32267,16 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "local_harness_binding": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LocalHarnessBinding"
+              }
             ]
           },
           "model": {
@@ -30427,6 +33166,22 @@
           }
         }
       },
+      "UpdatePhase": {
+        "type": "string",
+        "description": "Lifecycle phase of an in-app incremental update.",
+        "enum": [
+          "idle",
+          "checking",
+          "downloading",
+          "verifying",
+          "staged",
+          "applying",
+          "health_probing",
+          "completed",
+          "rolled_back",
+          "failed"
+        ]
+      },
       "UpdatePluginStateRequest": {
         "type": "object",
         "description": "Request to update a plugin's org-level state or space-level override.",
@@ -30452,6 +33207,75 @@
                 "$ref": "#/components/schemas/SpaceId"
               }
             ]
+          }
+        }
+      },
+      "UpdateProgressSnapshot": {
+        "type": "object",
+        "description": "Live progress snapshot exposed by `GET /api/v1/updater/progress`.",
+        "required": [
+          "phase",
+          "current_version",
+          "downloaded_bytes",
+          "progress_percent",
+          "rollback_performed",
+          "updated_at"
+        ],
+        "properties": {
+          "backup_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "current_version": {
+            "type": "string"
+          },
+          "downloaded_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "phase": {
+            "$ref": "#/components/schemas/UpdatePhase"
+          },
+          "progress_percent": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "rollback_performed": {
+            "type": "boolean"
+          },
+          "staged_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -30624,6 +33448,73 @@
             ]
           }
         }
+      },
+      "UpdateStatus": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "current",
+              "status"
+            ],
+            "properties": {
+              "current": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "up_to_date"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "current",
+              "latest",
+              "status"
+            ],
+            "properties": {
+              "current": {
+                "type": "string"
+              },
+              "latest": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "update_available"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "current",
+              "min_required",
+              "status"
+            ],
+            "properties": {
+              "current": {
+                "type": "string"
+              },
+              "min_required": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "incompatible"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Evaluation result comparing the running instance against a release manifest."
       },
       "UpdateSystemSettingsRequest": {
         "type": "object",
@@ -31163,6 +34054,123 @@
             "type": "string"
           },
           "required": {
+            "type": "boolean"
+          }
+        }
+      },
+      "VerifyManifestRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/updater/verify-manifest`.",
+        "required": [
+          "manifest_raw_b64",
+          "detached_signature_b64"
+        ],
+        "properties": {
+          "detached_signature_b64": {
+            "type": "string",
+            "description": "Detached Ed25519 signature encoded as standard base64."
+          },
+          "manifest_raw_b64": {
+            "type": "string",
+            "description": "Base64-encoded raw manifest JSON bytes (verified BEFORE parsing)."
+          },
+          "public_key_override": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional explicit Ed25519 public key (raw base64 or SPKI PEM) overriding server config."
+          },
+          "require_expires_at": {
+            "type": "boolean",
+            "description": "Whether `expires_at` must be present on the manifest."
+          }
+        }
+      },
+      "VerifyManifestResponse": {
+        "type": "object",
+        "description": "Verification result returned by `POST /api/v1/updater/verify-manifest`.",
+        "required": [
+          "verified",
+          "manifest",
+          "evaluation"
+        ],
+        "properties": {
+          "evaluation": {
+            "$ref": "#/components/schemas/UpdateStatus"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/SignedReleaseManifest"
+          },
+          "verified": {
+            "type": "boolean"
+          }
+        }
+      },
+      "VerifyOrRestoreBackupRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/local/backups/verify-or-restore`.",
+        "required": [
+          "passphrase",
+          "mode"
+        ],
+        "properties": {
+          "archive_b64": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "backup_filename": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Either a safe backup filename inside `<data_dir>/backups/` or inline base64 archive bytes."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/BackupRestoreMode",
+            "description": "Whether to only verify integrity/checksums or restore blobs + PG dump onto disk."
+          },
+          "passphrase": {
+            "type": "string",
+            "description": "Passphrase used to derive the Argon2id decryption key."
+          },
+          "restore_subdir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional target directory under `<data_dir>/restores/` (defaults to a fresh timestamped dir)."
+          }
+        }
+      },
+      "VerifyOrRestoreBackupResponse": {
+        "type": "object",
+        "description": "Response returned by `POST /api/v1/local/backups/verify-or-restore`.",
+        "required": [
+          "verified",
+          "mode",
+          "manifest"
+        ],
+        "properties": {
+          "manifest": {
+            "$ref": "#/components/schemas/EncryptedBackupManifest"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/BackupRestoreMode"
+          },
+          "restore_receipt": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RestoreBackupReceipt"
+              }
+            ]
+          },
+          "verified": {
             "type": "boolean"
           }
         }

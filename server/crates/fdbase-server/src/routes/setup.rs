@@ -366,6 +366,7 @@ pub async fn bootstrap_setup_templates(
                     avatar_emoji: Some(tpl.avatar_emoji.clone()),
                     system_prompt: Some(tpl.system_prompt.clone()),
                     harness_engine: Some(tpl.harness_engine.clone()),
+                    local_harness_binding: None,
                     model: req.model.clone(),
                     enabled: Some(true),
                 },
