@@ -23,9 +23,9 @@ DEFAULT_CONTRACT = (
     / "client_routes_openapi.json"
 )
 
-# Match string/template literals containing `/api/v1/...` (handles JS `${...}` and Rust `{...}`).
-ROUTE_LITERAL_RE = re.compile(r"/api/v1/(?:[A-Za-z0-9_./-]|(?:\$\{[^}]+\})|(?:\{[A-Za-z0-9_]+\}))+")
-PARAM_SEGMENT_RE = re.compile(r"(?:\$\{[^}]+\}|\{[A-Za-z0-9_]+\})")
+# Match string/template literals containing `/api/v1/...` (handles JS `${...}` and Rust `{...}` / `{}`).
+ROUTE_LITERAL_RE = re.compile(r"/api/v1/(?:[A-Za-z0-9_./-]|(?:\$\{[^}]+\})|(?:\{[A-Za-z0-9_]*\}))+")
+PARAM_SEGMENT_RE = re.compile(r"(?:\$\{[^}]+\}|\{[A-Za-z0-9_]*\})")
 
 
 def normalize_route(raw: str) -> str:

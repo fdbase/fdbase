@@ -9,7 +9,7 @@
  * - Local CLI Agent Harnesses detected via `nativeBridge.harnessRegistry()`
  */
 import { Clipboard, computed, type JSX, signal, Text, View } from "nsh";
-import { Button, Popover } from "nsh/base";
+import { Button } from "nsh/base";
 import { apiClient } from "../../lib/api";
 import { type MessageKey, resolvedLocale, t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
@@ -23,7 +23,7 @@ import {
 } from "../../lib/pluginCatalog";
 import { activeSpaceId, navigate, pushToast } from "../../lib/store";
 import type { HarnessAgentInfo, PluginItem, UnifiedExtensionEntry } from "../../lib/types";
-import { MOTION, ToneButton, ToneEmpty, ToneIcon, ToneInput } from "../../ui";
+import { MOTION, ToneButton, ToneEmpty, ToneIcon, ToneInput, TonePopover } from "../../ui";
 import { animateAgentLayout } from "../agent/motionPresets";
 import { PluginDetailView } from "./PluginDetailView";
 import { PluginStoreCard } from "./PluginStoreCard";
@@ -319,28 +319,25 @@ export function PluginsSettingsPane(): JSX.Element {
                   disabled={loading()}
                   style={MOTION.press}
                   onPress={() => void loadAll()}
-                  class="h-8 w-8 items-center justify-center rounded-[8px] bg-tint-field hover:bg-tint-strong active:scale-[0.96]"
+                  class="h-8 w-8 items-center justify-center rounded-sm bg-tint-field hover:bg-tint-strong active:scale-[0.96]"
                 >
                   <ToneIcon name="refresh-cw" size={15} class="tint-foreground" />
                 </Button>
 
                 {/* Registry Source Popover Button (32x32) */}
-                <Popover
+                <TonePopover
                   open={sourcePopoverOpen()}
                   placement="bottom"
                   align="end"
                   offset={6}
-                  popupStyle={MOTION.popover}
-                  popupStartingClass="opacity-0 scale-[0.97] -translate-y-1"
-                  popupEndingClass="opacity-0 scale-[0.97] -translate-y-1"
-                  popupClass="w-[280px] rounded-[14px] bg-panel border border-outline shadow-tone-m p-3 gap-2"
+                  popupClass="w-[280px] p-3 gap-2"
                   onOpenChange={({ open }) => sourcePopoverOpen.set(open)}
                   trigger={
                     <Button
                       testID="plugins-source-btn"
                       accessibilityLabel={t("settings.plugins.sourceTitle")}
                       style={MOTION.press}
-                      class="h-8 w-8 items-center justify-center rounded-[8px] bg-tint-field hover:bg-tint-strong active:scale-[0.96]"
+                      class="h-8 w-8 items-center justify-center rounded-sm bg-tint-field hover:bg-tint-strong active:scale-[0.96]"
                     >
                       <ToneIcon name="store" size={15} class="tint-foreground" />
                     </Button>
@@ -379,25 +376,22 @@ export function PluginsSettingsPane(): JSX.Element {
                       </Text>
                     </View>
                   </View>
-                </Popover>
+                </TonePopover>
 
                 {/* Add ▾ Dropdown Button */}
-                <Popover
+                <TonePopover
                   open={addPopoverOpen()}
                   placement="bottom"
                   align="end"
                   offset={6}
-                  popupStyle={MOTION.popover}
-                  popupStartingClass="opacity-0 scale-[0.97] -translate-y-1"
-                  popupEndingClass="opacity-0 scale-[0.97] -translate-y-1"
-                  popupClass="w-[248px] rounded-[14px] bg-panel border border-outline shadow-tone-m p-1.5 gap-1"
+                  popupClass="w-[248px] p-1.5 gap-1"
                   onOpenChange={({ open }) => addPopoverOpen.set(open)}
                   trigger={
                     <Button
                       testID="plugins-add-btn"
                       accessibilityLabel={t("common.add")}
                       style={MOTION.press}
-                      class="h-8 px-3 rounded-[8px] bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5 active:scale-[0.98]"
+                      class="h-8 px-3 rounded-sm bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5 active:scale-[0.98]"
                     >
                       <Text class="text-xs font-medium text-foreground">{t("common.add")}</Text>
                       <ToneIcon name="chevron-down" size={13} class="tint-ink-secondary" />
@@ -405,10 +399,53 @@ export function PluginsSettingsPane(): JSX.Element {
                   }
                 >
                   <Button
+                    testID="plugins-add-go-mcp"
+                    style={MOTION.hover}
+                    onPress={() => {
+                      addPopoverOpen.set(false);
+                      navigate("settings", { settingsSection: "mcp" });
+                    }}
+                    class="w-full flex-row items-center gap-2 rounded-sm px-2.5 py-2 hover:bg-tint-field"
+                  >
+                    <ToneIcon name="blocks" size={14} class="tint-ink-secondary" />
+                    <Text class="text-xs text-foreground truncate">
+                      {t("settings.nav.mcp")}
+                    </Text>
+                  </Button>
+                  <Button
+                    testID="plugins-add-go-skills"
+                    style={MOTION.hover}
+                    onPress={() => {
+                      addPopoverOpen.set(false);
+                      navigate("settings", { settingsSection: "skills" });
+                    }}
+                    class="w-full flex-row items-center gap-2 rounded-sm px-2.5 py-2 hover:bg-tint-field"
+                  >
+                    <ToneIcon name="sparkles" size={14} class="tint-ink-secondary" />
+                    <Text class="text-xs text-foreground truncate">
+                      {t("settings.nav.skills")}
+                    </Text>
+                  </Button>
+                  <Button
+                    testID="plugins-add-go-harness"
+                    style={MOTION.hover}
+                    onPress={() => {
+                      addPopoverOpen.set(false);
+                      navigate("settings", { settingsSection: "harness" });
+                    }}
+                    class="w-full flex-row items-center gap-2 rounded-sm px-2.5 py-2 hover:bg-tint-field"
+                  >
+                    <ToneIcon name="laptop" size={14} class="tint-ink-secondary" />
+                    <Text class="text-xs text-foreground truncate">
+                      {t("settings.nav.harness")}
+                    </Text>
+                  </Button>
+                  <View class="h-[1px] bg-border my-0.5" />
+                  <Button
                     testID="plugins-add-cli-plugin"
                     style={MOTION.hover}
                     onPress={() => void copyCliSnippet("fdbase plugin install <slug>")}
-                    class="w-full flex-row items-center gap-2 rounded-[8px] px-2.5 py-2 hover:bg-tint-field"
+                    class="w-full flex-row items-center gap-2 rounded-sm px-2.5 py-2 hover:bg-tint-field"
                   >
                     <ToneIcon name="terminal" size={14} class="tint-ink-secondary" />
                     <Text class="text-xs text-foreground truncate">
@@ -419,7 +456,7 @@ export function PluginsSettingsPane(): JSX.Element {
                     testID="plugins-add-cli-template"
                     style={MOTION.hover}
                     onPress={() => void copyCliSnippet("fdbase template apply <slug>")}
-                    class="w-full flex-row items-center gap-2 rounded-[8px] px-2.5 py-2 hover:bg-tint-field"
+                    class="w-full flex-row items-center gap-2 rounded-sm px-2.5 py-2 hover:bg-tint-field"
                   >
                     <ToneIcon name="table-2" size={14} class="tint-ink-secondary" />
                     <Text class="text-xs text-foreground truncate">
@@ -434,14 +471,14 @@ export function PluginsSettingsPane(): JSX.Element {
                       addPopoverOpen.set(false);
                       navigate("agent");
                     }}
-                    class="w-full flex-row items-center gap-2 rounded-[8px] px-2.5 py-2 hover:bg-tint-field"
+                    class="w-full flex-row items-center gap-2 rounded-sm px-2.5 py-2 hover:bg-tint-field"
                   >
-                    <ToneIcon name="laptop" size={14} class="tint-ink-secondary" />
+                    <ToneIcon name="terminal" size={14} class="tint-ink-secondary" />
                     <Text class="text-xs text-foreground truncate">
                       {t("settings.plugins.addMenu.localEngines")}
                     </Text>
                   </Button>
-                </Popover>
+                </TonePopover>
 
                 {/* Sole High-Contrast Solid Primary Button: 插件管理 / 返回市场 */}
                 <ToneButton
@@ -497,7 +534,7 @@ export function PluginsSettingsPane(): JSX.Element {
                   value={searchDraft()}
                   testID="plugins-store-search"
                   placeholder={t("settings.plugins.searchPlaceholder")}
-                  class="rounded-[10px] border border-border bg-transparent"
+                  class="rounded-md border border-border bg-transparent"
                   prefix={<ToneIcon name="search" size={14} class="tint-ink-tertiary" />}
                   suffix={
                     <If when={searchDraft().length > 0}>
@@ -518,6 +555,34 @@ export function PluginsSettingsPane(): JSX.Element {
                   onCommittedChange={(val) => searchQuery.set(val)}
                 />
               </View>
+            </View>
+
+            {/* Direct Configuration Links to MCP / Skills / Harness Settings */}
+            <View
+              testID="plugins-quick-settings-links"
+              class="flex-row items-center gap-2 flex-wrap"
+            >
+              <ToneButton
+                variant="secondary"
+                size="sm"
+                testID="plugins-link-mcp"
+                label={t("settings.nav.mcp")}
+                onPress={() => navigate("settings", { settingsSection: "mcp" })}
+              />
+              <ToneButton
+                variant="secondary"
+                size="sm"
+                testID="plugins-link-skills"
+                label={t("settings.nav.skills")}
+                onPress={() => navigate("settings", { settingsSection: "skills" })}
+              />
+              <ToneButton
+                variant="secondary"
+                size="sm"
+                testID="plugins-link-harness"
+                label={t("settings.nav.harness")}
+                onPress={() => navigate("settings", { settingsSection: "harness" })}
+              />
             </View>
 
             {/* Unified Grouped Marketplace List (preserves business groups across tabs, search & manage mode) */}

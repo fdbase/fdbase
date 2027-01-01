@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -748,6 +749,18 @@ async fn build_untracked_file_diff(
     ))
 }
 
+/// Per-repository async lock serializing `git worktree add/prune` mutations on `.git/worktrees/*`.
+fn repo_worktree_lock(repo_root: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: OnceLock<StdMutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
+        OnceLock::new();
+    let map = LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .entry(repo_root.to_path_buf())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
 /// Concurrent Git Worktree Threads manager.
 #[derive(Debug, Clone, Default)]
 pub struct WorktreeManager;
@@ -766,6 +779,8 @@ impl WorktreeManager {
         validate_git_ref(effective_base)?;
 
         let toplevel = resolve_validated_repo_root(repo_root, allowed_roots).await?;
+        let repo_lock = repo_worktree_lock(&toplevel);
+        let _repo_guard = repo_lock.lock().await;
         ensure_worktrees_excluded(&toplevel).await?;
 
         let worktrees_dir = toplevel.join(WORKTREES_DIR_NAME);

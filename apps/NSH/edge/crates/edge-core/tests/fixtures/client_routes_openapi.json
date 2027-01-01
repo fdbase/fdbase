@@ -166,6 +166,19 @@
         "summary": "Transitional replay of spooled headless local harness run events",
         "deprecated": true
       }
+    },
+    "/api/v1/spaces/{space_id}/memory": {
+      "get": {
+        "operationId": "listSpaceMemory",
+        "summary": "List Space MemoryHub entries for built-in ZeroClaw recall"
+      }
+    },
+    "/api/v1/mcp/memory": {
+      "post": {
+        "operationId": "connectMemoryHubMcp",
+        "summary": "Transitional Space MemoryHub MCP bridge endpoint injected into local harnesses",
+        "deprecated": true
+      }
     }
   }
 }

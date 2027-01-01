@@ -27,15 +27,26 @@ import type {
   CanvasSourcesResponse,
   ChatMessage,
   ChatStreamEvent,
+  CloneProviderRequest,
   ConversationItem,
   CreateBotRequest,
   CreateBotTeamTaskRequest,
   CreateBotThreadRequest,
   CreateBotTriggerRequest,
+  CreateMcpServerRequest,
+  CreateProviderRequest,
+  CreateSkillRequest,
   CreateWorkspaceNodeRequest,
+  FetchProviderModelsRequest,
+  FetchProviderModelsResponse,
   GatewayModelItem,
   GatewayModelsResponse,
+  InvokeMcpToolRequest,
   KbNode,
+  McpDiscoveredTool,
+  McpServerSummary,
+  McpSyncResponse,
+  McpToolCallResponse,
   MemoryAuthorKind,
   MemoryConflictBody,
   MemoryEntry,
@@ -43,14 +54,20 @@ import type {
   MemoryVersionView,
   PluginItem,
   PostBotThreadMessageResponse,
+  ProviderSummary,
+  ProviderTestResponse,
   ReasoningEffortLevel,
   RecordMarkdownProjection,
+  RegenerateMessageRequest,
   ReorderWorkspaceNodeItem,
   RunBotTriggerRequest,
   RunBotTriggerResponse,
   SearchHit,
+  SkillScanReport,
+  SkillSummary,
   SpaceItem,
   SystemEvent,
+  SystemSettingsView,
   TableAggregateRequest,
   TableAggregateResponse,
   TableField,
@@ -59,11 +76,17 @@ import type {
   TableRecord,
   TableSavedView,
   TableSchema,
+  TestProviderRequest,
   UnifiedExtensionCatalogResponse,
   UnifiedExtensionEntry,
   UpdateBotRequest,
   UpdateBotTriggerRequest,
+  UpdateMcpServerRequest,
+  UpdateProviderRequest,
+  UpdateSkillRequest,
+  UpdateSystemSettingsRequest,
   UpdateWorkspaceNodeRequest,
+  UsageSummary,
   WorkspaceNode,
 } from "./types";
 
@@ -1553,12 +1576,98 @@ export const apiClient = {
       body: JSON.stringify(payload),
       signal,
     });
+    if (res.status === 401) {
+      clientConfig.onUnauthorized?.();
+      throw new ApiError(401, t("common.sessionExpired"), "UNAUTHORIZED");
+    }
     if (!res.ok) {
-      throw new ApiError(res.status, `Stream failed (HTTP ${res.status})`);
+      let msg = `Stream failed (HTTP ${res.status})`;
+      let code: string | undefined;
+      let errData: Record<string, unknown> = {};
+      try {
+        const errJson = (await res.json()) as Record<string, unknown>;
+        errData = errJson;
+        if (typeof errJson.message === "string") msg = errJson.message;
+        else if (typeof errJson.error === "string") msg = errJson.error;
+        if (typeof errJson.code === "string") code = errJson.code;
+      } catch {
+        // keep status text
+      }
+      const retryAfterHeader = res.headers.get("retry-after");
+      if (retryAfterHeader) {
+        const parsedRetry = Number(retryAfterHeader);
+        if (Number.isFinite(parsedRetry) && parsedRetry > 0) {
+          errData = { ...errData, retry_after_secs: parsedRetry };
+        }
+      }
+      throw new ApiError(res.status, msg, code, errData);
     }
     await consumeSse(
       res,
       (eventType, data) => {
+        try {
+          const parsed = JSON.parse(data) as Record<string, unknown>;
+          onEvent({ type: (parsed.type as string) ?? eventType, ...parsed } as ChatStreamEvent);
+        } catch {
+          // ignore malformed keepalive frame
+        }
+      },
+      signal,
+    );
+  },
+
+  /** Regenerates the latest assistant reply or edits-and-resends a user prompt over SSE. */
+  async regenerateChatMessage(
+    conversationId: string,
+    req: RegenerateMessageRequest = {},
+    onEvent?: (ev: ChatStreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const origin = getApiOrigin();
+    const token = clientConfig.getToken();
+    const res = await fetch(
+      `${origin}/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/regenerate`,
+      {
+        method: "POST",
+        headers: {
+          Accept: "text/event-stream",
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(req),
+        signal,
+      },
+    );
+    if (res.status === 401) {
+      clientConfig.onUnauthorized?.();
+      throw new ApiError(401, t("common.sessionExpired"), "UNAUTHORIZED");
+    }
+    if (!res.ok) {
+      let msg = `Regenerate failed (HTTP ${res.status})`;
+      let code: string | undefined;
+      let errData: Record<string, unknown> = {};
+      try {
+        const errJson = (await res.json()) as Record<string, unknown>;
+        errData = errJson;
+        if (typeof errJson.message === "string") msg = errJson.message;
+        else if (typeof errJson.error === "string") msg = errJson.error;
+        if (typeof errJson.code === "string") code = errJson.code;
+      } catch {
+        // keep status text
+      }
+      const retryAfterHeader = res.headers.get("retry-after");
+      if (retryAfterHeader) {
+        const parsedRetry = Number(retryAfterHeader);
+        if (Number.isFinite(parsedRetry) && parsedRetry > 0) {
+          errData = { ...errData, retry_after_secs: parsedRetry };
+        }
+      }
+      throw new ApiError(res.status, msg, code, errData);
+    }
+    await consumeSse(
+      res,
+      (eventType, data) => {
+        if (!onEvent) return;
         try {
           const parsed = JSON.parse(data) as Record<string, unknown>;
           onEvent({ type: (parsed.type as string) ?? eventType, ...parsed } as ChatStreamEvent);
@@ -1810,6 +1919,187 @@ export const apiClient = {
       `/api/v1/tables/${encodeURIComponent(tableId)}/aggregate`,
       body,
     ),
+
+  /* ── ZCode Gateway Providers, Models, Usage & System Settings ─────── */
+  listProviders: (signal?: AbortSignal) =>
+    request<ProviderSummary[]>("GET", "/api/v1/providers", undefined, { signal }),
+
+  createProvider: (body: CreateProviderRequest) =>
+    request<ProviderSummary>("POST", "/api/v1/providers", body),
+
+  updateProvider: (providerId: string, body: UpdateProviderRequest) =>
+    request<ProviderSummary>(
+      "PATCH",
+      `/api/v1/providers/${encodeURIComponent(providerId)}`,
+      body,
+    ),
+
+  deleteProvider: (providerId: string) =>
+    request<void>("DELETE", `/api/v1/providers/${encodeURIComponent(providerId)}`),
+
+  cloneProvider: (providerId: string, body?: CloneProviderRequest) =>
+    request<ProviderSummary>(
+      "POST",
+      `/api/v1/gateway/providers/${encodeURIComponent(providerId)}/clone`,
+      body ?? {},
+    ),
+
+  testProvider: (providerId: string, body?: TestProviderRequest) =>
+    request<ProviderTestResponse>(
+      "POST",
+      `/api/v1/providers/${encodeURIComponent(providerId)}/test`,
+      body ?? {},
+    ),
+
+  /**
+   * Fetches upstream models either for a saved provider ID
+   * (`POST /api/v1/gateway/providers/{id}/models/fetch`) or for an unsaved draft config
+   * (`POST /api/v1/gateway/providers/fetch-models`).
+   */
+  fetchProviderModels: (
+    providerIdOrDraft: string | FetchProviderModelsRequest,
+    signal?: AbortSignal,
+  ) =>
+    typeof providerIdOrDraft === "string"
+      ? request<FetchProviderModelsResponse>(
+          "POST",
+          `/api/v1/gateway/providers/${encodeURIComponent(providerIdOrDraft)}/models/fetch`,
+          undefined,
+          { signal },
+        )
+      : request<FetchProviderModelsResponse>(
+          "POST",
+          "/api/v1/gateway/providers/fetch-models",
+          providerIdOrDraft,
+          { signal },
+        ),
+
+  fetchDraftProviderModels: (body: FetchProviderModelsRequest, signal?: AbortSignal) =>
+    request<FetchProviderModelsResponse>(
+      "POST",
+      "/api/v1/gateway/providers/fetch-models",
+      body,
+      { signal },
+    ),
+
+  getUsageSummary: async (days?: number, signal?: AbortSignal): Promise<UsageSummary> => {
+    const qs = days !== undefined ? `?days=${encodeURIComponent(String(days))}` : "";
+    const raw = await request<Partial<UsageSummary>>("GET", `/api/v1/usage${qs}`, undefined, {
+      signal,
+    });
+    return {
+      total_requests: Number(raw.total_requests ?? 0),
+      prompt_tokens: Number(raw.prompt_tokens ?? 0),
+      completion_tokens: Number(raw.completion_tokens ?? 0),
+      by_model: Array.isArray(raw.by_model) ? raw.by_model : [],
+      by_day: Array.isArray(raw.by_day) ? raw.by_day : [],
+      by_provider: Array.isArray(raw.by_provider) ? raw.by_provider : [],
+    };
+  },
+
+  getSystemSettings: async (signal?: AbortSignal): Promise<SystemSettingsView> => {
+    const raw = await request<SystemSettingsView>("GET", "/api/v1/settings", undefined, { signal });
+    return {
+      ...raw,
+      model_roles: raw.model_roles ?? {},
+    };
+  },
+
+  updateSystemSettings: async (body: UpdateSystemSettingsRequest): Promise<SystemSettingsView> => {
+    const raw = await request<SystemSettingsView>("PATCH", "/api/v1/settings", body);
+    return {
+      ...raw,
+      model_roles: raw.model_roles ?? {},
+    };
+  },
+
+  /* ── PG17 Outbound MCP Servers (`/api/v1/mcp/servers`) ────────────── */
+  listMcpServers: (spaceId?: string, signal?: AbortSignal) => {
+    const qs = spaceId ? `?space_id=${encodeURIComponent(spaceId)}` : "";
+    return request<McpServerSummary[]>("GET", `/api/v1/mcp/servers${qs}`, undefined, { signal });
+  },
+
+  createMcpServer: (body: CreateMcpServerRequest) =>
+    request<McpServerSummary>("POST", "/api/v1/mcp/servers", body),
+
+  updateMcpServer: (serverId: string, body: UpdateMcpServerRequest) =>
+    request<McpServerSummary>(
+      "PATCH",
+      `/api/v1/mcp/servers/${encodeURIComponent(serverId)}`,
+      body,
+    ),
+
+  deleteMcpServer: (serverId: string) =>
+    request<void>("DELETE", `/api/v1/mcp/servers/${encodeURIComponent(serverId)}`),
+
+  syncMcpServer: (serverId: string) =>
+    request<McpSyncResponse>(
+      "POST",
+      `/api/v1/mcp/servers/${encodeURIComponent(serverId)}/sync`,
+    ),
+
+  /** Tests connectivity and refreshes discovered tools via `POST /api/v1/mcp/servers/{id}/sync`. */
+  testMcpServer: (serverId: string) =>
+    request<McpSyncResponse>(
+      "POST",
+      `/api/v1/mcp/servers/${encodeURIComponent(serverId)}/sync`,
+    ),
+
+  /** Returns discovered tools for an MCP server (syncing live when `refresh: true`). */
+  listMcpServerTools: async (
+    serverId: string,
+    opts?: { refresh?: boolean; spaceId?: string; signal?: AbortSignal },
+  ): Promise<McpDiscoveredTool[]> => {
+    if (opts?.refresh) {
+      const synced = await request<McpSyncResponse>(
+        "POST",
+        `/api/v1/mcp/servers/${encodeURIComponent(serverId)}/sync`,
+        undefined,
+        { signal: opts.signal },
+      );
+      return Array.isArray(synced.server?.discovered_tools) ? synced.server.discovered_tools : [];
+    }
+    const qs = opts?.spaceId ? `?space_id=${encodeURIComponent(opts.spaceId)}` : "";
+    const servers = await request<McpServerSummary[]>("GET", `/api/v1/mcp/servers${qs}`, undefined, {
+      signal: opts?.signal,
+    });
+    const matched = servers.find((s) => s.id === serverId);
+    if (matched) {
+      return Array.isArray(matched.discovered_tools) ? matched.discovered_tools : [];
+    }
+    const synced = await request<McpSyncResponse>(
+      "POST",
+      `/api/v1/mcp/servers/${encodeURIComponent(serverId)}/sync`,
+      undefined,
+      { signal: opts?.signal },
+    );
+    return Array.isArray(synced.server?.discovered_tools) ? synced.server.discovered_tools : [];
+  },
+
+  invokeMcpTool: (serverId: string, body: InvokeMcpToolRequest) =>
+    request<McpToolCallResponse>(
+      "POST",
+      `/api/v1/mcp/servers/${encodeURIComponent(serverId)}/invoke`,
+      body,
+    ),
+
+  /* ── PG17 Space SKILL.md Management (`/api/v1/skills`) ────────────── */
+  listSkills: (spaceId?: string, signal?: AbortSignal) => {
+    const qs = spaceId ? `?space_id=${encodeURIComponent(spaceId)}` : "";
+    return request<SkillSummary[]>("GET", `/api/v1/skills${qs}`, undefined, { signal });
+  },
+
+  createSkill: (body: CreateSkillRequest) =>
+    request<SkillSummary>("POST", "/api/v1/skills", body),
+
+  updateSkill: (skillId: string, body: UpdateSkillRequest) =>
+    request<SkillSummary>("PATCH", `/api/v1/skills/${encodeURIComponent(skillId)}`, body),
+
+  deleteSkill: (skillId: string) =>
+    request<void>("DELETE", `/api/v1/skills/${encodeURIComponent(skillId)}`),
+
+  scanSkill: (contentMd: string) =>
+    request<SkillScanReport>("POST", "/api/v1/skills/scan", { content_md: contentMd }),
 
   /* ── ZCode Gateway Models Catalog ─────────────────────────────────── */
   listGatewayModels: async (signal?: AbortSignal): Promise<GatewayModelsResponse> => {

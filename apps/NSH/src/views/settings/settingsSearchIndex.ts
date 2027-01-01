@@ -1,0 +1,487 @@
+/**
+ * Global fuzzy search index & 2-second highlight anchor for SettingsView (ZC-27).
+ * Matches localized titles, section names, bilingual synonyms, and field labels across
+ * all three settings scopes (`instance`, `edge`, `app`).
+ */
+import { signal } from "nsh";
+import { type MessageKey, t } from "../../lib/i18n";
+import type { SettingsSection } from "../../lib/types";
+
+export type SettingsScopeId = "instance" | "edge" | "app";
+
+export interface SettingsSearchEntry {
+  id: string;
+  section: SettingsSection;
+  scope: SettingsScopeId;
+  titleKey: MessageKey;
+  sectionLabelKey: MessageKey;
+  anchor?: string;
+  keywords: readonly string[];
+}
+
+export interface SettingsSearchResult {
+  entry: SettingsSearchEntry;
+  title: string;
+  sectionLabel: string;
+  score: number;
+}
+
+export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
+  {
+    id: "providers-main",
+    section: "providers",
+    scope: "instance",
+    titleKey: "settings.providers.title",
+    sectionLabelKey: "settings.nav.providers",
+    anchor: "providers-list",
+    keywords: [
+      "provider",
+      "providers",
+      "model",
+      "models",
+      "llm",
+      "openai",
+      "responses",
+      "anthropic",
+      "claude",
+      "gemini",
+      "deepseek",
+      "ollama",
+      "openrouter",
+      "api key",
+      "base url",
+      "ttft",
+      "clone",
+      "override",
+      "供应商",
+      "模型",
+      "密钥",
+      "测速",
+      "覆写",
+      "克隆",
+      "导入",
+      "模板",
+    ],
+  },
+  {
+    id: "providers-roles",
+    section: "providers",
+    scope: "instance",
+    titleKey: "settings.modelRoles.title",
+    sectionLabelKey: "settings.nav.providers",
+    anchor: "model-roles",
+    keywords: [
+      "role",
+      "roles",
+      "default model",
+      "title",
+      "compact",
+      "subagent",
+      "角色",
+      "分派",
+      "压缩",
+      "子代理",
+      "标题",
+    ],
+  },
+  {
+    id: "providers-import",
+    section: "providers",
+    scope: "instance",
+    titleKey: "settings.import.title",
+    sectionLabelKey: "settings.nav.providers",
+    anchor: "providers-import",
+    keywords: [
+      "import",
+      "dry run",
+      "template",
+      "ollama",
+      "lm studio",
+      "env",
+      "导入",
+      "扫描",
+      "零密钥",
+      "跨实例",
+    ],
+  },
+  {
+    id: "mcp-servers",
+    section: "mcp",
+    scope: "instance",
+    titleKey: "settings.mcp.title",
+    sectionLabelKey: "settings.nav.mcp",
+    anchor: "mcp-list",
+    keywords: [
+      "mcp",
+      "stdio",
+      "http",
+      "sse",
+      "tool",
+      "tools",
+      "circuit",
+      "schema",
+      "工具",
+      "熔断",
+      "同步",
+      "裁剪",
+    ],
+  },
+  {
+    id: "skills-main",
+    section: "skills",
+    scope: "instance",
+    titleKey: "settings.skills.title",
+    sectionLabelKey: "settings.nav.skills",
+    anchor: "skills-list",
+    keywords: [
+      "skill",
+      "skills",
+      "skill.md",
+      "scan",
+      "security",
+      "trigger",
+      "技能",
+      "触发词",
+      "安全扫描",
+    ],
+  },
+  {
+    id: "usage-stats",
+    section: "usage",
+    scope: "instance",
+    titleKey: "settings.usage.title",
+    sectionLabelKey: "settings.nav.usage",
+    anchor: "usage-summary",
+    keywords: [
+      "usage",
+      "token",
+      "tokens",
+      "quota",
+      "limit",
+      "cost",
+      "stats",
+      "用量",
+      "额度",
+      "配额",
+      "统计",
+      "按日",
+    ],
+  },
+  {
+    id: "usage-fallback",
+    section: "usage",
+    scope: "instance",
+    titleKey: "settings.fallback.title",
+    sectionLabelKey: "settings.nav.usage",
+    anchor: "fallback-chain",
+    keywords: [
+      "fallback",
+      "cooldown",
+      "failover",
+      "health",
+      "priority",
+      "容灾",
+      "切换链",
+      "冷却",
+      "备用",
+    ],
+  },
+  {
+    id: "servers-main",
+    section: "servers",
+    scope: "instance",
+    titleKey: "settings.servers.title",
+    sectionLabelKey: "settings.nav.servers",
+    anchor: "servers-list",
+    keywords: [
+      "server",
+      "servers",
+      "pg17",
+      "postgres",
+      "local",
+      "lan",
+      "oidc",
+      "pair",
+      "spki",
+      "tls",
+      "cert",
+      "服务器",
+      "多实例",
+      "便携",
+      "局域网",
+      "证书",
+      "配对码",
+    ],
+  },
+  {
+    id: "servers-network-proxy",
+    section: "servers",
+    scope: "instance",
+    titleKey: "settings.network.title",
+    sectionLabelKey: "settings.nav.servers",
+    anchor: "network-proxy",
+    keywords: [
+      "proxy",
+      "http_proxy",
+      "https_proxy",
+      "no_proxy",
+      "ca",
+      "pem",
+      "certificate",
+      "network",
+      "代理",
+      "自签",
+      "企业证书",
+      "网络",
+    ],
+  },
+  {
+    id: "plugins-main",
+    section: "plugins",
+    scope: "instance",
+    titleKey: "settings.plugins.title",
+    sectionLabelKey: "settings.nav.plugins",
+    anchor: "plugins-store",
+    keywords: [
+      "plugin",
+      "plugins",
+      "extension",
+      "marketplace",
+      "template",
+      "插件",
+      "扩展",
+      "商店",
+      "市场",
+    ],
+  },
+  {
+    id: "harness-main",
+    section: "harness",
+    scope: "edge",
+    titleKey: "settings.harness.title",
+    sectionLabelKey: "settings.nav.harness",
+    anchor: "harness-list",
+    keywords: [
+      "harness",
+      "zeroclaw",
+      "claude",
+      "codex",
+      "pi",
+      "acp",
+      "cli",
+      "byok",
+      "semver",
+      "memory",
+      "own memory",
+      "runtime",
+      "引擎",
+      "本地",
+      "诊断",
+      "记忆隔离",
+      "生效环境",
+    ],
+  },
+  {
+    id: "trust-main",
+    section: "trust",
+    scope: "edge",
+    titleKey: "settings.trust.title",
+    sectionLabelKey: "settings.nav.trust",
+    anchor: "trust-folders",
+    keywords: [
+      "trust",
+      "folder",
+      "workspace",
+      "permission",
+      "plan",
+      "ask",
+      "guarded",
+      "auto",
+      "whitelist",
+      "allowlist",
+      "sandbox",
+      "信任",
+      "目录",
+      "权限",
+      "白名单",
+      "沙箱",
+    ],
+  },
+  {
+    id: "compute-main",
+    section: "compute",
+    scope: "edge",
+    titleKey: "settings.compute.title",
+    sectionLabelKey: "settings.nav.compute",
+    anchor: "compute-node",
+    keywords: [
+      "compute",
+      "node",
+      "ssh",
+      "gpu",
+      "proxy",
+      "算力",
+      "节点",
+      "主机",
+      "代理",
+    ],
+  },
+  {
+    id: "audio-main",
+    section: "audio",
+    scope: "edge",
+    titleKey: "settings.audio.title",
+    sectionLabelKey: "settings.nav.audio",
+    anchor: "audio-capture",
+    keywords: [
+      "audio",
+      "mic",
+      "meeting",
+      "record",
+      "watch",
+      "tencent",
+      "voiceprint",
+      "录音",
+      "会议",
+      "麦克风",
+      "监听目录",
+      "腾讯会议",
+    ],
+  },
+  {
+    id: "appearance-main",
+    section: "appearance",
+    scope: "app",
+    titleKey: "settings.nav.appearance",
+    sectionLabelKey: "settings.nav.appearance",
+    anchor: "appearance-theme",
+    keywords: [
+      "appearance",
+      "theme",
+      "dark",
+      "light",
+      "language",
+      "locale",
+      "font",
+      "typography",
+      "size",
+      "weight",
+      "外观",
+      "深色",
+      "浅色",
+      "语言",
+      "字体",
+      "字号",
+      "字重",
+      "排版",
+    ],
+  },
+  {
+    id: "diagnostics-main",
+    section: "diagnostics",
+    scope: "app",
+    titleKey: "settings.diag.title",
+    sectionLabelKey: "settings.nav.diagnostics",
+    anchor: "diagnostics-prefs",
+    keywords: [
+      "diagnostics",
+      "offline",
+      "airgap",
+      "telemetry",
+      "crash",
+      "installid",
+      "snapshot",
+      "version",
+      "诊断",
+      "气隙",
+      "离线",
+      "遥测",
+      "崩溃",
+      "快照",
+      "版本",
+    ],
+  },
+];
+
+function isSubsequence(needle: string, haystack: string): boolean {
+  let ni = 0;
+  for (let hi = 0; hi < haystack.length && ni < needle.length; hi += 1) {
+    if (haystack[hi] === needle[ni]) ni += 1;
+  }
+  return ni === needle.length;
+}
+
+/** Searches settings entries using bilingual title/keyword substring & fuzzy scoring. */
+export function searchSettings(rawQuery: string): SettingsSearchResult[] {
+  const query = rawQuery.trim().toLowerCase();
+  if (!query) return [];
+  const tokens = query.split(/\s+/).filter(Boolean);
+
+  const results: SettingsSearchResult[] = [];
+  for (const entry of SETTINGS_SEARCH_INDEX) {
+    const title = t(entry.titleKey);
+    const sectionLabel = t(entry.sectionLabelKey);
+    const titleLower = title.toLowerCase();
+    const sectionLower = sectionLabel.toLowerCase();
+    const keywordList = entry.keywords.map((k) => k.toLowerCase());
+
+    let totalScore = 0;
+    let allTokensMatched = true;
+
+    for (const tok of tokens) {
+      let tokenBest = 0;
+      if (titleLower === tok) tokenBest = Math.max(tokenBest, 120);
+      else if (titleLower.startsWith(tok)) tokenBest = Math.max(tokenBest, 100);
+      else if (titleLower.includes(tok)) tokenBest = Math.max(tokenBest, 85);
+
+      if (sectionLower === tok) tokenBest = Math.max(tokenBest, 95);
+      else if (sectionLower.includes(tok)) tokenBest = Math.max(tokenBest, 75);
+
+      for (const kw of keywordList) {
+        if (kw === tok) tokenBest = Math.max(tokenBest, 90);
+        else if (kw.startsWith(tok)) tokenBest = Math.max(tokenBest, 72);
+        else if (kw.includes(tok)) tokenBest = Math.max(tokenBest, 60);
+        else if (tok.length >= 2 && isSubsequence(tok, kw)) {
+          tokenBest = Math.max(tokenBest, 32);
+        }
+      }
+
+      if (tokenBest === 0 && tok.length >= 2 && isSubsequence(tok, titleLower)) {
+        tokenBest = 28;
+      }
+
+      if (tokenBest === 0) {
+        allTokensMatched = false;
+        break;
+      }
+      totalScore += tokenBest;
+    }
+
+    if (allTokensMatched && totalScore > 0) {
+      results.push({ entry, title, sectionLabel, score: totalScore });
+    }
+  }
+
+  return results.sort((a, b) => b.score - a.score);
+}
+
+/** Reactive anchor highlighted for 2 seconds after jumping from settings search (`ZC-27`). */
+export const settingsHighlightAnchor = signal<string | null>(null);
+let highlightTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function triggerSettingsHighlight(anchor?: string | null): void {
+  if (highlightTimer) {
+    clearTimeout(highlightTimer);
+    highlightTimer = null;
+  }
+  const clean = anchor?.trim() || null;
+  settingsHighlightAnchor.set(clean);
+  if (clean) {
+    highlightTimer = setTimeout(() => {
+      if (settingsHighlightAnchor() === clean) {
+        settingsHighlightAnchor.set(null);
+      }
+      highlightTimer = null;
+    }, 2000);
+  }
+}

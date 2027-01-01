@@ -1,8 +1,12 @@
 /**
  * ServersSettingsPane — Clean Codync grouped rows for Local PG17 supervisor,
- * saved server profiles, LAN discovery, TLS cert inspection, Pair Code & OIDC login.
+ * saved server profiles (with enterprise policy lock badges), LAN discovery,
+ * TLS cert inspection, Pair Code & OIDC login, and collapsible Trusted Network
+ * Proxy / Custom CA configuration (`ZC-23`).
  */
 import { type JSX, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import { FileDialog } from "nsh/desktop";
 import { apiClient } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
@@ -16,8 +20,9 @@ import {
   switchServer,
 } from "../../lib/store";
 import type { CertInfo, LanService, ServerProbeResult, ServerProfile } from "../../lib/types";
-import { ToneBadge, ToneButton, ToneDialog, ToneInput } from "../../ui";
+import { ToneBadge, ToneButton, ToneDialog, ToneIcon, ToneInput, ToneSwitch } from "../../ui";
 import { animateAgentLayout, G2 } from "../agent/motionPresets";
+import { settingsHighlightAnchor } from "./settingsSearchIndex";
 
 export function ServersSettingsPane(): JSX.Element {
   const busyLocal = signal(false);
@@ -38,6 +43,67 @@ export function ServersSettingsPane(): JSX.Element {
   const oidcSlug = signal("default");
   const savingServer = signal(false);
   const redeemingPair = signal(false);
+
+  // Collapsible Trusted Network Proxy & Custom CA (`ZC-23`)
+  const proxySectionOpen = signal(false);
+  const proxyEnabled = signal(false);
+  const httpProxy = signal("");
+  const httpsProxy = signal("");
+  const noProxy = signal("");
+  const customCaPath = signal("");
+  const proxyEpoch = signal<number | null>(null);
+  const savingProxy = signal(false);
+
+  const loadProxyConfig = async () => {
+    try {
+      const state = await nativeBridge.networkProxyGet();
+      proxyEnabled.set(Boolean(state.config.enabled));
+      httpProxy.set(state.config.httpProxy ?? "");
+      httpsProxy.set(state.config.httpsProxy ?? "");
+      noProxy.set(state.config.noProxy ?? "");
+      customCaPath.set(state.config.customCaPath ?? "");
+      proxyEpoch.set(state.configEpoch);
+      if (state.config.enabled || state.config.customCaPath) {
+        proxySectionOpen.set(true);
+      }
+    } catch {
+      // ignore if native bridge unavailable in minimal test harness
+    }
+  };
+
+  void loadProxyConfig();
+
+  const handlePickCaFile = async () => {
+    try {
+      const picked = await FileDialog.openFile();
+      if (picked) customCaPath.set(picked);
+    } catch {
+      // ignore cancelled file dialog
+    }
+  };
+
+  const handleSaveProxy = async () => {
+    savingProxy.set(true);
+    try {
+      const state = await nativeBridge.networkProxySet({
+        enabled: proxyEnabled(),
+        httpProxy: httpProxy().trim() || null,
+        httpsProxy: httpsProxy().trim() || null,
+        noProxy: noProxy().trim() || null,
+        customCaPath: customCaPath().trim() || null,
+      });
+      proxyEpoch.set(state.configEpoch);
+      pushToast({ title: t("settings.network.savedToast"), severity: "success" });
+    } catch (err) {
+      pushToast({
+        title: t("settings.network.saveFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
+    } finally {
+      savingProxy.set(false);
+    }
+  };
 
   const refreshLocalStatus = async () => {
     const status = await nativeBridge.localServerStatus();
@@ -230,6 +296,9 @@ export function ServersSettingsPane(): JSX.Element {
     return { label: t("settings.servers.phase.stopped"), tone: "neutral" as const };
   };
 
+  const hasPolicyLock = (srv: ServerProfile): boolean =>
+    srv.allowLocalCli === false || srv.allowLocalLlm === false || srv.allowComputeNode === false;
+
   return (
     <View class="gap-5">
       <Text class="text-2xl font-semibold text-foreground">{t("settings.servers.title")}</Text>
@@ -332,13 +401,16 @@ export function ServersSettingsPane(): JSX.Element {
                   class={`min-h-[52px] px-4 py-3 flex-row items-center justify-between gap-3 ${idx() < servers().length - 1 ? "border-b border-border" : ""}`}
                 >
                   <View class="flex-1 min-w-0 gap-0.5">
-                    <View class="flex-row items-center gap-2">
+                    <View class="flex-row items-center gap-2 flex-wrap">
                       <Text class="text-sm font-medium text-foreground">{srv().name}</Text>
                       <If when={isCurrent()}>
                         <ToneBadge label={t("settings.servers.current")} tone="accent" />
                       </If>
                       <If when={Boolean(srv().pinnedSpkiSha256)}>
                         <ToneBadge label="SPKI" tone="success" />
+                      </If>
+                      <If when={hasPolicyLock(srv())}>
+                        <ToneBadge label={t("settings.scope.edgePolicyLocked")} tone="warning" />
                       </If>
                     </View>
                     <Text class="text-xs font-mono text-ink-tertiary truncate">
@@ -480,6 +552,7 @@ export function ServersSettingsPane(): JSX.Element {
               label={t("settings.servers.tokenLabel")}
               value={serverToken()}
               masked={true}
+              revealToggle={true}
               placeholder="fdb_..."
               class="flex-1"
               onChange={(v) => serverToken.set(v)}
@@ -536,6 +609,109 @@ export function ServersSettingsPane(): JSX.Element {
           </View>
         </View>
       </If>
+
+      {/* Collapsible Trusted Network Proxy & Custom CA (`ZC-23`) */}
+      <View
+        style={G2}
+        testID="servers-network-proxy-card"
+        class={`rounded-[16px] bg-surface overflow-hidden ${settingsHighlightAnchor() === "network-proxy" ? "outline-2 outline-ring" : ""}`}
+      >
+        <Button
+          testID="servers-network-proxy-toggle"
+          accessibilityLabel={t("settings.network.title")}
+          onPress={() => {
+            animateAgentLayout(160);
+            proxySectionOpen.update((v) => !v);
+          }}
+          class="min-h-[50px] px-4 py-3 flex-row items-center justify-between gap-3 hover:bg-tint-field"
+        >
+          <View class="flex-row items-center gap-2 min-w-0">
+            <ToneIcon
+              name={proxySectionOpen() || settingsHighlightAnchor() === "network-proxy" ? "chevron-down" : "chevron-right"}
+              size={14}
+              class="tint-ink-tertiary"
+            />
+            <Text class="text-sm font-medium text-foreground">{t("settings.network.title")}</Text>
+            <If when={proxyEnabled()}>
+              <ToneBadge label={t("settings.runtime.proxyActive")} tone="success" />
+            </If>
+          </View>
+          <If when={proxyEpoch() !== null}>
+            <Text class="text-xs text-ink-tertiary tabular-nums">
+              {t("settings.runtime.configEpoch", { epoch: String(proxyEpoch()) })}
+            </Text>
+          </If>
+        </Button>
+
+        <If when={proxySectionOpen() || settingsHighlightAnchor() === "network-proxy"}>
+          <View class="px-4 pb-4 pt-2 border-t border-border gap-3">
+            <View class="flex-row items-center justify-between gap-3">
+              <Text class="text-sm text-foreground">{t("settings.network.enableProxy")}</Text>
+              <ToneSwitch
+                size="sm"
+                checked={proxyEnabled()}
+                accessibilityLabel={t("settings.network.enableProxy")}
+                testID="servers-proxy-enable-switch"
+                onChange={(checked) => proxyEnabled.set(checked)}
+              />
+            </View>
+            <View class="flex-row gap-2.5">
+              <ToneInput
+                label={t("settings.network.httpProxyLabel")}
+                value={httpProxy()}
+                placeholder="http://127.0.0.1:7890"
+                class="flex-1"
+                testID="servers-http-proxy-input"
+                onChange={(v) => httpProxy.set(v)}
+              />
+              <ToneInput
+                label={t("settings.network.httpsProxyLabel")}
+                value={httpsProxy()}
+                placeholder="http://127.0.0.1:7890"
+                class="flex-1"
+                testID="servers-https-proxy-input"
+                onChange={(v) => httpsProxy.set(v)}
+              />
+            </View>
+            <ToneInput
+              label={t("settings.network.noProxyLabel")}
+              value={noProxy()}
+              placeholder={t("settings.network.noProxyPlaceholder")}
+              testID="servers-no-proxy-input"
+              onChange={(v) => noProxy.set(v)}
+            />
+            <View class="flex-row items-end gap-2">
+              <ToneInput
+                label={t("settings.network.customCaLabel")}
+                value={customCaPath()}
+                placeholder={t("settings.network.customCaPlaceholder")}
+                class="flex-1"
+                testID="servers-custom-ca-input"
+                onChange={(v) => customCaPath.set(v)}
+              />
+              <ToneButton
+                variant="secondary"
+                size="sm"
+                label={t("settings.network.chooseCaFile")}
+                onPress={() => void handlePickCaFile()}
+              />
+            </View>
+            <View class="flex-row items-center justify-between gap-2 pt-1">
+              <Text class="text-xs text-ink-tertiary flex-1">
+                {t("settings.network.reconnectNotice")}
+              </Text>
+              <ToneButton
+                variant="primary"
+                size="sm"
+                label={t("settings.network.save")}
+                busy={savingProxy()}
+                testID="servers-proxy-save-btn"
+                onPress={() => void handleSaveProxy()}
+              />
+            </View>
+          </View>
+        </If>
+      </View>
 
       <ToneDialog
         open={Boolean(deleteTarget())}
