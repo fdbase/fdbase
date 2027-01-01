@@ -292,8 +292,55 @@ export function createMeetingsActions(ctx: MeetingsActionsContext) {
     }
   };
 
+  const handleSaveTitle = async () => {
+    const mid = ctx.activeMeetingId();
+    const trimmed = ctx.title().trim();
+    if (!mid || !trimmed || ctx.recording()) return;
+    const existing = ctx.serverMeetings().find((m) => m.id === mid);
+    if (existing && existing.title === trimmed) return;
+    try {
+      const updated = await apiClient.updateMeeting(mid, { title: trimmed });
+      ctx.serverMeetings.update((list) =>
+        list.map((m) => (m.id === updated.meeting.id ? updated.meeting : m)),
+      );
+      ctx.serverOnline.set(true);
+    } catch {
+      // Keep edited title locally when offline.
+    }
+  };
+
+  const handleDeleteCurrentMeeting = async () => {
+    const mid = ctx.activeMeetingId();
+    if (!mid || ctx.recording()) return;
+    ctx.busy.set(true);
+    try {
+      await apiClient.deleteMeeting(mid);
+      ctx.serverMeetings.update((list) => list.filter((m) => m.id !== mid));
+      ctx.activeMeetingId.set(null);
+      ctx.title.set(ctx.isZh() ? "例会同步纪要" : "Team Sync Meeting");
+      ctx.segments.set([]);
+      ctx.partialTranscript.set("");
+      ctx.minutes.set(null);
+      ctx.durationSec.set(0);
+      recordingSeconds.set(0);
+      ctx.setTimingState(0, null);
+      ctx.resetDispatchState();
+      pushToast({ title: ctx.isZh() ? "会议已删除" : "Meeting deleted", severity: "neutral" });
+    } catch (err) {
+      pushToast({
+        title: ctx.isZh() ? "删除会议失败" : "Failed to delete meeting",
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
+    } finally {
+      ctx.busy.set(false);
+    }
+  };
+
   return {
     handleSelectServerMeeting,
+    handleSaveTitle,
+    handleDeleteCurrentMeeting,
     handleAddManualSegment,
     handleRenameSpeaker,
     handleExportTranscript,
