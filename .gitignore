@@ -10,7 +10,7 @@ site/dist/
 site/.wrangler/
 .env
 .env.local
-.fdbase-sandbox.json
+.worktrees/
 .gemini-swarm/
 .gemini-task/
 /data/

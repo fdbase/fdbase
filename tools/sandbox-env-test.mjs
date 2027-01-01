@@ -65,12 +65,12 @@ test('initSandbox and cleanSandbox create and clean metadata without touching ma
 
     const init = initSandbox(wtDir, { skipDb: true, homeDir: tmp });
     assert.equal(init.status, 'ready');
-    assert.ok(fs.existsSync(path.join(wtDir, '.fdbase-sandbox.json')));
+    assert.ok(fs.existsSync(path.join(init.data_dir, 'sandbox.json')));
+    assert.ok(!fs.existsSync(path.join(wtDir, '.fdbase-sandbox.json')));
     assert.ok(fs.existsSync(init.data_dir));
 
     const cleaned = cleanSandbox(wtDir, { skipDb: true, skipPorts: true, homeDir: tmp });
     assert.equal(cleaned.status, 'cleaned');
-    assert.ok(!fs.existsSync(path.join(wtDir, '.fdbase-sandbox.json')));
     assert.ok(!fs.existsSync(init.data_dir));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

@@ -21,7 +21,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DEFAULT_BASE_DB_URL = 'postgres://fdbase:fdbase_dev@127.0.0.1:5436/fdbase';
-const SANDBOX_META_FILE = '.fdbase-sandbox.json';
+const SANDBOX_META_FILE = 'sandbox.json';
 const SERVER_PORT_BASE = 8100;
 const WEB_PORT_BASE = 5200;
 const PORT_SLOTS = 100;
@@ -193,15 +193,15 @@ export function initSandbox(worktreeDir, { skipDb = false, baseDbUrl, homeDir, f
     return { ...spec, action: 'init', status: 'main_default' };
   }
   fs.mkdirSync(spec.data_dir, { recursive: true });
-  const metaPath = path.join(spec.worktree, SANDBOX_META_FILE);
+  const metaPath = path.join(spec.data_dir, SANDBOX_META_FILE);
   fs.writeFileSync(metaPath, `${JSON.stringify(spec, null, 2)}\n`, 'utf8');
   const pg = skipDb ? { status: 'skipped', reason: 'skip_db' } : ensureWorktreeDatabase(spec.worktree, spec.db_name);
   return { ...spec, action: 'init', status: 'ready', meta_file: metaPath, pg };
 }
 
 export function cleanSandbox(worktreeDir, { skipDb = false, skipPorts = false, baseDbUrl, homeDir, forceWorktree = null } = {}) {
-  const metaPath = path.join(path.resolve(worktreeDir), SANDBOX_META_FILE);
   let spec = computeSandboxSpec(worktreeDir, { baseDbUrl, homeDir, forceWorktree });
+  const metaPath = path.join(spec.data_dir, SANDBOX_META_FILE);
   if (fs.existsSync(metaPath)) {
     try {
       const saved = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
@@ -222,8 +222,9 @@ export function cleanSandbox(worktreeDir, { skipDb = false, skipPorts = false, b
   if (spec.data_dir && spec.data_dir.includes('.fdbase-sandboxes') && fs.existsSync(spec.data_dir)) {
     fs.rmSync(spec.data_dir, { recursive: true, force: true });
   }
-  if (fs.existsSync(metaPath)) {
-    fs.rmSync(metaPath, { force: true });
+  const legacyMeta = path.join(path.resolve(worktreeDir), '.fdbase-sandbox.json');
+  if (fs.existsSync(legacyMeta)) {
+    fs.rmSync(legacyMeta, { force: true });
   }
   return { ...spec, action: 'clean', status: 'cleaned', ports, pg };
 }

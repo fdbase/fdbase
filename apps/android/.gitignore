@@ -47,5 +47,4 @@ Thumbs.db
 *~
 
 # Local agent / worktree task metadata
-.dotbox/
 .gemini-task/

@@ -120,7 +120,7 @@ export function planChange(
   const landingHint = size.over
     ? `Diff exceeds ${maxLines} effective lines; split into smaller mergeable slices before landing.`
     : worktreeRecommended
-      ? 'Develop in an isolated worktree (`dotbox wt add fdbase <slug>`) and land via `dotbox wt land fdbase <slug>`.'
+      ? 'Develop in an isolated worktree (`make wt-add TASK=<slug>`) and land via `make wt-land TASK=<slug>`.'
       : 'Small or docs-only change: fast lint check and direct trunk landing is acceptable.';
 
   return {

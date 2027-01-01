@@ -17,7 +17,7 @@
 
 ## 3. Fast Delivery Loop (AI-Native Trunk-Based) & Mandatory Gates
 - **Single-track changes (< 3m)**: run `make fast` locally and commit+push directly to `main` (zero routine Issue/PR/CI-wait).
-- **Parallel multi-track or > 3m work**: isolate with `dotbox wt add fdbase-ios <task>` → merge locally to `main` + `make fast` → direct push & `dotbox wt remove`.
+- **Parallel multi-track or > 3m work**: isolate with `make wt-add TASK=<task>` → develop & test in worktree → land serially via `make wt-land TASK=<task>`.
 - **Remote CI**: async post-push safety net (deterministic GitHub-hosted `CI Gate`; `cancel-in-progress` PR-only, never self-cancels `main`; `ci-gate` uses `if: ${{ !cancelled() }}`; zero always-on AI review / self-hosted runners). Fix forward on `main` if async CI turns red.
 
 ```bash

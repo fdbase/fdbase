@@ -10,13 +10,14 @@ description: 多 Agent Worktree-First 开发流程、本地沙箱隔离命令与
 
 核心原则：**主仓 `main` 永洁净，1 功能 = 1 Worktree，并行在沙箱编码自测，串行带锁合主干，合完即清理。**
 
-1. **划界与建沙箱**：
+1. **划界与建沙箱（仓内自包含，零外部依赖）**：
    - 仅 `<=2` 文件纯文档/配置微改可直接原地改 `main`；其余所有功能、Bug 修复、重构默认创建隔离 Worktree：
      ```bash
-     dotbox wt add fdbase <task-slug>
+     make wt-add TASK=<task-slug>
+     # 或直接运行: node tools/wt.mjs add <task-slug>
      ```
    - 涉及共享契约（`server/migrations/`、`Cargo.toml`、`docs/openapi.json`、全局重命名）先由单线落地 `main`，再放行多路叶子任务并行。
-   - 创建后 `.githooks/post-checkout` 自动通过 `tools/seed-worktree.py`（APFS CoW）克隆重目录，`dotbox wt add` 自动触发 `tools/sandbox-env.mjs init` 分配独立端口（`:8100–8199` / `:5200–5299`）与临时测试库（`fdbase_wt_<slug>_<hash>`）。
+   - 创建后 `.githooks/post-checkout` 自动通过 `tools/seed-worktree.py`（APFS CoW）克隆重目录，`tools/wt.mjs add` 自动触发 `tools/sandbox-env.mjs init` 分配独立端口（`:8100–8199` / `:5200–5299`）与临时测试库（`fdbase_wt_<slug>_<hash>`）。
 2. **沙箱开发与防呆护栏**：
    - 在 Worktree 内执行 `make dev-server` / `make dev-web` 自动读取独立端口与测试库，与主仓及其他 Worktree 完全隔离。
    - `.claude/settings.json` 实时挂载 `tools/hooks/bash-guard.mjs`（拦截 `--no-verify`、强推 `main`、裸 `pkill -f`/`killall`、长阻塞 `sleep`/`gh run watch`）与 `tools/hooks/edit-guard.mjs`（拦截手改 `docs/openapi.json` 与 lockfile）。
@@ -25,9 +26,10 @@ description: 多 Agent Worktree-First 开发流程、本地沙箱隔离命令与
    - 提交前可运行 `make change-plan` 核对 Diff 档位、`<= 1,500` 行预算与关联文档。
    - 子 Agent 严禁直接操作主仓 `main`；完成 commit 后统一由主控串行执行：
      ```bash
-     dotbox wt land fdbase <task-slug>
+     make wt-land TASK=<task-slug>
+     # 或直接运行: node tools/wt.mjs land <task-slug>
      ```
-   - `dotbox wt land` 在仓级 `flock` 互斥锁保护下依次执行：`校验干净 → fetch/ff 主线 → rebase main → 自动跑 make smart-fast → ff/squash 合入 main → push origin main → 验真已合入后自动停端口/删临时库/删 Worktree 与分支`。
+   - `tools/wt.mjs land` 在仓级原子互斥锁（`<git-common-dir>/wt-land.lock`）保护下依次执行：`校验干净 → fetch/ff 主线 → rebase main → 自动跑 make smart-fast → ff/squash 合入 main → push origin main → 验真已合入后自动停端口/删临时库/删 Worktree 与分支`。
 
 ## 2. 阶段分轨 CI/CD 开关矩阵
 

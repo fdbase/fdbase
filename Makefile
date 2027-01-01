@@ -6,8 +6,8 @@ DEV_DATABASE_URL ?= postgres://fdbase:fdbase_dev@127.0.0.1:5436/fdbase
 DOCKER_IMAGE ?= fdbase:local
 SMOKE_URL ?= http://127.0.0.1:8080
 
-.PHONY: help dev-db dev-db-down dev-server dev-web sandbox-env sandbox-clean change-plan \
-        smart-fast fast check \
+.PHONY: help dev-db dev-db-down dev-server dev-web wt-add wt-land wt-remove wt-list \
+        sandbox-env sandbox-clean change-plan smart-fast fast check \
         lint-repo lint-arch test-tools test-plugins test-desktop test-ios \
         test-android test-site eval hooks seed-worktree \
         build-web build-rust build-all build-desktop install-desktop docker-build docker-up docker-down \
@@ -19,6 +19,10 @@ help:
 	@echo "  make dev-db-down   Stop local PostgreSQL 17"
 	@echo "  make dev-server    Run fdbased locally (auto-isolated port & DB inside a worktree)"
 	@echo "  make dev-web       Run Vite frontend dev server (auto-isolated port inside a worktree)"
+	@echo "  make wt-add TASK=s Create/reuse isolated worktree in .worktrees/<s> + sandbox env"
+	@echo "  make wt-land TASK=s Atomically rebase, smart-fast verify, merge to main, push, and clean up"
+	@echo "  make wt-remove TASK=s Safely clean sandbox and remove worktree"
+	@echo "  make wt-list       List active secondary worktrees"
 	@echo "  make sandbox-env   Inspect/init isolated sandbox env for current worktree"
 	@echo "  make sandbox-clean Stop sandbox ports and drop temporary worktree DB/data"
 	@echo "  make change-plan   Classify current diff tier, size budget, and minimal verify commands"
@@ -62,6 +66,21 @@ dev-server:
 dev-web:
 	@eval "$$(node tools/sandbox-env.mjs env --shell)"; \
 	pnpm --dir apps/web dev
+
+wt-add:
+	@test -n "$(TASK)" || (echo "Usage: make wt-add TASK=<slug>" >&2; exit 1)
+	node tools/wt.mjs add "$(TASK)"
+
+wt-land:
+	@test -n "$(TASK)" || (echo "Usage: make wt-land TASK=<slug>" >&2; exit 1)
+	node tools/wt.mjs land "$(TASK)"
+
+wt-remove:
+	@test -n "$(TASK)" || (echo "Usage: make wt-remove TASK=<slug>" >&2; exit 1)
+	node tools/wt.mjs remove "$(TASK)"
+
+wt-list:
+	node tools/wt.mjs list
 
 sandbox-env:
 	node tools/sandbox-env.mjs init && node tools/sandbox-env.mjs env --shell

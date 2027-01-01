@@ -23,7 +23,7 @@
 
 ## 3. Fast Delivery Loop (AI-Native Trunk-Based)
 - **Single-track changes (< 3m)**: Run `make fast` locally, then commit and push directly to `main` (zero routine Issue, PR, or remote CI wait).
-- **Parallel multi-track or > 3m work**: Isolate via `dotbox wt add fdbase-site <task>`, merge locally back to `main`, run `make fast`, push directly to `main`, and remove the worktree (`dotbox wt remove`).
+- **Parallel multi-track or > 3m work**: Isolate via `make wt-add TASK=<task>` and land serially back to `main` via `make wt-land TASK=<task>`.
 - **Async Remote CI**: `.github/workflows/ci.yml` is the post-push safety net (fix forward on `main` within 2m if red; `cancel-in-progress` is PR-only and `ci-gate` uses `if: ${{ !cancelled() }}`).
 
 ## 4. Layout, Gates & Deploy
