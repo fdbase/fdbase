@@ -87,6 +87,27 @@ export class MemoryConflictError extends ApiError {
   }
 }
 
+export const SSE_DROP_GRACE_MS = 5000;
+export const SSE_INITIAL_GRACE_MS = 1000;
+
+export type SseConnectionState =
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "offline"
+  | "unauthorized";
+
+export interface SubscribeSystemEventsOptions {
+  initialRev?: number;
+  initialBootId?: string | null;
+  dropGraceMs?: number;
+  initialGraceMs?: number;
+  onRev?: (rev: number) => void;
+  onBootId?: (bootId: string) => void;
+  onConnectionStateChange?: (state: SseConnectionState) => void;
+  onError?: () => void;
+}
+
 export interface ApiClientConfig {
   getOrigin: () => string;
   getToken: () => string | null;
@@ -1570,17 +1591,109 @@ export const apiClient = {
     );
   },
 
-  /* ── System Event Stream SSE (backoff 1s→2s→5s→10s) ───────────────── */
+  /* ── System Event Stream SSE (backoff 1s→2s→5s→10s + dropGrace 5s) ── */
   subscribeSystemEvents(
     spaceId: string,
     onEvent: (ev: SystemEvent) => void,
     onResync?: () => void,
+    options?: SubscribeSystemEventsOptions,
   ): () => void {
     let closed = false;
-    let sinceRev = 0;
+    let sinceRev =
+      typeof options?.initialRev === "number" &&
+      Number.isFinite(options.initialRev) &&
+      options.initialRev > 0
+        ? Math.floor(options.initialRev)
+        : 0;
+    let bootId: string | null =
+      typeof options?.initialBootId === "string" && options.initialBootId.trim().length > 0
+        ? options.initialBootId.trim()
+        : null;
+    const dropGraceMs =
+      typeof options?.dropGraceMs === "number" &&
+      Number.isFinite(options.dropGraceMs) &&
+      options.dropGraceMs >= 0
+        ? options.dropGraceMs
+        : SSE_DROP_GRACE_MS;
+    const initialGraceMs =
+      typeof options?.initialGraceMs === "number" &&
+      Number.isFinite(options.initialGraceMs) &&
+      options.initialGraceMs >= 0
+        ? options.initialGraceMs
+        : SSE_INITIAL_GRACE_MS;
+
+    let hasConnectedOnce = false;
+    let connectionState: SseConnectionState = "connecting";
+    let dropGraceTimer: ReturnType<typeof setTimeout> | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
     let controller: AbortController | null = null;
     const delays = [1000, 2000, 5000, 10000];
+
+    const setConnectionState = (next: SseConnectionState): void => {
+      if (connectionState === next) return;
+      connectionState = next;
+      options?.onConnectionStateChange?.(next);
+    };
+
+    const clearDropGraceTimer = (): void => {
+      if (dropGraceTimer !== null) {
+        clearTimeout(dropGraceTimer);
+        dropGraceTimer = null;
+      }
+    };
+
+    const scheduleDropGrace = (): void => {
+      if (closed) return;
+      if (connectionState !== "offline") {
+        setConnectionState("reconnecting");
+      }
+      if (dropGraceTimer !== null || connectionState === "offline") return;
+      const graceMs = hasConnectedOnce ? dropGraceMs : initialGraceMs;
+      if (graceMs === 0) {
+        setConnectionState("offline");
+        options?.onError?.();
+        return;
+      }
+      dropGraceTimer = setTimeout(() => {
+        dropGraceTimer = null;
+        if (closed) return;
+        setConnectionState("offline");
+        options?.onError?.();
+      }, graceMs);
+    };
+
+    const updateBootId = (candidate: unknown): void => {
+      if (typeof candidate === "string" && candidate.trim().length > 0) {
+        const normalized = candidate.trim();
+        if (normalized !== bootId) {
+          bootId = normalized;
+          options?.onBootId?.(bootId);
+        }
+      }
+    };
+
+    const resetRev = (target: number): void => {
+      if (typeof target === "number" && Number.isFinite(target) && target >= 0) {
+        sinceRev = Math.floor(target);
+        options?.onRev?.(sinceRev);
+      }
+    };
+
+    const advanceRev = (candidate: number): void => {
+      if (typeof candidate === "number" && Number.isFinite(candidate) && candidate > sinceRev) {
+        sinceRev = Math.floor(candidate);
+        options?.onRev?.(sinceRev);
+      }
+    };
+
+    const buildStreamUrl = (origin: string): string => {
+      const params = new URLSearchParams();
+      if (sinceRev > 0) params.set("since", String(sinceRev));
+      if (bootId) params.set("boot_id", bootId);
+      params.set("space_id", spaceId);
+      return `${origin}/api/v1/events/stream?${params.toString()}`;
+    };
 
     const loop = async () => {
       while (!closed) {
@@ -1588,8 +1701,7 @@ export const apiClient = {
         try {
           const origin = getApiOrigin();
           const token = clientConfig.getToken();
-          const url = `${origin}/api/v1/events/stream?since=${sinceRev}&space_id=${encodeURIComponent(spaceId)}`;
-          const res = await fetch(url, {
+          const res = await fetch(buildStreamUrl(origin), {
             method: "GET",
             headers: {
               Accept: "text/event-stream",
@@ -1598,28 +1710,58 @@ export const apiClient = {
             signal: controller.signal,
           });
           if (res.status === 401) {
+            clearDropGraceTimer();
+            setConnectionState("unauthorized");
             clientConfig.onUnauthorized?.();
             return;
           }
           if (res.ok) {
+            hasConnectedOnce = true;
             attempt = 0;
+            clearDropGraceTimer();
+            setConnectionState("connected");
             await consumeSse(
               res,
               (eventType, data, id) => {
-                if (id) {
-                  const parsedRev = Number(id);
-                  if (Number.isFinite(parsedRev) && parsedRev > sinceRev) sinceRev = parsedRev;
-                }
                 try {
-                  const parsed = JSON.parse(data) as SystemEvent;
-                  if (typeof parsed.rev === "number" && parsed.rev > sinceRev) sinceRev = parsed.rev;
-                  if (parsed.type === "resync_required") {
-                    onResync?.();
-                  } else {
-                    onEvent({ ...parsed, type: parsed.type ?? (eventType as SystemEvent["type"]) });
+                  const raw = JSON.parse(data) as Record<string, unknown> | null;
+                  if (!raw || typeof raw !== "object") return;
+                  const kind = typeof raw.type === "string" ? raw.type : eventType;
+                  if (kind === "hello") {
+                    updateBootId(raw.boot_id);
+                    if (
+                      sinceRev === 0 &&
+                      raw.catch_up_count === 0 &&
+                      typeof raw.current_rev === "number"
+                    ) {
+                      advanceRev(raw.current_rev);
+                    }
+                    return;
                   }
+                  if (kind === "resync_required") {
+                    updateBootId(raw.boot_id);
+                    if (typeof raw.current_rev === "number") {
+                      resetRev(raw.current_rev);
+                    } else if (typeof raw.rev === "number") {
+                      resetRev(raw.rev);
+                    } else {
+                      resetRev(0);
+                    }
+                    onResync?.();
+                    return;
+                  }
+                  if (kind !== "heartbeat") {
+                    if (typeof raw.rev === "number") {
+                      advanceRev(raw.rev);
+                    } else if (id) {
+                      const parsedRev = Number(id);
+                      if (Number.isFinite(parsedRev) && parsedRev > 0) advanceRev(parsedRev);
+                    }
+                  }
+                  const parsed = raw as unknown as SystemEvent;
+                  onEvent({ ...parsed, type: parsed.type ?? (eventType as SystemEvent["type"]) });
                 } catch {
-                  // ignore heartbeat
+                  // ignore malformed frames
                 }
               },
               controller.signal,
@@ -1629,15 +1771,26 @@ export const apiClient = {
           // retry with backoff unless closed
         }
         if (closed) break;
+        scheduleDropGrace();
         const delay = delays[Math.min(attempt, delays.length - 1)];
         attempt += 1;
-        await new Promise((r) => setTimeout(r, delay));
+        await new Promise<void>((resolve) => {
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            resolve();
+          }, delay);
+        });
       }
     };
 
     void loop();
     return () => {
       closed = true;
+      clearDropGraceTimer();
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       controller?.abort();
     };
   },
