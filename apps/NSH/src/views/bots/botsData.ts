@@ -2,6 +2,7 @@
  * Pure domain constants, presets, capability matrix metadata, and formatting helpers
  * for the native NSH `BotsView` (AI Colleagues & Collaborative Rooms Workbench).
  */
+import { apiClient } from "../../lib/api";
 import type {
   BotActivityEvent,
   BotAttentionDot,
@@ -15,8 +16,249 @@ import type {
   BotTriggerDto,
   BotTriggerEventType,
   BotTriggerKind,
+  CreateBotRequest,
+  UpdateBotRequest,
 } from "../../lib/types";
 import { normalizeToolStepStatus, type ToolTraceStep } from "./MessageRichBlocks";
+
+/* ── Local Compute-Node Harness Routing Binding (ROADMAP §7 P1-1) ────── */
+
+export type LocalHarnessKind = "zeroclaw" | "claude" | "codex" | "pi" | "acp";
+
+export const LOCAL_HARNESS_KINDS: readonly LocalHarnessKind[] = [
+  "zeroclaw",
+  "claude",
+  "codex",
+  "pi",
+  "acp",
+];
+
+export interface LocalHarnessBinding {
+  /** Preferred local harness executor on the bound compute node (matches server `LocalHarnessBinding.harness`). */
+  harness: LocalHarnessKind;
+  /** Optional target compute node slug/identifier (e.g. `desktop-mac-studio`). */
+  compute_node_id?: string | null;
+  /** Optional preferred workspace directory inside the node's authorized roots. */
+  workspace_dir?: string | null;
+  /** When `true` (default), gracefully fall back to cloud execution if the target node is offline. */
+  fallback_to_cloud: boolean;
+}
+
+export interface BotHarnessStatus {
+  bot_id: string;
+  bot_slug: string;
+  harness_engine: string;
+  local_harness_binding?: LocalHarnessBinding | null;
+  node_online: boolean;
+  routing_mode: "cloud_only" | "local_ready" | "fallback_to_cloud" | "local_unavailable" | string;
+  status_message: string;
+  node_capabilities?: string[];
+  node_protocol_version?: string | null;
+  node_last_seen_at?: string | null;
+}
+
+export type BotSummaryWithHarness = BotSummary & {
+  local_harness_binding?: LocalHarnessBinding | null;
+};
+
+export type CreateBotPayloadWithHarness = CreateBotRequest & {
+  local_harness_binding?: LocalHarnessBinding | null;
+};
+
+export type UpdateBotPayloadWithHarness = UpdateBotRequest & {
+  local_harness_binding?: LocalHarnessBinding | null;
+};
+
+export function normalizeLocalHarnessKind(raw?: string | null): LocalHarnessKind {
+  const norm = (raw ?? "").trim().toLowerCase();
+  if (norm === "claude" || norm === "codex" || norm === "pi" || norm === "acp") {
+    return norm;
+  }
+  return "zeroclaw";
+}
+
+export function normalizeLocalHarnessBinding(raw: unknown): LocalHarnessBinding | null {
+  if (!raw || typeof raw !== "object") return null;
+  const rec = raw as Record<string, unknown>;
+  const rawKind =
+    typeof rec.harness === "string"
+      ? rec.harness
+      : typeof rec.kind === "string"
+        ? rec.kind
+        : null;
+  if (!rawKind) return null;
+  const computeNodeId =
+    typeof rec.compute_node_id === "string" && rec.compute_node_id.trim()
+      ? rec.compute_node_id.trim()
+      : null;
+  const workspaceDir =
+    typeof rec.workspace_dir === "string" && rec.workspace_dir.trim()
+      ? rec.workspace_dir.trim()
+      : null;
+  return {
+    harness: normalizeLocalHarnessKind(rawKind),
+    compute_node_id: computeNodeId,
+    workspace_dir: workspaceDir,
+    fallback_to_cloud: typeof rec.fallback_to_cloud === "boolean" ? rec.fallback_to_cloud : true,
+  };
+}
+
+export function serializeLocalHarnessBinding(input: {
+  enabled: boolean;
+  harness: LocalHarnessKind;
+  computeNodeId: string;
+  workspaceDir: string;
+  fallbackToCloud: boolean;
+}): LocalHarnessBinding | null {
+  if (!input.enabled) return null;
+  const nodeId = input.computeNodeId.trim();
+  const workDir = input.workspaceDir.trim();
+  return {
+    harness: normalizeLocalHarnessKind(input.harness),
+    ...(nodeId ? { compute_node_id: nodeId } : {}),
+    ...(workDir ? { workspace_dir: workDir } : {}),
+    fallback_to_cloud: Boolean(input.fallbackToCloud),
+  };
+}
+
+export function formatLocalHarnessLabel(kind: LocalHarnessKind): string {
+  switch (kind) {
+    case "zeroclaw":
+      return "内置 ZeroClaw";
+    case "claude":
+      return "Claude";
+    case "codex":
+      return "Codex";
+    case "pi":
+      return "Pi";
+    case "acp":
+      return "ACP";
+  }
+}
+
+export function localHarnessEngineIconId(kind: LocalHarnessKind): string {
+  switch (kind) {
+    case "zeroclaw":
+      return "fdbase";
+    case "claude":
+      return "claude";
+    case "codex":
+      return "codex";
+    case "pi":
+      return "pi";
+    case "acp":
+      return "acp";
+  }
+}
+
+export interface LocalHarnessBadgeInfo {
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly tone: "neutral" | "accent" | "warning" | "danger" | "success";
+  readonly harness: LocalHarnessKind;
+  readonly routingMode: string;
+  readonly detail: string;
+}
+
+export function formatLocalHarnessBadge(
+  binding?: LocalHarnessBinding | null,
+  status?: BotHarnessStatus | null,
+): LocalHarnessBadgeInfo | null {
+  const effectiveBinding = normalizeLocalHarnessBinding(status?.local_harness_binding ?? binding);
+  if (!effectiveBinding) return null;
+
+  const harnessLabel = formatLocalHarnessLabel(effectiveBinding.harness);
+  const nodeSuffix = effectiveBinding.compute_node_id
+    ? ` · ${effectiveBinding.compute_node_id}`
+    : "";
+  const routingMode = status?.routing_mode ?? "local_bound";
+  const detail =
+    status?.status_message ||
+    (effectiveBinding.compute_node_id
+      ? `本机算力节点「${effectiveBinding.compute_node_id}」(${harnessLabel})，经 L1 HITL 审批后执行`
+      : `已绑定本机 ${harnessLabel}，调用 node_run_task 时经 L1 HITL 审批执行`);
+
+  if (routingMode === "local_unavailable") {
+    return {
+      label: `本机离线 · ${harnessLabel}${nodeSuffix}`,
+      shortLabel: `离线 · ${harnessLabel}`,
+      tone: "danger",
+      harness: effectiveBinding.harness,
+      routingMode,
+      detail,
+    };
+  }
+  if (routingMode === "fallback_to_cloud") {
+    return {
+      label: `回退云端 · ${harnessLabel}${nodeSuffix}`,
+      shortLabel: `回退 · ${harnessLabel}`,
+      tone: "warning",
+      harness: effectiveBinding.harness,
+      routingMode,
+      detail,
+    };
+  }
+  if (routingMode === "local_ready" || status?.node_online) {
+    return {
+      label: `本机就绪 · ${harnessLabel}${nodeSuffix}`,
+      shortLabel: `本机 · ${harnessLabel}`,
+      tone: "success",
+      harness: effectiveBinding.harness,
+      routingMode: "local_ready",
+      detail,
+    };
+  }
+  return {
+    label: `本机 · ${harnessLabel}${nodeSuffix}`,
+    shortLabel: `本机 · ${harnessLabel}`,
+    tone: "accent",
+    harness: effectiveBinding.harness,
+    routingMode,
+    detail,
+  };
+}
+
+/** Fetches a bot's live local compute-node harness binding and presence status. */
+export function fetchBotHarnessStatus(spaceId: string, botId: string): Promise<BotHarnessStatus> {
+  return apiClient.get<BotHarnessStatus>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/${encodeURIComponent(botId)}/harness`,
+  );
+}
+
+/** Sets, updates, or clears (`null`) a bot's local compute-node harness routing binding. */
+export function updateBotHarnessBinding(
+  spaceId: string,
+  botId: string,
+  binding: LocalHarnessBinding | null,
+): Promise<BotHarnessStatus> {
+  return apiClient.put<BotHarnessStatus>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/${encodeURIComponent(botId)}/harness`,
+    { local_harness_binding: binding },
+  );
+}
+
+/** Creates a named bot with optional `local_harness_binding` payload. */
+export function createBotWithHarness(
+  spaceId: string,
+  payload: CreateBotPayloadWithHarness,
+): Promise<BotSummaryWithHarness> {
+  return apiClient.post<BotSummaryWithHarness>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots`,
+    payload,
+  );
+}
+
+/** Updates a named bot with optional `local_harness_binding` payload. */
+export function updateBotWithHarness(
+  spaceId: string,
+  botId: string,
+  patch: UpdateBotPayloadWithHarness,
+): Promise<BotSummaryWithHarness> {
+  return apiClient.patch<BotSummaryWithHarness>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/${encodeURIComponent(botId)}`,
+    patch,
+  );
+}
 
 export interface BotRolePreset {
   id: "dev" | "researcher" | "analyst";

@@ -21,7 +21,7 @@ import type {
   GatewayModelItem,
   ReasoningEffortLevel,
 } from "../../lib/types";
-import { ToneBadge, ToneButton, ToneEmpty, ToneIcon } from "../../ui";
+import { EngineIcon, ToneBadge, ToneButton, ToneEmpty, ToneIcon } from "../../ui";
 import {
   AGENT_MOTION,
   createFloatingPillMotion,
@@ -36,8 +36,13 @@ import {
   toolTraceStepsToUnifiedSteps,
 } from "../agent/zcodeChatModel";
 import {
-  formatShortTime,
+  type BotHarnessStatus,
   type BotStreamingReply,
+  type BotSummaryWithHarness,
+  formatLocalHarnessBadge,
+  formatShortTime,
+  type LocalHarnessBadgeInfo,
+  localHarnessEngineIconId,
 } from "./botsData";
 import {
   extractApprovalIdsFromContent,
@@ -51,9 +56,10 @@ import type { BotsDrawerMode, BotsDrawerTab } from "./BotsDrawer";
 
 export interface BotsStreamPaneProps {
   activeThread: BotThreadSummary | null;
-  selectedBot: BotSummary | null;
-  bots: BotSummary[];
-  participantBots: BotSummary[];
+  selectedBot: BotSummaryWithHarness | null;
+  bots: BotSummaryWithHarness[];
+  participantBots: BotSummaryWithHarness[];
+  harnessStatusByBotId?: Record<string, BotHarnessStatus>;
   messages: BotThreadMessage[];
   streamingReplies: BotStreamingReply[];
   liveToolSteps: ToolTraceStep[];
@@ -117,6 +123,7 @@ function FloatingScrollBottomPill(props: { onPress: () => void }): JSX.Element {
 function BotMessageRow(props: {
   message: BotThreadMessage;
   senderLabel: string;
+  senderHarnessBadge?: LocalHarnessBadgeInfo | null;
   linkedApprovals: ApprovalItem[];
   onQuote: (ref: QuotedMessageRef) => void;
   onDecideApproval: (
@@ -139,6 +146,12 @@ function BotMessageRow(props: {
         >
           <View class="flex-row items-center gap-2 px-1">
             <Text class="text-xs font-medium text-ink-secondary">{props.senderLabel}</Text>
+            <If when={Boolean(props.senderHarnessBadge)}>
+              <ToneBadge
+                label={props.senderHarnessBadge?.shortLabel ?? ""}
+                tone={props.senderHarnessBadge?.tone ?? "neutral"}
+              />
+            </If>
             <If when={props.message.is_summary}>
               <ToneBadge label="汇总" tone="accent" />
             </If>
@@ -301,6 +314,34 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
     return "AI 同事";
   };
 
+  const resolveSenderHarnessBadge = (msg: BotThreadMessage): LocalHarnessBadgeInfo | null => {
+    if (msg.sender_type !== "bot" || !msg.sender_bot_id) return null;
+    const found = props.bots.find((b) => b.id === msg.sender_bot_id);
+    if (!found) return null;
+    return formatLocalHarnessBadge(
+      found.local_harness_binding,
+      props.harnessStatusByBotId?.[found.id],
+    );
+  };
+
+  const primaryHarnessBadge = computed<LocalHarnessBadgeInfo | null>(() => {
+    const candidates: BotSummaryWithHarness[] = [
+      ...props.participantBots,
+      ...(props.selectedBot ? [props.selectedBot] : []),
+    ];
+    const seen = new Set<string>();
+    for (const bot of candidates) {
+      if (seen.has(bot.id)) continue;
+      seen.add(bot.id);
+      const badge = formatLocalHarnessBadge(
+        bot.local_harness_binding,
+        props.harnessStatusByBotId?.[bot.id],
+      );
+      if (badge) return badge;
+    }
+    return null;
+  });
+
   const messageLinkedApprovalIds = computed<Set<string>>(() => {
     const ids = new Set<string>();
     for (const msg of props.messages) {
@@ -366,6 +407,32 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
           </Text>
           <If when={hasLiveStreaming()}>
             <ToneBadge label="回复中" tone="warning" />
+          </If>
+          <If when={Boolean(primaryHarnessBadge())}>
+            <Button
+              testID="bots-header-harness-badge"
+              style={AGENT_MOTION.press}
+              onPress={() => props.onOpenDrawer("settings")}
+              class="flex-row items-center gap-1.5 rounded-full border border-border bg-tint-field px-2 py-0.5 shrink-0 hover:bg-tint-strong active:scale-[0.98]"
+            >
+              <EngineIcon
+                engineId={localHarnessEngineIconId(primaryHarnessBadge()!.harness)}
+                size={12}
+              />
+              <ToneBadge
+                label={primaryHarnessBadge()!.label}
+                tone={primaryHarnessBadge()!.tone}
+              />
+            </Button>
+          </If>
+          <If when={Boolean(primaryHarnessBadge())}>
+            <View
+              testID="bots-header-hitl-hint"
+              class="flex-row items-center gap-1 rounded-full bg-tint-field px-2 py-0.5 shrink-0"
+            >
+              <ToneIcon name="shield" size={11} class="tint-ink-tertiary" />
+              <Text class="text-[11px] text-ink-tertiary">L1 HITL</Text>
+            </View>
           </If>
           <If when={props.participantBots.length > 0}>
             <View class="flex-row items-center gap-1 overflow-hidden">
@@ -471,6 +538,7 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
                             <BotMessageRow
                               message={msg}
                               senderLabel={resolveSenderLabel(msg)}
+                              senderHarnessBadge={resolveSenderHarnessBadge(msg)}
                               linkedApprovals={linked}
                               onQuote={(ref) => quotedMessage.set(ref)}
                               onDecideApproval={props.onDecideApproval}
