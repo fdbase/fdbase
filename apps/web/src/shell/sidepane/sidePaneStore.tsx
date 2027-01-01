@@ -71,7 +71,7 @@ export interface SidePaneProviderProps {
   readonly children: ReactNode;
 }
 
-export function SidePaneProvider({
+function SidePaneSpaceSession({
   activeSpaceId,
   activeSection,
   activeConversationId,
@@ -84,13 +84,6 @@ export function SidePaneProvider({
     activeSpaceId,
     readStoredSpaceSidePaneState,
   );
-
-  useEffect(() => {
-    dispatch({
-      type: 'load_space',
-      state: readStoredSpaceSidePaneState(activeSpaceId),
-    });
-  }, [activeSpaceId]);
 
   useEffect(() => {
     writeStoredSpaceSidePaneState(activeSpaceId, state);
@@ -253,6 +246,15 @@ export function SidePaneProvider({
     <SidePaneContext.Provider value={value}>
       {children}
     </SidePaneContext.Provider>
+  );
+}
+
+export function SidePaneProvider(props: SidePaneProviderProps) {
+  return (
+    <SidePaneSpaceSession
+      key={props.activeSpaceId ?? '__none__'}
+      {...props}
+    />
   );
 }
 

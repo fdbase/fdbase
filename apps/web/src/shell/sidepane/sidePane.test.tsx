@@ -94,7 +94,11 @@ vi.mock('../../state/app-store', () => ({
   }),
 }));
 
+import { createConversation, globalSearch, listMessages } from '../../api/endpoints';
+import { streamChatMessage } from '../../api/client';
+import { SidePaneAgentChatTab } from './SidePaneAgentChatTab';
 import { SidePaneGitDiffTab } from './SidePaneGitDiffTab';
+import { SidePaneHost } from './SidePaneHost';
 import { SidePaneNewTabLauncher } from './SidePaneNewTabLauncher';
 import {
   getOverflowLauncherItems,
@@ -320,6 +324,35 @@ describe('Global Companion Side Pane — Store & Tab Lifecycle', () => {
     // Pinning promotes session tab to stay visible across routes & sessions
     state = sidePaneReducer(state, { type: 'toggle_pin', tabId: diffTabId });
     expect(filterVisibleSidePaneTabs(state.tabs, 'calendar', 'conv-2')).toHaveLength(2);
+  });
+
+  it('opens new_tab on FIRST toggle_open press when only hidden session-scoped tabs exist', () => {
+    let state = createEmptySpaceSidePaneState();
+    state = sidePaneReducer(state, {
+      type: 'open_tab',
+      descriptor: {
+        kind: 'git_diff',
+        title: 'src/app.ts',
+        uri: 'sidepane://diff/conv-1',
+      },
+      activeSection: 'chat',
+      activeConversationId: 'conv-1',
+      now: 100,
+    });
+    expect(state.open).toBe(true);
+    expect(filterVisibleSidePaneTabs(state.tabs, 'chat', 'conv-2')).toHaveLength(0);
+
+    // Pressing ⌘J once while in conv-2 (or calendar) must open a new_tab immediately
+    state = sidePaneReducer(state, {
+      type: 'toggle_open',
+      activeSection: 'chat',
+      activeConversationId: 'conv-2',
+      now: 200,
+    });
+    expect(state.open).toBe(true);
+    const visibleNow = filterVisibleSidePaneTabs(state.tabs, 'chat', 'conv-2');
+    expect(visibleNow).toHaveLength(1);
+    expect(visibleNow[0].kind).toBe('new_tab');
   });
 });
 
@@ -712,5 +745,235 @@ describe('Global Companion Side Pane — Component Behavior (IME, Auto-Suspend, 
     expect(liveText).toContain('apps/web/src');
     expect(liveText).toContain('+2');
     expect(liveText).toContain('-1');
+  });
+
+  it('isolates per-space localStorage without contaminating spaceB when switching spaceA -> spaceB', async () => {
+    const store = new Map<string, string>();
+    const storageMock = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+    };
+    Object.defineProperty(window, 'localStorage', {
+      value: storageMock,
+      configurable: true,
+      writable: true,
+    });
+
+    let ctx: SidePaneContextValue | null = null;
+    function Probe() {
+      ctx = useSidePane();
+      return null;
+    }
+
+    await act(async () => {
+      root!.render(
+        <SidePaneProvider
+          activeSpaceId="space-A"
+          activeSection="chat"
+          activeConversationId="conv-1"
+          isLocalRuntime={false}
+          navigation={{}}
+        >
+          <Probe />
+        </SidePaneProvider>,
+      );
+    });
+
+    await act(async () => {
+      ctx!.openSidePaneTab({
+        kind: 'workspace_doc',
+        title: 'Space A 专属文档',
+        uri: 'fdb://space-A/kb/doc-a',
+      });
+    });
+
+    expect(ctx!.state.tabs).toHaveLength(1);
+
+    // Switch to space-B -> must NOT write space-A tabs into space-B storage or render them
+    await act(async () => {
+      root!.render(
+        <SidePaneProvider
+          activeSpaceId="space-B"
+          activeSection="chat"
+          activeConversationId="conv-1"
+          isLocalRuntime={false}
+          navigation={{}}
+        >
+          <Probe />
+        </SidePaneProvider>,
+      );
+    });
+
+    expect(ctx!.state.tabs).toHaveLength(0);
+    expect(ctx!.isRenderedOpen).toBe(false);
+    const spaceBRaw = store.get('fdbase.sidepane.v1.space-B');
+    if (spaceBRaw) {
+      expect(JSON.parse(spaceBRaw).tabs).toHaveLength(0);
+    }
+    const spaceARaw = store.get('fdbase.sidepane.v1.space-A');
+    expect(spaceARaw).toBeDefined();
+    expect(JSON.parse(spaceARaw!).tabs).toHaveLength(1);
+    expect(JSON.parse(spaceARaw!).tabs[0].uri).toBe('fdb://space-A/kb/doc-a');
+  });
+
+  it('streams deltas into new SidePaneAgentChatTab without wiping the optimistic assistant bubble', async () => {
+    vi.mocked(createConversation).mockResolvedValueOnce({
+      id: 'conv-created-1',
+      org_id: 'org-1',
+      space_id: 'space-chat',
+      title: '支线提问',
+      agent_name: '助手',
+      agent_color: 'neutral',
+      last_message_preview: '',
+      pending_approval_count: 0,
+      created_at: '2027-01-01T00:00:00Z',
+      updated_at: '2027-01-01T00:00:00Z',
+    });
+    vi.mocked(streamChatMessage).mockImplementationOnce(async (_convId, _body, onEvent) => {
+      onEvent({ type: 'delta', text: '这是流式回复' });
+      onEvent({ type: 'delta', text: '内容！' });
+    });
+
+    const chatTab: SidePaneTab = {
+      id: 'chat-new-1',
+      kind: 'agent_chat',
+      title: '侧栏对话',
+      uri: 'sidepane://chat/new-1',
+      scope: 'workspace',
+      pinned: false,
+      sessionId: null,
+      createdAt: 1,
+      lastActivatedAt: 1,
+    };
+
+    await act(async () => {
+      root!.render(
+        <SidePaneProvider
+          activeSpaceId="space-chat"
+          activeSection="kb"
+          activeConversationId={null}
+          isLocalRuntime={false}
+          navigation={{}}
+        >
+          <SidePaneAgentChatTab tab={chatTab} />
+        </SidePaneProvider>,
+      );
+    });
+
+    const textarea = findNodes(container, (n) => n.tagName === 'TEXTAREA')[0];
+    const taProps = getReactProps<{
+      onChange: (e: { target: { value: string } }) => void;
+    }>(textarea);
+
+    await act(async () => {
+      taProps.onChange({ target: { value: '帮我总结一下' } });
+    });
+
+    const sendBtn = findNodes(
+      container,
+      (n) =>
+        n.tagName === 'BUTTON' &&
+        (n.attributes as Map<string, string> | undefined)?.get('aria-label') === '发送消息',
+    )[0];
+    const btnProps = getReactProps<{ onClick: () => void }>(sendBtn);
+
+    await act(async () => {
+      btnProps.onClick();
+    });
+
+    expect(vi.mocked(listMessages)).not.toHaveBeenCalled();
+    const text = collectText(container);
+    expect(text).toContain('帮我总结一下');
+    expect(text).toContain('这是流式回复内容！');
+  });
+
+  it('maps calendar_event hits from globalSearch in SidePaneNewTabLauncher and cleans up col-resizing on SidePaneHost unmount', async () => {
+    vi.mocked(globalSearch).mockResolvedValueOnce({
+      query: '评审',
+      hits: [
+        {
+          kind: 'calendar_event',
+          module_id: 'calendar',
+          id: 'ev-42',
+          space_id: 'space-cal',
+          title: 'Q1 架构评审会',
+          snippet: '周三 14:00',
+          uri: 'fdb://space-cal/calendar/ev-42',
+        },
+      ],
+    });
+
+    await act(async () => {
+      root!.render(
+        <SidePaneProvider
+          activeSpaceId="space-cal"
+          activeSection="chat"
+          activeConversationId="conv-1"
+          isLocalRuntime={false}
+          navigation={{}}
+        >
+          <SidePaneNewTabLauncher />
+        </SidePaneProvider>,
+      );
+    });
+
+    const input = findNodes(container, (n) => n.tagName === 'INPUT')[0];
+    const inputProps = getReactProps<{
+      onChange: (e: { target: { value: string } }) => void;
+    }>(input);
+
+    const pendingCallbacks: Array<() => void> = [];
+    const setTimeoutSpy = vi
+      .spyOn(window, 'setTimeout')
+      .mockImplementation(((fn: () => void) => {
+        pendingCallbacks.push(fn);
+        return 1 as unknown as number;
+      }) as typeof window.setTimeout);
+
+    try {
+      await act(async () => {
+        inputProps.onChange({ target: { value: '评审' } });
+      });
+      await act(async () => {
+        for (const cb of pendingCallbacks) cb();
+      });
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+
+    const launcherText = collectText(container);
+    expect(launcherText).toContain('Q1 架构评审会');
+    expect(launcherText).toContain('日程');
+
+    // Verify SidePaneHost cleans up body.col-resizing on unmount
+    const removedClasses: string[] = [];
+    Object.defineProperty(document.body, 'classList', {
+      value: {
+        add: () => {},
+        remove: (cls: string) => removedClasses.push(cls),
+      },
+      configurable: true,
+    });
+
+    await act(async () => {
+      root!.render(
+        <SidePaneProvider
+          activeSpaceId="space-cal"
+          activeSection="chat"
+          activeConversationId="conv-1"
+          isLocalRuntime={false}
+          navigation={{}}
+        >
+          <SidePaneHost />
+        </SidePaneProvider>,
+      );
+    });
+
+    await act(async () => {
+      root!.render(null);
+    });
+
+    expect(removedClasses).toContain('col-resizing');
   });
 });

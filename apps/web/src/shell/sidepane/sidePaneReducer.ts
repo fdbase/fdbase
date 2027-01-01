@@ -351,28 +351,17 @@ export function sidePaneReducer(
       };
 
     case 'toggle_open': {
-      if (state.open) return { ...state, open: false, fullscreen: false };
-      const visible = filterVisibleSidePaneTabs(
-        state.tabs,
-        action.activeSection,
-        action.activeConversationId,
-      );
+      const visible = filterVisibleSidePaneTabs(state.tabs, action.activeSection, action.activeConversationId);
+      if (state.open && visible.length > 0) return { ...state, open: false, fullscreen: false };
       if (visible.length === 0) {
         const nextTab = createNewTabRecord(action.now);
-        return {
-          ...state,
-          open: true,
-          tabs: [...state.tabs, nextTab],
-          activeTabId: nextTab.id,
-        };
+        return { ...state, open: true, tabs: [...state.tabs, nextTab], activeTabId: nextTab.id };
       }
       const activeIsVisible = visible.some((t) => t.id === state.activeTabId);
       return {
         ...state,
         open: true,
-        activeTabId: activeIsVisible
-          ? state.activeTabId
-          : visible[visible.length - 1].id,
+        activeTabId: activeIsVisible ? state.activeTabId : visible[visible.length - 1].id,
       };
     }
 

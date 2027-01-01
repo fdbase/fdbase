@@ -41,14 +41,21 @@ export function SidePaneAgentChatTab({ tab }: SidePaneAgentChatTabProps) {
   const imeGuardRef = useRef(createImeCompositionGuard());
   const abortRef = useRef<AbortController | null>(null);
   const listEndRef = useRef<HTMLDivElement | null>(null);
+  const skipHistoryLoadIdRef = useRef<ConversationId | null>(null);
 
   useEffect(() => {
-    setConversationId(tab.payload?.conversationId ?? null);
+    if (tab.payload?.conversationId) {
+      setConversationId(tab.payload.conversationId);
+    }
   }, [tab.payload?.conversationId]);
 
   useEffect(() => {
     if (!conversationId) {
       setMessages([]);
+      return;
+    }
+    if (skipHistoryLoadIdRef.current === conversationId) {
+      skipHistoryLoadIdRef.current = null;
       return;
     }
     const controller = new AbortController();
@@ -120,6 +127,7 @@ export function SidePaneAgentChatTab({ tab }: SidePaneAgentChatTabProps) {
           controller.signal,
         );
         targetConvId = created.id;
+        skipHistoryLoadIdRef.current = created.id;
         setConversationId(created.id);
         void refreshConversations();
       }

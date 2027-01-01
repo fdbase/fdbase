@@ -10,6 +10,7 @@ import { listMeetings } from '../../api/meetings';
 import type { ConversationSummary, Role, SpaceId } from '../../api/types';
 import { filterExtensionsForRole } from '../../plugins/slotRegistry';
 import type { UnifiedExtensionEntry } from '../../plugins/types';
+import { classifySearchHit } from '../commandPaletteHelpers';
 import type { NavSection } from '../NavRail';
 import {
   isSidePaneKindAvailable,
@@ -263,8 +264,26 @@ export function useSidePaneLauncherData({
           .then((res) => {
             const hits: LauncherSearchHit[] = [];
             for (const hit of res.hits ?? []) {
+              const group = classifySearchHit(hit);
               if (
-                hit.kind === 'document' &&
+                group === 'calendar' &&
+                isSidePaneKindAvailable('calendar_event', availabilityCtx)
+              ) {
+                hits.push({
+                  id: `cal:${hit.id}`,
+                  kind: 'calendar_event',
+                  title: hit.title,
+                  subtitle: '日程',
+                  descriptor: {
+                    kind: 'calendar_event',
+                    title: hit.title,
+                    uri: hit.uri || `fdb://${hit.space_id}/calendar/${hit.id}`,
+                    payload: { eventId: hit.id },
+                    replaceActiveNewTab: true,
+                  },
+                });
+              } else if (
+                group === 'documents' &&
                 isSidePaneKindAvailable('workspace_doc', availabilityCtx)
               ) {
                 hits.push({
@@ -275,13 +294,13 @@ export function useSidePaneLauncherData({
                   descriptor: {
                     kind: 'workspace_doc',
                     title: hit.title,
-                    uri: `fdb://${hit.space_id}/kb/${hit.id}`,
+                    uri: hit.uri || `fdb://${hit.space_id}/kb/${hit.id}`,
                     payload: { documentId: hit.id },
                     replaceActiveNewTab: true,
                   },
                 });
               } else if (
-                hit.kind === 'table' &&
+                group === 'tables' &&
                 isSidePaneKindAvailable('workspace_table', availabilityCtx)
               ) {
                 hits.push({
@@ -292,13 +311,13 @@ export function useSidePaneLauncherData({
                   descriptor: {
                     kind: 'workspace_table',
                     title: hit.title,
-                    uri: `fdb://${hit.space_id}/tables/${hit.id}`,
+                    uri: hit.uri || `fdb://${hit.space_id}/tables/${hit.id}`,
                     payload: { tableId: hit.id },
                     replaceActiveNewTab: true,
                   },
                 });
               } else if (
-                hit.kind === 'conversation' &&
+                group === 'conversations' &&
                 isSidePaneKindAvailable('agent_chat', availabilityCtx)
               ) {
                 hits.push({
@@ -309,7 +328,7 @@ export function useSidePaneLauncherData({
                   descriptor: {
                     kind: 'agent_chat',
                     title: hit.title,
-                    uri: `fdb://${hit.space_id}/chat/${hit.id}`,
+                    uri: hit.uri || `fdb://${hit.space_id}/chat/${hit.id}`,
                     payload: { conversationId: hit.id },
                     replaceActiveNewTab: true,
                   },

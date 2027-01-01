@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
@@ -25,6 +26,19 @@ export function SidePaneHost() {
   const [dragState, setDragState] = useState<'idle' | 'resizing'>('idle');
   const startXRef = useRef(0);
   const startWidthRef = useRef(state.width);
+
+  useEffect(() => {
+    if (!isRenderedOpen || state.fullscreen) {
+      setDragState('idle');
+      document.body.classList?.remove('col-resizing');
+    }
+  }, [isRenderedOpen, state.fullscreen]);
+
+  useEffect(() => {
+    return () => {
+      document.body.classList?.remove('col-resizing');
+    };
+  }, []);
 
   const handleResizePointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
