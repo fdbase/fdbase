@@ -56,6 +56,12 @@ export interface DiffFileEntry {
   status?: string;
 }
 
+export interface PendingMessageJump {
+  conversationId: string;
+  messageId: string;
+  seq: number;
+}
+
 export interface TimelineMarkerItem {
   id: string;
   afterMessageId: string | null;
@@ -132,6 +138,7 @@ export interface AgentWorkbenchStore {
   pendingTerminalInsert: Signal<{ seq: number; command: string } | null>;
   gitStatus: Signal<GitStatusInfo | null>;
   selectedDiffPath: Signal<string | null>;
+  selectedDiffKind: Signal<DiffFileEntry["kind"] | null>;
   diffThreadId: Signal<string | null>;
   worktrees: Signal<WorktreeInfo[]>;
   worktreeAudit: Signal<WorktreeAuditReport | null>;
@@ -156,6 +163,8 @@ export interface AgentWorkbenchStore {
   hasMoreMessages?: Signal<boolean>;
   loadingDiff: Signal<boolean>;
   loadingWorktrees: Signal<boolean>;
+  compacting: Signal<boolean>;
+  pendingJumpMessage: Signal<PendingMessageJump | null>;
   invertedMessages: Accessor<ChatMessage[]>;
   activeConversation: Accessor<ConversationItem | null>;
   availableHarnesses: Accessor<HarnessAgentInfo[]>;
@@ -177,6 +186,8 @@ export interface AgentWorkbenchStore {
   promoteQueuedMessage(id: string): void;
   toggleQueuePaused(): void;
   selectConversation(id: string): Promise<void>;
+  jumpToConversationMessage(convId: string, messageId?: string): Promise<void>;
+  clearPendingJumpMessage(): void;
   loadOlderMessages?(): Promise<boolean>;
   flushPendingDeletes?(): void;
   switchAdjacentConversation(direction: "prev" | "next"): Promise<void>;
@@ -185,7 +196,7 @@ export interface AgentWorkbenchStore {
   togglePinThread(id: string): void;
   deleteThread(id: string): void;
   batchDeleteThreads(ids: string[]): { deleted: number; skippedRunning: number };
-  exportThreadsMarkdown(ids: string[]): string;
+  exportThreadsMarkdown(ids: string[]): Promise<string>;
   setStreamAwayFromBottom(away: boolean): void;
   saveScrollPosition(convId: string, pos: SavedScrollPosition): void;
   getScrollPosition(convId: string): SavedScrollPosition | null;
@@ -211,7 +222,11 @@ export interface AgentWorkbenchStore {
   createWorktree(threadId: string, baseRef?: string, carryChanges?: boolean): Promise<void>;
   cleanupWorktree(threadId: string, force?: boolean): Promise<void>;
   cleanupOrphanWorktrees(): Promise<void>;
-  loadDiff(threadId?: string | null, filePath?: string | null): Promise<void>;
+  loadDiff(
+    threadId?: string | null,
+    filePath?: string | null,
+    fileKind?: DiffFileEntry["kind"] | null,
+  ): Promise<void>;
   stageFiles(paths?: string[]): Promise<void>;
   unstageFiles(paths?: string[]): Promise<void>;
   discardFiles(opts: GitDiscardOptions): Promise<void>;

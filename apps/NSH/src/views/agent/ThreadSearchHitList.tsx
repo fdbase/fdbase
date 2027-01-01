@@ -12,6 +12,7 @@ export interface ThreadSearchHit {
   id: string;
   conversationId: string;
   conversationTitle: string;
+  messageId?: string;
   snippet?: string;
   matchedIn: "title" | "message";
   updatedAt?: string;

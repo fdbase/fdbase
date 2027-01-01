@@ -2,7 +2,7 @@
  * BotHarnessRichBlocks — Local compute-node `harness_status` banner and collapsible `diff_patch`
  * diff viewer extracted from `MessageRichBlocks.tsx` to keep view files lean (`<= 600L`).
  */
-import { Clipboard, type JSX, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, type JSX, signal, Text, View } from "nsh";
 import { Button, DiffView } from "nsh/base";
 import { resolvedLocale } from "../../lib/i18n";
 import { typographyPrefs } from "../../lib/store";
@@ -205,6 +205,14 @@ export function DiffPatchCollapsible(props: {
   const expanded = signal(Boolean(props.defaultExpanded));
   const layoutMode = signal<"unified" | "split">("unified");
   const copiedPath = signal<string | null>(null);
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  cleanup(() => {
+    if (copyTimer !== null) {
+      clearTimeout(copyTimer);
+      copyTimer = null;
+    }
+  });
 
   const totalAdded = () => props.patches.reduce((sum, p) => sum + p.added, 0);
   const totalDeleted = () => props.patches.reduce((sum, p) => sum + p.deleted, 0);
@@ -226,7 +234,9 @@ export function DiffPatchCollapsible(props: {
   const handleCopyDiff = async (patch: NodeDiffPatchItem) => {
     await copyTextSafe(patch.diff);
     copiedPath.set(patch.path);
-    setTimeout(() => {
+    if (copyTimer !== null) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      copyTimer = null;
       if (copiedPath() === patch.path) copiedPath.set(null);
     }, 1800);
   };

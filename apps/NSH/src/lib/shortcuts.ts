@@ -13,6 +13,17 @@
  * - NSH automatically suppresses shortcuts during active CJK IME composition (including `when: "always"`).
  */
 import { keymap } from "nsh";
+import {
+  clearEscapeLayersForTest,
+  dispatchEscape,
+  dispatchEscapeDismiss,
+  ESCAPE_PRIORITY,
+  type EscapeLayerHandler,
+  type EscapeLayerPriority,
+  getEscapeLayerCount,
+  registerEscapeLayer,
+  setWorkbenchEscapeBound,
+} from "./escapeStack";
 import { profileEditorOpen } from "./profile";
 import {
   commandPaletteOpen,
@@ -32,89 +43,16 @@ import {
 } from "./store";
 import type { WorkbenchRoute } from "./types";
 
-/* ── 5-Layer Global Escape Arbitration Stack ──────────────────────────── */
-
-export const ESCAPE_PRIORITY = {
-  /** Priority 1: Interrupt active streaming generation. */
-  STREAM_ABORT: 1,
-  /** Priority 2: Exit Zen mode or close right preview/expanded inspector. */
-  ZEN_OR_PREVIEW: 2,
-  /** Priority 3: Exit inline edit mode, cancel rename/find, or clear selection. */
-  INLINE_EDIT: 3,
-  /** Priority 4: Close modal dialogs (ToneDialog, CommandPalette, QuickCapture). */
-  DIALOG: 4,
-  /** Priority 5: Close floating Popover, ContextMenu, or Notification drawer. */
-  POPOVER: 5,
-} as const;
-
-export type EscapeLayerPriority = 1 | 2 | 3 | 4 | 5 | number;
-export type EscapeLayerHandler = () => boolean | void;
-
-interface EscapeLayerEntry {
-  id: number;
-  priority: EscapeLayerPriority;
-  order: number;
-  handler: EscapeLayerHandler;
-}
-
-const escapeLayers: EscapeLayerEntry[] = [];
-let escapeLayerSeq = 0;
-
-/**
- * Registers a dismissible Escape layer with priority (5 highest → 1 lowest).
- * Within the same priority, the most recently registered layer runs first (LIFO).
- * Return `false` from `handler` to decline handling and fall through to the next layer;
- * returning `true` or `undefined` (`void`) marks the Escape press as consumed.
- */
-export function registerEscapeLayer(
-  priority: EscapeLayerPriority,
-  handler: EscapeLayerHandler,
-): () => void {
-  escapeLayerSeq += 1;
-  const entry: EscapeLayerEntry = {
-    id: escapeLayerSeq,
-    priority,
-    order: escapeLayerSeq,
-    handler,
-  };
-  escapeLayers.push(entry);
-  let active = true;
-  return () => {
-    if (!active) return;
-    active = false;
-    const idx = escapeLayers.findIndex((item) => item.id === entry.id);
-    if (idx >= 0) escapeLayers.splice(idx, 1);
-  };
-}
-
-/**
- * Dispatches a single Escape key press through the 5-layer stack, stopping at the first
- * layer that consumes it. Returns `true` if a layer consumed the event.
- */
-export function dispatchEscape(): boolean {
-  if (escapeLayers.length === 0) return false;
-  const ordered = [...escapeLayers].sort((a, b) => {
-    if (b.priority !== a.priority) return b.priority - a.priority;
-    return b.order - a.order;
-  });
-  for (const entry of ordered) {
-    const res = entry.handler();
-    if (res !== false) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** Returns current count of registered Escape layers (useful for diagnostics/tests). */
-export function getEscapeLayerCount(): number {
-  return escapeLayers.length;
-}
-
-/** Clears all registered Escape layers (test-only helper). */
-export function clearEscapeLayersForTest(): void {
-  escapeLayers.length = 0;
-}
+export {
+  clearEscapeLayersForTest,
+  dispatchEscape,
+  dispatchEscapeDismiss,
+  ESCAPE_PRIORITY,
+  type EscapeLayerHandler,
+  type EscapeLayerPriority,
+  getEscapeLayerCount,
+  registerEscapeLayer,
+};
 
 /* ── Single-Source-of-Truth Workbench Command & Shortcut Registry ─────── */
 
@@ -244,9 +182,6 @@ export function getRouteShortcutLabel(route: WorkbenchRoute): string | undefined
   return cmdId ? getWorkbenchShortcutLabel(cmdId) : undefined;
 }
 
-/** Alias for `dispatchEscape` preserved for callers referencing the legacy name. */
-export const dispatchEscapeDismiss = dispatchEscape;
-
 /**
  * Binds all primary workbench shortcuts and registers the shell's default Escape layers,
  * returning a single cleanup function.
@@ -325,8 +260,10 @@ export function registerWorkbenchShortcuts(): () => void {
   });
 
   const unbindKeys = keymap.bind(bindings, { scope: "app" });
+  setWorkbenchEscapeBound(true);
 
   return () => {
+    setWorkbenchEscapeBound(false);
     unbindKeys();
     for (const unreg of unregisterShellEscapes) {
       unreg();

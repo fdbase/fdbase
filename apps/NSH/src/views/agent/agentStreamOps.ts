@@ -558,7 +558,7 @@ export function createAgentStreamOps(ctx: AgentStreamOpsContext) {
 
   const continuePartialReply = async () => {
     ctx.streamError.set(null);
-    await sendPrompt("Continue from where you stopped.");
+    await sendPrompt(t("agent.stream.continuePrompt"));
   };
 
   const switchToBackupModel = (): boolean => {

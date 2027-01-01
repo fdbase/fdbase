@@ -14,16 +14,19 @@ import {
   computed,
   effect,
   type JSX,
-  keymap,
   linkedSignal,
   Scroll,
   signal,
   Text,
   View,
 } from "nsh";
-import { Button, ContextMenu, MenuItem, MenuSeparator } from "nsh/base";
+import { Button } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
-import { getWorkbenchShortcutLabel } from "../../lib/shortcuts";
+import {
+  ESCAPE_PRIORITY,
+  getWorkbenchShortcutLabel,
+  registerEscapeLayer,
+} from "../../lib/shortcuts";
 import { pushToast } from "../../lib/store";
 import type { ConversationItem } from "../../lib/types";
 import {
@@ -41,6 +44,7 @@ import {
   type ThreadTimeBucket,
 } from "./chatWorkspaceRefs";
 import { AGENT_MOTION, animateAgentLayout, G2, resolveMotionStyle } from "./motionPresets";
+import { ThreadRosterRow } from "./ThreadRosterRow";
 import { type ThreadSearchHit, ThreadSearchHitList } from "./ThreadSearchHitList";
 
 export interface ThreadSidebarPaneProps {
@@ -152,7 +156,12 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
     animateAgentLayout(160);
     clearSearchDebounce();
     searchReqSeq += 1;
-    searchOpen.set(false); searchQuery.set(""); committedQuery.set(""); searchHits.set([]); searchLoading.set(false);
+    searchOpen.set(false);
+    searchQuery.set("");
+    committedQuery.set("");
+    searchHits.set([]);
+    searchLoading.set(false);
+    filterMode.set("all");
   };
 
   const commitRename = async () => {
@@ -209,7 +218,7 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
   };
 
   const exportSelectedMarkdown = async () => {
-    const md = props.store.exportThreadsMarkdown(selectedIds());
+    const md = await props.store.exportThreadsMarkdown(selectedIds());
     if (!md) return;
     try {
       await Clipboard.writeText(md);
@@ -219,22 +228,22 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
     pushToast({ title: t("settings.diag.copied"), severity: "success" });
   };
 
-  // Preserve exact keymap bind/unbind symmetry (verified by agent.test.tsx keybinds:1 -> 0)
+  // Unified with global 5-layer EscapeDismissStack (eliminates Escape double-fire competition)
   effect(() => {
     if (searchOpen() || renamingId()) {
-      const unbind = keymap.bind(
-        "escape",
-        () => {
-          if (renamingId()) {
-            renamingId.set(null);
-          } else {
-            closeSearch();
-          }
-        },
-        { when: "always" },
-      );
+      const unregister = registerEscapeLayer(ESCAPE_PRIORITY.INLINE_EDIT, () => {
+        if (renamingId()) {
+          renamingId.set(null);
+          return true;
+        }
+        if (searchOpen()) {
+          closeSearch();
+          return true;
+        }
+        return false;
+      });
       return () => {
-        unbind();
+        unregister();
       };
     }
     return undefined;
@@ -336,6 +345,7 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
           />
           <View class="flex-row items-center gap-1">
             <Button
+              testID="agent-thread-filter-all"
               selected={filterMode() === "all"}
               onPress={() => filterMode.set("all")}
               class={`px-2 py-0.5 rounded-full ${
@@ -345,6 +355,7 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
               <Text class="text-xs text-foreground">{t("settings.plugins.tab.all")}</Text>
             </Button>
             <Button
+              testID="agent-thread-filter-running"
               selected={filterMode() === "running"}
               onPress={() => filterMode.set("running")}
               class={`px-2 py-0.5 rounded-full ${
@@ -353,7 +364,33 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
             >
               <Text class="text-xs text-foreground">{t("agent.status.running")}</Text>
             </Button>
+            <If when={filterMode() !== "all"}>
+              <Button
+                testID="agent-thread-filter-clear"
+                onPress={() => filterMode.set("all")}
+                class="px-2 py-0.5 rounded-full hover:bg-tint-field ml-auto"
+              >
+                <Text class="text-xs text-cobalt">{t("agent.threads.clearFilter")}</Text>
+              </Button>
+            </If>
           </View>
+        </View>
+      </If>
+
+      {/* Explicit filter pill when a non-default filter is active while search bar is collapsed */}
+      <If when={!searchOpen() && filterMode() !== "all"}>
+        <View
+          testID="agent-thread-active-filter-bar"
+          class="mx-3 mb-1.5 px-2.5 py-1 rounded-sm bg-tint-field flex-row items-center justify-between gap-2 shrink-0"
+        >
+          <Text class="text-xs text-ink-secondary truncate">{t("agent.threads.filterActive")}</Text>
+          <Button
+            testID="agent-thread-filter-clear-bar"
+            onPress={() => filterMode.set("all")}
+            class="px-1.5 py-0.5 rounded-xs hover:bg-tint-strong shrink-0"
+          >
+            <Text class="text-xs text-cobalt">{t("agent.threads.clearFilter")}</Text>
+          </Button>
         </View>
       </If>
 
@@ -364,11 +401,22 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
             <If
               when={groupedConversations().length > 0}
               else={
-                <ToneEmpty
-                  title={t("agent.threads.empty")}
-                  actionLabel={t("agent.threads.new")}
-                  onAction={() => void props.store.createNewThread()}
-                />
+                <If
+                  when={filterMode() !== "all"}
+                  else={
+                    <ToneEmpty
+                      title={t("agent.threads.empty")}
+                      actionLabel={t("agent.threads.new")}
+                      onAction={() => void props.store.createNewThread()}
+                    />
+                  }
+                >
+                  <ToneEmpty
+                    title={t("agent.threads.noMatch")}
+                    actionLabel={t("agent.threads.clearFilter")}
+                    onAction={() => filterMode.set("all")}
+                  />
+                </If>
               }
             >
               <Each of={groupedConversations()} key={(group) => group.bucket}>
@@ -381,246 +429,37 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
                       {groupHeaderLabel(group().bucket)}
                     </Text>
                     <Each of={group().conversations} key={(item) => item.id}>
-                      {(item) => {
-                        const isActive = () => props.store.activeConversationId() === item().id;
-                        const isRenaming = () => renamingId() === item().id;
-                        const isPinned = () => pinnedSet().has(item().id);
-                        const isRunning = () => runningSet().has(item().id);
-                        const isSelected = () => selectedSet().has(item().id);
-                        const isCtxOpen = () => openContextId() === item().id;
-                        const relTime = () =>
-                          formatRelativeThreadTime(item().updated_at, {
-                            locale: resolvedLocale(),
-                          }) ||
-                          formatThreadRelativeTime(item().updated_at);
-
-                        return (
-                          <ContextMenu
-                            open={isCtxOpen()}
-                            closeOnPressOutside={false}
-                            offset={4}
-                            popupStyle={resolveMotionStyle(AGENT_MOTION.popover)}
-                            popupClass="w-[180px] rounded-md bg-panel border border-outline shadow-tone-m p-1 gap-0.5"
-                            onOpenChange={({ open }) => {
-                              if (open) openContextId.set(item().id);
-                              else if (openContextId() === item().id) openContextId.set(null);
-                            }}
-                            onCancel={() => {
-                              if (openContextId() === item().id) openContextId.set(null);
-                            }}
-                            trigger={
-                              <View
-                                testID={`agent-thread-row-${item().id}`}
-                                style={resolveMotionStyle(AGENT_MOTION.hover)}
-                                class={`rounded-sm flex-row items-center ${
-                                  isSelected()
-                                    ? "bg-tint-strong border border-outline"
-                                    : isActive()
-                                      ? "bg-tint-strong"
-                                      : "bg-transparent hover:bg-tint-field"
-                                }`}
-                              >
-                                <If
-                                  when={!isRenaming()}
-                                  else={
-                                    <View class="flex-1 px-2 py-1">
-                                      <ToneInput
-                                        value={renameDraft()}
-                                        autoFocus={true}
-                                        accessibilityLabel={t("agent.threads.renameA11y")}
-                                        testID="agent-thread-rename-input"
-                                        onChange={(val) => renameDraft.set(val)}
-                                        onSubmit={() => void commitRename()}
-                                        onBlur={() => void commitRename()}
-                                      />
-                                    </View>
-                                  }
-                                >
-                                  <Button
-                                    selected={isActive()}
-                                    accessibilityLabel={item().title}
-                                    style={resolveMotionStyle(AGENT_MOTION.hover)}
-                                    onPress={() => handleRowPress(item())}
-                                    class="flex-1 min-w-0 px-3 py-2 flex-row items-center justify-between gap-2"
-                                  >
-                                    <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
-                                      <If when={batchMode()}>
-                                        <View
-                                          class={`w-3.5 h-3.5 rounded-xs border items-center justify-center shrink-0 ${
-                                            isSelected()
-                                              ? "bg-foreground border-foreground"
-                                              : "border-outline bg-transparent"
-                                          }`}
-                                        >
-                                          <If when={isSelected()}>
-                                            <ToneIcon name="check" size={10} class="tint-background" />
-                                          </If>
-                                        </View>
-                                      </If>
-                                      <If when={isPinned()}>
-                                        <ToneIcon name="star" size={11} class="tint-warning shrink-0" />
-                                      </If>
-                                      <Text
-                                        class={`text-sm truncate flex-1 min-w-0 ${
-                                          isActive()
-                                            ? "font-medium text-foreground"
-                                            : "text-foreground"
-                                        }`}
-                                      >
-                                        {item().title}
-                                      </Text>
-                                    </View>
-
-                                    <View class="flex-row items-center gap-1.5 shrink-0">
-                                      <If when={isRunning()}>
-                                        <View
-                                          testID={`thread-running-dot-${item().id}`}
-                                          class="w-2 h-2 rounded-full bg-warning"
-                                        />
-                                      </If>
-                                      <If when={!isRunning() && Boolean(item().needs_approval)}>
-                                        <View class="w-2 h-2 rounded-full bg-warning" />
-                                      </If>
-                                      <If
-                                        when={
-                                          !isRunning() &&
-                                          !item().needs_approval &&
-                                          Boolean(item().failed)
-                                        }
-                                      >
-                                        <View class="w-2 h-2 rounded-full bg-dot-failed" />
-                                      </If>
-                                      <If
-                                        when={
-                                          !isRunning() &&
-                                          !item().needs_approval &&
-                                          !item().failed &&
-                                          Boolean(item().unread)
-                                        }
-                                      >
-                                        <View class="w-2 h-2 rounded-full bg-foreground" />
-                                      </If>
-                                      <Text class="text-xs text-ink-tertiary tabular-nums">
-                                        {relTime()}
-                                      </Text>
-                                    </View>
-                                  </Button>
-
-                                  <If when={isActive() && !batchMode()}>
-                                    <View class="flex-row items-center gap-0.5 pr-1.5">
-                                      <Button
-                                        accessibilityLabel={
-                                          isPinned()
-                                            ? t("agent.threads.unpinA11y")
-                                            : t("agent.threads.pinA11y")
-                                        }
-                                        testID="agent-thread-pin-btn"
-                                        tooltip={
-                                          <ToneTooltip
-                                            label={
-                                              isPinned()
-                                                ? t("agent.threads.unpin")
-                                                : t("agent.threads.pin")
-                                            }
-                                            placement="top"
-                                          />
-                                        }
-                                        style={resolveMotionStyle(AGENT_MOTION.press)}
-                                        onPress={() => props.store.togglePinThread(item().id)}
-                                        class="w-6 h-6 rounded-full items-center justify-center hover:bg-tint-strong active:scale-[0.95]"
-                                      >
-                                        <ToneIcon
-                                          name="bookmark"
-                                          size={12}
-                                          class={
-                                            isPinned() ? "tint-foreground" : "tint-ink-secondary"
-                                          }
-                                        />
-                                      </Button>
-                                      <Button
-                                        accessibilityLabel={t("agent.threads.renameA11y")}
-                                        testID="agent-thread-rename-btn"
-                                        tooltip={
-                                          <ToneTooltip label={t("common.rename")} placement="top" />
-                                        }
-                                        style={resolveMotionStyle(AGENT_MOTION.press)}
-                                        onPress={() => {
-                                          renameDraft.set(item().title);
-                                          renamingId.set(item().id);
-                                        }}
-                                        class="w-6 h-6 rounded-full items-center justify-center hover:bg-tint-strong active:scale-[0.95]"
-                                      >
-                                        <ToneIcon
-                                          name="file-text"
-                                          size={12}
-                                          class="tint-ink-secondary"
-                                        />
-                                      </Button>
-                                      <If when={!isRunning()}>
-                                        <Button
-                                          accessibilityLabel={t("agent.threads.deleteA11y")}
-                                          testID="agent-thread-delete-btn"
-                                          tooltip={
-                                            <ToneTooltip
-                                              label={t("common.delete")}
-                                              placement="top"
-                                            />
-                                          }
-                                          style={resolveMotionStyle(AGENT_MOTION.press)}
-                                          onPress={() => props.store.deleteThread(item().id)}
-                                          class="w-6 h-6 rounded-full items-center justify-center hover:bg-tint-strong active:scale-[0.95]"
-                                        >
-                                          <ToneIcon
-                                            name="x"
-                                            size={12}
-                                            class="tint-ink-tertiary"
-                                          />
-                                        </Button>
-                                      </If>
-                                    </View>
-                                  </If>
-                                </If>
-                              </View>
-                            }
-                          >
-                            <MenuItem
-                              onSelect={() => {
-                                openContextId.set(null);
-                                props.store.togglePinThread(item().id);
-                              }}
-                            >
-                              <Text class="text-xs text-foreground">
-                                {isPinned() ? t("agent.threads.unpin") : t("agent.threads.pin")}
-                              </Text>
-                            </MenuItem>
-                            <MenuItem
-                              onSelect={() => {
-                                openContextId.set(null);
-                                renameDraft.set(item().title);
-                                renamingId.set(item().id);
-                              }}
-                            >
-                              <Text class="text-xs text-foreground">{t("common.rename")}</Text>
-                            </MenuItem>
-                            <MenuSeparator />
-                            <MenuItem
-                              disabled={isRunning()}
-                              onSelect={() => {
-                                openContextId.set(null);
-                                props.store.deleteThread(item().id);
-                              }}
-                            >
-                              <Text
-                                class={`text-xs ${
-                                  isRunning() ? "text-ink-tertiary" : "text-destructive"
-                                }`}
-                              >
-                                {t("common.delete")}
-                              </Text>
-                            </MenuItem>
-                          </ContextMenu>
-                        );
-                      }}
+                      {(item) => (
+                        <ThreadRosterRow
+                          item={item()}
+                          active={props.store.activeConversationId() === item().id}
+                          renaming={renamingId() === item().id}
+                          renameDraft={renameDraft()}
+                          pinned={pinnedSet().has(item().id)}
+                          running={runningSet().has(item().id)}
+                          batchMode={batchMode()}
+                          selected={selectedSet().has(item().id)}
+                          contextOpen={openContextId() === item().id}
+                          relativeTime={
+                            formatRelativeThreadTime(item().updated_at, {
+                              locale: resolvedLocale(),
+                            }) || formatThreadRelativeTime(item().updated_at)
+                          }
+                          onContextOpenChange={(open) => {
+                            if (open) openContextId.set(item().id);
+                            else if (openContextId() === item().id) openContextId.set(null);
+                          }}
+                          onPress={() => handleRowPress(item())}
+                          onRenameChange={(val) => renameDraft.set(val)}
+                          onCommitRename={() => void commitRename()}
+                          onStartRename={() => {
+                            renameDraft.set(item().title);
+                            renamingId.set(item().id);
+                          }}
+                          onTogglePin={() => props.store.togglePinThread(item().id)}
+                          onDelete={() => props.store.deleteThread(item().id)}
+                        />
+                      )}
                     </Each>
                   </View>
                 )}
@@ -634,8 +473,8 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
             query={committedQuery()}
             activeConversationId={props.store.activeConversationId()}
             testIDPrefix="agent-thread-search-hits"
-            onSelectConversation={(convId) => {
-              void props.store.selectConversation(convId);
+            onSelectConversation={(convId, hit) => {
+              void props.store.jumpToConversationMessage(convId, hit.messageId);
             }}
           />
         </If>

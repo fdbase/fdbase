@@ -32,6 +32,7 @@ import {
   type TextViewCodeBlock,
   type TextViewCustomNode,
   type TextViewRange,
+  type TextViewRef,
 } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
 import { typographyPrefs, windowActive } from "../../lib/store";
@@ -1152,7 +1153,7 @@ export function InlineApprovalCard(props: {
 
 /* ── Unified MessageRichBody Powered by Native Incremental `<TextView>` ── */
 
-const CHAT_TEXT_VIEW_EXTENSIONS: MarkdownExtension[] = [
+export const CHAT_TEXT_VIEW_EXTENSIONS: MarkdownExtension[] = [
   { name: "tool_trace", language: "tool_trace" },
   { name: "harness_status", language: "harness_status" },
   { name: "diff_patch", language: "diff_patch" },
@@ -1181,10 +1182,14 @@ export interface MessageRichBodyProps {
   onOpenFdbUri?: (ref: FdbUriRef) => void;
   searchMatches?: TextViewRange[];
   currentSearchMatch?: number | null;
+  onTextViewRef?: (ref: TextViewRef | null) => void;
   testIDPrefix?: string;
 }
 
 export function MessageRichBody(props: MessageRichBodyProps): JSX.Element {
+  cleanup(() => {
+    props.onTextViewRef?.(null);
+  });
   const fdbRefs = () => extractFdbUriRefs(props.content);
   const firstTokenMotion = createFirstTokenRevealMotion(Boolean(props.streaming));
   const hasContent = () => props.content.trim().length > 0;
@@ -1348,6 +1353,7 @@ export function MessageRichBody(props: MessageRichBodyProps): JSX.Element {
             }
           >
             <TextView
+              ref={(node) => props.onTextViewRef?.(node)}
               markdown={renderedMarkdown()}
               options={getToneMarkdownOptions(Boolean(props.streaming && !props.isUser))}
               extensions={props.isUser ? undefined : CHAT_TEXT_VIEW_EXTENSIONS}

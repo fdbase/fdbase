@@ -90,12 +90,46 @@ export function DiffInspectorPane(props: DiffInspectorPaneProps): JSX.Element {
   const selectedEntry = computed<DiffFileEntry | null>(() => {
     const sel = props.store.selectedDiffPath();
     if (!sel) return null;
+    const selKind = props.store.selectedDiffKind();
+    if (selKind) {
+      const exact = props.store.diffFiles().find((f) => f.path === sel && f.kind === selKind);
+      if (exact) return exact;
+    }
     return props.store.diffFiles().find((f) => f.path === sel) ?? null;
+  });
+
+  const acceptButtonLabel = computed<string>(() => {
+    if (props.store.diffThreadId() !== null) {
+      return isEn() ? "Refresh worktree diff" : "刷新 Worktree 差异";
+    }
+    const sel = selectedEntry();
+    if (sel) {
+      if (sel.kind !== "staged") return isEn() ? "Stage file" : "暂存此文件";
+      return isEn() ? "Refresh diff" : "刷新差异";
+    }
+    const hasUnstagedOrUntracked = props.store.diffFiles().some((f) => f.kind !== "staged");
+    if (hasUnstagedOrUntracked) {
+      return isEn() ? "Stage changes" : "暂存变更";
+    }
+    return isEn() ? "Refresh diff" : "刷新差异";
   });
 
   const isLargeDiff = computed(
     () => props.store.diffPatch().length > LARGE_DIFF_CHAR_THRESHOLD && !expandLargeDiff(),
   );
+
+  const tooltipForFile = (file: DiffFileEntry): string => {
+    const tag =
+      file.kind === "staged"
+        ? isEn() ? "staged" : "已暂存"
+        : file.kind === "untracked"
+          ? isEn() ? "untracked" : "未跟踪"
+          : isEn() ? "unstaged" : "未暂存";
+    return `${file.path} (${tag})`;
+  };
+
+  const badgeClassForFile = (kind: DiffFileEntry["kind"]): string =>
+    kind === "staged" ? "text-added" : kind === "untracked" ? "text-ink-tertiary" : "text-attention";
 
   const copyPatchLabel = () => {
     if (copiedPatch()) return isEn() ? "Copied" : "已复制";
@@ -246,7 +280,7 @@ export function DiffInspectorPane(props: DiffInspectorPaneProps): JSX.Element {
             <Button
               selected={props.store.selectedDiffPath() === null}
               style={resolveMotionStyle(AGENT_MOTION.hover)}
-              onPress={() => void props.store.loadDiff(null, null)}
+              onPress={() => void props.store.loadDiff(null, null, null)}
               class={`px-2 py-0.5 rounded-sm ${
                 props.store.selectedDiffPath() === null
                   ? "bg-tint-strong"
@@ -257,27 +291,28 @@ export function DiffInspectorPane(props: DiffInspectorPaneProps): JSX.Element {
             </Button>
             <Each of={props.store.diffFiles()} key={(f) => `${f.kind}:${f.path}`}>
               {(file) => {
-                const isSelected = () => props.store.selectedDiffPath() === file().path;
+                const isSelected = () =>
+                  props.store.selectedDiffPath() === file().path &&
+                  (props.store.selectedDiffKind() === null || props.store.selectedDiffKind() === file().kind);
                 const badgeChar = () =>
-                  file().status ||
-                  (file().kind === "staged" ? "S" : file().kind === "untracked" ? "U" : "M");
+                  file().kind === "staged" ? "S" : file().kind === "untracked" ? "U" : file().status || "M";
                 const shortName = () => file().path.split("/").pop() || file().path;
+                const tip = () => tooltipForFile(file());
                 return (
                   <Button
+                    testID={`diff-file-chip-${file().kind}-${file().path}`}
                     selected={isSelected()}
-                    accessibilityLabel={file().path}
-                    tooltip={<ToneTooltip label={file().path} placement="top" />}
+                    accessibilityLabel={tip()}
+                    tooltip={<ToneTooltip label={tip()} placement="top" />}
                     style={resolveMotionStyle(AGENT_MOTION.hover)}
-                    onPress={() => void props.store.loadDiff(null, file().path)}
+                    onPress={() => void props.store.loadDiff(null, file().path, file().kind)}
                     class={`px-2 py-0.5 rounded-sm flex-row items-center gap-1.5 max-w-[200px] shrink-0 ${
                       isSelected() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
                     }`}
                   >
                     <FileTypeIcon name={file().path} size={13} />
-                    <Text class="text-xs font-mono text-ink-tertiary shrink-0">{badgeChar()}</Text>
-                    <Text class="text-xs font-mono text-foreground truncate min-w-0">
-                      {shortName()}
-                    </Text>
+                    <Text class={`text-xs font-mono shrink-0 ${badgeClassForFile(file().kind)}`}>{badgeChar()}</Text>
+                    <Text class="text-xs font-mono text-foreground truncate min-w-0">{shortName()}</Text>
                   </Button>
                 );
               }}
@@ -483,7 +518,7 @@ export function DiffInspectorPane(props: DiffInspectorPaneProps): JSX.Element {
                       testID="diff-accept-btn"
                       busy={submitting() === "accept"}
                       disabled={submitting() !== null}
-                      label={isEn() ? "Accept changes" : "采纳变更"}
+                      label={acceptButtonLabel()}
                       onPress={() => void handleAccept()}
                     />
                   </If>

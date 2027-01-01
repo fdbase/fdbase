@@ -1,3 +1,4 @@
+import { agentExtraEn } from "./agentExtra";
 import { workflowsEn } from "./workflowsEn";
 import { calendarEn } from "./calendarEn";
 import type { MessageCatalog } from "./zh-CN";
@@ -2158,12 +2159,10 @@ export const en: MessageCatalog = {
   "agent.threads.batchDeleteDesc": "Permanently delete {count} selected conversations and their messages. This cannot be undone.",
   "agent.threads.clearSelection": "Clear Selection",
   "agent.threads.selectAll": "Select All",
-
   "agent.composer.permissionModeA11y": "Switch execution permission mode",
   "agent.composer.dropFilesHint": "Drop files to attach to message",
   "agent.composer.attachLimitHint": "Text over 15 KB is converted to an attachment",
   "agent.composer.historyHint": "Press ↑ on the first line to recall previous prompt",
-
   /* ── Home First-Run Checklist (ZC-27) ────────────────────────────── */
   "home.checklist.title": "Get Started",
   "home.checklist.dismiss": "Dismiss",
@@ -2174,6 +2173,7 @@ export const en: MessageCatalog = {
   "home.checklist.stepChat": "Start your first AI conversation",
   "home.checklist.stepChatCta": "Start Chat",
   "home.checklist.progress": "{done} / {total} completed",
+  ...agentExtraEn,
   ...calendarEn,
   ...workflowsEn,
 };

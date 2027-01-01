@@ -5,9 +5,10 @@
  * - Exposes C12 pure helpers (`canRecallStoppedDraft`, `mergeRewindDraft`, `canRollbackWorktree`,
  *   `resolveDecisionCardSubmit`) and optional managed-worktree rollback + stopped-draft recall UI.
  */
-import { computed, effect, type JSX, keymap, linkedSignal, signal, Text, View } from "nsh";
+import { computed, effect, type JSX, linkedSignal, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { resolvedLocale } from "../../lib/i18n";
+import { ESCAPE_PRIORITY, registerEscapeLayer } from "../../lib/shortcuts";
 import { ToneBadge, ToneButton, ToneIcon } from "../../ui";
 import { AGENT_MOTION } from "./motionPresets";
 
@@ -172,15 +173,12 @@ export function MessageEditCard(props: MessageEditCardProps): JSX.Element {
   };
 
   effect(() => {
-    const unbind = keymap.bind(
-      "escape",
-      () => {
-        if (composing || props.busy) return;
-        props.onCancel();
-      },
-      { when: "always" },
-    );
-    return () => unbind();
+    const unregister = registerEscapeLayer(ESCAPE_PRIORITY.INLINE_EDIT, () => {
+      if (composing || props.busy) return true;
+      props.onCancel();
+      return true;
+    });
+    return () => unregister();
   });
 
   return (

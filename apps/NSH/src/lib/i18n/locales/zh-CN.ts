@@ -1,3 +1,4 @@
+import { agentExtraZhCN } from "./agentExtra";
 import { workflowsZhCN } from "./workflowsZhCN";
 import { calendarZhCN } from "./calendarZhCN";
 export const zhCN = {
@@ -2156,12 +2157,10 @@ export const zhCN = {
   "agent.threads.batchDeleteDesc": "将永久删除已选中的 {count} 个对话及其消息，此操作不可撤销。",
   "agent.threads.clearSelection": "取消选择",
   "agent.threads.selectAll": "全选",
-
   "agent.composer.permissionModeA11y": "切换执行权限模式",
   "agent.composer.dropFilesHint": "松开以附加文件到消息",
   "agent.composer.attachLimitHint": "文本超过 15 KB 将自动转为附件",
   "agent.composer.historyHint": "首行按 ↑ 召回上一条输入",
-
   /* ── Home First-Run Checklist (ZC-27) ────────────────────────────── */
   "home.checklist.title": "快速上手",
   "home.checklist.dismiss": "不再提示",
@@ -2172,6 +2171,7 @@ export const zhCN = {
   "home.checklist.stepChat": "发起第一条 AI 对话",
   "home.checklist.stepChatCta": "开始对话",
   "home.checklist.progress": "已完成 {done} / {total}",
+  ...agentExtraZhCN,
   ...calendarZhCN,
   ...workflowsZhCN,
 } as const;

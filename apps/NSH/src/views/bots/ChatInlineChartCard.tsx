@@ -1,9 +1,13 @@
 /**
  * ChatInlineChartCard — Native `<Plot>` renderer for fenced `chart` / `plot` Markdown blocks
  * inside chat messages, powered by NSH's built-in `nsh/base/plot` engine.
+ *
+ * Uses theme semantic tokens (`cobalt`, `added`, `warning`, `attention`, `destructive`,
+ * `ink-secondary`) rather than hardcoded hex colors, and guards empty / non-positive pie specs.
  */
-import { type JSX, Text, View } from "nsh";
+import { computed, type JSX, Text, token, View } from "nsh";
 import { Area, Bar, Grid, Line, Pie, Plot, PlotAxis } from "nsh/base/plot";
+import { resolvedLocale } from "../../lib/i18n";
 import { G2 } from "../agent/motionPresets";
 
 export type ChatChartKind = "bar" | "line" | "area" | "pie";
@@ -20,14 +24,64 @@ export interface ChatChartSpec {
   data: ChatChartDatum[];
 }
 
-const CHART_PALETTE = [
-  "#2563eb",
-  "#0ea5e9",
-  "#10b981",
-  "#f59e0b",
-  "#8b5cf6",
-  "#ec4899",
-];
+export const CHART_SEMANTIC_TOKENS = [
+  "cobalt",
+  "added",
+  "warning",
+  "attention",
+  "destructive",
+  "ink-secondary",
+] as const;
+
+type ChartSemanticToken = (typeof CHART_SEMANTIC_TOKENS)[number];
+
+const CHART_LEGEND_BG_CLASSES: Record<ChartSemanticToken, string> = {
+  cobalt: "bg-cobalt",
+  added: "bg-added",
+  warning: "bg-warning",
+  attention: "bg-attention",
+  destructive: "bg-destructive",
+  "ink-secondary": "bg-ink-secondary",
+};
+
+const CHART_FALLBACK_TOKENS = [
+  "chart-1",
+  "chart-2",
+  "chart-3",
+  "chart-4",
+  "chart-5",
+  "foreground",
+] as const;
+
+/**
+ * Resolves the active theme's chart color palette strictly from NSH design tokens
+ * (zero hardcoded hex literals).
+ */
+export function resolveChartSemanticPalette(): string[] {
+  return CHART_SEMANTIC_TOKENS.map((tok, idx) => {
+    try {
+      const resolved = token(tok);
+      if (resolved && resolved.trim().length > 0) return resolved.trim();
+    } catch {
+      // ignore in headless pre-theme unit test environments
+    }
+    try {
+      const fallback = token(CHART_FALLBACK_TOKENS[idx % CHART_FALLBACK_TOKENS.length]);
+      if (fallback && fallback.trim().length > 0) return fallback.trim();
+    } catch {
+      // ignore in headless pre-theme unit test environments
+    }
+    return `var(--${tok})`;
+  });
+}
+
+/**
+ * Filters pie chart data down to strictly positive finite values.
+ * Returns `[]` when the input is empty or all slices are `<= 0`.
+ */
+export function filterPositivePieData(rows: readonly ChatChartDatum[]): ChatChartDatum[] {
+  return rows.filter((d) => Number.isFinite(d.value) && d.value > 0);
+}
 
 function isChartKind(raw: string): raw is ChatChartKind {
   return raw === "bar" || raw === "line" || raw === "area" || raw === "pie";
@@ -100,8 +154,12 @@ export interface ChatInlineChartCardProps {
 }
 
 export function ChatInlineChartCard(props: ChatInlineChartCardProps): JSX.Element {
+  const isEn = () => resolvedLocale() === "en";
   const rows = () => props.spec.data;
   const kind = () => props.spec.type;
+  const positivePieRows = computed(() => filterPositivePieData(rows()));
+  const palette = computed(() => resolveChartSemanticPalette());
+  const emptyTestID = () => (props.testID ? `${props.testID}-empty` : "chat-chart-empty");
 
   return (
     <View
@@ -121,75 +179,110 @@ export function ChatInlineChartCard(props: ChatInlineChartCardProps): JSX.Elemen
       </If>
 
       <If
-        when={kind() === "pie"}
+        when={rows().length > 0}
         else={
-          <Plot
-            data={rows()}
-            y="value"
-            xScale={
-              kind() === "bar"
-                ? { type: "band", paddingInner: 0.28, paddingOuter: 0.16, maxBandWidth: 44 }
-                : { type: "point" }
-            }
-            colorScale={{ type: "ordinal", range: CHART_PALETTE }}
-            class="w-full h-[200px]"
-          >
-            <Grid class="stroke-border/60" />
-            <PlotAxis
-              placement="bottom"
-              format={(i: number) => rows()[Math.round(i)]?.label ?? ""}
-              labelClass="text-xs text-ink-tertiary"
-            />
-            <PlotAxis placement="left" labelClass="text-xs text-ink-tertiary tabular-nums" />
-            <If when={kind() === "bar"}>
-              <Bar value="value" cornerRadii={{ topLeft: 4, topRight: 4 }} class="fill-cobalt" />
-            </If>
-            <If when={kind() === "line"}>
-              <Line y="value" dot={true} class="stroke-cobalt stroke-2" dotClass="w-2 h-2 rounded-full bg-cobalt" />
-            </If>
-            <If when={kind() === "area"}>
-              <Area y1="value" class="fill-cobalt/20 stroke-cobalt stroke-2" />
-            </If>
-          </Plot>
+          <View testID={emptyTestID()} class="w-full py-6 items-center justify-center">
+            <Text class="text-xs text-ink-tertiary">
+              {isEn() ? "No chart data available" : "暂无可展示的图表数据"}
+            </Text>
+          </View>
         }
       >
-        <View class="flex-row items-center gap-4">
-          <Plot
-            data={rows()}
-            y="value"
-            colorScale={{ type: "ordinal", range: CHART_PALETTE }}
-            class="w-[180px] h-[180px] shrink-0"
+        <If
+          when={kind() === "pie"}
+          else={
+            <Plot
+              data={rows()}
+              y="value"
+              xScale={
+                kind() === "bar"
+                  ? { type: "band", paddingInner: 0.28, paddingOuter: 0.16, maxBandWidth: 44 }
+                  : { type: "point" }
+              }
+              colorScale={{ type: "ordinal", range: palette() }}
+              class="w-full h-[200px]"
+            >
+              <Grid class="stroke-border/60" />
+              <PlotAxis
+                placement="bottom"
+                format={(i: number) => rows()[Math.round(i)]?.label ?? ""}
+                labelClass="text-xs text-ink-tertiary"
+              />
+              <PlotAxis placement="left" labelClass="text-xs text-ink-tertiary tabular-nums" />
+              <If when={kind() === "bar"}>
+                <Bar value="value" cornerRadii={{ topLeft: 4, topRight: 4 }} class="fill-cobalt" />
+              </If>
+              <If when={kind() === "line"}>
+                <Line
+                  y="value"
+                  dot={true}
+                  class="stroke-cobalt stroke-2"
+                  dotClass="w-2 h-2 rounded-full bg-cobalt"
+                />
+              </If>
+              <If when={kind() === "area"}>
+                <Area y1="value" class="fill-cobalt/20 stroke-cobalt stroke-2" />
+              </If>
+            </Plot>
+          }
+        >
+          <If
+            when={positivePieRows().length > 0}
+            else={
+              <View
+                testID={props.testID ? `${props.testID}-pie-empty` : "chat-chart-pie-empty"}
+                class="w-full py-6 items-center justify-center"
+              >
+                <Text class="text-xs text-ink-tertiary">
+                  {isEn()
+                    ? "No positive values available for pie chart"
+                    : "暂无大于 0 的有效数据，无法绘制饼图"}
+                </Text>
+              </View>
+            }
           >
-            <Pie
-              value="value"
-              color="label"
-              innerRadius="48%"
-              outerRadius="92%"
-              cornerRadius={4}
-              padAngle={0.02}
-              hoverLift={4}
-              hoverDim={0.35}
-            />
-          </Plot>
-          <View class="flex-1 min-w-0 gap-1.5">
-            <Each of={rows()} key={(d, i) => `${d.label}-${i}`}>
-              {(d, i) => (
-                <View class="flex-row items-center justify-between gap-2">
-                  <View class="flex-row items-center gap-2 min-w-0 flex-1">
-                    <View
-                      style={{ backgroundColor: CHART_PALETTE[i() % CHART_PALETTE.length] }}
-                      class="w-2.5 h-2.5 rounded-full shrink-0"
-                    />
-                    <Text class="text-xs text-foreground truncate">{d().label}</Text>
-                  </View>
-                  <Text class="text-xs font-mono text-ink-secondary tabular-nums shrink-0">
-                    {String(d().value)}
-                  </Text>
-                </View>
-              )}
-            </Each>
-          </View>
-        </View>
+            <View class="flex-row items-center gap-4">
+              <Plot
+                data={positivePieRows()}
+                y="value"
+                colorScale={{ type: "ordinal", range: palette() }}
+                class="w-[180px] h-[180px] shrink-0"
+              >
+                <Pie
+                  value="value"
+                  color="label"
+                  innerRadius="48%"
+                  outerRadius="92%"
+                  cornerRadius={4}
+                  padAngle={0.02}
+                  hoverLift={4}
+                  hoverDim={0.35}
+                />
+              </Plot>
+              <View class="flex-1 min-w-0 gap-1.5">
+                <Each of={positivePieRows()} key={(d, i) => `${d.label}-${i}`}>
+                  {(d, i) => {
+                    const bgClass = () =>
+                      CHART_LEGEND_BG_CLASSES[
+                        CHART_SEMANTIC_TOKENS[i() % CHART_SEMANTIC_TOKENS.length]
+                      ];
+                    return (
+                      <View class="flex-row items-center justify-between gap-2">
+                        <View class="flex-row items-center gap-2 min-w-0 flex-1">
+                          <View class={`w-2.5 h-2.5 rounded-full shrink-0 ${bgClass()}`} />
+                          <Text class="text-xs text-foreground truncate">{d().label}</Text>
+                        </View>
+                        <Text class="text-xs font-mono text-ink-secondary tabular-nums shrink-0">
+                          {String(d().value)}
+                        </Text>
+                      </View>
+                    );
+                  }}
+                </Each>
+              </View>
+            </View>
+          </If>
+        </If>
       </If>
     </View>
   );

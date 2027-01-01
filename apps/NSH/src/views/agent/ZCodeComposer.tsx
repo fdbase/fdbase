@@ -2,21 +2,10 @@
  * ZCodeComposer — Unified ZCode-grade single-box native composer (`rounded-[22px]`)
  * shared by BOTH `ChatStreamPane` (`core.chat`) and `BotsStreamPane` (`core.bots`).
  *
- * Capabilities (ZC-06, ZC-07, ZC-12, ZC-15, ZC-16, ZC-25 + C6/C9–C18 + ROADMAP §7):
- * - Single-box Steer / Queue switching while streaming + fixed 28×28 Send ↔ Stop morph
- * - Optional `dictationSlot` (C6), 500ms double-Esc emergency stop with armed hint,
- *   and per-key draft isolation (`composerDraftStore` + `sharedNshDraftStore` + controlled `draftValue`)
- * - Restrained streaming stage strip, drag-and-drop indicator, quote reply banner, rich attachment chips
- *   (`FileTypeIcon` + `tabular-nums` size + uploading/error/retry/remove) + ContextRefChips
- * - 30-entry `↑/↓` history recall or empty-input `↑` edit-last-message, failed-send snapshot rollback,
- *   reactive Chinese IME guards
- * - 5-layer `EscapeDismissStack` integration (`POPOVER` -> `INLINE_EDIT` -> `STREAM_ABORT`)
- *   with strict 0-leak `keymap.bind` cleanup
- * - Popovers for Model, Mode, Slash (`/` + `、` + Space Skills or custom `slashCommands`),
- *   grouped `@mention` (Bots + Workspace resources + `workspaceRefsProvider`), Context Usage,
- *   and narrow-screen overflow menu
- * - Rich paste routing (`files`/`uris`/`tooLarge`/HTML table plain-text/>=15 KiB chip) + native `onFileDrop`
- *   with both `onAttachmentsChange` and `onAddAttachmentPaths`/`onAddAttachmentFiles` callbacks
+ * Modularized with `composerHelpers.ts`, `ComposerMentionAndAttachments.tsx`,
+ * `ComposerOverflowAndVoice.tsx`, `ComposerQueuePanel.tsx`, and `SlashCommandPopover.tsx`.
+ * All Escape dismissal routes strictly through the 5-layer `EscapeDismissStack`
+ * (`POPOVER` -> `INLINE_EDIT` -> `STREAM_ABORT`) with zero raw `keymap.bind("escape")`.
  */
 import {
   cleanup,
@@ -27,7 +16,6 @@ import {
   keymap,
   linkedSignal,
   type PasteEvent,
-  Scroll,
   signal,
   Text,
   untracked,
@@ -43,16 +31,7 @@ import type {
   HarnessAgentInfo,
   ReasoningEffortLevel,
 } from "../../lib/types";
-import {
-  FileTypeIcon,
-  MOTION,
-  resolveFileIconKind,
-  resolveMotionStyle,
-  ToneIcon,
-  type ToneIconName,
-  ToneTooltip,
-} from "../../ui";
-import { insertAtMention } from "../bots/botsData";
+import { MOTION, resolveMotionStyle, ToneIcon, ToneTooltip } from "../../ui";
 import { appendMentionToken } from "./agentState";
 import {
   applyWorkspaceRefSelection,
@@ -79,7 +58,6 @@ import {
   type LegacyAttachmentLike,
   MAX_ATTACHMENT_FILE_BYTES,
   mergeAttachments,
-  normalizeComposerAttachment,
   partitionClassifiedAttachments,
 } from "./composerAttachments";
 import {
@@ -98,6 +76,31 @@ import {
   scheduleSaveComposerDraft,
 } from "./composerDraftStore";
 import {
+  type ComposerAttachmentItem,
+  type ComposerAttachmentKind,
+  type ComposerMentionGroup,
+  type ComposerMentionOption,
+  type ComposerMentionResourceKind,
+  type ComposerSendPayloadMeta,
+  EFFORT_KEYS,
+  extractComposerMentionQuery,
+  extractComposerSlashQuery,
+  filterComposerSlashCommands,
+  formatAttachmentSize,
+  insertMentionOption,
+  matchSlashSubmission,
+  normalizeAnyAttachment,
+  resolveAttachmentIconName,
+} from "./composerHelpers";
+import {
+  ComposerAttachmentChipsStrip,
+  ComposerGroupedMentionPopover,
+} from "./ComposerMentionAndAttachments";
+import {
+  ComposerOverflowMenu,
+  ComposerQuickVoiceCluster,
+} from "./ComposerOverflowAndVoice";
+import {
   ComposerEffortButton,
   type ComposerQueueItem,
   ComposerQueuePanel,
@@ -108,11 +111,8 @@ import {
 import { type ContextUsageBreakdown, ContextUsagePopover } from "./ContextUsagePopover";
 import { ModelSelectorPopover, ModelTriggerButton } from "./ModelSelectorPopover";
 import { cycleSafePermissionMode, ModeSwitchPopover } from "./ModeSwitchPopover";
-import { AGENT_MOTION, G2 } from "./motionPresets";
 import {
   ComposerChipsStrip,
-  ComposerOverflowMenu,
-  ComposerQuickVoiceCluster,
   type ComposerSlashCommand,
   SlashCommandPopover,
   WorkspaceRefsPopover,
@@ -124,38 +124,25 @@ import {
   sharedNshDraftStore,
 } from "./zcodeChatModel";
 
-export type { ComposerQuoteRef, ComposerSlashCommand };
-
-export type ComposerAttachmentKind = "image" | "pdf" | "code" | "file" | "clipboard-text";
-
-export interface ComposerAttachmentItem {
-  id: string;
-  name: string;
-  sizeBytes?: number;
-  kind?: ComposerAttachmentKind;
-  uploading?: boolean;
-  uploadError?: string | null;
-  uri?: string;
-}
-
-export type ComposerMentionGroup = "bot" | "workspace";
-export type ComposerMentionResourceKind = "page" | "table" | "file";
-
-export interface ComposerMentionOption {
-  slug: string;
-  label: string;
-  subtitle?: string;
-  testID: string;
-  group?: ComposerMentionGroup;
-  resourceKind?: ComposerMentionResourceKind;
-  insertText?: string;
-}
-
-export interface ComposerSendPayloadMeta {
-  attachments: ComposerAttachment[];
-  contextRefs: WorkspaceRefItem[];
-  permissionMode?: ExecutionPermissionMode;
-}
+export type {
+  ComposerAttachmentItem,
+  ComposerAttachmentKind,
+  ComposerMentionGroup,
+  ComposerMentionOption,
+  ComposerMentionResourceKind,
+  ComposerQuoteRef,
+  ComposerSendPayloadMeta,
+  ComposerSlashCommand,
+};
+export {
+  extractComposerMentionQuery,
+  extractComposerSlashQuery,
+  filterComposerSlashCommands,
+  formatAttachmentSize,
+  insertMentionOption,
+  matchSlashSubmission,
+  resolveAttachmentIconName,
+};
 
 export interface ZCodeComposerProps {
   testIDPrefix: string;
@@ -226,7 +213,14 @@ export interface ZCodeComposerProps {
   onPickAttachment?: () => void;
   onAddAttachmentPaths?: (paths: string[]) => void | Promise<void>;
   onAddAttachmentFiles?: (
-    files: { name?: string; size?: number; type?: string; textContent?: string; kind?: "image" | "pdf" | "code" | "file" | "clipboard-text"; uri?: string }[],
+    files: {
+      name?: string;
+      size?: number;
+      type?: string;
+      textContent?: string;
+      kind?: "image" | "pdf" | "code" | "file" | "clipboard-text";
+      uri?: string;
+    }[],
   ) => void;
   onEditLastUserMessage?: () => void;
   onRegisterTextAppender?: (appender: (snippet: string) => void) => () => void;
@@ -245,163 +239,7 @@ export interface ZCodeComposerProps {
   stopBtnTestID?: string;
 }
 
-/* ── Exported Pure Helpers (shared & unit-tested) ─────────────────────── */
-
-/** Formats attachment byte size into crisp tabular-friendly text (e.g. `512 B`, `4.2 KB`, `1.8 MB`). */
-export function formatAttachmentSize(sizeBytes?: number): string {
-  if (sizeBytes === undefined || !Number.isFinite(sizeBytes) || sizeBytes < 0) {
-    return "";
-  }
-  if (sizeBytes < 1024) {
-    return `${Math.round(sizeBytes)} B`;
-  }
-  if (sizeBytes < 1024 * 1024) {
-    const kb = sizeBytes / 1024;
-    return `${kb >= 10 ? Math.round(kb) : kb.toFixed(1)} KB`;
-  }
-  const mb = sizeBytes / (1024 * 1024);
-  return `${mb >= 100 ? Math.round(mb) : mb.toFixed(1)} MB`;
-}
-
-/** Maps an attachment's name and optional `kind` to a filename recognized by `FileTypeIcon`. */
-export function resolveAttachmentIconName(
-  att: Pick<ComposerAttachmentItem, "id" | "name"> & { kind?: string },
-): string {
-  const name = (att.name || "").trim();
-  if (name && resolveFileIconKind(name) !== "file") {
-    return name;
-  }
-  switch (att.kind) {
-    case "image":
-      return "attachment.png";
-    case "pdf":
-      return "attachment.pdf";
-    case "code":
-      return "attachment.ts";
-    default:
-      return name || "attachment.bin";
-  }
-}
-
-/** Extracts active `/query` prefix when input starts with `/` on a single line without whitespace. */
-export function extractComposerSlashQuery(text: string): string | null {
-  if (!text.startsWith("/")) return null;
-  if (/[\s\r\n]/.test(text)) return null;
-  return text.slice(1);
-}
-
-/** Filters slash commands by command slug, id, title, or description (case-insensitive). */
-export function filterComposerSlashCommands(
-  commands: readonly ComposerSlashCommand[],
-  query: string,
-): ComposerSlashCommand[] {
-  const q = query.trim().toLowerCase().replace(/^\/+/, "");
-  if (!q) return [...commands];
-  return commands.filter((item) => {
-    const cmd = item.command.toLowerCase().replace(/^\/+/, "");
-    return (
-      cmd.includes(q) ||
-      item.id.toLowerCase().includes(q) ||
-      item.title.toLowerCase().includes(q) ||
-      item.description.toLowerCase().includes(q)
-    );
-  });
-}
-
-/** Matches a submitted `/command [args]` line against configured slash commands. */
-export function matchSlashSubmission(
-  text: string,
-  commands: readonly ComposerSlashCommand[],
-): { command: ComposerSlashCommand; args: string } | null {
-  const trimmed = text.trim();
-  if (!trimmed.startsWith("/") || commands.length === 0) return null;
-  const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
-  if (!match) return null;
-  const token = match[1].toLowerCase();
-  const args = (match[2] ?? "").trim();
-  const hit = commands.find(
-    (c) =>
-      c.command.toLowerCase().replace(/^\/+/, "") === token ||
-      c.id.toLowerCase() === token,
-  );
-  return hit ? { command: hit, args } : null;
-}
-
-/** Extracts trailing `@query` token (ASCII or CJK/Unicode, no whitespace) at end of input. */
-export function extractComposerMentionQuery(text: string): string | null {
-  const match = /(?:^|\s)@([^\s@]*)$/.exec(text);
-  return match ? match[1] : null;
-}
-
-/** Inserts a mention option, preferring `option.insertText` over `@slug`. */
-export function insertMentionOption(
-  text: string,
-  option: ComposerMentionOption,
-  autoMentionTrigger: boolean,
-): string {
-  const custom = option.insertText?.trim();
-  if (custom) {
-    if (autoMentionTrigger && /(?:^|\s)@[^\s@]*$/.test(text)) {
-      return text.replace(/(^|\s)@[^\s@]*$/, (_, lead: string) => `${lead}${custom} `);
-    }
-    const sep = text.length === 0 || /\s$/.test(text) ? "" : " ";
-    return `${text}${sep}${custom} `;
-  }
-  if (autoMentionTrigger) {
-    if (/(?:^|\s)@[^\s@]*$/.test(text)) {
-      const clean = option.slug.replace(/^@+/, "");
-      return text.replace(/(^|\s)@[^\s@]*$/, (_, lead: string) => `${lead}@${clean} `);
-    }
-    return insertAtMention(text, option.slug);
-  }
-  return appendMentionToken(text, option.slug);
-}
-
-function resolveMentionIconName(opt: ComposerMentionOption): ToneIconName {
-  if (opt.group === "workspace" || opt.resourceKind) {
-    if (opt.resourceKind === "page") return "file-text";
-    if (opt.resourceKind === "table") return "table-2";
-    return "file";
-  }
-  return opt.slug === "all" ? "users" : "sparkles";
-}
-
-function normalizeAnyAttachment(
-  item: ComposerAttachment | LegacyAttachmentLike | ComposerAttachmentItem,
-): ComposerAttachment & { rawKind?: string } {
-  const rawKind = item.kind;
-  const mappedKind: ComposerAttachment["kind"] =
-    rawKind === "image" ||
-    rawKind === "clipboard-text" ||
-    rawKind === "directory" ||
-    rawKind === "link"
-      ? rawKind
-      : "file";
-  const isUploading = "uploading" in item && Boolean(item.uploading);
-  const uploadErr = "uploadError" in item && typeof item.uploadError === "string" ? item.uploadError : undefined;
-  const base = normalizeComposerAttachment({
-    ...item,
-    kind: mappedKind,
-    status: "status" in item && item.status ? item.status : isUploading ? "uploading" : uploadErr ? "error" : "ready",
-    errorMessage: "errorMessage" in item && item.errorMessage ? item.errorMessage : uploadErr,
-  });
-  return { ...base, rawKind };
-}
-
-const EFFORT_KEYS: Record<
-  ReasoningEffortLevel,
-  "agent.effort.off" | "agent.effort.low" | "agent.effort.medium" | "agent.effort.high" | "agent.effort.auto"
-> = {
-  off: "agent.effort.off",
-  low: "agent.effort.low",
-  medium: "agent.effort.medium",
-  high: "agent.effort.high",
-  auto: "agent.effort.auto",
-};
-
 export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
-  // Independent per-field signals per NSH v0.12; linkedSignal resets cleanly on `draftKey` change
-  // while preserving per-key draft isolation via `composerDraftStore` / `sharedNshDraftStore`.
   const composerText = linkedSignal<string>(() => {
     const key = props.draftKey;
     if (props.draftValue !== undefined) {
@@ -471,7 +309,10 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
   const promptHistory = signal<string[]>(getCachedPromptHistory(props.testIDPrefix));
 
   let inputRef: InputRef | null = null;
-  let lastSelection = { start: untracked(() => composerText()).length, end: untracked(() => composerText()).length };
+  let lastSelection = {
+    start: untracked(() => composerText()).length,
+    end: untracked(() => composerText()).length,
+  };
   let historyCursor = -1;
   let stashedDraft = "";
   let stashedDraftBeforeEdit: string | null = null;
@@ -539,7 +380,6 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
     if (items.length > 0) promptHistory.set(items);
   });
 
-  // Persist previous storage-backed draft & hydrate async storage on `draftKey` change (0 sync signal writes)
   effect(() => {
     const key = props.draftKey ?? "";
     if (key === lastDraftKey) return;
@@ -617,7 +457,7 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
   const updateContextRefs = (next: WorkspaceRefItem[]) =>
     props.onContextRefsChange ? props.onContextRefsChange(next) : internalContextRefs.set(next);
 
-  /* ── Slash Commands (Custom `slashCommands` OR ZC-16 Built-in + Skills) */
+  /* ── Slash Commands ─────────────────────────────────────────────────── */
 
   const activeCustomSlashQuery = computed<string | null>(() => {
     if (composerComposing() || !hasCustomSlashCommands()) return null;
@@ -709,7 +549,6 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
     () => (props.mentionOptions?.length ?? 0) > 0 || Boolean(props.workspaceRefsProvider),
   );
 
-  // Mode A: Grouped `mentionOptions` (Bots + Workspace resources with `insertText`)
   const activeSimpleMentionQuery = computed<string | null>(() => {
     if (composerComposing() || usesWorkspaceRefsPopover()) return null;
     if (props.autoMentionTrigger === false) return null;
@@ -762,9 +601,13 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
         (!composerComposing() && !mentionDismissed() && activeSimpleMentionQuery() !== null)),
   );
 
-  // Mode B: Multi-source `workspaceRefsProvider` (ZC-07 CJK no-space trigger + Git-dirty local files)
   const activeWorkspaceRefTrigger = computed<MentionTriggerMatch | null>(() => {
-    if (!usesWorkspaceRefsPopover() || composerComposing() || props.autoMentionTrigger === false || suppressTriggersFromHistory()) {
+    if (
+      !usesWorkspaceRefsPopover() ||
+      composerComposing() ||
+      props.autoMentionTrigger === false ||
+      suppressTriggersFromHistory()
+    ) {
       return null;
     }
     const trigger = extractMentionTriggerAtCaret(composerText(), lastSelection.end);
@@ -824,6 +667,14 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
   const flatWorkspaceRefs = computed<WorkspaceRefItem[]>(() =>
     groupedWorkspaceRefSections().flatMap((s) => s.items),
   );
+
+  const openMentionPicker = () => {
+    modelPickerOpen.set(false);
+    slashDismissed.set(true);
+    mentionDismissed.set(false);
+    mentionActiveIdx.set(0);
+    mentionPickerForced.update((v) => !v);
+  };
 
   const handlePickMentionOption = (opt: ComposerMentionOption) => {
     const next = insertMentionOption(composerText(), opt, Boolean(props.autoMentionTrigger));
@@ -886,9 +737,7 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
     historyCursor = -1;
     stashedDraft = "";
     suppressTriggersFromHistory.set(false);
-    if (props.onAttachmentsChange || props.attachments === undefined) {
-      updateAttachments([]);
-    }
+    if (props.onAttachmentsChange || props.attachments === undefined) updateAttachments([]);
     updateContextRefs([]);
     if (props.draftKey && props.draftValue === undefined) void clearComposerDraft(props.draftKey);
 
@@ -1021,8 +870,11 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
     for (const w of res.warnings) pushToast({ title: w, severity: "warning" });
     if (res.convertedLargeText && res.strippedText) pendingStripLargeText = res.strippedText;
     if (res.preferredPlainTextForTable || res.attachments.length === 0) return;
-    if (props.onAttachmentsChange || props.attachments === undefined) updateAttachments(mergeAttachments(activeAttachments(), res.attachments).next);
-    else forwardClassifiedAttachments(res.attachments);
+    if (props.onAttachmentsChange || props.attachments === undefined) {
+      updateAttachments(mergeAttachments(activeAttachments(), res.attachments).next);
+    } else {
+      forwardClassifiedAttachments(res.attachments);
+    }
   };
 
   const handleFileDrop = (ev: FileDropEventLike) => {
@@ -1030,8 +882,11 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
     const res = classifyFileDropEvent(ev, activeAttachments().length, { repoRoot: props.repoRoot });
     for (const w of res.warnings) pushToast({ title: w, severity: "warning" });
     if (res.attachments.length === 0) return;
-    if (props.onAttachmentsChange || props.attachments === undefined) updateAttachments(mergeAttachments(activeAttachments(), res.attachments).next);
-    else forwardClassifiedAttachments(res.attachments);
+    if (props.onAttachmentsChange || props.attachments === undefined) {
+      updateAttachments(mergeAttachments(activeAttachments(), res.attachments).next);
+    } else {
+      forwardClassifiedAttachments(res.attachments);
+    }
   };
 
   const handleTextChange = (rawValue: string) => {
@@ -1060,7 +915,7 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
     }
   };
 
-  /* ── 5-Layer EscapeDismissStack Registration (+ 500ms Double-Esc Stop) ─ */
+  /* ── 5-Layer EscapeDismissStack Registration (Single Unified Escape Path) ─ */
 
   const unregEscapes = bindComposerEscapeLayers({
     register: registerEscapeLayer,
@@ -1139,7 +994,7 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
   });
   cleanup(() => unregEscapes());
 
-  /* ── Keyboard Navigation with Strict 0-Leak Cleanup ─────────────────── */
+  /* ── Keyboard Navigation (Arrows/Enter/Shortcuts only; Escape via Stack) ─ */
 
   effect(() => {
     const unbinds: Array<() => void> = [];
@@ -1167,7 +1022,6 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
         const cmd = list[idx];
         if (cmd) void handleSelectCustomSlashCommand(cmd, "");
       });
-      bindKey("escape", () => { slashDismissed.set(true); slashActiveIdx.set(0); if (props.draftValue === undefined) restoreFocusAndSelection(); });
     } else if (showBuiltinSlashPicker()) {
       bindKey("down", () => {
         const len = builtinSlashCatalog().flat.length;
@@ -1181,11 +1035,6 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
         if (composerComposing()) return;
         const p = builtinSlashCatalog().flat[resolvedBuiltinSlashActiveIdx()];
         if (p) handlePickBuiltinSlashItem(p);
-      });
-      bindKey("escape", () => {
-        slashPickerForced.set(false);
-        slashDismissedText.set(composerText());
-        restoreFocusAndSelection();
       });
     } else if (showGroupedMentionPicker()) {
       bindKey("down", () => {
@@ -1203,7 +1052,6 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
         const opt = list[idx];
         if (opt) handlePickMentionOption(opt);
       });
-      bindKey("escape", () => { mentionPickerForced.set(false); mentionDismissed.set(true); if (props.draftValue === undefined) restoreFocusAndSelection(); });
     } else if (showWorkspaceRefsPicker()) {
       bindKey("down", () => {
         const len = flatWorkspaceRefs().length;
@@ -1218,17 +1066,6 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
         const p = flatWorkspaceRefs()[mentionActiveIdx()];
         if (p) handlePickWorkspaceRef(p);
       });
-      bindKey("escape", () => {
-        mentionPickerForced.set(false);
-        const tr = activeWorkspaceRefTrigger();
-        if (tr) mentionDismissedAt.set(tr.start);
-        restoreFocusAndSelection();
-      });
-    } else if (modelPickerOpen()) {
-      bindKey("escape", () => {
-        modelPickerOpen.set(false);
-        if (props.draftValue === undefined) restoreFocusAndSelection();
-      });
     } else if (
       props.draftValue === undefined &&
       composerFocused() &&
@@ -1241,14 +1078,24 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
           if (composerComposing()) return;
           const cur = composerText();
           if (
-            dir === "up" && cur.length === 0 && historyCursor === -1 &&
-            promptHistory().length === 0 && props.onEditLastUserMessage
+            dir === "up" &&
+            cur.length === 0 &&
+            historyCursor === -1 &&
+            promptHistory().length === 0 &&
+            props.onEditLastUserMessage
           ) {
             props.onEditLastUserMessage();
             return;
           }
-          if (dir === "up" && cur.length > 0 && !isCaretOnFirstLine(cur, lastSelection.start, lastSelection.end)) return;
-          if (dir === "down" && (historyCursor === -1 || (cur.length > 0 && !isCaretOnLastLine(cur, lastSelection.start, lastSelection.end)))) return;
+          if (dir === "up" && cur.length > 0 && !isCaretOnFirstLine(cur, lastSelection.start, lastSelection.end)) {
+            return;
+          }
+          if (
+            dir === "down" &&
+            (historyCursor === -1 || (cur.length > 0 && !isCaretOnLastLine(cur, lastSelection.start, lastSelection.end)))
+          ) {
+            return;
+          }
           const res = navigatePromptHistory(
             { history: promptHistory(), cursor: historyCursor, stashedDraft, currentText: cur },
             dir,
@@ -1330,7 +1177,6 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
       onFileDragLeave={() => dropZoneActive.set(dragCounter.leave())}
       onFileDrop={(ev) => handleFileDrop(ev)}
     >
-      {/* Floating Custom `/` Slash Command Popover (when `slashCommands` is supplied) */}
       <If when={showCustomSlashPicker()}>
         <View class="items-center px-5 pb-1.5">
           <SlashCommandPopover
@@ -1343,120 +1189,18 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
         </View>
       </If>
 
-      {/* Floating Grouped `@mention` Picker (Bots + Workspace Resources) */}
       <If when={showGroupedMentionPicker()}>
-        <View class="items-center px-5 pb-1.5">
-          <View
-            testID={`${props.testIDPrefix}-mention-picker`}
-            style={AGENT_MOTION.popover}
-            class="w-full max-w-[780px] max-h-[240px] rounded-[14px] bg-panel border border-outline shadow-tone-m p-1.5 gap-0.5"
-          >
-            <Scroll class="max-h-[260px]" contentClass="gap-0.5">
-              <If when={botMentionOptions().length > 0}>
-                <View class="gap-0.5">
-                  <If when={showMentionGroupHeaders()}>
-                    <View class="px-2.5 pt-1 pb-0.5">
-                      <Text
-                        testID={`${props.testIDPrefix}-mention-group-bot`}
-                        class="text-xs font-medium text-ink-tertiary"
-                      >
-                        {isZh() ? "AI 同事" : "Bots"}
-                      </Text>
-                    </View>
-                  </If>
-                  <Each of={botMentionOptions()} key={(m) => `bot:${m.slug}:${m.testID}`}>
-                    {(opt, idx) => (
-                      <Button
-                        testID={opt().testID}
-                        style={AGENT_MOTION.hover}
-                        selected={mentionActiveIdx() === idx()}
-                        onPress={() => handlePickMentionOption(opt())}
-                        class={`px-3 py-1.5 rounded-[8px] flex-row items-center justify-between gap-2 ${
-                          mentionActiveIdx() === idx()
-                            ? "bg-tint-strong"
-                            : "bg-transparent hover:bg-tint-field"
-                        }`}
-                      >
-                        <View class="flex-row items-center gap-2 flex-1 min-w-0">
-                          <If when={showMentionGroupHeaders()}>
-                            <ToneIcon
-                              name={resolveMentionIconName(opt())}
-                              size={13}
-                              class="tint-ink-secondary shrink-0"
-                            />
-                          </If>
-                          <Text class="text-sm font-medium text-foreground truncate">
-                            {opt().label}
-                          </Text>
-                        </View>
-                        <Text class="text-xs text-ink-tertiary shrink-0">
-                          {opt().subtitle ?? `@${opt().slug}`}
-                        </Text>
-                      </Button>
-                    )}
-                  </Each>
-                </View>
-              </If>
-
-              <If when={workspaceMentionOptions().length > 0}>
-                <View
-                  class={
-                    botMentionOptions().length > 0
-                      ? "pt-1 mt-0.5 border-t border-border gap-0.5"
-                      : "gap-0.5"
-                  }
-                >
-                  <View class="px-2.5 pt-1 pb-0.5">
-                    <Text
-                      testID={`${props.testIDPrefix}-mention-group-workspace`}
-                      class="text-xs font-medium text-ink-tertiary"
-                    >
-                      {isZh() ? "工作区资源" : "Workspace"}
-                    </Text>
-                  </View>
-                  <Each
-                    of={workspaceMentionOptions()}
-                    key={(m) => `ws:${m.slug}:${m.testID}`}
-                  >
-                    {(opt, idx) => {
-                      const globalIdx = () => botMentionOptions().length + idx();
-                      return (
-                        <Button
-                          testID={opt().testID}
-                          style={AGENT_MOTION.hover}
-                          selected={mentionActiveIdx() === globalIdx()}
-                          onPress={() => handlePickMentionOption(opt())}
-                          class={`px-3 py-1.5 rounded-[8px] flex-row items-center justify-between gap-2 ${
-                            mentionActiveIdx() === globalIdx()
-                              ? "bg-tint-strong"
-                              : "bg-transparent hover:bg-tint-field"
-                          }`}
-                        >
-                          <View class="flex-row items-center gap-2 flex-1 min-w-0">
-                            <ToneIcon
-                              name={resolveMentionIconName(opt())}
-                              size={13}
-                              class="tint-ink-secondary shrink-0"
-                            />
-                            <Text class="text-sm font-medium text-foreground truncate">
-                              {opt().label}
-                            </Text>
-                          </View>
-                          <Text class="text-xs text-ink-tertiary shrink-0 truncate max-w-[200px]">
-                            {opt().subtitle ?? opt().insertText ?? `@${opt().slug}`}
-                          </Text>
-                        </Button>
-                      );
-                    }}
-                  </Each>
-                </View>
-              </If>
-            </Scroll>
-          </View>
-        </View>
+        <ComposerGroupedMentionPopover
+          testIDPrefix={props.testIDPrefix}
+          isZh={isZh()}
+          showGroupHeaders={showMentionGroupHeaders()}
+          botOptions={botMentionOptions()}
+          workspaceOptions={workspaceMentionOptions()}
+          activeIdx={mentionActiveIdx()}
+          onSelect={handlePickMentionOption}
+        />
       </If>
 
-      {/* Unified Single-Box Floating Composer */}
       <View class="items-center px-5 pb-4 pt-1">
         <View
           testID={`${props.testIDPrefix}-composer-box`}
@@ -1473,10 +1217,8 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
                 : "border-border hover:border-outline"
           }`}
         >
-          {/* Optional Dictation Slot reserved for C6 */}
           {props.dictationSlot ?? null}
 
-          {/* Optional Restrained Streaming Stage Strip */}
           <If when={Boolean(props.streamingStageLabel?.trim())}>
             <View
               testID={`${props.testIDPrefix}-streaming-stage`}
@@ -1497,7 +1239,6 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
             onClearQuote={props.onClearQuote}
           />
 
-          {/* Context Reference Chips (ZC-07) */}
           <ComposerChipsStrip
             testIDPrefix={props.testIDPrefix}
             contextRefs={activeContextRefs()}
@@ -1506,81 +1247,17 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
             onRemoveAttachment={() => undefined}
           />
 
-          {/* Attachments Strip (`FileTypeIcon` + `tabular-nums` size + uploading/error/retry/remove) */}
-          <If when={activeAttachments().length > 0}>
-            <View
-              testID={`${props.testIDPrefix}-attachments-strip`}
-              class="flex-row flex-wrap items-center gap-1.5"
-            >
-              <Each of={activeAttachments()} key={(a) => a.id}>
-                {(att) => {
-                  const sizeText = () => formatAttachmentSize(att().sizeBytes);
-                  const isErr = () => att().status === "error";
-                  const isUploading = () => att().status === "uploading";
-                  return (
-                    <View
-                      testID={`${props.testIDPrefix}-attachment-${att().id}`}
-                      style={G2}
-                      class={`px-2.5 py-1 rounded-[10px] flex-row items-center gap-1.5 ${
-                        isErr() ? "bg-tint-strong" : "bg-tint-field"
-                      }`}
-                    >
-                      <If
-                        when={!isErr()}
-                        else={<ToneIcon name="alert-circle" size={13} class="tint-destructive shrink-0" />}
-                      >
-                        <FileTypeIcon
-                          name={resolveAttachmentIconName({
-                            id: att().id,
-                            name: att().name,
-                            kind: att().rawKind ?? att().kind,
-                          })}
-                          size={14}
-                        />
-                      </If>
-                      <Text class="text-xs text-foreground truncate max-w-[160px]">
-                        {att().name}
-                      </Text>
-                      <If when={Boolean(sizeText())}>
-                        <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
-                          {sizeText()}
-                        </Text>
-                      </If>
-                      <If when={isUploading()}>
-                        <Text class="text-xs text-ink-secondary shrink-0">
-                          {isZh() ? "上传中…" : "Uploading…"}
-                        </Text>
-                      </If>
-                      <If when={isErr() && Boolean(props.onRetryAttachment)}>
-                        <Button
-                          testID={`${props.testIDPrefix}-att-retry-${att().id}`}
-                          accessibilityLabel={t("common.retry")}
-                          style={resolveMotionStyle(MOTION.press)}
-                          onPress={() => props.onRetryAttachment?.(att().id)}
-                          class="w-4 h-4 rounded-full items-center justify-center hover:bg-tint-strong shrink-0"
-                        >
-                          <ToneIcon name="refresh-cw" size={10} class="tint-cobalt" />
-                        </Button>
-                      </If>
-                      <Button
-                        testID={`${props.testIDPrefix}-attachment-remove-${att().id}`}
-                        accessibilityLabel={t("common.remove")}
-                        style={resolveMotionStyle(MOTION.press)}
-                        onPress={() =>
-                          props.onRemoveAttachment
-                            ? props.onRemoveAttachment(att().id)
-                            : updateAttachments(activeAttachments().filter((a) => a.id !== att().id))
-                        }
-                        class="w-4 h-4 rounded-full items-center justify-center hover:bg-tint-strong shrink-0"
-                      >
-                        <ToneIcon name="x" size={10} class="tint-ink-secondary" />
-                      </Button>
-                    </View>
-                  );
-                }}
-              </Each>
-            </View>
-          </If>
+          <ComposerAttachmentChipsStrip
+            testIDPrefix={props.testIDPrefix}
+            isZh={isZh()}
+            attachments={activeAttachments()}
+            onRetry={props.onRetryAttachment}
+            onRemove={(id) =>
+              props.onRemoveAttachment
+                ? props.onRemoveAttachment(id)
+                : updateAttachments(activeAttachments().filter((a) => a.id !== id))
+            }
+          />
 
           <ComposerQueuePanel
             testIDPrefix={props.testIDPrefix}
@@ -1607,8 +1284,11 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
             onTogglePaused={props.onToggleQueuePaused}
             onClearAll={props.onQueueClearAll}
           />
+
           <Input
-            ref={(el) => { inputRef = el; }}
+            ref={(el) => {
+              inputRef = el;
+            }}
             value={composerText()}
             placeholder={effectivePlaceholder()}
             multiline={true}
@@ -1623,14 +1303,18 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
             class="w-full min-h-[40px] max-h-[160px] px-1.5 pt-0.5 text-base text-foreground placeholder:text-ink-tertiary bg-transparent"
             onFocus={() => composerFocused.set(true)}
             onBlur={() => composerFocused.set(false)}
-            onSelectionChange={({ start, end }) => { lastSelection = { start, end }; }}
+            onSelectionChange={({ start, end }) => {
+              lastSelection = { start, end };
+            }}
             onCompositionChange={({ composing }) => {
               composerComposing.set(composing);
               composerFocused.set(true);
             }}
             onPaste={(ev) => handlePaste(ev)}
             onChange={({ value }) => handleTextChange(value)}
-            onSubmit={() => { if (!composerComposing()) void handleSubmit(); }}
+            onSubmit={() => {
+              if (!composerComposing()) void handleSubmit();
+            }}
           />
 
           <View class="flex-row items-center justify-between gap-1.5">
@@ -1706,13 +1390,7 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
                         selected={showGroupedMentionPicker()}
                         tooltip={<ToneTooltip label={t("agent.mentionTooltip")} placement="top" />}
                         style={resolveMotionStyle(MOTION.press)}
-                        onPress={() => {
-                          modelPickerOpen.set(false);
-                          slashDismissed.set(true);
-                          mentionDismissed.set(false);
-                          mentionActiveIdx.set(0);
-                          mentionPickerForced.update((v) => !v);
-                        }}
+                        onPress={openMentionPicker}
                         class={`h-7 px-2 rounded-md items-center justify-center active:scale-[0.98] shrink-0 ${
                           showGroupedMentionPicker()
                             ? "bg-tint-strong"
@@ -1804,9 +1482,35 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
                   onCycleEffort={props.onCycleEffort}
                   permissionMode={props.permissionMode}
                   onPermissionModeChange={props.onPermissionModeChange}
+                  hasMentionSources={hasMentionSources()}
+                  onOpenMention={() => {
+                    modelPickerOpen.set(false);
+                    slashDismissed.set(true);
+                    mentionDismissed.set(false);
+                    mentionActiveIdx.set(0);
+                    mentionPickerForced.set(true);
+                  }}
+                  onPickAttachment={props.onPickAttachment}
                   onToggleVoice={props.onToggleVoice}
                   onOpenRuntimeInspector={props.onOpenRuntimeInspector}
                 />
+                <If when={usesWorkspaceRefsPopover() && showWorkspaceRefsPicker()}>
+                  <WorkspaceRefsPopover
+                    open={showWorkspaceRefsPicker()}
+                    onOpenChange={(open) => {
+                      mentionPickerForced.set(open);
+                      if (!open) {
+                        const tr = activeWorkspaceRefTrigger();
+                        if (tr) mentionDismissedAt.set(tr.start);
+                        restoreFocusAndSelection();
+                      } else mentionActiveIdx.set(0);
+                    }}
+                    sections={groupedWorkspaceRefSections()}
+                    activeItemId={flatWorkspaceRefs()[mentionActiveIdx()]?.id ?? null}
+                    onSelect={(item) => handlePickWorkspaceRef(item)}
+                    testIDPrefix={props.testIDPrefix}
+                  />
+                </If>
               </If>
             </View>
 

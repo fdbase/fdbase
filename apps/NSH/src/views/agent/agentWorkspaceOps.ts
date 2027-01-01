@@ -6,7 +6,7 @@ import { batch, type Signal } from "nsh";
 import { apiClient } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
-import { activeRecording, activeSpaceId, navigate, pushToast } from "../../lib/store";
+import { activeSpaceId, navigate, pushToast } from "../../lib/store";
 import type {
   EffectiveRuntimeSnapshot,
   ExecutionPermissionMode,
@@ -20,7 +20,7 @@ import type {
   WorktreeInfo,
 } from "../../lib/types";
 import { BUILTIN_ZEROCLAW_ID } from "./agentEdgeReducer";
-import type { DynamicInspectorTab, InspectorTab } from "./agentTypes";
+import type { DiffFileEntry, DynamicInspectorTab, InspectorTab } from "./agentTypes";
 import type { AssetPreviewTarget } from "./AssetPreviewPane";
 import { animateAgentLayout } from "./motionPresets";
 import type { UnifiedToolStep } from "./zcodeChatModel";
@@ -49,6 +49,7 @@ export interface AgentWorkspaceOpsContext {
   pendingTerminalInsert: Signal<{ seq: number; command: string } | null>;
   gitStatus: Signal<GitStatusInfo | null>;
   selectedDiffPath: Signal<string | null>;
+  selectedDiffKind: Signal<DiffFileEntry["kind"] | null>;
   diffThreadId: Signal<string | null>;
   worktrees: Signal<WorktreeInfo[]>;
   worktreeAudit: Signal<WorktreeAuditReport | null>;
@@ -131,62 +132,6 @@ export function createAgentWorkspaceOps(ctx: AgentWorkspaceOpsContext) {
       return;
     }
     emitVoiceTranscript(prompt);
-  };
-
-  const toggleVoiceDictation = async () => {
-    if (ctx.voiceDictationActive()) {
-      try {
-        const stopped = await nativeBridge.audioStop();
-        const maybeTranscript =
-          stopped && typeof (stopped as unknown as Record<string, unknown>).transcript === "string"
-            ? String((stopped as unknown as Record<string, unknown>).transcript).trim()
-            : "";
-        if (maybeTranscript) {
-          await dispatchVoiceDictation(maybeTranscript);
-        }
-      } finally {
-        batch(() => {
-          ctx.voiceDictationActive.set(false);
-          activeRecording.set(false);
-        });
-      }
-      return;
-    }
-    try {
-      const status = await nativeBridge.voiceDictationStatus();
-      if (!status.available || !status.readyForDispatch) {
-        pushToast({
-          title: t("agent.voiceStartA11y"),
-          description: t("agent.voice.unavailable"),
-          severity: "warning",
-        });
-        return;
-      }
-    } catch {
-      pushToast({
-        title: t("agent.voiceStartA11y"),
-        description: t("agent.voice.unavailable"),
-        severity: "warning",
-      });
-      return;
-    }
-    try {
-      await nativeBridge.audioStart({
-        mode: "mic",
-        consentMode: "explicit_banner",
-        enableCrossMeetingVoiceprint: false,
-      });
-      batch(() => {
-        ctx.voiceDictationActive.set(true);
-        activeRecording.set(true);
-      });
-    } catch (err) {
-      pushToast({
-        title: t("agent.err.micFailed"),
-        description: err instanceof Error ? err.message : String(err),
-        severity: "danger",
-      });
-    }
   };
 
   const loadWorktrees = async () => {
@@ -298,11 +243,16 @@ export function createAgentWorkspaceOps(ctx: AgentWorkspaceOpsContext) {
     }
   };
 
-  const loadDiff = async (threadId?: string | null, filePath?: string | null) => {
+  const loadDiff = async (
+    threadId?: string | null,
+    filePath?: string | null,
+    fileKind?: DiffFileEntry["kind"] | null,
+  ) => {
     const root = ctx.repoRoot().trim();
     if (!root) {
       batch(() => {
         ctx.gitStatus.set(null);
+        ctx.selectedDiffKind.set(null);
         ctx.diffPatch.set("");
         ctx.diffStats.set({ added: 0, deleted: 0 });
       });
@@ -310,16 +260,30 @@ export function createAgentWorkspaceOps(ctx: AgentWorkspaceOpsContext) {
     }
     const targetThread = threadId !== undefined ? threadId : ctx.diffThreadId();
     const targetFile = filePath !== undefined ? filePath : ctx.selectedDiffPath();
+    const targetKind =
+      fileKind !== undefined
+        ? fileKind
+        : filePath === null
+          ? null
+          : filePath !== undefined && filePath !== ctx.selectedDiffPath()
+            ? null
+            : ctx.selectedDiffKind();
     batch(() => {
       ctx.diffThreadId.set(targetThread);
       ctx.selectedDiffPath.set(targetFile);
+      ctx.selectedDiffKind.set(targetKind);
       ctx.loadingDiff.set(true);
     });
     try {
       if (!targetThread) {
+        const diffOpts = targetFile
+          ? targetKind === "staged"
+            ? { path: targetFile, staged: true }
+            : { path: targetFile }
+          : undefined;
         const [st, diff] = await Promise.all([
           nativeBridge.gitStatus(root).catch(() => null),
-          nativeBridge.gitDiff(root, targetFile ? { path: targetFile } : undefined),
+          nativeBridge.gitDiff(root, diffOpts),
         ]);
         batch(() => {
           if (st) ctx.gitStatus.set(st);
@@ -352,7 +316,7 @@ export function createAgentWorkspaceOps(ctx: AgentWorkspaceOpsContext) {
     if (!root) return;
     try {
       await nativeBridge.gitStage(root, paths);
-      await loadDiff(null, ctx.selectedDiffPath());
+      await loadDiff(null, ctx.selectedDiffPath(), ctx.selectedDiffPath() ? "staged" : null);
     } catch (err) {
       pushToast({
         title: t("agent.diff.stage"),
@@ -367,7 +331,7 @@ export function createAgentWorkspaceOps(ctx: AgentWorkspaceOpsContext) {
     if (!root) return;
     try {
       await nativeBridge.gitUnstage(root, paths);
-      await loadDiff(null, ctx.selectedDiffPath());
+      await loadDiff(null, ctx.selectedDiffPath(), ctx.selectedDiffPath() ? "modified" : null);
     } catch (err) {
       pushToast({
         title: t("agent.diff.unstage"),
@@ -382,7 +346,7 @@ export function createAgentWorkspaceOps(ctx: AgentWorkspaceOpsContext) {
     if (!root) return;
     try {
       await nativeBridge.gitDiscard(root, opts);
-      await loadDiff(null, null);
+      await loadDiff(null, null, null);
     } catch (err) {
       pushToast({
         title: t("agent.diff.discard"),
@@ -553,7 +517,6 @@ export function createAgentWorkspaceOps(ctx: AgentWorkspaceOpsContext) {
   };
 
   return {
-    toggleVoiceDictation,
     dispatchVoiceDictation,
     onVoiceTranscript,
     handleVoiceDispatchedEvent,

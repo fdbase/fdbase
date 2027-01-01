@@ -123,9 +123,10 @@ describe("ZCodeComposer & SlashCommandPopover headless UI", () => {
   test("filters and executes Slash commands via keyboard (↑/↓/Enter/Esc) and click with 0 keymap leaks", async () => {
     const app = await open("./ChatComposerTestHarness.tsx", DESKTOP_VIEWPORT);
     await app.waitFor("id:composer-harness");
-    expect(app.texts()).toContain("keybinds:0");
+    // 1 shared EscapeDismissStack root listener (0 leaked composer-local escape bindings)
+    expect(app.texts()).toContain("keybinds:1");
 
-    // Clear initial draft and open Slash popover with `/`
+    // Clear initial draft and open Slash popover with `/` (adds down/up/enter = 1 + 3 = 4)
     await app.clear("id:cmp-composer-input");
     await app.type("id:cmp-composer-input", "/");
     await app.waitFor("id:cmp-slash-picker");
@@ -140,7 +141,7 @@ describe("ZCodeComposer & SlashCommandPopover headless UI", () => {
     await app.waitUntil(() => app.texts().includes("log:slash:compact:"));
     expect(app.shows("id:cmp-slash-picker")).toBe(false);
     expect(app.value("id:cmp-composer-input")).toBe("");
-    await app.waitUntil(() => app.texts().includes("keybinds:0"));
+    await app.waitUntil(() => app.texts().includes("keybinds:1"));
 
     // Filter with `/sea` and trigger via click
     await app.type("id:cmp-composer-input", "/sea");
@@ -150,15 +151,15 @@ describe("ZCodeComposer & SlashCommandPopover headless UI", () => {
     await app.press("id:cmp-slash-opt-search");
     await app.waitUntil(() => app.texts().includes("log:slash:search:"));
     expect(app.shows("id:cmp-slash-picker")).toBe(false);
-    await app.waitUntil(() => app.texts().includes("keybinds:0"));
+    await app.waitUntil(() => app.texts().includes("keybinds:1"));
 
-    // Esc closes Slash popover cleanly with 0 leaked keybinds
+    // Esc closes Slash popover via EscapeDismissStack cleanly with 0 leaked keybinds
     await app.type("id:cmp-composer-input", "/");
     await app.waitFor("id:cmp-slash-picker");
     await app.waitUntil(() => app.texts().includes("keybinds:4"));
     await app.keyboard.press("escape");
     expect(app.shows("id:cmp-slash-picker")).toBe(false);
-    await app.waitUntil(() => app.texts().includes("keybinds:0"));
+    await app.waitUntil(() => app.texts().includes("keybinds:1"));
   });
 
   test("renders grouped @mention (Bots + Workspace resources) and inserts insertText", async () => {
@@ -178,7 +179,7 @@ describe("ZCodeComposer & SlashCommandPopover headless UI", () => {
     await app.press("id:mention-ws-page-1");
     expect(app.shows("id:cmp-mention-picker")).toBe(false);
     expect(app.value("id:cmp-composer-input")).toBe("fdb://page/pg-arch ");
-    await app.waitUntil(() => app.texts().includes("keybinds:0"));
+    await app.waitUntil(() => app.texts().includes("keybinds:1"));
 
     // Typing `@台账` filters workspace table and Enter inserts `fdb://table/tb-kpi`
     await app.type("id:cmp-composer-input", "@台账");
@@ -188,7 +189,7 @@ describe("ZCodeComposer & SlashCommandPopover headless UI", () => {
     await app.keyboard.press("enter");
     expect(app.shows("id:cmp-mention-picker")).toBe(false);
     expect(app.value("id:cmp-composer-input")).toBe("fdb://page/pg-arch fdb://table/tb-kpi ");
-    await app.waitUntil(() => app.texts().includes("keybinds:0"));
+    await app.waitUntil(() => app.texts().includes("keybinds:1"));
   });
 
   test("renders attachment chips with tabular-nums sizes, uploading state, removal, and attach trigger", async () => {
@@ -229,16 +230,16 @@ describe("ZCodeComposer & SlashCommandPopover headless UI", () => {
 
     // Start Chinese IME composition on empty input -> ↑ binding stays off & submit must NOT trigger
     await app.compose("id:cmp-composer-input", "nihao");
-    await app.waitUntil(() => app.texts().includes("keybinds:0"));
+    await app.waitUntil(() => app.texts().includes("keybinds:1"));
     await app.keyboard.press("up");
     await app.submit("id:cmp-composer-input");
     expect(app.texts()).toContain("editLast:0");
     expect(app.texts()).toContain("sent:0");
 
-    // End IME composition and clear committed preedit text -> focused empty input binds ↑ (keybinds:1)
+    // End IME composition and clear committed preedit text -> focused empty input binds ↑ (keybinds:2)
     await app.compose("id:cmp-composer-input", "");
     await app.clear("id:cmp-composer-input");
-    await app.waitUntil(() => app.texts().includes("keybinds:1"));
+    await app.waitUntil(() => app.texts().includes("keybinds:2"));
     await app.keyboard.press("up");
     await app.waitUntil(() => app.texts().includes("editLast:1"));
 
@@ -250,17 +251,17 @@ describe("ZCodeComposer & SlashCommandPopover headless UI", () => {
     await app.compose("id:cmp-composer-input", "");
     await app.waitFor("id:cmp-slash-picker");
 
-    // When input is non-empty, ↑ does not trigger `onEditLastUserMessage` and keybinds drop to 0
+    // When input is non-empty, ↑ does not trigger `onEditLastUserMessage` and keybinds return to baseline 1
     await app.keyboard.press("escape");
     await app.clear("id:cmp-composer-input");
     await app.type("id:cmp-composer-input", "已有正文");
-    await app.waitUntil(() => app.texts().includes("keybinds:0"));
+    await app.waitUntil(() => app.texts().includes("keybinds:1"));
     await app.keyboard.press("up");
     expect(app.texts()).toContain("editLast:1");
 
-    // Move focus to another input and verify 0 active keybinds
+    // Move focus to another input and verify keybinds return to baseline 1 (shared Escape stack only)
     await app.type("id:harness-other-input", "x");
-    await app.waitUntil(() => app.texts().includes("keybinds:0"));
+    await app.waitUntil(() => app.texts().includes("keybinds:1"));
   });
 
   test("synchronizes per-conversation drafts on draftKey switch and renders restrained streamingStageLabel", async () => {
@@ -291,5 +292,31 @@ describe("ZCodeComposer & SlashCommandPopover headless UI", () => {
     await app.press("id:harness-toggle-streaming");
     await app.waitFor("id:cmp-streaming-stage");
     expect(app.texts()).toContain("正在调用工具 · 2.4s");
+  });
+
+  test("narrow viewport (<520px) overflow menu exposes Add attachment and @mention actions", async () => {
+    const app = await open("./ChatComposerTestHarness.tsx", {
+      width: 480,
+      height: 760,
+      locale: "zh-Hans-CN",
+    });
+    await app.waitFor("id:composer-harness");
+    await app.waitFor("id:cmp-more-trigger");
+
+    // Open overflow menu and click "添加附件"
+    await app.press("id:cmp-more-trigger");
+    await app.waitFor("id:cmp-more-attach");
+    await app.waitFor("id:cmp-more-mention");
+    await app.press("id:cmp-more-attach");
+    await app.waitUntil(() => app.texts().includes("pickAttach:1"));
+
+    // Open overflow menu and click "@mention" -> opens grouped mention picker
+    await app.clear("id:cmp-composer-input");
+    await app.press("id:cmp-more-trigger");
+    await app.waitFor("id:cmp-more-mention");
+    await app.press("id:cmp-more-mention");
+    await app.waitFor("id:cmp-mention-picker");
+    await app.press("id:mention-ws-page-1");
+    expect(app.value("id:cmp-composer-input")).toBe("fdb://page/pg-arch ");
   });
 });

@@ -226,7 +226,7 @@ describe("Bilingual English adaptation (en-US)", () => {
     await app.waitFor("id:diff-copy-patch-btn");
     const diffTexts = app.texts().join(" ");
     expect(diffTexts).toContain("Copy Patch");
-    expect(diffTexts).toContain("Accept changes");
+    expect(diffTexts).toContain("Stage changes");
     expect(diffTexts).toContain("Discard changes");
   });
 });

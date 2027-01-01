@@ -513,37 +513,37 @@ export function createAgentThreadOps(ctx: AgentThreadOpsContext) {
     return { deleted: deletableIds.length, skippedRunning };
   };
 
-  const exportThreadsMarkdown = (ids: string[]): string => {
+  const exportThreadsMarkdown = async (ids: string[]): Promise<string> => {
     const set = new Set(ids);
     const selected = ctx.conversations().filter((c) => set.has(c.id));
-    return selected
-      .map((conv) => {
-        const msgs =
-          conv.id === ctx.activeConversationId()
-            ? ctx.messages()
-            : (ctx.localTranscripts.get(conv.id) ?? []);
+    if (selected.length === 0) return "";
+    const sections = await Promise.all(
+      selected.map(async (conv) => {
+        let msgs: ChatMessage[];
+        if (conv.id === ctx.activeConversationId()) {
+          msgs = ctx.messages();
+        } else {
+          const cached = ctx.localTranscripts.get(conv.id);
+          if (cached && cached.length > 0) {
+            msgs = cached;
+          } else {
+            const [serverRes, persistedLocal] = await Promise.all([
+              apiClient.listMessages(conv.id).catch(() => ({ messages: [] as ChatMessage[] })),
+              readPersistedTranscript(conv.id).catch(() => [] as ChatMessage[]),
+            ]);
+            msgs = mergeConversationMessages(serverRes.messages, persistedLocal);
+            if (msgs.length > 0) {
+              ctx.localTranscripts.set(conv.id, msgs);
+            }
+          }
+        }
         const body = msgs
           .map((m) => `### ${m.role === "user" ? "User" : m.bot_name || "Assistant"}\n\n${m.content}`)
           .join("\n\n");
         return `# ${conv.title}\n\n${body}`;
-      })
-      .join("\n\n---\n\n");
-  };
-
-  const compactContext = async () => {
-    const lastMsg = ctx.messages()[ctx.messages().length - 1];
-    ctx.timelineMarkers.update((prev) => [
-      ...prev,
-      {
-        id: `compact-${Date.now()}`,
-        afterMessageId: lastMsg?.id ?? null,
-        kind: "compacted",
-        label: t("agent.context.compactedDivider"),
-        timestamp: new Date().toISOString().slice(11, 16),
-      },
-    ]);
-    ctx.contextUsedTokens.update((used) => Math.floor(used * 0.35));
-    pushToast({ title: t("agent.context.compactedDivider"), severity: "success" });
+      }),
+    );
+    return sections.join("\n\n---\n\n");
   };
 
   const flushPendingDeletes = () => {
@@ -583,7 +583,6 @@ export function createAgentThreadOps(ctx: AgentThreadOpsContext) {
     deleteThread,
     batchDeleteThreads,
     exportThreadsMarkdown,
-    compactContext,
     dispose,
   };
 }

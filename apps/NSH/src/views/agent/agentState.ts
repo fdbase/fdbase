@@ -1,10 +1,8 @@
 /**
  * Core Agent Workbench reactive store composing `agentThreadOps`, `agentStreamOps`,
- * and `agentWorkspaceOps` with workspace asset preview (`fdb://`), attachments,
- * compaction, thread search, Markdown export, drafts, AI settings sync, and diff accept/reject.
+ * `agentWorkspaceOps`, `agentAttachmentsOps`, and `agentDiffAndCompactionOps`.
  */
 import { type Accessor, batch, computed, effect, linkedSignal, type Signal, signal } from "nsh";
-import { FileDialog } from "nsh/desktop";
 import {
   aiConfigRevision,
   defaultReasoningEffort,
@@ -13,18 +11,14 @@ import {
 } from "../../lib/aiSettingsPrefs";
 import { apiClient, getApiOrigin } from "../../lib/api";
 import { resolvedLocale, t } from "../../lib/i18n";
-import { nativeBridge } from "../../lib/native";
 import {
   activeRouteParams,
-  activeServerId,
   activeSpace,
   activeSpaceId,
   authToken,
   dataRefreshTick,
   inspectorOpen as globalInspectorOpen,
-  navigate,
   pushToast,
-  recordConversationActivity,
   setActiveConversationForUnread,
   sseConnectionState as globalSseConnectionState,
   unregisterActiveLocalRun,
@@ -34,7 +28,6 @@ import type {
   BotItem,
   ChatMessage,
   ConversationItem,
-  EdgeEventEnvelope,
   EffectiveRuntimeSnapshot,
   ExecutionPermissionMode,
   FallbackProfile,
@@ -46,6 +39,20 @@ import type {
   WorktreeAuditReport,
   WorktreeInfo,
 } from "../../lib/types";
+import { copyTextSafe, runAgentThreadAndMessageSearch } from "./agentAssetOps";
+import {
+  type AgentAttachmentItem,
+  createAgentAttachmentsOps,
+} from "./agentAttachmentsOps";
+import {
+  buildCloudTurnPayload,
+  createConvIsolationRegistry,
+  encodeServerCompactionMessage,
+} from "./agentConvIsolation";
+import {
+  computeDiffFiles,
+  createAgentDiffAndCompactionOps,
+} from "./agentDiffAndCompactionOps";
 import {
   appendMentionToken,
   applyEdgeEventToMessages,
@@ -61,21 +68,6 @@ import {
   sortAvailableHarnesses,
   writePersistedTranscript,
 } from "./agentEdgeReducer";
-import {
-  buildCompactionSummary,
-  copyTextSafe,
-  fetchFdbPreviewAsset,
-  inferAttachmentKind,
-  makeSlug,
-  normalizeLocalAttachmentPath,
-  runAgentThreadAndMessageSearch,
-} from "./agentAssetOps";
-import {
-  buildCloudTurnPayload,
-  createConvIsolationRegistry,
-  encodeServerCompactionMessage,
-  shouldIgnoreEdgeEventForRun,
-} from "./agentConvIsolation";
 import { createAgentStreamOps } from "./agentStreamOps";
 import { createAgentThreadOps } from "./agentThreadOps";
 import type {
@@ -83,6 +75,7 @@ import type {
   DiffFileEntry,
   DynamicInspectorTab,
   InspectorTab,
+  PendingMessageJump,
   PendingPermissionRequest,
   TimelineMarkerItem,
   TurnCheckpointEntry,
@@ -93,7 +86,6 @@ import type { AssetPreviewTarget, PreviewAssetItem } from "./AssetPreviewPane";
 import {
   deriveAutoConversationTitle,
   extractFdbResourceRefs,
-  type FdbResourceKind,
   type FdbResourceRef,
   formatConversationAsMarkdown,
   isDefaultConversationTitle,
@@ -128,7 +120,6 @@ import {
   writePreferredEngine,
   writeThreadDraft,
 } from "./engineSelection";
-import { animateAgentLayout } from "./motionPresets";
 import type { TurnDiagnosticMetric } from "./SessionDiagnosticsPane";
 import type { StreamStage } from "./StreamStatusStrip";
 import type { ThreadSearchHit } from "./ThreadSearchHitList";
@@ -150,6 +141,7 @@ export {
   BUILTIN_ZEROCLAW_ID,
   clearPersistedTranscript,
   clearThreadDraft,
+  computeDiffFiles,
   extractCompactionRecords,
   extractMentions,
   formatHarnessAgentName,
@@ -178,6 +170,7 @@ export {
   writeThreadDraft,
 };
 export type {
+  AgentAttachmentItem,
   AppendCompactionInput,
   AppendCompactionResult,
   CompactionRecord,
@@ -191,26 +184,13 @@ export type {
   FallbackNotice,
   FixedInspectorTab,
   InspectorTab,
+  PendingMessageJump,
   PendingPermissionRequest,
   PermissionDecision,
   SavedScrollPosition,
   TimelineMarkerItem,
   TurnCheckpointEntry,
 } from "./agentTypes";
-
-export interface AgentAttachmentItem {
-  id: string;
-  name: string;
-  sizeBytes?: number;
-  kind?: "image" | "pdf" | "code" | "file" | "clipboard-text";
-  mimeType?: string;
-  uploading?: boolean;
-  uploadError?: string | null;
-  uri?: string;
-  localPath?: string;
-  blobKey?: string | null;
-  textContent?: string;
-}
 
 export interface AgentWorkbenchStore extends BaseAgentWorkbenchStore {
   attachments: Signal<AgentAttachmentItem[]>;
@@ -227,7 +207,16 @@ export interface AgentWorkbenchStore extends BaseAgentWorkbenchStore {
   loadWorkspaceMentions(): Promise<void>;
   pickAndAttachLocalFile(): Promise<AgentAttachmentItem | null>;
   addAttachmentPaths(paths: string[]): Promise<void>;
-  addAttachmentFiles(files: { name?: string; size?: number; type?: string; textContent?: string; kind?: AgentAttachmentItem["kind"]; uri?: string }[]): void;
+  addAttachmentFiles(
+    files: {
+      name?: string;
+      size?: number;
+      type?: string;
+      textContent?: string;
+      kind?: AgentAttachmentItem["kind"];
+      uri?: string;
+    }[],
+  ): void;
   removeAttachment(id: string): void;
   clearAttachments(): void;
   openFdbAssetPreview(ref: FdbResourceRef): Promise<void>;
@@ -241,10 +230,6 @@ export interface AgentWorkbenchStore extends BaseAgentWorkbenchStore {
   exportActiveConversationMarkdown(): Promise<string>;
   acceptCurrentDiff(): Promise<void>;
   rejectCurrentDiff(): Promise<void>;
-}
-
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 export function createAgentWorkbenchStore(): AgentWorkbenchStore {
@@ -284,11 +269,8 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
   });
   const sseReconnectAttempt = linkedSignal<number>(() => {
     const raw = globalSseConnectionState();
-    if (raw === "connected") {
-      sseReconnectCount = 0;
-    } else if (raw === "reconnecting" && lastGlobalSseState !== "reconnecting") {
-      sseReconnectCount += 1;
-    }
+    if (raw === "connected") sseReconnectCount = 0;
+    else if (raw === "reconnecting" && lastGlobalSseState !== "reconnecting") sseReconnectCount += 1;
     lastGlobalSseState = raw;
     return sseReconnectCount;
   });
@@ -302,6 +284,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
   const pendingTerminalInsert = signal<{ seq: number; command: string } | null>(null);
   const gitStatus = signal<GitStatusInfo | null>(null);
   const selectedDiffPath = signal<string | null>(null);
+  const selectedDiffKind = signal<DiffFileEntry["kind"] | null>(null);
   const diffThreadId = signal<string | null>(null);
   const worktrees = signal<WorktreeInfo[]>([]);
   const worktreeAudit = signal<WorktreeAuditReport | null>(null);
@@ -326,6 +309,8 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
   const hasMoreMessages = signal<boolean>(false);
   const loadingDiff = signal<boolean>(false);
   const loadingWorktrees = signal<boolean>(false);
+  const compacting = signal<boolean>(false);
+  const pendingJumpMessage = signal<PendingMessageJump | null>(null);
   const attachments = signal<AgentAttachmentItem[]>([]);
   const workspaceMentions = signal<MentionCandidate[]>([]);
   const previewAsset = signal<PreviewAssetItem | null>(null);
@@ -335,18 +320,14 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
   const streamStartedAt = signal<number | null>(null);
 
   let activeRunConversationId: string | null = null;
-  let activeSpeechGeneration = 0;
   let pendingModelChangeLabel: string | null = null;
+  let jumpSeq = 0;
   let disposed = false;
-  let previewSeq = 0;
-  let lastPreviewRef: FdbResourceRef | null = null;
   const localTranscripts = new Map<string, ChatMessage[]>();
   const draftCache = new Map<string, string>();
   const endedRunIds = new Set<string>();
   const convIsolation = createConvIsolationRegistry();
   const isEn = () => resolvedLocale() === "en";
-  const failToast = (title: string, err: unknown) =>
-    pushToast({ title, description: errorMessage(err), severity: "danger" });
 
   const markConvRunning = (convId: string, isRunning: boolean) => {
     if (!convId) return;
@@ -423,36 +404,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
       : "responding";
   });
 
-  const diffFiles = computed<DiffFileEntry[]>(() => {
-    const st = gitStatus();
-    if (!st || !st.isGitRepo) return [];
-    const seen = new Set<string>();
-    const out: DiffFileEntry[] = [];
-    const unwrap = (item: unknown): { path: string; status?: string } | null => {
-      if (typeof item === "string" && item.trim()) return { path: item };
-      if (item && typeof item === "object" && "path" in item) {
-        const rec = item as { path?: unknown; status?: unknown };
-        if (typeof rec.path === "string" && rec.path.trim()) {
-          return { path: rec.path, status: typeof rec.status === "string" ? rec.status : undefined };
-        }
-      }
-      return null;
-    };
-    for (const [list, kind, def] of [
-      [(st.staged ?? []) as unknown[], "staged", "S"],
-      [(st.unstaged ?? []) as unknown[], "modified", "M"],
-      [(st.untracked ?? []) as unknown[], "untracked", "U"],
-    ] as const) {
-      for (const raw of list) {
-        const entry = unwrap(raw);
-        if (entry && !seen.has(entry.path)) {
-          seen.add(entry.path);
-          out.push({ path: entry.path, kind, status: entry.status ?? def });
-        }
-      }
-    }
-    return out;
-  });
+  const diffFiles = computed<DiffFileEntry[]>(() => computeDiffFiles(gitStatus()));
 
   const buildMemoryHubBridge = () => {
     if (!memoryHubEnabled()) return null;
@@ -480,9 +432,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
       const localMsgs = localTranscripts.get(convId) ?? [];
       const merged = mergeConversationMessages(serverRes.messages, localMsgs);
       localTranscripts.set(convId, merged);
-      if (activeConversationId() === convId) {
-        messages.set(merged);
-      }
+      if (activeConversationId() === convId) messages.set(merged);
     } catch {
       // keep existing messages when reload fails transiently
     }
@@ -601,6 +551,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     pendingTerminalInsert,
     gitStatus,
     selectedDiffPath,
+    selectedDiffKind,
     diffThreadId,
     worktrees,
     worktreeAudit,
@@ -622,6 +573,52 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     loadingWorktrees,
     buildMemoryHubBridge,
     cancelActiveRun: streamOps.cancelActiveRun,
+  });
+
+  const attachmentOps = createAgentAttachmentsOps({
+    attachments,
+    workspaceMentions,
+    previewAsset,
+    previewLoading,
+    previewError,
+    previewTarget,
+    openDynamicTabs,
+    inspectorOpen,
+    inspectorTab,
+    openLocalFilePreview: workspaceOps.openFilePreview,
+  });
+
+  const diffAndCompactionOps = createAgentDiffAndCompactionOps({
+    activeConversationId,
+    activeConversation,
+    messages,
+    compacting,
+    repoRoot,
+    diffThreadId,
+    selectedDiffPath,
+    selectedDiffKind,
+    diffFiles,
+    diffPatch,
+    voiceDictationActive,
+    activeRunId,
+    streaming,
+    streamStartedAt,
+    effectiveRuntime,
+    staleConfigEpoch,
+    pendingPermissions,
+    pendingQuestions,
+    streamError,
+    localTranscripts,
+    endedRunIds,
+    convIsolation,
+    getActiveRunConversationId: () => activeRunConversationId,
+    setActiveRunConversationId: (id) => {
+      activeRunConversationId = id;
+    },
+    markConvRunning,
+    persistLocalMessages,
+    drainNextQueuedMessage,
+    workspaceOps,
   });
 
   const loadGatewayModels = async () => {
@@ -658,58 +655,9 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     }
     lastAiConfigRev = rev;
     queueMicrotask(() => {
-      if (!disposed) {
-        void loadGatewayModels();
-      }
+      if (!disposed) void loadGatewayModels();
     });
   });
-
-  const loadWorkspaceMentions = async () => {
-    const spaceId = activeSpaceId();
-    if (!spaceId) {
-      workspaceMentions.set([]);
-      return;
-    }
-    const [wsRes, kbRes, tblRes] = await Promise.all([
-      apiClient.listWorkspaceNodes(spaceId).catch(() => ({ nodes: [] })),
-      apiClient.listKbTree(spaceId).catch(() => ({ nodes: [] })),
-      apiClient.listTables(spaceId).catch(() => ({ tables: [] })),
-    ]);
-    const seenUri = new Set<string>();
-    const out: MentionCandidate[] = [];
-    const add = (
-      kind: FdbResourceKind,
-      id: string,
-      title: string,
-      uriHint?: string,
-      subtitle?: string,
-    ) => {
-      const uri = (uriHint ? extractFdbResourceRefs(uriHint)[0]?.uri : undefined) ?? `fdb://${kind}/${id}`;
-      if (!id || seenUri.has(uri)) return;
-      seenUri.add(uri);
-      out.push({
-        id: uri,
-        group: "workspace",
-        slug: makeSlug(title, id),
-        label: title.trim() || id,
-        subtitle: subtitle ?? kind,
-        resourceKind: kind,
-        insertText: `${uri} `,
-      });
-    };
-    for (const n of wsRes.nodes) {
-      if (!n.archived_at && (n.node_kind === "page" || n.node_kind === "table" || n.node_kind === "file")) {
-        add(n.node_kind as FdbResourceKind, n.id, n.title_cache, n.target_uri);
-      }
-    }
-    for (const kb of kbRes.nodes) {
-      if (kb.kind === "page" || kb.kind === "file") add(kb.kind, kb.id, kb.title);
-    }
-    for (const tbl of tblRes.tables) {
-      add("table", tbl.id, tbl.name, undefined, tbl.description ?? "table");
-    }
-    workspaceMentions.set(out);
-  };
 
   const setActiveDraft = (text: string) => {
     activeDraft.set(text);
@@ -787,6 +735,19 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
   };
   selectConversationRef = selectConversation;
 
+  const jumpToConversationMessage = async (convId: string, messageId?: string) => {
+    if (!convId) return;
+    if (activeConversationId() !== convId || messages().length === 0) {
+      await selectConversation(convId);
+    }
+    if (messageId && activeConversationId() === convId) {
+      jumpSeq += 1;
+      pendingJumpMessage.set({ conversationId: convId, messageId, seq: jumpSeq });
+    }
+  };
+
+  const clearPendingJumpMessage = () => pendingJumpMessage.set(null);
+
   const createNewThread = async (title?: string): Promise<ConversationItem | null> => {
     const prevId = activeConversationId();
     const created = await threadOps.createNewThread(title);
@@ -796,89 +757,6 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     }
     return created;
   };
-
-  const attachLocalPath = async (rawPath: string, showToast = true): Promise<AgentAttachmentItem | null> => {
-    const picked = normalizeLocalAttachmentPath(rawPath);
-    if (!picked) return null;
-    const filename = picked.split(/[/\\]/).pop()?.trim() || picked;
-    const tempId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const optimistic: AgentAttachmentItem = {
-      id: tempId, name: filename, kind: inferAttachmentKind(filename), uploading: true, uploadError: null, localPath: picked,
-    };
-    attachments.update((list) => [...list, optimistic]);
-    try {
-      const spaceId = activeSpaceId();
-      const node = await apiClient.uploadKbLocalFile(spaceId, picked, null, {
-        serverId: activeServerId() || undefined, filename,
-      });
-      const resolved: AgentAttachmentItem = {
-        id: node.id, name: node.title || filename, sizeBytes: node.size_bytes ?? undefined,
-        kind: inferAttachmentKind(node.title || filename), mimeType: node.mime_type ?? undefined,
-        uploading: false, uploadError: null,
-        uri: spaceId ? `fdb://${spaceId}/file/${node.id}` : `fdb://file/${node.id}`, localPath: picked,
-      };
-      attachments.update((list) => list.map((item) => (item.id === tempId ? resolved : item)));
-      if (showToast) {
-        pushToast({ title: isEn() ? `Attached ${resolved.name}` : `已添加附件：${resolved.name}`, severity: "success" });
-      }
-      return resolved;
-    } catch (err) {
-      const errMsg = errorMessage(err);
-      const failedItem: AgentAttachmentItem = { ...optimistic, uploading: false, uploadError: errMsg };
-      attachments.update((list) => list.map((item) => (item.id === tempId ? failedItem : item)));
-      if (showToast) {
-        pushToast({
-          title: isEn() ? `Attachment upload failed (${filename})` : `附件上传失败（${filename}）`,
-          description: errMsg,
-          severity: "danger",
-        });
-      }
-      return failedItem;
-    }
-  };
-
-  const pickAndAttachLocalFile = async (): Promise<AgentAttachmentItem | null> => {
-    let picked: string | null = null;
-    try {
-      picked = await FileDialog.openFile();
-    } catch (err) {
-      failToast(isEn() ? "Unable to open file picker" : "无法打开文件选择器", err);
-      return null;
-    }
-    if (!picked) return null;
-    return attachLocalPath(picked, true);
-  };
-
-  const addAttachmentPaths = async (paths: string[]) => {
-    const cleanPaths = paths.map((p) => p.trim()).filter(Boolean);
-    if (cleanPaths.length === 0) return;
-    await Promise.all(cleanPaths.map((p) => attachLocalPath(p, cleanPaths.length === 1)));
-  };
-
-  const addAttachmentFiles = (
-    files: { name?: string; size?: number; type?: string; textContent?: string; kind?: AgentAttachmentItem["kind"]; uri?: string }[],
-  ) => {
-    if (files.length === 0) return;
-    const nextItems: AgentAttachmentItem[] = files.map((f, idx) => {
-      const name = (f.name || "").trim() || `attachment-${Date.now()}-${idx}`;
-      return {
-        id: `att-file-${Date.now()}-${idx}`,
-        name,
-        sizeBytes: typeof f.size === "number" && Number.isFinite(f.size) ? f.size : undefined,
-        kind: f.kind ?? inferAttachmentKind(name),
-        mimeType: f.type || undefined,
-        uri: f.uri,
-        textContent: f.textContent,
-        uploading: false,
-        uploadError: null,
-      };
-    });
-    attachments.update((list) => [...list, ...nextItems]);
-  };
-
-  const removeAttachment = (id: string) =>
-    attachments.update((list) => list.filter((item) => item.id !== id));
-  const clearAttachments = () => attachments.set([]);
 
   const sendPromptWithMeta = async (promptText: string) => {
     const trimmed = promptText.trim();
@@ -983,76 +861,6 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     }
   };
 
-  const compactActiveConversation = async (): Promise<CompactionRecord | null> => {
-    const convId = activeConversationId();
-    const regular = messages().filter((m) => !isCompactionMessage(m));
-    if (!convId || regular.length === 0) return null;
-    const next = appendCompactionRecord(messages(), {
-      conversationId: convId,
-      summary: buildCompactionSummary(regular, isEn()),
-      compactedCount: regular.length,
-    });
-    messages.set(next.messages);
-    persistLocalMessages(convId, next.messages);
-    pushToast({
-      title: isEn() ? `Compacted ${regular.length} messages` : `已压缩 ${regular.length} 条历史消息`,
-      severity: "neutral",
-    });
-    return next.record;
-  };
-
-  const openFilePreview = (relPath: string, line?: number | null, endLine?: number | null) => {
-    batch(() => {
-      previewAsset.set(null);
-      previewLoading.set(false);
-      previewError.set(null);
-    });
-    workspaceOps.openFilePreview(relPath, line, endLine);
-  };
-
-  const openFdbAssetPreview = async (ref: FdbResourceRef) => {
-    lastPreviewRef = ref;
-    const seq = ++previewSeq;
-    animateAgentLayout(180);
-    batch(() => {
-      previewTarget.set(null);
-      openDynamicTabs.update((tabs) => (tabs.includes("preview") ? tabs : [...tabs, "preview"]));
-      inspectorOpen.set(true);
-      inspectorTab.set("preview");
-      previewLoading.set(true);
-      previewError.set(null);
-    });
-    try {
-      const item = await fetchFdbPreviewAsset(ref);
-      if (seq === previewSeq) {
-        batch(() => {
-          previewAsset.set(item);
-          previewLoading.set(false);
-          previewError.set(null);
-        });
-      }
-    } catch (err) {
-      if (seq !== previewSeq) return;
-      batch(() => {
-        previewLoading.set(false);
-        previewError.set(errorMessage(err));
-      });
-      failToast(isEn() ? "Failed to load asset preview" : "加载资产预览失败", err);
-    }
-  };
-
-  const refreshAssetPreview = async () => {
-    if (lastPreviewRef) await openFdbAssetPreview(lastPreviewRef);
-  };
-
-  const openPreviewInWorkspace = () => {
-    const asset = previewAsset();
-    if (!asset) return;
-    if (asset.kind === "page") navigate("pages", { pageId: asset.id });
-    else if (asset.kind === "table") navigate("tables", { tableId: asset.id });
-    else navigate("files", { fileId: asset.id });
-  };
-
   const searchThreadsAndMessages = (query: string): Promise<ThreadSearchHit[]> =>
     runAgentThreadAndMessageSearch({
       query,
@@ -1079,209 +887,9 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     return markdown;
   };
 
-  const emitVoiceTranscript = (text: string) => {
-    workspaceOps.handleVoiceDispatchedEvent(text);
-  };
-
-  const toggleVoiceDictation = async () => {
-    // Decoupled from `edge-audio` meeting recording: uses native `speechDictation*` exclusively
-    // so dictation never writes `.wav` files into the meeting spool or toggles `activeRecording`.
-    if (voiceDictationActive()) {
-      try {
-        const stopped = await nativeBridge.speechDictationStop();
-        const finalText = typeof stopped?.transcript === "string" ? stopped.transcript.trim() : "";
-        if (finalText) {
-          emitVoiceTranscript(finalText);
-        }
-      } catch {
-        await nativeBridge.speechDictationCancel().catch(() => undefined);
-      } finally {
-        activeSpeechGeneration += 1;
-        voiceDictationActive.set(false);
-      }
-      return;
-    }
-
-    let nativeSpeechReady = false;
-    try {
-      const speechStatus = await nativeBridge.speechDictationStatus();
-      nativeSpeechReady = Boolean(speechStatus?.available);
-    } catch {
-      nativeSpeechReady = false;
-    }
-
-    if (!nativeSpeechReady) {
-      pushToast({
-        title: t("agent.voiceStartA11y"),
-        description: t("agent.voice.unavailable"),
-        severity: "warning",
-      });
-      return;
-    }
-
-    try {
-      const started = await nativeBridge.speechDictationStart();
-      activeSpeechGeneration = started.generation || activeSpeechGeneration + 1;
-      voiceDictationActive.set(true);
-    } catch (err) {
-      voiceDictationActive.set(false);
-      failToast(t("agent.err.micFailed"), err);
-    }
-  };
-  const acceptCurrentDiff = async () => {
-    await workspaceOps.loadDiff();
-    pushToast({
-      title: isEn() ? "Workspace changes accepted" : "已采纳当前工作区变更",
-      severity: "success",
-    });
-  };
-
-  const rejectCurrentDiff = async () => {
-    const wtId = diffThreadId();
-    if (wtId) {
-      await workspaceOps.cleanupWorktree(wtId, true);
-      await workspaceOps.loadDiff(null, null);
-      pushToast({
-        title: isEn() ? "Worktree changes discarded" : "已清理该 Worktree 变更",
-        severity: "neutral",
-      });
-      return;
-    }
-    await workspaceOps.loadDiff();
-    pushToast({
-      title: isEn()
-        ? "Refreshed diff — revert main workspace in Terminal"
-        : "已刷新差异，主工作区回退请在终端执行 git restore",
-      severity: "warning",
-    });
-  };
-
-  const handleEdgeEvent = (ev: EdgeEventEnvelope) => {
-    if (ev.event_type === "speech_dictation_partial" || ev.event_type === "speech_dictation_final") {
-      const evGen = typeof ev.payload?.generation === "number" ? ev.payload.generation : -1;
-      if (!voiceDictationActive() || (activeSpeechGeneration > 0 && evGen !== activeSpeechGeneration)) {
-        return;
-      }
-      const text = String(ev.payload?.text ?? "").trim();
-      if (text && ev.event_type === "speech_dictation_final") {
-        emitVoiceTranscript(text);
-      }
-      return;
-    }
-    if (ev.event_type === "speech_dictation_stopped" || ev.event_type === "speech_dictation_error") {
-      const evGen = typeof ev.payload?.generation === "number" ? ev.payload.generation : -1;
-      if (activeSpeechGeneration > 0 && evGen >= 0 && evGen !== activeSpeechGeneration) {
-        return;
-      }
-      voiceDictationActive.set(false);
-      if (ev.event_type === "speech_dictation_error") {
-        const msg = String(ev.payload?.message ?? t("agent.voice.unavailable"));
-        pushToast({ title: t("agent.voiceStartA11y"), description: msg, severity: "warning" });
-      }
-      return;
-    }
-    if (ev.event_type === "voice_dictation_transcript" || ev.event_type === "asr_transcript") {
-      const raw = String(ev.payload?.transcript ?? ev.payload?.text ?? "").trim();
-      if (raw) void workspaceOps.dispatchVoiceDictation(raw);
-      return;
-    }
-    if (ev.event_type === "voice_dictation_dispatched") {
-      workspaceOps.handleVoiceDispatchedEvent(
-        String(ev.payload?.prompt ?? ev.payload?.transcript ?? "").trim(),
-      );
-      return;
-    }
-    if (shouldIgnoreEdgeEventForRun(ev, activeRunId(), endedRunIds)) return;
-    const payloadConvId =
-      typeof ev.payload?.conversationId === "string" && ev.payload.conversationId.trim()
-        ? ev.payload.conversationId.trim()
-        : "";
-    const targetConvId = payloadConvId || activeRunConversationId || activeConversationId();
-    const isActiveConv = !targetConvId || targetConvId === activeConversationId();
-    const baseMessages = isActiveConv ? messages() : (localTranscripts.get(targetConvId) ?? []);
-    const basePerms = isActiveConv
-      ? pendingPermissions()
-      : convIsolation.get(targetConvId).pendingPermissions;
-    const applied = applyEdgeEventToMessages(baseMessages, basePerms, ev, targetConvId);
-
-    batch(() => {
-      if (applied.runtimeSnapshot) effectiveRuntime.set(applied.runtimeSnapshot);
-      if (applied.configChangedEpoch !== undefined) {
-        const curEpoch = effectiveRuntime()?.configEpoch ?? 0;
-        if (activeRunId() && applied.configChangedEpoch > curEpoch) {
-          staleConfigEpoch.set(applied.configChangedEpoch);
-        }
-      }
-      if (applied.questionRequest) {
-        const qReq = applied.questionRequest;
-        if (isActiveConv) {
-          pendingQuestions.update((prev) =>
-            prev.some((q) => q.requestId === qReq.requestId) ? prev : [...prev, qReq],
-          );
-        } else {
-          convIsolation.update(targetConvId, (prev) => ({
-            ...prev,
-            pendingQuestions: prev.pendingQuestions.some((q) => q.requestId === qReq.requestId)
-              ? prev.pendingQuestions
-              : [...prev.pendingQuestions, qReq],
-          }));
-        }
-      }
-      if (applied.messages !== baseMessages) {
-        if (isActiveConv) messages.set(applied.messages);
-        if (targetConvId) persistLocalMessages(targetConvId, applied.messages);
-      }
-      if (applied.permissions !== basePerms) {
-        if (isActiveConv) pendingPermissions.set(applied.permissions);
-        else convIsolation.update(targetConvId, (prev) => ({ ...prev, pendingPermissions: applied.permissions }));
-      }
-      if (applied.diffPatch) diffPatch.set(applied.diffPatch);
-      if (applied.streamError) {
-        if (isActiveConv) streamError.set(applied.streamError);
-        else convIsolation.update(targetConvId, (prev) => ({ ...prev, streamError: applied.streamError! }));
-      }
-      if (applied.finished) {
-        const doneRunId = activeRunId();
-        if (doneRunId) unregisterActiveLocalRun(doneRunId);
-        if (isActiveConv) streaming.set(false);
-        streamStartedAt.set(null);
-        activeRunId.set(null);
-        activeRunConversationId = null;
-        if (targetConvId) markConvRunning(targetConvId, false);
-      }
-    });
-
-    if (applied.finished) {
-      if (targetConvId) {
-        recordConversationActivity({
-          conversationId: targetConvId,
-          title: activeConversation()?.title,
-          severity: applied.streamError ? "failed" : "unread",
-        });
-      }
-      drainNextQueuedMessage();
-    }
-
-    if (applied.fallbackNotice) {
-      pushToast({
-        title: t("agent.fallback.switched", {
-          from: applied.fallbackNotice.fromEngine || "primary",
-          to: applied.fallbackNotice.toEngine || "fallback",
-        }),
-        description: applied.fallbackNotice.reason || undefined,
-        severity: "warning",
-      });
-      void workspaceOps.loadLimitsAndFallback();
-    } else if (applied.usageUpdated) {
-      void workspaceOps.loadLimitsAndFallback();
-    }
-  };
-
   const dispose = () => {
     disposed = true;
-    if (typeof stopAiConfigEffect === "function") {
-      (stopAiConfigEffect as () => void)();
-    }
+    if (typeof stopAiConfigEffect === "function") (stopAiConfigEffect as () => void)();
     streamOps.dispose();
     const runId = activeRunId();
     if (runId) unregisterActiveLocalRun(runId);
@@ -1296,7 +904,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
       threadOps.loadThreads(),
       loadGatewayModels(),
       workspaceOps.loadLimitsAndFallback(),
-      loadWorkspaceMentions(),
+      attachmentOps.loadWorkspaceMentions(),
     ]);
     if (repoRoot()) {
       await Promise.all([
@@ -1346,6 +954,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     pendingTerminalInsert,
     gitStatus,
     selectedDiffPath,
+    selectedDiffKind,
     diffThreadId,
     worktrees,
     worktreeAudit,
@@ -1370,6 +979,8 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     hasMoreMessages,
     loadingDiff,
     loadingWorktrees,
+    compacting,
+    pendingJumpMessage,
     attachments,
     workspaceMentions,
     previewAsset,
@@ -1391,31 +1002,20 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     ...threadOps,
     ...workspaceOps,
     ...streamOps,
-    toggleVoiceDictation,
+    ...attachmentOps,
+    ...diffAndCompactionOps,
     loadGatewayModels,
-    loadWorkspaceMentions,
     selectConversation,
+    jumpToConversationMessage,
+    clearPendingJumpMessage,
     createNewThread,
     sendPrompt: sendPromptWithMeta,
     cancelActiveRun,
-    openFilePreview,
-    pickAndAttachLocalFile,
-    addAttachmentPaths,
-    addAttachmentFiles,
-    removeAttachment,
-    clearAttachments,
-    openFdbAssetPreview,
-    refreshAssetPreview,
-    openPreviewInWorkspace,
     editMessageAndResend,
     regenerateLastReply,
-    compactActiveConversation,
     setActiveDraft,
     searchThreadsAndMessages,
     exportActiveConversationMarkdown,
-    acceptCurrentDiff,
-    rejectCurrentDiff,
-    handleEdgeEvent,
     dispose,
   };
 }

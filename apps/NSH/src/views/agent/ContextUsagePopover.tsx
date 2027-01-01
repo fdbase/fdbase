@@ -270,6 +270,13 @@ export function ContextUsagePopover(props: ContextUsagePopoverProps): JSX.Elemen
             </View>
           </If>
 
+          {/* Honest local compaction behavior note */}
+          <If when={Boolean(props.onCompactContext)}>
+            <Text class="text-xs text-ink-tertiary leading-snug">
+              {t("agent.context.localSummaryNote")}
+            </Text>
+          </If>
+
           {/* Actions: One-click /compact & optional Runtime Inspector */}
           <View class="flex-row items-center justify-between gap-2 pt-1 border-t border-border">
             <If

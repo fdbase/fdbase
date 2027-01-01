@@ -7,13 +7,22 @@
  *    (`focusRequestId` re-triggers even on repeat clicks), and one-click jump to
  *    `DiffInspectorPane` when the file has uncommitted Git changes (ZC-19).
  */
-import { cleanup, Clipboard, computed, effect, type JSX, Scroll, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, computed, effect, type JSX, Scroll, type ScrollRef, signal, Text, View } from "nsh";
 import { Button, TextView } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
 import { typographyPrefs } from "../../lib/store";
 import { resolveMonoFontFamily } from "../../lib/typography";
-import { FileTypeIcon, ToneButton, ToneCopyButton, ToneEmpty, ToneIcon } from "../../ui";
+import {
+  buildToneMarkdownStyles,
+  FileTypeIcon,
+  getToneMarkdownOptions,
+  TONE_MARKDOWN_CLASSES,
+  ToneButton,
+  ToneCopyButton,
+  ToneEmpty,
+  ToneIcon,
+} from "../../ui";
 import { isSafeWorkspaceRelPath } from "./chatFileLinks";
 import { AGENT_MOTION, G2 } from "./motionPresets";
 
@@ -162,6 +171,22 @@ function AssetCodeBody(props: {
   );
 }
 
+/**
+ * Computes the vertical scroll offset (in points) for revealing `targetLine` inside the
+ * windowed `LocalFilePreviewPane` line list, keeping ~4 lines of leading context above it.
+ */
+export function computePreviewTargetScrollY(
+  lines: ReadonlyArray<{ num: number }>,
+  targetLine: number | null | undefined,
+  codeFontSize = 13,
+): number | null {
+  if (!targetLine || targetLine <= 0 || lines.length === 0) return null;
+  const idx = lines.findIndex((row) => row.num === targetLine);
+  if (idx < 0) return null;
+  const rowHeight = Math.max(20, Math.round(codeFontSize * 1.65));
+  return Math.max(0, (idx - 4) * rowHeight);
+}
+
 function LocalFilePreviewPane(props: {
   repoRoot: string;
   target: AssetPreviewTarget | null;
@@ -174,9 +199,11 @@ function LocalFilePreviewPane(props: {
   const loading = signal<boolean>(false);
   const error = signal<string | null>(null);
   const highlightActive = signal<boolean>(false);
+  const manualRefreshNonce = signal<number>(0);
 
+  let scrollRef: ScrollRef | null = null;
   let highlightTimer: ReturnType<typeof setTimeout> | null = null;
-  let lastLoadedKey = "";
+  let loadReqSeq = 0;
 
   const clearHighlightTimer = () => {
     if (highlightTimer !== null) {
@@ -188,6 +215,7 @@ function LocalFilePreviewPane(props: {
   effect(() => {
     const tgt = props.target;
     const root = props.repoRoot.trim();
+    void manualRefreshNonce();
     if (!tgt || !root) {
       content.set("");
       error.set(null);
@@ -212,27 +240,24 @@ function LocalFilePreviewPane(props: {
       highlightActive.set(false);
     }
 
-    const loadKey = `${root}::${tgt.relPath}`;
-    if (loadKey === lastLoadedKey && content()) {
-      return;
-    }
-    lastLoadedKey = loadKey;
+    // Always re-read from disk (no stale lastLoadedKey short-circuit) so Agent edits appear immediately
+    const reqId = ++loadReqSeq;
     loading.set(true);
     error.set(null);
     void nativeBridge
       .workspaceReadFile(root, tgt.relPath, 262_144)
       .then((res) => {
-        if (lastLoadedKey !== loadKey) return;
+        if (reqId !== loadReqSeq) return;
         content.set(res.content ?? "");
         truncated.set(Boolean(res.truncated));
       })
       .catch((err) => {
-        if (lastLoadedKey !== loadKey) return;
+        if (reqId !== loadReqSeq) return;
         content.set("");
         error.set(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
-        if (lastLoadedKey === loadKey) loading.set(false);
+        if (reqId === loadReqSeq) loading.set(false);
       });
   });
 
@@ -255,6 +280,19 @@ function LocalFilePreviewPane(props: {
       slice.push({ num: i + 1, text: all[i] ?? "" });
     }
     return slice;
+  });
+
+  // Scroll to target line whenever target/focusRequestId changes and content is ready
+  effect(() => {
+    const tgt = props.target;
+    void tgt?.focusRequestId;
+    if (loading() || error()) return;
+    const y = computePreviewTargetScrollY(lines(), tgt?.line, typographyPrefs().codeFontSize);
+    if (y !== null && scrollRef) {
+      queueMicrotask(() => {
+        scrollRef?.scrollTo({ y, animated: true });
+      });
+    }
   });
 
   const isTargetLine = (lineNum: number): boolean => {
@@ -286,6 +324,17 @@ function LocalFilePreviewPane(props: {
             </Text>
           </View>
           <View class="flex-row items-center gap-1.5 shrink-0">
+            <Button
+              testID="asset-preview-refresh-btn"
+              disabled={loading()}
+              accessibilityLabel={t("common.refresh")}
+              style={AGENT_MOTION.press}
+              onPress={() => manualRefreshNonce.update((n) => n + 1)}
+              class="h-7 px-2 rounded-[6px] bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1"
+            >
+              <ToneIcon name="refresh-cw" size={12} class="tint-ink-secondary shrink-0" />
+              <Text class="text-xs text-foreground">{t("common.refresh")}</Text>
+            </Button>
             <If when={Boolean(props.hasUncommittedDiff && props.onOpenInDiff && props.target)}>
               <ToneButton
                 variant="secondary"
@@ -313,7 +362,13 @@ function LocalFilePreviewPane(props: {
         </If>
 
         <If when={!error() && !loading() && lines().length > 0}>
-          <Scroll class="flex-1 bg-code-bg" contentClass="py-2">
+          <Scroll
+            ref={(node) => {
+              scrollRef = node;
+            }}
+            class="flex-1 bg-code-bg"
+            contentClass="py-2"
+          >
             <Each of={lines()} key={(row) => String(row.num)}>
               {(row) => {
                 const targeted = () => isTargetLine(row().num);
@@ -437,7 +492,15 @@ function RichAssetPreviewPane(props: AssetPreviewPaneProps): JSX.Element {
                   </If>
                 }>
                   <Scroll testID={`${prefix()}-page`} class="flex-1" contentClass="p-4">
-                    <TextView markdown={item().content || (isEn() ? "_Empty page_" : "_空白文档_")} selectable={true} codeBlockLanguageLabel={true} styles={{ root: { fontWeight: typographyPrefs().uiFontWeight }, heading: { fontWeight: typographyPrefs().headingFontWeight }, code: { fontSize: typographyPrefs().codeFontSize, fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily) } }} class="text-sm text-foreground" />
+                    <TextView
+                      markdown={item().content || (isEn() ? "_Empty page_" : "_空白文档_")}
+                      options={getToneMarkdownOptions(false)}
+                      classes={TONE_MARKDOWN_CLASSES}
+                      styles={buildToneMarkdownStyles(typographyPrefs())}
+                      selectable={true}
+                      codeBlockLanguageLabel={true}
+                      class="text-sm text-foreground"
+                    />
                   </Scroll>
                 </If>
               )}

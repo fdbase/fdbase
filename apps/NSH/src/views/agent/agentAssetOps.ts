@@ -191,6 +191,7 @@ export async function runAgentThreadAndMessageSearch(params: {
         id: key,
         conversationId: convId,
         conversationTitle: conv?.title ?? convId,
+        messageId: m.id,
         snippet,
         matchedIn: "message",
         updatedAt: m.created_at || conv?.updated_at,
@@ -224,6 +225,7 @@ export async function runAgentThreadAndMessageSearch(params: {
       conversationId: item.conversation_id,
       conversationTitle:
         item.conversation_title || convById.get(item.conversation_id)?.title || item.conversation_id,
+      messageId: item.message_id,
       snippet: item.snippet,
       matchedIn: "message",
       updatedAt: item.created_at || convById.get(item.conversation_id)?.updated_at,

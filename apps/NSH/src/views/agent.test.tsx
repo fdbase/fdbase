@@ -11,17 +11,26 @@ import { setNativeBridgeForTest } from "../lib/native";
 import type { GatewayModelItem, HarnessAgentInfo } from "../lib/types";
 import { resolveEngineIconKey } from "../ui/EngineIcon";
 import {
+  inferAttachmentKind,
+  normalizeLocalAttachmentPath,
+  runAgentThreadAndMessageSearch,
+} from "./agent/agentAssetOps";
+import {
+  appendCompactionRecord,
   appendMentionToken,
   applyEdgeEventToMessages,
   BUILTIN_ZEROCLAW_ENGINE_ID,
   createAgentWorkbenchStore,
+  extractCompactionRecords,
   extractMentions,
   formatHarnessAgentName,
   mergeConversationMessages,
   PREFERRED_ENGINE_STORAGE_KEY,
+  prepareMessagesForRegenerate,
   resolveAgentEngineIconId,
   resolveDefaultEngineSelection,
   sortAvailableHarnesses,
+  truncateMessagesForEdit,
 } from "./agent/agentState";
 import {
   createAutoContinueState,
@@ -30,31 +39,20 @@ import {
 } from "./agent/AskUserQuestionCard";
 import { extractFileLinksFromText, parseFileLinkTarget } from "./agent/chatFileLinks";
 import {
-  attachmentKindIcon,
-  buildAttachmentFromFile,
-  buildAttachmentFromPath,
-  buildLocalCompactionSummary,
-  buildSpaceMentionOptions,
-  classifyAttachmentKind,
-  decodeCompactionMessage,
   deriveAutoConversationTitle,
-  encodeCompactionMessage,
-  extractAtMentionQueryUniversal,
-  extractFdbAssetRefsFromText,
-  extractSlashCommandQuery,
-  extractWrittenAssetsFromToolCalls,
-  filterSlashCommands,
-  findRegenerateTarget,
-  formatAttachmentsContextPrefix,
-  formatFileSize,
-  insertMentionTokenUniversal,
+  extractFdbResourceRefs,
+  getChatSlashCommands,
   isDefaultConversationTitle,
-  normalizeDroppedUriToPath,
-  parseFdbUri,
-  parseSlashCommandInvocation,
-  searchConversationsFullText,
-  sliceMessagesForEditResend,
-} from "./agent/chatP02Model";
+} from "./agent/chatWorkspaceRefs";
+import {
+  extractComposerMentionQuery,
+  extractComposerSlashQuery,
+  filterComposerSlashCommands,
+  formatAttachmentSize,
+  insertMentionOption,
+  matchSlashSubmission,
+} from "./agent/composerHelpers";
+import { extractFdbUriRefs, parseFdbUri } from "./bots/MessageRichBlocks";
 import { createConversationFindIndex, reanchorFindCursor } from "./agent/conversationFind";
 import { createMessageEnterMotion } from "./agent/motionPresets";
 import {
@@ -799,7 +797,7 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
       return entry ? Number(entry.slice("keybinds:".length)) : -1;
     };
     const baseKeybinds = readKeybinds();
-    expect(baseKeybinds).toBe(1); // ChatStreamPane view-scoped ⌘F binding
+    expect(baseKeybinds).toBe(2); // ChatStreamPane ⌘F + single shared EscapeDismissStack root listener
 
     await app.press("id:agent-mention-trigger");
     await app.waitFor("id:agent-mention-picker");
@@ -829,12 +827,15 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
     expect(app.shows("id:agent-mention-picker")).toBe(false);
     await app.waitUntil(() => readKeybinds() === steadyKeybinds);
 
-    // Toggle thread sidebar search open & closed cleanly (focusing search blurs composer -> baseKeybinds + 1 -> baseKeybinds)
+    // Toggle thread sidebar search open -> filter by Running -> closing search resets filter (no trapped empty list)
     await app.press("id:agent-thread-search-toggle");
     await app.waitFor("id:agent-thread-search");
-    await app.waitUntil(() => readKeybinds() === baseKeybinds + 1);
-    await app.press("id:agent-thread-search-toggle");
-    expect(app.shows("id:agent-thread-search")).toBe(false);
+    await app.waitUntil(() => readKeybinds() === baseKeybinds);
+    await app.press("id:agent-thread-filter-running");
+    await app.waitFor("id:agent-thread-filter-clear");
+    await app.keyboard.press("Escape");
+    await app.waitUntil(() => !app.shows("id:agent-thread-search"));
+    expect(app.shows("id:agent-thread-active-filter-bar")).toBe(false);
     await app.waitUntil(() => readKeybinds() === baseKeybinds);
 
     // Voice dictation when unavailable surfaces warning notice instead of silently recording
@@ -1393,94 +1394,99 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
     setNativeBridgeForTest(null);
   });
 
-  test("P0-2 pure models: attachments, Space @mentions, /slash commands, fdb:// assets, auto-title, full-text search, edit/regen, compaction", () => {
-    // 1. Attachments
-    expect(classifyAttachmentKind("diagram.png")).toBe("image");
-    expect(classifyAttachmentKind("spec.pdf")).toBe("pdf");
-    expect(classifyAttachmentKind("agentState.ts")).toBe("code");
-    expect(classifyAttachmentKind("budget.xlsx")).toBe("office");
-    expect(classifyAttachmentKind("archive.bin")).toBe("file");
-    expect(attachmentKindIcon("image")).toBe("image");
-    expect(formatFileSize(512)).toBe("512 B");
-    expect(formatFileSize(2048)).toBe("2.0 KB");
-    expect(formatFileSize(1_500_000)).toBe("1.4 MB");
-    expect(formatFileSize(null)).toBe("");
-
-    const norm = normalizeDroppedUriToPath("file:///Users/demo/%E6%9E%B6%E6%9E%84.md");
-    expect(norm.name).toBe("架构.md");
-    const att1 = buildAttachmentFromPath("/tmp/design.pdf", 4096);
-    const att2 = buildAttachmentFromFile({ name: "clip.png", size: 1200, type: "image/png" });
-    const prefix = formatAttachmentsContextPrefix([att1, att2]);
-    expect(prefix).toContain("[附件上下文]");
-    expect(prefix).toContain("design.pdf");
-    expect(prefix).toContain("clip.png");
-
-    // 2. Space @mentions
-    const spaceOpts = buildSpaceMentionOptions(
-      [
-        { id: "p-1", space_id: "default", title: "架构设计", kind: "page", updated_at: "2026-04-02T00:00:00Z" },
-        { id: "f-1", space_id: "default", title: "需求.pdf", kind: "file", size_bytes: 2048, updated_at: "2026-04-02T00:00:00Z" },
-        { id: "dir-1", space_id: "default", title: "目录", kind: "folder", updated_at: "2026-04-02T00:00:00Z" },
-      ],
-      [{ id: "t-1", space_id: "default", name: "里程碑表", fields: [], updated_at: "2026-04-02T00:00:00Z" }],
-    );
-    expect(spaceOpts.map((o) => o.kind)).toEqual(["table", "page", "file"]);
-    expect(extractAtMentionQueryUniversal("请参考 @架构")).toBe("架构");
-    expect(extractAtMentionQueryUniversal("无提及")).toBeNull();
-    expect(insertMentionTokenUniversal("请参考 @架构", spaceOpts[1])).toBe(
-      "请参考 @[架构设计](fdb://page/p-1) ",
+  test("P0-2 production models: attachments, Space @mentions, /slash commands, fdb:// assets, auto-title, full-text search, edit/regen, compaction", async () => {
+    // 1. Attachments (production `agentAssetOps` + `composerHelpers`)
+    expect(inferAttachmentKind("diagram.png")).toBe("image");
+    expect(inferAttachmentKind("spec.pdf")).toBe("pdf");
+    expect(inferAttachmentKind("agentState.ts")).toBe("code");
+    expect(inferAttachmentKind("archive.bin")).toBe("file");
+    expect(formatAttachmentSize(512)).toBe("512 B");
+    expect(formatAttachmentSize(2048)).toBe("2.0 KB");
+    expect(formatAttachmentSize(1_500_000)).toBe("1.4 MB");
+    expect(formatAttachmentSize(undefined)).toBe("");
+    expect(normalizeLocalAttachmentPath("file:///Users/demo/%E6%9E%B6%E6%9E%84.md")).toBe(
+      "/Users/demo/架构.md",
     );
 
-    // 3. Slash commands
-    expect(extractSlashCommandQuery("/com")).toBe("com");
-    expect(extractSlashCommandQuery("/compact now")).toBeNull();
-    expect(filterSlashCommands("comp").map((c) => c.id)).toEqual(["compact"]);
-    expect(parseSlashCommandInvocation("/search 量子")).toEqual({ command: "/search", args: "量子" });
+    // 2. Space @mentions (production `composerHelpers`)
+    expect(extractComposerMentionQuery("请参考 @架构")).toBe("架构");
+    expect(extractComposerMentionQuery("无提及")).toBeNull();
+    expect(
+      insertMentionOption(
+        "请参考 @架构",
+        {
+          slug: "arch",
+          label: "架构设计",
+          group: "workspace",
+          resourceKind: "page",
+          insertText: "fdb://page/p-1",
+          testID: "ws-p1",
+        },
+        true,
+      ),
+    ).toBe("请参考 fdb://page/p-1 ");
 
-    // 4. fdb:// asset & write-tool extraction
-    expect(parseFdbUri("fdb://page/p-1", "设计稿")?.kind).toBe("page");
-    expect(parseFdbUri("fdb://table/t-1/r-9")?.kind).toBe("record");
-    const refs = extractFdbAssetRefsFromText("已更新 [设计稿](fdb://page/p-1) 与 fdb://table/t-1");
+    // 3. Slash commands (production `chatWorkspaceRefs` + `composerHelpers`)
+    const slashCmds = getChatSlashCommands("zh-CN");
+    expect(extractComposerSlashQuery("/com")).toBe("com");
+    expect(extractComposerSlashQuery("/compact now")).toBeNull();
+    expect(filterComposerSlashCommands(slashCmds, "comp").map((c) => c.id)).toEqual(["compact"]);
+    const matchedSlash = matchSlashSubmission("/search 量子", slashCmds);
+    expect(matchedSlash?.command.id).toBe("search");
+    expect(matchedSlash?.args).toBe("量子");
+
+    // 4. fdb:// asset extraction (production `MessageRichBlocks` + `chatWorkspaceRefs`)
+    expect(parseFdbUri("fdb://page/p-1")?.kind).toBe("page");
+    const refs = extractFdbUriRefs("已更新 [设计稿](fdb://page/p-1) 与 fdb://table/t-1");
     expect(refs.map((r) => r.id)).toEqual(["p-1", "t-1"]);
-    const written = extractWrittenAssetsFromToolCalls([
-      {
-        id: "tc-w1",
-        name: "kb_create_page",
-        status: "completed",
-        output: JSON.stringify({ doc_id: "p-99", title: "新建规格" }),
-      },
-    ]);
-    expect(written[0]?.uri).toBe("fdb://page/p-99");
-    expect(written[0]?.label).toBe("新建规格");
+    expect(extractFdbResourceRefs("查看 fdb://file/f-9").map((r) => r.uri)).toEqual(["fdb://file/f-9"]);
 
-    // 5. Auto-title, full-text search, edit-resend, regenerate, compaction
+    // 5. Auto-title, full-text search, edit-resend, regenerate, compaction (production `edgeEventReducer`)
     expect(isDefaultConversationTitle("新建对话")).toBe(true);
     expect(isDefaultConversationTitle("架构评审")).toBe(false);
     expect(deriveAutoConversationTitle("请帮我梳理 NSH 对话基座第二层体验打磨的核心里程碑", 12)).toBe(
-      "请帮我梳理 NSH 对话…",
+      "请帮我梳理 NSH 对…",
     );
 
     const sampleMsgs = [
       { id: "u1", conversation_id: "c1", role: "user" as const, content: "分析量子缓存策略", created_at: "2026-04-02T01:00:00Z" },
       { id: "a1", conversation_id: "c1", role: "assistant" as const, content: "建议使用分层 LRU 缓存", created_at: "2026-04-02T01:00:05Z" },
     ];
-    const searchHits = searchConversationsFullText(
-      [{ id: "c1", space_id: "default", title: "普通会话", updated_at: "2026-04-02T01:00:05Z" }],
-      "LRU",
-      new Map([["c1", sampleMsgs]]),
-    );
-    expect(searchHits.length).toBe(1);
-    expect(searchHits[0].matchSource).toBe("content");
-    expect(searchHits[0].snippet).toContain("LRU");
+    const origSearchChat = apiClient.searchChatMessages;
+    const origSearch = apiClient.search;
+    apiClient.searchChatMessages = async () => ({ hits: [], total: 0 });
+    apiClient.search = async () => ({ items: [] });
+    try {
+      const searchHits = await runAgentThreadAndMessageSearch({
+        query: "LRU",
+        conversations: [{ id: "c1", space_id: "default", title: "普通会话", updated_at: "2026-04-02T01:00:05Z" }],
+        activeConversationId: "c1",
+        activeMessages: sampleMsgs,
+        localTranscripts: new Map(),
+      });
+      expect(searchHits.length).toBe(1);
+      expect(searchHits[0]?.matchedIn).toBe("message");
+      expect(searchHits[0]?.messageId).toBe("a1");
+      expect(searchHits[0]?.snippet).toContain("LRU");
+    } finally {
+      apiClient.searchChatMessages = origSearchChat;
+      apiClient.search = origSearch;
+    }
 
-    expect(sliceMessagesForEditResend(sampleMsgs, "u1")).toEqual({ kept: [], found: true });
-    expect(findRegenerateTarget(sampleMsgs, "a1")).toEqual({ kept: [], prompt: "分析量子缓存策略" });
+    expect(truncateMessagesForEdit(sampleMsgs, "u1", "新的问题").found).toBe(true);
+    const regen = prepareMessagesForRegenerate(sampleMsgs, "a1");
+    expect(regen.ok).toBe(true);
+    expect(regen.prompt).toBe("分析量子缓存策略");
 
-    const compactPayload = buildLocalCompactionSummary(sampleMsgs);
-    const compactMsg = encodeCompactionMessage("c1", compactPayload);
-    const decoded = decodeCompactionMessage(compactMsg);
-    expect(decoded?.compactedCount).toBe(2);
-    expect(decoded?.summary).toContain("分析量子缓存策略");
+    const compacted = appendCompactionRecord(sampleMsgs, {
+      conversationId: "c1",
+      summary: "分析量子缓存策略总结",
+      compactedCount: 2,
+    });
+    const decoded = extractCompactionRecords(compacted.messages);
+    expect(decoded.length).toBe(1);
+    expect(decoded[0]?.compactedCount).toBe(2);
+    expect(decoded[0]?.summary).toContain("分析量子缓存策略");
   });
 
   test("P0-2 server contract sync: hydrates persisted compactions and merges server FTS5 search hits", async () => {
