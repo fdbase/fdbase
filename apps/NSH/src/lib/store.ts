@@ -4,25 +4,14 @@
  * - Persists non-secret UI preferences (`route`, `space`, `appearance`, `sidebar`) via NSH `Storage`.
  * - Subscribes to both zero-IPC `fdbase-native` EdgeEvents and `/api/v1/events/stream` SSE.
  */
-import { batch, setColorScheme, signal, Storage } from "nsh";
-import type {
-  ExtensionSlotActionEvent,
-  ExtensionSlotContribution,
-  ExtensionUiSlotId,
-} from "../ui/ExtensionSlotHost";
+import { batch, setColorScheme, Storage } from "nsh";
 import { apiClient, configureApiClient } from "./api";
 import { applyPersistedLocale, PREF_LOCALE, t } from "./i18n";
 import { nativeBridge } from "./native";
 import { loadUserProfileOverrides } from "./profile";
 import { resolveResourceDeepLink } from "./resourceDeepLink";
 import { applyTypographyTheme, sanitizeTypographyPrefs } from "./typography";
-import type {
-  DesktopPrefs,
-  EdgeEventEnvelope,
-  SpaceItem,
-  UnifiedExtensionEntry,
-  WorkbenchRoute,
-} from "./types";
+import type { DesktopPrefs, SpaceItem, WorkbenchRoute } from "./types";
 import {
   activeServer,
   activeServerId,
@@ -37,49 +26,30 @@ import {
   spaces,
   updateLocalServerOrigin,
 } from "./store/authServer";
-import { dispatchBotStreamEvent, parseBotSystemEvent } from "./store/botEvents";
 import {
-  clearReconnectBannerTimer,
-  sseConnectionState,
-  updateConnectionState,
-} from "./store/connection";
+  dispatchEdgeEvent,
+  registerOidcAuthHydrateHandler,
+  restartSystemEventStream,
+  stopSystemEventStream,
+} from "./store/edgeBus";
+import { syncExtensionSlotContributions } from "./store/extensionSlots";
 import {
   bumpNavigationGeneration,
   cleanupNavigationTimers,
-  commandPaletteOpen,
-  computeNodeState,
   navigate,
   navigationGeneration,
   pendingDeepLink,
   pendingPairLink,
   persistedWindowBounds,
-  quickCaptureOpen,
   resetNavigationHistory,
   resolveCanonicalRoute,
   setPendingHighlightTarget,
   sidebarMode,
-  toggleInspector,
   triggerDataRefresh,
   VALID_ROUTES,
 } from "./store/navigation";
-import {
-  clearApprovalNotification,
-  emitOsNotificationRequest,
-  notifications,
-  pushNotification,
-  recordConversationActivity,
-  syncPendingApprovals,
-} from "./store/notification";
-import {
-  activeRecording,
-  activeThemePreset,
-  appearanceMode,
-  recordingSeconds,
-  registerActiveLocalRun,
-  setLocalRunProgress,
-  typographyPrefs,
-  unregisterActiveLocalRun,
-} from "./store/theme";
+import { syncPendingApprovals } from "./store/notification";
+import { activeThemePreset, appearanceMode, typographyPrefs } from "./store/theme";
 import { cleanupToastTimer, pushToast } from "./store/toast";
 import {
   DEEP_LINK_QUEUE_TTL_MS,
@@ -121,6 +91,13 @@ export {
   sseOffline,
   updateConnectionState,
 } from "./store/connection";
+export {
+  dispatchEdgeEvent,
+  reconnectSystemEventsNow,
+  resyncBootstrapInBackground,
+  subscribeEdgeEvent,
+} from "./store/edgeBus";
+export * from "./store/extensionSlots";
 export {
   activeEntry,
   activeRoute,
@@ -197,138 +174,6 @@ export {
   type WindowBoundsRect,
 } from "./store/types";
 
-/* ── Extension Slot Contributions ─────────────────────────────────────── */
-
-/** Declarative ManifestV2 UI slot contributions rendered by `ExtensionSlotHost`. */
-export const extensionSlotContributions = signal<ExtensionSlotContribution[]>([]);
-
-const EXTENSION_SLOT_SET = new Set<string>([
-  "home_widget",
-  "sidebar_panel",
-  "chat_toolbar",
-  "detail_inspector",
-  "settings_section",
-  "command_palette",
-]);
-
-/** Converts enabled ManifestV2 extensions declaring `ui_slots` into safe declarative slot contributions. */
-export function buildExtensionSlotContributions(
-  entries: readonly UnifiedExtensionEntry[],
-): ExtensionSlotContribution[] {
-  const out: ExtensionSlotContribution[] = [];
-  for (const entry of entries) {
-    if (!entry.enabled || !Array.isArray(entry.ui_slots) || entry.ui_slots.length === 0) continue;
-    const pluginId = entry.id;
-    const pluginName = entry.name || entry.id;
-    for (const rawSlot of entry.ui_slots) {
-      if (!EXTENSION_SLOT_SET.has(rawSlot)) continue;
-      const slot = rawSlot as ExtensionUiSlotId;
-      if (slot === "command_palette" || slot === "chat_toolbar") {
-        out.push({
-          pluginId,
-          pluginName,
-          slot,
-          node: {
-            type: "action_bar",
-            actions: [
-              {
-                id: `open-${pluginId}`,
-                label: pluginName,
-                actionType: "navigate",
-                route: "plugins",
-              },
-            ],
-          },
-        });
-      } else if (slot === "sidebar_panel") {
-        out.push({
-          pluginId,
-          pluginName,
-          slot,
-          node: {
-            type: "list",
-            title: pluginName,
-            items: [
-              {
-                id: `ext-${pluginId}`,
-                title: pluginName,
-                subtitle: entry.description || entry.driver,
-                badge: entry.status === "connected" ? "ON" : undefined,
-                action: {
-                  id: `nav-${pluginId}`,
-                  label: pluginName,
-                  actionType: "navigate",
-                  route: "plugins",
-                },
-              },
-            ],
-          },
-        });
-      } else {
-        out.push({
-          pluginId,
-          pluginName,
-          slot,
-          node: {
-            type: "card",
-            title: pluginName,
-            subtitle: entry.description || entry.driver,
-            badge: entry.grade,
-            children: [
-              {
-                type: "action_bar",
-                actions: [
-                  {
-                    id: `inspect-${pluginId}`,
-                    label: t("nav.plugins"),
-                    actionType: "navigate",
-                    route: "plugins",
-                  },
-                ],
-              },
-            ],
-          },
-        });
-      }
-    }
-  }
-  return out;
-}
-
-export async function syncExtensionSlotContributions(spaceId?: string): Promise<void> {
-  if (!authToken()) return;
-  const sid = spaceId || activeSpaceId();
-  try {
-    const res = await apiClient.getExtensionCatalog(sid);
-    extensionSlotContributions.set(buildExtensionSlotContributions(res.entries ?? []));
-  } catch {
-    // keep existing slot contributions if extension catalog is unavailable
-  }
-}
-
-export function setExtensionSlotContributions(items: ExtensionSlotContribution[]): void {
-  extensionSlotContributions.set(items);
-}
-
-export function handleExtensionSlotAction(event: ExtensionSlotActionEvent): void {
-  const { action } = event;
-  if (action.actionType === "navigate" && action.route && VALID_ROUTES.has(action.route as WorkbenchRoute)) {
-    navigate(action.route as WorkbenchRoute);
-    return;
-  }
-  if (action.actionType === "command" && action.command) {
-    if (action.command === "quick_capture") {
-      quickCaptureOpen.set(true);
-    } else if (action.command === "command_palette") {
-      commandPaletteOpen.set(true);
-    } else if (action.command === "toggle_inspector") {
-      toggleInspector();
-    } else {
-      pushToast({ title: action.label, description: action.command, severity: "neutral" });
-    }
-  }
-}
-
 /* ── Space Switching & Creation ───────────────────────────────────────── */
 
 export function selectSpace(spaceId: string): void {
@@ -349,421 +194,6 @@ export async function createSpace(name: string): Promise<SpaceItem | null> {
   spaces.update((list) => (list.some((s) => s.id === created.id) ? list : [...list, created]));
   selectSpace(created.id);
   return created;
-}
-
-/* ── Edge Event Fan-Out & System SSE Stream ───────────────────────────── */
-
-type EdgeListener = (ev: EdgeEventEnvelope) => void;
-const edgeSubscribers = new Map<string, Set<EdgeListener>>();
-
-let stopSystemSse: ((() => void) & { reconnectNow?: () => void }) | null = null;
-let resyncInFlight: Promise<void> | null = null;
-
-export function reconnectSystemEventsNow(): void {
-  if (stopSystemSse?.reconnectNow) {
-    stopSystemSse.reconnectNow();
-    return;
-  }
-  const spaceId = activeSpaceId();
-  if (authToken() && spaceId) {
-    restartSystemEventStream(spaceId);
-  }
-}
-
-/**
- * Performs a seamless background full resync after `resync_required`.
- * Preserves existing UI state while fetching and swaps atomically via `batch()` once ready,
- * without tearing down the already-connected SSE stream.
- */
-export async function resyncBootstrapInBackground(spaceId: string): Promise<void> {
-  if (!authToken()) return;
-  if (resyncInFlight) return resyncInFlight;
-  const task = (async () => {
-    try {
-      const [boot, savedSpaceId] = await Promise.all([
-        apiClient.getBootstrap(),
-        Storage.getItem(PREF_SPACE).catch(() => null),
-      ]);
-      batch(() => {
-        currentUser.set(boot.user);
-        if (boot.spaces.length > 0) {
-          spaces.set(boot.spaces);
-          const currentId = activeSpaceId();
-          const nextSpaceId = boot.spaces.some((sp) => sp.id === currentId)
-            ? currentId
-            : savedSpaceId && boot.spaces.some((sp) => sp.id === savedSpaceId)
-              ? savedSpaceId
-              : boot.default_space_id ?? boot.spaces[0].id;
-          if (nextSpaceId !== currentId) {
-            activeSpaceId.set(nextSpaceId);
-          }
-        }
-        bootError.set(null);
-      });
-      await syncPendingApprovals(activeSpaceId() || spaceId);
-      triggerDataRefresh();
-    } catch {
-      // Keep existing rendered state intact on transient resync failure.
-    }
-  })();
-  resyncInFlight = task;
-  try {
-    await task;
-  } finally {
-    if (resyncInFlight === task) {
-      resyncInFlight = null;
-    }
-  }
-}
-
-function restartSystemEventStream(spaceId: string): void {
-  if (stopSystemSse) {
-    stopSystemSse();
-    stopSystemSse = null;
-  }
-  sseConnectionState.set("connecting");
-  clearReconnectBannerTimer();
-  if (!authToken() || !spaceId) return;
-  stopSystemSse = apiClient.subscribeSystemEvents(
-    spaceId,
-    (ev) => {
-      const botEv = parseBotSystemEvent(ev);
-      if (botEv) {
-        dispatchBotStreamEvent(botEv);
-        return;
-      }
-      if (ev.type === "approval_created") {
-        const approvalId = String(ev.payload?.approval_id ?? ev.payload?.id ?? "");
-        const convId = ev.payload?.conversation_id ? String(ev.payload.conversation_id) : undefined;
-        const title = String(ev.payload?.title ?? t("common.pendingApproval"));
-        const body = String(ev.payload?.summary ?? "");
-        const inAppId = pushNotification({
-          approvalId: approvalId || undefined,
-          title,
-          body,
-          severity: "needs-you",
-          category: "approvals",
-          route: "agent",
-          params: convId ? { conversationId: convId } : {},
-        });
-        emitOsNotificationRequest({
-          kind: "approval",
-          requestId: approvalId || undefined,
-          approvalId: approvalId || undefined,
-          conversationId: convId,
-          inAppNotificationId: inAppId ?? undefined,
-          title,
-          body,
-          route: "agent",
-          params: convId ? { conversationId: convId } : {},
-        });
-      } else if (ev.type === "approval_decided") {
-        const approvalId = String(ev.payload?.approval_id ?? ev.payload?.id ?? "");
-        if (approvalId) {
-          clearApprovalNotification(approvalId);
-        } else {
-          void syncPendingApprovals(spaceId);
-        }
-      }
-      if (
-        ev.type === "approval_created" ||
-        ev.type === "approval_decided" ||
-        ev.type === "conversation_updated"
-      ) {
-        triggerDataRefresh();
-      }
-    },
-    () => {
-      void resyncBootstrapInBackground(spaceId);
-    },
-    {
-      onConnectionStateChange: (state) => {
-        sseConnectionState.set(state);
-      },
-      onStateChange: (st) => updateConnectionState(st),
-    },
-  );
-}
-
-export function subscribeEdgeEvent(eventType: string, listener: EdgeListener): () => void {
-  let set = edgeSubscribers.get(eventType);
-  if (!set) {
-    set = new Set();
-    edgeSubscribers.set(eventType, set);
-  }
-  set.add(listener);
-  return () => {
-    set?.delete(listener);
-  };
-}
-
-function handleCoreEdgeEvent(ev: EdgeEventEnvelope): void {
-  const payload = ev.payload ?? {};
-  switch (ev.event_type) {
-    case "audio.status": {
-      const rec = Boolean(payload.recording);
-      activeRecording.set(rec);
-      if (typeof payload.durationSec === "number") {
-        recordingSeconds.set(payload.durationSec);
-      }
-      break;
-    }
-    case "permission.requested": {
-      const rawReqId = payload.requestId ? String(payload.requestId) : undefined;
-      const reqId = rawReqId ? `local-perm:${rawReqId}` : undefined;
-      const convId =
-        typeof payload.conversationId === "string"
-          ? payload.conversationId
-          : typeof payload.threadId === "string"
-            ? payload.threadId
-            : undefined;
-      const title = String(payload.title ?? t("common.agentPermissionRequest"));
-      const body = String(payload.tool_name ?? payload.toolName ?? "");
-      const inAppId = pushNotification({
-        approvalId: reqId,
-        title,
-        body,
-        severity: "needs-you",
-        category: "approvals",
-        route: "agent",
-        params: convId ? { conversationId: convId } : {},
-      });
-      emitOsNotificationRequest({
-        kind: "approval",
-        requestId: rawReqId ?? reqId,
-        approvalId: reqId,
-        conversationId: convId,
-        inAppNotificationId: inAppId ?? undefined,
-        title,
-        body,
-        route: "agent",
-        params: convId ? { conversationId: convId } : {},
-      });
-      break;
-    }
-    case "run.started": {
-      const runId = typeof payload.runId === "string" ? payload.runId : typeof payload.run_id === "string" ? payload.run_id : "";
-      if (runId) registerActiveLocalRun(runId);
-      break;
-    }
-    case "run.progress": {
-      const pct = typeof payload.progress === "number" ? payload.progress : null;
-      if (pct !== null && Number.isFinite(pct)) {
-        setLocalRunProgress(pct);
-      }
-      break;
-    }
-    case "run.completed":
-    case "run.finished":
-    case "run.failed":
-    case "run.cancelled":
-    case "run.stopped": {
-      const runId = typeof payload.runId === "string" ? payload.runId : typeof payload.run_id === "string" ? payload.run_id : "";
-      if (runId) unregisterActiveLocalRun(runId);
-      const convId =
-        typeof payload.conversationId === "string"
-          ? payload.conversationId
-          : typeof payload.threadId === "string"
-            ? payload.threadId
-            : "";
-      if (convId && (ev.event_type === "run.completed" || ev.event_type === "run.finished" || ev.event_type === "run.failed")) {
-        recordConversationActivity({
-          conversationId: convId,
-          title: typeof payload.title === "string" ? payload.title : t("common.unnamedConversation"),
-          body: typeof payload.error === "string" ? payload.error : undefined,
-          severity: ev.event_type === "run.failed" ? "failed" : "unread",
-          route: "agent",
-        });
-      }
-      break;
-    }
-    case "oidc_auth_result": {
-      const ok = Boolean(payload.ok);
-      const serverId = typeof payload.serverId === "string" ? payload.serverId : activeServerId();
-      if (ok && serverId) {
-        void (async () => {
-          try {
-            const [secret, srvList] = await Promise.all([
-              nativeBridge.vaultGetSecret(`server:${serverId}:token`),
-              nativeBridge.serversList().catch(() => servers()),
-            ]);
-            if (srvList.length > 0) {
-              const hasLocal = srvList.some((s) => s.id === "local" || s.isLocal);
-              servers.set(
-                hasLocal
-                  ? srvList.map((s) => (s.id === serverId ? { ...s, hasToken: true } : s))
-                  : [
-                      {
-                        id: "local",
-                        name: "",
-                        origin: localServerStatus().url ?? "http://127.0.0.1:8787",
-                        isLocal: true,
-                        hasToken: true,
-                        allowLocalCli: true,
-                        allowLocalLlm: true,
-                        allowComputeNode: true,
-                      },
-                      ...srvList.map((s) => (s.id === serverId ? { ...s, hasToken: true } : s)),
-                    ],
-              );
-            }
-            activeServerId.set(serverId);
-            if (secret) {
-              authToken.set(secret);
-              bootError.set(null);
-              await hydrateBootstrapData();
-              pushToast({ title: t("onboarding.oidcSuccess"), severity: "success" });
-            } else {
-              bootError.set(t("onboarding.oidcFailed"));
-              pushToast({ title: t("onboarding.oidcFailed"), severity: "danger" });
-            }
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            bootError.set(msg);
-            pushToast({
-              title: t("onboarding.oidcFailed"),
-              description: msg,
-              severity: "danger",
-            });
-          }
-        })();
-      } else {
-        const detail =
-          (typeof payload.rawDetail === "string" && payload.rawDetail) ||
-          (typeof payload.errorCode === "string" && payload.errorCode) ||
-          undefined;
-        bootError.set(detail ?? t("onboarding.oidcFailed"));
-        pushToast({
-          title: t("onboarding.oidcFailed"),
-          description: detail,
-          severity: "warning",
-        });
-      }
-      break;
-    }
-    case "meeting_detected": {
-      // PIPL compliance: NEVER auto-start recording; surface a non-intrusive notification prompt only.
-      const hasUnreadMeeting = notifications().some(
-        (n) => !n.read && n.category === "meetings",
-      );
-      if (!hasUnreadMeeting) {
-        const appName =
-          typeof payload.appName === "string" && payload.appName
-            ? payload.appName
-            : typeof payload.title === "string" && payload.title
-              ? payload.title
-              : "";
-        pushNotification({
-          title: appName
-            ? `${t("notif.meetingDetectedTitle")} · ${appName}`
-            : t("notif.meetingDetectedTitle"),
-          body: t("notif.meetingDetectedBody"),
-          severity: "unread",
-          category: "meetings",
-          route: "settings",
-          params: { settingsSection: "audio" },
-        });
-      }
-      break;
-    }
-    case "local_server_state": {
-      const prev = localServerStatus();
-      const phase =
-        payload.phase === "stopped" ||
-        payload.phase === "starting" ||
-        payload.phase === "running" ||
-        payload.phase === "error"
-          ? payload.phase
-          : prev.phase;
-      const url =
-        typeof payload.url === "string"
-          ? payload.url
-          : typeof payload.baseUrl === "string"
-            ? payload.baseUrl
-            : payload.url === null
-              ? null
-              : prev.url;
-      const errMsg =
-        typeof payload.error === "string"
-          ? payload.error
-          : payload.error === null
-            ? null
-            : prev.error;
-      localServerStatus.set({
-        ...prev,
-        phase,
-        url,
-        baseUrl: typeof payload.baseUrl === "string" ? payload.baseUrl : url,
-        dataDir: typeof payload.dataDir === "string" ? payload.dataDir : prev.dataDir,
-        pgBinDir:
-          typeof payload.pgBinDir === "string" || payload.pgBinDir === null
-            ? (payload.pgBinDir as string | null)
-            : prev.pgBinDir,
-        bundledAvailable:
-          typeof payload.bundledAvailable === "boolean"
-            ? payload.bundledAvailable
-            : prev.bundledAvailable,
-        error: errMsg,
-      });
-      if (phase === "running" && url) {
-        updateLocalServerOrigin(url);
-      } else if (phase === "error" && activeServer()?.isLocal) {
-        bootError.set(errMsg ?? t("onboarding.localFailedTitle"));
-        if (!authToken()) {
-          bootState.set("local_failed");
-        }
-      }
-      break;
-    }
-    case "compute_node_state": {
-      const prev = computeNodeState();
-      const caps = Array.isArray(payload.capabilities)
-        ? (payload.capabilities as string[])
-        : prev?.capabilities ?? [];
-      const wsState = typeof payload.wsState === "string" ? payload.wsState : prev?.wsState;
-      computeNodeState.set({
-        bound: typeof payload.bound === "boolean" ? payload.bound : (prev?.bound ?? false),
-        enabled: typeof payload.enabled === "boolean" ? payload.enabled : (prev?.enabled ?? false),
-        connected:
-          typeof payload.connected === "boolean"
-            ? payload.connected
-            : wsState === "connected"
-              ? true
-              : (prev?.connected ?? false),
-        wsState,
-        nodeSlug:
-          typeof payload.nodeSlug === "string" || payload.nodeSlug === null
-            ? (payload.nodeSlug as string | null)
-            : prev?.nodeSlug,
-        serverId:
-          typeof payload.serverId === "string" || payload.serverId === null
-            ? (payload.serverId as string | null)
-            : prev?.serverId,
-        capabilities: caps,
-        activeJobs:
-          typeof payload.activeJobs === "number"
-            ? payload.activeJobs
-            : typeof payload.activeSlots === "number"
-              ? payload.activeSlots
-              : (prev?.activeJobs ?? 0),
-      });
-      break;
-    }
-    default:
-      break;
-  }
-}
-
-export function dispatchEdgeEvent(ev: EdgeEventEnvelope): void {
-  handleCoreEdgeEvent(ev);
-  const exact = edgeSubscribers.get(ev.event_type);
-  if (exact) {
-    for (const fn of exact) fn(ev);
-  }
-  const wildcard = edgeSubscribers.get("*");
-  if (wildcard) {
-    for (const fn of wildcard) fn(ev);
-  }
 }
 
 function applyResourceDeepLink(
@@ -1044,6 +474,8 @@ export async function hydrateBootstrapData(): Promise<void> {
   }
 }
 
+registerOidcAuthHydrateHandler(hydrateBootstrapData);
+
 /**
  * Configures API client, restores persisted preferences, starts `fdbase-native` event pump,
  * and auto-boots the embedded local `fdbase local` + PG17 runtime when available.
@@ -1097,10 +529,7 @@ export function initAppSession(): () => void {
 
   return () => {
     stopEdge();
-    if (stopSystemSse) {
-      stopSystemSse();
-      stopSystemSse = null;
-    }
+    stopSystemEventStream();
     cleanupToastTimer();
     cleanupNavigationTimers();
   };
@@ -1262,10 +691,7 @@ export async function disconnectRemoteServer(): Promise<void> {
 
   await nativeBridge.vaultDeleteSecret(`server:${srv.id}:token`).catch(() => undefined);
 
-  if (stopSystemSse) {
-    stopSystemSse();
-    stopSystemSse = null;
-  }
+  stopSystemEventStream();
 
   markServerTokenCleared(srv.id);
   authToken.set(null);
@@ -1290,10 +716,7 @@ export async function disconnectRemoteServer(): Promise<void> {
  * Bounded to 3s so quitting the desktop window never hangs.
  */
 export async function prepareAppShutdown(): Promise<void> {
-  if (stopSystemSse) {
-    stopSystemSse();
-    stopSystemSse = null;
-  }
+  stopSystemEventStream();
   await Promise.race([
     (async () => {
       await nativeBridge.localServerStop().catch(() => undefined);
