@@ -5,7 +5,7 @@ export function ProvidersUsageCard({ usage, totalTokens }: { usage: UsageSummary
   return (
     <>
       <h3 className="settings-section-title">Token 用量统计（近 30 天）</h3>
-      <div className="settings-card">
+      <div className="settings-card" data-settings-anchor="providers-usage">
         <div className="settings-stats-grid">
           <div className="settings-stat-cell">
             <span className="settings-stat-label">请求次数</span>

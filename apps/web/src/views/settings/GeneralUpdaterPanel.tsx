@@ -61,7 +61,7 @@ export function GeneralUpdaterPanel({ isAdmin, ops }: GeneralUpdaterPanelProps) 
         </div>
       ) : null}
 
-      <div className="settings-card">
+      <div className="settings-card" data-settings-anchor="general-updater">
         <div className="settings-row-stack">
           <div className="settings-row-top">
             <div className="settings-row-info">

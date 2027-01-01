@@ -4,6 +4,7 @@ import { useSettingsMembers } from '../../hooks/useSettings';
 import { ROLE_LABELS } from '../../hooks/settings/types';
 import { guardFormImeEnter } from '../../lib/ime';
 import { Dialog, Select } from '../../primitives';
+import { SettingsPageHeader } from './SettingsPageHeader';
 import { formatDateTime } from './settingsFormat';
 
 export function MembersSection({
@@ -33,10 +34,10 @@ export function MembersSection({
   return (
     <>
       <div className="live-settings-header">
-        <div>
-          <h2 className="settings-heading">成员管理</h2>
-          <p className="settings-desc">停用账号将即时吊销会话。</p>
-        </div>
+        <SettingsPageHeader
+          title="成员"
+          description="管理组织成员与角色权限，停用账号将即时吊销会话。"
+        />
         <div className="live-settings-header-actions">
           <button
             type="button"
@@ -78,7 +79,7 @@ export function MembersSection({
         </div>
       ) : null}
 
-      <div className="settings-card">
+      <div className="settings-card" data-settings-anchor="members-list">
         {isLoading && members.length === 0 ? (
           <div className="settings-empty-state">正在加载成员列表…</div>
         ) : members.length === 0 ? (

@@ -16,14 +16,28 @@ import type {
 } from '../../api/types';
 
 export type LiveSettingsSection =
-  | 'spaces'
-  | 'plugins'
-  | 'members'
-  | 'security'
-  | 'providers'
-  | 'approvals'
-  | 'audit'
-  | 'general';
+  | 'general' | 'appearance' | 'providers' | 'spaces' | 'plugins'
+  | 'members' | 'security' | 'backup' | 'approvals' | 'audit';
+
+const VALID_SETTINGS_SECTIONS = new Set<LiveSettingsSection>([
+  'general', 'appearance', 'providers', 'spaces', 'plugins',
+  'members', 'security', 'backup', 'approvals', 'audit',
+]);
+
+export const LEGACY_SETTINGS_SECTION_ALIASES: Readonly<Record<string, LiveSettingsSection>> = {
+  models: 'providers', ai: 'providers', fallback: 'providers', gateway: 'providers', usage: 'providers',
+  theme: 'appearance', display: 'appearance', updates: 'general', system: 'general', network: 'general',
+  backups: 'backup', sync: 'backup', restore: 'backup', tokens: 'security', sso: 'security',
+  oidc: 'security', sessions: 'security', shares: 'security', 'core-plugins': 'plugins',
+  extensions: 'plugins', users: 'members', team: 'members', 'audit-logs': 'audit', logs: 'audit',
+};
+
+export function normalizeSettingsSection(raw?: string | null): LiveSettingsSection {
+  if (!raw) return 'general';
+  const key = raw.trim().toLowerCase();
+  if (VALID_SETTINGS_SECTIONS.has(key as LiveSettingsSection)) return key as LiveSettingsSection;
+  return LEGACY_SETTINGS_SECTION_ALIASES[key] ?? 'general';
+}
 
 export const AUDIT_PAGE_SIZE = 20;
 

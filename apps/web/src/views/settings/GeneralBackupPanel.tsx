@@ -31,6 +31,7 @@ export function GeneralBackupPanel({ isAdmin, ops }: GeneralBackupPanelProps) {
         {/* 1. Create Encrypted Backup */}
         <form
           className="settings-row-stack"
+          data-settings-anchor="backup-create"
           onSubmit={(e) => void ops.handleCreateBackup(e)}
           onKeyDown={guardFormImeEnter}
         >
@@ -113,6 +114,7 @@ export function GeneralBackupPanel({ isAdmin, ops }: GeneralBackupPanelProps) {
         {/* 2. Verify or Restore Backup */}
         <form
           className="settings-row-stack"
+          data-settings-anchor="backup-restore"
           onSubmit={ops.handleSubmitVerifyOrRestore}
           onKeyDown={guardFormImeEnter}
         >
@@ -211,6 +213,7 @@ export function GeneralBackupPanel({ isAdmin, ops }: GeneralBackupPanelProps) {
         {/* 3. Sync Encrypted Backup to Remote FDBase Instance */}
         <form
           className="settings-row-stack"
+          data-settings-anchor="backup-sync"
           onSubmit={(e) => void ops.handleSyncRemote(e)}
           onKeyDown={guardFormImeEnter}
         >

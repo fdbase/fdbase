@@ -112,7 +112,10 @@ export function ProviderRoleRoutingSection({
   };
 
   return (
-    <div className="provider-disclosure-card">
+    <div
+      className="provider-disclosure-card"
+      data-settings-anchor="providers-routing"
+    >
       <button
         type="button"
         className="provider-disclosure-trigger"
