@@ -98,8 +98,9 @@ export function ImageLightboxModal(props: ImageLightboxModalProps): JSX.Element 
       animation="fade"
       accessibilityLabel={editorCopy().imageLightboxTitle}
       testID="image-lightbox-modal"
+      backdropTestID="image-lightbox-backdrop"
       backdropClass="bg-scrim"
-      class="items-center justify-center p-6"
+      class="items-center justify-center p-6 pointer-events-box-none"
       onOpenChange={({ open }) => {
         if (!open) props.onClose();
       }}

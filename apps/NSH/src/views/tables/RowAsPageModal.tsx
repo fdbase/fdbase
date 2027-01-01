@@ -528,11 +528,10 @@ export function RowAsPageModal(props: RowAsPageModalProps): JSX.Element {
           animation="none"
           accessibilityLabel={displayTitle()}
           testID="tables-row-center-modal"
+          backdropTestID="tables-row-center-backdrop"
           backdropClass="bg-scrim"
-          class="items-center justify-center p-6"
-          onOpenChange={({ open }) => {
-            if (!open) props.onClose();
-          }}
+          class="items-center justify-center p-6 pointer-events-box-none"
+          onOpenChange={({ open }) => { if (!open) props.onClose(); }}
           onCancel={props.onClose}
         >
           <View

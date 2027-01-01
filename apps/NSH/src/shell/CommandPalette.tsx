@@ -7,7 +7,7 @@
  * - Zero hardcoded shortcut glyphs; all shortcut combos come from `src/lib/shortcuts.ts`.
  */
 import { cleanup, computed, createMotion, type JSX, signal, Storage, Text, View } from "nsh";
-import { Command, type CommandEntry, type CommandItem, Dialog } from "nsh/base";
+import { Button, Command, type CommandEntry, type CommandItem, Dialog } from "nsh/base";
 import { apiClient } from "../lib/api";
 import { t } from "../lib/i18n";
 import { getWorkbenchShortcutCombo } from "../lib/shortcuts";
@@ -466,8 +466,9 @@ function CommandPaletteInner(): JSX.Element {
       animation="fade"
       accessibilityLabel={t("cmd.a11y")}
       testID="command-palette-dialog"
+      backdropTestID="command-palette-backdrop"
       backdropClass="bg-scrim"
-      class="items-center justify-start pt-[14%] px-6"
+      class="items-center justify-start pt-[14%] px-6 pointer-events-box-none"
       onOpenChange={({ open }) => {
         if (!open) commandPaletteOpen.set(false);
       }}
@@ -501,7 +502,14 @@ function CommandPaletteInner(): JSX.Element {
               <Text class="text-xs text-ink-tertiary">
                 {shellText("> 命令  ·  # 空间  ·  @ 实例", "> Commands  ·  # Spaces  ·  @ Servers")}
               </Text>
-              <Text class="text-xs font-mono text-ink-tertiary tabular-nums">Esc</Text>
+              <Button
+                testID="command-palette-close-esc"
+                accessibilityLabel={t("common.close")}
+                class="px-1.5 py-0.5 rounded-[5px] hover:bg-tint-field active:scale-[0.96]"
+                onPress={() => commandPaletteOpen.set(false)}
+              >
+                <Text class="text-xs font-mono text-ink-tertiary tabular-nums">Esc</Text>
+              </Button>
             </View>
           }
           onQueryChange={({ query: next }) => handleQueryChange(next)}

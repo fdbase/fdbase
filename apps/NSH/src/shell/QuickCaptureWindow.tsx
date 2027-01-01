@@ -147,8 +147,9 @@ function QuickCaptureInner(): JSX.Element {
       animation="fade"
       accessibilityLabel={t("capture.a11y")}
       testID="quick-capture-dialog"
+      backdropTestID="quick-capture-backdrop"
       backdropClass="bg-scrim"
-      class="items-center justify-start pt-[16%] px-6"
+      class="items-center justify-start pt-[16%] px-6 pointer-events-box-none"
       onOpenChange={({ open }) => {
         if (!open) quickCaptureOpen.set(false);
       }}

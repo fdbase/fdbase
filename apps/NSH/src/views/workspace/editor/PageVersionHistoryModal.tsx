@@ -192,8 +192,9 @@ export function PageVersionHistoryModal(props: PageVersionHistoryModalProps): JS
       animation="fade"
       accessibilityLabel={editorCopy().versionHistoryTitle}
       testID="page-version-history-modal"
+      backdropTestID="page-version-history-backdrop"
       backdropClass="bg-scrim"
-      class="items-center justify-center p-6"
+      class="items-center justify-center p-6 pointer-events-box-none"
       onOpenChange={({ open }) => {
         if (!open) props.onClose();
       }}

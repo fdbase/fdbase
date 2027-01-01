@@ -643,4 +643,52 @@ describe("ZC-08 / ZC-17 / ZC-27 / ZC-33 Shell Unit & Integration Tests", () => {
     await app.press("id:nav-agent");
     await app.waitFor("text:route:agent");
   });
+
+  test("clicking outside CommandPalette, QuickCapture, and ToneDialog dismisses each modal cleanly", async () => {
+    const app = await open("./ShellTestHarness.tsx", { ...DESKTOP_VIEWPORT, platform: "macos" });
+
+    // 1. CommandPalette dismisses when clicking blank backdrop areas (top, left, right, bottom)
+    for (const point of [
+      { x: 40, y: 40 },
+      { x: 80, y: 300 },
+      { x: 1180, y: 300 },
+      { x: 640, y: 760 },
+    ]) {
+      await app.press("id:title-pill-command");
+      await app.waitFor("id:command-palette-dialog");
+      await app.press("id:command-palette-backdrop", { position: point });
+      await app.waitFor("id:command-palette-dialog", { state: "gone" });
+    }
+
+    // 2. CommandPalette also dismisses on Escape (empty query, after clearing query) and footer Esc button
+    await app.press("id:title-pill-command");
+    await app.waitFor("id:command-palette-dialog");
+    await app.keyboard.press("escape");
+    await app.waitFor("id:command-palette-dialog", { state: "gone" });
+
+    await app.press("id:title-pill-command");
+    await app.waitFor("id:command-palette-dialog");
+    await app.type("id:command-palette-dialog", "主页");
+    await app.keyboard.press("escape");
+    expect(app.shows("id:command-palette-dialog")).toBe(true);
+    await app.keyboard.press("escape");
+    await app.waitFor("id:command-palette-dialog", { state: "gone" });
+
+    await app.press("id:title-pill-command");
+    await app.waitFor("id:command-palette-dialog");
+    await app.press("id:command-palette-close-esc");
+    await app.waitFor("id:command-palette-dialog", { state: "gone" });
+
+    // 3. QuickCapture dismisses when clicking blank backdrop beside its card
+    await app.press("id:open-quick-capture-direct");
+    await app.waitFor("id:quick-capture-dialog");
+    await app.press("id:quick-capture-backdrop", { position: { x: 80, y: 300 } });
+    await app.waitFor("id:quick-capture-dialog", { state: "gone" });
+
+    // 4. ToneDialog dismisses when clicking blank backdrop beside its card
+    await app.press("id:trigger-active-run-quit");
+    await app.waitFor("id:quit-confirm-dialog");
+    await app.press("id:quit-confirm-dialog-backdrop", { position: { x: 80, y: 300 } });
+    await app.waitFor("id:quit-confirm-dialog", { state: "gone" });
+  });
 });

@@ -68,8 +68,9 @@ export function ToneDialog(props: ToneDialogProps): JSX.Element {
       animation={reduceMotion() ? "none" : "fade"}
       accessibilityLabel={props.title}
       testID={props.testID}
+      backdropTestID={props.testID ? `${props.testID}-backdrop` : "tone-dialog-backdrop"}
       backdropClass="bg-scrim"
-      class="items-center justify-center p-6"
+      class="items-center justify-center p-6 pointer-events-box-none"
       onOpenChange={({ open }) => {
         if (!open) props.onClose();
       }}
