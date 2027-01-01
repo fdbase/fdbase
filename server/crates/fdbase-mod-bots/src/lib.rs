@@ -25,7 +25,8 @@ pub use archive::{
 
 pub use domain::{
     ALLOWED_HARNESS_ENGINES, ALLOWED_PLUGIN_DRIVERS, ALLOWED_TRIGGER_EVENT_TYPES,
-    ALLOWED_TRIGGER_KINDS, ALLOWED_TRIGGER_SOURCES, LOCAL_HARNESS_BINDING_PLUGIN_ID, MentionPlan,
+    ALLOWED_TRIGGER_KINDS, ALLOWED_TRIGGER_SOURCES, ALLOWED_WORKTREE_MODES,
+    LOCAL_HARNESS_BINDING_PLUGIN_ID, MAX_LOCAL_CONCURRENT_TASKS, MentionPlan,
     TEAM_TASK_STATUS_CANCELLED, TEAM_TASK_STATUS_COMPLETED, TEAM_TASK_STATUS_FAILED,
     TEAM_TASK_STATUS_IN_PROGRESS, TEAM_TASK_STATUS_PENDING, TRIGGER_STATUS_FAILED,
     TRIGGER_STATUS_IDLE, TRIGGER_STATUS_RUNNING, TRIGGER_STATUS_SUCCEEDED, compute_next_cron_run,
@@ -36,10 +37,11 @@ pub use domain::{
     validate_team_task_transition, validate_trigger_kind, validate_trigger_source,
 };
 pub use fdbase_proto::dto::bots::{
-    BotHarnessStatusDto, BotPluginAccessDecision, BotPluginBindingDto, BotPluginBindingInput,
-    BotSummary, BotTeamTaskDto, BotThreadMessageDto, BotThreadSummary, BotTriggerDto,
-    BotTriggerRunDto, CreateBotRequest, CreateBotTeamTaskRequest, CreateBotThreadRequest,
-    CreateBotTriggerRequest, EvaluateBotPluginAccessRequest, LocalHarnessBinding, LocalHarnessKind,
+    BotComputeNodeOptionDto, BotHarnessStatusDto, BotMessageAttachmentDto, BotPluginAccessDecision,
+    BotPluginBindingDto, BotPluginBindingInput, BotSummary, BotTeamTaskDto, BotThreadMessageDto,
+    BotThreadSummary, BotTriggerDto, BotTriggerRunDto, CancelBotThreadRunResponse,
+    CreateBotRequest, CreateBotTeamTaskRequest, CreateBotThreadRequest, CreateBotTriggerRequest,
+    EvaluateBotPluginAccessRequest, LocalHarnessBinding, LocalHarnessKind,
     PostBotThreadMessageRequest, PostBotThreadMessageResponse, RunBotTriggerRequest,
     RunBotTriggerResponse, SetBotPluginBindingsRequest, UpdateBotHarnessBindingRequest,
     UpdateBotRequest, UpdateBotTeamTaskRequest, UpdateBotTriggerRequest,

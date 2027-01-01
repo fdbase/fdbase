@@ -5,10 +5,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use fdbase_proto::dto::bots::{BotPluginBindingDto, BotSummary, BotThreadMessageDto};
-use fdbase_proto::{AppError, OrgId, SpaceId};
+use fdbase_proto::dto::bots::{
+    BotMessageAttachmentDto, BotPluginBindingDto, BotSummary, BotThreadMessageDto,
+};
+use fdbase_proto::{AppError, OrgId, SpaceId, UserId};
 use serde_json::Value;
 use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::domain::{
@@ -38,6 +41,10 @@ pub async fn execute_group_turn_dispatch(
     allowed_plugins_by_bot: &HashMap<Uuid, Vec<BotPluginBindingDto>>,
     reasoning_effort: Option<String>,
     sop_graph_json: Option<Value>,
+    acting_user_id: Option<UserId>,
+    model_override: Option<String>,
+    attachments: Vec<BotMessageAttachmentDto>,
+    cancel_token: CancellationToken,
     reply_timeout: Duration,
 ) -> Result<GroupTurnDispatchResult, AppError> {
     let empty = GroupTurnDispatchResult {
@@ -45,6 +52,7 @@ pub async fn execute_group_turn_dispatch(
         summary_reply: None,
         failed_bot_slugs: Vec::new(),
         all_passed: false,
+        cancelled: false,
     };
     let make_ctx = |bot: &BotSummary, prompt: String| BotReplyContext {
         org_id,
@@ -59,23 +67,46 @@ pub async fn execute_group_turn_dispatch(
             .unwrap_or_default(),
         reasoning_effort: reasoning_effort.clone(),
         sop_graph_json: sop_graph_json.clone(),
+        acting_user_id,
+        model_override: model_override.clone(),
+        attachments: attachments.clone(),
+        cancel_token: cancel_token.clone(),
     };
     match plan.routing_mode {
         GroupRoutingMode::None => Ok(empty),
         GroupRoutingMode::UnmentionedFallback => {
             let guided = format!("{SINGLE_BOT_PLEASANTRY_GUIDANCE}\n\n{user_prompt}");
             for bot in &plan.fallback_chain {
-                let ctx = make_ctx(bot, guided.clone());
-                let (reply, failed) =
-                    run_bot_reply_bounded(&*executor, ctx, reply_timeout, false).await;
-                if !failed && is_pass_reply(&reply) {
-                    continue;
+                if cancel_token.is_cancelled() {
+                    return Ok(GroupTurnDispatchResult {
+                        cancelled: true,
+                        ..empty
+                    });
                 }
-                return Ok(GroupTurnDispatchResult {
-                    parallel_replies: vec![(bot.clone(), reply)],
-                    failed_bot_slugs: failed.then(|| bot.slug.clone()).into_iter().collect(),
-                    ..empty
-                });
+                let ctx = make_ctx(bot, guided.clone());
+                match run_bot_reply_bounded(&*executor, ctx, reply_timeout, false, &cancel_token)
+                    .await
+                {
+                    BotReplyOutcome::Cancelled => {
+                        return Ok(GroupTurnDispatchResult {
+                            cancelled: true,
+                            ..empty
+                        });
+                    }
+                    BotReplyOutcome::Replied { reply, failed } => {
+                        if !failed && is_pass_reply(&reply) {
+                            continue;
+                        }
+                        return Ok(GroupTurnDispatchResult {
+                            parallel_replies: vec![(bot.clone(), reply)],
+                            failed_bot_slugs: failed
+                                .then(|| bot.slug.clone())
+                                .into_iter()
+                                .collect(),
+                            ..empty
+                        });
+                    }
+                }
             }
             let quiet = plan
                 .fallback_chain
@@ -90,26 +121,55 @@ pub async fn execute_group_turn_dispatch(
             })
         }
         GroupRoutingMode::ExplicitMention => {
+            if cancel_token.is_cancelled() {
+                return Ok(GroupTurnDispatchResult {
+                    cancelled: true,
+                    ..empty
+                });
+            }
             let prompt_for_parallel = if plan.summarizer_bot.is_some() {
                 format!("{PARALLEL_ANTI_ANCHORING_GUIDANCE}\n\n{user_prompt}")
             } else {
                 user_prompt.to_string()
             };
-            let mut join_set: JoinSet<(usize, BotSummary, String, bool)> = JoinSet::new();
+            let mut join_set: JoinSet<(usize, BotSummary, BotReplyOutcome)> = JoinSet::new();
             for (idx, bot) in plan.target_bots.iter().cloned().enumerate() {
                 let exec = Arc::clone(&executor);
                 let ctx = make_ctx(&bot, prompt_for_parallel.clone());
+                let tok = cancel_token.clone();
                 join_set.spawn(async move {
-                    let (reply, failed) =
-                        run_bot_reply_bounded(&*exec, ctx, reply_timeout, true).await;
-                    (idx, bot, reply, failed)
+                    let outcome =
+                        run_bot_reply_bounded(&*exec, ctx, reply_timeout, true, &tok).await;
+                    (idx, bot, outcome)
                 });
             }
             let mut ordered = Vec::with_capacity(plan.target_bots.len());
-            while let Some(joined) = join_set.join_next().await {
-                ordered.push(joined.map_err(|e| {
-                    AppError::Internal(format!("concurrent bot dispatch task failed: {e}"))
-                })?);
+            let mut was_cancelled = false;
+            loop {
+                tokio::select! {
+                    biased;
+                    () = cancel_token.cancelled() => {
+                        was_cancelled = true;
+                        join_set.abort_all();
+                        break;
+                    }
+                    next = join_set.join_next() => {
+                        let Some(joined) = next else {
+                            break;
+                        };
+                        let (idx, bot, outcome) = joined.map_err(|e| {
+                            AppError::Internal(format!("concurrent bot dispatch task failed: {e}"))
+                        })?;
+                        match outcome {
+                            BotReplyOutcome::Cancelled => {
+                                was_cancelled = true;
+                            }
+                            BotReplyOutcome::Replied { reply, failed } => {
+                                ordered.push((idx, bot, reply, failed));
+                            }
+                        }
+                    }
+                }
             }
             ordered.sort_by_key(|(idx, _, _, _)| *idx);
             let mut parallel_replies = Vec::with_capacity(ordered.len());
@@ -119,6 +179,15 @@ pub async fn execute_group_turn_dispatch(
                     failed_bot_slugs.push(bot.slug.clone());
                 }
                 parallel_replies.push((bot, reply));
+            }
+            if was_cancelled || cancel_token.is_cancelled() {
+                return Ok(GroupTurnDispatchResult {
+                    parallel_replies,
+                    summary_reply: None,
+                    failed_bot_slugs,
+                    all_passed: false,
+                    cancelled: true,
+                });
             }
             let summary_reply = if let Some(summarizer) = plan.summarizer_bot.as_ref() {
                 let sum_ctx = BotSummaryContext {
@@ -130,19 +199,25 @@ pub async fn execute_group_turn_dispatch(
                     bot_replies: parallel_replies.clone(),
                     reasoning_effort,
                 };
-                let text =
-                    match tokio::time::timeout(reply_timeout, executor.generate_summary(sum_ctx))
-                        .await
-                    {
-                        Ok(Ok(t)) => t,
-                        Ok(Err(e)) => format!("[汇总失败] @{} 汇总失败：{e}", summarizer.slug),
-                        Err(_) => format!(
-                            "[汇总超时] @{} 超过 {}s 未完成汇总。",
-                            summarizer.slug,
-                            reply_timeout.as_secs()
-                        ),
-                    };
-                Some((summarizer.clone(), text))
+                tokio::select! {
+                    biased;
+                    () = cancel_token.cancelled() => {
+                        was_cancelled = true;
+                        None
+                    }
+                    res = tokio::time::timeout(reply_timeout, executor.generate_summary(sum_ctx)) => {
+                        let text = match res {
+                            Ok(Ok(t)) => t,
+                            Ok(Err(e)) => format!("[汇总失败] @{} 汇总失败：{e}", summarizer.slug),
+                            Err(_) => format!(
+                                "[汇总超时] @{} 超过 {}s 未完成汇总。",
+                                summarizer.slug,
+                                reply_timeout.as_secs()
+                            ),
+                        };
+                        Some((summarizer.clone(), text))
+                    }
+                }
             } else {
                 None
             };
@@ -151,9 +226,15 @@ pub async fn execute_group_turn_dispatch(
                 summary_reply,
                 failed_bot_slugs,
                 all_passed: false,
+                cancelled: was_cancelled,
             })
         }
     }
+}
+
+enum BotReplyOutcome {
+    Replied { reply: String, failed: bool },
+    Cancelled,
 }
 
 async fn run_bot_reply_bounded(
@@ -161,25 +242,30 @@ async fn run_bot_reply_bounded(
     ctx: BotReplyContext,
     timeout: Duration,
     continue_summary: bool,
-) -> (String, bool) {
+    cancel_token: &CancellationToken,
+) -> BotReplyOutcome {
     let slug = ctx.bot.slug.clone();
     let tail = if continue_summary {
         "并继续汇总。"
     } else {
         "。"
     };
-    match tokio::time::timeout(timeout, executor.generate_bot_reply(ctx)).await {
-        Ok(Ok(reply)) => (reply, false),
-        Ok(Err(err)) => (
-            format!("[响应失败] @{slug} 执行失败：{err}，已跳过{tail}"),
-            true,
-        ),
-        Err(_) => (
-            format!(
-                "[响应超时] @{slug} 超过 {}s 未响应，已标记失败{tail}",
-                timeout.as_secs()
-            ),
-            true,
-        ),
+    tokio::select! {
+        biased;
+        () = cancel_token.cancelled() => BotReplyOutcome::Cancelled,
+        res = tokio::time::timeout(timeout, executor.generate_bot_reply(ctx)) => match res {
+            Ok(Ok(reply)) => BotReplyOutcome::Replied { reply, failed: false },
+            Ok(Err(err)) => BotReplyOutcome::Replied {
+                reply: format!("[响应失败] @{slug} 执行失败：{err}，已跳过{tail}"),
+                failed: true,
+            },
+            Err(_) => BotReplyOutcome::Replied {
+                reply: format!(
+                    "[响应超时] @{slug} 超过 {}s 未响应，已标记失败{tail}",
+                    timeout.as_secs()
+                ),
+                failed: true,
+            },
+        }
     }
 }

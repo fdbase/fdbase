@@ -10,13 +10,16 @@ use std::time::Duration;
 
 use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::bots::{
-    BotPluginAccessDecision, BotPluginBindingDto, BotSummary, BotTeamTaskDto, BotThreadMessageDto,
-    BotThreadSummary, CreateBotRequest, CreateBotTeamTaskRequest, CreateBotThreadRequest,
-    LocalHarnessBinding, PostBotThreadMessageRequest, PostBotThreadMessageResponse,
-    SetBotPluginBindingsRequest, UpdateBotRequest, UpdateBotTeamTaskRequest,
+    BotMessageAttachmentDto, BotPluginAccessDecision, BotPluginBindingDto, BotSummary,
+    BotTeamTaskDto, BotThreadMessageDto, BotThreadSummary, CreateBotRequest,
+    CreateBotTeamTaskRequest, CreateBotThreadRequest, LocalHarnessBinding,
+    PostBotThreadMessageRequest, PostBotThreadMessageResponse, SetBotPluginBindingsRequest,
+    UpdateBotRequest, UpdateBotTeamTaskRequest,
 };
-use fdbase_proto::{AppError, OrgId, Principal, SpaceId};
+use fdbase_proto::{AppError, OrgId, Principal, SpaceId, UserId};
 use serde_json::{Value, json};
+use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::domain::{
@@ -52,6 +55,10 @@ pub struct BotReplyContext {
     pub allowed_plugins: Vec<BotPluginBindingDto>,
     pub reasoning_effort: Option<String>,
     pub sop_graph_json: Option<Value>,
+    pub acting_user_id: Option<UserId>,
+    pub model_override: Option<String>,
+    pub attachments: Vec<BotMessageAttachmentDto>,
+    pub cancel_token: CancellationToken,
 }
 
 /// Context passed to [`BotReplyExecutor::generate_summary`] when 2+ bots respond in a thread.
@@ -77,6 +84,8 @@ pub struct GroupTurnDispatchResult {
     pub failed_bot_slugs: Vec<String>,
     /// True when an unmentioned turn cascaded `(pass)` across all candidate bots.
     pub all_passed: bool,
+    /// True when the turn was cancelled mid-execution via `cancel_token`.
+    pub cancelled: bool,
 }
 
 /// Decoupled execution boundary for generating named bot replies and multi-bot summaries.
@@ -115,6 +124,7 @@ pub struct BotsService {
     repo: BotsRepo,
     executor: Arc<dyn BotReplyExecutor>,
     bot_reply_timeout: Duration,
+    active_runs: Arc<Mutex<HashMap<Uuid, CancellationToken>>>,
 }
 
 impl std::fmt::Debug for BotsService {
@@ -138,17 +148,26 @@ impl BotsService {
             repo: BotsRepo::new(db),
             executor,
             bot_reply_timeout: Duration::from_secs(DEFAULT_BOT_REPLY_TIMEOUT_SECS),
+            active_runs: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
-    /// Returns a cloned service sharing the same repository but wired to a custom executor.
+    /// Returns a cloned service sharing the same repository and active-run cancellation registry,
+    /// wired to a custom executor.
     #[must_use]
     pub fn with_executor_override(&self, executor: Arc<dyn BotReplyExecutor>) -> Self {
         Self {
             repo: self.repo.clone(),
             executor,
             bot_reply_timeout: self.bot_reply_timeout,
+            active_runs: Arc::clone(&self.active_runs),
         }
+    }
+
+    /// Returns a reference to the configured [`BotReplyExecutor`].
+    #[must_use]
+    pub fn executor(&self) -> Arc<dyn BotReplyExecutor> {
+        Arc::clone(&self.executor)
     }
 
     /// Overrides the per-bot reply timeout used during concurrent group fanout (default: 90s).
@@ -517,6 +536,86 @@ impl BotsService {
             .await
     }
 
+    /// Appends a single message to an existing thread and atomically bumps `bot_threads.rev`.
+    #[allow(clippy::too_many_arguments)]
+    // reason: typed parameters for cross-module thread appends (approvals, team task callbacks)
+    pub async fn append_thread_message(
+        &self,
+        org_id: OrgId,
+        space_id: SpaceId,
+        thread_id: Uuid,
+        sender_type: &'static str,
+        sender_user_id: Option<UserId>,
+        sender_bot_id: Option<Uuid>,
+        content: String,
+        is_summary: bool,
+    ) -> Result<(BotThreadMessageDto, i64), AppError> {
+        let normalized = validate_non_empty_text(&content, "content", MAX_MESSAGE_CHARS)?;
+        let (mut inserted, rev) = self
+            .repo
+            .append_messages(
+                org_id,
+                space_id,
+                thread_id,
+                vec![InsertMessageParams {
+                    org_id,
+                    thread_id,
+                    sender_type,
+                    sender_user_id,
+                    sender_bot_id,
+                    content: normalized,
+                    mentioned_bot_slugs: Vec::new(),
+                    is_summary,
+                }],
+            )
+            .await?;
+        let msg = inserted.pop().ok_or_else(|| {
+            AppError::Internal("append_messages returned empty batch unexpectedly".into())
+        })?;
+        Ok((msg, rev))
+    }
+
+    /// Appends a system/callback status message to a thread and bumps monotonic `rev`.
+    pub async fn append_bot_system_message(
+        &self,
+        org_id: OrgId,
+        space_id: SpaceId,
+        thread_id: Uuid,
+        sender_bot_id: Option<Uuid>,
+        content: String,
+    ) -> Result<(BotThreadMessageDto, i64), AppError> {
+        let sender_type = if sender_bot_id.is_some() {
+            "bot"
+        } else {
+            "system"
+        };
+        self.append_thread_message(
+            org_id,
+            space_id,
+            thread_id,
+            sender_type,
+            None,
+            sender_bot_id,
+            content,
+            false,
+        )
+        .await
+    }
+
+    /// Cancels any active bot execution run for `thread_id`. Returns `true` if a run was active.
+    pub async fn cancel_thread_run(&self, thread_id: Uuid) -> bool {
+        let token = {
+            let mut guard = self.active_runs.lock().await;
+            guard.remove(&thread_id)
+        };
+        if let Some(tok) = token {
+            tok.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
     /// Posts a user message to a thread, fans out `@mention` / `@all` replies concurrently,
     /// appends a deterministic final summarizer message when 2+ bots respond, and returns all
     /// newly persisted messages with the updated monotonic `rev`.
@@ -546,6 +645,13 @@ impl BotsService {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let model_override = req
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let attachments = req.attachments;
         let thread = self
             .repo
             .get_thread(principal.org_id, space_id, thread_id)
@@ -608,7 +714,15 @@ impl BotsService {
             plugins_by_bot.insert(bot.id, allowed_plugins);
         }
 
-        let dispatch = execute_group_turn_dispatch(
+        let cancel_token = CancellationToken::new();
+        {
+            let mut guard = self.active_runs.lock().await;
+            if let Some(prev) = guard.insert(thread_id, cancel_token.clone()) {
+                prev.cancel();
+            }
+        }
+
+        let dispatch_res = execute_group_turn_dispatch(
             Arc::clone(&self.executor),
             &plan,
             principal.org_id,
@@ -619,9 +733,25 @@ impl BotsService {
             &plugins_by_bot,
             reasoning_effort,
             sop_graph_json,
+            Some(principal.user_id),
+            model_override,
+            attachments,
+            cancel_token.clone(),
             self.bot_reply_timeout,
         )
-        .await?;
+        .await;
+
+        {
+            let mut guard = self.active_runs.lock().await;
+            if guard
+                .get(&thread_id)
+                .is_some_and(|tok| tok.is_cancelled() == cancel_token.is_cancelled())
+            {
+                guard.remove(&thread_id);
+            }
+        }
+
+        let dispatch = dispatch_res?;
 
         // Bot replies are NEVER re-scanned for `@slug` mentions (zero secondary fanout).
         let mut batch = Vec::with_capacity(1 + dispatch.parallel_replies.len() + 1);
@@ -820,6 +950,10 @@ mod tests {
                 allowed_plugins: Vec::new(),
                 reasoning_effort: None,
                 sop_graph_json: None,
+                acting_user_id: None,
+                model_override: None,
+                attachments: Vec::new(),
+                cancel_token: CancellationToken::new(),
             })
             .await;
         assert!(reply.is_ok());
@@ -921,6 +1055,10 @@ mod tests {
             &HashMap::new(),
             None,
             None,
+            None,
+            None,
+            Vec::new(),
+            CancellationToken::new(),
             Duration::from_millis(40),
         )
         .await;
@@ -985,6 +1123,10 @@ mod tests {
             &HashMap::new(),
             None,
             None,
+            None,
+            None,
+            Vec::new(),
+            CancellationToken::new(),
             Duration::from_secs(5),
         )
         .await;
@@ -1031,6 +1173,10 @@ mod tests {
             &HashMap::new(),
             None,
             None,
+            None,
+            None,
+            Vec::new(),
+            CancellationToken::new(),
             Duration::from_secs(5),
         )
         .await;

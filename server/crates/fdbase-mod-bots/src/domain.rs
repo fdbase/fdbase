@@ -40,6 +40,12 @@ pub const MAX_COMPUTE_NODE_ID_LEN: usize = 64;
 /// Maximum byte length of a preferred local workspace directory.
 pub const MAX_WORKSPACE_DIR_BYTES: usize = 1024;
 
+/// Allowed worktree isolation strategies for local compute-node harness bindings.
+pub const ALLOWED_WORKTREE_MODES: &[&str] = &["side_by_side", "always", "off"];
+
+/// Upper bound for `LocalHarnessBinding::max_concurrent_tasks` (`1..=16`).
+pub const MAX_LOCAL_CONCURRENT_TASKS: u8 = 16;
+
 /// Default built-in harness engine for named bots (ADR-0007).
 pub const DEFAULT_HARNESS_ENGINE: &str = "zeroclaw";
 
@@ -290,11 +296,40 @@ pub fn validate_local_harness_binding(
         }
     };
 
+    let worktree_mode = match binding.worktree_mode.as_deref() {
+        None => None,
+        Some(raw) => {
+            let normalized = raw.trim().to_ascii_lowercase();
+            if normalized.is_empty() {
+                None
+            } else if ALLOWED_WORKTREE_MODES.contains(&normalized.as_str()) {
+                Some(normalized)
+            } else {
+                return Err(AppError::BadRequest(format!(
+                    "invalid worktree_mode '{normalized}'; allowed: {}",
+                    ALLOWED_WORKTREE_MODES.join(", ")
+                )));
+            }
+        }
+    };
+
+    let max_concurrent_tasks = match binding.max_concurrent_tasks {
+        None => None,
+        Some(n) if (1..=MAX_LOCAL_CONCURRENT_TASKS).contains(&n) => Some(n),
+        Some(n) => {
+            return Err(AppError::BadRequest(format!(
+                "max_concurrent_tasks '{n}' must be between 1 and {MAX_LOCAL_CONCURRENT_TASKS}"
+            )));
+        }
+    };
+
     Ok(LocalHarnessBinding {
         harness: binding.harness,
         compute_node_id,
         workspace_dir,
         fallback_to_cloud: binding.fallback_to_cloud,
+        worktree_mode,
+        max_concurrent_tasks,
     })
 }
 
@@ -1126,6 +1161,8 @@ mod tests {
             compute_node_id: Some("  Desktop-Mac_01  ".to_string()),
             workspace_dir: Some("  projects/fdbase  ".to_string()),
             fallback_to_cloud: true,
+            worktree_mode: Some("  Side_By_Side ".to_string()),
+            max_concurrent_tasks: Some(4),
         };
         let normalized = validate_local_harness_binding(&valid);
         assert_eq!(
@@ -1135,6 +1172,8 @@ mod tests {
                 compute_node_id: Some("desktop-mac_01".to_string()),
                 workspace_dir: Some("projects/fdbase".to_string()),
                 fallback_to_cloud: true,
+                worktree_mode: Some("side_by_side".to_string()),
+                max_concurrent_tasks: Some(4),
             })
         );
 
@@ -1144,6 +1183,8 @@ mod tests {
             compute_node_id: Some("   ".to_string()),
             workspace_dir: Some("   ".to_string()),
             fallback_to_cloud: false,
+            worktree_mode: Some("  ".to_string()),
+            max_concurrent_tasks: None,
         };
         let normalized_blank = validate_local_harness_binding(&blank_opts);
         assert_eq!(
@@ -1153,6 +1194,8 @@ mod tests {
                 compute_node_id: None,
                 workspace_dir: None,
                 fallback_to_cloud: false,
+                worktree_mode: None,
+                max_concurrent_tasks: None,
             })
         );
 
@@ -1162,6 +1205,8 @@ mod tests {
             compute_node_id: Some("-bad slug!".to_string()),
             workspace_dir: None,
             fallback_to_cloud: true,
+            worktree_mode: None,
+            max_concurrent_tasks: None,
         };
         assert!(validate_local_harness_binding(&bad_slug).is_err());
 
@@ -1171,6 +1216,8 @@ mod tests {
             compute_node_id: Some("node-1".to_string()),
             workspace_dir: Some("../etc/passwd".to_string()),
             fallback_to_cloud: true,
+            worktree_mode: None,
+            max_concurrent_tasks: None,
         };
         assert!(validate_local_harness_binding(&traversal).is_err());
 
@@ -1180,8 +1227,42 @@ mod tests {
             compute_node_id: Some("node-1".to_string()),
             workspace_dir: Some("repo\0evil".to_string()),
             fallback_to_cloud: true,
+            worktree_mode: None,
+            max_concurrent_tasks: None,
         };
         assert!(validate_local_harness_binding(&ctrl_dir).is_err());
+
+        // Invalid worktree_mode rejected
+        let bad_wt = LocalHarnessBinding {
+            harness: LocalHarnessKind::Claude,
+            compute_node_id: Some("node-1".to_string()),
+            workspace_dir: None,
+            fallback_to_cloud: true,
+            worktree_mode: Some("yolo".to_string()),
+            max_concurrent_tasks: None,
+        };
+        assert!(validate_local_harness_binding(&bad_wt).is_err());
+
+        // Out-of-range max_concurrent_tasks rejected (0 and 17)
+        let zero_tasks = LocalHarnessBinding {
+            harness: LocalHarnessKind::Claude,
+            compute_node_id: Some("node-1".to_string()),
+            workspace_dir: None,
+            fallback_to_cloud: true,
+            worktree_mode: Some("always".to_string()),
+            max_concurrent_tasks: Some(0),
+        };
+        assert!(validate_local_harness_binding(&zero_tasks).is_err());
+
+        let too_many_tasks = LocalHarnessBinding {
+            harness: LocalHarnessKind::Claude,
+            compute_node_id: Some("node-1".to_string()),
+            workspace_dir: None,
+            fallback_to_cloud: true,
+            worktree_mode: Some("off".to_string()),
+            max_concurrent_tasks: Some(17),
+        };
+        assert!(validate_local_harness_binding(&too_many_tasks).is_err());
     }
 
     #[test]
@@ -1194,7 +1275,7 @@ mod tests {
         assert!(parse_local_harness_binding_json(Some(json!(null))).is_none());
         assert!(parse_local_harness_binding_json(Some(json!([]))).is_none());
 
-        // Minimal JSON object defaults fallback_to_cloud to true
+        // Minimal JSON object defaults fallback_to_cloud to true and optional fields to None
         let parsed = parse_local_harness_binding_json(Some(json!({
             "harness": "claude",
             "compute_node_id": "mac-mini"
@@ -1206,6 +1287,8 @@ mod tests {
                 compute_node_id: Some("mac-mini".to_string()),
                 workspace_dir: None,
                 fallback_to_cloud: true,
+                worktree_mode: None,
+                max_concurrent_tasks: None,
             })
         );
 
@@ -1215,6 +1298,8 @@ mod tests {
             compute_node_id: Some("workstation-01".to_string()),
             workspace_dir: Some("src/backend".to_string()),
             fallback_to_cloud: false,
+            worktree_mode: Some("always".to_string()),
+            max_concurrent_tasks: Some(8),
         };
         let encoded = encode_local_harness_binding_json(&binding).ok();
         assert_eq!(parse_local_harness_binding_json(encoded), Some(binding));
