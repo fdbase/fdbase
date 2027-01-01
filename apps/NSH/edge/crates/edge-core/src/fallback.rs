@@ -35,6 +35,226 @@ pub const DEFAULT_BASE_BACKOFF_MS: u64 = 500;
 /// Default upper bound in milliseconds for transient retry backoff.
 pub const DEFAULT_MAX_BACKOFF_MS: u64 = 10_000;
 
+/// Fast TCP probe timeout (`3s`) before recording a cooldown to avoid penalizing local offline blips.
+pub const OFFLINE_PROBE_TIMEOUT_MS: u64 = 3_000;
+
+/// Recovery wait interval (`5s`) after detecting offline state before retrying from top of chain.
+pub const OFFLINE_RECOVERY_WAIT_MS: u64 = 5_000;
+
+/// Window (`30m`) of recent cooldowns cleared as false positives when recovering from offline state.
+pub const OFFLINE_FALSE_COOLDOWN_WINDOW_SECS: i64 = 30 * 60;
+
+/// Recurrence window (`10m`) after cooldown recovery that triggers anti-oscillation doubling.
+pub const RECURRENCE_DOUBLING_WINDOW_SECS: i64 = 10 * 60;
+
+/// Maximum cooldown cap (`7d`) under recurrence anti-oscillation doubling.
+pub const MAX_COOLDOWN_SECS: i64 = 7 * 24 * 60 * 60;
+
+/// Rate-limit ladder in seconds (`1m -> 5m -> 25m -> 60m`).
+pub const RATE_LIMIT_LADDER_SECS: [u64; 4] = [60, 300, 1500, 3600];
+
+/// Maximum number of modified files retained in a rule-based [`HandoverLedger`].
+pub const MAX_HANDOVER_MODIFIED_FILES: usize = 10;
+
+/// Maximum number of commands retained in a rule-based [`HandoverLedger`].
+pub const MAX_HANDOVER_COMMANDS: usize = 6;
+
+/// Hard upper token budget for a rendered [`HandoverLedger`] (`20K` tokens).
+pub const MAX_HANDOVER_TOKENS: usize = 20_000;
+
+/// Builds a dual-granularity cooldown key (`profile_id::model` when model is present).
+pub fn profile_model_key(profile_id: &str, model: Option<&str>) -> String {
+    match model.map(str::trim).filter(|m| !m.is_empty()) {
+        Some(m) => format!("{profile_id}::{m}"),
+        None => profile_id.to_string(),
+    }
+}
+
+/// Returns the rate-limit ladder cooldown in seconds (`1m -> 5m -> 25m -> 60m`).
+pub fn rate_limit_ladder_cooldown_secs(failure_count: u32) -> u64 {
+    let idx = usize::try_from(failure_count.saturating_sub(1))
+        .unwrap_or(RATE_LIMIT_LADDER_SECS.len() - 1)
+        .min(RATE_LIMIT_LADDER_SECS.len() - 1);
+    RATE_LIMIT_LADDER_SECS[idx]
+}
+
+/// Constructs the built-in `zeroclaw` tail fallback profile.
+pub fn builtin_zeroclaw_fallback_profile(priority: u32) -> FallbackProfile {
+    FallbackProfile {
+        id: "builtin-zeroclaw".to_string(),
+        engine: "zeroclaw".to_string(),
+        label: "ZeroClaw (Built-in Fallback)".to_string(),
+        model: None,
+        billing_mode: Some("local".to_string()),
+        priority,
+        enabled: true,
+    }
+}
+
+/// Ensures a built-in `zeroclaw` profile exists at the tail of the fallback chain.
+pub fn ensure_zeroclaw_tail(mut profiles: Vec<FallbackProfile>) -> Vec<FallbackProfile> {
+    if profiles
+        .iter()
+        .any(|p| p.engine.eq_ignore_ascii_case("zeroclaw"))
+    {
+        return profiles;
+    }
+    let next_priority = profiles
+        .iter()
+        .map(|p| p.priority)
+        .max()
+        .map(|p| p.saturating_add(1))
+        .unwrap_or(100);
+    profiles.push(builtin_zeroclaw_fallback_profile(next_priority));
+    profiles
+}
+
+/// Single command entry tracked by [`HandoverLedger`] with deduplicated repeat count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoverCommandEntry {
+    pub command: String,
+    pub failed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_snippet: Option<String>,
+    pub count: u32,
+}
+
+/// Zero-LLM rule-based execution ledger carried across runtime turn fallbacks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoverLedger {
+    #[serde(default)]
+    pub modified_files: Vec<String>,
+    #[serde(default)]
+    pub commands: Vec<HandoverCommandEntry>,
+}
+
+impl HandoverLedger {
+    /// Records a modified file path, keeping the latest `<= 10` distinct files.
+    pub fn record_modified_file(&mut self, path: &str) {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(pos) = self.modified_files.iter().position(|p| p == trimmed) {
+            self.modified_files.remove(pos);
+        }
+        self.modified_files.push(trimmed.to_string());
+        if self.modified_files.len() > MAX_HANDOVER_MODIFIED_FILES {
+            let drain_count = self.modified_files.len() - MAX_HANDOVER_MODIFIED_FILES;
+            self.modified_files.drain(0..drain_count);
+        }
+    }
+
+    /// Records a command execution, deduplicating consecutive/matching commands with `(×N)`.
+    pub fn record_command(&mut self, command: &str, failed: bool, error_snippet: Option<&str>) {
+        let trimmed = command.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let snippet = error_snippet
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(160).collect::<String>());
+        if let Some(existing) = self
+            .commands
+            .iter_mut()
+            .find(|c| c.command == trimmed && c.failed == failed)
+        {
+            existing.count = existing.count.saturating_add(1);
+            if snippet.is_some() {
+                existing.error_snippet = snippet;
+            }
+            return;
+        }
+        self.commands.push(HandoverCommandEntry {
+            command: trimmed.to_string(),
+            failed,
+            error_snippet: snippet,
+            count: 1,
+        });
+    }
+
+    /// Renders a bounded handover ledger section (`<= 10` files, `<= 6` commands with failures
+    /// prioritized, capped at `min(context_window / 10, 20K tokens)` with CJK at `3 bytes/token`).
+    pub fn render_section(&self, context_window_tokens: Option<usize>) -> String {
+        if self.modified_files.is_empty() && self.commands.is_empty() {
+            return String::new();
+        }
+        let budget_tokens = context_window_tokens
+            .map(|w| (w / 10).max(256))
+            .unwrap_or(MAX_HANDOVER_TOKENS)
+            .min(MAX_HANDOVER_TOKENS);
+
+        let mut out = String::from("\nHandover Ledger (Zero-LLM Rule Summary):\n");
+        if !self.modified_files.is_empty() {
+            out.push_str("Modified Files:\n");
+            for path in self.modified_files.iter().take(MAX_HANDOVER_MODIFIED_FILES) {
+                out.push_str(&format!("- {path}\n"));
+            }
+        }
+        if !self.commands.is_empty() {
+            out.push_str("Recent Commands:\n");
+            let mut prioritized: Vec<&HandoverCommandEntry> =
+                self.commands.iter().filter(|c| c.failed).collect();
+            for cmd in self.commands.iter().filter(|c| !c.failed) {
+                if prioritized.len() >= MAX_HANDOVER_COMMANDS {
+                    break;
+                }
+                prioritized.push(cmd);
+            }
+            for cmd in prioritized.into_iter().take(MAX_HANDOVER_COMMANDS) {
+                let status = if cmd.failed { "FAILED" } else { "OK" };
+                let repeat = if cmd.count > 1 {
+                    format!(" (×{})", cmd.count)
+                } else {
+                    String::new()
+                };
+                match &cmd.error_snippet {
+                    Some(err) => {
+                        out.push_str(&format!("- [{status}] {}{repeat}: {err}\n", cmd.command))
+                    }
+                    None => out.push_str(&format!("- [{status}] {}{repeat}\n", cmd.command)),
+                }
+            }
+        }
+        truncate_to_token_budget(&out, budget_tokens)
+    }
+}
+
+/// Estimates token count using CJK `3 bytes/token` and ASCII `4 bytes/token`.
+pub fn estimate_handover_tokens(text: &str) -> usize {
+    let mut non_ascii_bytes = 0usize;
+    let mut ascii_bytes = 0usize;
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            ascii_bytes += 1;
+        } else {
+            non_ascii_bytes += ch.len_utf8();
+        }
+    }
+    ascii_bytes.div_ceil(4) + non_ascii_bytes.div_ceil(3)
+}
+
+fn truncate_to_token_budget(text: &str, max_tokens: usize) -> String {
+    if estimate_handover_tokens(text) <= max_tokens {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    let mut ascii_bytes = 0usize;
+    let mut non_ascii_bytes = 0usize;
+    for ch in text.chars() {
+        let next_ascii = ascii_bytes + usize::from(ch.is_ascii());
+        let next_non_ascii = non_ascii_bytes + if ch.is_ascii() { 0 } else { ch.len_utf8() };
+        if next_ascii.div_ceil(4) + next_non_ascii.div_ceil(3) > max_tokens {
+            break;
+        }
+        out.push(ch);
+        ascii_bytes = next_ascii;
+        non_ascii_bytes = next_non_ascii;
+    }
+    out
+}
+
 /// Semantic failure classification driving fallback cooldown and handoff policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -134,6 +354,8 @@ pub struct HandoffContext {
     pub last_diff_summary: Option<String>,
     #[serde(default)]
     pub attempt_history: Vec<FallbackAttemptRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handover_ledger: Option<HandoverLedger>,
 }
 
 impl HandoffContext {
@@ -172,6 +394,13 @@ impl HandoffContext {
             out.push_str("\nLatest Workspace Changes:\n");
             out.push_str(diff);
             out.push('\n');
+        }
+
+        if let Some(ledger) = &self.handover_ledger {
+            let section = ledger.render_section(None);
+            if !section.is_empty() {
+                out.push_str(&section);
+            }
         }
 
         if !self.attempt_history.is_empty() {
@@ -251,6 +480,10 @@ pub struct ProfileHealthSnapshot {
     pub is_available: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cooldown_remaining_secs: Option<i64>,
+    #[serde(default)]
+    pub recovered: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovered_at: Option<DateTime<Utc>>,
 }
 
 /// Configurable retry and cooldown bounds for [`FallbackRouter`].
@@ -273,16 +506,27 @@ impl Default for FallbackPolicy {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct CooldownMeta {
+    last_cooldown_secs: i64,
+    last_cooldown_until: DateTime<Utc>,
+    recurrence_count: u32,
+    last_recorded_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedCooldowns {
     version: u32,
     profiles: BTreeMap<String, ProfileHealthState>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    meta: BTreeMap<String, CooldownMeta>,
 }
 
 /// Thread-safe, `0600` atomically persisted per-machine store for profile cooldowns and auth blocks.
 pub struct CooldownStore {
     file_path: PathBuf,
     entries: RwLock<BTreeMap<String, ProfileHealthState>>,
+    meta: RwLock<BTreeMap<String, CooldownMeta>>,
 }
 
 impl CooldownStore {
@@ -294,6 +538,7 @@ impl CooldownStore {
         let store = Self {
             file_path,
             entries: RwLock::new(BTreeMap::new()),
+            meta: RwLock::new(BTreeMap::new()),
         };
         store.reload_from_disk()?;
         Ok(store)
@@ -320,12 +565,14 @@ impl CooldownStore {
         }
         let persisted: PersistedCooldowns = serde_json::from_str(&raw)?;
         let mut guard = self.write_lock()?;
+        let mut meta_guard = self.meta_write_lock()?;
         guard.clear();
         for (id, state) in persisted.profiles {
             if !matches!(state, ProfileHealthState::Healthy) {
                 guard.insert(id, state);
             }
         }
+        *meta_guard = persisted.meta;
         Ok(())
     }
 
@@ -333,11 +580,21 @@ impl CooldownStore {
     ///
     /// Expired `QuotaCooldown` entries automatically evaluate as [`ProfileHealthState::Healthy`].
     pub fn effective_health(&self, profile_id: &str, now: DateTime<Utc>) -> ProfileHealthState {
+        self.effective_health_for(profile_id, None, now)
+    }
+
+    /// Dual-granularity health lookup checking `(profile_id, model)` first, then `profile_id`.
+    pub fn effective_health_for(
+        &self,
+        profile_id: &str,
+        model: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> ProfileHealthState {
         let guard = match self.entries.read() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        match guard.get(profile_id) {
+        let eval = |key: &str| match guard.get(key) {
             Some(ProfileHealthState::QuotaCooldown { cooldown_until, .. })
                 if now >= *cooldown_until =>
             {
@@ -345,15 +602,69 @@ impl CooldownStore {
             }
             Some(state) => state.clone(),
             None => ProfileHealthState::Healthy,
+        };
+        if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
+            let scoped_key = profile_model_key(profile_id, Some(m));
+            let scoped = eval(&scoped_key);
+            if !matches!(scoped, ProfileHealthState::Healthy) {
+                return scoped;
+            }
         }
+        eval(profile_id)
     }
 
     /// Returns `true` when `profile_id` is neither in an active quota cooldown nor auth-blocked.
     pub fn is_available(&self, profile_id: &str, now: DateTime<Utc>) -> bool {
+        self.is_available_for(profile_id, None, now)
+    }
+
+    /// Dual-granularity availability check for `(profile_id, model)`.
+    pub fn is_available_for(
+        &self,
+        profile_id: &str,
+        model: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> bool {
         matches!(
-            self.effective_health(profile_id, now),
+            self.effective_health_for(profile_id, model, now),
             ProfileHealthState::Healthy
         )
+    }
+
+    /// Returns the timestamp at which a previously cooled-down profile recovered (`now >= cooldown_until`).
+    pub fn recovery_info(
+        &self,
+        profile_id: &str,
+        model: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Option<DateTime<Utc>> {
+        if !self.is_available_for(profile_id, model, now) {
+            return None;
+        }
+        let scoped_key = profile_model_key(profile_id, model);
+        let meta_guard = match self.meta.read() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(meta) = meta_guard
+            .get(&scoped_key)
+            .or_else(|| meta_guard.get(profile_id))
+            && now >= meta.last_cooldown_until
+        {
+            return Some(meta.last_cooldown_until);
+        }
+        let guard = match self.entries.read() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        for key in [scoped_key.as_str(), profile_id] {
+            if let Some(ProfileHealthState::QuotaCooldown { cooldown_until, .. }) = guard.get(key)
+                && now >= *cooldown_until
+            {
+                return Some(*cooldown_until);
+            }
+        }
+        None
     }
 
     /// Persists a shared per-machine quota cooldown for `profile_id`.
@@ -372,6 +683,114 @@ impl CooldownStore {
         self.upsert_state(profile_id, state)
     }
 
+    /// Persists a dual-granularity `(profile_id, model)` quota cooldown with 10-minute recurrence
+    /// anti-oscillation doubling (capped at 7 days).
+    pub fn set_quota_cooldown_with_recurrence(
+        &self,
+        profile_id: &str,
+        model: Option<&str>,
+        base_cooldown_until: DateTime<Utc>,
+        reason: String,
+        now: DateTime<Utc>,
+    ) -> EdgeResult<DateTime<Utc>> {
+        let key = profile_model_key(profile_id, model);
+        let base_secs = (base_cooldown_until - now)
+            .num_seconds()
+            .clamp(1, MAX_COOLDOWN_SECS);
+
+        let mut guard = self.write_lock()?;
+        let mut meta_guard = self.meta_write_lock()?;
+
+        let prev_meta = meta_guard.get(&key).cloned();
+        let (effective_secs, recurrence_count) = match &prev_meta {
+            Some(prev)
+                if now >= prev.last_cooldown_until
+                    && (now - prev.last_cooldown_until).num_seconds()
+                        <= RECURRENCE_DOUBLING_WINDOW_SECS =>
+            {
+                let doubled = prev
+                    .last_cooldown_secs
+                    .max(base_secs)
+                    .saturating_mul(2)
+                    .min(MAX_COOLDOWN_SECS);
+                (doubled, prev.recurrence_count.saturating_add(1))
+            }
+            _ => (base_secs, 1),
+        };
+
+        let cooldown_until = now + Duration::seconds(effective_secs);
+        let state = ProfileHealthState::QuotaCooldown {
+            cooldown_until,
+            reason,
+            recorded_at: now,
+        };
+        let next_meta = CooldownMeta {
+            last_cooldown_secs: effective_secs,
+            last_cooldown_until: cooldown_until,
+            recurrence_count,
+            last_recorded_at: now,
+        };
+
+        let prev_state = guard.insert(key.clone(), state);
+        meta_guard.insert(key.clone(), next_meta);
+
+        if let Err(err) = self.persist_locked(&guard, &meta_guard) {
+            match prev_state {
+                Some(old) => {
+                    guard.insert(key.clone(), old);
+                }
+                None => {
+                    guard.remove(&key);
+                }
+            }
+            match prev_meta {
+                Some(old) => {
+                    meta_guard.insert(key, old);
+                }
+                None => {
+                    meta_guard.remove(&key);
+                }
+            }
+            return Err(err);
+        }
+        Ok(cooldown_until)
+    }
+
+    /// Clears `QuotaCooldown` entries recorded at or after `since` (used after offline recovery).
+    pub fn clear_recent_cooldowns(&self, since: DateTime<Utc>) -> EdgeResult<usize> {
+        let mut guard = self.write_lock()?;
+        let mut meta_guard = self.meta_write_lock()?;
+        let to_remove: Vec<(String, ProfileHealthState)> = guard
+            .iter()
+            .filter_map(|(id, st)| match st {
+                ProfileHealthState::QuotaCooldown { recorded_at, .. } if *recorded_at >= since => {
+                    Some((id.clone(), st.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        if to_remove.is_empty() {
+            return Ok(0);
+        }
+        let mut removed_meta = Vec::new();
+        for (id, _) in &to_remove {
+            guard.remove(id);
+            if let Some(m) = meta_guard.remove(id) {
+                removed_meta.push((id.clone(), m));
+            }
+        }
+        if let Err(err) = self.persist_locked(&guard, &meta_guard) {
+            for (id, st) in to_remove {
+                guard.insert(id, st);
+            }
+            for (id, m) in removed_meta {
+                meta_guard.insert(id, m);
+            }
+            return Err(err);
+        }
+        Ok(to_remove.len())
+    }
+
     /// Persists an `AuthBlocked` marker for `profile_id` until manually cleared or repaired.
     pub fn set_auth_blocked(
         &self,
@@ -388,25 +807,56 @@ impl CooldownStore {
         self.upsert_state(profile_id, state)
     }
 
-    /// Clears any recorded cooldown or auth block for `profile_id`.
+    /// Clears any recorded cooldown or auth block for `profile_id` (including `(profile_id, model)` keys).
     ///
     /// Returns `Ok(true)` if an entry existed and was removed, `Ok(false)` otherwise.
     pub fn clear_profile_health(&self, profile_id: &str) -> EdgeResult<bool> {
+        let prefix = format!("{profile_id}::");
         let mut guard = self.write_lock()?;
-        let removed = guard.remove(profile_id);
-        let Some(old_state) = removed else {
+        let mut meta_guard = self.meta_write_lock()?;
+
+        let keys: Vec<String> = guard
+            .keys()
+            .filter(|k| k.as_str() == profile_id || k.starts_with(&prefix))
+            .cloned()
+            .collect();
+        let meta_keys: Vec<String> = meta_guard
+            .keys()
+            .filter(|k| k.as_str() == profile_id || k.starts_with(&prefix))
+            .cloned()
+            .collect();
+        if keys.is_empty() && meta_keys.is_empty() {
             return Ok(false);
-        };
-        if let Err(err) = self.persist_locked(&guard) {
-            guard.insert(profile_id.to_string(), old_state);
+        }
+
+        let mut removed_states = Vec::new();
+        for k in &keys {
+            if let Some(st) = guard.remove(k) {
+                removed_states.push((k.clone(), st));
+            }
+        }
+        let mut removed_meta = Vec::new();
+        for k in &meta_keys {
+            if let Some(m) = meta_guard.remove(k) {
+                removed_meta.push((k.clone(), m));
+            }
+        }
+        if let Err(err) = self.persist_locked(&guard, &meta_guard) {
+            for (k, st) in removed_states {
+                guard.insert(k, st);
+            }
+            for (k, m) in removed_meta {
+                meta_guard.insert(k, m);
+            }
             return Err(err);
         }
-        Ok(true)
+        Ok(!removed_states.is_empty() || !removed_meta.is_empty())
     }
 
     /// Removes expired quota cooldown entries from memory and disk, returning how many were pruned.
     pub fn prune_expired(&self, now: DateTime<Utc>) -> EdgeResult<usize> {
         let mut guard = self.write_lock()?;
+        let meta_guard = self.meta_write_lock()?;
         let expired: Vec<(String, ProfileHealthState)> = guard
             .iter()
             .filter_map(|(id, st)| match st {
@@ -426,7 +876,7 @@ impl CooldownStore {
         for (id, _) in &expired {
             guard.remove(id);
         }
-        if let Err(err) = self.persist_locked(&guard) {
+        if let Err(err) = self.persist_locked(&guard, &meta_guard) {
             for (id, st) in expired {
                 guard.insert(id, st);
             }
@@ -437,8 +887,9 @@ impl CooldownStore {
 
     fn upsert_state(&self, profile_id: &str, state: ProfileHealthState) -> EdgeResult<()> {
         let mut guard = self.write_lock()?;
+        let meta_guard = self.meta_write_lock()?;
         let previous = guard.insert(profile_id.to_string(), state);
-        if let Err(err) = self.persist_locked(&guard) {
+        if let Err(err) = self.persist_locked(&guard, &meta_guard) {
             match previous {
                 Some(old) => {
                     guard.insert(profile_id.to_string(), old);
@@ -452,10 +903,15 @@ impl CooldownStore {
         Ok(())
     }
 
-    fn persist_locked(&self, map: &BTreeMap<String, ProfileHealthState>) -> EdgeResult<()> {
+    fn persist_locked(
+        &self,
+        map: &BTreeMap<String, ProfileHealthState>,
+        meta: &BTreeMap<String, CooldownMeta>,
+    ) -> EdgeResult<()> {
         let payload = PersistedCooldowns {
             version: FALLBACK_COOLDOWNS_SCHEMA_VERSION,
             profiles: map.clone(),
+            meta: meta.clone(),
         };
         let json = serde_json::to_vec_pretty(&payload)?;
         atomic_write_private_file(&self.file_path, &json)
@@ -467,6 +923,15 @@ impl CooldownStore {
         self.entries.write().map_err(|_| EdgeError::Harness {
             code: "FALLBACK_LOCK_POISONED",
             message: "fallback cooldown store lock poisoned".to_string(),
+        })
+    }
+
+    fn meta_write_lock(
+        &self,
+    ) -> EdgeResult<std::sync::RwLockWriteGuard<'_, BTreeMap<String, CooldownMeta>>> {
+        self.meta.write().map_err(|_| EdgeError::Harness {
+            code: "FALLBACK_LOCK_POISONED",
+            message: "fallback cooldown meta lock poisoned".to_string(),
         })
     }
 }
@@ -527,7 +992,7 @@ impl FallbackRouter {
     pub fn select_primary(&self, now: DateTime<Utc>) -> Option<FallbackProfile> {
         self.profiles
             .iter()
-            .find(|p| p.enabled && self.store.is_available(&p.id, now))
+            .find(|p| p.enabled && self.store.is_available_for(&p.id, p.model.as_deref(), now))
             .cloned()
     }
 
@@ -555,7 +1020,7 @@ impl FallbackRouter {
             updated_ctx.attempt_history.push(FallbackAttemptRecord {
                 profile_id: profile_id.to_string(),
                 engine,
-                model,
+                model: model.clone(),
                 attempt,
                 failure: class.clone(),
                 occurred_at: now,
@@ -573,12 +1038,17 @@ impl FallbackRouter {
             FailureClass::QuotaExhausted { reset_at, reason } => {
                 let default_secs =
                     i64::try_from(self.policy.default_quota_cooldown_secs).unwrap_or(i64::MAX);
-                let cooldown_until = reset_at
+                let base_cooldown_until = reset_at
                     .filter(|ts| *ts > now)
                     .unwrap_or_else(|| now + Duration::seconds(default_secs));
 
-                self.store
-                    .set_quota_cooldown(profile_id, cooldown_until, reason.clone(), now)?;
+                let cooldown_until = self.store.set_quota_cooldown_with_recurrence(
+                    profile_id,
+                    model.as_deref(),
+                    base_cooldown_until,
+                    reason.clone(),
+                    now,
+                )?;
 
                 let skipped_reason = format!(
                     "quota exhausted on '{profile_id}' (cooldown until {}): {reason}",
@@ -684,12 +1154,26 @@ impl FallbackRouter {
         Ok(())
     }
 
+    /// Clears false cooldowns recorded within 30 minutes of offline detection and selects the
+    /// highest-priority available profile from the top of the chain.
+    pub fn handle_offline_recovery(
+        &self,
+        offline_detected_at: DateTime<Utc>,
+        recovered_at: DateTime<Utc>,
+    ) -> EdgeResult<Option<FallbackProfile>> {
+        let cutoff = offline_detected_at - Duration::seconds(OFFLINE_FALSE_COOLDOWN_WINDOW_SECS);
+        let _ = self.store.clear_recent_cooldowns(cutoff)?;
+        Ok(self.select_primary(recovered_at))
+    }
+
     /// Returns a point-in-time health snapshot for every configured profile in priority order.
     pub fn status_snapshot(&self, now: DateTime<Utc>) -> Vec<ProfileHealthSnapshot> {
         self.profiles
             .iter()
             .map(|profile| {
-                let health = self.store.effective_health(&profile.id, now);
+                let health =
+                    self.store
+                        .effective_health_for(&profile.id, profile.model.as_deref(), now);
                 let cooldown_remaining_secs = match &health {
                     ProfileHealthState::QuotaCooldown { cooldown_until, .. } => {
                         Some((*cooldown_until - now).num_seconds().max(0))
@@ -697,11 +1181,19 @@ impl FallbackRouter {
                     _ => None,
                 };
                 let is_available = profile.enabled && matches!(health, ProfileHealthState::Healthy);
+                let recovered_at = if is_available {
+                    self.store
+                        .recovery_info(&profile.id, profile.model.as_deref(), now)
+                } else {
+                    None
+                };
                 ProfileHealthSnapshot {
                     profile: profile.clone(),
                     health,
                     is_available,
                     cooldown_remaining_secs,
+                    recovered: recovered_at.is_some(),
+                    recovered_at,
                 }
             })
             .collect()
@@ -720,7 +1212,9 @@ impl FallbackRouter {
         self.profiles
             .iter()
             .find(|p| {
-                p.enabled && !tried_ids.contains(&p.id) && self.store.is_available(&p.id, now)
+                p.enabled
+                    && !tried_ids.contains(&p.id)
+                    && self.store.is_available_for(&p.id, p.model.as_deref(), now)
             })
             .cloned()
     }
@@ -765,11 +1259,11 @@ impl FallbackRouter {
                     reason,
                     ..
                 } => {
-                    let status_note = http_status
+                    let status_label = http_status
                         .map(|s| format!(" (HTTP {s})"))
                         .unwrap_or_default();
                     push_unique(format!(
-                        "Profile '{}' experienced transient overload{status_note}; retry shortly: {reason}",
+                        "Profile '{}' experienced transient overload{status_label}; retry shortly: {reason}",
                         rec.profile_id
                     ));
                 }
@@ -786,7 +1280,10 @@ impl FallbackRouter {
             if !profile.enabled {
                 continue;
             }
-            match self.store.effective_health(&profile.id, now) {
+            match self
+                .store
+                .effective_health_for(&profile.id, profile.model.as_deref(), now)
+            {
                 ProfileHealthState::AuthBlocked {
                     code, remediation, ..
                 } => {
@@ -812,6 +1309,46 @@ impl FallbackRouter {
 
         hints
     }
+}
+
+/// Detects quota / usage limit phrases embedded in streaming assistant text deltas.
+pub fn detect_streaming_quota_or_limit_text(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const PATTERNS: &[&str] = &[
+        "usage limit",
+        "rate limit exceeded",
+        "quota exceeded",
+        "credit balance is too low",
+        "insufficient_quota",
+        "hit your limit",
+        "reached your limit",
+        "5-hour limit",
+        "weekly limit",
+        "out of credits",
+        "额度已用完",
+        "配额已用尽",
+    ];
+    if PATTERNS.iter().any(|pat| lower.contains(pat)) {
+        Some(trimmed.chars().take(240).collect())
+    } else {
+        None
+    }
+}
+
+/// Fast TCP reachability probe (`<= 3s`) to distinguish local network outage from provider quota errors.
+pub async fn probe_network_connectivity(timeout: std::time::Duration) -> bool {
+    const PROBE_TARGETS: &[&str] = &["1.1.1.1:443", "8.8.8.8:443", "api.anthropic.com:443"];
+    for target in PROBE_TARGETS {
+        let probe = tokio::time::timeout(timeout, tokio::net::TcpStream::connect(target)).await;
+        if matches!(probe, Ok(Ok(_))) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Classifies a harness/provider failure into [`FailureClass`] using explicit error code,
@@ -995,6 +1532,8 @@ fn is_quota_exhausted(code_upper: Option<&str>, http_status: Option<u16>, msg_lo
         "billing hard limit",
         "spend limit reached",
         "usage limit reached",
+        "reached your usage limit",
+        "usage limit",
         "hit your limit",
         "reached your limit",
         "subscription limit",
@@ -1005,6 +1544,8 @@ fn is_quota_exhausted(code_upper: Option<&str>, http_status: Option<u16>, msg_lo
         "limit resets",
         "resets at",
         "quota resets",
+        "额度已用完",
+        "配额已用尽",
     ];
 
     QUOTA_PATTERNS.iter().any(|pat| msg_lower.contains(pat))
@@ -1377,6 +1918,7 @@ mod tests {
             worktree_path: Some("/tmp/wt-fallback".to_string()),
             last_diff_summary: Some("Modified fallback.rs (+120 -0)".to_string()),
             attempt_history: Vec::new(),
+            handover_ledger: None,
         }
     }
 
@@ -1885,5 +2427,178 @@ mod tests {
         assert!(prompt.contains("profile=claude-primary (claude/claude-sonnet-4)"));
         assert!(prompt.contains("usage limit reached"));
         assert!(prompt.contains(&ctx.original_prompt));
+    }
+
+    #[test]
+    fn runtime_quota_error_auto_switches_to_backup_with_handover_ledger() {
+        let dir = tempfile::tempdir().unwrap();
+        let router =
+            FallbackRouter::open(dir.path(), sample_profiles(), FallbackPolicy::default()).unwrap();
+        let now = fixed_now();
+
+        let matched = detect_streaming_quota_or_limit_text(
+            "You've reached your usage limit for this 5-hour window. Please try again later.",
+        );
+        assert!(matched.is_some());
+
+        let mut ledger = HandoverLedger::default();
+        for i in 0..12 {
+            ledger.record_modified_file(&format!("src/file_{i}.rs"));
+        }
+        ledger.record_command("cargo test", true, Some("assertion failed: expected 1"));
+        ledger.record_command("cargo test", true, Some("assertion failed: expected 1"));
+        ledger.record_command("git status", false, None);
+
+        let mut ctx = sample_handoff_context();
+        ctx.handover_ledger = Some(ledger);
+
+        let class = classify_failure(None, Some(429), matched.as_deref().unwrap_or(""), now);
+        assert!(matches!(class, FailureClass::QuotaExhausted { .. }));
+
+        let decision = router
+            .record_failure("claude-primary", class, 0, &ctx, now)
+            .unwrap();
+        match decision {
+            FallbackDecision::HandoffTo {
+                next_profile,
+                handoff_prompt,
+                recorded_global_cooldown,
+                ..
+            } => {
+                assert_eq!(next_profile.id, "codex-work");
+                assert!(recorded_global_cooldown);
+                assert!(handoff_prompt.contains("Handover Ledger"));
+                assert!(handoff_prompt.contains("src/file_11.rs"));
+                assert!(!handoff_prompt.contains("src/file_0.rs"));
+                assert!(handoff_prompt.contains("cargo test (×2)"));
+            }
+            other => panic!("expected HandoffTo, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn offline_records_zero_cooldown_and_resends_from_top_of_chain_on_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let router =
+            FallbackRouter::open(dir.path(), sample_profiles(), FallbackPolicy::default()).unwrap();
+        let now = fixed_now();
+
+        // Simulate a false cooldown recorded 10 minutes before offline detection.
+        let false_ts = now - Duration::minutes(10);
+        router
+            .store()
+            .set_quota_cooldown(
+                "claude-primary",
+                false_ts + Duration::minutes(30),
+                "transient network blip".to_string(),
+                false_ts,
+            )
+            .unwrap();
+        assert!(!router.store().is_available("claude-primary", now));
+
+        // Offline recovery clears false cooldowns within 30 minutes and selects top of chain.
+        let recovered_at = now + Duration::seconds(5);
+        let top = router
+            .handle_offline_recovery(now, recovered_at)
+            .unwrap()
+            .expect("top profile should be available after offline recovery");
+        assert_eq!(top.id, "claude-primary");
+        assert!(router.store().is_available("claude-primary", recovered_at));
+    }
+
+    #[test]
+    fn recurrence_within_10m_doubles_cooldown_up_to_7d_and_tracks_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let router =
+            FallbackRouter::open(dir.path(), sample_profiles(), FallbackPolicy::default()).unwrap();
+        let t0 = fixed_now();
+
+        // First quota cooldown: 30m default.
+        let first_until = router
+            .store()
+            .set_quota_cooldown_with_recurrence(
+                "claude-primary",
+                Some("claude-sonnet-4"),
+                t0 + Duration::minutes(30),
+                "quota exhausted".to_string(),
+                t0,
+            )
+            .unwrap();
+        assert_eq!((first_until - t0).num_seconds(), 30 * 60);
+
+        // After cooldown expires, status_snapshot marks profile as recovered.
+        let t_recovered = first_until + Duration::minutes(2);
+        let snap = router.status_snapshot(t_recovered);
+        let primary_snap = snap
+            .iter()
+            .find(|s| s.profile.id == "claude-primary")
+            .unwrap();
+        assert!(primary_snap.is_available);
+        assert!(primary_snap.recovered);
+        assert_eq!(primary_snap.recovered_at, Some(first_until));
+
+        // Recurrence within 10 minutes of recovery doubles cooldown (30m -> 60m).
+        let second_until = router
+            .store()
+            .set_quota_cooldown_with_recurrence(
+                "claude-primary",
+                Some("claude-sonnet-4"),
+                t_recovered + Duration::minutes(30),
+                "quota exhausted again".to_string(),
+                t_recovered,
+            )
+            .unwrap();
+        assert_eq!((second_until - t_recovered).num_seconds(), 60 * 60);
+
+        // Repeated recurrences cap at 7 days.
+        let mut cursor = second_until + Duration::minutes(1);
+        let mut last_duration = 0;
+        for _ in 0..12 {
+            let until = router
+                .store()
+                .set_quota_cooldown_with_recurrence(
+                    "claude-primary",
+                    Some("claude-sonnet-4"),
+                    cursor + Duration::minutes(30),
+                    "repeated quota".to_string(),
+                    cursor,
+                )
+                .unwrap();
+            last_duration = (until - cursor).num_seconds();
+            cursor = until + Duration::minutes(1);
+        }
+        assert_eq!(last_duration, MAX_COOLDOWN_SECS);
+    }
+
+    #[test]
+    fn dual_granularity_cooldown_and_zeroclaw_tail_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(CooldownStore::open(dir.path()).unwrap());
+        let now = fixed_now();
+
+        // Cooldown only claude-sonnet-4 on claude-primary, not claude-haiku-4.
+        store
+            .set_quota_cooldown_with_recurrence(
+                "claude-primary",
+                Some("claude-sonnet-4"),
+                now + Duration::minutes(30),
+                "sonnet quota".to_string(),
+                now,
+            )
+            .unwrap();
+        assert!(!store.is_available_for("claude-primary", Some("claude-sonnet-4"), now));
+        assert!(store.is_available_for("claude-primary", Some("claude-haiku-4"), now));
+
+        assert_eq!(rate_limit_ladder_cooldown_secs(1), 60);
+        assert_eq!(rate_limit_ladder_cooldown_secs(2), 300);
+        assert_eq!(rate_limit_ladder_cooldown_secs(3), 1500);
+        assert_eq!(rate_limit_ladder_cooldown_secs(4), 3600);
+        assert_eq!(rate_limit_ladder_cooldown_secs(9), 3600);
+
+        let with_tail = ensure_zeroclaw_tail(sample_profiles());
+        assert_eq!(
+            with_tail.last().map(|p| p.engine.as_str()),
+            Some("zeroclaw")
+        );
     }
 }

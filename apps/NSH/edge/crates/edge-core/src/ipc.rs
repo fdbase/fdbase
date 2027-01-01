@@ -67,8 +67,10 @@ use crate::discovery::{
     resolve_binary_in_path,
 };
 use crate::fallback::{
-    FallbackAttemptRecord, FallbackDecision, FallbackProfile, FallbackRouter, HandoffContext,
-    classify_edge_error,
+    FailureClass, FallbackAttemptRecord, FallbackDecision, FallbackProfile, FallbackRouter,
+    HandoffContext, HandoverLedger, OFFLINE_PROBE_TIMEOUT_MS, OFFLINE_RECOVERY_WAIT_MS,
+    classify_edge_error, classify_failure, detect_streaming_quota_or_limit_text,
+    probe_network_connectivity,
 };
 use crate::ssh_node::{SshNodeManager, SshNodeRegistry, SshNodeTarget, validate_ssh_target};
 use crate::usage_limits::{UsageLedger, UsageLedgerRecord, UsageLimitsCollector};
@@ -3073,14 +3075,22 @@ async fn handle_start_local_run(
         },
         last_diff_summary: None,
         attempt_history: Vec::new(),
+        handover_ledger: Some(HandoverLedger::default()),
     };
     let can_auto_fallback =
         req.enable_fallback || (enabled_profile_count >= 2 && active_profile_id.is_some());
     let mut hop: u32 = 0;
+    let mut pending_fallback_notice: Option<serde_json::Value> = None;
     let (session, ev_rx) = loop {
         let (ev_tx, ev_rx) = mpsc::channel(128);
         match start_harness_session(h_req.clone(), &roots, ev_tx).await {
-            Ok(session) => break (session, ev_rx),
+            Ok(session) => {
+                // Emit `local_run_fallback` ONLY after the new engine session is ready.
+                if let Some(notice) = pending_fallback_notice.take() {
+                    state.emit_event("local_run_fallback", notice);
+                }
+                break (session, ev_rx);
+            }
             Err(err) => {
                 if can_auto_fallback
                     && hop < MAX_AUTO_FALLBACK_HOPS
@@ -3110,18 +3120,15 @@ async fn handle_start_local_run(
                             failure: failure_class,
                             occurred_at: now,
                         });
-                        state.emit_event(
-                            "local_run_fallback",
-                            serde_json::json!({
-                                "runId": h_req.run_id,
-                                "fromEngine": h_req.engine,
-                                "fromProfileId": failed_pid,
-                                "toEngine": next_profile.engine,
-                                "toProfileId": next_profile.id,
-                                "reason": skipped_reason,
-                                "recordedGlobalCooldown": recorded_global_cooldown,
-                            }),
-                        );
+                        pending_fallback_notice = Some(serde_json::json!({
+                            "runId": h_req.run_id,
+                            "fromEngine": h_req.engine,
+                            "fromProfileId": failed_pid,
+                            "toEngine": next_profile.engine,
+                            "toProfileId": next_profile.id,
+                            "reason": skipped_reason,
+                            "recordedGlobalCooldown": recorded_global_cooldown,
+                        }));
                         h_req.engine = next_profile.engine.clone();
                         h_req.model = next_profile.model.clone();
                         h_req.prompt = handoff_prompt;
@@ -3163,6 +3170,13 @@ async fn handle_start_local_run(
             },
         );
     }
+    let runtime_fallback_ctx = can_auto_fallback.then_some(RuntimeFallbackContext {
+        base_request: h_req,
+        roots,
+        handoff_ctx,
+        hop,
+        max_hops: MAX_AUTO_FALLBACK_HOPS,
+    });
     let state_ev = state.clone();
     let rid_ev = run_id.clone();
     let engine_ev = engine.clone();
@@ -3171,7 +3185,7 @@ async fn handle_start_local_run(
     let sess_ev = session.clone();
     let sid_ev = explicit_sid;
     tokio::spawn(async move {
-        pump_local_run_events(
+        pump_local_run_events_with_fallback(
             state_ev,
             ev_rx,
             rid_ev,
@@ -3180,6 +3194,7 @@ async fn handle_start_local_run(
             model_ev,
             sid_ev,
             Some(sess_ev),
+            runtime_fallback_ctx,
         )
         .await;
     });
@@ -3212,13 +3227,41 @@ fn usage_has_nonzero_tokens(usage: &LocalHarnessUsage) -> bool {
         || usage.cache_write_tokens.unwrap_or(0) > 0
 }
 
+struct RuntimeFallbackContext {
+    base_request: LocalHarnessRunRequest,
+    roots: Vec<PathBuf>,
+    handoff_ctx: HandoffContext,
+    hop: u32,
+    max_hops: u32,
+}
+
+fn extract_command_from_tool_call(
+    tool_name: &str,
+    input: Option<&serde_json::Value>,
+) -> Option<String> {
+    let name_lower = tool_name.trim().to_ascii_lowercase();
+    if !matches!(
+        name_lower.as_str(),
+        "bash" | "shell" | "exec" | "run_command" | "terminal"
+    ) {
+        return None;
+    }
+    let obj = input?.as_object()?;
+    obj.get("command")
+        .or_else(|| obj.get("cmd"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
 /// Pumps harness events from a local run into the IPC SSE broadcast ring while
 /// automatically recording usage into `state.usage_ledger` (deduplicated per run)
 /// and marking fallback profile success on clean completion.
 #[allow(clippy::too_many_arguments)]
 pub async fn pump_local_run_events(
     state: Arc<IpcAppState>,
-    mut ev_rx: mpsc::Receiver<LocalHarnessEvent>,
+    ev_rx: mpsc::Receiver<LocalHarnessEvent>,
     run_id: String,
     engine: String,
     profile_id: Option<String>,
@@ -3226,11 +3269,84 @@ pub async fn pump_local_run_events(
     server_id: Option<String>,
     session: Option<Arc<LocalHarnessSession>>,
 ) {
-    let usage_provider = canonical_usage_provider(&engine);
+    pump_local_run_events_with_fallback(
+        state, ev_rx, run_id, engine, profile_id, model, server_id, session, None,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn pump_local_run_events_with_fallback(
+    state: Arc<IpcAppState>,
+    mut ev_rx: mpsc::Receiver<LocalHarnessEvent>,
+    run_id: String,
+    mut engine: String,
+    mut profile_id: Option<String>,
+    mut model: Option<String>,
+    server_id: Option<String>,
+    mut session: Option<Arc<LocalHarnessSession>>,
+    mut fallback_ctx: Option<RuntimeFallbackContext>,
+) {
+    let mut usage_provider = canonical_usage_provider(&engine);
     let mut recorded_usage = false;
     let mut had_error = false;
+    let mut pending_commands: HashMap<String, String> = HashMap::new();
+
     while let Some(ev) = ev_rx.recv().await {
+        let mut runtime_failure: Option<FailureClass> = None;
         match &ev.payload {
+            LocalHarnessEventPayload::DiffPatch { path, .. } => {
+                if let Some(ref mut fb) = fallback_ctx {
+                    fb.handoff_ctx
+                        .handover_ledger
+                        .get_or_insert_with(HandoverLedger::default)
+                        .record_modified_file(path);
+                }
+            }
+            LocalHarnessEventPayload::ToolCall {
+                tool_call_id,
+                tool_name,
+                input,
+                ..
+            } => {
+                if let Some(cmd) = extract_command_from_tool_call(tool_name, input.as_ref()) {
+                    pending_commands.insert(tool_call_id.clone(), cmd);
+                }
+            }
+            LocalHarnessEventPayload::ToolResult {
+                tool_call_id,
+                is_error,
+                output,
+                ..
+            } => {
+                if let Some(cmd) = pending_commands.remove(tool_call_id)
+                    && let Some(ref mut fb) = fallback_ctx
+                {
+                    let err_snippet = if is_error.unwrap_or(false) {
+                        output.as_ref().and_then(|v| {
+                            v.as_str()
+                                .map(ToString::to_string)
+                                .or_else(|| serde_json::to_string(v).ok())
+                        })
+                    } else {
+                        None
+                    };
+                    fb.handoff_ctx
+                        .handover_ledger
+                        .get_or_insert_with(HandoverLedger::default)
+                        .record_command(&cmd, is_error.unwrap_or(false), err_snippet.as_deref());
+                }
+            }
+            LocalHarnessEventPayload::TextDelta { text, .. } => {
+                if fallback_ctx.is_some()
+                    && let Some(matched) = detect_streaming_quota_or_limit_text(text)
+                {
+                    let class = classify_failure(None, None, &matched, Utc::now());
+                    if !matches!(class, FailureClass::Fatal { .. }) {
+                        runtime_failure = Some(class);
+                    }
+                }
+            }
             LocalHarnessEventPayload::Usage {
                 usage,
                 billing_mode,
@@ -3302,11 +3418,129 @@ pub async fn pump_local_run_events(
                     );
                 }
             }
-            LocalHarnessEventPayload::Error { .. } => {
+            LocalHarnessEventPayload::Error { code, message, .. } => {
                 had_error = true;
+                if fallback_ctx.is_some() {
+                    let class = classify_failure(Some(code), None, message, Utc::now());
+                    if !matches!(class, FailureClass::Fatal { .. }) {
+                        runtime_failure = Some(class);
+                    }
+                }
             }
             _ => {}
         }
+
+        if let Some(failure_class) = runtime_failure
+            && let Some(ref mut fb) = fallback_ctx
+            && fb.hop < fb.max_hops
+            && let Some(failed_pid) = profile_id.clone()
+        {
+            let now = Utc::now();
+            let online =
+                probe_network_connectivity(Duration::from_millis(OFFLINE_PROBE_TIMEOUT_MS)).await;
+            let next_target: Option<(FallbackProfile, String, bool, String)> = if !online {
+                // Offline: record ZERO cooldown, wait 5s for recovery, then resend from top of chain.
+                tokio::time::sleep(Duration::from_millis(OFFLINE_RECOVERY_WAIT_MS)).await;
+                let recovered_at = Utc::now();
+                let top = state
+                    .fallback_router
+                    .write()
+                    .await
+                    .handle_offline_recovery(now, recovered_at)
+                    .ok()
+                    .flatten();
+                top.map(|p| {
+                    (
+                        p,
+                        fb.handoff_ctx.render_handoff_prompt(),
+                        false,
+                        "network offline detected; zero cooldown recorded and retrying from top of chain".to_string(),
+                    )
+                })
+            } else {
+                let decision = state.fallback_router.write().await.record_failure(
+                    &failed_pid,
+                    failure_class.clone(),
+                    fb.hop,
+                    &fb.handoff_ctx,
+                    now,
+                );
+                match decision {
+                    Ok(FallbackDecision::HandoffTo {
+                        next_profile,
+                        handoff_prompt,
+                        recorded_global_cooldown,
+                        skipped_reason,
+                    }) => Some((
+                        next_profile,
+                        handoff_prompt,
+                        recorded_global_cooldown,
+                        skipped_reason,
+                    )),
+                    _ => None,
+                }
+            };
+
+            if let Some((next_profile, handoff_prompt, recorded_global_cooldown, skipped_reason)) =
+                next_target
+            {
+                let mut next_req = fb.base_request.clone();
+                next_req.engine = next_profile.engine.clone();
+                next_req.model = next_profile.model.clone();
+                next_req.prompt = handoff_prompt;
+                let (next_tx, next_rx) = mpsc::channel(128);
+                if let Ok(next_session) =
+                    start_harness_session(next_req.clone(), &fb.roots, next_tx).await
+                {
+                    let next_session = Arc::new(next_session);
+                    if let Some(old_sess) = session.replace(next_session.clone()) {
+                        old_sess.cancel("runtime_fallback_handoff").await;
+                    }
+                    {
+                        let mut active = state.active_runs.lock().await;
+                        active.insert(
+                            run_id.clone(),
+                            ActiveLocalRun {
+                                session: next_session,
+                                server_id: server_id.clone(),
+                            },
+                        );
+                    }
+                    // Emit `local_run_fallback` ONLY after the new engine session is ready.
+                    state.emit_event(
+                        "local_run_fallback",
+                        serde_json::json!({
+                            "runId": run_id,
+                            "fromEngine": engine,
+                            "fromProfileId": failed_pid,
+                            "toEngine": next_profile.engine,
+                            "toProfileId": next_profile.id,
+                            "reason": skipped_reason,
+                            "recordedGlobalCooldown": recorded_global_cooldown,
+                        }),
+                    );
+                    fb.handoff_ctx.attempt_history.push(FallbackAttemptRecord {
+                        profile_id: failed_pid,
+                        engine: engine.clone(),
+                        model: model.clone(),
+                        attempt: fb.hop + 1,
+                        failure: failure_class,
+                        occurred_at: now,
+                    });
+                    fb.base_request = next_req;
+                    fb.hop += 1;
+                    engine = next_profile.engine;
+                    model = next_profile.model;
+                    profile_id = Some(next_profile.id);
+                    usage_provider = canonical_usage_provider(&engine);
+                    recorded_usage = false;
+                    had_error = false;
+                    ev_rx = next_rx;
+                    continue;
+                }
+            }
+        }
+
         if let Ok(mut val) = serde_json::to_value(&ev) {
             if let Some(ref sid) = server_id
                 && let Some(obj) = val.as_object_mut()
