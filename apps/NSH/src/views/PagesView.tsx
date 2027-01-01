@@ -9,11 +9,9 @@
  * - One-click instant create & write (`+` / `⌘N` creates "未命名文档" and auto-focuses title input; Enter jumps to body)
  * - Top-bar breadcrumbs, width-locked save status, clickable outline scroll-to-section, `onPasteFiles` upload/insert
  */
-import { cleanup, Clipboard, computed, effect, type InputRef, type JSX, keymap, Scroll, signal, Storage, Text, View } from "nsh";
+import { cleanup, Clipboard, computed, effect, type InputRef, type JSX, keymap, signal, Storage, Text, View } from "nsh";
 import {
   Button,
-  CodeBlockHighlight,
-  createRichEditor,
   exitSuggestion,
   findNext,
   findPrev,
@@ -26,20 +24,12 @@ import {
   RichEditorPlugin,
   type RichEditorRef,
   type RichEditorSelection,
-  type RichEditorSession,
-  RichImage,
-  RichLink,
   type RichNodeJSON,
   type RichRange,
-  search,
   setLink,
   setNode,
   setSearchState,
   setSuggestionOpen,
-  StarterKit,
-  suggestion,
-  TableKit,
-  TaskList,
   toggleMark,
   toggleNode,
   Tree,
@@ -52,7 +42,6 @@ import { apiClient } from "../lib/api";
 import { t } from "../lib/i18n";
 import {
   activeRouteParams,
-  activeSpace,
   activeSpaceId,
   dataRefreshTick,
   newItemRequest,
@@ -67,11 +56,9 @@ import {
   G2,
   MOTION,
   ToneButton,
-  ToneDialog,
   ToneEmpty,
   ToneIcon,
   ToneInput,
-  ToneSheet,
   ToneTooltip,
 } from "../ui";
 import {
@@ -121,6 +108,16 @@ import {
   type WikiLinkCandidate,
   type WikiLinkTriggerMatch,
 } from "./workspace/editor/editorHelpers";
+import { PagesFindBar } from "./pages/PagesFindBar";
+import { PagesInlineCards } from "./pages/PagesInlineCards";
+import { PagesNodeDialogs } from "./pages/PagesNodeDialogs";
+import { PagesOutlineDrawer } from "./pages/PagesOutlineDrawer";
+import {
+  createPageRichSession,
+  formatEmbedCellValue,
+  pageChromeStorageKey,
+  SLASH_SUGGESTION_KEY,
+} from "./pages/pagesEditorHelpers";
 import { chromeCopy } from "./workspace/chrome/chromeI18n";
 import {
   type ChromeBreadcrumb,
@@ -133,9 +130,7 @@ import { BlockSideHandles } from "./workspace/editor/BlockSideHandles";
 import { editorCopy, formatEditorText } from "./workspace/editor/editorI18n";
 import {
   type EmbedFileData,
-  EmbedNodeView,
   type EmbedTableData,
-  type FdbEmbedSpec,
 } from "./workspace/editor/EmbedNodeView";
 import {
   EmptyPageStarter,
@@ -199,115 +194,6 @@ export interface PageEditorCanvasProps {
   onDeletePage?: () => void;
 }
 
-function pageChromeStorageKey(pageId: string): string {
-  return `fdbase.page.chrome.${pageId}`;
-}
-
-const SLASH_SUGGESTION_KEY = "slash";
-
-function createPageRichSession(
-  initialMarkdown: string,
-  extraPlugins: RichEditorPlugin[] = [],
-): RichEditorSession {
-  return createRichEditor({
-    content: initialMarkdown,
-    format: "markdown",
-    editable: true,
-    extensions: [
-      StarterKit.configure({
-        codeBlockHighlight: false,
-        taskList: false,
-        link: false,
-        image: false,
-      }),
-      TableKit,
-      CodeBlockHighlight,
-      TaskList,
-      RichLink,
-      RichImage.configure({ inline: true }),
-    ],
-    plugins: [
-      suggestion({
-        key: SLASH_SUGGESTION_KEY,
-        char: "/",
-        allowSpaces: false,
-        allowedPrefixes: [" "],
-        captureKeys: ["ArrowUp", "ArrowDown", "Enter", "Tab"],
-      }),
-      search({
-        matchClass: "bg-amber-400/30",
-        activeMatchClass: "bg-amber-400/70",
-      }),
-      ...extraPlugins,
-    ],
-  });
-}
-
-function formatEmbedCellObject(obj: Record<string, unknown>): string {
-  const start = obj.start ?? obj.startDate ?? obj.start_date ?? obj.from;
-  const end = obj.end ?? obj.endDate ?? obj.end_date ?? obj.to;
-  if (start !== undefined || end !== undefined) {
-    const s = start !== undefined && start !== null ? String(start).trim() : "";
-    const e = end !== undefined && end !== null ? String(end).trim() : "";
-    if (s && e) return `${s} ~ ${e}`;
-    return s || e;
-  }
-  for (const key of [
-    "label",
-    "name",
-    "title",
-    "display_name",
-    "displayName",
-    "text",
-    "email",
-    "value",
-    "id",
-  ]) {
-    const val = obj[key];
-    if (typeof val === "string" && val.trim().length > 0) return val.trim();
-    if (typeof val === "number") return String(val);
-  }
-  return "";
-}
-
-function formatEmbedCellValue(v: unknown): string | number | boolean | null | undefined {
-  if (v === null || v === undefined || typeof v === "number" || typeof v === "boolean") {
-    return v;
-  }
-  if (typeof v === "string") {
-    // Strip internal reminder metadata from date_range strings (e.g. "2026-01-12 ~ 2026-02-05 | remind:...")
-    const cleanedRemind = v.replace(/\s*\|\s*remind:.*$/i, "").trim();
-    // Format serialized relation strings ("Label|fdb://...") cleanly as labels
-    if (cleanedRemind.includes("|fdb://")) {
-      return cleanedRemind
-        .split(",")
-        .map((part) => part.split("|fdb://")[0]?.trim() ?? "")
-        .filter((part) => part.length > 0)
-        .join(" · ");
-    }
-    return cleanedRemind;
-  }
-  if (Array.isArray(v)) {
-    const parts = v
-      .map((item) => {
-        if (item === null || item === undefined) return "";
-        if (typeof item === "string" || typeof item === "number" || typeof item === "boolean") {
-          return String(item).trim();
-        }
-        if (typeof item === "object") {
-          return formatEmbedCellObject(item as Record<string, unknown>);
-        }
-        return "";
-      })
-      .filter((s) => s.length > 0);
-    return parts.join(" · ");
-  }
-  if (typeof v === "object") {
-    return formatEmbedCellObject(v as Record<string, unknown>);
-  }
-  return String(v);
-}
-
 export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
   const allNodes = signal<KbNode[]>([]);
   const loading = signal<boolean>(true);
@@ -364,8 +250,6 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
   const findQueryRaw = signal<string>("");
   const replaceQueryRaw = signal<string>("");
   const replaceRowOpen = signal<boolean>(false);
-  let findComposing = false;
-  let replaceComposing = false;
 
   // W25/W26 Live Embed caches (table & file data keyed by embed id)
   const embedTableCache = signal<Record<string, EmbedTableData>>({});
@@ -1158,6 +1042,18 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
     replaceRowOpen.set(false);
     applyEditorSearchQuery("", "");
     editorRef?.focus();
+  };
+
+  const handleReplaceNext = () => {
+    editorSession.run(replaceNext());
+    refreshDocMirrors();
+    scheduleAutoSave();
+  };
+
+  const handleReplaceAll = () => {
+    editorSession.run(replaceAll());
+    refreshDocMirrors();
+    scheduleAutoSave();
   };
 
   // W27: SelectionBubbleBar Ask AI deterministic local text transform (no ghost server route)
@@ -2236,124 +2132,20 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
             >
               {/* W18: In-page Find & Replace Bar (`⌘F`) */}
               <If when={findBarOpen()}>
-                <View
-                  testID="pages-find-bar"
-                  style={{ ...G2, ...MOTION.popover }}
-                  class="mb-2 ml-12 mr-2 p-2 rounded-[10px] bg-popover border border-border shadow-tone-m flex-col gap-1.5"
-                >
-                  <View class="flex-row items-center gap-1.5">
-                    <ToneIcon name="search" size={13} class="tint-ink-tertiary" />
-                    <Input
-                      value={findQueryRaw()}
-                      placeholder={t("pages.filterPlaceholder")}
-                      accessibilityLabel={t("pages.search")}
-                      autoFocus={true}
-                      testID="pages-find-input"
-                      class="flex-1 h-7 px-2 rounded-[6px] bg-tint-field border border-input text-xs text-foreground placeholder:text-ink-tertiary"
-                      onCompositionChange={({ composing }) => {
-                        findComposing = composing;
-                        if (!composing) applyEditorSearchQuery(findQueryRaw(), replaceQueryRaw());
-                      }}
-                      onChange={({ value }) => {
-                        findQueryRaw.set(value);
-                        if (!findComposing) applyEditorSearchQuery(value, replaceQueryRaw());
-                      }}
-                      onSubmit={() => {
-                        if (findComposing) return;
-                        editorSession.run(findNext());
-                      }}
-                    />
-                    <Button
-                      testID="pages-find-prev"
-                      accessibilityLabel="Previous match"
-                      style={MOTION.press}
-                      class="h-7 w-7 rounded-[6px] items-center justify-center hover:bg-tint-field"
-                      onPress={() => editorSession.run(findPrev())}
-                    >
-                      <ToneIcon name="chevron-up" size={14} class="tint-ink-secondary" />
-                    </Button>
-                    <Button
-                      testID="pages-find-next"
-                      accessibilityLabel="Next match"
-                      style={MOTION.press}
-                      class="h-7 w-7 rounded-[6px] items-center justify-center hover:bg-tint-field"
-                      onPress={() => editorSession.run(findNext())}
-                    >
-                      <ToneIcon name="chevron-down" size={14} class="tint-ink-secondary" />
-                    </Button>
-                    <Button
-                      testID="pages-find-toggle-replace"
-                      accessibilityLabel={editorCopy().aiReplace}
-                      selected={replaceRowOpen()}
-                      style={MOTION.press}
-                      class={`h-7 px-2 rounded-[6px] items-center justify-center ${
-                        replaceRowOpen() ? "bg-tint-strong" : "hover:bg-tint-field"
-                      }`}
-                      onPress={() => replaceRowOpen.update((v) => !v)}
-                    >
-                      <Text class="text-xs text-ink-secondary">{editorCopy().aiReplace}</Text>
-                    </Button>
-                    <Button
-                      testID="pages-find-close"
-                      accessibilityLabel={t("common.close")}
-                      style={MOTION.press}
-                      class="h-7 w-7 rounded-[6px] items-center justify-center hover:bg-tint-field"
-                      onPress={closeFindBar}
-                    >
-                      <ToneIcon name="x" size={14} class="tint-ink-secondary" />
-                    </Button>
-                  </View>
-
-                  <If when={replaceRowOpen()}>
-                    <View class="flex-row items-center gap-1.5 pl-5">
-                      <Input
-                        value={replaceQueryRaw()}
-                        placeholder={editorCopy().aiReplace}
-                        accessibilityLabel={editorCopy().aiReplace}
-                        testID="pages-replace-input"
-                        class="flex-1 h-7 px-2 rounded-[6px] bg-tint-field border border-input text-xs text-foreground placeholder:text-ink-tertiary"
-                        onCompositionChange={({ composing }) => {
-                          replaceComposing = composing;
-                          if (!composing) applyEditorSearchQuery(findQueryRaw(), replaceQueryRaw());
-                        }}
-                        onChange={({ value }) => {
-                          replaceQueryRaw.set(value);
-                          if (!replaceComposing) applyEditorSearchQuery(findQueryRaw(), value);
-                        }}
-                        onSubmit={() => {
-                          if (replaceComposing) return;
-                          editorSession.run(replaceNext());
-                          refreshDocMirrors();
-                          scheduleAutoSave();
-                        }}
-                      />
-                      <Button
-                        testID="pages-replace-one"
-                        style={MOTION.press}
-                        class="h-7 px-2.5 rounded-[6px] bg-tint-field hover:bg-tint-strong items-center justify-center"
-                        onPress={() => {
-                          editorSession.run(replaceNext());
-                          refreshDocMirrors();
-                          scheduleAutoSave();
-                        }}
-                      >
-                        <Text class="text-xs text-foreground">{editorCopy().aiReplace}</Text>
-                      </Button>
-                      <Button
-                        testID="pages-replace-all"
-                        style={MOTION.press}
-                        class="h-7 px-2.5 rounded-[6px] bg-tint-field hover:bg-tint-strong items-center justify-center"
-                        onPress={() => {
-                          editorSession.run(replaceAll());
-                          refreshDocMirrors();
-                          scheduleAutoSave();
-                        }}
-                      >
-                        <Text class="text-xs text-foreground">All</Text>
-                      </Button>
-                    </View>
-                  </If>
-                </View>
+                <PagesFindBar
+                  findQuery={findQueryRaw()}
+                  replaceQuery={replaceQueryRaw()}
+                  replaceRowOpen={replaceRowOpen()}
+                  onFindQueryChange={(v) => findQueryRaw.set(v)}
+                  onReplaceQueryChange={(v) => replaceQueryRaw.set(v)}
+                  onApplyQuery={applyEditorSearchQuery}
+                  onFindNext={() => editorSession.run(findNext())}
+                  onFindPrev={() => editorSession.run(findPrev())}
+                  onReplaceNext={handleReplaceNext}
+                  onReplaceAll={handleReplaceAll}
+                  onToggleReplaceRow={() => replaceRowOpen.update((v) => !v)}
+                  onClose={closeFindBar}
+                />
               </If>
 
               <View class="flex-1 min-h-[182px] relative overflow-hidden">
@@ -2584,349 +2376,69 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
               </View>
 
               {/* W16 / W17 / W25 / W26 Inline Live Cards Strip (Embeds, Mermaid, LaTeX, Images) */}
-              <If
-                when={
-                  parsedEmbedBlocks().length > 0 ||
-                  mermaidBlocks().length > 0 ||
-                  mathBlocks().length > 0 ||
-                  imageDirectives().length > 0
-                }
-              >
-                <Scroll
-                  testID="pages-inline-rich-cards"
-                  class="pl-12 pr-2 pt-2 border-t border-border/60 shrink min-h-0 max-h-[420px]"
-                  contentClass="flex-col gap-2 pb-4"
-                >
-                  <Each of={parsedEmbedBlocks()} key={(b) => `${b.index}-${b.kind}-${b.id}`}>
-                    {(blk) => {
-                      const spec = (): FdbEmbedSpec => ({
-                        kind: blk().kind,
-                        id: blk().id,
-                        spaceId: blk().spaceId ?? activeSpaceId(),
-                        uri: blk().uri,
-                        view: blk().view,
-                        filter: blk().filter,
-                        title: blk().title,
-                        pluginId: blk().pluginId,
-                      });
-                      const enabledPlugins = () => activeSpace()?.enabled_plugins;
-                      const isPluginEnabled = () => {
-                        const pid = blk().pluginId;
-                        const list = enabledPlugins();
-                        if (!pid || !list) return true;
-                        return list.includes(pid);
-                      };
-                      const isUnauth = () =>
-                        Boolean(embedAuthFailed()[`${blk().kind}:${blk().id}`]);
-                      return (
-                        <EmbedNodeView
-                          spec={spec()}
-                          pluginEnabled={isPluginEnabled()}
-                          unauthorized={isUnauth()}
-                          tableData={
-                            blk().kind === "table" && blk().id
-                              ? (embedTableCache()[blk().id] ?? null)
-                              : null
-                          }
-                          fileData={
-                            blk().kind === "file" && blk().id
-                              ? (embedFileCache()[blk().id] ?? null)
-                              : null
-                          }
-                          onOpenFull={(s) => {
-                            const uri = s.uri ?? `fdb://${s.spaceId ?? activeSpaceId()}/${s.kind}/${s.id}`;
-                            props.onOpenEmbedUri?.(uri);
-                          }}
-                          onToggleTableRow={(rowId, nextChecked) => {
-                            const tid = blk().id;
-                            if (!tid) return;
-                            void apiClient
-                              .updateTableRecord(tid, rowId, { cells: { done: nextChecked } })
-                              .catch(() => {});
-                          }}
-                        />
-                      );
-                    }}
-                  </Each>
-
-                  <Each of={mermaidBlocks()} key={(m) => `mermaid-${m.index}`}>
-                    {(dia) => (
-                      <View
-                        testID={`pages-mermaid-preview-${dia().index}`}
-                        style={G2}
-                        class="rounded-[10px] border border-border bg-surface p-3 flex-col gap-1.5"
-                      >
-                        <View class="flex-row items-center justify-between gap-2">
-                          <View class="flex-row items-center gap-1.5">
-                            <ToneIcon name="workflow" size={14} class="tint-ink-secondary" />
-                            <Text class="text-xs font-medium text-foreground">
-                              {`Mermaid · ${dia().diagramType}`}
-                            </Text>
-                          </View>
-                          <Text class="text-xs text-ink-tertiary tabular-nums">
-                            {`${dia().nodeCount} nodes · ${dia().edgeCount} edges`}
-                          </Text>
-                        </View>
-                        <Text class="text-xs font-mono text-ink-secondary">{dia().source}</Text>
-                      </View>
-                    )}
-                  </Each>
-
-                  <Each of={mathBlocks()} key={(m) => `math-${m.index}`}>
-                    {(eq) => (
-                      <View
-                        testID={`pages-math-preview-${eq().index}`}
-                        style={G2}
-                        class="rounded-[10px] border border-border bg-surface px-3 py-2 flex-row items-center gap-2"
-                      >
-                        <ToneIcon name="sigma" size={14} class="tint-ink-secondary" />
-                        <Text class="text-xs font-mono text-foreground flex-1">
-                          {eq().expression}
-                        </Text>
-                      </View>
-                    )}
-                  </Each>
-
-                  <If when={imageDirectives().length > 0}>
-                    <View class="flex-row flex-wrap items-center gap-1.5">
-                      <Each of={imageDirectives()} key={(img, i) => `${i}-${img.url}`}>
-                        {(img, idx) => (
-                          <Button
-                            testID={`pages-image-lightbox-trigger-${idx()}`}
-                            accessibilityLabel={img().caption || editorCopy().imageLightboxTitle}
-                            style={MOTION.press}
-                            class="h-7 px-2.5 rounded-[7px] bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
-                            onPress={() => lightboxImage.set(img())}
-                          >
-                            <ToneIcon name="image" size={13} class="tint-ink-secondary" />
-                            <Text class="text-xs text-foreground truncate max-w-[180px]">
-                              {img().caption || editorCopy().imageLightboxTitle}
-                            </Text>
-                          </Button>
-                        )}
-                      </Each>
-                    </View>
-                  </If>
-                </Scroll>
-              </If>
+              <PagesInlineCards
+                embedBlocks={parsedEmbedBlocks()}
+                mermaidBlocks={mermaidBlocks()}
+                mathBlocks={mathBlocks()}
+                imageDirectives={imageDirectives()}
+                embedTableCache={embedTableCache()}
+                embedFileCache={embedFileCache()}
+                embedAuthFailed={embedAuthFailed()}
+                onOpenEmbedUri={props.onOpenEmbedUri}
+                onOpenImage={(img) => lightboxImage.set(img)}
+              />
             </View>
           </WorkspacePageChrome>
         </If>
       </View>
 
       {/* Outline, Embeds & Backlinks Drawer */}
-      <ToneSheet
+      <PagesOutlineDrawer
         open={outlineDrawerOpen()}
-        title={t("pages.outlineAndBacklinks")}
-        subtitle={selectedPage()?.title ?? ""}
-        widthClass="w-[360px]"
+        pageTitle={selectedPage()?.title ?? ""}
+        headings={headings()}
+        activeHeadingIndex={activeHeadingIndex()}
+        fdbEmbeds={fdbEmbeds()}
+        wikiLinks={wikiLinks()}
+        backlinks={backlinks()}
         onClose={() => outlineDrawerOpen.set(false)}
-      >
-        <View class="gap-2" testID="pages-outline-section">
-          <Text class="text-xs font-medium text-ink-tertiary">{t("pages.outline")}</Text>
-          <If
-            when={headings().length > 0}
-            else={<Text class="text-xs text-ink-tertiary">{t("pages.noHeadings")}</Text>}
-          >
-            <View class="gap-0.5">
-              <Each of={headings()} key={(h) => h.id}>
-                {(heading) => {
-                  const isActiveHeading = () => activeHeadingIndex() === heading().index;
-                  return (
-                    <Button
-                      testID={`pages-outline-heading-${heading().index}`}
-                      accessibilityLabel={formatEditorText(editorCopy().outlineJumpA11y, {
-                        text: heading().text,
-                      })}
-                      selected={isActiveHeading()}
-                      style={{
-                        ...MOTION.hover,
-                        paddingLeft: 8 + (heading().level - 1) * 14,
-                      }}
-                      class={`py-1.5 pr-2 rounded-[6px] items-start focus-visible:outline-2 focus-visible:outline-ring ${
-                        isActiveHeading()
-                          ? "bg-tint-strong"
-                          : "hover:bg-tint-field active:bg-tint-strong"
-                      }`}
-                      onPress={() => handleJumpToHeading(heading())}
-                    >
-                      <Text
-                        class={`text-sm truncate ${
-                          isActiveHeading() ? "font-medium text-foreground" : "text-foreground"
-                        }`}
-                      >
-                        {heading().text}
-                      </Text>
-                    </Button>
-                  );
-                }}
-              </Each>
-            </View>
-          </If>
-        </View>
+        onJumpToHeading={handleJumpToHeading}
+        onOpenEmbed={(uri) => {
+          props.onOpenEmbedUri?.(uri);
+          outlineDrawerOpen.set(false);
+        }}
+        onOpenWikiLink={(link) => void handleOpenWikiLink(link)}
+        onSelectBacklink={(pageId) => {
+          selectPageById(pageId, { notifyParent: true });
+          outlineDrawerOpen.set(false);
+        }}
+      />
 
-        <If when={fdbEmbeds().length > 0}>
-          <View class="gap-2 pt-3 border-t border-border" testID="pages-embeds-section">
-            <Text class="text-xs font-medium text-ink-tertiary">{editorCopy().embedsSection}</Text>
-            <View class="gap-1.5">
-              <Each of={fdbEmbeds()} key={(emb) => emb.uri}>
-                {(emb) => (
-                  <Button
-                    testID={`pages-embed-${emb().uri}`}
-                    accessibilityLabel={formatEditorText(editorCopy().openEmbedA11y, {
-                      uri: emb().uri,
-                    })}
-                    style={MOTION.press}
-                    class="rounded-[10px] bg-surface border border-border px-3 py-2 flex-row items-center justify-between gap-2 hover:bg-tint-field active:scale-[0.98]"
-                    onPress={() => {
-                      props.onOpenEmbedUri?.(emb().uri);
-                      outlineDrawerOpen.set(false);
-                    }}
-                  >
-                    <Text class="text-xs font-mono text-cobalt truncate flex-1">{emb().uri}</Text>
-                    <If when={Boolean(emb().view)}>
-                      <Text class="text-xs text-ink-tertiary">{emb().view ?? ""}</Text>
-                    </If>
-                  </Button>
-                )}
-              </Each>
-            </View>
-          </View>
-        </If>
-
-        <If when={wikiLinks().length > 0}>
-          <View class="gap-2 pt-3 border-t border-border">
-            <Text class="text-xs font-medium text-ink-tertiary">{t("pages.wikilinks")}</Text>
-            <View class="flex-row flex-wrap gap-1.5">
-              <Each of={wikiLinks()} key={(link) => link}>
-                {(link) => (
-                  <Button
-                    testID={`pages-wikilink-${link()}`}
-                    accessibilityLabel={t("pages.jumpToA11y", { target: link() })}
-                    style={MOTION.press}
-                    class="px-2.5 py-1 rounded-[8px] bg-tint-field hover:bg-tint-strong active:scale-[0.98]"
-                    onPress={() => void handleOpenWikiLink(link())}
-                  >
-                    <Text class="text-xs font-medium text-cobalt">{`[[${link()}]]`}</Text>
-                  </Button>
-                )}
-              </Each>
-            </View>
-          </View>
-        </If>
-
-        <View class="gap-2 pt-3 border-t border-border" testID="pages-backlinks-section">
-          <Text class="text-xs font-medium text-ink-tertiary">{t("pages.backlinks")}</Text>
-          <If
-            when={backlinks().length > 0}
-            else={<Text class="text-xs text-ink-tertiary">{t("pages.noBacklinks")}</Text>}
-          >
-            <View class="gap-1.5">
-              <Each of={backlinks()} key={(b) => b.pageId}>
-                {(link) => (
-                  <Button
-                    testID={`pages-backlink-${link().pageId}`}
-                    accessibilityLabel={t("home.openDocA11y", { title: link().pageTitle })}
-                    style={MOTION.press}
-                    class="rounded-[12px] bg-surface p-3 gap-1 items-start hover:bg-tint-field active:scale-[0.98]"
-                    onPress={() => {
-                      selectPageById(link().pageId, { notifyParent: true });
-                      outlineDrawerOpen.set(false);
-                    }}
-                  >
-                    <Text class="text-sm font-medium text-foreground">{link().pageTitle}</Text>
-                    <Text class="text-xs text-ink-secondary line-clamp-2">
-                      {link().snippet}
-                    </Text>
-                  </Button>
-                )}
-              </Each>
-            </View>
-          </If>
-        </View>
-      </ToneSheet>
-
-      {/* Create Folder Dialog (New Page is instant one-click) */}
-      <ToneDialog
-        open={createFolderDialogOpen()}
-        title={t("pages.newFolder")}
-        description={
-          selectedFolder()
-            ? t("pages.underFolder", { name: selectedFolder()?.title ?? "" })
-            : undefined
-        }
-        testID="pages-create-dialog"
-        onClose={() => createFolderDialogOpen.set(false)}
-        footer={
-          <View class="flex-row items-center gap-2">
-            <ToneButton
-              label={t("common.cancel")}
-              variant="ghost"
-              onPress={() => createFolderDialogOpen.set(false)}
-            />
-            <ToneButton
-              label={t("common.create")}
-              variant="primary"
-              busy={creatingFolder()}
-              testID="pages-confirm-create"
-              onPress={() => void handleConfirmCreateFolder()}
-            />
-          </View>
-        }
-      >
-        <ToneInput
-          label={t("pages.nameLabel")}
-          value={createFolderName()}
-          placeholder={t("pages.folderNamePlaceholder")}
-          error={createFolderError()}
-          autoFocus={true}
-          testID="pages-create-name-input"
-          onChange={(v) => {
-            createFolderName.set(v);
-            if (createFolderError()) createFolderError.set(null);
-          }}
-          onSubmit={() => void handleConfirmCreateFolder()}
-        />
-      </ToneDialog>
-
-      {/* Rename Folder / Page Dialog */}
-      <ToneDialog
-        open={Boolean(renameTarget())}
-        title={
-          renameTarget()?.kind === "folder" ? t("pages.renameFolder") : t("pages.renameDoc")
-        }
-        testID="pages-rename-dialog"
-        onClose={() => renameTarget.set(null)}
-        footer={
-          <View class="flex-row items-center gap-2">
-            <ToneButton
-              label={t("common.cancel")}
-              variant="ghost"
-              onPress={() => renameTarget.set(null)}
-            />
-            <ToneButton
-              label={t("common.save")}
-              variant="primary"
-              busy={renaming()}
-              testID="pages-confirm-rename"
-              onPress={() => void handleConfirmRename()}
-            />
-          </View>
-        }
-      >
-        <ToneInput
-          label={t("pages.nameLabel")}
-          value={renameName()}
-          error={renameError()}
-          autoFocus={true}
-          testID="pages-rename-input"
-          onChange={(v) => {
-            renameName.set(v);
-            if (renameError()) renameError.set(null);
-          }}
-          onSubmit={() => void handleConfirmRename()}
-        />
-      </ToneDialog>
+      {/* Create Folder Dialog (New Page is instant one-click) & Rename Folder / Page Dialog */}
+      <PagesNodeDialogs
+        createOpen={createFolderDialogOpen()}
+        createName={createFolderName()}
+        createError={createFolderError()}
+        creating={creatingFolder()}
+        parentFolderTitle={selectedFolder() ? (selectedFolder()?.title ?? "") : null}
+        onCreateNameChange={(v) => {
+          createFolderName.set(v);
+          if (createFolderError()) createFolderError.set(null);
+        }}
+        onCreateConfirm={() => void handleConfirmCreateFolder()}
+        onCreateClose={() => createFolderDialogOpen.set(false)}
+        renameOpen={Boolean(renameTarget())}
+        renameIsFolder={renameTarget()?.kind === "folder"}
+        renameName={renameName()}
+        renameError={renameError()}
+        renaming={renaming()}
+        onRenameNameChange={(v) => {
+          renameName.set(v);
+          if (renameError()) renameError.set(null);
+        }}
+        onRenameConfirm={() => void handleConfirmRename()}
+        onRenameClose={() => renameTarget.set(null)}
+      />
       {/* W17: Image Lightbox & Layout Modal */}
       <ImageLightboxModal
         open={Boolean(lightboxImage())}
