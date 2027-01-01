@@ -175,7 +175,8 @@ pub(crate) async fn bootstrap_server_state(
         root_dir: config.data_dir.clone(),
     })?;
 
-    let mut core_services = CoreServices::new(db.clone(), vault)?;
+    let mut core_services = CoreServices::new(db.clone(), vault)?
+        .with_oidc_redirect_origins(config.cors_origins.clone());
     if local_mode {
         core_services = core_services.with_local_openai_loopback(true);
     }

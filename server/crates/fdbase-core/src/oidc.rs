@@ -7,7 +7,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Duration, Utc};
 use fdbase_platform::db::DbPool;
-use fdbase_platform::netsec::{build_safe_http_client, validate_outbound_url_with_dns};
+use fdbase_platform::netsec::{
+    build_safe_http_client, resolve_and_validate_outbound_url, validate_outbound_url_with_dns,
+};
 use fdbase_platform::vault::SecretStore;
 use fdbase_proto::dto::auth::{AuthResponse, OrgSummary, UserSummary};
 use fdbase_proto::dto::oidc::{
@@ -28,6 +30,10 @@ use uuid::Uuid;
 
 use crate::audit::AuditService;
 use crate::auth::AuthService;
+use crate::oidc_verify::{
+    ClaimSource, link_oidc_identity, lookup_bound_oidc_user, resolve_verified_identity,
+    validate_redirect_uri_allowlisted,
+};
 
 const OIDC_HTTP_TIMEOUT_SECS: u64 = 10;
 const OIDC_STATE_TTL_MINUTES: i64 = 10;
@@ -62,6 +68,10 @@ struct JwkKey {
     #[serde(default)]
     kid: Option<String>,
     kty: String,
+    #[serde(rename = "use", default)]
+    key_use: Option<String>,
+    #[serde(default)]
+    alg: Option<String>,
     #[serde(default)]
     n: Option<String>,
     #[serde(default)]
@@ -77,21 +87,15 @@ struct IdTokenClaims {
     #[serde(default)]
     iss: Option<String>,
     #[serde(default)]
+    sub: Option<String>,
+    #[serde(default)]
     aud: Option<serde_json::Value>,
     #[serde(default)]
     nonce: Option<String>,
     #[serde(default)]
     email: Option<String>,
     #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    preferred_username: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct UserInfoClaims {
-    #[serde(default)]
-    email: Option<String>,
+    email_verified: Option<bool>,
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
@@ -117,6 +121,7 @@ pub struct OidcService {
     secrets: SecretStore,
     auth: AuthService,
     audit: AuditService,
+    allowed_redirect_origins: Vec<String>,
 }
 
 impl OidcService {
@@ -132,7 +137,14 @@ impl OidcService {
             secrets,
             auth,
             audit,
+            allowed_redirect_origins: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_allowed_redirect_origins(mut self, origins: Vec<String>) -> Self {
+        self.allowed_redirect_origins = origins;
+        self
     }
 
     /// Validates an OIDC endpoint URL with SSRF protection and unconditional cloud metadata /
@@ -375,7 +387,8 @@ impl OidcService {
         req: OidcStartRequest,
     ) -> Result<OidcStartResponse, AppError> {
         let provider = self.load_enabled_provider_by_slug(slug).await?;
-        let redirect_uri = validate_redirect_uri(&req.redirect_uri)?;
+        let redirect_uri =
+            validate_redirect_uri_allowlisted(&req.redirect_uri, &self.allowed_redirect_origins)?;
 
         let client = build_safe_http_client(
             provider.allow_private,
@@ -511,7 +524,8 @@ impl OidcService {
             form_params.push(("client_secret", secret.as_str()));
         }
 
-        Self::validate_oidc_endpoint(&doc.token_endpoint, provider.allow_private)?;
+        let _ =
+            resolve_and_validate_outbound_url(&doc.token_endpoint, provider.allow_private).await?;
         let token_resp = client
             .post(&doc.token_endpoint)
             .form(&form_params)
@@ -530,81 +544,35 @@ impl OidcService {
             AppError::Unauthorized(format!("invalid OIDC token response JSON: {err}"))
         })?;
 
-        let mut resolved_email: Option<String> = None;
-        let mut resolved_name: Option<String> = None;
-
-        if let Some(ref id_token) = token_body.id_token {
-            let claims = self
-                .verify_id_token(
-                    &client,
-                    &doc,
-                    &provider,
-                    id_token,
-                    &stored_nonce,
-                    client_secret.as_deref(),
-                )
-                .await?;
-            resolved_email = claims
-                .email
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            resolved_name = claims
-                .name
-                .or(claims.preferred_username)
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-        }
-
-        if resolved_email.is_none()
-            && let (Some(userinfo_url), Some(access_token)) = (
-                doc.userinfo_endpoint
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty()),
-                token_body
-                    .access_token
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty()),
-            )
-        {
-            Self::validate_oidc_endpoint(userinfo_url, provider.allow_private)?;
-            let ui_resp = client
-                .get(userinfo_url)
-                .bearer_auth(access_token)
-                .send()
-                .await
-                .map_err(|err| {
-                    AppError::Unauthorized(format!("OIDC userinfo request failed: {err}"))
-                })?;
-            if ui_resp.status().is_success() {
-                let ui_claims: UserInfoClaims = ui_resp.json().await.map_err(|err| {
-                    AppError::Unauthorized(format!("invalid OIDC userinfo JSON: {err}"))
-                })?;
-                resolved_email = ui_claims
-                    .email
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                if resolved_name.is_none() {
-                    resolved_name = ui_claims
-                        .name
-                        .or(ui_claims.preferred_username)
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty());
-                }
-            }
-        }
-
-        let email = resolved_email
-            .map(|e| e.to_ascii_lowercase())
-            .filter(|e| e.contains('@'))
+        let id_token = token_body
+            .id_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                AppError::Unauthorized("OIDC provider did not return a valid email claim".into())
+                AppError::Unauthorized("OIDC token response missing required id_token".into())
             })?;
+        let id_claims = self
+            .verify_id_token(&client, &doc, &provider, id_token, &stored_nonce)
+            .await?;
+        let identity = resolve_verified_identity(
+            &client,
+            doc.userinfo_endpoint.as_deref(),
+            token_body.access_token.as_deref(),
+            provider.allow_private,
+            ClaimSource {
+                sub: id_claims.sub.as_deref(),
+                email: id_claims.email.as_deref(),
+                email_verified: id_claims.email_verified,
+                name: id_claims
+                    .name
+                    .as_deref()
+                    .or(id_claims.preferred_username.as_deref()),
+            },
+        )
+        .await?;
+        let email = identity.email.clone();
+        let resolved_name = identity.display_name.clone();
 
         let mut tx =
             self.db.pool().begin().await.map_err(|err| {
@@ -633,6 +601,9 @@ impl OidcService {
                 .map_err(map_col_err("created_at"))?,
         };
 
+        let bound_user =
+            lookup_bound_oidc_user(&mut tx, provider.org_id, provider.id, &identity.subject)
+                .await?;
         let existing_user = sqlx::query(
             r#"
             SELECT id, org_id, email, display_name, role, status, avatar_color, created_at
@@ -647,7 +618,9 @@ impl OidcService {
         .await
         .map_err(|err| AppError::Internal(format!("failed to query user for OIDC login: {err}")))?;
 
-        let user = if let Some(row) = existing_user {
+        let user = if let Some(bound) = bound_user {
+            bound
+        } else if let Some(row) = existing_user {
             let status: UserStatus = row
                 .try_get::<String, _>("status")
                 .map_err(map_col_err("status"))?
@@ -655,7 +628,10 @@ impl OidcService {
             if status != UserStatus::Active {
                 return Err(AppError::Forbidden("user account is disabled".into()));
             }
-            row_to_user_summary(row)?
+            let summary = row_to_user_summary(row)?;
+            link_oidc_identity(&mut tx, provider.org_id, provider.id, summary.id, &identity)
+                .await?;
+            summary
         } else if provider.auto_provision {
             let display_name = resolved_name
                 .unwrap_or_else(|| email.split('@').next().unwrap_or("OIDC User").to_string());
@@ -678,6 +654,14 @@ impl OidcService {
                 AppError::Internal(format!("failed to auto-provision OIDC user: {err}"))
             })?;
             let created_user = row_to_user_summary(inserted)?;
+            link_oidc_identity(
+                &mut tx,
+                provider.org_id,
+                provider.id,
+                created_user.id,
+                &identity,
+            )
+            .await?;
 
             // Attach newly provisioned user to the organization's default space as Viewer.
             let default_space: Option<Uuid> = sqlx::query_scalar(
@@ -809,7 +793,7 @@ impl OidcService {
             "{}/.well-known/openid-configuration",
             issuer_url.trim_end_matches('/')
         );
-        Self::validate_oidc_endpoint(&discovery_url, allow_private)?;
+        let _ = resolve_and_validate_outbound_url(&discovery_url, allow_private).await?;
 
         let resp = client.get(&discovery_url).send().await.map_err(|err| {
             AppError::Internal(format!("failed to fetch OIDC discovery document: {err}"))
@@ -824,7 +808,19 @@ impl OidcService {
         let doc: OidcDiscoveryDocument = resp.json().await.map_err(|err| {
             AppError::Internal(format!("invalid OIDC discovery document JSON: {err}"))
         })?;
-        Self::validate_discovery_endpoints(&doc, allow_private)?;
+        for ep in [
+            Some(doc.authorization_endpoint.as_str()),
+            Some(doc.token_endpoint.as_str()),
+            Some(doc.jwks_uri.as_str()),
+            doc.userinfo_endpoint
+                .as_deref()
+                .filter(|u| !u.trim().is_empty()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let _ = resolve_and_validate_outbound_url(ep, allow_private).await?;
+        }
         Ok(doc)
     }
 
@@ -835,23 +831,15 @@ impl OidcService {
         provider: &StoredProvider,
         id_token: &str,
         expected_nonce: &str,
-        client_secret: Option<&str>,
     ) -> Result<IdTokenClaims, AppError> {
         let header = decode_header(id_token).map_err(|err| {
             AppError::Unauthorized(format!("invalid OIDC id_token header: {err}"))
         })?;
 
         let decoding_key = match header.alg {
-            Algorithm::HS256 => {
-                let secret = client_secret.ok_or_else(|| {
-                    AppError::Unauthorized(
-                        "HS256 id_token requires configured client_secret".into(),
-                    )
-                })?;
-                DecodingKey::from_secret(secret.as_bytes())
-            }
             Algorithm::RS256 | Algorithm::ES256 => {
-                Self::validate_oidc_endpoint(&doc.jwks_uri, provider.allow_private)?;
+                let _ = resolve_and_validate_outbound_url(&doc.jwks_uri, provider.allow_private)
+                    .await?;
                 let jwks_resp = client.get(&doc.jwks_uri).send().await.map_err(|err| {
                     AppError::Unauthorized(format!("failed to fetch OIDC JWKS: {err}"))
                 })?;
@@ -868,7 +856,7 @@ impl OidcService {
             }
             other => {
                 return Err(AppError::Unauthorized(format!(
-                    "unsupported OIDC id_token algorithm '{other:?}'"
+                    "unsupported OIDC id_token algorithm '{other:?}'; asymmetric RS256/ES256 required"
                 )));
             }
         };
@@ -924,30 +912,42 @@ fn select_jwk_decoding_key(
     alg: Algorithm,
     kid: Option<&str>,
 ) -> Result<DecodingKey, AppError> {
-    let expected_kty = match alg {
-        Algorithm::RS256 => "RSA",
-        Algorithm::ES256 => "EC",
+    let (expected_kty, expected_alg) = match alg {
+        Algorithm::RS256 => ("RSA", "RS256"),
+        Algorithm::ES256 => ("EC", "ES256"),
         _ => {
             return Err(AppError::Unauthorized(format!(
-                "unsupported JWKS algorithm '{alg:?}'"
+                "unsupported JWKS alg '{alg:?}'"
             )));
         }
     };
-
-    let matched = jwks
+    let sig_keys: Vec<&JwkKey> = jwks
         .keys
         .iter()
-        .find(|k| {
+        .filter(|k| {
             k.kty == expected_kty
-                && match kid {
-                    Some(wanted) => k.kid.as_deref() == Some(wanted),
-                    None => true,
-                }
+                && k.key_use.as_deref() == Some("sig")
+                && k.alg.as_deref().is_none_or(|a| a == expected_alg)
         })
-        .or_else(|| jwks.keys.iter().find(|k| k.kty == expected_kty))
-        .ok_or_else(|| {
-            AppError::Unauthorized(format!("no matching {expected_kty} key found in OIDC JWKS"))
-        })?;
+        .collect();
+    let matched = match kid {
+        Some(wanted) => sig_keys
+            .into_iter()
+            .find(|k| !wanted.trim().is_empty() && k.kid.as_deref() == Some(wanted.trim()))
+            .ok_or_else(|| {
+                AppError::Unauthorized(format!(
+                    "no {expected_kty} signing JWK matching kid '{wanted}' with use='sig'"
+                ))
+            })?,
+        None => match sig_keys.as_slice() {
+            [single] => *single,
+            _ => {
+                return Err(AppError::Unauthorized(
+                    "missing or ambiguous OIDC signing JWK (use='sig')".into(),
+                ));
+            }
+        },
+    };
 
     match alg {
         Algorithm::RS256 => {
@@ -991,18 +991,6 @@ fn validate_slug(raw: &str) -> Result<String, AppError> {
         ));
     }
     Ok(slug)
-}
-
-fn validate_redirect_uri(raw: &str) -> Result<String, AppError> {
-    let trimmed = raw.trim();
-    let parsed = Url::parse(trimmed)
-        .map_err(|err| AppError::BadRequest(format!("invalid redirect_uri: {err}")))?;
-    match parsed.scheme() {
-        "http" | "https" => Ok(parsed.to_string()),
-        scheme => Err(AppError::BadRequest(format!(
-            "redirect_uri scheme '{scheme}' is not allowed (must be http or https)"
-        ))),
-    }
 }
 
 fn random_b64url_32() -> String {
@@ -1060,7 +1048,7 @@ fn row_to_provider_summary(row: sqlx::postgres::PgRow) -> Result<OidcProviderSum
     })
 }
 
-fn row_to_user_summary(row: sqlx::postgres::PgRow) -> Result<UserSummary, AppError> {
+pub(crate) fn row_to_user_summary(row: sqlx::postgres::PgRow) -> Result<UserSummary, AppError> {
     let id = UserId::from_uuid(row.try_get::<Uuid, _>("id").map_err(map_col_err("id"))?);
     let org_id = OrgId::from_uuid(
         row.try_get::<Uuid, _>("org_id")
@@ -1097,13 +1085,13 @@ fn row_to_user_summary(row: sqlx::postgres::PgRow) -> Result<UserSummary, AppErr
     })
 }
 
-fn is_unique_violation(err: &sqlx::Error) -> bool {
+pub(crate) fn is_unique_violation(err: &sqlx::Error) -> bool {
     err.as_database_error()
         .and_then(|db_err| db_err.code())
         .is_some_and(|code| code == "23505")
 }
 
-fn map_col_err(col: &'static str) -> impl FnOnce(sqlx::Error) -> AppError {
+pub(crate) fn map_col_err(col: &'static str) -> impl FnOnce(sqlx::Error) -> AppError {
     move |err| AppError::Internal(format!("failed reading oidc column '{col}': {err}"))
 }
 
@@ -1200,3 +1188,7 @@ mod tests {
         assert_eq!(compute_pkce_s256_challenge(verifier), expected);
     }
 }
+
+#[cfg(test)]
+#[path = "oidc_security_test.rs"]
+mod security_tests;

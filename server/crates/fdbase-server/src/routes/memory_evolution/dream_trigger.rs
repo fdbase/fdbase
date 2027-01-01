@@ -123,6 +123,16 @@ pub async fn trigger_dream_run(
         }));
     }
 
+    // Determine Space governance tier (PersonalPrivate vs TeamShared) before creating any run row
+    // so an unauthorized Team Space downgrade returns 403 immediately with zero DB mutation.
+    let member_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM space_members WHERE space_id = $1")
+            .bind(space_id.as_uuid())
+            .fetch_one(services.core.db.pool())
+            .await
+            .map_err(|err| AppError::Internal(format!("failed counting space_members: {err}")))?;
+    let governance_tier = parse_governance_tier(req.governance_tier.as_deref(), member_count)?;
+
     // 1. Sanitize raw conversation evidence (stripping code blocks, quotes, long pastes, etc.).
     let evidence_turns: Vec<EvidenceTurn> = req
         .evidence_turns
@@ -282,14 +292,7 @@ pub async fn trigger_dream_run(
         }));
     }
 
-    // 5. Determine Space governance tier (PersonalPrivate vs TeamShared).
-    let member_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM space_members WHERE space_id = $1")
-            .bind(space_id.as_uuid())
-            .fetch_one(services.core.db.pool())
-            .await
-            .map_err(|err| AppError::Internal(format!("failed counting space_members: {err}")))?;
-    let governance_tier = parse_governance_tier(req.governance_tier.as_deref(), member_count)?;
+    // 5. Build accepted dream proposals using the pre-validated Space governance tier.
 
     let mut proposal_inputs = Vec::with_capacity(audit_outcome.accepted.len());
     for draft in &audit_outcome.accepted {

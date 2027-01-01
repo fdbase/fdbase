@@ -1216,6 +1216,7 @@ dependencies = [
  "fdbase-proto",
  "fdbase-updater",
  "futures-util",
+ "jsonwebtoken",
  "mime_guess",
  "rand 0.8.8",
  "reqwest",

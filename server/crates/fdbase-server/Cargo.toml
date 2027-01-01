@@ -45,5 +45,6 @@ utoipa.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+jsonwebtoken.workspace = true
 reqwest.workspace = true
 tokio-tungstenite = "0.26"

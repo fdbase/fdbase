@@ -117,7 +117,10 @@ async fn build_pg_app_inner(
     let tmp_dir = std::env::temp_dir().join(format!("fdbase-http-e2e-{}", Uuid::new_v4().simple()));
     let vault = MasterVault::from_bytes([0x6b; MASTER_KEY_LEN]);
     let blobs = BlobStore::new_local(&tmp_dir)?;
-    let core = Arc::new(CoreServices::new(db.clone(), vault)?);
+    let core = Arc::new(
+        CoreServices::new(db.clone(), vault)?
+            .with_oidc_redirect_origins(config.cors_origins.clone()),
+    );
     let chat = Arc::new(ChatService::new(db.clone()));
     let kb = Arc::new(KbService::new(db.clone(), blobs.clone()));
     let tables = Arc::new(TablesService::new(db.clone()));

@@ -18,7 +18,9 @@ use fdbase_proto::dto::compat::{
     PairCodeRedeemResponse, ShellBootstrapResponse, WebTicketCreateResponse,
     WebTicketRedeemRequest, WebTicketRedeemResponse,
 };
-use fdbase_proto::{AppError, ErrorBody, OrgId, Principal, SessionId, SpaceId, UserId, UserStatus};
+use fdbase_proto::{
+    AppError, ErrorBody, OrgId, Principal, Role, SessionId, SpaceId, SpaceRole, UserStatus,
+};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -31,7 +33,7 @@ use crate::compat_state::{
     API_VERSION, COMPUTE_NODE_HEARTBEAT_INTERVAL_SECS, COMPUTE_NODE_PROTOCOL_VERSION,
     CompatRuntimeState, NodeRpcErrorBody, NodeRpcResponse, SINGLE_USE_TTL_SECS, SingleUseGrant,
     current_min_client_version, evaluate_client_headers, generate_random_secret,
-    validate_compute_node_slug,
+    require_any_editor_space_for_org, validate_compute_node_slug,
 };
 use crate::error::ApiResult;
 use crate::routes::auth::load_user_and_org;
@@ -510,7 +512,8 @@ pub async fn redeem_web_ticket(
     responses(
         (status = 200, description = "Compute node heartbeat acknowledged", body = ComputeNodeHeartbeatResponse),
         (status = 400, description = "Invalid compute node slug", body = ErrorBody),
-        (status = 401, description = "Unauthorized", body = ErrorBody)
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 403, description = "Forbidden (requires editor/admin role and node ownership)", body = ErrorBody)
     )
 )]
 pub async fn compute_node_heartbeat(
@@ -518,13 +521,14 @@ pub async fn compute_node_heartbeat(
     AuthPrincipal(principal): AuthPrincipal,
     Json(req): Json<ComputeNodeHeartbeatRequest>,
 ) -> ApiResult<Json<ComputeNodeHeartbeatResponse>> {
-    let _services = state.require_services()?;
+    let services = state.require_services()?;
     let slug = validate_compute_node_slug(&req.slug)?;
+    require_any_editor_space_for_org(services.core.db.pool(), &principal).await?;
     let now = Utc::now();
     let protocol_version = state
         .compat
-        .record_heartbeat(principal.org_id, slug.clone(), &req, now)
-        .await;
+        .record_heartbeat(&principal, slug.clone(), &req, now)
+        .await?;
 
     Ok(Json(ComputeNodeHeartbeatResponse {
         slug,
@@ -604,7 +608,8 @@ impl ComputeRpcResponse {
     responses(
         (status = 101, description = "Switching Protocols to compute-node JSON-RPC 2.0 WebSocket"),
         (status = 400, description = "Invalid compute node slug", body = ErrorBody),
-        (status = 401, description = "Unauthorized", body = ErrorBody)
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 403, description = "Forbidden (requires editor/admin role and node ownership)", body = ErrorBody)
     )
 )]
 pub async fn compute_node_ws(
@@ -615,7 +620,7 @@ pub async fn compute_node_ws(
     RawQuery(raw_query): RawQuery,
     ws: WebSocketUpgrade,
 ) -> ApiResult<Response> {
-    let _services = state.require_services()?;
+    let services = state.require_services()?;
     let clean_slug = validate_compute_node_slug(&slug)?;
     let mut authorized_space_ids = Vec::new();
     if let Some(qs) = raw_query.as_deref() {
@@ -648,9 +653,24 @@ pub async fn compute_node_ws(
             }
         }
     }
+    if authorized_space_ids.is_empty() && !matches!(principal.role, Role::Owner | Role::Admin) {
+        return Err(AppError::Forbidden(
+            "non-admin compute node connections must specify authorized space_id(s)".into(),
+        )
+        .into());
+    }
+    for sid in &authorized_space_ids {
+        services
+            .core
+            .spaces
+            .require_space_access(&principal, *sid, SpaceRole::Editor)
+            .await?;
+    }
+    state
+        .compat
+        .check_ws_connect_allowed(&principal, &clean_slug)
+        .await?;
     let compat = Arc::clone(&state.compat);
-    let org_id = principal.org_id;
-    let owner_user_id = principal.user_id;
     let shutdown = state.shutdown.child_token();
 
     Ok(ws
@@ -660,8 +680,7 @@ pub async fn compute_node_ws(
             handle_compute_node_socket(
                 socket,
                 compat,
-                org_id,
-                owner_user_id,
+                principal,
                 authorized_space_ids,
                 clean_slug,
                 shutdown,
@@ -690,17 +709,21 @@ struct InboundRpcErrorFrame {
 async fn handle_compute_node_socket(
     socket: WebSocket,
     compat: Arc<CompatRuntimeState>,
-    org_id: OrgId,
-    owner_user_id: UserId,
+    principal: Principal,
     authorized_space_ids: Vec<SpaceId>,
     slug: String,
     shutdown: CancellationToken,
 ) {
+    let org_id = principal.org_id;
     let (out_tx, mut out_rx) = mpsc::channel::<String>(64);
-    compat
-        .register_ws_session(org_id, &slug, owner_user_id, authorized_space_ids, out_tx)
-        .await;
     let (mut ws_tx, mut ws_rx) = socket.split();
+    let Ok(session_id) = compat
+        .register_ws_session(&principal, &slug, authorized_space_ids, out_tx)
+        .await
+    else {
+        let _ = ws_tx.send(Message::Close(None)).await;
+        return;
+    };
 
     loop {
         tokio::select! {
@@ -722,10 +745,10 @@ async fn handle_compute_node_socket(
             maybe_in = ws_rx.next() => {
                 match maybe_in {
                     Some(Ok(Message::Text(text))) => {
-                        if try_resolve_inbound_rpc_response(&compat, org_id, &slug, &text).await {
+                        if try_resolve_inbound_rpc_response(&compat, org_id, &slug, session_id, &text).await {
                             continue;
                         }
-                        let reply = dispatch_compute_rpc(&compat, org_id, &slug, &text).await;
+                        let reply = dispatch_compute_rpc(&compat, org_id, &slug, session_id, &text).await;
                         if let Ok(serialized) = serde_json::to_string(&reply)
                             && ws_tx.send(Message::Text(serialized.into())).await.is_err()
                         {
@@ -744,13 +767,16 @@ async fn handle_compute_node_socket(
         }
     }
 
-    compat.unregister_ws_session(org_id, &slug).await;
+    compat
+        .unregister_ws_session(org_id, &slug, session_id)
+        .await;
 }
 
 async fn try_resolve_inbound_rpc_response(
     compat: &CompatRuntimeState,
     org_id: OrgId,
     slug: &str,
+    session_id: u64,
     raw_text: &str,
 ) -> bool {
     let Ok(val) = serde_json::from_str::<Value>(raw_text) else {
@@ -769,21 +795,17 @@ async fn try_resolve_inbound_rpc_response(
         .as_str()
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| id_val.to_string());
-    compat.touch_ws_node(org_id, slug, None).await;
+    compat.touch_ws_node(org_id, slug, session_id, None).await;
+    let body = NodeRpcResponse {
+        result: resp.result,
+        error: resp.error.map(|e| NodeRpcErrorBody {
+            code: e.code,
+            message: e.message,
+            data: e.data,
+        }),
+    };
     compat
-        .resolve_ws_response(
-            org_id,
-            slug,
-            &req_id,
-            NodeRpcResponse {
-                result: resp.result,
-                error: resp.error.map(|e| NodeRpcErrorBody {
-                    code: e.code,
-                    message: e.message,
-                    data: e.data,
-                }),
-            },
-        )
+        .resolve_ws_response(org_id, slug, Some(session_id), &req_id, body)
         .await
 }
 
@@ -791,6 +813,7 @@ async fn dispatch_compute_rpc(
     compat: &CompatRuntimeState,
     org_id: OrgId,
     slug: &str,
+    session_id: u64,
     raw_text: &str,
 ) -> ComputeRpcResponse {
     if raw_text.len() > MAX_COMPUTE_WS_FRAME_BYTES {
@@ -815,7 +838,7 @@ async fn dispatch_compute_rpc(
     let now = Utc::now();
     match req.method.as_str() {
         "ping" | "node.ping" => {
-            compat.touch_ws_node(org_id, slug, None).await;
+            compat.touch_ws_node(org_id, slug, session_id, None).await;
             ComputeRpcResponse::ok(
                 req.id,
                 json!({
@@ -826,7 +849,7 @@ async fn dispatch_compute_rpc(
             )
         }
         "heartbeat" | "node.heartbeat" => {
-            compat.touch_ws_node(org_id, slug, None).await;
+            compat.touch_ws_node(org_id, slug, session_id, None).await;
             ComputeRpcResponse::ok(
                 req.id,
                 json!({
@@ -840,7 +863,7 @@ async fn dispatch_compute_rpc(
             )
         }
         "echo" | "node.echo" => {
-            compat.touch_ws_node(org_id, slug, None).await;
+            compat.touch_ws_node(org_id, slug, session_id, None).await;
             ComputeRpcResponse::ok(
                 req.id,
                 json!({
@@ -861,7 +884,7 @@ async fn dispatch_compute_rpc(
                         .map(ToOwned::to_owned)
                         .collect::<Vec<_>>()
                 });
-            compat.touch_ws_node(org_id, slug, tags).await;
+            compat.touch_ws_node(org_id, slug, session_id, tags).await;
             ComputeRpcResponse::ok(
                 req.id,
                 json!({

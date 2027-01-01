@@ -298,14 +298,20 @@ pub async fn invoke_mcp_tool(
         services
             .core
             .spaces
-            .require_space_access(&principal, space_id, SpaceRole::Viewer)
+            .require_space_access(&principal, space_id, SpaceRole::Editor)
             .await?;
     } else if let Some(space_id) = req.space_id {
         services
             .core
             .spaces
-            .require_space_access(&principal, space_id, SpaceRole::Viewer)
+            .require_space_access(&principal, space_id, SpaceRole::Editor)
             .await?;
+    } else if !matches!(principal.role, Role::Owner | Role::Admin) {
+        return Err(AppError::Forbidden(
+            "organization owner/admin role or an Editor+ space_id is required to invoke org-wide MCP tools"
+                .into(),
+        )
+        .into());
     }
 
     let tool_name = req.tool_name.clone();

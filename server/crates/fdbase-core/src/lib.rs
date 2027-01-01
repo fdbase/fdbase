@@ -7,6 +7,7 @@ mod auth_local;
 pub mod events;
 pub mod gateway;
 pub mod oidc;
+mod oidc_verify;
 pub mod plugins;
 pub mod prompt;
 pub mod settings;
@@ -98,6 +99,13 @@ impl CoreServices {
     #[must_use]
     pub fn with_local_openai_loopback(mut self, allow: bool) -> Self {
         self.gateway = self.gateway.with_local_openai_loopback(allow);
+        self
+    }
+
+    /// Configures allowed OIDC callback redirect origins (e.g. from `PlatformConfig::cors_origins`).
+    #[must_use]
+    pub fn with_oidc_redirect_origins(mut self, origins: Vec<String>) -> Self {
+        self.oidc = self.oidc.with_allowed_redirect_origins(origins);
         self
     }
 }

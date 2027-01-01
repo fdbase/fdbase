@@ -994,15 +994,10 @@ mod tests {
         let space_id = SpaceId::new();
         let slug = "desktop-mac-c14";
         let (tx, mut rx) = mpsc::channel::<String>(16);
-        compat
-            .register_ws_session(
-                principal.org_id,
-                slug,
-                principal.user_id,
-                vec![space_id],
-                tx,
-            )
-            .await;
+        let _ = compat
+            .register_ws_session(&principal, slug, vec![space_id], tx)
+            .await
+            .unwrap();
 
         let compat_bg = Arc::clone(&compat);
         let org_id = principal.org_id;
@@ -1043,6 +1038,7 @@ mod tests {
                     .resolve_ws_response(
                         org_id,
                         slug,
+                        None,
                         req_id,
                         NodeRpcResponse {
                             result: Some(result),

@@ -2,6 +2,7 @@
 //! evaluation, and compute-node presence tracking for `fdbase-server`.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::http::HeaderMap;
@@ -70,15 +71,24 @@ pub struct NodeRpcResponse {
 }
 
 #[derive(Debug, Clone)]
+enum ComputeNodeSpaceScope {
+    AllOrgSpaces,
+    Explicit(Vec<SpaceId>),
+}
+
+#[derive(Debug, Clone)]
 struct ComputeNodeState {
     protocol_version: String,
     capabilities: Vec<String>,
     connected_ws: bool,
+    session_id: Option<u64>,
     owner_user_id: Option<UserId>,
-    authorized_space_ids: Vec<SpaceId>,
+    space_scope: ComputeNodeSpaceScope,
     outbound_tx: Option<mpsc::Sender<String>>,
     last_seen_at: DateTime<Utc>,
 }
+
+type PendingRpcMap = HashMap<(OrgId, String, String), (u64, oneshot::Sender<NodeRpcResponse>)>;
 
 /// In-memory store for single-use SHA-256 pair codes, web tickets, and compute-node presence.
 ///
@@ -89,7 +99,8 @@ pub struct CompatRuntimeState {
     pair_codes: RwLock<HashMap<String, SingleUseGrant>>,
     web_tickets: RwLock<HashMap<String, SingleUseGrant>>,
     compute_nodes: RwLock<HashMap<(OrgId, String), ComputeNodeState>>,
-    pending_node_rpcs: RwLock<HashMap<(OrgId, String, String), oneshot::Sender<NodeRpcResponse>>>,
+    pending_node_rpcs: RwLock<PendingRpcMap>,
+    next_ws_session_id: AtomicU64,
 }
 
 impl CompatRuntimeState {
@@ -199,14 +210,37 @@ impl CompatRuntimeState {
         Ok(grant)
     }
 
-    /// Upserts compute-node heartbeat metadata for `(org_id, slug)`.
+    fn check_owner_access(
+        existing: Option<&ComputeNodeState>,
+        principal: &Principal,
+        slug: &str,
+        is_ws: bool,
+    ) -> Result<(), AppError> {
+        if let Some(n) = existing
+            && n.owner_user_id.is_some_and(|o| o != principal.user_id)
+        {
+            if !matches!(principal.role, Role::Owner | Role::Admin) {
+                return Err(AppError::Forbidden(format!(
+                    "node '{slug}' owned by another user"
+                )));
+            }
+            if is_ws && n.connected_ws {
+                return Err(AppError::Conflict(format!(
+                    "node '{slug}' has active WS session"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Upserts compute-node heartbeat metadata for `(principal.org_id, slug)`.
     pub async fn record_heartbeat(
         &self,
-        org_id: OrgId,
+        principal: &Principal,
         slug: String,
         req: &ComputeNodeHeartbeatRequest,
         now: DateTime<Utc>,
-    ) -> String {
+    ) -> Result<String, AppError> {
         let protocol_version = req
             .protocol_version
             .as_deref()
@@ -215,23 +249,29 @@ impl CompatRuntimeState {
             .unwrap_or(COMPUTE_NODE_PROTOCOL_VERSION)
             .to_string();
         let mut guard = self.compute_nodes.write().await;
-        let existing = guard.get(&(org_id, slug.clone())).cloned();
+        let existing = guard.get(&(principal.org_id, slug.clone())).cloned();
+        Self::check_owner_access(existing.as_ref(), principal, &slug, false)?;
+        let owner_user_id = existing
+            .as_ref()
+            .and_then(|node| node.owner_user_id)
+            .or(Some(principal.user_id));
         guard.insert(
-            (org_id, slug),
+            (principal.org_id, slug),
             ComputeNodeState {
                 protocol_version: protocol_version.clone(),
                 capabilities: req.capabilities.clone(),
                 connected_ws: existing.as_ref().is_some_and(|node| node.connected_ws),
-                owner_user_id: existing.as_ref().and_then(|node| node.owner_user_id),
-                authorized_space_ids: existing
+                session_id: existing.as_ref().and_then(|node| node.session_id),
+                owner_user_id,
+                space_scope: existing
                     .as_ref()
-                    .map(|node| node.authorized_space_ids.clone())
-                    .unwrap_or_default(),
+                    .map(|node| node.space_scope.clone())
+                    .unwrap_or_else(|| ComputeNodeSpaceScope::Explicit(Vec::new())),
                 outbound_tx: existing.and_then(|node| node.outbound_tx),
                 last_seen_at: now,
             },
         );
-        protocol_version
+        Ok(protocol_version)
     }
 
     /// Updates WebSocket connection state for a compute node.
@@ -244,79 +284,104 @@ impl CompatRuntimeState {
                 protocol_version: COMPUTE_NODE_PROTOCOL_VERSION.to_string(),
                 capabilities: Vec::new(),
                 connected_ws: connected,
+                session_id: None,
                 owner_user_id: None,
-                authorized_space_ids: Vec::new(),
+                space_scope: ComputeNodeSpaceScope::Explicit(Vec::new()),
                 outbound_tx: None,
                 last_seen_at: now,
             });
         entry.connected_ws = connected;
         if !connected {
+            entry.session_id = None;
             entry.outbound_tx = None;
         }
         entry.last_seen_at = now;
     }
 
-    /// Registers an active bidirectional WebSocket session for a compute node, binding its
-    /// tenant (`org_id`), owner (`owner_user_id`), optional allowed spaces, and outbound frame channel.
+    pub async fn check_ws_connect_allowed(
+        &self,
+        p: &Principal,
+        slug: &str,
+    ) -> Result<(), AppError> {
+        let g = self.compute_nodes.read().await;
+        Self::check_owner_access(g.get(&(p.org_id, slug.to_string())), p, slug, true)
+    }
+
     pub async fn register_ws_session(
         &self,
-        org_id: OrgId,
+        principal: &Principal,
         slug: &str,
-        owner_user_id: UserId,
         authorized_space_ids: Vec<SpaceId>,
         outbound_tx: mpsc::Sender<String>,
-    ) {
-        let now = Utc::now();
-        let mut guard = self.compute_nodes.write().await;
-        let entry = guard
-            .entry((org_id, slug.to_string()))
-            .or_insert_with(|| ComputeNodeState {
-                protocol_version: COMPUTE_NODE_PROTOCOL_VERSION.to_string(),
-                capabilities: Vec::new(),
-                connected_ws: true,
-                owner_user_id: Some(owner_user_id),
-                authorized_space_ids: authorized_space_ids.clone(),
-                outbound_tx: Some(outbound_tx.clone()),
-                last_seen_at: now,
-            });
-        entry.connected_ws = true;
-        entry.owner_user_id = Some(owner_user_id);
-        entry.authorized_space_ids = authorized_space_ids;
-        entry.outbound_tx = Some(outbound_tx);
-        entry.last_seen_at = now;
-    }
-
-    /// Tears down an active WebSocket session for `(org_id, slug)` and fails any in-flight RPCs.
-    pub async fn unregister_ws_session(&self, org_id: OrgId, slug: &str) {
-        let now = Utc::now();
-        {
-            let mut guard = self.compute_nodes.write().await;
-            if let Some(entry) = guard.get_mut(&(org_id, slug.to_string())) {
-                entry.connected_ws = false;
-                entry.outbound_tx = None;
-                entry.last_seen_at = now;
+    ) -> Result<u64, AppError> {
+        let space_scope = if authorized_space_ids.is_empty() {
+            if !matches!(principal.role, Role::Owner | Role::Admin) {
+                return Err(AppError::Forbidden(
+                    "non-admin nodes require space_id(s)".into(),
+                ));
             }
-        }
-        let mut pending = self.pending_node_rpcs.write().await;
-        pending.retain(|(p_org, p_slug, _), _| !(*p_org == org_id && p_slug == slug));
+            ComputeNodeSpaceScope::AllOrgSpaces
+        } else {
+            ComputeNodeSpaceScope::Explicit(authorized_space_ids)
+        };
+        let mut guard = self.compute_nodes.write().await;
+        let key = (principal.org_id, slug.to_string());
+        Self::check_owner_access(guard.get(&key), principal, slug, true)?;
+        let session_id = self.next_ws_session_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let prev = guard.get(&key);
+        let protocol_version = prev
+            .map(|n| n.protocol_version.clone())
+            .unwrap_or_else(|| COMPUTE_NODE_PROTOCOL_VERSION.to_string());
+        let capabilities = prev.map(|n| n.capabilities.clone()).unwrap_or_default();
+        guard.insert(
+            key,
+            ComputeNodeState {
+                protocol_version,
+                capabilities,
+                connected_ws: true,
+                session_id: Some(session_id),
+                owner_user_id: Some(principal.user_id),
+                space_scope,
+                outbound_tx: Some(outbound_tx),
+                last_seen_at: Utc::now(),
+            },
+        );
+        Ok(session_id)
     }
 
-    /// Resolves a pending server-to-node JSON-RPC request strictly scoped to `(org_id, slug, req_id)`.
+    pub async fn unregister_ws_session(&self, org_id: OrgId, slug: &str, session_id: u64) {
+        let mut guard = self.compute_nodes.write().await;
+        if let Some(e) = guard.get_mut(&(org_id, slug.to_string()))
+            && e.session_id == Some(session_id)
+        {
+            (e.connected_ws, e.session_id, e.outbound_tx, e.last_seen_at) =
+                (false, None, None, Utc::now());
+        }
+        drop(guard);
+        self.pending_node_rpcs
+            .write()
+            .await
+            .retain(|(o, s, _), (sid, _)| !(*o == org_id && s == slug && *sid == session_id));
+    }
+
     pub async fn resolve_ws_response(
         &self,
         org_id: OrgId,
         slug: &str,
+        session_id: Option<u64>,
         req_id: &str,
         response: NodeRpcResponse,
     ) -> bool {
-        let waiter = {
-            let mut pending = self.pending_node_rpcs.write().await;
-            pending.remove(&(org_id, slug.to_string(), req_id.to_string()))
-        };
-        match waiter {
-            Some(tx) => tx.send(response).is_ok(),
-            None => false,
+        let mut pending = self.pending_node_rpcs.write().await;
+        let key = (org_id, slug.to_string(), req_id.to_string());
+        if let Some(exp) = session_id
+            && pending.get(&key).is_some_and(|(sid, _)| *sid != exp)
+        {
+            return false;
         }
+        let waiter = pending.remove(&key).map(|(_, tx)| tx);
+        drop(pending);
+        waiter.is_some_and(|tx| tx.send(response).is_ok())
     }
 
     /// Dispatches a JSON-RPC 2.0 request to an authenticated, online compute node belonging to
@@ -331,7 +396,7 @@ impl CompatRuntimeState {
         timeout: Duration,
     ) -> Result<Value, AppError> {
         let clean_slug = validate_compute_node_slug(slug)?;
-        let outbound_tx = {
+        let (session_id, outbound_tx) = {
             let guard = self.compute_nodes.read().await;
             let Some(node) = guard.get(&(principal.org_id, clean_slug.clone())) else {
                 return Err(AppError::NotFound(format!(
@@ -343,9 +408,11 @@ impl CompatRuntimeState {
                     "compute node '{clean_slug}' is offline"
                 )));
             }
-            if !node.authorized_space_ids.is_empty()
-                && !node.authorized_space_ids.contains(&space_id)
-            {
+            let space_allowed = match &node.space_scope {
+                ComputeNodeSpaceScope::AllOrgSpaces => true,
+                ComputeNodeSpaceScope::Explicit(spaces) => spaces.contains(&space_id),
+            };
+            if !space_allowed {
                 return Err(AppError::Forbidden(format!(
                     "compute node '{clean_slug}' is not authorized for space '{space_id}'"
                 )));
@@ -358,11 +425,15 @@ impl CompatRuntimeState {
                     "compute node '{clean_slug}' is bound to another user"
                 )));
             }
-            node.outbound_tx.clone().ok_or_else(|| {
+            let sid = node.session_id.ok_or_else(|| {
+                AppError::NotFound(format!("compute node '{clean_slug}' has no active session"))
+            })?;
+            let tx = node.outbound_tx.clone().ok_or_else(|| {
                 AppError::NotFound(format!(
                     "compute node '{clean_slug}' does not have an active RPC channel"
                 ))
-            })?
+            })?;
+            (sid, tx)
         };
 
         let req_id = format!("srv-rpc-{}", Uuid::new_v4());
@@ -375,7 +446,7 @@ impl CompatRuntimeState {
                     "too many concurrent compute node RPC requests; try again shortly".into(),
                 ));
             }
-            pending.insert(pending_key.clone(), tx);
+            pending.insert(pending_key.clone(), (session_id, tx));
         }
 
         let frame = json!({
@@ -446,11 +517,14 @@ impl CompatRuntimeState {
         &self,
         org_id: OrgId,
         slug: &str,
+        session_id: u64,
         capabilities: Option<Vec<String>>,
     ) {
         let now = Utc::now();
         let mut guard = self.compute_nodes.write().await;
-        if let Some(entry) = guard.get_mut(&(org_id, slug.to_string())) {
+        if let Some(entry) = guard.get_mut(&(org_id, slug.to_string()))
+            && entry.session_id == Some(session_id)
+        {
             entry.last_seen_at = now;
             if let Some(caps) = capabilities {
                 entry.capabilities = caps;
@@ -537,6 +611,28 @@ pub fn evaluate_client_headers(
     } else {
         (true, false, None)
     }
+}
+
+pub async fn require_any_editor_space_for_org(
+    pool: &sqlx::PgPool,
+    p: &Principal,
+) -> Result<(), AppError> {
+    if matches!(p.role, Role::Owner | Role::Admin) {
+        return Ok(());
+    }
+    let ok: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM space_members sm INNER JOIN spaces s ON s.id = sm.space_id \
+         WHERE s.org_id = $1 AND sm.user_id = $2 AND sm.role IN ('editor', 'admin'))",
+    )
+    .bind(p.org_id.as_uuid())
+    .bind(p.user_id.as_uuid())
+    .fetch_one(pool)
+    .await
+    .map_err(|e| AppError::Internal(format!("space role check failed: {e}")))?;
+    if !ok {
+        return Err(AppError::Forbidden("editor/admin role required".into()));
+    }
+    Ok(())
 }
 
 /// Validates and normalizes a compute-node slug (`[a-z0-9][a-z0-9-_]{0,63}`).
@@ -727,3 +823,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "compat_state_test.rs"]
+mod security_tests;

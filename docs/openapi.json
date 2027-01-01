@@ -2682,6 +2682,16 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "Forbidden (requires editor/admin role and node ownership)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2738,6 +2748,16 @@
           },
           "401": {
             "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (requires editor/admin role and node ownership)",
             "content": {
               "application/json": {
                 "schema": {

@@ -34,9 +34,9 @@ use fdbase_proto::dto::mcp::{
 use fdbase_proto::dto::skills::{
     CreateSkillRequest, ScanSkillRequest, SkillScanReport, SkillSummary, UpdateSkillRequest,
 };
-use fdbase_proto::dto::spaces::{CreateSpaceRequest, SpaceSummary};
+use fdbase_proto::dto::spaces::{CreateSpaceRequest, SpaceSummary, UpsertSpaceMemberRequest};
 use fdbase_proto::dto::tables::{CreateFieldRequest, CreateTableRequest, TableDetail};
-use fdbase_proto::{FieldType, Role};
+use fdbase_proto::{FieldType, Role, SpaceRole};
 use serde_json::{Value, json};
 use sqlx::Row;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -382,6 +382,112 @@ async fn mcp_http_client_sync_invoke_and_three_failure_one_hour_circuit_breaker(
         "unexpected invoke content: {:?}",
         invoked.content
     );
+
+    // 5b. P1-S6 RBAC: Space Viewer MUST receive 403 Forbidden on Space MCP and Org-wide MCP invoke.
+    let viewer_uid = uuid::Uuid::new_v4().simple().to_string();
+    let viewer_email = format!("mcp-viewer-{}@fdbase.local", &viewer_uid[..8]);
+    let viewer_pass = "McpViewerPass123!".to_string();
+    let viewer_user: UserSummary = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/members",
+        Some(&owner.token),
+        Some(&CreateMemberRequest {
+            email: viewer_email.clone(),
+            display_name: "MCP Viewer".to_string(),
+            password: viewer_pass.clone(),
+            role: Role::Member,
+            avatar_color: None,
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let _: Value = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/spaces/{}/members", owner.space_id),
+        Some(&owner.token),
+        Some(&UpsertSpaceMemberRequest {
+            user_id: viewer_user.id,
+            role: SpaceRole::Viewer,
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    let viewer_login: AuthResponse = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(&LoginRequest {
+            email: viewer_email,
+            password: viewer_pass,
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+
+    let (st_viewer_space, _) = send_status(
+        &app,
+        Method::POST,
+        &invoke_uri,
+        Some(&viewer_login.token),
+        Some(&InvokeMcpToolRequest {
+            tool_name: "fixture_echo".to_string(),
+            arguments: json!({ "msg": "blocked-space-viewer" }),
+            space_id: Some(owner.space_id),
+        }),
+    )
+    .await?;
+    assert_eq!(st_viewer_space, StatusCode::FORBIDDEN);
+
+    let org_server: McpServerSummary = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/mcp/servers",
+        Some(&owner.token),
+        Some(&CreateMcpServerRequest {
+            space_id: None,
+            name: "Org HTTP MCP Fixture".to_string(),
+            transport: McpTransport::Http,
+            endpoint_url: Some(format!("http://{addr}/mcp")),
+            command: None,
+            args: Vec::new(),
+            headers_json: None,
+            enabled: Some(true),
+            allow_private: Some(true),
+            disabled_tools: None,
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let org_invoke_uri = format!("/api/v1/mcp/servers/{}/invoke", org_server.id);
+    let (st_viewer_org_no_space, _) = send_status(
+        &app,
+        Method::POST,
+        &org_invoke_uri,
+        Some(&viewer_login.token),
+        Some(&InvokeMcpToolRequest {
+            tool_name: "fixture_echo".to_string(),
+            arguments: json!({ "msg": "blocked-org-viewer" }),
+            space_id: None,
+        }),
+    )
+    .await?;
+    assert_eq!(st_viewer_org_no_space, StatusCode::FORBIDDEN);
+    let (st_viewer_org_with_space, _) = send_status(
+        &app,
+        Method::POST,
+        &org_invoke_uri,
+        Some(&viewer_login.token),
+        Some(&InvokeMcpToolRequest {
+            tool_name: "fixture_echo".to_string(),
+            arguments: json!({ "msg": "blocked-org-viewer-space" }),
+            space_id: Some(owner.space_id),
+        }),
+    )
+    .await?;
+    assert_eq!(st_viewer_org_with_space, StatusCode::FORBIDDEN);
 
     // 6. Flip mock fixture into failing mode (HTTP 500) and trip 3-failure 1h circuit breaker.
     fail_switch.store(true, Ordering::SeqCst);

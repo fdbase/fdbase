@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use fdbase_proto::AppError;
 use flate2::Compression;
@@ -559,38 +559,46 @@ pub fn extract_archive_safely(
         }
         ArchiveFormat::TarZst => {
             let zstd = resolve_zstd_bin(zstd_bin)?;
-            let tmp_tar = dest_dir.join(format!(".extract-{}.tar", Uuid::new_v4().simple()));
-            let output = Command::new(&zstd)
-                .arg("-q")
-                .arg("-d")
-                .arg("-f")
+            let mut child = Command::new(&zstd)
+                .args(["-q", "-d", "-c", "--"])
                 .arg(input_path)
-                .arg("-o")
-                .arg(&tmp_tar)
-                .output()
-                .map_err(|err| {
-                    AppError::Config(format!(
-                        "failed executing zstd binary '{}': {err}",
-                        zstd.display()
-                    ))
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| {
+                    AppError::Config(format!("failed spawning zstd '{}': {e}", zstd.display()))
                 })?;
-            if !output.status.success() {
-                let _ = fs::remove_file(&tmp_tar);
-                let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = child.stdout.take().ok_or_else(|| {
+                let _ = child.kill();
+                let _ = child.wait();
+                AppError::Internal("zstd missing stdout pipe".into())
+            })?;
+            let stderr = child.stderr.take();
+            let err_thr = std::thread::spawn(move || {
+                let mut b = Vec::new();
+                if let Some(p) = stderr {
+                    let _ = p.take(64 * 1024).read_to_end(&mut b);
+                }
+                String::from_utf8_lossy(&b).into_owned()
+            });
+            let res = extract_tar_stream_safely(stdout, dest_dir, max_archive_bytes);
+            if res.is_err() {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = err_thr.join();
+                return res;
+            }
+            let st = child
+                .wait()
+                .map_err(|e| AppError::Config(format!("zstd wait failed: {e}")))?;
+            let err_txt = err_thr.join().unwrap_or_default();
+            if !st.success() {
                 return Err(AppError::Config(format!(
-                    "zstd decompression failed (status {}): {}",
-                    output.status,
-                    stderr.trim()
+                    "zstd failed ({st}): {}",
+                    err_txt.trim()
                 )));
             }
-            let res = (|| -> Result<(), AppError> {
-                let file = File::open(&tmp_tar).map_err(|err| {
-                    AppError::Internal(format!("failed opening decompressed tar: {err}"))
-                })?;
-                extract_tar_stream_safely(file, dest_dir, max_archive_bytes)
-            })();
-            let _ = fs::remove_file(&tmp_tar);
-            res
+            Ok(())
         }
     }
 }
@@ -797,21 +805,42 @@ pub fn restore_blobs_atomically(
         )));
     }
 
-    if let Err(err) = fs::rename(&restore_stage, &live_blobs) {
-        if had_live {
-            let _ = fs::rename(&prev_backup, &live_blobs);
-        }
-        let _ = fs::remove_dir_all(&restore_stage);
-        return Err(AppError::Internal(format!(
-            "failed swapping restored blobs into place (rolled back): {err}"
-        )));
-    }
+    swap_blobs_dir_with_rollback(&restore_stage, &prev_backup, &live_blobs, had_live)?;
 
     if had_live {
         let _ = fs::remove_dir_all(&prev_backup);
     }
 
     Ok((count, bytes))
+}
+
+fn swap_blobs_dir_with_rollback(
+    restore_stage: &Path,
+    prev_backup: &Path,
+    live_blobs: &Path,
+    had_live: bool,
+) -> Result<(), AppError> {
+    if let Err(err) = fs::rename(restore_stage, live_blobs) {
+        let _ = fs::remove_dir_all(restore_stage);
+        if had_live && let Err(rb_err) = fs::rename(prev_backup, live_blobs) {
+            tracing::error!(
+                live_blobs = %live_blobs.display(),
+                prev_backup = %prev_backup.display(),
+                swap_error = %err,
+                rollback_error = %rb_err,
+                "CRITICAL: blob swap and rollback both failed; recover from prev_backup"
+            );
+            return Err(AppError::Internal(format!(
+                "blob swap failed ({err}); CRITICAL: rollback from '{}' to '{}' failed ({rb_err})",
+                prev_backup.display(),
+                live_blobs.display()
+            )));
+        }
+        return Err(AppError::Internal(format!(
+            "failed swapping restored blobs into place (rolled back): {err}"
+        )));
+    }
+    Ok(())
 }
 
 /// RAII temporary directory removed on drop.
@@ -957,3 +986,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "archive_test.rs"]
+mod security_tests;

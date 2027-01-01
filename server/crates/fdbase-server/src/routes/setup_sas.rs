@@ -10,15 +10,17 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
 use fdbase_core::auth::AuthService;
-use fdbase_proto::AppError;
 use fdbase_proto::sync::LockExt;
+use fdbase_proto::{AppError, OrgId, Principal, Role, UserId};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::auth::AuthPrincipal;
 use crate::error::ApiResult;
+use crate::state::AppState;
 
 pub const SAS_CHALLENGE_TTL_SECS: i64 = 180;
 const MAX_ACTIVE_SAS_GRANTS: usize = 2048;
@@ -114,7 +116,6 @@ pub struct SasRevealRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct SasRevealResponse {
     pub grant_id: Uuid,
-    pub sas_code: String,
     pub state: SasGrantState,
 }
 
@@ -161,6 +162,8 @@ struct SasGrantRecord {
 #[derive(Debug, Clone)]
 pub struct AuthorizedDeviceRecord {
     pub device_id: Uuid,
+    pub org_id: OrgId,
+    pub owner_user_id: UserId,
     pub device_name: String,
     pub device_pubkey_b64: String,
     pub device_key_fingerprint: String,
@@ -303,17 +306,17 @@ impl SasGrantStore {
             ));
         }
         let sas_code = derive_sas_code(pubkey, &nonce, &rec.host_nonce_hex);
-        rec.sas_code = Some(sas_code.clone());
+        rec.sas_code = Some(sas_code);
         rec.state = SasGrantState::Revealed;
         Ok(SasRevealResponse {
             grant_id,
-            sas_code,
             state: SasGrantState::Revealed,
         })
     }
 
     pub fn approve(
         &self,
+        principal: &Principal,
         grant_id: Uuid,
         req: SasApproveRequest,
     ) -> Result<SasApproveResponse, AppError> {
@@ -357,6 +360,8 @@ impl SasGrantStore {
             device_id,
             AuthorizedDeviceRecord {
                 device_id,
+                org_id: principal.org_id,
+                owner_user_id: principal.user_id,
                 device_name,
                 device_pubkey_b64,
                 device_key_fingerprint: fingerprint.clone(),
@@ -389,6 +394,7 @@ impl SasGrantStore {
 
     pub fn exit_device(
         &self,
+        principal: &Principal,
         device_id: Uuid,
         mode: DeviceExitMode,
     ) -> Result<DeviceExitResponse, AppError> {
@@ -396,6 +402,15 @@ impl SasGrantStore {
         let dev = guard
             .get_mut(&device_id)
             .ok_or_else(|| AppError::NotFound("device not found".into()))?;
+        if dev.org_id != principal.org_id
+            || (dev.owner_user_id != principal.user_id
+                && !matches!(principal.role, Role::Owner | Role::Admin))
+        {
+            return Err(AppError::Forbidden(
+                "only the device owner or an organization admin can exit or revoke this device"
+                    .into(),
+            ));
+        }
         match mode {
             DeviceExitMode::DailyLogout => {
                 dev.session_active = false;
@@ -443,37 +458,43 @@ pub async fn setup_onboarding_presets() -> Json<OnboardingPresetsResponse> {
 }
 
 pub async fn sas_commit(
-    State(store): State<Arc<SasGrantStore>>,
+    State(_state): State<AppState>,
     Json(req): Json<SasCommitRequest>,
 ) -> ApiResult<(StatusCode, Json<SasCommitResponse>)> {
-    Ok((StatusCode::CREATED, Json(store.commit(req)?)))
+    Ok((StatusCode::CREATED, Json(global_sas_store().commit(req)?)))
 }
 
 pub async fn sas_reveal(
-    State(store): State<Arc<SasGrantStore>>,
+    State(_state): State<AppState>,
     Path(grant_id): Path<Uuid>,
     Json(req): Json<SasRevealRequest>,
 ) -> ApiResult<Json<SasRevealResponse>> {
-    Ok(Json(store.reveal(grant_id, req)?))
+    Ok(Json(global_sas_store().reveal(grant_id, req)?))
 }
 
 pub async fn sas_approve(
-    State(store): State<Arc<SasGrantStore>>,
+    State(_state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
     Path(grant_id): Path<Uuid>,
     Json(req): Json<SasApproveRequest>,
 ) -> ApiResult<Json<SasApproveResponse>> {
-    Ok(Json(store.approve(grant_id, req)?))
+    Ok(Json(global_sas_store().approve(&principal, grant_id, req)?))
 }
 
 pub async fn device_exit(
-    State(store): State<Arc<SasGrantStore>>,
+    State(_state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
     Path(device_id): Path<Uuid>,
     Json(req): Json<DeviceExitRequest>,
 ) -> ApiResult<Json<DeviceExitResponse>> {
-    Ok(Json(store.exit_device(device_id, req.mode)?))
+    Ok(Json(
+        global_sas_store().exit_device(&principal, device_id, req.mode)?,
+    ))
 }
 
-pub fn setup_sas_router(store: Arc<SasGrantStore>) -> Router {
+/// Unmounted C17 SAS onboarding router gated on `AppState` + `AuthPrincipal` for privileged
+/// device approval and revocation routes (kept unmounted until PG17 persistence is added).
+pub fn setup_sas_router() -> Router<AppState> {
     Router::new()
         .route(
             "/api/v1/setup/onboarding-presets",
@@ -483,5 +504,8 @@ pub fn setup_sas_router(store: Arc<SasGrantStore>) -> Router {
         .route("/api/v1/setup/sas/{grant_id}/reveal", post(sas_reveal))
         .route("/api/v1/setup/sas/{grant_id}/approve", post(sas_approve))
         .route("/api/v1/setup/devices/{device_id}/exit", post(device_exit))
-        .with_state(store)
 }
+
+#[cfg(test)]
+#[path = "setup_sas_test.rs"]
+mod tests;

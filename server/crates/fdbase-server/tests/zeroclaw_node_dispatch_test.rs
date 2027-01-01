@@ -196,9 +196,9 @@ async fn scenario_a_authorized_node_hitl_approved_dispatches_and_truncates_safel
 
     // Simulate an authenticated online compute node attached to the Reverse WS channel
     let (out_tx, mut out_rx) = mpsc::channel::<String>(16);
-    compat
-        .register_ws_session(org_id, slug, user_id, vec![space_id], out_tx)
-        .await;
+    let session_id = compat
+        .register_ws_session(&principal, slug, vec![space_id], out_tx)
+        .await?;
 
     let node_exec_count = Arc::new(AtomicUsize::new(0));
     let node_exec_count_bg = Arc::clone(&node_exec_count);
@@ -221,6 +221,7 @@ async fn scenario_a_authorized_node_hitl_approved_dispatches_and_truncates_safel
                 .resolve_ws_response(
                     org_id,
                     slug,
+                    None,
                     &req_id,
                     NodeRpcResponse {
                         result: Some(json!({
@@ -306,7 +307,7 @@ async fn scenario_a_authorized_node_hitl_approved_dispatches_and_truncates_safel
         "apps/demo/src/main.rs"
     );
 
-    compat.unregister_ws_session(org_id, slug).await;
+    compat.unregister_ws_session(org_id, slug, session_id).await;
     node_task.abort();
     Ok(())
 }
@@ -324,9 +325,9 @@ async fn scenario_b_hitl_rejection_guarantees_zero_node_execution()
     let slug = "mac-deny-node";
 
     let (out_tx, mut out_rx) = mpsc::channel::<String>(8);
-    compat
-        .register_ws_session(org_id, slug, user_id, vec![space_id], out_tx)
-        .await;
+    let _ = compat
+        .register_ws_session(&principal, slug, vec![space_id], out_tx)
+        .await?;
 
     let mut static_reg = StaticToolRegistry::new();
     static_reg.register(RegistryNodeRunTaskAdapter {
@@ -378,9 +379,9 @@ async fn scenario_c_node_timeout_returns_explicit_timeout_error()
 
     // Node stays connected and receives frames, but never replies before timeout_secs = 1
     let (out_tx, mut out_rx) = mpsc::channel::<String>(8);
-    compat
-        .register_ws_session(org_id, slug, user_id, vec![space_id], out_tx)
-        .await;
+    let _ = compat
+        .register_ws_session(&principal, slug, vec![space_id], out_tx)
+        .await?;
     let drain_handle = tokio::spawn(async move {
         let _frame = out_rx.recv().await;
         tokio::time::sleep(Duration::from_secs(10)).await;
@@ -428,9 +429,10 @@ async fn scenario_d_cross_tenant_unauthorized_space_and_offline_strictly_blocked
     let slug = "tenant-a-mac";
 
     let (out_tx, mut out_rx) = mpsc::channel::<String>(8);
-    compat
-        .register_ws_session(org_a, slug, owner_a, vec![space_a1], out_tx)
-        .await;
+    let p_owner_a = make_principal(org_a, owner_a, Role::Owner);
+    let _ = compat
+        .register_ws_session(&p_owner_a, slug, vec![space_a1], out_tx)
+        .await?;
 
     let ceiling = ToolScopeCeiling::new(true, ToolAccessLevel::Allow, ToolAccessLevel::Allow);
     let payload = json!({

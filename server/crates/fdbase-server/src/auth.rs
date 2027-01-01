@@ -37,8 +37,8 @@ impl FromRequestParts<AppState> for AuthPrincipal {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let services = state.require_services()?;
         let token = extract_token_from_parts(parts)?;
+        let services = state.require_services()?;
         // Reverse inbound MCP (`POST /api/v1/mcp`) accepts read-only API tokens for
         // `initialize`, `ping`, `tools/list`, and read-only `tools/call`; write-risk
         // `tools/call` re-validates write scope inside the handler.

@@ -1,10 +1,15 @@
 //! Outbound network security guard (SSRF protection against loopback, private, and link-local ranges).
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::sync::Arc;
 use std::time::Duration;
 
 use fdbase_proto::AppError;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use url::{Host, Url};
+
+/// Alibaba Cloud / Huawei Cloud IMDS IPv4 address (`100.100.100.200`), unconditionally blocked.
+const CLOUD_IMDS_ALIYUN_V4: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 200);
 
 /// Default maximum number of HTTP redirects followed by [`build_safe_http_client`].
 pub const DEFAULT_MAX_REDIRECTS: usize = 5;
@@ -62,6 +67,7 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
 fn is_public_ipv4(v4: Ipv4Addr) -> bool {
     let octets = v4.octets();
     let is_cgnat = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64;
+    let is_this_network = octets[0] == 0;
     !v4.is_private()
         && !v4.is_loopback()
         && !v4.is_link_local()
@@ -69,6 +75,7 @@ fn is_public_ipv4(v4: Ipv4Addr) -> bool {
         && !v4.is_unspecified()
         && !v4.is_multicast()
         && !is_cgnat
+        && !is_this_network
 }
 
 #[must_use]
@@ -95,25 +102,30 @@ fn is_public_ipv6(v6: Ipv6Addr) -> bool {
         && !is_unique_local
 }
 
+#[must_use]
+const fn is_imds_or_link_local_ipv4(v4: Ipv4Addr) -> bool {
+    v4.is_link_local() || v4.to_bits() == CLOUD_IMDS_ALIYUN_V4.to_bits()
+}
+
 /// Returns `true` if `ip` is in a cloud metadata / link-local range (`169.254.0.0/16`,
-/// `fe80::/10`, IPv4-mapped / NAT64-embedded / 6to4-embedded link-local, or RFC 8215
-/// local-use NAT64 `64:ff9b:1::/48`).
+/// `fe80::/10`, `100.100.100.200`, IPv4-mapped / NAT64-embedded / 6to4-embedded link-local,
+/// or RFC 8215 local-use NAT64 `64:ff9b:1::/48`).
 #[must_use]
 pub fn is_imds_or_link_local_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => v4.is_link_local(),
+        IpAddr::V4(v4) => is_imds_or_link_local_ipv4(v4),
         IpAddr::V6(v6) => {
             if let Some(mapped_v4) = v6.to_ipv4_mapped() {
-                return mapped_v4.is_link_local();
+                return is_imds_or_link_local_ipv4(mapped_v4);
             }
             if let Some(nat64_v4) = extract_nat64_ipv4(v6) {
-                return nat64_v4.is_link_local();
+                return is_imds_or_link_local_ipv4(nat64_v4);
             }
             if is_nat64_local_use_ipv6(v6) {
                 return true;
             }
             if let Some(six_to_four_v4) = extract_6to4_ipv4(v6) {
-                return six_to_four_v4.is_link_local();
+                return is_imds_or_link_local_ipv4(six_to_four_v4);
             }
             (v6.segments()[0] & 0xffc0) == 0xfe80
         }
@@ -230,6 +242,29 @@ pub fn validate_outbound_url(raw_url: &str, allow_private: bool) -> Result<Url, 
     Ok(url)
 }
 
+fn validate_dns_lookup_result(
+    domain: &str,
+    lookup: std::io::Result<Vec<SocketAddr>>,
+    allow_private: bool,
+) -> Result<Vec<SocketAddr>, AppError> {
+    let addrs =
+        lookup.map_err(|e| AppError::Forbidden(format!("DNS failed for '{domain}': {e}")))?;
+    if addrs.is_empty() {
+        return Err(AppError::Forbidden(format!(
+            "DNS returned 0 IPs for '{domain}'"
+        )));
+    }
+    for addr in &addrs {
+        if is_imds_or_link_local_ip(addr.ip()) || (!allow_private && !is_public_ip(addr.ip())) {
+            return Err(AppError::Forbidden(format!(
+                "host '{domain}' resolved to blocked IP '{}'",
+                addr.ip()
+            )));
+        }
+    }
+    Ok(addrs)
+}
+
 /// Validates an outbound HTTP(S) URL against SSRF targets and additionally verifies any resolved
 /// DNS addresses.
 ///
@@ -241,24 +276,72 @@ pub fn validate_outbound_url_with_dns(raw_url: &str, allow_private: bool) -> Res
     let url = validate_outbound_url(raw_url, allow_private)?;
     if let Some(Host::Domain(domain)) = url.host() {
         let port = url.port_or_known_default().unwrap_or(80);
-        if let Ok(addrs) = (domain, port).to_socket_addrs() {
-            for addr in addrs {
-                if is_imds_or_link_local_ip(addr.ip()) {
-                    return Err(AppError::Forbidden(format!(
-                        "outbound host '{domain}' resolved to link-local/IMDS IP '{}'",
-                        addr.ip()
-                    )));
-                }
-                if !allow_private && !is_public_ip(addr.ip()) {
-                    return Err(AppError::Forbidden(format!(
-                        "outbound host '{domain}' resolved to private or non-public IP '{}'",
-                        addr.ip()
-                    )));
-                }
-            }
-        }
+        let lookup = (domain, port).to_socket_addrs().map(Iterator::collect);
+        validate_dns_lookup_result(domain, lookup, allow_private)?;
     }
     Ok(url)
+}
+
+/// Async fail-closed outbound URL + DNS validation returning verified `SocketAddr`s.
+pub async fn resolve_and_validate_outbound_url(
+    raw_url: &str,
+    allow_private: bool,
+) -> Result<(Url, Vec<SocketAddr>), AppError> {
+    let url = validate_outbound_url(raw_url, allow_private)?;
+    let port = url.port_or_known_default().unwrap_or(80);
+    let addrs = match url.host() {
+        Some(Host::Ipv4(v4)) => vec![SocketAddr::new(IpAddr::V4(v4), port)],
+        Some(Host::Ipv6(v6)) => vec![SocketAddr::new(IpAddr::V6(v6), port)],
+        Some(Host::Domain(d)) => resolve_and_validate_host(d, port, allow_private).await?,
+        None => {
+            return Err(AppError::BadRequest(
+                "outbound URL must include a host".into(),
+            ));
+        }
+    };
+    Ok((url, addrs))
+}
+
+async fn resolve_and_validate_host(
+    domain: &str,
+    port: u16,
+    allow_private: bool,
+) -> Result<Vec<SocketAddr>, AppError> {
+    let _ = validate_outbound_url(&format!("http://{domain}"), allow_private)?;
+    if let Ok(ip) = domain.trim_matches(['[', ']']).parse::<IpAddr>() {
+        return validate_dns_lookup_result(
+            domain,
+            Ok(vec![SocketAddr::new(ip, port)]),
+            allow_private,
+        );
+    }
+    let lookup = tokio::net::lookup_host((domain, port))
+        .await
+        .map(Iterator::collect);
+    validate_dns_lookup_result(domain, lookup, allow_private)
+}
+
+/// Async SSRF-safe `reqwest` DNS resolver (fail-closed, pins verified `SocketAddr`s).
+#[derive(Debug, Clone, Copy)]
+pub struct SafeDnsResolver {
+    allow_private: bool,
+}
+
+impl Resolve for SafeDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let (allow_private, host) = (self.allow_private, name.as_str().to_string());
+        Box::pin(async move {
+            let addrs = resolve_and_validate_host(&host, 0, allow_private)
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
+            Ok(Box::new(addrs.into_iter()) as Addrs)
+        })
+    }
+}
+
+#[must_use]
+pub fn safe_dns_resolver(allow_private: bool) -> Arc<SafeDnsResolver> {
+    Arc::new(SafeDnsResolver { allow_private })
 }
 
 /// Builds a hop-by-hop SSRF-safe `reqwest` redirect policy.
@@ -274,7 +357,7 @@ pub fn build_safe_redirect_policy(
         if attempt.previous().len() > max_hops {
             return attempt.error("too many redirects");
         }
-        if let Err(err) = validate_outbound_url_with_dns(attempt.url().as_str(), allow_private) {
+        if let Err(err) = validate_outbound_url(attempt.url().as_str(), allow_private) {
             return attempt.error(err);
         }
         attempt.follow()
@@ -288,6 +371,7 @@ pub fn build_safe_http_client(
     timeout: Duration,
 ) -> Result<reqwest::Client, AppError> {
     reqwest::Client::builder()
+        .dns_resolver(safe_dns_resolver(allow_private))
         .redirect(build_safe_redirect_policy(
             allow_private,
             DEFAULT_MAX_REDIRECTS,
@@ -598,3 +682,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "netsec_test.rs"]
+mod security_tests;

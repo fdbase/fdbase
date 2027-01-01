@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use axum::http::{Method, StatusCode};
 use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use chrono::Utc;
 use common::{
     PG_TEST_LOCK, build_pg_app, cleanup_tenant, seed_isolated_org_and_login, send_json, send_status,
@@ -43,6 +43,7 @@ use fdbase_proto::dto::spaces::{
 };
 use fdbase_proto::dto::tables::{CreateRecordRequest, CreateTableRequest, TableDetail};
 use fdbase_proto::{Role, SpaceRole};
+use jsonwebtoken::{Algorithm, EncodingKey, Header as JwtHeader, encode as jwt_encode};
 use serde_json::json;
 use sqlx::Row;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -488,6 +489,19 @@ async fn oidc_ssrf_blocks_private_nat64_imds_discovery_and_redirects()
     Ok(())
 }
 
+const TEST_OIDC_EC_PKCS8_DER_B64: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgn6Ns2/VYGbEuQ2DunlCovLSTcTioux76GZOSPqrjgHihRANCAARaPcBpjtPMJtjdeqABVUTjW6E9ypEunjNEZLG+4AhlN551Acq4wAYzmcq+2/1M7AGH426p4AVejl154jvOM+Zd";
+const TEST_OIDC_EC_JWK_X: &str = "Wj3AaY7TzCbY3XqgAVVE41uhPcqRLp4zRGSxvuAIZTc";
+const TEST_OIDC_EC_JWK_Y: &str = "nnUByrjABjOZyr7b_UzsAYfjbqngBV6OXXniO84z5l0";
+const TEST_OIDC_EC_KID: &str = "mock-es256-sig-1";
+
+fn sign_es256_jwt(payload: &serde_json::Value) -> Result<String, Box<dyn std::error::Error>> {
+    let der = STANDARD.decode(TEST_OIDC_EC_PKCS8_DER_B64)?;
+    let key = EncodingKey::from_ec_der(&der);
+    let mut header = JwtHeader::new(Algorithm::ES256);
+    header.kid = Some(TEST_OIDC_EC_KID.to_string());
+    Ok(jwt_encode(&header, payload, &key)?)
+}
+
 #[derive(Debug, Default)]
 struct MockIdpState {
     expected_code: String,
@@ -497,6 +511,10 @@ struct MockIdpState {
     client_secret: String,
     email: String,
     name: String,
+    sub_override: Option<String>,
+    email_verified: bool,
+    omit_id_token: bool,
+    use_hs256: bool,
     pkce_verified_count: usize,
 }
 
@@ -534,6 +552,20 @@ async fn oidc_pkce_s256_end_to_end_replay_protection_and_auto_provision()
                 })
                 .to_string();
                 write_http_json(&mut socket, "200 OK", &doc).await;
+            } else if req.path == "/jwks.json" {
+                let jwks = json!({
+                    "keys": [{
+                        "kty": "EC",
+                        "crv": "P-256",
+                        "use": "sig",
+                        "alg": "ES256",
+                        "kid": TEST_OIDC_EC_KID,
+                        "x": TEST_OIDC_EC_JWK_X,
+                        "y": TEST_OIDC_EC_JWK_Y,
+                    }]
+                })
+                .to_string();
+                write_http_json(&mut socket, "200 OK", &jwks).await;
             } else if req.path == "/token" {
                 let form = parse_form_pairs(&req.body);
                 let mut st = server_state.lock().await;
@@ -552,27 +584,43 @@ async fn oidc_pkce_s256_end_to_end_replay_protection_and_auto_provision()
                 }
 
                 st.pkce_verified_count += 1;
+                if st.omit_id_token {
+                    let body = json!({
+                        "access_token": "mock_access_token_xyz",
+                        "token_type": "Bearer",
+                    })
+                    .to_string();
+                    write_http_json(&mut socket, "200 OK", &body).await;
+                    continue;
+                }
                 let exp = (Utc::now() + chrono::Duration::hours(1)).timestamp();
+                let sub = st
+                    .sub_override
+                    .clone()
+                    .unwrap_or_else(|| format!("oidc-sub-{}", st.email));
                 let claims = json!({
                     "iss": server_issuer,
-                    "sub": format!("oidc-sub-{}", st.email),
+                    "sub": sub,
                     "aud": st.client_id,
                     "nonce": st.expected_nonce,
                     "exp": exp,
                     "email": st.email,
+                    "email_verified": st.email_verified,
                     "name": st.name,
                 });
-                let id_token = match sign_hs256_jwt(&st.client_secret, &claims) {
-                    Ok(t) => t,
-                    Err(_) => {
-                        write_http_json(
-                            &mut socket,
-                            "500 Internal Server Error",
-                            r#"{"error":"sign_failed"}"#,
-                        )
-                        .await;
-                        continue;
-                    }
+                let id_token_opt = if st.use_hs256 {
+                    sign_hs256_jwt(&st.client_secret, &claims).ok()
+                } else {
+                    sign_es256_jwt(&claims).ok()
+                };
+                let Some(id_token) = id_token_opt else {
+                    write_http_json(
+                        &mut socket,
+                        "500 Internal Server Error",
+                        r#"{"error":"sign_failed"}"#,
+                    )
+                    .await;
+                    continue;
                 };
                 let body = json!({
                     "access_token": "mock_access_token_xyz",
@@ -583,9 +631,14 @@ async fn oidc_pkce_s256_end_to_end_replay_protection_and_auto_provision()
                 write_http_json(&mut socket, "200 OK", &body).await;
             } else if req.path == "/userinfo" {
                 let st = server_state.lock().await;
+                let sub = st
+                    .sub_override
+                    .clone()
+                    .unwrap_or_else(|| format!("oidc-sub-{}", st.email));
                 let body = json!({
-                    "sub": format!("oidc-sub-{}", st.email),
+                    "sub": sub,
                     "email": st.email,
+                    "email_verified": st.email_verified,
                     "name": st.name,
                 })
                 .to_string();
@@ -667,6 +720,10 @@ async fn oidc_pkce_s256_end_to_end_replay_protection_and_auto_provision()
         st.client_secret = client_secret.to_string();
         st.email = provisioned_email.clone();
         st.name = "Alice OIDC".to_string();
+        st.email_verified = true;
+        st.omit_id_token = false;
+        st.use_hs256 = false;
+        st.sub_override = None;
     }
 
     // 3. Complete callback -> 200 OK with working session token for auto-provisioned user.
@@ -794,6 +851,97 @@ async fn oidc_pkce_s256_end_to_end_replay_protection_and_auto_provision()
         "unknown user with auto_provision=false must return 403 Forbidden, body={}",
         String::from_utf8_lossy(&body_noauto)
     );
+
+    // 6. P1-S4 hardening: open redirect_uri rejected (400), HS256 / missing id_token /
+    //    unverified email rejected (401), and hijacking linked user with a different `sub` rejected (403).
+    let (st_open_redir, _) = send_status(
+        &app,
+        Method::POST,
+        &format!("/api/v1/auth/oidc/{slug_auto}/start"),
+        None,
+        Some(&OidcStartRequest {
+            redirect_uri: "https://evil.example/steal".to_string(),
+        }),
+    )
+    .await?;
+    assert_eq!(st_open_redir, StatusCode::BAD_REQUEST);
+
+    for (case_label, email_verified, omit_id_token, use_hs256, sub_override, expected_status) in [
+        (
+            "missing_id_token",
+            true,
+            true,
+            false,
+            None,
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "hs256_alg_confusion",
+            true,
+            false,
+            true,
+            None,
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "unverified_email",
+            false,
+            false,
+            false,
+            None,
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "sub_hijack_existing_user",
+            true,
+            false,
+            false,
+            Some("attacker-different-sub".to_string()),
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let s: OidcStartResponse = send_json(
+            &app,
+            Method::POST,
+            &format!("/api/v1/auth/oidc/{slug_auto}/start"),
+            None,
+            Some(&OidcStartRequest {
+                redirect_uri: "http://localhost:5173/auth/oidc/callback".to_string(),
+            }),
+            StatusCode::OK,
+        )
+        .await?;
+        let p = parse_url_query(&s.authorization_url);
+        let code_case = format!("code_{case_label}_{}", &unique[..6]);
+        {
+            let mut st = idp_state.lock().await;
+            st.expected_code = code_case.clone();
+            st.expected_challenge = p.get("code_challenge").cloned().unwrap_or_default();
+            st.expected_nonce = p.get("nonce").cloned().unwrap_or_default();
+            st.email = provisioned_email.clone();
+            st.email_verified = email_verified;
+            st.omit_id_token = omit_id_token;
+            st.use_hs256 = use_hs256;
+            st.sub_override = sub_override;
+        }
+        let (st_case, body_case) = send_status(
+            &app,
+            Method::POST,
+            &format!("/api/v1/auth/oidc/{slug_auto}/callback"),
+            None,
+            Some(&OidcCallbackRequest {
+                code: code_case,
+                state: s.state,
+            }),
+        )
+        .await?;
+        assert_eq!(
+            st_case,
+            expected_status,
+            "OIDC security case '{case_label}' expected {expected_status}, got {st_case}: {}",
+            String::from_utf8_lossy(&body_case)
+        );
+    }
 
     idp_handle.abort();
     cleanup_tenant(&db, &owner, &tmp_dir).await;

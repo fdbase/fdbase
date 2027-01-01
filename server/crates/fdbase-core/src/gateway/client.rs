@@ -110,6 +110,7 @@ impl std::error::Error for StreamFailure {}
 
 pub(super) fn build_gateway_http_client(allow_private: bool) -> Result<reqwest::Client, AppError> {
     reqwest::Client::builder()
+        .dns_resolver(netsec::safe_dns_resolver(allow_private))
         .connect_timeout(Duration::from_secs(STREAM_CONNECT_TIMEOUT_SECS))
         .redirect(netsec::build_safe_redirect_policy(
             allow_private,

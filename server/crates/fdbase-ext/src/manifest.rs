@@ -424,7 +424,7 @@ fn validate_egress_domain(raw: &str) -> Result<(), AppError> {
             "invalid egress domain '{raw}': must be a fully qualified domain"
         )));
     }
-    for label in labels {
+    for label in &labels {
         let bytes = label.as_bytes();
         if bytes.is_empty()
             || bytes.len() > 63
@@ -440,7 +440,23 @@ fn validate_egress_domain(raw: &str) -> Result<(), AppError> {
         }
     }
 
+    let tld = labels.last().copied().unwrap_or("");
+    let valid_tld = (tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic()))
+        || (tld.starts_with("xn--") && tld.len() > 4);
+    if !valid_tld || labels.iter().all(|l| is_numeric_or_hex_ip_label(l)) {
+        return Err(AppError::BadRequest(format!(
+            "invalid egress domain '{raw}': non-standard IP literal or invalid TLD"
+        )));
+    }
+
     Ok(())
+}
+
+fn is_numeric_or_hex_ip_label(label: &str) -> bool {
+    match label.strip_prefix("0x") {
+        Some(hex) => !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        None => !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit()),
+    }
 }
 
 fn is_forbidden_ip(ip: IpAddr) -> bool {
@@ -848,3 +864,7 @@ mod tests {
         assert!(m.validate().is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "manifest_test.rs"]
+mod security_tests;

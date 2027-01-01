@@ -50,10 +50,12 @@ pub fn ensure_stdio_mcp_allowed() -> Result<(), AppError> {
 pub fn is_sensitive_env_key(key: &str) -> bool {
     let upper = key.trim().to_ascii_uppercase();
     upper == "DATABASE_URL"
+        || upper == "PGPASSWORD"
+        || upper == "PGPASSFILE"
         || upper.starts_with("FDBASE_")
         || upper.starts_with("AWS_SECRET_")
-        || upper == "MASTER_KEY"
-        || upper.ends_with("_MASTER_KEY")
+        || upper == "KEY"
+        || upper.ends_with("_KEY")
         || upper == "SECRET"
         || upper.ends_with("_SECRET")
         || upper == "TOKEN"
@@ -275,6 +277,9 @@ mod tests {
         explicit.insert("REDIS_PASSWORD".to_string(), "blocked".to_string());
         explicit.insert("VAULT_MASTER_KEY".to_string(), "blocked".to_string());
         explicit.insert("AWS_SECRET_KEY".to_string(), "blocked".to_string());
+        for k in ["PGPASSWORD", "PGPASSFILE", "OPENAI_API_KEY", "CUSTOM_KEY"] {
+            explicit.insert(k.to_string(), "blocked".to_string());
+        }
 
         let sanitized = build_sanitized_stdio_env(host, &explicit);
         assert_eq!(
@@ -307,6 +312,10 @@ mod tests {
             "REDIS_PASSWORD",
             "STRIPE_SECRET",
             "VAULT_MASTER_KEY",
+            "PGPASSWORD",
+            "PGPASSFILE",
+            "OPENAI_API_KEY",
+            "CUSTOM_KEY",
             "UNLISTED_HOST_VAR",
         ] {
             assert!(

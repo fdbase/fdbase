@@ -222,6 +222,9 @@ pub(super) fn parse_governance_tier(
     member_count: i64,
 ) -> Result<SpaceGovernanceTier, AppError> {
     match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some("personal_private" | "personal") if member_count > 1 => Err(AppError::Forbidden(
+            "cannot downgrade Team Space governance_tier to 'personal_private'".into(),
+        )),
         Some("personal_private" | "personal") => Ok(SpaceGovernanceTier::PersonalPrivate),
         Some("team_shared" | "team") => Ok(SpaceGovernanceTier::TeamShared),
         Some(other) => Err(AppError::BadRequest(format!(
@@ -236,3 +239,7 @@ pub(super) fn parse_governance_tier(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "dream_dto_test.rs"]
+mod tests;

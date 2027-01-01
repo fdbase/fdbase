@@ -41,6 +41,8 @@ pub const MCP_CIRCUIT_OPEN_DURATION_SECS: i64 = 3600;
 pub const MCP_RPC_TIMEOUT_SECS: u64 = 15;
 /// Supported MCP protocol version advertised during `initialize`.
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+/// Maximum allowed byte length for an outbound MCP HTTP RPC response body (4 MiB).
+pub const MAX_MCP_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 const MAX_LAST_ERROR_CHARS: usize = 1000;
 
@@ -831,7 +833,8 @@ async fn call_http_rpc(
     method: &str,
     params: Value,
 ) -> Result<Value, AppError> {
-    let validated = netsec::validate_outbound_url_with_dns(endpoint_url, allow_private)?;
+    let (validated, _) =
+        netsec::resolve_and_validate_outbound_url(endpoint_url, allow_private).await?;
     let client =
         netsec::build_safe_http_client(allow_private, Duration::from_secs(MCP_RPC_TIMEOUT_SECS))?;
 
@@ -873,10 +876,7 @@ async fn call_http_rpc(
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    let body_text = response
-        .text()
-        .await
-        .map_err(|err| AppError::Internal(format!("failed reading MCP HTTP response: {err}")))?;
+    let body_text = read_http_response_bounded(response, MAX_MCP_HTTP_RESPONSE_BYTES).await?;
 
     if !status.is_success() {
         return Err(AppError::Internal(format!(
@@ -894,6 +894,32 @@ async fn call_http_rpc(
     };
 
     extract_jsonrpc_result(rpc_value)
+}
+
+async fn read_http_response_bounded(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<String, AppError> {
+    let too_large = || AppError::Internal(format!("MCP HTTP response exceeds {max_bytes} bytes"));
+    if response
+        .content_length()
+        .is_some_and(|len| len > max_bytes as u64)
+    {
+        return Err(too_large());
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| AppError::Internal(format!("failed reading MCP HTTP response: {e}")))?
+    {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(too_large());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    String::from_utf8(buf)
+        .map_err(|e| AppError::Internal(format!("MCP HTTP response invalid UTF-8: {e}")))
 }
 
 fn row_to_mcp_server(row: sqlx::postgres::PgRow) -> Result<McpServerRow, AppError> {
@@ -1135,3 +1161,7 @@ mod tests {
         assert_eq!(entry.last_error.as_deref(), Some("timeout"));
     }
 }
+
+#[cfg(test)]
+#[path = "mcp_test.rs"]
+mod security_tests;

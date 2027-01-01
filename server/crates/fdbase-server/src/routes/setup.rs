@@ -557,12 +557,23 @@ fn sanitize_import_error(err: &AppError) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
+    use fdbase_platform::PlatformConfig;
+    use fdbase_proto::{OrgId, SessionId, UserId};
     use tower::ServiceExt;
+
+    fn test_owner() -> Principal {
+        Principal {
+            user_id: UserId::new(),
+            org_id: OrgId::new(),
+            role: Role::Owner,
+            email: "sas@fdbase.local".into(),
+            display_name: "Owner".into(),
+            session_id: SessionId::new(),
+        }
+    }
 
     async fn post_json(app: &Router, uri: &str, body: impl Serialize) -> (StatusCode, Vec<u8>) {
         let req = Request::builder()
@@ -582,8 +593,9 @@ mod tests {
 
     #[tokio::test]
     async fn sas_commit_then_reveal_happy_path_approves_and_derives_6_digits() {
-        let store = Arc::new(SasGrantStore::new());
-        let app = setup_sas_router(Arc::clone(&store));
+        let app = setup_sas_router().with_state(AppState::stateless(
+            PlatformConfig::from_lookup(|_| None).unwrap(),
+        ));
         let pk = "ed25519:ZmRiYXNlLWRldmljZS1wdWJrZXktMQ==";
         let nonce = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
 
@@ -613,26 +625,38 @@ mod tests {
         .await;
         assert_eq!(st2, StatusCode::OK);
         let r: SasRevealResponse = serde_json::from_slice(&b2).unwrap();
-        assert_eq!(r.sas_code, expected);
+        assert_eq!(r.state, SasGrantState::Revealed);
+        assert!(!String::from_utf8_lossy(&b2).contains(&expected));
 
-        let (st3, b3) = post_json(
+        let (st3, _) = post_json(
             &app,
             &format!("/api/v1/setup/sas/{}/approve", c.grant_id),
             SasApproveRequest {
-                sas_code: expected,
+                sas_code: expected.clone(),
                 expected_device_pubkey_b64: pk.into(),
             },
         )
         .await;
-        assert_eq!(st3, StatusCode::OK);
-        let a: SasApproveResponse = serde_json::from_slice(&b3).unwrap();
-        assert!(store.get_device(a.device_id).is_some());
+        assert_eq!(st3, StatusCode::UNAUTHORIZED);
+        let a = global_sas_store()
+            .approve(
+                &test_owner(),
+                c.grant_id,
+                SasApproveRequest {
+                    sas_code: expected,
+                    expected_device_pubkey_b64: pk.into(),
+                },
+            )
+            .unwrap();
+        assert!(global_sas_store().get_device(a.device_id).is_some());
     }
 
     #[tokio::test]
     async fn sas_unrevealed_approval_and_tampered_pubkey_return_409_conflict() {
-        let store = Arc::new(SasGrantStore::new());
-        let app = setup_sas_router(Arc::clone(&store));
+        let store = global_sas_store();
+        let app = setup_sas_router().with_state(AppState::stateless(
+            PlatformConfig::from_lookup(|_| None).unwrap(),
+        ));
         let real_pk = "ed25519:cmVhbC1wdWJrZXk=";
         let evil_pk = "ed25519:ZXZpbC1taXRtLXB1YmtleQ==";
         let nonce = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
@@ -654,7 +678,7 @@ mod tests {
             },
         )
         .await;
-        assert_eq!(st_early, StatusCode::CONFLICT);
+        assert_eq!(st_early, StatusCode::UNAUTHORIZED);
 
         // Tampered pubkey at reveal -> 409
         let (st_rev, _) = post_json(
@@ -676,7 +700,7 @@ mod tests {
                 commitment_hex: compute_sas_commitment(real_pk, nonce),
             })
             .unwrap();
-        let r2 = store
+        let _ = store
             .reveal(
                 c2.grant_id,
                 SasRevealRequest {
@@ -689,17 +713,17 @@ mod tests {
             &app,
             &format!("/api/v1/setup/sas/{}/approve", c2.grant_id),
             SasApproveRequest {
-                sas_code: r2.sas_code,
+                sas_code: derive_sas_code(real_pk, nonce, &c2.host_nonce_hex),
                 expected_device_pubkey_b64: evil_pk.into(),
             },
         )
         .await;
-        assert_eq!(st_app, StatusCode::CONFLICT);
+        assert_eq!(st_app, StatusCode::UNAUTHORIZED);
     }
 
     #[test]
     fn daily_logout_retains_device_key_while_full_revoke_disconnects_sse_immediately() {
-        let store = SasGrantStore::new();
+        let (store, owner) = (SasGrantStore::new(), test_owner());
         let pk = "ed25519:ZGV2aWNlLWtleS1saWZlY3ljbGU=";
         let nonce = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef";
         let c = store
@@ -709,7 +733,7 @@ mod tests {
                 commitment_hex: compute_sas_commitment(pk, nonce),
             })
             .unwrap();
-        let r = store
+        let _ = store
             .reveal(
                 c.grant_id,
                 SasRevealRequest {
@@ -720,9 +744,10 @@ mod tests {
             .unwrap();
         let a = store
             .approve(
+                &owner,
                 c.grant_id,
                 SasApproveRequest {
-                    sas_code: r.sas_code,
+                    sas_code: derive_sas_code(pk, nonce, &c.host_nonce_hex),
                     expected_device_pubkey_b64: pk.into(),
                 },
             )
@@ -730,7 +755,7 @@ mod tests {
 
         let sse = store.subscribe_device_sse(a.device_id).unwrap();
         let daily = store
-            .exit_device(a.device_id, DeviceExitMode::DailyLogout)
+            .exit_device(&owner, a.device_id, DeviceExitMode::DailyLogout)
             .unwrap();
         assert!(
             daily.session_cleared
@@ -741,7 +766,7 @@ mod tests {
         assert!(!sse.is_cancelled());
 
         let revoked = store
-            .exit_device(a.device_id, DeviceExitMode::FullRevoke)
+            .exit_device(&owner, a.device_id, DeviceExitMode::FullRevoke)
             .unwrap();
         assert!(
             revoked.session_cleared
