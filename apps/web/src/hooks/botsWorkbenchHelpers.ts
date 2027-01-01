@@ -1,5 +1,15 @@
 import type { BotPluginTarget, BotSummary, BotThreadSummary } from '../api/bots';
 import type { ToolTraceStep } from '../views/chat/ThinkingRow';
+import {
+  parseDiffPatchBlocks, parseHarnessStatusBlocks,
+  type DiffPatchBlock, type HarnessStatusBlock,
+} from '../views/bots/botRichBlocksParser.ts';
+
+export {
+  countDiffPatchStats, formatHarnessRoutingLabel, parseDiffPatchBlockContent,
+  parseDiffPatchBlocks, parseHarnessStatusBlocks,
+  type DiffPatchBlock, type DiffPatchFileItem, type HarnessStatusBlock,
+} from '../views/bots/botRichBlocksParser.ts';
 
 export interface BotRolePreset {
   readonly id: string;
@@ -123,22 +133,13 @@ export const BOT_TRIGGER_EVENT_LABELS: Record<
 
 const CRON_FIELD_RE = /^(\*|(\d+(-\d+)?)(,\d+(-\d+)?)*)(\/\d+)?$/;
 
-export function validateCronExpr(expr: string): {
-  readonly valid: boolean;
-  readonly reason?: string;
-} {
+export function validateCronExpr(expr: string): { readonly valid: boolean; readonly reason?: string } {
   const trimmed = expr.trim();
-  if (!trimmed) {
-    return { valid: false, reason: '请输入 5 段 Cron 表达式（分 时 日 月 周）' };
-  }
+  if (!trimmed) return { valid: false, reason: '请输入 5 段 Cron 表达式（分 时 日 月 周）' };
   const parts = trimmed.split(/\s+/);
-  if (parts.length !== 5) {
-    return { valid: false, reason: 'Cron 表达式需为 5 段，例如 0 9 * * *' };
-  }
+  if (parts.length !== 5) return { valid: false, reason: 'Cron 表达式需为 5 段，例如 0 9 * * *' };
   for (const part of parts) {
-    if (!CRON_FIELD_RE.test(part)) {
-      return { valid: false, reason: `无效的 Cron 字段「${part}」` };
-    }
+    if (!CRON_FIELD_RE.test(part)) return { valid: false, reason: `无效的 Cron 字段「${part}」` };
   }
   return { valid: true };
 }
@@ -324,6 +325,8 @@ export interface ParsedBotMessage {
   readonly cleanContent: string;
   readonly steps: ToolTraceStep[];
   readonly thinking?: string;
+  readonly harnessStatuses: HarnessStatusBlock[];
+  readonly diffPatches: DiffPatchBlock[];
 }
 
 const TRACE_FENCE_RE = /```(?:tool_trace|trace)\s*\n([\s\S]*?)```/i;
@@ -340,32 +343,43 @@ export function parseBotMessageTrace(raw: string): ParsedBotMessage {
     working = working.replace(THINK_BLOCK_RE, '').trim();
   }
 
-  const match = working.match(TRACE_FENCE_RE);
-  if (!match) return thinking ? { cleanContent: working, steps: [], thinking } : { cleanContent: raw, steps: [] };
   let steps: ToolTraceStep[] = [];
-  try {
-    const parsed: unknown = JSON.parse(match[1]?.trim() ?? '');
-    const list = Array.isArray(parsed) ? parsed : [parsed];
-    steps = list
-      .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
-      .map((item, idx) => {
-        const rawStatus = String(item.status ?? 'completed');
-        const status: ToolTraceStep['status'] =
-          rawStatus === 'running' || rawStatus === 'failed' || rawStatus === 'pending_approval' ? rawStatus : 'completed';
-        return {
-          id: typeof item.id === 'string' ? item.id : `trace-${idx}`,
-          tool_name: String(item.tool_name ?? item.tool ?? '协作步骤'),
-          status,
-          summary: typeof item.summary === 'string' ? item.summary : undefined,
-          duration_ms: typeof item.duration_ms === 'number' ? item.duration_ms : undefined,
-          arguments: item.arguments,
-          output: item.output,
-          approval_id: typeof item.approval_id === 'string' && item.approval_id.trim() ? item.approval_id.trim() : undefined,
-        };
-      });
-  } catch {
-    return thinking ? { cleanContent: working, steps: [], thinking } : { cleanContent: raw, steps: [] };
+  const match = working.match(TRACE_FENCE_RE);
+  if (match) {
+    try {
+      const parsed: unknown = JSON.parse(match[1]?.trim() ?? '');
+      const list = Array.isArray(parsed) ? parsed : [parsed];
+      steps = list
+        .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+        .map((item, idx) => {
+          const rawStatus = String(item.status ?? 'completed');
+          const status: ToolTraceStep['status'] =
+            rawStatus === 'running' || rawStatus === 'failed' || rawStatus === 'pending_approval' ? rawStatus : 'completed';
+          return {
+            id: typeof item.id === 'string' ? item.id : `trace-${idx}`,
+            tool_name: String(item.tool_name ?? item.tool ?? '协作步骤'),
+            status,
+            summary: typeof item.summary === 'string' ? item.summary : undefined,
+            duration_ms: typeof item.duration_ms === 'number' ? item.duration_ms : undefined,
+            arguments: item.arguments,
+            output: item.output,
+            approval_id: typeof item.approval_id === 'string' && item.approval_id.trim() ? item.approval_id.trim() : undefined,
+          };
+        });
+      working = working.replace(TRACE_FENCE_RE, '').trim();
+    } catch {
+      // Keep original block when trace JSON cannot be parsed.
+    }
   }
-  const cleanContent = working.replace(TRACE_FENCE_RE, '').trim();
-  return thinking ? { cleanContent, steps, thinking } : { cleanContent, steps };
+
+  const afterStatus = parseHarnessStatusBlocks(working);
+  const afterDiff = parseDiffPatchBlocks(afterStatus.cleanContent);
+
+  return {
+    cleanContent: afterDiff.cleanContent,
+    steps,
+    harnessStatuses: afterStatus.harnessStatuses,
+    diffPatches: afterDiff.diffPatches,
+    ...(thinking ? { thinking } : {}),
+  };
 }

@@ -155,7 +155,7 @@ export function BotsMatrixView() {
                     <span
                       className={`bots-status-dot ${
                         badgeNodeOnline
-                          ? 'is-done'
+                          ? 'is-online'
                           : activeLocalBinding.fallback_to_cloud
                             ? 'is-waiting'
                             : 'is-failed'
@@ -295,6 +295,7 @@ export function BotsMatrixView() {
         open={wb.dialogMode === 'create-bot'}
         saving={wb.phase === 'saving'}
         engineOptions={wb.botEngineOptions}
+        availableNodes={wb.harnessStatus?.available_nodes}
         onOpenChange={(open) => wb.setDialogMode(open ? 'create-bot' : 'closed')}
         onSubmit={wb.handleCreateBot}
       />

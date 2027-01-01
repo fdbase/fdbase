@@ -1,35 +1,18 @@
 import { apiFetch } from './client';
 import type { SpaceId } from './types';
 import {
-  normalizeBotBinding,
-  normalizeBotHarnessStatus,
-  normalizeBotSummary,
-  normalizeBotTeamTask,
-  normalizeBotThreadMessage,
-  normalizeBotThreadSummary,
-  normalizePostMessageResponse,
-  toBotBindingInput,
-  toCreateBotPayload,
-  toCreateTeamTaskPayload,
+  executeCancelBotThreadRun, normalizeBotBinding, normalizeBotHarnessStatus,
+  normalizeBotSummary, normalizeBotTeamTask, normalizeBotThreadMessage,
+  normalizeBotThreadSummary, normalizePostMessageResponse, toBotBindingInput,
+  toCreateBotPayload, toCreateTeamTaskPayload, toPostBotThreadMessagePayload,
   toUpdateBotPayload,
-  type BotCapabilityBinding,
-  type BotHarnessStatus,
-  type BotSummary,
-  type BotTeamTask,
-  type BotThreadMessage,
-  type BotThreadSummary,
-  type BotTrigger,
-  type BotTriggerRun,
-  type CreateBotRequest,
-  type CreateBotTeamTaskRequest,
-  type CreateBotThreadRequest,
-  type CreateBotTriggerRequest,
-  type PostBotThreadMessageRequest,
-  type RunBotTriggerResponse,
-  type UpdateBotHarnessBindingRequest,
-  type UpdateBotRequest,
-  type UpdateBotTriggerRequest,
-  type UpsertBotBindingRequest,
+  type BotCapabilityBinding, type BotHarnessStatus, type BotSummary,
+  type BotTeamTask, type BotThreadMessage, type BotThreadSummary,
+  type BotTrigger, type BotTriggerRun, type CancelBotThreadRunResponse,
+  type CreateBotRequest, type CreateBotTeamTaskRequest, type CreateBotThreadRequest,
+  type CreateBotTriggerRequest, type PostBotThreadMessageRequest,
+  type RunBotTriggerResponse, type UpdateBotHarnessBindingRequest,
+  type UpdateBotRequest, type UpdateBotTriggerRequest, type UpsertBotBindingRequest,
 } from './botsContract';
 
 export * from './botsContract';
@@ -242,10 +225,7 @@ export async function postBotThreadMessage(
   req: PostBotThreadMessageRequest,
   signal?: AbortSignal,
 ): Promise<BotThreadMessage[]> {
-  const payload: Record<string, unknown> = { content: req.content };
-  if (req.reasoning_effort) {
-    payload.reasoning_effort = req.reasoning_effort;
-  }
+  const payload = toPostBotThreadMessagePayload(req);
   const raw = await apiFetch<unknown>(
     `${spaceBotsBase(spaceId)}/threads/${encodeURIComponent(threadId)}/messages`,
     {
@@ -255,6 +235,16 @@ export async function postBotThreadMessage(
     },
   );
   return normalizePostMessageResponse(raw);
+}
+
+export function cancelBotThreadRun(
+  spaceId: SpaceId,
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<CancelBotThreadRunResponse> {
+  return executeCancelBotThreadRun(spaceId, threadId, (path) =>
+    apiFetch<Record<string, unknown>>(path, { method: 'POST', signal }),
+  );
 }
 
 export async function listBotTeamTasks(

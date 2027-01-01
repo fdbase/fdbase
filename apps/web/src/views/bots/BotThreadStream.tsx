@@ -14,6 +14,8 @@ import { MarkdownText } from '../chat/MarkdownText';
 import { ReasoningBlock } from '../chat/ReasoningBlock';
 import { ToolGroupBlock } from '../chat/ToolGroupBlock';
 import { BotInlineApprovalCard } from './BotInlineApprovalCard';
+import { BotDiffPatchList, BotHarnessStatusList } from './BotRichBlocks';
+import { copyRichText } from './botRichBlocksParser';
 
 export interface BotThreadStreamProps {
   readonly activeThread: BotThreadSummary | null;
@@ -27,22 +29,6 @@ export interface BotThreadStreamProps {
   readonly onOpenCreateBot: () => void;
   readonly onQuoteMessage: (quoted: QuotedBotMessage) => void;
   readonly onApprovalResolved?: () => void;
-}
-
-async function copyPlainText(text: string): Promise<void> {
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
-  }
-  const helper = document.createElement('textarea');
-  helper.value = text;
-  helper.setAttribute('readonly', '');
-  helper.style.position = 'fixed';
-  helper.style.opacity = '0';
-  document.body.appendChild(helper);
-  helper.select();
-  document.execCommand('copy');
-  document.body.removeChild(helper);
 }
 
 function isQuietPassBotMessage(msg: BotThreadMessage): boolean {
@@ -117,7 +103,7 @@ export function BotThreadStream({
 
   const handleCopyMessage = useCallback(async (msgId: string, text: string) => {
     try {
-      await copyPlainText(text);
+      await copyRichText(text);
       setCopiedMsgId(msgId);
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => {
@@ -209,10 +195,16 @@ export function BotThreadStream({
                 </div>
               );
             }
-            const parsed = isUser ? { cleanContent: msg.content, steps: [] } : parseBotMessageTrace(msg.content);
+            const parsed = isUser
+              ? { cleanContent: msg.content, steps: [], harnessStatuses: [], diffPatches: [] }
+              : parseBotMessageTrace(msg.content);
             const mentions = msg.mentions && msg.mentions.length > 0 ? msg.mentions : extractMentions(msg.content);
             const senderLabel = isUser ? '我' : (botNameById.get(msg.sender_id) ?? msg.sender_name);
             const copyPayload = parsed.cleanContent || msg.content;
+            const hasRichBlocks =
+              parsed.harnessStatuses.length > 0 || parsed.diffPatches.length > 0;
+            const showBubble =
+              mentions.length > 0 || Boolean(parsed.cleanContent) || !hasRichBlocks;
 
             return (
               <article key={msg.id} className={`bots-message-row${isUser ? ' is-user' : ' is-agent'}`}>
@@ -253,16 +245,22 @@ export function BotThreadStream({
                   </div>
                 ) : null}
 
-                <div className={`bots-message-bubble${isUser ? ' is-user' : ' is-agent'}`}>
-                  {mentions.length > 0 ? (
-                    <div className="bots-message-mentions">
-                      {mentions.map((handle) => <span key={handle} className="bots-mention-tag">@{handle}</span>)}
-                    </div>
-                  ) : null}
-                  {parsed.cleanContent ? (
-                    <MarkdownText content={parsed.cleanContent} className="bots-markdown selectable" />
-                  ) : null}
-                </div>
+                {!isUser ? <BotHarnessStatusList blocks={parsed.harnessStatuses} keyPrefix={msg.id} /> : null}
+
+                {showBubble ? (
+                  <div className={`bots-message-bubble${isUser ? ' is-user' : ' is-agent'}`}>
+                    {mentions.length > 0 ? (
+                      <div className="bots-message-mentions">
+                        {mentions.map((handle) => <span key={handle} className="bots-mention-tag">@{handle}</span>)}
+                      </div>
+                    ) : null}
+                    {parsed.cleanContent ? (
+                      <MarkdownText content={parsed.cleanContent} className="bots-markdown selectable" />
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {!isUser ? <BotDiffPatchList blocks={parsed.diffPatches} keyPrefix={msg.id} /> : null}
 
                 <div className="bots-message-actions" role="toolbar" aria-label="消息快捷操作">
                   <button
@@ -299,6 +297,12 @@ export function BotThreadStream({
 
           {streamingDrafts.map((draft) => {
             const displayName = botNameById.get(draft.botId) ?? draft.botName;
+            const parsedDraft = draft.content ? parseBotMessageTrace(draft.content) : null;
+            const draftMarkdown = parsedDraft ? parsedDraft.cleanContent : '';
+            const hasDraftRich = Boolean(
+              parsedDraft &&
+                (parsedDraft.harnessStatuses.length > 0 || parsedDraft.diffPatches.length > 0),
+            );
             return (
               <article key={draft.key} className="bots-message-row is-agent">
                 <div className="bots-message-head">
@@ -337,17 +341,23 @@ export function BotThreadStream({
                   </div>
                 ) : null}
 
-                <div className="bots-message-bubble is-agent">
-                  {draft.content ? (
-                    <MarkdownText content={draft.content} isStreaming className="bots-markdown selectable" />
-                  ) : !draft.thinking && !draft.isThinking ? (
-                    <div className="chat-streaming-indicator" aria-label="正在生成回复">
-                      <span className="chat-streaming-dot" />
-                      <span className="chat-streaming-dot" />
-                      <span className="chat-streaming-dot" />
-                    </div>
-                  ) : null}
-                </div>
+                {parsedDraft ? <BotHarnessStatusList blocks={parsedDraft.harnessStatuses} keyPrefix={draft.key} /> : null}
+
+                {draftMarkdown || (!hasDraftRich && !draft.thinking && !draft.isThinking) ? (
+                  <div className="bots-message-bubble is-agent">
+                    {draftMarkdown ? (
+                      <MarkdownText content={draftMarkdown} isStreaming className="bots-markdown selectable" />
+                    ) : (
+                      <div className="chat-streaming-indicator" aria-label="正在生成回复">
+                        <span className="chat-streaming-dot" />
+                        <span className="chat-streaming-dot" />
+                        <span className="chat-streaming-dot" />
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+
+                {parsedDraft ? <BotDiffPatchList blocks={parsedDraft.diffPatches} keyPrefix={draft.key} /> : null}
               </article>
             );
           })}
