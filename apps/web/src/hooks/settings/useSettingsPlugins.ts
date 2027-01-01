@@ -4,8 +4,12 @@ import { listSpaceMembers } from '../../api/endpoints';
 import type { PluginSummary, SpaceId, SpaceRole } from '../../api/types';
 import {
   compareCorePluginOrder,
-  isRetainedCorePluginId,
 } from '../../plugins/corePlugins';
+import {
+  groupCorePluginsTwoLayer,
+  isKnownCorePluginId,
+  resolvePluginSelfEnabled,
+} from '../../plugins/pluginHierarchy';
 import {
   useAppActions,
   useAppWorkspace,
@@ -86,10 +90,15 @@ export function useSettingsPlugins(
   const corePlugins = useMemo(
     () =>
       items
-        .filter((item) => isRetainedCorePluginId(item.id))
+        .filter((item) => isKnownCorePluginId(item.id))
         .slice()
         .sort((a, b) => compareCorePluginOrder(a.id, b.id)),
     [items],
+  );
+
+  const pluginGroups = useMemo(
+    () => groupCorePluginsTwoLayer(corePlugins, effectiveScope),
+    [corePlugins, effectiveScope],
   );
 
   const canEdit =
@@ -99,8 +108,8 @@ export function useSettingsPlugins(
     async (plugin: PluginSummary) => {
       if (!canEdit) return;
       if (effectiveScope === 'space' && !plugin.org_enabled) return;
-      const nextEnabled =
-        effectiveScope === 'org' ? !plugin.org_enabled : !plugin.enabled;
+      const currentSelf = resolvePluginSelfEnabled(plugin, effectiveScope);
+      const nextEnabled = !currentSelf;
       setPluginAction({ status: 'updating', pluginId: plugin.id });
       try {
         await setPluginEnabled(
@@ -150,6 +159,7 @@ export function useSettingsPlugins(
     effectiveScope,
     effectiveSpaceId,
     corePlugins,
+    pluginGroups,
     canEdit,
     pluginAction,
     setScope,

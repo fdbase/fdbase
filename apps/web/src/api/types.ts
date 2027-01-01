@@ -5,22 +5,26 @@
    ========================================================================== */
 
 import type {
-  ApiTokenSummary, ApprovalSummary, AttentionDot, CalendarFreeSlot,
-  ConversationId, ConversationSummary, MemoryConflictBody, MemoryEntryView,
-  MessageId, MessageRole, MessageView, ModelRoleTarget,
-  PublicSharedDocument, ShareLinkSummary, SpaceId, TokenUsage,
+  ApiTokenSummary, AttentionDot, CalendarFreeSlot, ConversationId,
+  MemoryConflictBody, MemoryEntryView, MessageId, MessageRole, MessageView,
+  ModelRoleTarget, PublicSharedDocument, ShareLinkSummary, SpaceId, TokenUsage,
   ToolExecutionOutput,
 } from '@fdbase/api-client';
+import type { ApprovalSummary, ConversationSummary } from './adr0008Types';
+export type {
+  ApprovalSummary, ConversationKind, ConversationSummary,
+  ExecutorTargetDto, PluginListResponse, PluginSummary,
+} from './adr0008Types';
 
 export type {
   ApiTokenSummary, ApplyUpdateOutcome, ApplyUpdateRequest, ApplyUpdateResponse,
   ApprovalDecision, ApprovalId, ApprovalRiskLevel, ApprovalStatus,
-  ApprovalSummary, AttentionDot, AuditLogEntry, AuthResponse,
+  AttentionDot, AuditLogEntry, AuthResponse,
   AutoTitleRequest, BackupBlobEntry, BackupRestoreMode, BootstrapSetupTemplatesRequest,
   BootstrapSetupTemplatesResponse, BootstrappedPresetBot, CalendarConflict, CalendarEventId,
   CalendarEventOccurrence, CalendarEventStatus, CalendarEventSummary, CalendarEventTransparency,
   CalendarFreeSlot, CalendarId, CalendarSummary, ChatAttachmentInput,
-  ConversationId, ConversationSummary, CreateApiTokenRequest, CreateApprovalRequest,
+  ConversationId, CreateApiTokenRequest, CreateApprovalRequest,
   CreateCalendarEventRequest, CreateCalendarRequest, CreateConversationRequest, CreateDocumentRequest,
   CreateEncryptedBackupRequest, CreateEncryptedBackupResponse, CreateFolderRequest, CreateMcpServerRequest,
   CreateMemberRequest, CreateOidcProviderRequest, CreateProviderRequest, CreateShareLinkRequest,
@@ -39,8 +43,8 @@ export type {
   MemoryUpdateRequest, MemoryVersionView, MessageId, MessageRole,
   MessageStatus, MessageView, ModelRoleTarget, ModelUsageBreakdown,
   ModuleMeta, OidcCallbackRequest, OidcProviderSummary, OidcStartRequest,
-  OidcStartResponse, OrgId, OrgSummary, PluginListResponse,
-  PluginSummary, PresetBotPermissionBinding, PresetBotTemplate, PresetBotTriggerTemplate,
+  OidcStartResponse, OrgId, OrgSummary,
+  PresetBotPermissionBinding, PresetBotTemplate, PresetBotTriggerTemplate,
   Principal, ProviderId, ProviderKind, ProviderProbeMode,
   ProviderSummary, ProviderTestResponse, ProviderUsageBreakdown, PublicOidcProvider,
   PublicSharedDocument, RecordId, RegenerateMessageRequest, ReleaseArtifact,
@@ -287,31 +291,11 @@ export type SystemEvent =
       timestamp: string;
     };
 
-/* ==========================================================================
-   Knowledge Base & Files (v0.2.0)
-   ========================================================================== */
-
-/* ==========================================================================
-   Structured Multi-Dimensional Tables (v0.3.0 — split to tablesApiTypes.ts)
-   ========================================================================== */
-
-import type {
-  TableFieldView,
-  TableRecordView,
-} from '../hooks/tables/tablesApiTypes';
+/* Structured Multi-Dimensional Tables (v0.3.0 — split to tablesApiTypes.ts) */
+import type { TableFieldView, TableRecordView } from '../hooks/tables/tablesApiTypes';
 export * from '../hooks/tables/tablesApiTypes';
 
-/* ==========================================================================
-   Extensions: Agent Tool Registry & Unified Global Search (v0.4.0)
-   ========================================================================== */
-
-/* ==========================================================================
-   Core Plugins (v0.5.0)
-   ========================================================================== */
-
-/* ==========================================================================
-   Enterprise OIDC SSO, Sessions, Scoped API Tokens & Share Links (T15)
-   ========================================================================== */
+/* Enterprise OIDC SSO, Sessions, Scoped API Tokens & Share Links (T15) */
 
 export type ApiTokenScope = 'read' | 'write';
 

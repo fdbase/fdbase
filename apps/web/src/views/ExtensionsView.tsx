@@ -9,24 +9,8 @@ import {
   type ReactNode,
 } from 'react';
 import {
-  Check,
-  Copy,
-  Flame,
-  Globe,
-  KeyRound,
-  Laptop,
-  Layers,
-  Pencil,
-  Plug,
-  Plus,
-  Radio,
-  RefreshCw,
-  RotateCcw,
-  ShieldAlert,
-  ShieldCheck,
-  Sparkles,
-  Trash2,
-  X,
+  Check, Copy, Flame, Globe, KeyRound, Laptop, Layers, Pencil, Plug, Plus, Puzzle,
+  Radio, RefreshCw, RotateCcw, ShieldAlert, ShieldCheck, Sparkles, Trash2, X,
 } from 'lucide-react';
 import {
   createMcpServer,
@@ -54,16 +38,18 @@ import type {
 } from '../api/types';
 import { LocalHarnessSection } from '../components/extensions/LocalHarnessSection';
 import { UnifiedCatalogTab } from '../components/extensions/UnifiedCatalogTab';
+import { CorePluginsSection } from './settings/CorePluginsSection';
 import { guardFormImeEnter } from '../lib/ime';
 import { BaseSwitch, Select } from '../primitives';
-import { useAppWorkspace } from '../state/app-store';
+import { useAppSession, useAppWorkspace } from '../state/app-store';
+import './settings-view.css';
 import './extensions-view.css';
 
 /* ==========================================================================
    Shared Types & Helpers
    ========================================================================== */
 
-type ExtensionsTab = 'catalog' | 'local-harness' | 'mcp' | 'skills' | 'wire';
+type ExtensionsTab = 'core' | 'catalog' | 'local-harness' | 'mcp' | 'skills' | 'wire';
 
 type AsyncStatus =
   | { kind: 'idle' }
@@ -1857,6 +1843,7 @@ const EXT_NAV_ITEMS: Array<{
   icon: typeof Plug;
   desktopOnly?: boolean;
 }> = [
+  { id: 'core', label: '核心插件', icon: Puzzle },
   { id: 'catalog', label: '统一插件目录', icon: Layers },
   {
     id: 'local-harness',
@@ -1874,7 +1861,9 @@ export interface ExtensionsViewProps {
 }
 
 export function ExtensionsView({ onOpenApprovals }: ExtensionsViewProps) {
-  const [activeTab, setActiveTab] = useState<ExtensionsTab>('catalog');
+  const { user } = useAppSession();
+  const isAdmin = user?.role === 'owner' || user?.role === 'admin';
+  const [activeTab, setActiveTab] = useState<ExtensionsTab>('core');
   const [reviewingManifest, setReviewingManifest] =
     useState<ManifestV2ReviewSpec | null>(null);
   const [approvedManifestIds, setApprovedManifestIds] = useState<
@@ -1926,6 +1915,12 @@ export function ExtensionsView({ onOpenApprovals }: ExtensionsViewProps) {
 
       <div className="ext-content">
         <div className="ext-inner">
+          {activeTab === 'core' ? (
+            <CorePluginsSection
+              isAdmin={isAdmin}
+              currentUserId={user?.id ?? null}
+            />
+          ) : null}
           {activeTab === 'catalog' ? (
             <UnifiedCatalogTab onOpenApprovals={onOpenApprovals} />
           ) : null}

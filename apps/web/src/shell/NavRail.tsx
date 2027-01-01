@@ -2,7 +2,6 @@ import { useMemo, useState, type ReactNode } from 'react';
 import {
   Blocks,
   BookOpen,
-  Bot,
   Brain,
   CalendarDays,
   Check,
@@ -15,7 +14,6 @@ import {
   Settings,
   Sun,
   Table2,
-  Workflow,
 } from 'lucide-react';
 import type {
   OrgSummary,
@@ -63,7 +61,6 @@ type NavPopoverKind = 'none' | 'more' | 'user';
 const SECONDARY_SECTIONS = new Set<NavSection>([
   'calendar',
   'meetings',
-  'workflows',
   'extensions',
 ]);
 
@@ -111,6 +108,7 @@ export function NavRail({
   const roleLabel = user ? ROLE_LABELS[user.role] : '';
   const isEnabled = (pluginId: string): boolean =>
     enabledPlugins?.[pluginId] ?? true;
+  const agentHubEnabled = isEnabled('core.agent') || isEnabled('core.chat');
 
   const secondaryItems = useMemo<SecondaryNavItem[]>(() => {
     const items: SecondaryNavItem[] = [];
@@ -128,13 +126,6 @@ export function NavRail({
         icon: <Mic size={15} strokeWidth={1.75} />,
       });
     }
-    if (isEnabled('core.workflows')) {
-      items.push({
-        section: 'workflows',
-        label: '工作流引擎',
-        icon: <Workflow size={15} strokeWidth={1.75} />,
-      });
-    }
     items.push({
       section: 'extensions',
       label: '扩展中心',
@@ -143,20 +134,24 @@ export function NavRail({
     return items;
   }, [enabledPlugins]); // eslint-disable-line react-hooks/exhaustive-deps -- isEnabled reads enabledPlugins directly
 
+  const isAgentHubActive =
+    activeSection === 'chat' ||
+    activeSection === 'bots' ||
+    activeSection === 'workflows';
   const isMoreActive =
     SECONDARY_SECTIONS.has(activeSection) || openPopover === 'more';
 
   return (
     <nav className="nav-rail" aria-label="主导航">
       <div className="nav-rail-group">
-        {isEnabled('core.chat') ? (
-          <ActionTooltip label="对话工作台">
+        {agentHubEnabled ? (
+          <ActionTooltip label="AI 中枢">
             <button
               type="button"
-              className={`nav-rail-btn${activeSection === 'chat' ? ' is-active' : ''}`}
+              className={`nav-rail-btn${isAgentHubActive ? ' is-active' : ''}`}
               onClick={() => onSelectSection('chat')}
-              aria-label="对话工作台"
-              aria-current={activeSection === 'chat' ? 'page' : undefined}
+              aria-label="AI 中枢"
+              aria-current={isAgentHubActive ? 'page' : undefined}
             >
               <MessageSquare size={19} strokeWidth={1.75} />
               {chatDot ? (
@@ -164,20 +159,6 @@ export function NavRail({
                   <span className={`notification-dot ${chatDot}`} />
                 </span>
               ) : null}
-            </button>
-          </ActionTooltip>
-        ) : null}
-
-        {isEnabled('core.bots') ? (
-          <ActionTooltip label="多 Bot 协作">
-            <button
-              type="button"
-              className={`nav-rail-btn${activeSection === 'bots' ? ' is-active' : ''}`}
-              onClick={() => onSelectSection('bots')}
-              aria-label="多 Bot 协作"
-              aria-current={activeSection === 'bots' ? 'page' : undefined}
-            >
-              <Bot size={19} strokeWidth={1.75} />
             </button>
           </ActionTooltip>
         ) : null}

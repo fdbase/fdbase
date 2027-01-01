@@ -1,0 +1,229 @@
+/* ==========================================================================
+   ADR-0008 §5 Single Consolidated Executor Chip in Composer Footer
+   Strictly theme.css tokens (90/9/1); floating popover uses 1px --outline.
+   ========================================================================== */
+
+.exec-chip-trigger {
+  height: 28px;
+  max-width: 280px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+  transition: background-color var(--hover), color var(--hover), transform var(--press);
+}
+
+.exec-chip-trigger:hover:not(:disabled),
+.exec-chip-trigger.is-open {
+  background-color: var(--field-strong);
+}
+
+.exec-chip-trigger:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.exec-chip-trigger:disabled {
+  opacity: 0.4;
+}
+
+.exec-chip-icon {
+  color: var(--secondary);
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.exec-chip-label {
+  color: var(--text);
+  min-width: 0;
+}
+
+.exec-chip-meta {
+  color: var(--tertiary);
+  font-weight: 400;
+  min-width: 0;
+}
+
+.exec-chip-popover {
+  width: 312px;
+  max-height: min(460px, var(--available-height, 460px));
+  overflow-y: auto;
+  padding: var(--space-8);
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--outline);
+  background-color: var(--panel);
+  box-shadow: var(--shadow-popover);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  z-index: 70;
+  transform-origin: var(--transform-origin);
+  transition: opacity var(--morph), transform var(--morph);
+}
+
+.exec-chip-popover[data-starting-style],
+.exec-chip-popover[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
+.exec-chip-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.exec-chip-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: 0 var(--space-6);
+  font-size: var(--badge-text);
+  font-weight: 500;
+  color: var(--tertiary);
+}
+
+.exec-chip-search {
+  width: 100%;
+  height: 30px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+}
+
+.exec-chip-search::placeholder {
+  color: var(--tertiary);
+}
+
+.exec-chip-model-scroll {
+  max-height: 176px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.exec-chip-model-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.exec-chip-group-label {
+  padding: var(--space-2) var(--space-8);
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+}
+
+.exec-chip-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.exec-chip-option {
+  width: 100%;
+  min-height: 30px;
+  padding: var(--space-4) var(--space-8);
+  border-radius: var(--radius-s);
+  color: var(--text);
+  font-size: var(--text-caption);
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  text-align: left;
+  transition: background-color var(--hover);
+}
+
+.exec-chip-option:hover {
+  background-color: var(--field);
+}
+
+.exec-chip-option.is-selected {
+  background-color: var(--field-strong);
+  font-weight: 500;
+}
+
+.exec-chip-option-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.exec-chip-empty {
+  padding: var(--space-10);
+  text-align: center;
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.exec-chip-segmented {
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+}
+
+.exec-chip-seg-btn {
+  flex: 1;
+  height: 26px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-pill);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--secondary);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.exec-chip-seg-btn:hover {
+  color: var(--text);
+}
+
+.exec-chip-seg-btn.is-active {
+  background-color: var(--background);
+  color: var(--text);
+}
+
+.exec-chip-advanced {
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.exec-chip-advanced-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-4) var(--space-6);
+  border-radius: var(--radius-xs);
+  color: var(--tertiary);
+  font-size: var(--badge-text);
+  font-weight: 500;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.exec-chip-advanced-toggle:hover {
+  background-color: var(--field);
+  color: var(--secondary);
+}
+
+.exec-chip-advanced-body {
+  padding: var(--space-6) var(--space-8);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  font-size: var(--badge-text);
+  color: var(--secondary);
+}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import {
   Check,
   Folder,
@@ -10,8 +10,8 @@ import {
   Plus,
   Search,
   Trash2,
-  X,
 } from 'lucide-react';
+import { normalizeAgentDot } from '../api/agentHub';
 import type {
   AttentionDot,
   ConversationId,
@@ -21,13 +21,10 @@ import type {
   UpdateCheckResponse,
 } from '../api/types';
 import { SPACE_SWATCH_VARS, useSplitCard } from '../hooks/useSplitCard';
-import { guardFormImeEnter } from '../lib/ime';
-import { Dialog, Popover, Select } from '../primitives';
-import {
-  formatApprovalCopy,
-  stripMarkdownPreview,
-} from '../views/chat/approvalCopy';
+import { Popover } from '../primitives';
+import { stripMarkdownPreview } from '../views/chat/approvalCopy';
 import { DotMatrixAvatar } from './DotMatrixAvatar';
+import { SplitCardDialogs } from './SplitCardDialogs';
 import { UpdateNeededCard } from './UpdateNeededCard';
 import './split-card.css';
 
@@ -61,13 +58,18 @@ function resolveRowDot(
   conv: ConversationSummary,
   attentionDot?: AttentionDot,
 ): RowDotKind | null {
-  if (conv.pending_approval_count > 0 || attentionDot === 'pending_approval') {
+  const serverDot = normalizeAgentDot(conv.attention_dot);
+  if (
+    serverDot === 'needs_you' ||
+    conv.pending_approval_count > 0 ||
+    attentionDot === 'pending_approval'
+  ) {
     return 'needs-you';
   }
-  if (attentionDot === 'failed') {
+  if (serverDot === 'failed' || attentionDot === 'failed') {
     return 'failed';
   }
-  if (attentionDot === 'unread') {
+  if (serverDot === 'unread' || attentionDot === 'unread') {
     return 'unread';
   }
   return null;
@@ -79,6 +81,7 @@ export interface SplitCardProps {
   isLocalWorkspace?: boolean;
   spaces?: SpaceSummary[];
   conversations?: ConversationSummary[];
+  hiddenConversationIds?: ReadonlySet<ConversationId>;
   attentionDots?: Record<string, AttentionDot>;
   selectedConversationId?: ConversationId | null;
   onSelectConversation?: (id: ConversationId) => void;
@@ -98,6 +101,10 @@ export interface SplitCardProps {
   onFilterSpaceIdChange?: (spaceId: SpaceId | null) => void;
   /** Incrementing trigger to open & focus Roster search (e.g. from OS focus-search command). */
   searchFocusTrigger?: number;
+  /** ADR-0008 unified AI Hub pinned sections rendered above the regular conversations list. */
+  agentHubTop?: ReactNode;
+  /** ADR-0008 unified AI Hub child-plugin sub-mode buttons rendered at sidebar footer. */
+  agentHubFooter?: ReactNode;
   mainContent: ReactNode;
 }
 
@@ -107,6 +114,7 @@ export function SplitCard({
   isLocalWorkspace = false,
   spaces = [],
   conversations = [],
+  hiddenConversationIds,
   attentionDots,
   selectedConversationId = null,
   onSelectConversation,
@@ -123,8 +131,17 @@ export function SplitCard({
   filterSpaceId: controlledFilterSpaceId,
   onFilterSpaceIdChange,
   searchFocusTrigger = 0,
+  agentHubTop,
+  agentHubFooter,
   mainContent,
 }: SplitCardProps) {
+  const regularConversations = useMemo(
+    () =>
+      hiddenConversationIds && hiddenConversationIds.size > 0
+        ? conversations.filter((c) => !hiddenConversationIds.has(c.id))
+        : conversations,
+    [conversations, hiddenConversationIds],
+  );
   const {
     rosterWidth,
     isResizing,
@@ -158,7 +175,7 @@ export function SplitCard({
     handleDeleteConfirm,
   } = useSplitCard({
     spaces,
-    conversations,
+    conversations: regularConversations,
     onConversationCreated,
     onConversationUpdated,
     onConversationDeleted,
@@ -188,16 +205,7 @@ export function SplitCard({
     }
   };
 
-  const handleDialogInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (isImeComposing(event) && (event.key === 'Enter' || event.key === 'Escape')) {
-      event.stopPropagation();
-    }
-  };
-
   const renderRoster = showRoster && !rosterCollapsed;
-  const createDialog = dialog.kind === 'create' ? dialog : null;
-  const renameDialog = dialog.kind === 'rename' ? dialog : null;
-  const deleteDialog = dialog.kind === 'delete' ? dialog : null;
 
   return (
     <div className={`split-card${isResizing ? ' col-resizing' : ''}`}>
@@ -206,7 +214,7 @@ export function SplitCard({
           <aside
             className="roster-column"
             style={{ width: `${rosterWidth}px` }}
-            aria-label="对话列表"
+            aria-label="AI 中枢导航"
           >
             <div className="roster-header">
               <div className="roster-title-row">
@@ -216,7 +224,7 @@ export function SplitCard({
                   className="roster-title-icon"
                   aria-hidden="true"
                 />
-                <h1 className="roster-title">对话</h1>
+                <h1 className="roster-title">AI 中枢</h1>
               </div>
               <div className="roster-actions">
                 <Popover.Root
@@ -356,6 +364,8 @@ export function SplitCard({
             ) : null}
 
             <div className="roster-scroll">
+              {agentHubTop}
+
               {updateCheck?.update_available &&
               !updateDismissed &&
               onOpenWhatsNew ? (
@@ -370,8 +380,8 @@ export function SplitCard({
 
               {groupedSpaces.length === 0 ? (
                 <div className="roster-empty">
-                  {conversations.length === 0
-                    ? '暂无对话，点击右上角 + 创建'
+                  {regularConversations.length === 0
+                    ? '暂无普通对话，点击右上角 + 新建'
                     : '没有匹配的对话'}
                 </div>
               ) : (
@@ -403,12 +413,6 @@ export function SplitCard({
                       const timeLabel = formatRosterTime(
                         conv.last_message_at ?? conv.updated_at,
                       );
-                      const hasPending = conv.pending_approval_count > 0;
-                      const pendingLabel = conv.pending_approval_title
-                        ? formatApprovalCopy({
-                            title: conv.pending_approval_title,
-                          }).title
-                        : `${conv.pending_approval_count} 项操作等待审批`;
                       const rowDot = resolveRowDot(
                         conv,
                         attentionDots?.[conv.id],
@@ -445,17 +449,11 @@ export function SplitCard({
                                 ) : null}
                               </span>
 
-                              {hasPending ? (
-                                <span className="roster-attention-text">
-                                  待审批：{pendingLabel}
-                                </span>
-                              ) : (
-                                <span className="roster-item-summary">
-                                  {stripMarkdownPreview(
-                                    conv.last_message_preview,
-                                  ) || '等待输入消息…'}
-                                </span>
-                              )}
+                              <span className="roster-item-summary">
+                                {stripMarkdownPreview(
+                                  conv.last_message_preview,
+                                ) || '等待输入消息…'}
+                              </span>
                             </span>
 
                             {rowDot ? (
@@ -517,6 +515,7 @@ export function SplitCard({
                 ))
               )}
             </div>
+            {agentHubFooter}
           </aside>
 
           <div
@@ -531,248 +530,17 @@ export function SplitCard({
 
       <main className="main-canvas-column">{mainContent}</main>
 
-      {/* New Conversation Dialog */}
-      <Dialog.Root open={Boolean(createDialog)} onOpenChange={setNewOpen}>
-        <Dialog.Portal>
-          <Dialog.Backdrop className="roster-dialog-backdrop" />
-          <Dialog.Popup className="roster-dialog-popup">
-            <div className="roster-dialog-header">
-              <Dialog.Title className="roster-dialog-title">
-                新建对话
-              </Dialog.Title>
-              <Dialog.Close className="roster-dialog-close" aria-label="关闭">
-                <X size={16} strokeWidth={1.75} />
-              </Dialog.Close>
-            </div>
-
-            <form
-              onSubmit={(e) => void handleCreateConversation(e)}
-              onKeyDown={guardFormImeEnter}
-            >
-              <div className="roster-dialog-body">
-                {createDialog?.error ? (
-                  <div className="roster-dialog-error" role="alert">
-                    {createDialog.error}
-                  </div>
-                ) : null}
-
-                <div className="roster-dialog-field">
-                  <label
-                    htmlFor="new-conv-space"
-                    className="roster-dialog-label"
-                  >
-                    所属空间
-                  </label>
-                  <Select
-                    id="new-conv-space"
-                    ariaLabel="所属空间"
-                    value={createDialog?.spaceId ?? ''}
-                    onChange={(nextSpaceId) =>
-                      updateCreateField('spaceId', nextSpaceId)
-                    }
-                    options={spaces.map((space) => ({
-                      value: space.id,
-                      label: space.name,
-                    }))}
-                    placeholder="选择空间"
-                    disabled={
-                      createDialog?.phase === 'submitting' ||
-                      spaces.length === 0
-                    }
-                    required
-                  />
-                </div>
-
-                <div className="roster-dialog-field">
-                  <label
-                    htmlFor="new-conv-title"
-                    className="roster-dialog-label"
-                  >
-                    对话标题
-                  </label>
-                  <input
-                    id="new-conv-title"
-                    type="text"
-                    className="roster-dialog-input"
-                    value={createDialog?.title ?? ''}
-                    onChange={(e) => updateCreateField('title', e.target.value)}
-                    onKeyDown={handleDialogInputKeyDown}
-                    placeholder="例如：生产发布预检、需求拆解（可选）"
-                    disabled={createDialog?.phase === 'submitting'}
-                    autoFocus
-                  />
-                </div>
-
-                <div className="roster-dialog-field">
-                  <label
-                    htmlFor="new-conv-agent"
-                    className="roster-dialog-label"
-                  >
-                    助手名称（可选）
-                  </label>
-                  <input
-                    id="new-conv-agent"
-                    type="text"
-                    className="roster-dialog-input"
-                    value={createDialog?.agentName ?? ''}
-                    onChange={(e) =>
-                      updateCreateField('agentName', e.target.value)
-                    }
-                    onKeyDown={handleDialogInputKeyDown}
-                    placeholder="默认：FDBase 助手"
-                    disabled={createDialog?.phase === 'submitting'}
-                  />
-                </div>
-              </div>
-
-              <div className="roster-dialog-footer">
-                <Dialog.Close
-                  className="roster-dialog-btn"
-                  disabled={createDialog?.phase === 'submitting'}
-                >
-                  取消
-                </Dialog.Close>
-                <button
-                  type="submit"
-                  className="roster-dialog-btn is-primary"
-                  disabled={
-                    createDialog?.phase === 'submitting' ||
-                    !createDialog?.spaceId
-                  }
-                >
-                  {createDialog?.phase === 'submitting'
-                    ? '创建中…'
-                    : '创建并进入'}
-                </button>
-              </div>
-            </form>
-          </Dialog.Popup>
-        </Dialog.Portal>
-      </Dialog.Root>
-
-      {/* Rename Conversation Dialog */}
-      <Dialog.Root
-        open={Boolean(renameDialog)}
-        onOpenChange={(open) => {
-          if (!open) closeDialog();
-        }}
-      >
-        <Dialog.Portal>
-          <Dialog.Backdrop className="roster-dialog-backdrop" />
-          <Dialog.Popup className="roster-dialog-popup">
-            <div className="roster-dialog-header">
-              <Dialog.Title className="roster-dialog-title">
-                重命名对话
-              </Dialog.Title>
-              <Dialog.Close className="roster-dialog-close" aria-label="关闭">
-                <X size={16} strokeWidth={1.75} />
-              </Dialog.Close>
-            </div>
-
-            <form
-              onSubmit={(e) => void handleRenameSubmit(e)}
-              onKeyDown={guardFormImeEnter}
-            >
-              <div className="roster-dialog-body">
-                {renameDialog?.error ? (
-                  <div className="roster-dialog-error" role="alert">
-                    {renameDialog.error}
-                  </div>
-                ) : null}
-
-                <div className="roster-dialog-field">
-                  <label
-                    htmlFor="rename-conv-title"
-                    className="roster-dialog-label"
-                  >
-                    新标题
-                  </label>
-                  <input
-                    id="rename-conv-title"
-                    type="text"
-                    className="roster-dialog-input"
-                    value={renameDialog?.title ?? ''}
-                    onChange={(e) => updateRenameTitle(e.target.value)}
-                    onKeyDown={handleDialogInputKeyDown}
-                    disabled={renameDialog?.phase === 'submitting'}
-                    autoFocus
-                    required
-                  />
-                </div>
-              </div>
-
-              <div className="roster-dialog-footer">
-                <Dialog.Close
-                  className="roster-dialog-btn"
-                  disabled={renameDialog?.phase === 'submitting'}
-                >
-                  取消
-                </Dialog.Close>
-                <button
-                  type="submit"
-                  className="roster-dialog-btn is-primary"
-                  disabled={
-                    renameDialog?.phase === 'submitting' ||
-                    !renameDialog?.title.trim()
-                  }
-                >
-                  {renameDialog?.phase === 'submitting' ? '保存中…' : '保存'}
-                </button>
-              </div>
-            </form>
-          </Dialog.Popup>
-        </Dialog.Portal>
-      </Dialog.Root>
-
-      {/* Delete Conversation Confirm Dialog */}
-      <Dialog.Root
-        open={Boolean(deleteDialog)}
-        onOpenChange={(open) => {
-          if (!open) closeDialog();
-        }}
-      >
-        <Dialog.Portal>
-          <Dialog.Backdrop className="roster-dialog-backdrop" />
-          <Dialog.Popup className="roster-dialog-popup is-compact">
-            <div className="roster-dialog-header">
-              <Dialog.Title className="roster-dialog-title">
-                删除对话
-              </Dialog.Title>
-              <Dialog.Close className="roster-dialog-close" aria-label="关闭">
-                <X size={16} strokeWidth={1.75} />
-              </Dialog.Close>
-            </div>
-
-            <div className="roster-dialog-body">
-              {deleteDialog?.error ? (
-                <div className="roster-dialog-error" role="alert">
-                  {deleteDialog.error}
-                </div>
-              ) : null}
-              <Dialog.Description className="roster-dialog-desc">
-                确定删除对话「{deleteDialog?.target.title || '未命名对话'}」吗？该会话的历史消息将一并移除且无法恢复。
-              </Dialog.Description>
-            </div>
-
-            <div className="roster-dialog-footer">
-              <Dialog.Close
-                className="roster-dialog-btn"
-                disabled={deleteDialog?.phase === 'submitting'}
-              >
-                取消
-              </Dialog.Close>
-              <button
-                type="button"
-                className="roster-dialog-btn is-danger"
-                onClick={() => void handleDeleteConfirm()}
-                disabled={deleteDialog?.phase === 'submitting'}
-              >
-                {deleteDialog?.phase === 'submitting' ? '删除中…' : '确认删除'}
-              </button>
-            </div>
-          </Dialog.Popup>
-        </Dialog.Portal>
-      </Dialog.Root>
+      <SplitCardDialogs
+        dialog={dialog}
+        spaces={spaces}
+        setNewOpen={setNewOpen}
+        closeDialog={closeDialog}
+        updateCreateField={updateCreateField}
+        updateRenameTitle={updateRenameTitle}
+        handleCreateConversation={handleCreateConversation}
+        handleRenameSubmit={handleRenameSubmit}
+        handleDeleteConfirm={handleDeleteConfirm}
+      />
     </div>
   );
 }

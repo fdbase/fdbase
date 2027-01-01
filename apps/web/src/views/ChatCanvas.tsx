@@ -17,6 +17,7 @@ import { ChatDropzoneOverlay } from './chat/SelectionReferenceChip';
 import type { LocalRunPermissionItem } from './chat-local-harness';
 import { useChatAttachments } from './chat/useChatAttachments';
 import { useChatSessionController } from './chat/useChatSessionController';
+import { useExecutorHotSwitch } from './chat/useExecutorHotSwitch';
 import {
   buildLocalContextAttachment, combineComposerContextBlocks, formatClipboardChipsContext,
   formatSelectionQuotesPrefix, useComposerExtrasState, type ComposerSyntheticChangeEvent,
@@ -47,16 +48,14 @@ export function LiveChatCanvas({
   const pendingSteerRef = useRef(false);
   const pendingSteerContextRef = useRef('');
   const [submitPhase, setSubmitPhase] = useState<'idle' | 'submitting'>('idle');
+  const [stoppedPrompt, setStoppedPrompt] = useState<string | null>(null);
 
   const chat = useChatCanvas(conversation, {
     onLocalSlashCommand: (action) => {
       if (action === 'new') onCreateConversation?.();
       else if (action === 'compact') session.triggerLocalCompaction(chat.messages);
       else if (action === 'clear') {
-        chat.clearLocalView();
-        attachmentsCtrl.clearAttachments();
-        extras.clearAllExtras();
-        session.clearLocalTurnsForConversation();
+        chat.clearLocalView(); attachmentsCtrl.clearAttachments(); extras.clearAllExtras(); session.clearLocalTurnsForConversation();
       } else if (action === 'search') session.openSessionSearch();
     },
     onMessageSent: (text) => session.maybeAutoTitleConversation(text),
@@ -73,10 +72,13 @@ export function LiveChatCanvas({
     onOpenDocument, onOpenTable, onNavigateSection, onNavigateFdbUri,
   });
 
-  useEffect(() => {
-    pendingSteerRef.current = false;
-    pendingSteerContextRef.current = '';
-  }, [conversation?.id]);
+  const executorSwitch = useExecutorHotSwitch({
+    conversation, onModelSelectChange: chat.handleModelSelectChange,
+    onSelectEngine: session.setSelectedEngine, onSelectCwd: session.setSelectedCwd,
+    onReasoningEffortChange: chat.setReasoningEffort, onPermissionModeChange: extras.setPermissionMode,
+  });
+
+  useEffect(() => { pendingSteerRef.current = false; pendingSteerContextRef.current = ''; setStoppedPrompt(null); }, [conversation?.id]);
 
   const handleQueueMessage = useCallback(() => {
     const extraBlocks = combineComposerContextBlocks(
@@ -95,6 +97,7 @@ export function LiveChatCanvas({
 
   const handleSubmitMessage = useCallback(async () => {
     if (submittingRef.current) return;
+    setStoppedPrompt(null);
     const savedClipboard = extras.clipboardChips;
     const savedQuotes = extras.selectionQuotes;
     const steerExtra = pendingSteerContextRef.current;
@@ -188,15 +191,17 @@ export function LiveChatCanvas({
     }
   };
 
-  const handleEditAndResend = useCallback(
-    (msgId: MessageId, content: string) => void chat.editAndResendMessage(msgId, content), [chat],
-  );
-  const handleRegenerate = useCallback(
-    (msgId: MessageId) => void chat.regenerateAssistantMessage(msgId), [chat],
-  );
-  const handleDecideApproval = useCallback(
-    (id: ApprovalId, decision: 'approve' | 'reject') => void chat.handleDecideInline(id, decision), [chat],
-  );
+  const handleEditAndResend = useCallback((msgId: MessageId, content: string) => void chat.editAndResendMessage(msgId, content), [chat]);
+  const handleRewindMessage = useCallback((msgId: MessageId) => void chat.rewindToMessage(msgId), [chat]);
+  const handleRegenerate = useCallback((msgId: MessageId) => void chat.regenerateAssistantMessage(msgId), [chat]);
+  const handleStopWithRecall = useCallback(() => {
+    const lastUser = [...chat.messages].reverse().find((m) => m.role === 'user' && m.content.trim());
+    const lastLocal = session.conversationLocalTurns[session.conversationLocalTurns.length - 1];
+    const recallText = session.isLocalEngineSelected ? (lastLocal?.prompt ?? lastUser?.content ?? '') : (lastUser?.content ?? '');
+    if (recallText.trim()) setStoppedPrompt(recallText);
+    void (session.isLocalEngineSelected ? session.handleStopLocalRun() : chat.handleStopStream());
+  }, [chat, session]);
+  const handleDecideApproval = useCallback((id: ApprovalId, decision: 'approve' | 'reject') => void chat.handleDecideInline(id, decision), [chat]);
   const handleRespondLocalPermission = useCallback(
     (runId: string, perm: LocalRunPermissionItem, decision: 'allow_once' | 'deny') =>
       void session.handleRespondLocalPermission(runId, perm, decision), [session],
@@ -245,45 +250,24 @@ export function LiveChatCanvas({
 
       <div className="chat-main-column">
         <ChatMessageList
-          streamContainerRef={chat.streamContainerRef}
-          conversation={conversation}
-          messages={chat.messages}
-          loadingMessages={chat.loadingMessages}
-          loadError={chat.loadError}
-          hasMoreHistory={chat.hasMoreHistory}
-          loadingOlderHistory={chat.loadingOlderHistory}
-          olderHistoryError={chat.olderHistoryError}
-          compactionDividers={session.compactionDividers}
-          localTurns={session.conversationLocalTurns}
-          unattachedApprovals={chat.unattachedApprovals}
-          messageById={chat.messageById}
-          approvalById={chat.approvalById}
-          streamedToolTraces={chat.streamedToolTraces}
-          streamedThinking={chat.streamedThinking}
-          decidingId={chat.decidingId}
-          decideErrors={chat.decideErrors}
-          diffDecisions={session.diffDecisions}
-          isAnyStreaming={isAnyStreaming}
-          showScrollBottom={chat.showScrollBottom}
-          onStreamScroll={chat.handleStreamScroll}
-          onScrollToBottom={handleScrollToBottomSmooth}
-          onRetryLoad={handleRetryLoad}
-          onLoadOlderHistory={handleLoadOlderHistory}
-          onPickStarter={session.fillComposerDraft}
-          onQuote={chat.handleQuoteMessage}
-          onQuoteSelection={extras.addSelectionQuote}
-          onEditAndResend={handleEditAndResend}
-          onRegenerate={handleRegenerate}
-          onDecideApproval={handleDecideApproval}
-          onRespondLocalPermission={handleRespondLocalPermission}
-          onJumpToApprovals={onJumpToApprovals}
-          onArtifactAction={session.handleArtifactAction}
-          onOpenFdbUri={session.handleOpenFdbUri}
-          onOpenCitation={session.handleOpenCitation}
-          onOpenSplitPane={session.setSplitPaneArtifact}
-          onNavigateFdbUri={onNavigateFdbUri}
-          onOpenDocument={onOpenDocument}
-          onNavigateSection={onNavigateSection}
+          streamContainerRef={chat.streamContainerRef} conversation={conversation} messages={chat.messages}
+          loadingMessages={chat.loadingMessages} loadError={chat.loadError} hasMoreHistory={chat.hasMoreHistory}
+          loadingOlderHistory={chat.loadingOlderHistory} olderHistoryError={chat.olderHistoryError}
+          compactionDividers={session.compactionDividers} localTurns={session.conversationLocalTurns}
+          unattachedApprovals={chat.unattachedApprovals} messageById={chat.messageById} approvalById={chat.approvalById}
+          streamedToolTraces={chat.streamedToolTraces} streamedThinking={chat.streamedThinking}
+          decidingId={chat.decidingId} decideErrors={chat.decideErrors} diffDecisions={session.diffDecisions}
+          isAnyStreaming={isAnyStreaming} showScrollBottom={chat.showScrollBottom}
+          onStreamScroll={chat.handleStreamScroll} onScrollToBottom={handleScrollToBottomSmooth}
+          onRetryLoad={handleRetryLoad} onLoadOlderHistory={handleLoadOlderHistory}
+          onPickStarter={session.fillComposerDraft} onQuote={chat.handleQuoteMessage}
+          onQuoteSelection={extras.addSelectionQuote} onEditAndResend={handleEditAndResend}
+          onRewind={handleRewindMessage} onRegenerate={handleRegenerate}
+          onDecideApproval={handleDecideApproval} onRespondLocalPermission={handleRespondLocalPermission}
+          onJumpToApprovals={onJumpToApprovals} onArtifactAction={session.handleArtifactAction}
+          onOpenFdbUri={session.handleOpenFdbUri} onOpenCitation={session.handleOpenCitation}
+          onOpenSplitPane={session.setSplitPaneArtifact} onNavigateFdbUri={onNavigateFdbUri}
+          onOpenDocument={onOpenDocument} onNavigateSection={onNavigateSection}
         />
 
         <ChatComposerPanel
@@ -299,11 +283,8 @@ export function LiveChatCanvas({
           selectedEngine={session.selectedEngine}
           desktop={session.desktop}
           localHarnesses={session.localHarnesses}
-          engineOptions={session.engineOptions}
-          onSelectEngine={session.setSelectedEngine}
           trustedFolders={session.trustedFolders}
           selectedCwd={session.selectedCwd}
-          onSelectCwd={session.setSelectedCwd}
           onPickCwd={() => void session.handlePickCwd()}
           composerMenu={session.composerMenu}
           onComposerMenuChange={session.setComposerMenu}
@@ -314,6 +295,12 @@ export function LiveChatCanvas({
           reasoningEffort={chat.reasoningEffort}
           supportedEffortLevels={chat.supportedEffortLevels}
           onReasoningEffortChange={chat.setReasoningEffort}
+          switchingExecutor={executorSwitch.switchingExecutor}
+          executorNotice={executorSwitch.executorNotice}
+          onClearExecutorNotice={executorSwitch.clearExecutorNotice}
+          onSwitchExecutor={(payload) => void executorSwitch.handleSwitchExecutor(payload)}
+          recalledInterruptedPrompt={stoppedPrompt}
+          onConsumeInterruptedPrompt={() => setStoppedPrompt(null)}
           usedTokens={chat.usedTokens}
           contextWindow={chat.contextWindow}
           queuedMessages={chat.queuedMessages}
@@ -373,7 +360,7 @@ export function LiveChatCanvas({
           onKeyDown={handleTextareaKeyDown}
           onSubmit={() => void handleSubmitMessage()}
           onQueueSubmit={handleQueueMessage}
-          onStop={() => void (session.isLocalEngineSelected ? session.handleStopLocalRun() : chat.handleStopStream())}
+          onStop={handleStopWithRecall}
         />
       </div>
 
