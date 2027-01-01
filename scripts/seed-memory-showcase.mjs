@@ -724,6 +724,16 @@ async function resolveOrCreateShowcaseSpace(client, requestedSpaceId, defaultSpa
 }
 
 async function ensurePluginEnabled(client, spaceId, pluginId, { optional = false } = {}) {
+  // Enable at org level first (default_enabled=false plugins require org_enabled=true before space override takes effect)
+  await client.patch(
+    '/api/v1/plugins',
+    {
+      plugin_id: pluginId,
+      enabled: true,
+      space_id: null,
+    },
+    { allowStatus: optional ? [400, 403, 404] : [403] },
+  );
   const res = await client.patch(
     '/api/v1/plugins',
     {

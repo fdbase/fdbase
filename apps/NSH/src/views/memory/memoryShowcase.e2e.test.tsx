@@ -22,13 +22,15 @@ import {
 import { BUILTIN_STRATEGY_PRESETS } from "./memoryGovernance";
 
 const ENV_SHOT_DIR = (process.env.SHOWCASE_SHOT_DIR ?? "").trim().replace(/\/+$/, "");
-let screenshotSupported: boolean | null = ENV_SHOT_DIR ? null : false;
+const FALLBACK_SHOT_DIR = "build/memory-showcase-screenshots";
+let screenshotSupported: boolean | null = null;
 
 async function captureShot(app: App, filename: string): Promise<void> {
-  if (!ENV_SHOT_DIR || screenshotSupported === false) return;
+  if (screenshotSupported === false) return;
+  const dir = ENV_SHOT_DIR || FALLBACK_SHOT_DIR;
   await app.wait(150);
   try {
-    const bytes = await app.screenshot(`${ENV_SHOT_DIR}/${filename}`);
+    const bytes = await app.screenshot(`${dir}/${filename}`);
     screenshotSupported = true;
     expect(bytes.length).toBeGreaterThan(0);
   } catch (err) {
