@@ -3,16 +3,16 @@ import type {
   UnifiedExtensionEntry,
 } from '../../plugins/types';
 
-export function buildMatrixExtractorCardSpec(
+export function buildStarterDemoCardSpec(
   spaceId: string,
 ): DeclarativeCardSpec {
   const safeSpace = spaceId || 'default';
   return {
-    id: 'card-matrix-extract-q4',
-    pluginId: 'ext.matrix-extractor',
+    id: 'card-starter-demo-q4',
+    pluginId: 'ext.starter-plugin',
     slot: 'chat_artifact',
-    title: 'ext-matrix-extractor · 合同条款矩阵抽取摘要',
-    subtitle: '零出站 Sidecar 算力完成 14 份 PDF 抽取，等待宿主 HITL 审批后写入目标多维表。',
+    title: 'starter-plugin · G1 声明式卡片写入提案示例',
+    subtitle: '零出站 Sidecar 算力完成 14 份文档摘要整理，等待宿主 HITL 审批后写入目标多维表格。',
     sourceUri: `fdb://${safeSpace}/file/doc-q4-vendor-contracts`,
     badges: [
       { label: 'G1 声明式 UI', tone: 'neutral' },
@@ -21,13 +21,13 @@ export function buildMatrixExtractorCardSpec(
       { label: '待 HITL 写入审批', tone: 'attention' },
     ],
     metrics: [
-      { label: '抽取文档', value: '14', hint: '全部命中溯源坐标' },
+      { label: '处理文档', value: '14', hint: '全部命中溯源坐标' },
       { label: '候选行记录', value: '42', hint: '字段校验通过率 100%' },
       { label: '置信度均值', value: '96.4%', hint: '低置信项 0 条' },
     ],
     rows: [
       {
-        label: '目标多维表',
+        label: '目标多维表格',
         value: `fdb://${safeSpace}/table/vendor_contracts_2026`,
         mono: true,
       },
@@ -51,7 +51,7 @@ export function buildMatrixExtractorCardSpec(
         },
       },
       {
-        id: 'propose_matrix_commit',
+        id: 'propose_table_commit',
         label: '提交 HITL 写入提案 (42 行)',
         intent: 'hitl_write',
         payload: {
@@ -275,13 +275,13 @@ export const FALLBACK_UNIFIED_CATALOG: readonly UnifiedExtensionEntry[] = [
     status: 'online',
   },
   {
-    id: 'ext.matrix-extractor',
-    name: '合同与报表矩阵抽取引擎',
-    description: '零出站 Sidecar 抽取引擎，通过 G1 声明式卡片输出并经 HITL 审批写库。',
+    id: 'ext.starter-plugin',
+    name: '本地开发模板插件 (starter-plugin)',
+    description: '零出站 Sidecar 开发模板，演示 G1 声明式卡片输出与 HITL 审批写库。',
     version: '0.1.0',
     grade: 'G1',
     driver: 'sidecar',
-    capabilities: ['data', 'ui'],
+    capabilities: ['tools', 'ui'],
     ui_slots: ['context_action', 'chat_artifact', 'inspector'],
     enabled: true,
     status: 'online',

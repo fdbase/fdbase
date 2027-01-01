@@ -47,7 +47,6 @@ include(":feature:voicecapture")
 include(":feature:kb")
 include(":feature:tables")
 include(":feature:calendar")
-include(":feature:ontology")
 include(":feature:memory")
 
 include(":baselineprofile")

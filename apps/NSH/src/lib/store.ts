@@ -685,10 +685,10 @@ const rawSpaces = signal<SpaceItem[]>([
     enabled_plugins: [
       "core.workspace",
       "core.chat",
-      "core.kb",
       "core.tables",
       "core.bots",
       "core.meetings",
+      "core.workflows",
       "core.calendar",
     ],
   },

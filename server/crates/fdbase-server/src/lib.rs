@@ -28,18 +28,10 @@ use axum::routing::{delete, get, patch, post};
 use fdbase_ext::ModuleRegistry;
 use fdbase_mod_bots::BotsModule;
 use fdbase_mod_calendar::CalendarModule;
-use fdbase_mod_channels::ChannelsModule;
 use fdbase_mod_chat::ChatModule;
-use fdbase_mod_collab::CollabModule;
-use fdbase_mod_connectors::ConnectorsModule;
-use fdbase_mod_devstudio::DevStudioModule;
-use fdbase_mod_gitkb::GitKbModule;
 use fdbase_mod_kb::KbModule;
 use fdbase_mod_meetings::MeetingsModule;
 use fdbase_mod_memory_dreamer::MemoryDreamerModule;
-use fdbase_mod_ontology::OntologyModule;
-use fdbase_mod_projects::ProjectsModule;
-use fdbase_mod_refinery::RefineryModule;
 use fdbase_mod_tables::TablesModule;
 use fdbase_mod_workflows::WorkflowsModule;
 use fdbase_platform::PlatformConfig;
@@ -484,98 +476,6 @@ pub fn build_router(state: AppState) -> Router {
             patch(routes::meetings::update_action_item)
                 .delete(routes::meetings::delete_action_item),
         )
-        // Projects, milestones, tasks & state transitions
-        .route(
-            "/api/v1/projects",
-            get(routes::projects::list_projects).post(routes::projects::create_project),
-        )
-        .route(
-            "/api/v1/projects/{id}",
-            get(routes::projects::get_project)
-                .patch(routes::projects::update_project)
-                .delete(routes::projects::delete_project),
-        )
-        .route(
-            "/api/v1/projects/{id}/milestones",
-            post(routes::projects::create_milestone),
-        )
-        .route(
-            "/api/v1/projects/{id}/milestones/{milestone_id}",
-            patch(routes::projects::update_milestone).delete(routes::projects::delete_milestone),
-        )
-        .route(
-            "/api/v1/projects/{id}/tasks",
-            get(routes::projects::list_tasks).post(routes::projects::create_task),
-        )
-        .route(
-            "/api/v1/projects/{id}/tasks/batch-transition",
-            post(routes::projects::batch_transition_tasks),
-        )
-        .route(
-            "/api/v1/projects/{id}/tasks/{task_id}",
-            patch(routes::projects::update_task).delete(routes::projects::delete_task),
-        )
-        .route(
-            "/api/v1/projects/{id}/tasks/{task_id}/transition",
-            post(routes::projects::transition_task),
-        )
-        // Collaboration annotation threads, comments & space presence
-        .route(
-            "/api/v1/collab/threads",
-            get(routes::collab::list_threads).post(routes::collab::create_thread),
-        )
-        .route(
-            "/api/v1/collab/threads/{id}/comments",
-            post(routes::collab::add_comment),
-        )
-        .route(
-            "/api/v1/collab/threads/{id}/status",
-            patch(routes::collab::update_thread_status),
-        )
-        .route(
-            "/api/v1/collab/threads/{id}",
-            delete(routes::collab::delete_thread),
-        )
-        .route(
-            "/api/v1/collab/presence",
-            get(routes::collab::list_presence).post(routes::collab::heartbeat_presence),
-        )
-        // Document Refinery ingestion, multipart upload, reprocessing & chunk search
-        .route(
-            "/api/v1/refinery/documents",
-            get(routes::refinery::list_documents),
-        )
-        .route(
-            "/api/v1/refinery/documents/text",
-            post(routes::refinery::submit_text),
-        )
-        .route(
-            "/api/v1/refinery/documents/upload",
-            post(routes::refinery::upload_file).layer(DefaultBodyLimit::max(18 * 1024 * 1024)),
-        )
-        .route(
-            "/api/v1/refinery/documents/{id}",
-            get(routes::refinery::get_document).delete(routes::refinery::delete_document),
-        )
-        .route(
-            "/api/v1/refinery/documents/{id}/reprocess",
-            post(routes::refinery::reprocess_document),
-        )
-        .route(
-            "/api/v1/refinery/search",
-            get(routes::refinery::search_chunks),
-        )
-        // Git Knowledge Base (core.gitkb) bidirectional sync
-        .route(
-            "/api/v1/gitkb/config",
-            get(routes::gitkb::get_config)
-                .put(routes::gitkb::upsert_config)
-                .delete(routes::gitkb::delete_config),
-        )
-        .route("/api/v1/gitkb/runs", get(routes::gitkb::list_runs))
-        .route("/api/v1/gitkb/check", post(routes::gitkb::check_remote))
-        .route("/api/v1/gitkb/pull", post(routes::gitkb::pull))
-        .route("/api/v1/gitkb/push", post(routes::gitkb::push))
         // Durable Workflows Engine (core.workflows)
         .route(
             "/api/v1/workflows",
@@ -603,120 +503,6 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/workflows/{id}/webhook",
             post(routes::workflows::webhook_trigger),
-        )
-        // Enterprise Ontology & OSP/PSP Governance (core.ontology)
-        .route(
-            "/api/v1/ontology/object-types",
-            get(routes::ontology::list_object_types).post(routes::ontology::create_object_type),
-        )
-        .route(
-            "/api/v1/ontology/object-types/{id}",
-            get(routes::ontology::get_object_type)
-                .patch(routes::ontology::update_object_type)
-                .delete(routes::ontology::delete_object_type),
-        )
-        .route(
-            "/api/v1/ontology/link-types",
-            get(routes::ontology::list_link_types).post(routes::ontology::create_link_type),
-        )
-        .route(
-            "/api/v1/ontology/link-types/{id}",
-            delete(routes::ontology::delete_link_type),
-        )
-        .route(
-            "/api/v1/ontology/action-types",
-            get(routes::ontology::list_action_types).post(routes::ontology::create_action_type),
-        )
-        .route(
-            "/api/v1/ontology/action-types/{id}",
-            delete(routes::ontology::delete_action_type),
-        )
-        .route(
-            "/api/v1/ontology/action-types/{id}/execute",
-            post(routes::ontology::execute_action),
-        )
-        .route(
-            "/api/v1/ontology/objects/query",
-            post(routes::ontology::query_objects),
-        )
-        .route(
-            "/api/v1/ontology/objects",
-            post(routes::ontology::create_object),
-        )
-        .route(
-            "/api/v1/ontology/objects/{id}",
-            get(routes::ontology::get_object)
-                .patch(routes::ontology::update_object)
-                .delete(routes::ontology::delete_object),
-        )
-        .route(
-            "/api/v1/ontology/links",
-            get(routes::ontology::list_links).post(routes::ontology::create_link),
-        )
-        .route(
-            "/api/v1/ontology/links/{id}",
-            delete(routes::ontology::delete_link),
-        )
-        .route(
-            "/api/v1/ontology/action-runs",
-            get(routes::ontology::list_action_runs),
-        )
-        // External Connectors (core.connectors)
-        .route(
-            "/api/v1/connectors",
-            get(routes::connectors::list_connectors).post(routes::connectors::create_connector),
-        )
-        .route(
-            "/api/v1/connectors/{id}",
-            get(routes::connectors::get_connector)
-                .patch(routes::connectors::update_connector)
-                .delete(routes::connectors::delete_connector),
-        )
-        .route(
-            "/api/v1/connectors/{id}/runs",
-            get(routes::connectors::list_runs),
-        )
-        .route(
-            "/api/v1/connectors/{id}/inbound",
-            post(routes::connectors::process_inbound),
-        )
-        .route(
-            "/api/v1/connectors/{id}/writeback",
-            post(routes::connectors::request_writeback),
-        )
-        // Channels & Interactive IM Approval Cards (core.channels)
-        .route(
-            "/api/v1/channels/bindings",
-            get(routes::channels::list_bindings).post(routes::channels::create_binding),
-        )
-        .route(
-            "/api/v1/channels/bindings/{id}",
-            delete(routes::channels::delete_binding),
-        )
-        .route(
-            "/api/v1/channels/cards",
-            get(routes::channels::list_cards).post(routes::channels::issue_card),
-        )
-        .route(
-            "/api/v1/channels/cards/callback",
-            post(routes::channels::handle_card_callback),
-        )
-        .route(
-            "/api/v1/channels/webhook/inbound",
-            post(routes::channels::inbound_webhook),
-        )
-        .route(
-            "/api/v1/channels/approvals/callback",
-            post(routes::channels::approval_callback),
-        )
-        .route(
-            "/api/v1/channels/approvals/dispatch",
-            post(routes::channels::dispatch_approval_notification),
-        )
-        // Developer Studio Probes (core.devstudio)
-        .route(
-            "/api/v1/devstudio/probes",
-            get(routes::devstudio::list_probes).post(routes::devstudio::run_probe),
         )
         // Declarative Fitout & RFC 7396 Overlays
         .route(
@@ -865,15 +651,7 @@ pub async fn serve(config: PlatformConfig, shutdown: CancellationToken) -> Resul
     registry.register(Box::new(TablesModule::new()))?;
     registry.register(Box::new(CalendarModule::new()))?;
     registry.register(Box::new(MeetingsModule::new()))?;
-    registry.register(Box::new(ProjectsModule::new()))?;
-    registry.register(Box::new(CollabModule::new()))?;
-    registry.register(Box::new(RefineryModule::new()))?;
-    registry.register(Box::new(GitKbModule::new()))?;
     registry.register(Box::new(WorkflowsModule::new()))?;
-    registry.register(Box::new(OntologyModule::new()))?;
-    registry.register(Box::new(ConnectorsModule::new()))?;
-    registry.register(Box::new(ChannelsModule::new()))?;
-    registry.register(Box::new(DevStudioModule::new()))?;
     registry.register(Box::new(BotsModule::new()))?;
     registry.register(Box::new(MemoryDreamerModule::new()))?;
 
@@ -971,9 +749,6 @@ mod tests {
         assert!(doc["paths"]["/api/v1/chat/search"]["get"].is_object());
         assert!(doc["paths"]["/api/v1/spaces/{space_id}/bots/{bot_id}/harness"]["get"].is_object());
         assert!(doc["paths"]["/api/v1/spaces/{space_id}/bots/{bot_id}/harness"]["put"].is_object());
-        assert!(doc["paths"]["/api/v1/channels/webhook/inbound"]["post"].is_object());
-        assert!(doc["paths"]["/api/v1/channels/approvals/callback"]["post"].is_object());
-        assert!(doc["paths"]["/api/v1/channels/approvals/dispatch"]["post"].is_object());
         assert!(doc["paths"]["/api/v1/extensions/catalog"]["get"].is_object());
         assert!(doc["paths"]["/api/v1/extensions/reload"]["post"].is_object());
         assert!(doc["paths"]["/api/v1/events/stream"].is_object());

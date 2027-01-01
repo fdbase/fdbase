@@ -1,7 +1,7 @@
 //! Tool-less dream model interface, JSON proposal parser, and `MemoryDreamerService` orchestrator.
 //!
 //! Enforces:
-//! - Silent skip with **0 LLM calls** when `core.memory_dreamer` is disabled for the Space or
+//! - Silent skip with **0 LLM calls** when MemoryHub dreamer is disabled for the Space or
 //!   when `MemoryPolicy::auto_dream == false` or sanitized evidence is empty.
 //! - Tool-less model client contract (`DreamModelClient`): pure text-in, structured JSON-out.
 //! - Full pipeline: sanitize -> model propose -> parse -> E6 bot scope gate -> 4 deterministic
@@ -192,7 +192,7 @@ pub struct DreamRunSnapshot {
 pub struct DreamExecutionInput {
     pub org_id: OrgId,
     pub space_id: SpaceId,
-    /// Whether `core.memory_dreamer` is enabled for this Space. When `false`, the service
+    /// Whether MemoryHub dreamer is enabled for this Space. When `false`, the service
     /// silently skips with 0 LLM calls.
     pub plugin_enabled: bool,
     pub trigger_reason: String,
@@ -298,7 +298,7 @@ pub fn parse_dream_proposals_json(raw: &str) -> Result<Vec<DreamProposalDraft>, 
     Ok(out)
 }
 
-/// Orchestrator for `core.memory_dreamer`.
+/// Orchestrator for MemoryHub built-in background dreamer.
 #[derive(Debug, Clone)]
 pub struct MemoryDreamerService<C> {
     client: C,
@@ -322,7 +322,7 @@ impl<C: DreamModelClient> MemoryDreamerService<C> {
         // 1. Silent skip when plugin is disabled or Space policy disables auto_dream -> 0 LLM calls.
         if !input.plugin_enabled {
             return Ok(skipped_report(
-                "plugin core.memory_dreamer is disabled for this space",
+                "memory dreamer is disabled in MemoryHub config for this space",
                 SanitizeStats::default(),
                 total_existing,
             ));

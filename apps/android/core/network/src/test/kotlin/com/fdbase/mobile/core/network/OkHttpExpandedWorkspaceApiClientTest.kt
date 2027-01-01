@@ -211,69 +211,6 @@ class OkHttpExpandedWorkspaceApiClientTest {
     }
 
     @Test
-    fun `Ontology endpoints use native Rust routes and parse object types, objects, and action execution`() = runTest {
-        vault.saveCredentials(endpoint.serverId, ServerCredentials(bearerToken = "tok_ont"))
-
-        server.enqueue(
-            jsonResponse(
-                200,
-                """[{"id":"ot_1","space_id":"sales","api_name":"Customer","display_name":"客户","primary_key_field":"id","properties":[{"name":"tier","type":"string"}]}]""",
-            ),
-        )
-        val schemas = client.listOntologySchemas(endpoint, "sales")
-        val schema = (schemas as AppResult.Success).value.first()
-        assertEquals("default", schema.namespace)
-        assertEquals("Customer", schema.objectTypes.first().name)
-        assertEquals("/api/v1/ontology/object-types?space_id=sales", server.takeRequest().target)
-
-        server.enqueue(
-            jsonResponse(
-                200,
-                """{"total":1,"objects":[{"id":"cust_1","title":"北辰制造","properties":{"tier":"Pro"}}]}""",
-            ),
-        )
-        val objects = client.queryOntologyObjects(endpoint, "sales", "crm", "Customer")
-        assertEquals("北辰制造", (objects as AppResult.Success).value.items.first().title)
-        val objQueryReq = server.takeRequest()
-        assertEquals("/api/v1/ontology/objects/query", objQueryReq.target)
-        assertTrue(objQueryReq.body?.utf8().orEmpty().contains("\"space_id\":\"sales\""))
-
-        server.enqueue(
-            jsonResponse(
-                200,
-                """{"id":"cust_1","title":"北辰制造","properties":{"tier":"Pro"},"lineage":{"source_system":"erp","source_table":"customers"}}""",
-            ),
-        )
-        val detail = client.getOntologyObject(endpoint, "sales", "crm", "Customer", "cust_1")
-        assertEquals("erp", (detail as AppResult.Success).value.lineage?.sourceSystem)
-        assertEquals("/api/v1/ontology/objects/cust_1", server.takeRequest().target)
-
-        server.enqueue(
-            jsonResponse(
-                202,
-                """{"execution_id":"exec_1","status":"pending_approval","requires_approval":true,"approval_id":"apr_42"}""",
-            ),
-        )
-        val exec = client.executeOntologyAction(
-            endpoint = endpoint,
-            spaceSlug = "sales",
-            namespace = "crm",
-            actionType = "upgrade_tier",
-            parameters = mapOf("target_object_id" to "cust_1", "tier" to "Enterprise"),
-            dryRun = false,
-            idempotencyKey = "idem_123",
-        )
-        assertTrue((exec as AppResult.Success).value.isPendingApproval)
-        assertEquals("apr_42", exec.value.approvalId)
-        val execReq = server.takeRequest()
-        assertEquals("/api/v1/ontology/action-types/upgrade_tier/execute", execReq.target)
-        assertEquals("idem_123", execReq.headers["Idempotency-Key"])
-        val execBody = execReq.body?.utf8().orEmpty()
-        assertTrue(execBody.contains("\"target_object_id\":\"cust_1\""))
-        assertTrue(execBody.contains("\"params_json\""))
-    }
-
-    @Test
     fun `path traversal segments are rejected fail-closed before HTTP call`() = runTest {
         val res = client.fetchKbHealth(endpoint, "../secret")
         assertTrue(res is AppResult.Failure)

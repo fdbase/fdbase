@@ -105,7 +105,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "可见大区", en: "Visible Scope" }, value: { zh: "EU 专属", en: "EU Only" } },
           { label: { zh: "剥敏字段", en: "Masked Fields" }, value: { zh: "4 项核心底价", en: "4 Cost Fields" } },
         ],
-        plugins: ["ext-office-refinery"],
+        plugins: ["core.workspace", "kb-wiki-ops"],
       },
       {
         id: "trade-02-hitl-discount",
@@ -125,7 +125,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "触发阈值", en: "Trigger Rule" }, value: { zh: "折扣 > 10%", en: "Discount > 10%" } },
           { label: { zh: "示范净利", en: "Sample Net Margin" }, value: { zh: "16.2%", en: "16.2%" } },
         ],
-        plugins: ["ext-webhook-ingest"],
+        plugins: ["core.workflows", "crm-pipeline"],
       },
       {
         id: "trade-03-matrix-audit",
@@ -145,7 +145,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "核验耗时", en: "Audit Time" }, value: { zh: "~10 秒", en: "~10 sec" } },
           { label: { zh: "风险标红", en: "Flags Caught" }, value: { zh: "2 处高危差错", en: "2 Critical Diffs" } },
         ],
-        plugins: ["ext-matrix-extractor", "ext-office-refinery"],
+        plugins: ["core.tables", "finance-approval"],
       },
       {
         id: "trade-04-buyer-portal",
@@ -165,7 +165,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "链接有效期", en: "Link TTL" }, value: { zh: "7 天限时", en: "7 Days" } },
           { label: { zh: "存证指纹", en: "Integrity" }, value: { zh: "SHA-256", en: "SHA-256" } },
         ],
-        plugins: ["ext-webhook-ingest"],
+        plugins: ["core.workflows", "crm-pipeline"],
       },
       {
         id: "trade-05-handover",
@@ -185,7 +185,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "交接耗时", en: "Handover Time" }, value: { zh: "< 1 分钟", en: "< 1 min" } },
           { label: { zh: "资产留存", en: "Retention" }, value: { zh: "100%", en: "100%" } },
         ],
-        plugins: ["ext-webhook-ingest"],
+        plugins: ["core.workflows", "crm-pipeline"],
       },
       {
         id: "trade-06-ceo-cockpit",
@@ -205,7 +205,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "统计延迟", en: "Latency" }, value: { zh: "实时物化视图", en: "Live Projection" } },
           { label: { zh: "数据主权", en: "Sovereignty" }, value: { zh: "100% 自有 PG17", en: "100% Own PG17" } },
         ],
-        plugins: ["ext-matrix-extractor"],
+        plugins: ["core.tables", "core.workflows"],
       },
     ],
     roles: [
@@ -347,7 +347,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "隔离维度", en: "Isolation" }, value: { zh: "3 大案件组", en: "3 Practice Groups" } },
           { label: { zh: "串权泄露", en: "Cross-Leaks" }, value: { zh: "0 次", en: "0 Leaks" } },
         ],
-        plugins: ["ext-office-refinery"],
+        plugins: ["core.workspace", "kb-wiki-ops"],
       },
       {
         id: "law-02-conflict-block",
@@ -367,7 +367,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "筛查耗时", en: "Check Time" }, value: { zh: "< 2 秒", en: "< 2 sec" } },
           { label: { zh: "未豁免放行", en: "Unwaived Pass" }, value: { zh: "0 允许", en: "Blocked" } },
         ],
-        plugins: ["ext-webhook-ingest"],
+        plugins: ["core.workflows", "crm-pipeline"],
       },
       {
         id: "law-03-dd-matrix",
@@ -387,7 +387,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "示范合同", en: "Sample Batch" }, value: { zh: "30+ 份 PDF", en: "30+ PDFs" } },
           { label: { zh: "原页溯源", en: "Citation" }, value: { zh: "100% 附页码", en: "100% Page-Cited" } },
         ],
-        plugins: ["ext-matrix-extractor", "ext-office-refinery"],
+        plugins: ["core.tables", "finance-approval"],
       },
       {
         id: "law-04-deadlines",
@@ -407,7 +407,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "提醒梯度", en: "Cadence" }, value: { zh: "30 / 7 / 3 / 1 天", en: "30/7/3/1 Days" } },
           { label: { zh: "漏庭容忍", en: "Tolerance" }, value: { zh: "0 容忍", en: "Zero-Miss" } },
         ],
-        plugins: ["ext-webhook-ingest"],
+        plugins: ["core.workflows", "crm-pipeline"],
       },
       {
         id: "law-05-client-portal",
@@ -427,7 +427,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "隔离范围", en: "Isolation" }, value: { zh: "单案白名单", en: "Single-Matter" } },
           { label: { zh: "内部泄露", en: "Internal Leak" }, value: { zh: "0 字段", en: "0 Fields" } },
         ],
-        plugins: ["ext-office-refinery"],
+        plugins: ["core.workspace", "kb-wiki-ops"],
       },
       {
         id: "law-06-partner-cockpit",
@@ -447,7 +447,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "部署形态", en: "Deployment" }, value: { zh: "律所纯内网", en: "On-Premise" } },
           { label: { zh: "合规审计", en: "Audit Trail" }, value: { zh: "100% 留痕", en: "100% Logged" } },
         ],
-        plugins: ["ext-matrix-extractor"],
+        plugins: ["core.tables", "core.workflows"],
       },
     ],
     roles: [
@@ -589,7 +589,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "隔离片区", en: "Zones" }, value: { zh: "3 大业务区", en: "3 Zones" } },
           { label: { zh: "底价泄露", en: "Cost Leaks" }, value: { zh: "0 字段", en: "0 Fields" } },
         ],
-        plugins: ["ext-office-refinery"],
+        plugins: ["core.workspace", "kb-wiki-ops"],
       },
       {
         id: "reno-02-change-order",
@@ -609,7 +609,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "示范增项", en: "Sample CO" }, value: { zh: "¥26,800", en: "CNY 26,800" } },
           { label: { zh: "毛利红线", en: "Margin Floor" }, value: { zh: "≥ 22%", en: ">= 22%" } },
         ],
-        plugins: ["ext-webhook-ingest"],
+        plugins: ["core.workflows", "crm-pipeline"],
       },
       {
         id: "reno-03-boq-audit",
@@ -629,7 +629,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "示范查漏", en: "Sample Catch" }, value: { zh: "26 点位 + 8.5㎡", en: "26 pts + 8.5m²" } },
           { label: { zh: "核对耗时", en: "Audit Time" }, value: { zh: "~10 秒", en: "~10 sec" } },
         ],
-        plugins: ["ext-matrix-extractor", "ext-office-refinery"],
+        plugins: ["core.tables", "finance-approval"],
       },
       {
         id: "reno-04-owner-portal",
@@ -649,7 +649,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "扯皮争议", en: "Disputes" }, value: { zh: "全程有据", en: "Audited Proof" } },
           { label: { zh: "存证方式", en: "Integrity" }, value: { zh: "SHA-256", en: "SHA-256" } },
         ],
-        plugins: ["ext-office-refinery"],
+        plugins: ["core.workspace", "kb-wiki-ops"],
       },
       {
         id: "reno-05-gantt",
@@ -669,7 +669,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "预警阈值", en: "Alert SLA" }, value: { zh: "≥ 3 天红灯", en: ">= 3 Days" } },
           { label: { zh: "排期视图", en: "View" }, value: { zh: "多工地甘特", en: "Multi-Site Gantt" } },
         ],
-        plugins: ["ext-webhook-ingest"],
+        plugins: ["core.workflows", "crm-pipeline"],
       },
       {
         id: "reno-06-margin-cockpit",
@@ -689,7 +689,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "回款节奏", en: "AR Stages" }, value: { zh: "30/30/30/10", en: "30/30/30/10" } },
           { label: { zh: "数据归属", en: "Ownership" }, value: { zh: "100% 自有库", en: "100% Own DB" } },
         ],
-        plugins: ["ext-matrix-extractor"],
+        plugins: ["core.tables", "core.workflows"],
       },
     ],
     roles: [
@@ -831,7 +831,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "内存起步", en: "Baseline RAM" }, value: { zh: "512 MB", en: "512 MB" } },
           { label: { zh: "图纸外传", en: "Cloud Upload" }, value: { zh: "0 字节", en: "0 Bytes" } },
         ],
-        plugins: ["ext-office-refinery"],
+        plugins: ["core.workspace", "kb-wiki-ops"],
       },
       {
         id: "oem-02-bom-diff",
@@ -851,7 +851,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "示范防漏", en: "Sample Catch" }, value: { zh: "2 工序 + 14.5%", en: "2 Ops + 14.5%" } },
           { label: { zh: "比对耗时", en: "Audit Time" }, value: { zh: "~10 秒", en: "~10 sec" } },
         ],
-        plugins: ["ext-matrix-extractor", "ext-office-refinery"],
+        plugins: ["core.tables", "finance-approval"],
       },
       {
         id: "oem-03-supplier-portal",
@@ -871,7 +871,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "触发阈值", en: "Gate Rule" }, value: { zh: "超目标价 > 8%", en: "> 8% Target" } },
           { label: { zh: "示范拦截", en: "Sample Block" }, value: { zh: "+12.6% 挂起", en: "+12.6% Paused" } },
         ],
-        plugins: ["ext-webhook-ingest"],
+        plugins: ["core.workflows", "crm-pipeline"],
       },
       {
         id: "oem-04-line-gantt",
@@ -891,7 +891,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "预警阈值", en: "Alert SLA" }, value: { zh: "≥ 2 天红灯", en: ">= 2 Days" } },
           { label: { zh: "联动模块", en: "Linked" }, value: { zh: "工单 + IQC 8D", en: "WO + IQC 8D" } },
         ],
-        plugins: ["ext-webhook-ingest"],
+        plugins: ["core.workflows", "crm-pipeline"],
       },
       {
         id: "oem-05-craft-kb",
@@ -911,7 +911,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "检索方式", en: "Search" }, value: { zh: "PG17 原生全文与 Agent 检索", en: "PG17 Full-Text & Agent Search" } },
           { label: { zh: "数据留存", en: "Storage" }, value: { zh: "工厂内网 PG17", en: "Plant PG17" } },
         ],
-        plugins: ["ext-office-refinery"],
+        plugins: ["core.workspace", "kb-wiki-ops"],
       },
       {
         id: "oem-06-plant-cockpit",
@@ -931,7 +931,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "呆滞预警", en: "Stagnant Alert" }, value: { zh: "> 90 天标红", en: "> 90 Days" } },
           { label: { zh: "离线能力", en: "Air-Gap" }, value: { zh: "100% 纯内网", en: "100% Intranet" } },
         ],
-        plugins: ["ext-matrix-extractor"],
+        plugins: ["core.tables", "core.workflows"],
       },
     ],
     roles: [

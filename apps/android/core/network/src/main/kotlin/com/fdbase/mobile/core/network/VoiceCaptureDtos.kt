@@ -173,10 +173,6 @@ data class VfsUploadCompleteResponse(
     @SerialName("size_bytes")
     val sizeBytes: Long = 0L,
     val sha256: String? = null,
-    @SerialName("refinery_status")
-    val refineryStatus: String? = null,
-    @SerialName("refinery_warning")
-    val refineryWarning: String? = null,
     @SerialName("chunks_indexed")
     val chunksIndexed: Int? = null,
 )

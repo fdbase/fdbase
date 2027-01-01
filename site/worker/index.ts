@@ -459,7 +459,7 @@ const SOLUTIONS_BY_SLUG = new Map<string, StaticRouteSeoConfig>([
         license: LICENSE_URL,
         codeRepository: "https://github.com/fdbase/fdbase",
         description:
-          "Omnichannel B2B sales pipeline combining crm-pipeline with pure-Rust Webhook Ingest and MCP/SKILL.md channel adapters for Feishu, WeCom, and Email.",
+          "Omnichannel B2B sales pipeline combining crm-pipeline with HITL workflows and MCP/SKILL.md channel adapters for Feishu, WeCom, and Email.",
         offers: {
           "@type": "Offer",
           price: "0",
@@ -487,7 +487,7 @@ const SOLUTIONS_BY_SLUG = new Map<string, StaticRouteSeoConfig>([
         license: LICENSE_URL,
         codeRepository: "https://github.com/fdbase/fdbase",
         description:
-          "ACL-mirrored enterprise knowledge base combining kb-wiki-ops, zero-egress pure-Rust Office Refinery, and MCP/community doc connectors with public-channel retrieval isolation.",
+          "ACL-mirrored enterprise knowledge base combining kb-wiki-ops, built-in Knowledge Workspace (core.workspace), and MCP/community doc connectors with public-channel retrieval isolation.",
         offers: {
           "@type": "Offer",
           price: "0",
@@ -660,7 +660,7 @@ const WAVE2_STATIC_ROUTES = new Map<string, StaticRouteSeoConfig>([
         "@type": "WebPage",
         name: "FDBase Engineering Changelog",
         description:
-          "Chronological engineering release log for the FDBase Rust microkernel, 14 Obsidian-style Core Plugins, and 3 zero-vendor pure-Rust sidecar engines with Atom/RSS feeds.",
+          `Chronological engineering release log for the FDBase Rust microkernel, ${CORE_PLUGINS.length} lean Obsidian-style Core Plugins, and curated signed registry assets with Atom/RSS feeds.`,
         mainEntity: {
           "@type": "SoftwareApplication",
           name: "FDBase",
@@ -808,9 +808,9 @@ export function resolveRouteSeo(
     const templates = REGISTRY_SNAPSHOT.entries.filter((e) => e.species === "template").length;
     const themes = REGISTRY_SNAPSHOT.entries.filter((e) => e.species === "theme").length;
     const title = `应用商店 (${total}) — FDBase`;
-    const description = `内置 ${coreCount} 项 Obsidian 式核心插件与 ${presetCount} 套预制组合，并汇集 ${total} 款精选签名扩展（${plugins} 款纯 Rust 插件、${templates} 款模板、${themes} 款 OKLCH 主题），按需装卸绝不删数据。`;
+    const description = `内置 ${coreCount} 项精简 Obsidian 式核心插件与 ${presetCount} 套预制组合，并汇集 ${total} 款精选签名扩展（${templates} 款声明式模板、${themes} 款 OKLCH 主题${plugins > 0 ? `、${plugins} 款纯 Rust 插件` : ""}），按需装卸绝不删数据。`;
     const twitterTitle = `FDBase Core Plugins (${coreCount}), Presets (${presetCount}) & Extensions (${total})`;
-    const twitterDescription = `${coreCount} Obsidian-style built-in Core Plugins, ${presetCount} ready-to-run presets, and ${total} curated Ed25519-signed entries (${plugins} pure-Rust sidecars, ${templates} templates, ${themes} OKLCH themes).`;
+    const twitterDescription = `${coreCount} lean Obsidian-style built-in Core Plugins, ${presetCount} ready-to-run presets, and ${total} curated Ed25519-signed entries (${templates} templates, ${themes} OKLCH themes${plugins > 0 ? `, ${plugins} pure-Rust sidecars` : ""}).`;
     return {
       title,
       description,

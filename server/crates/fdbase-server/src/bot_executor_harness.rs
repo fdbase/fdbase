@@ -277,27 +277,3 @@ pub fn build_react_initial_messages(
     ));
     messages
 }
-
-/// Builds the system and user messages for a multi-bot summary turn.
-#[must_use]
-pub fn build_bot_summary_messages(
-    ctx: &fdbase_mod_bots::BotSummaryContext,
-) -> Vec<fdbase_core::gateway::GatewayChatMessage> {
-    let mut system_prompt = format!(
-        "You are @{} ({}), acting as the final summarizer for a multi-bot thread. Consolidate the responses concisely without inventing facts.",
-        ctx.summarizer.slug, ctx.summarizer.name
-    );
-    let custom = ctx.summarizer.system_prompt.trim();
-    if !custom.is_empty() {
-        system_prompt.push_str("\n\nAdditional instructions:\n");
-        system_prompt.push_str(custom);
-    }
-    let mut body = format!("User request:\n{}\n\nBot responses:\n", ctx.user_prompt);
-    for (bot, reply) in &ctx.bot_replies {
-        body.push_str(&format!("- @{} ({}): {}\n", bot.slug, bot.name, reply));
-    }
-    vec![
-        fdbase_core::gateway::GatewayChatMessage::text("system", system_prompt),
-        fdbase_core::gateway::GatewayChatMessage::text("user", body),
-    ]
-}

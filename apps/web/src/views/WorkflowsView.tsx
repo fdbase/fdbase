@@ -2,29 +2,17 @@ import { useMemo, useState, type KeyboardEvent } from 'react';
 import {
   ArrowDown,
   ArrowUp,
-  CheckCircle2,
   Clock,
-  Database,
-  EyeOff,
   GitBranch,
   History,
   Play,
   Plus,
   RefreshCw,
-  Search,
   Shield,
-  ShieldAlert,
   Trash2,
   Workflow,
   X,
-  Zap,
 } from 'lucide-react';
-import type {
-  OntologyActionTypeId,
-  OntologyObjectId,
-  OntologyPropertySpec,
-  OntologyPspMaskKind,
-} from '../api/ontology';
 import type {
   WorkflowId,
   WorkflowRunStatus,
@@ -33,7 +21,6 @@ import type {
   WorkflowStepStatus,
   WorkflowTriggerKind,
 } from '../api/workflows';
-import { useOntology } from '../hooks/useOntology';
 import { useWorkflows } from '../hooks/useWorkflows';
 import {
   ActionTooltip,
@@ -50,8 +37,6 @@ export interface WorkflowsViewProps {
   rosterCollapsed?: boolean;
 }
 
-type WorkspaceTab = 'workflows' | 'ontology';
-
 interface StepDraft {
   step_key: string;
   name: string;
@@ -59,17 +44,6 @@ interface StepDraft {
   dependsOnText: string;
   requires_approval: boolean;
   configText: string;
-}
-
-interface PropertyDraft {
-  key: string;
-  name: string;
-  prop_type: string;
-  required: boolean;
-  pspEnabled: boolean;
-  pspAllowedRolesText: string;
-  pspMaskKind: OntologyPspMaskKind;
-  pspMaskReplacement: string;
 }
 
 type WorkflowsModalState =
@@ -85,31 +59,6 @@ type WorkflowsModalState =
       kind: 'delete_workflow';
       workflowId: WorkflowId;
       workflowName: string;
-    }
-  | {
-      kind: 'create_object_type';
-      apiName: string;
-      displayName: string;
-      description: string;
-      primaryKeyField: string;
-      ospAllowedRolesText: string;
-      ospOwnerRolesText: string;
-      properties: PropertyDraft[];
-    }
-  | {
-      kind: 'create_object';
-      title: string;
-      externalKey: string;
-      propertiesJsonText: string;
-    }
-  | {
-      kind: 'execute_action';
-      actionTypeId: OntologyActionTypeId;
-      actionDisplayName: string;
-      targetObjectId: OntologyObjectId;
-      targetObjectTitle: string;
-      paramsJsonText: string;
-      note: string;
     };
 
 type LedgerDrawerState = { open: false } | { open: true };
@@ -159,28 +108,6 @@ const STEP_STATUS_LABELS: Record<WorkflowStepStatus, string> = {
   failed: '失败',
   skipped: '已跳过',
 };
-
-const PSP_MASK_LABELS: Record<OntologyPspMaskKind, string> = {
-  redact: '全量脱敏 (Redact)',
-  hash: '哈希摘要 (Hash)',
-  partial: '部分掩码 (Partial)',
-  hide: '完全隐藏 (Hide)',
-};
-
-const PSP_MASK_OPTIONS = [
-  { value: 'partial', label: '部分掩码 (Partial)' },
-  { value: 'redact', label: '全量脱敏 (Redact)' },
-  { value: 'hash', label: '哈希摘要 (Hash)' },
-  { value: 'hide', label: '完全隐藏 (Hide)' },
-];
-
-const PROP_TYPE_OPTIONS = [
-  { value: 'string', label: 'string' },
-  { value: 'number', label: 'number' },
-  { value: 'boolean', label: 'boolean' },
-  { value: 'date', label: 'date' },
-  { value: 'json', label: 'json' },
-];
 
 function isImeComposing(event: KeyboardEvent): boolean {
   return event.nativeEvent.isComposing || event.keyCode === 229;
@@ -236,64 +163,24 @@ function createInitialSteps(): StepDraft[] {
     },
     {
       step_key: 'step_2',
-      name: '受控本体写入',
+      name: '受控写入操作',
       kind: 'write_action',
       dependsOnText: 'step_1',
       requires_approval: true,
-      configText: '{"target": "ontology"}',
+      configText: '{"target": "tables"}',
     },
   ];
-}
-
-function createInitialProperties(): PropertyDraft[] {
-  return [
-    {
-      key: 'name',
-      name: '名称',
-      prop_type: 'string',
-      required: true,
-      pspEnabled: false,
-      pspAllowedRolesText: '',
-      pspMaskKind: 'partial',
-      pspMaskReplacement: '***',
-    },
-    {
-      key: 'secret_phone',
-      name: '敏感联系电话',
-      prop_type: 'string',
-      required: false,
-      pspEnabled: true,
-      pspAllowedRolesText: 'owner, admin',
-      pspMaskKind: 'partial',
-      pspMaskReplacement: '***',
-    },
-  ];
-}
-
-function formatPropertyCell(value: unknown): string {
-  if (value === null || value === undefined) return '—';
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') {
-    return String(value);
-  }
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
 }
 
 export function WorkflowsView({ rosterCollapsed }: WorkflowsViewProps) {
   const { spaces, activeSpaceId } = useAppWorkspace();
   const { setActiveSpaceId } = useAppActions();
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('workflows');
   const [modal, setModal] = useState<WorkflowsModalState>({ kind: 'none' });
   const [ledgerDrawer, setLedgerDrawer] = useState<LedgerDrawerState>({
     open: false,
   });
 
   const wf = useWorkflows(activeSpaceId);
-  const onto = useOntology(activeSpaceId);
 
   const spaceOptions = useMemo(
     () => spaces.map((s) => ({ value: s.id, label: s.name })),
@@ -301,7 +188,6 @@ export function WorkflowsView({ rosterCollapsed }: WorkflowsViewProps) {
   );
 
   const wfBusy = wf.phase !== 'idle';
-  const ontoBusy = onto.phase !== 'idle';
 
   const handleEnterSubmit = (
     event: KeyboardEvent<HTMLInputElement>,
@@ -321,33 +207,6 @@ export function WorkflowsView({ rosterCollapsed }: WorkflowsViewProps) {
       description: '',
       triggerKind: 'manual',
       steps: createInitialSteps(),
-    });
-  };
-
-  const openCreateObjectTypeModal = () => {
-    setModal({
-      kind: 'create_object_type',
-      apiName: '',
-      displayName: '',
-      description: '',
-      primaryKeyField: 'id',
-      ospAllowedRolesText: 'owner, admin, member',
-      ospOwnerRolesText: 'member',
-      properties: createInitialProperties(),
-    });
-  };
-
-  const openCreateObjectModal = () => {
-    if (!onto.selectedType) return;
-    const sampleProps: Record<string, string> = {};
-    for (const prop of onto.selectedType.properties) {
-      sampleProps[prop.key] = '';
-    }
-    setModal({
-      kind: 'create_object',
-      title: '',
-      externalKey: '',
-      propertiesJsonText: JSON.stringify(sampleProps, null, 2),
     });
   };
 
@@ -405,77 +264,6 @@ export function WorkflowsView({ rosterCollapsed }: WorkflowsViewProps) {
     }
   };
 
-  const handleCreateObjectTypeSubmit = async () => {
-    if (modal.kind !== 'create_object_type' || !activeSpaceId) return;
-    const apiName = modal.apiName.trim();
-    const displayName = modal.displayName.trim();
-    if (!apiName || !displayName) return;
-
-    const properties: OntologyPropertySpec[] = modal.properties
-      .filter((p) => p.key.trim().length > 0)
-      .map((p) => ({
-        key: p.key.trim(),
-        name: p.name.trim() || p.key.trim(),
-        prop_type: p.prop_type,
-        required: p.required,
-        psp: p.pspEnabled
-          ? {
-              allowed_roles: parseCommaList(p.pspAllowedRolesText),
-              mask_kind: p.pspMaskKind,
-              mask_replacement: p.pspMaskReplacement.trim() || null,
-            }
-          : null,
-      }));
-
-    await onto.createObjectType({
-      space_id: activeSpaceId,
-      api_name: apiName,
-      display_name: displayName,
-      description: modal.description.trim() || null,
-      primary_key_field: modal.primaryKeyField.trim() || 'id',
-      properties,
-      osp_policy: {
-        allowed_roles: parseCommaList(modal.ospAllowedRolesText),
-        restrict_to_owner_for_roles: parseCommaList(modal.ospOwnerRolesText),
-        owner_field: 'owner_user_id',
-      },
-    });
-    setModal({ kind: 'none' });
-  };
-
-  const handleCreateObjectSubmit = async () => {
-    if (modal.kind !== 'create_object' || !activeSpaceId || !onto.selectedType) {
-      return;
-    }
-    const title = modal.title.trim();
-    if (!title) return;
-    const parsed = parseJsonSafe(modal.propertiesJsonText, {});
-    const properties =
-      typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : {};
-
-    await onto.createObject({
-      space_id: activeSpaceId,
-      object_type_id: onto.selectedType.id,
-      external_key: modal.externalKey.trim() || null,
-      title,
-      properties,
-    });
-    setModal({ kind: 'none' });
-  };
-
-  const handleExecuteActionSubmit = async () => {
-    if (modal.kind !== 'execute_action') return;
-    const params = parseJsonSafe(modal.paramsJsonText, {});
-    await onto.executeAction(modal.actionTypeId, {
-      target_object_id: modal.targetObjectId,
-      params_json: params,
-      note: modal.note.trim() || null,
-    });
-    setModal({ kind: 'none' });
-  };
-
   const updateStepDraft = (
     index: number,
     updater: (prev: StepDraft) => StepDraft,
@@ -525,27 +313,6 @@ export function WorkflowsView({ rosterCollapsed }: WorkflowsViewProps) {
     });
   };
 
-  const updatePropertyDraft = (
-    index: number,
-    updater: (prev: PropertyDraft) => PropertyDraft,
-  ) => {
-    if (modal.kind !== 'create_object_type') return;
-    setModal({
-      ...modal,
-      properties: modal.properties.map((p, idx) =>
-        idx === index ? updater(p) : p,
-      ),
-    });
-  };
-
-  const activeError = activeTab === 'workflows' ? wf.error : onto.error;
-  const activeNotice = activeTab === 'workflows' ? wf.notice : onto.notice;
-
-  const visiblePropertyColumns = useMemo(() => {
-    if (!onto.selectedType) return [];
-    return onto.selectedType.properties.slice(0, 5);
-  }, [onto.selectedType]);
-
   return (
     <PageFrame
       className={`wf-page${rosterCollapsed ? ' is-wide' : ''}`}
@@ -560,33 +327,6 @@ export function WorkflowsView({ rosterCollapsed }: WorkflowsViewProps) {
               options={spaceOptions}
             />
           ) : null}
-
-          <div
-            className="wf-segmented"
-            role="tablist"
-            aria-label="工作流与本体治理切换"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'workflows'}
-              className={`wf-segmented-btn${activeTab === 'workflows' ? ' is-active' : ''}`}
-              onClick={() => setActiveTab('workflows')}
-            >
-              <Workflow size={13} strokeWidth={1.75} />
-              <span>工作流编排</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'ontology'}
-              className={`wf-segmented-btn${activeTab === 'ontology' ? ' is-active' : ''}`}
-              onClick={() => setActiveTab('ontology')}
-            >
-              <Database size={13} strokeWidth={1.75} />
-              <span>本体治理</span>
-            </button>
-          </div>
         </div>
       }
       actions={
@@ -596,112 +336,74 @@ export function WorkflowsView({ rosterCollapsed }: WorkflowsViewProps) {
               type="button"
               className="wf-icon-btn"
               aria-label="刷新数据"
-              disabled={wfBusy || ontoBusy || !activeSpaceId}
-              onClick={() => {
-                if (activeTab === 'workflows') {
-                  void wf.refresh();
-                } else {
-                  void onto.refresh();
-                }
-              }}
+              disabled={wfBusy || !activeSpaceId}
+              onClick={() => void wf.refresh()}
             >
               <RefreshCw size={14} strokeWidth={1.75} />
             </button>
           </ActionTooltip>
 
-          {activeTab === 'workflows' ? (
-            <>
-              <button
-                type="button"
-                className="wf-btn-secondary"
-                data-testid="workflow-ledger-btn"
-                disabled={!activeSpaceId}
-                onClick={() => void handleOpenLedger()}
-              >
-                <History size={14} strokeWidth={1.75} />
-                <span>运行账本</span>
-                <span className="wf-count-chip tabular-nums">
-                  {wf.runs.length}
-                </span>
-              </button>
+          <button
+            type="button"
+            className="wf-btn-secondary"
+            data-testid="workflow-ledger-btn"
+            disabled={!activeSpaceId}
+            onClick={() => void handleOpenLedger()}
+          >
+            <History size={14} strokeWidth={1.75} />
+            <span>运行账本</span>
+            <span className="wf-count-chip tabular-nums">
+              {wf.runs.length}
+            </span>
+          </button>
 
-              {wf.selectedWorkflow ? (
-                <button
-                  type="button"
-                  className="wf-btn-primary"
-                  data-testid="workflow-trigger-btn"
-                  disabled={wfBusy || !wf.selectedWorkflow.enabled}
-                  onClick={() => void handleTriggerWorkflow()}
-                >
-                  <Play size={14} strokeWidth={2} />
-                  <span>{wf.phase === 'running' ? '运行中…' : '立即运行'}</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="wf-btn-primary"
-                  disabled={!activeSpaceId}
-                  onClick={openCreateWorkflowModal}
-                >
-                  <Plus size={14} strokeWidth={2} />
-                  <span>新建工作流</span>
-                </button>
-              )}
-            </>
+          {wf.selectedWorkflow ? (
+            <button
+              type="button"
+              className="wf-btn-primary"
+              data-testid="workflow-trigger-btn"
+              disabled={wfBusy || !wf.selectedWorkflow.enabled}
+              onClick={() => void handleTriggerWorkflow()}
+            >
+              <Play size={14} strokeWidth={2} />
+              <span>{wf.phase === 'running' ? '运行中…' : '立即运行'}</span>
+            </button>
           ) : (
-            <>
-              <button
-                type="button"
-                className="wf-btn-secondary"
-                disabled={!activeSpaceId}
-                onClick={openCreateObjectTypeModal}
-              >
-                <Plus size={14} strokeWidth={1.75} />
-                <span>新建对象类型</span>
-              </button>
-
-              <button
-                type="button"
-                className="wf-btn-primary"
-                disabled={!onto.selectedType || ontoBusy}
-                onClick={openCreateObjectModal}
-              >
-                <Plus size={14} strokeWidth={2} />
-                <span>新建对象实例</span>
-              </button>
-            </>
+            <button
+              type="button"
+              className="wf-btn-primary"
+              disabled={!activeSpaceId}
+              onClick={openCreateWorkflowModal}
+            >
+              <Plus size={14} strokeWidth={2} />
+              <span>新建工作流</span>
+            </button>
           )}
         </div>
       }
     >
       <div className="wf-content">
-        {activeError ? (
+        {wf.error ? (
           <div className="wf-banner-error" role="alert">
-            <span>{activeError}</span>
+            <span>{wf.error}</span>
             <button
               type="button"
               className="wf-btn-secondary"
-              onClick={() => {
-                if (activeTab === 'workflows') wf.clearError();
-                else onto.clearError();
-              }}
+              onClick={() => wf.clearError()}
             >
               关闭
             </button>
           </div>
         ) : null}
 
-        {activeNotice ? (
+        {wf.notice ? (
           <div className="wf-banner-notice" role="status">
-            <span>{activeNotice}</span>
+            <span>{wf.notice}</span>
             <button
               type="button"
               className="wf-icon-btn"
               aria-label="关闭提示"
-              onClick={() => {
-                if (activeTab === 'workflows') wf.clearNotice();
-                else onto.clearNotice();
-              }}
+              onClick={() => wf.clearNotice()}
             >
               <X size={13} strokeWidth={1.75} />
             </button>
@@ -713,7 +415,7 @@ export function WorkflowsView({ rosterCollapsed }: WorkflowsViewProps) {
             <Workflow size={28} strokeWidth={1.5} />
             <p className="wf-empty-title">请先选择一个工作空间</p>
           </div>
-        ) : activeTab === 'workflows' ? (
+        ) : (
           <div className="wf-split-layout">
             {/* Left Workflow Rail */}
             <aside className="wf-rail" aria-label="工作流列表">
@@ -929,291 +631,6 @@ export function WorkflowsView({ rosterCollapsed }: WorkflowsViewProps) {
                 </>
               )}
             </section>
-          </div>
-        ) : (
-          /* Tab 2: Ontology Governance */
-          <div className="wf-onto-layout">
-            {/* ObjectType Selector & OSP/PSP Policy Summary Strip */}
-            <div className="wf-onto-types-bar" aria-label="本体对象类型">
-              {onto.objectTypes.length === 0 ? (
-                <span className="wf-empty-desc">暂无对象类型。</span>
-              ) : (
-                onto.objectTypes.map((objType) => {
-                  const isSelected = objType.id === onto.selectedTypeId;
-                  const pspCount = objType.properties.filter(
-                    (p) => p.psp !== null && p.psp !== undefined,
-                  ).length;
-                  return (
-                    <button
-                      key={objType.id}
-                      type="button"
-                      className={`wf-onto-type-chip${isSelected ? ' is-selected' : ''}`}
-                      onClick={() => onto.setSelectedTypeId(objType.id)}
-                    >
-                      <span className="wf-onto-type-name">
-                        {objType.display_name}
-                      </span>
-                      <span className="wf-onto-type-api">
-                        {objType.api_name}
-                      </span>
-                      {pspCount > 0 ? (
-                        <span className="wf-psp-count-pill tabular-nums">
-                          <Shield size={10} strokeWidth={2} />
-                          <span>PSP {pspCount}</span>
-                        </span>
-                      ) : null}
-                    </button>
-                  );
-                })
-              )}
-            </div>
-
-            {onto.selectedType ? (
-              <>
-                {/* OSP / PSP Policy Summary Panel */}
-                <div className="wf-policy-bar">
-                  <div className="wf-policy-badges">
-                    <span className="wf-policy-pill">
-                      <Shield size={12} strokeWidth={1.75} />
-                      <span>
-                        OSP 行级允许角色：
-                        {onto.selectedType.osp_policy.allowed_roles.length > 0
-                          ? onto.selectedType.osp_policy.allowed_roles.join(
-                              ', ',
-                            )
-                          : '全部空间成员'}
-                      </span>
-                    </span>
-
-                    {onto.selectedType.osp_policy.restrict_to_owner_for_roles
-                      .length > 0 ? (
-                      <span className="wf-policy-pill is-attention">
-                        <ShieldAlert size={12} strokeWidth={1.75} />
-                        <span>
-                          仅本人可见角色：
-                          {onto.selectedType.osp_policy.restrict_to_owner_for_roles.join(
-                            ', ',
-                          )}
-                        </span>
-                      </span>
-                    ) : null}
-
-                    <span className="wf-policy-pill tabular-nums">
-                      <EyeOff size={12} strokeWidth={1.75} />
-                      <span>
-                        PSP 受保列：
-                        {
-                          onto.selectedType.properties.filter(
-                            (p) => p.psp !== null && p.psp !== undefined,
-                          ).length
-                        }
-                        /{onto.selectedType.properties.length}
-                      </span>
-                    </span>
-
-                    {onto.policyApplied ? (
-                      <span className="wf-policy-pill is-active">
-                        <CheckCircle2 size={12} strokeWidth={1.75} />
-                        <span>策略已实时投影</span>
-                      </span>
-                    ) : null}
-                  </div>
-
-                  <div className="wf-search-box">
-                    <Search
-                      size={14}
-                      strokeWidth={1.75}
-                      className="wf-search-icon"
-                    />
-                    <input
-                      type="text"
-                      className="wf-search-input"
-                      aria-label="搜索本体对象"
-                      placeholder="按标题或外部键搜索对象…"
-                      value={onto.searchQuery}
-                      onChange={(e) => onto.setSearchQuery(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (isImeComposing(e)) return;
-                        if (e.key === 'Escape' && onto.searchQuery) {
-                          e.preventDefault();
-                          onto.setSearchQuery('');
-                        }
-                      }}
-                    />
-                    {onto.searchQuery ? (
-                      <button
-                        type="button"
-                        className="wf-search-clear"
-                        aria-label="清除搜索"
-                        onClick={() => onto.setSearchQuery('')}
-                      >
-                        <X size={13} strokeWidth={1.75} />
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
-
-                {/* Objects Table with PSP Mask / Hidden Pills */}
-                <div className="wf-table-wrap">
-                  {onto.objects.length === 0 ? (
-                    <div className="wf-empty-state">
-                      <Database size={26} strokeWidth={1.5} />
-                      <p className="wf-empty-title">当前视图下暂无可见对象</p>
-                      <p className="wf-empty-desc">
-                        未创建实例，或当前角色无可见记录。
-                      </p>
-                    </div>
-                  ) : (
-                    <table className="wf-onto-table">
-                      <thead>
-                        <tr>
-                          <th>外部键</th>
-                          <th>对象标题</th>
-                          {visiblePropertyColumns.map((prop) => (
-                            <th key={prop.key}>
-                              <span className="wf-th-label">
-                                <span>{prop.name}</span>
-                                {prop.psp ? (
-                                  <span className="wf-th-psp">
-                                    {prop.psp.mask_kind}
-                                  </span>
-                                ) : null}
-                              </span>
-                            </th>
-                          ))}
-                          <th>PSP 字段治理状态</th>
-                          {onto.matchingActionTypes.length > 0 ? (
-                            <th>动态操作</th>
-                          ) : null}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {onto.objects.map((obj) => (
-                          <tr key={obj.id}>
-                            <td className="wf-mono-cell tabular-nums">
-                              {obj.external_key}
-                            </td>
-                            <td className="wf-title-cell">{obj.title}</td>
-                            {visiblePropertyColumns.map((prop) => {
-                              const isHidden = obj.hidden_fields.includes(
-                                prop.key,
-                              );
-                              const isMasked = obj.masked_fields.includes(
-                                prop.key,
-                              );
-                              return (
-                                <td key={prop.key}>
-                                  {isHidden ? (
-                                    <span className="wf-psp-pill is-hidden">
-                                      已隐藏
-                                    </span>
-                                  ) : isMasked ? (
-                                    <span className="wf-psp-pill is-masked">
-                                      {formatPropertyCell(
-                                        obj.properties[prop.key],
-                                      )}
-                                    </span>
-                                  ) : (
-                                    <span className="wf-prop-value">
-                                      {formatPropertyCell(
-                                        obj.properties[prop.key],
-                                      )}
-                                    </span>
-                                  )}
-                                </td>
-                              );
-                            })}
-                            <td>
-                              <div className="wf-chip-group">
-                                {obj.masked_fields.map((field) => (
-                                  <span
-                                    key={`m-${field}`}
-                                    className="wf-psp-pill is-masked"
-                                  >
-                                    已脱敏: {field}
-                                  </span>
-                                ))}
-                                {obj.hidden_fields.map((field) => (
-                                  <span
-                                    key={`h-${field}`}
-                                    className="wf-psp-pill is-hidden"
-                                  >
-                                    已隐藏: {field}
-                                  </span>
-                                ))}
-                                {obj.masked_fields.length === 0 &&
-                                obj.hidden_fields.length === 0 ? (
-                                  <span className="wf-psp-pill is-clear">
-                                    明文可见
-                                  </span>
-                                ) : null}
-                              </div>
-                            </td>
-                            {onto.matchingActionTypes.length > 0 ? (
-                              <td>
-                                <div className="wf-chip-group">
-                                  {onto.matchingActionTypes.map((action) => (
-                                    <button
-                                      key={action.id}
-                                      type="button"
-                                      className="wf-action-trigger-btn"
-                                      disabled={ontoBusy}
-                                      onClick={() =>
-                                        setModal({
-                                          kind: 'execute_action',
-                                          actionTypeId: action.id,
-                                          actionDisplayName:
-                                            action.display_name,
-                                          targetObjectId: obj.id,
-                                          targetObjectTitle: obj.title,
-                                          paramsJsonText: '{}',
-                                          note: '',
-                                        })
-                                      }
-                                    >
-                                      <Zap size={11} strokeWidth={1.75} />
-                                      <span>{action.display_name}</span>
-                                    </button>
-                                  ))}
-                                </div>
-                              </td>
-                            ) : null}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
-                </div>
-
-                {onto.actionRuns.length > 0 ? (
-                  <div className="wf-action-runs-strip">
-                    <span className="wf-step-meta-label tabular-nums">
-                      近期本体操作记录（{onto.actionRuns.length}）
-                    </span>
-                    <div className="wf-chip-group">
-                      {onto.actionRuns.slice(0, 6).map((run) => (
-                        <span
-                          key={run.id}
-                          className={`wf-status-pill is-${run.status}`}
-                        >
-                          <span>{run.status}</span>
-                          {run.approval_id ? (
-                            <span className="wf-mono-inline">
-                              · approval:{run.approval_id.slice(0, 8)}
-                            </span>
-                          ) : null}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-              </>
-            ) : (
-              <div className="wf-empty-state">
-                <Database size={28} strokeWidth={1.5} />
-                <p className="wf-empty-title">暂无本体对象类型</p>
-              </div>
-            )}
           </div>
         )}
       </div>
@@ -1628,394 +1045,6 @@ export function WorkflowsView({ rosterCollapsed }: WorkflowsViewProps) {
         }
       >
         {null}
-      </ModalDialog>
-
-      {/* Create Ontology ObjectType Dialog */}
-      <ModalDialog
-        open={modal.kind === 'create_object_type'}
-        onOpenChange={(open) => {
-          if (!open) setModal({ kind: 'none' });
-        }}
-        title="新建本体对象类型"
-        className="wf-dialog-wide"
-        footer={
-          modal.kind === 'create_object_type' ? (
-            <div className="wf-dialog-footer-actions">
-              <button
-                type="button"
-                className="wf-btn-secondary"
-                onClick={() => setModal({ kind: 'none' })}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                className="wf-btn-primary"
-                disabled={
-                  ontoBusy ||
-                  !modal.apiName.trim() ||
-                  !modal.displayName.trim()
-                }
-                onClick={() => void handleCreateObjectTypeSubmit()}
-              >
-                {onto.phase === 'saving' ? '创建中…' : '创建对象类型'}
-              </button>
-            </div>
-          ) : null
-        }
-      >
-        {modal.kind === 'create_object_type' ? (
-          <div className="wf-form">
-            <div className="wf-form-row">
-              <label className="wf-field">
-                <span className="wf-label">API 标识 (api_name)</span>
-                <input
-                  type="text"
-                  className="wf-input wf-mono-input"
-                  placeholder="customer_account"
-                  value={modal.apiName}
-                  onChange={(e) =>
-                    setModal({ ...modal, apiName: e.target.value })
-                  }
-                  onKeyDown={(e) =>
-                    handleEnterSubmit(
-                      e,
-                      () => void handleCreateObjectTypeSubmit(),
-                    )
-                  }
-                />
-              </label>
-
-              <label className="wf-field">
-                <span className="wf-label">显示名称</span>
-                <input
-                  type="text"
-                  className="wf-input"
-                  placeholder="客户主数据"
-                  value={modal.displayName}
-                  onChange={(e) =>
-                    setModal({ ...modal, displayName: e.target.value })
-                  }
-                />
-              </label>
-            </div>
-
-            <div className="wf-form-row">
-              <label className="wf-field">
-                <span className="wf-label">OSP 允许角色（逗号分隔）</span>
-                <input
-                  type="text"
-                  className="wf-input wf-mono-input"
-                  value={modal.ospAllowedRolesText}
-                  onChange={(e) =>
-                    setModal({
-                      ...modal,
-                      ospAllowedRolesText: e.target.value,
-                    })
-                  }
-                />
-              </label>
-
-              <label className="wf-field">
-                <span className="wf-label">OSP 仅本人可见角色</span>
-                <input
-                  type="text"
-                  className="wf-input wf-mono-input"
-                  value={modal.ospOwnerRolesText}
-                  onChange={(e) =>
-                    setModal({ ...modal, ospOwnerRolesText: e.target.value })
-                  }
-                />
-              </label>
-            </div>
-
-            <div className="wf-steps-editor">
-              <div className="wf-steps-editor-header">
-                <span className="wf-label">属性与 PSP 脱敏策略</span>
-                <button
-                  type="button"
-                  className="wf-btn-secondary"
-                  onClick={() =>
-                    setModal({
-                      ...modal,
-                      properties: [
-                        ...modal.properties,
-                        {
-                          key: `field_${modal.properties.length + 1}`,
-                          name: `属性 ${modal.properties.length + 1}`,
-                          prop_type: 'string',
-                          required: false,
-                          pspEnabled: false,
-                          pspAllowedRolesText: 'owner, admin',
-                          pspMaskKind: 'redact',
-                          pspMaskReplacement: '***',
-                        },
-                      ],
-                    })
-                  }
-                >
-                  <Plus size={13} strokeWidth={2} />
-                  <span>添加属性</span>
-                </button>
-              </div>
-
-              {modal.properties.map((prop, index) => (
-                <div key={index} className="wf-step-draft-card">
-                  <div className="wf-form-row">
-                    <label className="wf-field">
-                      <span className="wf-label">字段 key</span>
-                      <input
-                        type="text"
-                        className="wf-input wf-mono-input"
-                        value={prop.key}
-                        onChange={(e) =>
-                          updatePropertyDraft(index, (prev) => ({
-                            ...prev,
-                            key: e.target.value,
-                          }))
-                        }
-                      />
-                    </label>
-                    <label className="wf-field">
-                      <span className="wf-label">字段名称</span>
-                      <input
-                        type="text"
-                        className="wf-input"
-                        value={prop.name}
-                        onChange={(e) =>
-                          updatePropertyDraft(index, (prev) => ({
-                            ...prev,
-                            name: e.target.value,
-                          }))
-                        }
-                      />
-                    </label>
-                  </div>
-
-                  <div className="wf-form-row">
-                    <label className="wf-field">
-                      <span className="wf-label">数据类型</span>
-                      <Select
-                        ariaLabel={`属性 ${index + 1} 类型`}
-                        value={prop.prop_type}
-                        onChange={(val) =>
-                          updatePropertyDraft(index, (prev) => ({
-                            ...prev,
-                            prop_type: val,
-                          }))
-                        }
-                        options={PROP_TYPE_OPTIONS}
-                      />
-                    </label>
-
-                    <div className="wf-field">
-                      <span className="wf-label">启用 PSP 列级保护</span>
-                      <div className="wf-switch-inline">
-                        <BaseSwitch
-                          ariaLabel={`为 ${prop.key} 启用 PSP`}
-                          checked={prop.pspEnabled}
-                          onCheckedChange={(checked) =>
-                            updatePropertyDraft(index, (prev) => ({
-                              ...prev,
-                              pspEnabled: checked,
-                            }))
-                          }
-                        />
-                        <span className="wf-switch-hint">
-                          {prop.pspEnabled
-                            ? PSP_MASK_LABELS[prop.pspMaskKind]
-                            : '不脱敏'}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {prop.pspEnabled ? (
-                    <div className="wf-form-row">
-                      <label className="wf-field">
-                        <span className="wf-label">PSP 掩码方式</span>
-                        <Select
-                          ariaLabel={`属性 ${index + 1} PSP 掩码方式`}
-                          value={prop.pspMaskKind}
-                          onChange={(val) =>
-                            updatePropertyDraft(index, (prev) => ({
-                              ...prev,
-                              pspMaskKind: val as OntologyPspMaskKind,
-                            }))
-                          }
-                          options={PSP_MASK_OPTIONS}
-                        />
-                      </label>
-                      <label className="wf-field">
-                        <span className="wf-label">允许明文查看角色</span>
-                        <input
-                          type="text"
-                          className="wf-input wf-mono-input"
-                          value={prop.pspAllowedRolesText}
-                          onChange={(e) =>
-                            updatePropertyDraft(index, (prev) => ({
-                              ...prev,
-                              pspAllowedRolesText: e.target.value,
-                            }))
-                          }
-                        />
-                      </label>
-                    </div>
-                  ) : null}
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : null}
-      </ModalDialog>
-
-      {/* Create Ontology Object Dialog */}
-      <ModalDialog
-        open={modal.kind === 'create_object'}
-        onOpenChange={(open) => {
-          if (!open) setModal({ kind: 'none' });
-        }}
-        title="新建本体对象实例"
-        description={
-          onto.selectedType
-            ? `所属对象类型：${onto.selectedType.display_name} (${onto.selectedType.api_name})`
-            : undefined
-        }
-        footer={
-          modal.kind === 'create_object' ? (
-            <div className="wf-dialog-footer-actions">
-              <button
-                type="button"
-                className="wf-btn-secondary"
-                onClick={() => setModal({ kind: 'none' })}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                className="wf-btn-primary"
-                disabled={ontoBusy || !modal.title.trim()}
-                onClick={() => void handleCreateObjectSubmit()}
-              >
-                {onto.phase === 'saving' ? '创建中…' : '创建对象'}
-              </button>
-            </div>
-          ) : null
-        }
-      >
-        {modal.kind === 'create_object' ? (
-          <div className="wf-form">
-            <div className="wf-form-row">
-              <label className="wf-field">
-                <span className="wf-label">对象标题</span>
-                <input
-                  type="text"
-                  className="wf-input"
-                  placeholder="例如：华东重点客户 A"
-                  value={modal.title}
-                  onChange={(e) =>
-                    setModal({ ...modal, title: e.target.value })
-                  }
-                  onKeyDown={(e) =>
-                    handleEnterSubmit(e, () => void handleCreateObjectSubmit())
-                  }
-                />
-              </label>
-
-              <label className="wf-field">
-                <span className="wf-label">外部键（可选）</span>
-                <input
-                  type="text"
-                  className="wf-input wf-mono-input"
-                  placeholder="CUST-001"
-                  value={modal.externalKey}
-                  onChange={(e) =>
-                    setModal({ ...modal, externalKey: e.target.value })
-                  }
-                />
-              </label>
-            </div>
-
-            <label className="wf-field">
-              <span className="wf-label">属性 JSON</span>
-              <textarea
-                className="wf-textarea wf-mono-input"
-                value={modal.propertiesJsonText}
-                onChange={(e) =>
-                  setModal({ ...modal, propertiesJsonText: e.target.value })
-                }
-              />
-            </label>
-          </div>
-        ) : null}
-      </ModalDialog>
-
-      {/* Execute Kinetic Ontology Action Dialog */}
-      <ModalDialog
-        open={modal.kind === 'execute_action'}
-        onOpenChange={(open) => {
-          if (!open) setModal({ kind: 'none' });
-        }}
-        title={
-          modal.kind === 'execute_action'
-            ? `执行本体操作：${modal.actionDisplayName}`
-            : '执行本体操作'
-        }
-        description={
-          modal.kind === 'execute_action'
-            ? `目标对象：${modal.targetObjectTitle}`
-            : undefined
-        }
-        footer={
-          modal.kind === 'execute_action' ? (
-            <div className="wf-dialog-footer-actions">
-              <button
-                type="button"
-                className="wf-btn-secondary"
-                onClick={() => setModal({ kind: 'none' })}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                className="wf-btn-primary"
-                disabled={ontoBusy}
-                onClick={() => void handleExecuteActionSubmit()}
-              >
-                {onto.phase === 'executing' ? '执行中…' : '确认执行'}
-              </button>
-            </div>
-          ) : null
-        }
-      >
-        {modal.kind === 'execute_action' ? (
-          <div className="wf-form">
-            <label className="wf-field">
-              <span className="wf-label">操作参数 JSON</span>
-              <textarea
-                className="wf-textarea wf-mono-input"
-                value={modal.paramsJsonText}
-                onChange={(e) =>
-                  setModal({ ...modal, paramsJsonText: e.target.value })
-                }
-              />
-            </label>
-
-            <label className="wf-field">
-              <span className="wf-label">备注（可选）</span>
-              <input
-                type="text"
-                className="wf-input"
-                placeholder="填写审批或审计备注"
-                value={modal.note}
-                onChange={(e) => setModal({ ...modal, note: e.target.value })}
-                onKeyDown={(e) =>
-                  handleEnterSubmit(e, () => void handleExecuteActionSubmit())
-                }
-              />
-            </label>
-          </div>
-        ) : null}
       </ModalDialog>
     </PageFrame>
   );

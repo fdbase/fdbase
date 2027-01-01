@@ -12,9 +12,7 @@ export function resolvePluginPaletteTarget(
     return 'tables';
   }
   if (
-    entry.id === 'core.kb' ||
-    entry.id === 'core.refinery' ||
-    entry.id === 'core.gitkb' ||
+    entry.id === 'core.workspace' ||
     entry.ui_slots.includes('file_renderer')
   ) {
     return 'kb';

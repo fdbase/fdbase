@@ -648,7 +648,7 @@ describe("WorkspacePageChrome & BlockSideHandles headless UI flows", () => {
         space_id: "default",
         parent_id: null,
         position: 1000,
-        provider_plugin: "core.kb",
+        provider_plugin: "core.workspace",
         node_kind: "page",
         target_uri: "fdb://default/page/doc-1",
         title_cache: "产品路线图",

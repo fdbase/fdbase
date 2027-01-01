@@ -125,7 +125,6 @@ dependencies {
     implementation(projects.feature.kb)
     implementation(projects.feature.tables)
     implementation(projects.feature.calendar)
-    implementation(projects.feature.ontology)
     implementation(projects.feature.memory)
 
     implementation(libs.androidx.core.ktx)

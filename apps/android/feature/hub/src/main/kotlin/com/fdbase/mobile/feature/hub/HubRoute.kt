@@ -395,14 +395,6 @@ fun HubScreen(
                             },
                             modifier = Modifier.semantics { testTag = "hub_quick_calendar" },
                         )
-                        if (primarySpaceSlug != null) {
-                            ToneChip(
-                                label = "本体",
-                                selected = false,
-                                onClick = { onOpenDeepLink("fdb://ontology/$primarySpaceSlug") },
-                                modifier = Modifier.semantics { testTag = "hub_quick_ontology" },
-                            )
-                        }
                     }
                 }
             }

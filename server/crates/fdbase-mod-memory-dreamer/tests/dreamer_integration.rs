@@ -1,4 +1,4 @@
-//! Integration tests for `core.memory_dreamer` (`fdbase-mod-memory-dreamer`).
+//! Integration tests for built-in MemoryHub dreamer (`fdbase-mod-memory-dreamer`).
 //!
 //! Covers all 4 deterministic audit gates, anti-pollution sanitizer, 1/4 circuit breaker with
 //! 0 writes, silent skip (0 LLM calls) when disabled, E2 multi-source extraction & stale marking,
@@ -183,7 +183,7 @@ User: 好的！我们正式约定所有核心表仅保留 PG17 单库真源，�
 
 #[test]
 fn meeting_extraction_feeds_audit_and_e2_stale_marking_and_e6_bot_scope() {
-    assert_eq!(MemoryDreamerModule::new().meta().id, "core.memory_dreamer");
+    assert_eq!(MemoryDreamerModule::new().meta().id, "memory_dreamer");
 
     let org_id = OrgId::new();
     let space_id = SpaceId::new();

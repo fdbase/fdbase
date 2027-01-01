@@ -137,15 +137,6 @@ public struct CommandPaletteEntry: Identifiable, Sendable, Equatable, Hashable {
                 keywords: ["calendar", "schedule", "freebusy", "日程", "忙闲", "日历"]
             ),
             CommandPaletteEntry(
-                id: "action:ontology",
-                title: "打开关联内容",
-                subtitle: "浏览业务实体关系并执行受控操作",
-                systemImage: "point.3.connected.trianglepath.dotted",
-                categoryLabel: "模块",
-                action: .openWorkspaceModule(.ontology()),
-                keywords: ["ontology", "graph", "object", "关联内容", "实体", "对象"]
-            ),
-            CommandPaletteEntry(
                 id: "action:bots",
                 title: "打开智能体频道",
                 subtitle: "查看团队智能体值班状态与多智能体群聊频道",

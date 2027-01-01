@@ -255,7 +255,6 @@ const SOLUTIONS: readonly SolutionDefinition[] = [
     ],
     extensionSlugs: [
       "ext-ambient-capture",
-      "ext-matrix-extractor",
       "ext-external-portal",
       "ext-atomic-handover",
       "ext-ceo-cockpit",
@@ -400,7 +399,6 @@ const SOLUTIONS: readonly SolutionDefinition[] = [
       },
     ],
     extensionSlugs: [
-      "ext-matrix-extractor",
       "ext-external-portal",
       "ext-ambient-capture",
       "ext-atomic-handover",
@@ -548,7 +546,6 @@ const SOLUTIONS: readonly SolutionDefinition[] = [
     extensionSlugs: [
       "ext-pm",
       "ext-ambient-capture",
-      "ext-matrix-extractor",
       "ext-external-portal",
       "ext-atomic-handover",
       "ext-ceo-cockpit",
@@ -693,7 +690,6 @@ const SOLUTIONS: readonly SolutionDefinition[] = [
     ],
     extensionSlugs: [
       "ext-pm",
-      "ext-matrix-extractor",
       "ext-external-portal",
       "ext-ambient-capture",
       "ext-atomic-handover",
@@ -839,12 +835,11 @@ const SOLUTIONS: readonly SolutionDefinition[] = [
     ],
     extensionSlugs: [
       "crm-pipeline",
-      "ext-webhook-ingest",
       "tone-slate-pro",
     ],
     installNote: {
-      zh: "官方签名注册表提供零厂商绑定的 CRM 模板与签名 Webhook 引擎；飞书、企微、邮件、Slack 等第三方 SaaS 通道按 ADR-0002 通过标准 MCP、SKILL.md 或社区插件按需接入。",
-      en: "The signed registry provides the zero-vendor CRM template and Webhook Ingest engine; connect 3rd-party SaaS channels (Feishu, WeCom, Email, Slack) via standard MCP, SKILL.md, or community plugins per ADR-0002.",
+      zh: "官方签名注册表提供零厂商绑定的 CRM 模板与 OKLCH 主题；飞书、企微、邮件、Slack 与 Webhook 等外部接入按 ADR-0002 / DECISIONS #21 通过标准 MCP、SKILL.md 或社区 Wire v2 插件按需接入。",
+      en: "The signed registry provides the zero-vendor CRM template and OKLCH theme; connect external webhooks and 3rd-party SaaS channels (Feishu, WeCom, Email, Slack) via standard MCP, SKILL.md, or community Wire v2 plugins per ADR-0002 & DECISIONS #21.",
     },
   },
   {
@@ -980,13 +975,11 @@ const SOLUTIONS: readonly SolutionDefinition[] = [
     ],
     extensionSlugs: [
       "kb-wiki-ops",
-      "ext-office-refinery",
-      "ext-matrix-extractor",
       "tone-slate-pro",
     ],
     installNote: {
-      zh: "官方签名注册表提供零出站纯 Rust Office 文档精炼引擎、矩阵提取器与活水知识库模板；飞书文档、Notion、Confluence 等外部同步按 ADR-0002 通过标准 MCP、SKILL.md 或社区插件接入。",
-      en: "The signed registry ships the zero-egress Office Refinery, Matrix Extractor, and Living KB template; connect external doc platforms (Feishu, Notion, Confluence) via standard MCP, SKILL.md, or community plugins per ADR-0002.",
+      zh: "官方签名注册表提供活水知识库模板与企业冷灰主题，结合内置知识工作区（core.workspace）与会议沉淀（core.meetings）；外部文档平台（飞书文档、Notion、Confluence）与定制文档解析按 ADR-0002 / DECISIONS #21 通过标准 MCP、SKILL.md 或社区插件按需接入。",
+      en: "The signed registry ships the Living KB template and Slate Pro theme paired with built-in Knowledge Workspace (core.workspace) and AI Meetings (core.meetings); connect external doc platforms (Feishu, Notion, Confluence) or custom parsers via standard MCP, SKILL.md, or community plugins per ADR-0002 & DECISIONS #21.",
     },
   },
 ];

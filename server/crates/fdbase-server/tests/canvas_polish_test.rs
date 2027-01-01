@@ -10,15 +10,10 @@ use fdbase_proto::dto::canvases::{
     ResolveCanvasResponse, ResolvedWidgetStatus, UpdateCanvasRequest, WidgetAppearance,
     WidgetPosition, WidgetSize,
 };
-use fdbase_proto::dto::projects::ProjectSummary;
 use fdbase_proto::dto::tables::{CreateTableRequest, TableSummary};
-use fdbase_proto::{
-    CalendarEventId, CalendarEventStatus, CalendarId, OrgId, ProjectId, ProjectStatus, SpaceId,
-    TableId,
-};
+use fdbase_proto::{CalendarEventId, CalendarEventStatus, CalendarId, OrgId, SpaceId, TableId};
 use fdbase_server::canvas_service::plugin_formatters::{
-    MAX_CALENDAR_SCHEDULE_ITEMS, MAX_PROJECT_PROGRESS_SEGMENTS, build_calendar_markers,
-    build_calendar_schedule_items, build_project_progress_payload,
+    MAX_CALENDAR_SCHEDULE_ITEMS, build_calendar_markers, build_calendar_schedule_items,
 };
 use fdbase_server::canvas_service::{
     default_home_layout, default_table_view_layout, validate_canvas_layout,
@@ -63,33 +58,6 @@ fn make_calendar_event(
         created_at: starts_at,
         updated_at: starts_at,
     })
-}
-
-fn make_project(
-    space_id: SpaceId,
-    name: &str,
-    status: ProjectStatus,
-    done_task_count: i64,
-    task_count: i64,
-) -> ProjectSummary {
-    let now = Utc::now();
-    ProjectSummary {
-        id: ProjectId::new(),
-        org_id: OrgId::new(),
-        space_id,
-        key: "PRJ".to_string(),
-        name: name.to_string(),
-        description: String::new(),
-        status,
-        lead_name: None,
-        color: "#111111".to_string(),
-        milestone_count: 1,
-        task_count,
-        done_task_count,
-        created_by: None,
-        created_at: now,
-        updated_at: now,
-    }
 }
 
 #[test]
@@ -166,50 +134,6 @@ fn calendar_schedule_prioritizes_today_tomorrow_hhmm_group_date_and_four_item_ca
     assert_eq!(future_items[0]["time"], json!("15:30"));
     assert_eq!(future_items[0]["subtitle"], json!("01-08 · 15:30"));
     assert_eq!(future_items[0]["date"], json!("2027-01-08"));
-
-    Ok(())
-}
-
-#[test]
-fn project_progress_populates_up_to_three_active_segments_with_accurate_totals()
--> Result<(), Box<dyn std::error::Error>> {
-    let space_id = SpaceId::new();
-    let projects = vec![
-        make_project(space_id, "归档项目", ProjectStatus::Archived, 9, 10),
-        make_project(space_id, "无任务新项目", ProjectStatus::Active, 0, 0),
-        make_project(space_id, "交付引擎重构", ProjectStatus::Active, 3, 5),
-        make_project(space_id, "桌面画布打磨", ProjectStatus::Active, 2, 3),
-        make_project(space_id, "权限审计升级", ProjectStatus::Active, 4, 6),
-        make_project(space_id, "第四个活跃项目", ProjectStatus::Active, 1, 2),
-    ];
-
-    let payload = build_project_progress_payload(&projects, space_id, 6);
-
-    // Totals accurately reflect all 5 active projects (excluding archived): done=10, total=16.
-    assert_eq!(payload.done_tasks, 10);
-    assert_eq!(payload.total_tasks, 16);
-
-    // Segments strictly capped at 3 active projects with real label/value/target.
-    assert_eq!(payload.segments.len(), MAX_PROJECT_PROGRESS_SEGMENTS);
-    assert_eq!(payload.segments.len(), 3);
-    assert_eq!(payload.segments[0]["label"], json!("交付引擎重构"));
-    assert_eq!(payload.segments[0]["value"], json!(3));
-    assert_eq!(payload.segments[0]["target"], json!(5));
-    assert_eq!(payload.segments[1]["label"], json!("桌面画布打磨"));
-    assert_eq!(payload.segments[1]["value"], json!(2));
-    assert_eq!(payload.segments[1]["target"], json!(3));
-    assert_eq!(payload.segments[2]["label"], json!("权限审计升级"));
-    assert_eq!(payload.segments[2]["value"], json!(4));
-    assert_eq!(payload.segments[2]["target"], json!(6));
-
-    // Wide-card items include all active projects up to limit, never archived when active exist.
-    assert_eq!(payload.items.len(), 5);
-    assert!(
-        payload
-            .items
-            .iter()
-            .all(|it| it["title"] != json!("归档项目"))
-    );
 
     Ok(())
 }

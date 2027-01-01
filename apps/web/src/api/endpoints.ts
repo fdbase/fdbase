@@ -2,8 +2,6 @@ import { apiFetch, apiFetchRaw } from './client';
 import type {
   ApplyUpdateRequest,
   ApplyUpdateResponse,
-  ApprovalCallbackRequest,
-  ApprovalCallbackResponse,
   ApprovalId,
   ApprovalStatus,
   ApprovalSummary,
@@ -14,16 +12,10 @@ import type {
   BootstrapSetupTemplatesResponse,
   BulkImportRecordsRequest,
   BulkImportRecordsResponse,
-  ChannelBindingId,
-  ChannelBindingSummary,
-  ChannelImCardCallbackRequest,
-  ChannelImCardCallbackResponse,
-  ChannelImCardSummary,
   CompactionRecord,
   ConversationId,
   ConversationSummary,
   CreateApprovalRequest,
-  CreateChannelBindingRequest,
   CreateConversationRequest,
   CreateDocumentRequest,
   CreateEncryptedBackupRequest,
@@ -36,7 +28,6 @@ import type {
   CreateSpaceRequest,
   CreateTableRequest,
   DecideApprovalRequest,
-  DispatchApprovalNotificationRequest,
   DocumentDetail,
   DocumentId,
   DocumentSummary,
@@ -53,7 +44,6 @@ import type {
   LoginRequest,
   MeResponse,
   MessageView,
-  OutboundApprovalCard,
   ProviderId,
   ProviderSummary,
   ProviderTestResponse,
@@ -62,7 +52,6 @@ import type {
   RecordId,
   RemoteSyncReceipt,
   SearchChatMessagesResponse,
-  SendChannelImCardRequest,
   SetupInitRequest,
   SetupInitResponse,
   SetupStatusResponse,
@@ -742,107 +731,6 @@ export function listConversationCompactions(
     `/api/v1/conversations/${encodeURIComponent(conversationId)}/compactions`,
     {
       method: 'GET',
-      signal,
-    },
-  );
-}
-
-/* ==========================================================================
-   Channels Approval Cards & Callbacks (P1-3)
-   ========================================================================== */
-
-export function listChannelBindings(
-  spaceId: SpaceId,
-  signal?: AbortSignal,
-): Promise<ChannelBindingSummary[]> {
-  const qs = buildQuery({ space_id: spaceId });
-  return apiFetch<ChannelBindingSummary[]>(`/api/v1/channels/bindings${qs}`, {
-    method: 'GET',
-    signal,
-  });
-}
-
-export function createChannelBinding(
-  body: CreateChannelBindingRequest,
-  signal?: AbortSignal,
-): Promise<ChannelBindingSummary> {
-  return apiFetch<ChannelBindingSummary>('/api/v1/channels/bindings', {
-    method: 'POST',
-    body: JSON.stringify(body),
-    signal,
-  });
-}
-
-export function deleteChannelBinding(
-  id: ChannelBindingId,
-  signal?: AbortSignal,
-): Promise<void> {
-  return apiFetch<void>(
-    `/api/v1/channels/bindings/${encodeURIComponent(id)}`,
-    {
-      method: 'DELETE',
-      signal,
-    },
-  );
-}
-
-export function listChannelCards(
-  spaceId: SpaceId,
-  bindingId?: ChannelBindingId,
-  signal?: AbortSignal,
-): Promise<ChannelImCardSummary[]> {
-  const qs = buildQuery({ space_id: spaceId, binding_id: bindingId });
-  return apiFetch<ChannelImCardSummary[]>(`/api/v1/channels/cards${qs}`, {
-    method: 'GET',
-    signal,
-  });
-}
-
-export function sendChannelImCard(
-  body: SendChannelImCardRequest,
-  signal?: AbortSignal,
-): Promise<ChannelImCardSummary> {
-  return apiFetch<ChannelImCardSummary>('/api/v1/channels/cards', {
-    method: 'POST',
-    body: JSON.stringify(body),
-    signal,
-  });
-}
-
-export function submitChannelImCardCallback(
-  body: ChannelImCardCallbackRequest,
-  signal?: AbortSignal,
-): Promise<ChannelImCardCallbackResponse> {
-  return apiFetch<ChannelImCardCallbackResponse>(
-    '/api/v1/channels/cards/callback',
-    {
-      method: 'POST',
-      body: JSON.stringify(body),
-      signal,
-    },
-  );
-}
-
-export function dispatchChannelApprovalCard(
-  body: DispatchApprovalNotificationRequest,
-  signal?: AbortSignal,
-): Promise<OutboundApprovalCard> {
-  return apiFetch<OutboundApprovalCard>('/api/v1/channels/approvals/dispatch', {
-    method: 'POST',
-    body: JSON.stringify(body),
-    signal,
-  });
-}
-
-export function submitChannelApprovalCallback(
-  body: ApprovalCallbackRequest,
-  signal?: AbortSignal,
-): Promise<ApprovalCallbackResponse> {
-  return apiFetch<ApprovalCallbackResponse>(
-    '/api/v1/channels/approvals/callback',
-    {
-      method: 'POST',
-      body: JSON.stringify(body),
       signal,
     },
   );

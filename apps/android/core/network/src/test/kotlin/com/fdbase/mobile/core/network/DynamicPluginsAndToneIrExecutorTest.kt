@@ -3,7 +3,6 @@ package com.fdbase.mobile.core.network
 import com.fdbase.mobile.core.common.AppResult
 import com.fdbase.mobile.core.security.ServerCredentials
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.json.JsonPrimitive
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import okhttp3.Headers.Companion.headersOf
@@ -83,50 +82,32 @@ class DynamicPluginsAndToneIrExecutorTest {
     }
 
     @Test
-    fun `executeOntologyAction handles 200 succeeded and 202 pending_approval HITL responses`() = runTest {
+    fun `ToneIrActionExecutor handles extension proxy HITL pending_approval responses`() = runTest {
         vault.saveCredentials(endpoint.serverId, ServerCredentials(bearerToken = "fdb_test_token"))
-        server.enqueue(
-            MockResponse(
-                code = 200,
-                headers = headersOf("Content-Type", "application/json"),
-                body = """{"execution_id":"exec_1","status":"succeeded","message":"ok"}""",
-            ),
-        )
         server.enqueue(
             MockResponse(
                 code = 202,
                 headers = headersOf("Content-Type", "application/json"),
-                body = """{"execution_id":"exec_2","status":"pending_approval","approval_id":"apr_77"}""",
+                body = """{"status":"pending_approval","approval_id":"apr_77"}""",
             ),
         )
-
-        val okRes = client.executeOntologyAction(
-            endpoint = endpoint,
-            spaceSlug = "ops",
-            namespace = "pm",
-            actionType = "reschedule_work_item_cycle",
-            request = ExecuteOntologyActionRequest(
-                parameters = mapOf("cycle" to JsonPrimitive("2026-Q4")),
-            ),
-            idempotencyKey = "idem-1",
-        )
-        assertTrue(okRes is AppResult.Success)
-        assertEquals("succeeded", (okRes as AppResult.Success).value.status)
-
-        val req1 = server.takeRequest()
-        assertEquals("POST", req1.method)
-        assertEquals("/api/v1/ontology/action-types/reschedule_work_item_cycle/execute", req1.target)
-        assertEquals("Bearer fdb_test_token", req1.headers["Authorization"])
-        assertEquals("idem-1", req1.headers["Idempotency-Key"])
 
         val hitlOutcome = executor.executeAction(
             endpoint = endpoint,
-            actionUri = "action://pm/reschedule_milestone",
+            actionUri = "/api/v1/ext/routes/ext-pm/actions/reschedule-milestone",
             params = mapOf("cycle" to "2026-Q4"),
             spaceSlug = "ops",
+            expectedPluginSlug = "ext-pm",
+            idempotencyKey = "idem-1",
         )
         assertTrue(hitlOutcome is ToneIrActionOutcome.PendingApproval, "Expected HITL PendingApproval, got $hitlOutcome")
         assertEquals("apr_77", (hitlOutcome as ToneIrActionOutcome.PendingApproval).approvalId)
+
+        val req = server.takeRequest()
+        assertEquals("POST", req.method)
+        assertEquals("/api/v1/ext/routes/ext-pm/actions/reschedule-milestone", req.target)
+        assertEquals("Bearer fdb_test_token", req.headers["Authorization"])
+        assertEquals("idem-1", req.headers["Idempotency-Key"])
     }
 
     @Test

@@ -16,7 +16,6 @@ import {
   KeyRound,
   Laptop,
   Layers,
-  MessageSquareShare,
   Pencil,
   Plug,
   Plus,
@@ -44,9 +43,7 @@ import {
   updateSkill,
 } from '../api/client';
 import { desktopBridge } from '../api/desktopBridge';
-import { listChannelBindings } from '../api/endpoints';
 import type {
-  ChannelBindingSummary,
   McpServerSummary,
   McpTransport,
   SkillFindingSeverity,
@@ -115,7 +112,7 @@ interface ManifestV2ReviewSpec {
 }
 
 const BUILTIN_EXTERNAL_MANIFESTS: Record<
-  'ext-auth-browser' | 'ext-channel-im-bridge' | 'starter-plugin',
+  'ext-auth-browser' | 'starter-plugin',
   ManifestV2ReviewSpec
 > = {
   'ext-auth-browser': {
@@ -151,43 +148,6 @@ const BUILTIN_EXTERNAL_MANIFESTS: Record<
       cpuMillis: 1000,
       memoryMib: 512,
       maxPids: 64,
-      idleTimeoutSec: 600,
-    },
-  },
-  'ext-channel-im-bridge': {
-    id: 'ext.channel-im-bridge',
-    name: 'IM 审批通道外部桥接 (ext-channel-im-bridge)',
-    version: '1.0.0',
-    schemaVersion: 'fdbase.ext/v2',
-    grade: 'G1',
-    driver: 'sidecar',
-    capabilitySlots: ['tools', 'ui'],
-    uiSlots: ['chat_artifact', 'inspector'],
-    runtime: {
-      tier: 'sidecar',
-      transport: 'reverse_ws',
-      healthcheck: '/healthz',
-      rpcTimeoutSec: 30,
-    },
-    permissions: {
-      requiredRole: 'admin',
-      scopes: ['channels.dispatch', 'approvals.callback'],
-      network: 'allowlist',
-      egressDomains: ['api.telegram.org', 'hooks.slack.com', 'slack.com'],
-      read: ['fdb://<space>/approval/*'],
-      writeViaHitl: [],
-    },
-    vaultSecrets: [
-      {
-        key: 'FDBASE_CALLBACK_SIGNING_SECRET',
-        required: true,
-        purpose: 'Telegram / Slack 审批回调 HMAC-SHA256 验签密钥',
-      },
-    ],
-    resources: {
-      cpuMillis: 500,
-      memoryMib: 256,
-      maxPids: 32,
       idleTimeoutSec: 600,
     },
   },
@@ -1585,40 +1545,26 @@ function WirePluginsTab({
   approvedManifestIds: Record<string, string>;
   onPrefillMcpConnector: (draft: McpPrefillDraft) => void;
 }) {
-  const { activeSpaceId } = useAppWorkspace();
   const [plugins, setPlugins] = useState<WirePluginInfo[]>([]);
-  const [channelBindings, setChannelBindings] = useState<
-    ChannelBindingSummary[]
-  >([]);
   const [status, setStatus] = useState<AsyncStatus>({ kind: 'loading' });
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [hotReloadBusy, setHotReloadBusy] = useState(false);
   const [lastHotReloadAt, setLastHotReloadAt] = useState<string | null>(null);
 
   const reverseMcpUrl = `${window.location.origin}/api/v1/mcp`;
-  const imCallbackUrl = `${window.location.origin}/api/v1/channels/approvals/callback`;
 
-  const loadPlugins = useCallback(
-    async (signal?: AbortSignal) => {
-      setStatus({ kind: 'loading' });
-      try {
-        const [list, bindings] = await Promise.all([
-          listWirePlugins(signal),
-          activeSpaceId
-            ? listChannelBindings(activeSpaceId, signal).catch(() => [])
-            : Promise.resolve([]),
-        ]);
-        if (signal?.aborted) return;
-        setPlugins(list);
-        setChannelBindings(bindings);
-        setStatus({ kind: 'idle' });
-      } catch (err) {
-        if (signal?.aborted) return;
-        setStatus({ kind: 'error', message: humanizeApiError(err) });
-      }
-    },
-    [activeSpaceId],
-  );
+  const loadPlugins = useCallback(async (signal?: AbortSignal) => {
+    setStatus({ kind: 'loading' });
+    try {
+      const list = await listWirePlugins(signal);
+      if (signal?.aborted) return;
+      setPlugins(list);
+      setStatus({ kind: 'idle' });
+    } catch (err) {
+      if (signal?.aborted) return;
+      setStatus({ kind: 'error', message: humanizeApiError(err) });
+    }
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -1798,63 +1744,6 @@ function WirePluginsTab({
               >
                 <Plug size={13} strokeWidth={1.75} />
                 <span>去 MCP 快捷预填</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Guide 2: IM Approval Channel Bridge (ext-channel-im-bridge) */}
-        <div className="ext-card ext-guide-card">
-          <div className="ext-row-stack">
-            <div className="ext-badges">
-              <MessageSquareShare size={14} strokeWidth={1.75} />
-              <span className="ext-row-title">IM 审批通道外部桥接</span>
-              <span className="ext-mono-badge">ext-channel-im-bridge</span>
-              <span className="ext-pill is-warn">G1</span>
-              <span className="ext-pill tabular-nums">
-                已绑定 {channelBindings.length} 个通道
-              </span>
-              {approvedManifestIds['ext.channel-im-bridge'] ? (
-                <span className="ext-pill is-ok">已过审</span>
-              ) : null}
-            </div>
-            <p className="ext-row-sub">
-              回调使用 <code>FDBASE_CALLBACK_SIGNING_SECRET</code> 验签。
-            </p>
-            <div className="ext-endpoint-box">
-              <code className="ext-endpoint-code selectable">
-                {imCallbackUrl}
-              </code>
-              <button
-                type="button"
-                className="ext-action-btn"
-                onClick={() => void handleCopy('im-callback', imCallbackUrl)}
-              >
-                {copiedKey === 'im-callback' ? (
-                  <>
-                    <Check size={13} strokeWidth={2} />
-                    <span>已复制</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy size={13} strokeWidth={1.75} />
-                    <span>复制回调地址</span>
-                  </>
-                )}
-              </button>
-            </div>
-            <div className="ext-row-actions">
-              <button
-                type="button"
-                className="ext-action-btn"
-                onClick={() =>
-                  onOpenManifestReview(
-                    BUILTIN_EXTERNAL_MANIFESTS['ext-channel-im-bridge'],
-                  )
-                }
-              >
-                <ShieldCheck size={13} strokeWidth={1.75} />
-                <span>权限审查</span>
               </button>
             </div>
           </div>

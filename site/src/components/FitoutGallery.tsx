@@ -184,7 +184,7 @@ export function FitoutGallery({
         {activeSlide.plugins.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] bg-[var(--tone-bg-surface)] px-4 py-3 sm:px-5">
             <span className="text-[12.5px] text-[var(--tone-ink-muted)]">
-              {isZh ? "关联官方纯 Rust 插件" : "Paired official pure-Rust plugins"}
+              {isZh ? "关联内置核心模块与模板" : "Paired core modules & templates"}
             </span>
             <div className="flex flex-wrap items-center gap-1.5">
               {activeSlide.plugins.map((pluginSlug) => {

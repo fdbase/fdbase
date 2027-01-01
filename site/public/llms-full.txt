@@ -1,6 +1,6 @@
 # FDBase — Complete Technical & Extensions Reference
 
-> Canonical AI-agent reference for FDBase (`https://fdbase.com`), an open-source, modular AI-Native digital base for individuals and enterprises built on one 512 MB immutable Rust security microkernel (single static Rust binary + standard PostgreSQL 17 + S3/local storage) with 14 Obsidian-style built-in Core Plugins and 10 curated signed extensions.
+> Canonical AI-agent reference for FDBase (`https://fdbase.com`), an open-source, modular AI-Native digital base for individuals and enterprises built on one 512 MB immutable Rust security microkernel (single static Rust binary + standard PostgreSQL 17 + S3/local storage) with 7 Obsidian-style built-in Core Plugins and 7 curated signed extensions.
 
 ## 1. Platform Overview
 
@@ -18,116 +18,80 @@
 - **Release Manifest**: https://fdbase.com/releases/manifest.json
 - **Registry Snapshot Synced At**: `2026-12-31T00:00:00Z`
 - **Dual Onboarding Modes**: **Personal (`opc`)** — quiet solo AI workbench with controlled single-owner self-approval and lightweight local storage; **Team & Enterprise (`enterprise`)** — full multi-member RBAC/ACL, mandatory dual-person HITL approvals, S3/HA/K8s. Personal workspaces upgrade in-place to Enterprise with zero data migration.
-- **Data Sovereignty Guarantee**: All 14 Obsidian-style Core Plugins and all external sidecars can be toggled or uninstalled independently at runtime — **uninstalling never runs `DROP TABLE` or `DROP SCHEMA`** so historical data is preserved losslessly.
-- **Licensing**: Core & Clients (`server/`, `apps/web/`, `apps/NSH/`, `apps/ios/`, `apps/android/`): **FDBase Open Source License**; SDKs, Open Protocols & Official Plugins (`plugins/`, `fdbase-plugin-sdk`, 3 pure-Rust sidecars, 4 templates, 3 OKLCH themes, and signed `registry/`): pure **Apache License 2.0**.
+- **Data Sovereignty Guarantee**: All 7 Obsidian-style Core Plugins and all external sidecars can be toggled or uninstalled independently at runtime — **uninstalling never runs `DROP TABLE` or `DROP SCHEMA`** so historical data is preserved losslessly.
+- **Licensing**: Core & Clients (`server/`, `apps/web/`, `apps/NSH/`, `apps/ios/`, `apps/android/`): **FDBase Open Source License**; SDKs, Open Protocols & Registry Assets (`plugins/`, `fdbase-plugin-sdk`, 4 templates, 3 OKLCH themes, starter scaffold, and signed `registry/`): pure **Apache License 2.0**.
 
 ## 2. Five-Layer Clean Architecture
 
 1. **L5 — Tenant Overlay**: Workspace-level overrides, role/field dynamic policies (OSP/PSP), and white-label brand bindings without forking core code.
-2. **L4 — Turnkey Industry Fit-Out (`.fdbpkg`)**: Zero-code declarative blueprints combining ontology schemas, views, Tone IR bindings, HITL actions, and sandboxed AI evals.
-3. **L3 — Unprivileged Bricks**: 14 Obsidian-style toggleable built-in Core Plugins (`core.chat` through `core.devstudio`) plus out-of-process pure-Rust sidecars executed under lowered UID `10002` (`cap_drop: [ALL]`, `read_only`, `egressDomains` allowlist) communicating over `Wire v2` JSON-RPC 2.0 Reverse WebSocket (`fdbase.ext/v2`) and Wasmtime sandboxes.
-4. **L2 — Locked Open Protocols**: Open Enterprise Ontology (`fdbase.ontology/v1`), OSDK, MCP, `Wire v2`, and 14+9 L1 Tone IR rendered natively across Web, Desktop, Android, and iOS.
-5. **L1 — Immutable Rust Security Microkernel**: Single static Rust binary (`fdbased`, `UID 10001`, Axum + Tokio + SQLx + Ed25519) backed by standard PostgreSQL 17 with Materialized Projections, HITL Writeback, dual-layer Ed25519 offline signing, and public `#channel` minimal-intersection retrieval guardrails.
+2. **L4 — Turnkey Industry Fit-Out (`.fdbpkg`)**: Zero-code declarative blueprints combining typed table schemas, views, Tone IR bindings, HITL actions, and sandboxed AI evals.
+3. **L3 — Unprivileged Bricks**: 7 lean Obsidian-style toggleable built-in Core Plugins (`core.chat` through `core.calendar`) plus out-of-process Wire v2 JSON-RPC 2.0 sidecars (`fdbase.ext/v2`, UID `10002`, `cap_drop: [ALL]`, `egressDomains` allowlist), MCP servers, `SKILL.md` capsules, and Wasmtime sandboxes.
+4. **L2 — Locked Open Protocols**: Bidirectional MCP, `Wire v2`, OpenAPI 3.1, and 14+9 L1 Tone IR rendered natively across Web, Desktop, Android, and iOS.
+5. **L1 — Immutable Rust Security Microkernel**: Single static Rust binary (`fdbased`, `UID 10001`, Axum + Tokio + SQLx + Ed25519) backed by standard PostgreSQL 17 with built-in MemoryHub, HITL Writeback, dual-layer Ed25519 offline signing, and public `#channel` minimal-intersection retrieval guardrails.
 
-## 3. Built-in Obsidian-Style Core Plugins (14)
+## 3. Built-in Obsidian-Style Core Plugins (7)
 
-1. `core.chat` (`chat`) — **AI Chat & Agent Hub** / AI 助手与对话编排 (workspace): SSE streaming AI conversations, tool invocation, and public #channel guardrails.
-2. `core.kb` (`kb`) — **Knowledge Base** / AI 知识馆 (knowledge): Space-scoped document spaces, Markdown/block editing, and PG17 ACL isolation.
-3. `core.tables` (`tables`) — **Multidimensional Tables** / 多维业务表 (data): Strongly-typed business tables, views, formulas, and OSP/PSP field masking.
-4. `core.calendar` (`calendar`) — **Calendar & Deadlines** / 日历与节点提醒 (workspace): Unified team scheduling, statutory P0 deadlines, and milestone reminders.
-5. `core.meetings` (`meetings`) — **AI Meetings** / AI 会议纪要 (workspace): Structured meeting transcripts, action items, and permission-scoped summaries.
-6. `core.projects` (`projects`) — **Projects & Milestones** / 项目与里程碑 (workspace): Sprint boards, Gantt schedules, dependency tracking, and delivery gates.
-7. `core.collab` (`collab`) — **Collaboration & Reviews** / 协同评论与批注 (workspace): Inline comments, @mentions, review threads, and change notifications.
-8. `core.refinery` (`refinery`) — **Document Refinery** / 文档精炼引擎 (knowledge): Built-in document chunking, metadata extraction, and normalized DocIr pipelines.
-9. `core.gitkb` (`gitkb`) — **Git Knowledge Sync** / Git 知识库同步 (knowledge): Two-way Markdown & docs synchronization with Git repositories.
-10. `core.workflows` (`workflows`) — **Automation Workflows** / 自动化工作流 (automation): Event-driven DAG workflows with deterministic HITL approval checkpoints.
-11. `core.ontology` (`ontology`) — **Enterprise Ontology** / 企业数据本体 (enterprise): Semantic object types, Kinetic writeback actions, and RFC 7396 Fit-Out overlays.
-12. `core.connectors` (`connectors`) — **External Connectors** / 外部连接器框架 (integration): Incremental cursor sync, ACL mirroring, and egress-audited connector runtime.
-13. `core.channels` (`channels`) — **IM Channels Gateway** / IM 消息通道网关 (integration): Unified inbound/outbound routing for MCP, SKILL.md, and community IM/Email channel adapters with interactive HITL cards.
-14. `core.devstudio` (`devstudio`) — **Developer Studio & MCP** / 开发者工坊与 MCP (developer): Wire v2 JSON-RPC 2.0 plugin bridge, Wasmtime sandbox, MCP tools, and OSDK.
+1. `core.chat` (`chat`) — **AI Chat & Agent Hub** / 对话工作台 (workspace): SSE streaming AI conversations, built-in ZeroClaw agent tool loops, and public #channel guardrails.
+2. `core.bots` (`bots`) — **Multi-Bot Collaboration** / 多 Bot 协作 (workspace): Named Bots, group @mention/@all orchestration, scheduled triggers, and HITL-gated local harness delegation.
+3. `core.workspace` (`workspace`) — **Knowledge Workspace** / 知识工作区 (knowledge): Unified space tree combining Markdown pages, basic file storage, backlinks, and PG17 ACL isolation.
+4. `core.tables` (`tables`) — **Multidimensional Tables** / 多维表格 (data): Strongly-typed business tables, Row-as-Page, multi-views, formulas, and role-scoped field masking.
+5. `core.meetings` (`meetings`) — **AI Meetings** / 会议录音与纪要 (workspace): Local dual-track meeting recording, offline transcription, structured notes, and action-item extraction.
+6. `core.workflows` (`workflows`) — **Automation Workflows** / 工作流引擎 (automation): Event-driven DAG workflows with deterministic HITL approval checkpoints and MCP / Wire v2 actions.
+7. `core.calendar` (`calendar`) — **Calendar & Deadlines** / 日程日历 (workspace): Unified team scheduling, statutory P0 deadlines, ICS feeds, and milestone reminders.
 
 ## 4. Official Declarative Presets (4)
 
-#### 1. `personal-ai-starter` — Personal AI Starter / 个人 AI 知识馆（极简起步）
+#### 1. `personal-ai-starter` — Personal AI Starter / 个人 AI 工作区（极简起步）
 - **Version**: `1.0.0` | **Mode**: Personal (`opc`) | **Theme**: `tone-paper-light`
-- **Description (EN)**: Minimal quiet solo workspace powered by the Rust microkernel with AI Chat, Knowledge Base, Tables, and Developer Studio.
-- **Description (ZH)**: 基于 Rust 微核的单人极简静默工作台：开启 AI 助手、知识馆、多维表与 MCP 开发者工坊，零团队噪音。
-- **Built-in Core Plugins Enabled**: chat, kb, tables, devstudio
-- **Built-in Core Plugins Disabled**: collab, channels, ontology
+- **Description (EN)**: Minimal quiet solo workspace powered by the Rust microkernel with AI Chat, Knowledge Workspace, and Multidimensional Tables.
+- **Description (ZH)**: 基于 Rust 微核的单人极简静默工作台：开启对话工作台、知识工作区与多维表格，零团队噪音。
+- **Built-in Core Plugins Enabled**: chat, workspace, tables
+- **Built-in Core Plugins Disabled**: bots, workflows
 - **Sidecar Plugins**: none
 - **Templates**: none
 
 #### 2. `personal-workspace` — Personal All-in-One Workspace / 个人全能工作台
 - **Version**: `1.0.0` | **Mode**: Personal (`opc`) | **Theme**: `tone-paper-light`
-- **Description (EN)**: Full solo AI workbench enabling 10 built-in Core Plugins plus the pure-Rust Office Refinery sidecar and Living KB template.
-- **Description (ZH)**: 面向创作者与独立开发者的全能工作台：开启 10 项内置核心插件，联动纯 Rust Office 文档引擎与活水知识库模板。
-- **Built-in Core Plugins Enabled**: chat, kb, tables, calendar, meetings, projects, refinery, gitkb, workflows, devstudio
-- **Built-in Core Plugins Disabled**: collab, channels
-- **Sidecar Plugins**: ext-office-refinery
+- **Description (EN)**: Full solo AI workbench enabling all 7 lean Core Plugins plus built-in MemoryHub, Local Harness, and the Living KB template.
+- **Description (ZH)**: 面向创作者与独立开发者的全能工作台：开启全部 7 项精简核心插件，搭配内置记忆中枢、本机算力节点与活水知识库模板。
+- **Built-in Core Plugins Enabled**: chat, bots, workspace, tables, meetings, workflows, calendar
+- **Built-in Core Plugins Disabled**: none
+- **Sidecar Plugins**: none
 - **Templates**: kb-wiki-ops
 
 #### 3. `enterprise-collab-suite` — Enterprise Collaboration Suite / 企业团队协作台
 - **Version**: `1.0.0` | **Mode**: Enterprise (`enterprise`) | **Theme**: `tone-slate-pro`
-- **Description (EN)**: Team-ready enterprise workspace pairing 11 built-in Core Plugins with pure-Rust Office Refinery & Webhook Ingest engines plus Sprint & Wiki templates (connect Feishu/WeCom/Email via MCP or community adapters).
-- **Description (ZH)**: 开箱即用的企业团队协作底座：内置 11 项核心插件，联动纯 Rust Office 精炼与签名 Webhook 引擎及研发迭代与知识库模板（飞书/企微/邮件可通过 MCP 或社区适配器接入）。
-- **Built-in Core Plugins Enabled**: chat, kb, tables, calendar, meetings, projects, collab, refinery, workflows, channels, devstudio
+- **Description (EN)**: Team-ready enterprise workspace pairing all 7 lean Core Plugins with Sprint & Wiki templates (connect Feishu/WeCom/Email via MCP, SKILL.md, or community Wire v2 adapters).
+- **Description (ZH)**: 开箱即用的企业团队协作底座：开启全部 7 项精简核心插件，搭配研发迭代与知识库模板（飞书/企微/邮件可通过标准 MCP、SKILL.md 或社区适配器接入）。
+- **Built-in Core Plugins Enabled**: chat, bots, workspace, tables, meetings, workflows, calendar
 - **Built-in Core Plugins Disabled**: none
-- **Sidecar Plugins**: ext-office-refinery, ext-webhook-ingest
+- **Sidecar Plugins**: none
 - **Templates**: project-sprint, kb-wiki-ops
 
-#### 4. `enterprise-ontology-fde` — Enterprise Ontology & FDE Base / 企业数据本体与 FDE 交付底座
+#### 4. `enterprise-fde-suite` — Enterprise FDE Delivery Base / 企业 FDE 交付底座
 - **Version**: `1.0.0` | **Mode**: Enterprise (`enterprise`) | **Theme**: `tone-obsidian-dark`
-- **Description (EN)**: Forward-Deployed Engineering foundation combining Enterprise Ontology, Connectors, pure-Rust Matrix Extractor, Webhook Ingest, CRM Pipeline, and Finance Approval templates.
-- **Description (ZH)**: 面向企业数据本体与 FDE 现场交付的专业底座：开启本体引擎、连接器与工作流，集成矩阵提取、签名 Webhook、CRM 与财务审批模板。
-- **Built-in Core Plugins Enabled**: chat, kb, tables, collab, refinery, gitkb, workflows, ontology, connectors, channels, devstudio
+- **Description (EN)**: Forward-Deployed Engineering foundation combining all 7 lean Core Plugins, HITL Workflows, CRM Pipeline, and Finance Approval templates.
+- **Description (ZH)**: 面向 FDE 现场交付的专业底座：开启全部 7 项精简核心插件与 HITL 审批工作流，内置 CRM 商机管道与财务审批模板。
+- **Built-in Core Plugins Enabled**: chat, bots, workspace, tables, meetings, workflows, calendar
 - **Built-in Core Plugins Disabled**: none
-- **Sidecar Plugins**: ext-office-refinery, ext-matrix-extractor, ext-webhook-ingest
+- **Sidecar Plugins**: none
 - **Templates**: crm-pipeline, finance-approval
 
 ## 5. Unified 6-in-1 Pure-Rust Monorepo (`https://github.com/fdbase/fdbase`)
 
 | Directory | License | Role |
 | :--- | :--- | :--- |
-| `server/` | FDBase Open Source License | Pure-Rust microkernel (`fdbased`), 14 Obsidian-style Core Plugins, L1/L2 open protocols, `fdbase-cli`, `fdbase-conformance` |
+| `server/` | FDBase Open Source License | Pure-Rust microkernel (`fdbased`), 7 lean Obsidian-style Core Plugins, L1/L2 open protocols, `fdbase-cli`, `fdbase-conformance` |
 | `apps/web/` | FDBase Open Source License | Tone UI v1.3 Web Studio & Workbench |
 | `apps/NSH/` | FDBase Open Source License | Longbridge NSH native desktop client + zero-IPC in-process Rust `fdbase-nshm` & `edge/` |
 | `apps/ios/` | FDBase Open Source License | Pure-native iOS (Swift 6 + SwiftUI, Keychain) client with native 14+9 L1 Tone IR |
 | `apps/android/` | FDBase Open Source License | Pure-native Android (Kotlin 2 + Jetpack Compose, API 36, Tink+Keystore) client with native 14+9 L1 Tone IR |
-| `plugins/` | Pure Apache License 2.0 | `fdbase-plugin-sdk`, 3 pure-Rust sidecars, 4 declarative templates, 3 OKLCH themes, Ed25519-signed `registry/index.json` |
+| `plugins/` | Pure Apache License 2.0 | `fdbase-plugin-sdk`, starter plugin scaffold, 4 declarative templates, 3 OKLCH themes, Ed25519-signed `registry/index.json` |
 | `site/` | All Rights Reserved | Official website (`https://fdbase.com`) & Cloudflare R2 edge gateway (`/releases/*`, `/registry/*`) |
 
-## 6. Official Signed Registry Catalog (10 Curated Entries)
+## 6. Official Signed Registry Catalog (7 Curated Entries)
 
 All entries below are verified in `https://fdbase.com/registry/index.json`.
-
-### Zero-Vendor Pure-Rust Sidecar Engines (3 — Wire v2 JSON-RPC 2.0)
-
-#### 1. `ext-office-refinery` — Office Refinery / Office 文档解析与生成引擎
-- **ID**: `ext-office-refinery` | **Version**: `1.0.0` | **Min Host**: `1.0.0` | **Tier**: `sidecar` | **Status**: `published` | **Category**: `office` | **License**: `Apache-2.0`
-- **URL**: https://fdbase.com/extensions/ext-office-refinery
-- **Repository**: https://github.com/fdbase/fdbase
-- **Install**: `fdbase ext install ext-office-refinery`
-- **Description**: Pure-Rust zero-egress sidecar for structured DOCX/XLSX/PPTX/PDF parsing into DocIr and offline OOXML DOCX/XLSX generation.
-- **Egress Allowlist**: none (zero external network egress)
-- **SHA-256**: `63e2bc460a537b825f9421d62a27328404c73b85b152afb221d9b6b3e723c0d7`
-
-#### 2. `ext-matrix-extractor` — Batch Document Matrix Extractor / 批量合同与单据结构化矩阵提取器
-- **ID**: `ext-matrix-extractor` | **Version**: `1.0.0` | **Min Host**: `1.0.0` | **Tier**: `sidecar` | **Status**: `published` | **Category**: `extraction` | **License**: `Apache-2.0`
-- **URL**: https://fdbase.com/extensions/ext-matrix-extractor
-- **Repository**: https://github.com/fdbase/fdbase
-- **Install**: `fdbase ext install ext-matrix-extractor`
-- **Description**: High-throughput concurrent Rust sidecar extracting typed fields from bilingual EN/ZH contracts, invoices, PI/B/L, and quotations with exact source provenance and missing required field diagnostics.
-- **Egress Allowlist**: none (zero external network egress)
-- **SHA-256**: `e9cbdead66efba94957427821a2e94e898b6cf4615107ffe1999e111a8785ae4`
-
-#### 3. `ext-webhook-ingest` — Webhook Ingest / 通用签名 Webhook 接入
-- **ID**: `ext-webhook-ingest` | **Version**: `1.0.0` | **Min Host**: `1.0.0` | **Tier**: `sidecar` | **Status**: `published` | **Category**: `automation` | **License**: `Apache-2.0`
-- **URL**: https://fdbase.com/extensions/ext-webhook-ingest
-- **Repository**: https://github.com/fdbase/fdbase
-- **Install**: `fdbase ext install ext-webhook-ingest`
-- **Description**: High-throughput pure-Rust signed webhook ingestion, declarative dotted-path field transformation, and workflow trigger sidecar with constant-time HMAC-SHA256 verification and replay protection.
-- **Egress Allowlist**: none (zero external network egress)
-- **SHA-256**: `eaa4f32cf56824c37aeeb5340f256b282da90cad17fe47e2769c2ff96bb2780b`
 
 ### Declarative Templates (4 — Zero-Code, Zero Egress)
 
@@ -137,35 +101,35 @@ All entries below are verified in `https://fdbase.com/registry/index.json`.
 - **Repository**: https://github.com/fdbase/fdbase
 - **Install**: `fdbase ext install crm-pipeline`
 - **Description**: End-to-end B2B lead capture, deal stage pipeline, revenue forecasting, and HITL discount approval.
-- **Requires Plugins**: ext-webhook-ingest
-- **SHA-256**: `18232aba86f5aa46c091cf9c12ba2b82bc7156ddc19f54fcc078146e792e5402`
+- **Requires Plugins**: core.workspace, core.tables, core.workflows
+- **SHA-256**: `46cbb4779c99b4aecdebb95205aabec11c06d74645c1214a551aba19dcb4bc3b`
 
 #### 2. `project-sprint` — Project Sprint & Delivery / 研发迭代与交付管理
 - **ID**: `fdbase.template.project-sprint` | **Version**: `1.0.0` | **Min Host**: `1.0.0` | **Tier**: `declarative` | **Status**: `published` | **Category**: `template` | **License**: `Apache-2.0`
 - **URL**: https://fdbase.com/extensions/project-sprint
 - **Repository**: https://github.com/fdbase/fdbase
 - **Install**: `fdbase ext install project-sprint`
-- **Description**: Agile sprint planning, issue triage, milestone tracking, CI webhook ingestion, and release gate approvals.
-- **Requires Plugins**: ext-webhook-ingest
-- **SHA-256**: `41fb89fd6d2d1242285ab9da29c77dc03ea8117e5b0e6973d29281514c0ae2c1`
+- **Description**: Agile sprint planning, issue triage, milestone tracking, and release gate approvals built on Multidimensional Tables and Workflows.
+- **Requires Plugins**: core.workspace, core.tables, core.workflows, core.calendar
+- **SHA-256**: `53c9824ca95ac289c9d006aa5a5da6bbcfc8b23ab111c825be0618b8dfcb551d`
 
 #### 3. `kb-wiki-ops` — Living Knowledge Base & Wiki Ops / 活水知识库与文档运营
 - **ID**: `fdbase.template.kb-wiki-ops` | **Version**: `1.0.0` | **Min Host**: `1.0.0` | **Tier**: `declarative` | **Status**: `published` | **Category**: `template` | **License**: `Apache-2.0`
 - **URL**: https://fdbase.com/extensions/kb-wiki-ops
 - **Repository**: https://github.com/fdbase/fdbase
 - **Install**: `fdbase ext install kb-wiki-ops`
-- **Description**: Structured enterprise knowledge governance template combining pure-Rust Office parsing, MCP external doc sync, freshness audits, and glossary management.
-- **Requires Plugins**: ext-office-refinery
-- **SHA-256**: `821739e6ac44dd9c1aec858b0854d312156ffd3e660b15fe1ae2f74135bc8653`
+- **Description**: Structured enterprise knowledge governance template combining Knowledge Workspace Markdown pages, MCP external doc sync, freshness audits, and glossary management.
+- **Requires Plugins**: core.workspace, core.tables, core.workflows
+- **SHA-256**: `c643da31daa733cf34afcd1c6241f441da60e36b75f2e24b7331288835b8b59c`
 
 #### 4. `finance-approval` — Finance & Procurement Approval / 财务采购与分层审批
 - **ID**: `fdbase.template.finance-approval` | **Version**: `1.0.0` | **Min Host**: `1.0.0` | **Tier**: `declarative` | **Status**: `published` | **Category**: `template` | **License**: `Apache-2.0`
 - **URL**: https://fdbase.com/extensions/finance-approval
 - **Repository**: https://github.com/fdbase/fdbase
 - **Install**: `fdbase ext install finance-approval`
-- **Description**: Purchase requests, vendor ledger, structured invoice extraction via Matrix Extractor, and tiered HITL finance approvals.
-- **Requires Plugins**: ext-matrix-extractor
-- **SHA-256**: `86dabed45328276172f312270c4b55d8908f65a5477c64be864a2cc5ed61f414`
+- **Description**: Purchase requests, vendor ledger, structured invoice tables, and tiered HITL finance approvals.
+- **Requires Plugins**: core.workspace, core.tables, core.workflows
+- **SHA-256**: `367a38c3f221ead45cdf7c5f00befd10e29bff7eeb56d55bf3c74d95f8aa2be4`
 
 ### OKLCH Themes (3 — Tone UI v1.3, Zero Egress)
 

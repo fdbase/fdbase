@@ -16,18 +16,9 @@ export const MODULE_TABLE_OWNERSHIP = Object.freeze({
   'fdbase-mod-chat': Object.freeze(['conversations', 'messages']),
   'fdbase-mod-kb': Object.freeze(['kb_folders', 'kb_documents']),
   'fdbase-mod-tables': Object.freeze(['data_tables', 'table_fields', 'table_records']),
-  // Reserved Stage V/VI modules for forward protection
   'fdbase-mod-calendar': Object.freeze(['calendar_*']),
   'fdbase-mod-meetings': Object.freeze(['meeting_*']),
-  'fdbase-mod-projects': Object.freeze(['project_*']),
-  'fdbase-mod-collab': Object.freeze(['collab_*']),
-  'fdbase-mod-refinery': Object.freeze(['refinery_*']),
-  'fdbase-mod-gitkb': Object.freeze(['gitkb_*']),
   'fdbase-mod-workflows': Object.freeze(['workflow_*']),
-  'fdbase-mod-ontology': Object.freeze(['ontology_*']),
-  'fdbase-mod-connectors': Object.freeze(['connector_*']),
-  'fdbase-mod-channels': Object.freeze(['channel_*']),
-  'fdbase-mod-devstudio': Object.freeze(['devstudio_*']),
 });
 
 export const CORE_ONLY_MIGRATIONS = Object.freeze(['0001', '0002', '0003', '0004', '0005']);

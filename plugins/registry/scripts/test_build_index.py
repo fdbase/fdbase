@@ -15,6 +15,7 @@ import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
+from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
@@ -37,6 +38,133 @@ def _load_hygiene_module():
 
 
 HYGIENE = _load_hygiene_module()
+
+
+def _sample_tier2_plugin(
+    slug: str = "sample-sidecar",
+    *,
+    category: str = "tool",
+    version: str = "1.0.0",
+    with_oci: bool = True,
+    with_mobile: bool = False,
+) -> dict[str, Any]:
+    sha_a = "1" * 64
+    sha_b = "2" * 64
+    sha_c = "3" * 64
+    artifacts: dict[str, Any] = {
+        "fdbpkg": {
+            "linux-amd64": {
+                "url": f"https://github.com/fdbase/plugins/releases/download/v{version}/{slug}-{version}-linux-amd64.fdbpkg",
+                "sha256": sha_a,
+                "sizeBytes": 102400,
+            },
+            "linux-arm64": {
+                "url": f"https://github.com/fdbase/plugins/releases/download/v{version}/{slug}-{version}-linux-arm64.fdbpkg",
+                "sha256": sha_b,
+                "sizeBytes": 102400,
+            },
+            "darwin-arm64": {
+                "url": f"https://github.com/fdbase/plugins/releases/download/v{version}/{slug}-{version}-darwin-arm64.fdbpkg",
+                "sha256": sha_c,
+                "sizeBytes": 102400,
+            },
+        }
+    }
+    if with_oci:
+        artifacts["oci"] = {
+            "image": f"ghcr.io/fdbase/{slug}:{version}",
+            "digest": f"sha256:{'4' * 64}",
+        }
+    entry: dict[str, Any] = {
+        "schemaVersion": build_index.ENTRY_SCHEMA_VERSION,
+        "species": "plugin",
+        "id": f"fdbase.{slug}",
+        "slug": slug,
+        "version": version,
+        "minHostVersion": "1.0.0",
+        "tier": "tier2",
+        "status": "published",
+        "certification": "gold",
+        "license": "Apache-2.0",
+        "category": category,
+        "repository": "https://github.com/fdbase/plugins",
+        "platforms": ["web", "desktop"],
+        "egressDomains": [],
+        "name": {"en": "Sample Sidecar", "zh-CN": "示例 Sidecar 插件"},
+        "description": {"en": "Sample pure-Rust Wire v2 sidecar plugin.", "zh-CN": "示例纯 Rust Wire v2 Sidecar 插件。"},
+        "artifacts": artifacts,
+    }
+    if with_mobile:
+        entry["extsdkRange"] = ">=1.0.0 <2.0.0"
+        entry["capabilities"] = ["fdb.tool.provider", "http.assets"]
+        entry["mobileSupport"] = {
+            "renderTier": "l2_iframe",
+            "mobileFallback": "summary_card",
+            "toneIrSchema": "tone.blocks/v1",
+            "toneIrEndpoints": [f"/api/v1/ext/routes/{slug}/mobile/summary"],
+        }
+    return entry
+
+
+def _sample_tier3_plugin(slug: str = "sample-runtime", version: str = "1.0.0") -> dict[str, Any]:
+    return {
+        "schemaVersion": build_index.ENTRY_SCHEMA_VERSION,
+        "species": "plugin",
+        "id": f"fdbase.{slug}",
+        "slug": slug,
+        "version": version,
+        "minHostVersion": "1.0.0",
+        "tier": "tier3",
+        "status": "published",
+        "certification": "silver",
+        "license": "Apache-2.0",
+        "category": "runtime",
+        "repository": "https://github.com/fdbase/plugins",
+        "platforms": ["web", "desktop"],
+        "egressDomains": [],
+        "extsdkRange": ">=1.0.0 <2.0.0",
+        "capabilities": ["fdb.tool.provider"],
+        "mobileSupport": {"renderTier": "headless", "mobileFallback": "hidden"},
+        "name": {"en": "Sample Container Runtime", "zh-CN": "示例容器运行时"},
+        "description": {"en": "Sample tier3 OCI container plugin.", "zh-CN": "示例 tier3 OCI 容器插件。"},
+        "artifacts": {
+            "oci": {
+                "image": f"ghcr.io/fdbase/{slug}:{version}",
+                "digest": f"sha256:{'5' * 64}",
+            }
+        },
+    }
+
+
+def _sample_tier15_plugin(slug: str = "sample-esm-ui", version: str = "1.0.0") -> dict[str, Any]:
+    return {
+        "schemaVersion": build_index.ENTRY_SCHEMA_VERSION,
+        "species": "plugin",
+        "id": f"fdbase.{slug}",
+        "slug": slug,
+        "version": version,
+        "minHostVersion": "1.0.0",
+        "tier": "tier1.5",
+        "renderMode": "trusted_esm",
+        "hostSdkRange": ">=1.0.0 <2.0.0",
+        "status": "published",
+        "certification": "gold",
+        "license": "Apache-2.0",
+        "category": "app",
+        "repository": "https://github.com/fdbase/plugins",
+        "platforms": ["web", "desktop"],
+        "egressDomains": [],
+        "name": {"en": "Sample Trusted ESM UI", "zh-CN": "示例受信任 ESM 插件"},
+        "description": {"en": "Zero-egress tier1.5 trusted ESM plugin.", "zh-CN": "零出站 tier1.5 受信任 ESM 插件。"},
+        "artifacts": {
+            "fdbpkg": {
+                "url": f"https://github.com/fdbase/plugins/releases/download/v{version}/{slug}-{version}.fdbpkg",
+                "sha256": "6" * 64,
+                "sizeBytes": 40960,
+                "maxSizeBytes": build_index.MAX_TIER1_BYTES,
+            }
+        },
+    }
 
 
 class _MockResponse:
@@ -75,253 +203,37 @@ class BuildIndexTest(unittest.TestCase):
         b2 = build_index.serialize_index(doc2)
         self.assertEqual(b1, b2)
         self.assertEqual(doc1["schemaVersion"], build_index.INDEX_SCHEMA_VERSION)
-        self.assertEqual(doc1["counts"]["plugins"], 53)
-        self.assertEqual(doc1["counts"]["templates"], 12)
+        self.assertEqual(doc1["counts"]["plugins"], 0)
+        self.assertEqual(doc1["counts"]["templates"], 3)
         self.assertEqual(doc1["counts"]["themes"], 3)
-        self.assertEqual(doc1["counts"]["presets"], 4)
-        self.assertEqual(doc1["counts"]["total"], 68)
-        self.assertEqual(doc1["counts"]["published"], 64)
-        self.assertEqual(sum(1 for p in doc1["plugins"] if p["status"] == "published"), 53)
-        plugin_by_slug = {p["slug"]: p for p in doc1["plugins"]}
-        plugin_slugs = set(plugin_by_slug.keys())
-        self.assertTrue(
-            {
-                "channel-email",
-                "ext-mail-archive",
-                "channel-feishu",
-                "channel-wecom",
-                "ext-conn-feishu-bitable",
-                "ext-conn-feishu-drive",
-                "ext-conn-gdrive",
-                "workspace-calendar",
-                "workspace-meetings",
-                "workspace-projects",
-                "workspace-hub-chat",
-                "ext-pm",
-                "ext-conn-github",
-                "ext-conn-linear",
-                "ext-conn-jira",
-                "ext-conn-feishu-project",
-                "ext-ceo-cockpit",
-                "ext-external-portal",
-                "ext-ambient-capture",
-                "ext-matrix-extractor",
-                "ext-atomic-handover",
-                "ext-scenario-sandbox",
-                "ext-approval-flow",
-                "ext-ai-exam-bench",
-                "ext-ai-ledger",
-                "ext-erp-sync",
-                "ext-tencent-meeting",
-                "ext-local-asr",
-                "ext-webhook-ingest",
-                "ext-office-refinery-pro",
-                "ext-office-tools",
-                "ext-office-refinery-pro",
-                "ext-slides",
-                "ext-doc",
-                "ext-whiteboard",
-                "ext-sheet",
-                "ext-dify-runtime",
-                "ext-js-connectors",
-                "plugin-tables-pro",
-            }.issubset(plugin_slugs)
-        )
-        self.assertEqual(plugin_by_slug["ext-local-asr"]["category"], "asr")
-        self.assertEqual(plugin_by_slug["ext-local-asr"]["id"], "fdbase.ext-local-asr")
-        self.assertEqual(plugin_by_slug["ext-local-asr"]["version"], "0.13.0")
-        self.assertEqual(plugin_by_slug["ext-local-asr"]["status"], "published")
-        self.assertTrue(plugin_by_slug["ext-local-asr"]["artifacts"]["oci"]["digest"].startswith("sha256:"))
-        self.assertEqual(plugin_by_slug["ext-webhook-ingest"]["category"], "audio_bridge")
-        self.assertEqual(plugin_by_slug["ext-webhook-ingest"]["id"], "fdbase.ext-webhook-ingest")
-        self.assertEqual(plugin_by_slug["ext-webhook-ingest"]["version"], "0.13.0")
-        self.assertEqual(plugin_by_slug["ext-webhook-ingest"]["status"], "published")
-        self.assertTrue(plugin_by_slug["ext-webhook-ingest"]["artifacts"]["oci"]["digest"].startswith("sha256:"))
-        for ws_slug, expected_ver in (
-            ("workspace-calendar", "0.18.0"),
-            ("workspace-meetings", "0.18.0"),
-            ("workspace-projects", "0.18.0"),
-            ("workspace-hub-chat", "1.0.0"),
-        ):
-            ws_entry = plugin_by_slug[ws_slug]
-            self.assertEqual(ws_entry["id"], f"fdbase.{ws_slug}")
-            self.assertEqual(ws_entry["version"], expected_ver)
-            self.assertEqual(ws_entry["tier"], "tier2")
-            self.assertEqual(ws_entry["status"], "published")
-            self.assertEqual(ws_entry["repository"], "https://github.com/fdbase/plugins")
-            self.assertEqual(ws_entry["extsdkRange"], ">=0.10.0 <1.0.0")
-            self.assertIn("http.assets", ws_entry["capabilities"])
-            self.assertEqual(ws_entry["mobileSupport"]["renderTier"], "l2_iframe")
-            self.assertEqual(ws_entry["mobileSupport"]["mobileFallback"], "summary_card")
-            self.assertEqual(ws_entry["mobileSupport"]["toneIrSchema"], "tone.blocks/v1")
-            self.assertEqual(
-                ws_entry["mobileSupport"]["toneIrEndpoints"],
-                [f"/api/v1/ext/routes/{ws_slug}/mobile/summary"],
-            )
-            for arch in build_index.REQUIRED_TIER2_ARCHES:
-                self.assertRegex(ws_entry["artifacts"]["fdbpkg"][arch]["sha256"], build_index.SHA256_RE)
-                self.assertGreater(ws_entry["artifacts"]["fdbpkg"][arch]["sizeBytes"], 0)
-            self.assertEqual(ws_entry["artifacts"]["oci"]["image"], f"ghcr.io/fdbase/{ws_slug}:0.9.1")
-            self.assertTrue(ws_entry["artifacts"]["oci"]["digest"].startswith("sha256:"))
-        ext_pm = plugin_by_slug["ext-pm"]
-        self.assertEqual(ext_pm["version"], "1.1.0")
-        self.assertEqual(ext_pm["status"], "published")
-        self.assertEqual(ext_pm["extsdkRange"], ">=0.10.0 <1.0.0")
-        self.assertIn("cap.wire.ontology_provider/v1", ext_pm["capabilities"])
-        self.assertEqual(ext_pm["mobileSupport"]["renderTier"], "l1_block+l2_iframe")
-        self.assertEqual(ext_pm["mobileSupport"]["mobileFallback"], "summary_card")
-        self.assertEqual(ext_pm["mobileSupport"]["toneIrSchema"], "tone.blocks/v1")
-        self.assertTrue(ext_pm["artifacts"]["oci"]["digest"].startswith("sha256:"))
-        for ch_slug, expected_ver in (
-            ("channel-slack", "0.17.0"),
-            ("channel-telegram", "0.17.0"),
-            ("channel-dingtalk", "0.17.0"),
-            ("channel-wechat-clawbot", "0.17.0"),
-            ("channel-discord", "0.17.0"),
-            ("channel-whatsapp-cloud", "0.17.0"),
-            ("channel-teams", "0.17.0"),
-            ("channel-feishu", "0.17.0"),
-            ("channel-wecom", "0.17.0"),
-            ("channel-email", "0.16.0"),
-        ):
-            ch_entry = plugin_by_slug[ch_slug]
-            self.assertEqual(ch_entry["version"], expected_ver)
-            self.assertEqual(ch_entry["status"], "published")
-            self.assertEqual(ch_entry["category"], "channel")
-            self.assertEqual(
-                ch_entry["artifacts"]["oci"]["image"],
-                f"ghcr.io/fdbase/{ch_slug}:{expected_ver}",
-            )
-            self.assertTrue(ch_entry["artifacts"]["oci"]["digest"].startswith("sha256:"))
-        for plugin in doc1["plugins"]:
-            oci_img = (plugin.get("artifacts") or {}).get("oci", {}).get("image", "")
-            self.assertNotIn("channel-plugin", oci_img)
-        mail_arc = plugin_by_slug["ext-mail-archive"]
-        self.assertEqual(mail_arc["id"], "fdbase.ext-mail-archive")
-        self.assertEqual(mail_arc["version"], "0.17.0")
-        self.assertEqual(mail_arc["tier"], "tier2")
-        self.assertEqual(mail_arc["status"], "published")
-        self.assertEqual(mail_arc["category"], "connector")
-        self.assertTrue(mail_arc["artifacts"]["oci"]["digest"].startswith("sha256:"))
-        self.assertEqual(plugin_by_slug["ext-conn-feishu-bitable"]["version"], "0.15.0")
-        self.assertEqual(plugin_by_slug["ext-conn-feishu-bitable"]["status"], "published")
-        self.assertEqual(plugin_by_slug["ext-conn-feishu-bitable"]["category"], "connector")
-        self.assertTrue(plugin_by_slug["ext-conn-feishu-bitable"]["artifacts"]["oci"]["digest"].startswith("sha256:"))
-        for p6_conn, expected_ver in (
-            ("ext-conn-feishu-drive", "0.16.0"),
-            ("ext-conn-gdrive", "0.17.1"),
-        ):
-            self.assertEqual(plugin_by_slug[p6_conn]["version"], expected_ver)
-            self.assertEqual(plugin_by_slug[p6_conn]["status"], "published")
-            self.assertEqual(plugin_by_slug[p6_conn]["category"], "connector")
-            self.assertEqual(
-                plugin_by_slug[p6_conn]["artifacts"]["oci"]["image"],
-                f"ghcr.io/fdbase/{p6_conn}:{expected_ver}",
-            )
-            self.assertTrue(plugin_by_slug[p6_conn]["artifacts"]["oci"]["digest"].startswith("sha256:"))
-        tables_pro = plugin_by_slug["plugin-tables-pro"]
-        self.assertEqual(tables_pro["id"], "fdbase.plugin-tables-pro")
-        self.assertEqual(tables_pro["version"], "1.1.0")
-        self.assertEqual(tables_pro["tier"], "tier1.5")
-        self.assertEqual(tables_pro["renderMode"], "trusted_esm")
-        self.assertEqual(tables_pro["hostSdkRange"], ">=1.0.0 <2.0.0")
-        self.assertEqual(tables_pro["status"], "published")
-        self.assertEqual(tables_pro["category"], "office")
-        self.assertEqual(tables_pro["egressDomains"], [])
-        self.assertLessEqual(tables_pro["artifacts"]["fdbpkg"]["sizeBytes"], build_index.MAX_TIER1_BYTES)
-        for office_slug, expected_ver in (
-            ("ext-office-tools", "0.17.0"),
-            ("ext-office-refinery-pro", "0.17.0"),
-            ("ext-slides", "0.17.0"),
-            ("ext-whiteboard", "0.17.0"),
-            ("ext-sheet", "0.17.0"),
-            ("ext-doc", "0.17.0"),
-        ):
-            self.assertEqual(plugin_by_slug[office_slug]["version"], expected_ver)
-            self.assertEqual(plugin_by_slug[office_slug]["status"], "published")
-            self.assertEqual(plugin_by_slug[office_slug]["category"], "office")
-            self.assertTrue(plugin_by_slug[office_slug]["artifacts"]["oci"]["digest"].startswith("sha256:"))
-        for conn_slug, expected_ver in (
-            ("ext-conn-feishu-docs", "0.17.0"),
-            ("ext-conn-notion", "0.17.0"),
-        ):
-            self.assertEqual(plugin_by_slug[conn_slug]["version"], expected_ver)
-            self.assertEqual(plugin_by_slug[conn_slug]["status"], "published")
-            self.assertTrue(plugin_by_slug[conn_slug]["artifacts"]["oci"]["digest"].startswith("sha256:"))
-        dify_rt = plugin_by_slug["ext-dify-runtime"]
-        self.assertEqual(dify_rt["id"], "fdbase.ext-dify-runtime")
-        self.assertEqual(dify_rt["tier"], "tier3")
-        self.assertEqual(dify_rt["version"], "0.17.0")
-        self.assertEqual(dify_rt["status"], "published")
-        self.assertEqual(dify_rt["category"], "tool")
-        self.assertTrue(dify_rt["artifacts"]["oci"]["digest"].startswith("sha256:"))
-        js_conn = plugin_by_slug["ext-js-connectors"]
-        self.assertEqual(js_conn["id"], "fdbase.ext-js-connectors")
-        self.assertEqual(js_conn["tier"], "tier3")
-        self.assertEqual(js_conn["version"], "0.2.0")
-        self.assertEqual(js_conn["status"], "published")
-        self.assertEqual(js_conn["category"], "connector")
-        self.assertEqual(js_conn["extsdkRange"], ">=0.10.0 <1.0.0")
-        self.assertEqual(
-            js_conn["capabilities"],
-            ["fdb.tool.provider", "cap.activepieces.runtime/v1", "cap.n8n.community.shim/v1"],
-        )
-        self.assertEqual(
-            js_conn["mobileSupport"],
-            {"renderTier": "headless", "mobileFallback": "hidden"},
-        )
-        self.assertTrue(js_conn["artifacts"]["oci"]["digest"].startswith("sha256:"))
+        self.assertEqual(doc1["counts"]["presets"], 1)
+        self.assertEqual(doc1["counts"]["total"], 6)
+        self.assertEqual(doc1["counts"]["published"], 5)
+
         tmpl_by_slug = {t["slug"]: t for t in doc1["templates"]}
-        self.assertIn("project-delivery-starter", tmpl_by_slug)
-        self.assertEqual(tmpl_by_slug["project-delivery-starter"]["requiresPlugins"], ["ext-pm"])
-        self.assertIn("card-omi-ble-opus", tmpl_by_slug)
-        self.assertEqual(tmpl_by_slug["card-omi-ble-opus"]["templateKind"], "device_card")
-        self.assertEqual(tmpl_by_slug["card-omi-ble-opus"]["tier"], "tier1")
-        self.assertEqual(tmpl_by_slug["card-omi-ble-opus"]["requiresPlugins"], [])
-        self.assertLessEqual(tmpl_by_slug["card-omi-ble-opus"]["artifacts"]["fdbpkg"]["maxSizeBytes"], 16 * 1024)
-        self.assertIn("meeting-ontology-pack", tmpl_by_slug)
-        self.assertEqual(tmpl_by_slug["meeting-ontology-pack"]["id"], "fdbase.meeting-ontology-pack")
-        self.assertEqual(tmpl_by_slug["meeting-ontology-pack"]["version"], "1.0.0")
-        self.assertEqual(tmpl_by_slug["meeting-ontology-pack"]["tier"], "tier1")
-        self.assertEqual(tmpl_by_slug["meeting-ontology-pack"]["certification"], "gold")
-        self.assertEqual(tmpl_by_slug["meeting-ontology-pack"]["requiresPlugins"], [])
-        for mail_tmpl, req_plugins in (
-            ("trade-mail-workbench", ["ext-mail-archive", "channel-email", "ext-ambient-capture", "ext-atomic-handover"]),
-            ("sales-mail-archive-handover", ["ext-mail-archive", "ext-atomic-handover", "channel-email"]),
-            ("trade-quote-bitable", ["plugin-tables-pro"]),
-            ("feishu-crm-migration", ["plugin-tables-pro", "ext-conn-feishu-bitable"]),
-        ):
-            self.assertIn(mail_tmpl, tmpl_by_slug)
-            self.assertEqual(tmpl_by_slug[mail_tmpl]["version"], "1.0.0")
-            self.assertEqual(tmpl_by_slug[mail_tmpl]["tier"], "tier1")
-            self.assertEqual(tmpl_by_slug[mail_tmpl]["status"], "published")
-            self.assertEqual(tmpl_by_slug[mail_tmpl]["certification"], "gold")
-            self.assertEqual(tmpl_by_slug[mail_tmpl]["requiresPlugins"], req_plugins)
-        self.assertLessEqual(
-            tmpl_by_slug["meeting-ontology-pack"]["artifacts"]["fdbpkg"]["maxSizeBytes"],
-            build_index.MAX_TIER1_BYTES,
+        self.assertEqual(
+            set(tmpl_by_slug.keys()),
+            {"card-omi-ble-opus", "sales-crm-starter", "trade-quote-starter"},
         )
-        for lkb_slug in ("trade-quote-living-kb", "engineering-wiki-living-kb"):
-            self.assertIn(lkb_slug, tmpl_by_slug)
-            lkb = tmpl_by_slug[lkb_slug]
-            self.assertEqual(lkb["id"], f"fdbase.pack-{lkb_slug}")
-            self.assertEqual(lkb["version"], "1.0.0")
-            self.assertEqual(lkb["tier"], "tier1")
-            self.assertEqual(lkb["status"], "upcoming")
-            self.assertEqual(lkb["certification"], "gold")
-            self.assertEqual(lkb["requiresPlugins"], [])
-            self.assertLessEqual(lkb["artifacts"]["fdbpkg"]["maxSizeBytes"], build_index.MAX_TIER1_BYTES)
+        for tmpl in doc1["templates"]:
+            self.assertEqual(tmpl["requiresPlugins"], [])
+            self.assertEqual(tmpl["tier"], "tier1")
+        self.assertEqual(tmpl_by_slug["card-omi-ble-opus"]["templateKind"], "device_card")
+        self.assertLessEqual(tmpl_by_slug["card-omi-ble-opus"]["artifacts"]["fdbpkg"]["maxSizeBytes"], 16 * 1024)
+
+        theme_slugs = {th["slug"] for th in doc1["themes"]}
+        self.assertEqual(theme_slugs, {"enterprise-slate", "tone-dark", "tone-light"})
 
     def test_02_rejects_duplicate_slug_across_species(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             for d in ("plugins", "templates", "themes"):
                 (root / "entries" / d).mkdir(parents=True)
-            plugin_src = json.loads((REPO_ROOT / "entries/plugins/channel-slack.json").read_text("utf-8"))
+            plugin_src = _sample_tier2_plugin("sample-dup")
             tmpl_src = json.loads((REPO_ROOT / "entries/templates/trade-quote-starter.json").read_text("utf-8"))
-            tmpl_src["slug"] = "channel-slack"
-            (root / "entries/plugins/channel-slack.json").write_text(json.dumps(plugin_src), "utf-8")
-            (root / "entries/templates/channel-slack.json").write_text(json.dumps(tmpl_src), "utf-8")
+            tmpl_src["slug"] = "sample-dup"
+            (root / "entries/plugins/sample-dup.json").write_text(json.dumps(plugin_src), "utf-8")
+            (root / "entries/templates/sample-dup.json").write_text(json.dumps(tmpl_src), "utf-8")
 
             with self.assertRaises(build_index.ValidationError) as ctx:
                 build_index.load_and_validate_entries(root / "entries")
@@ -332,10 +244,10 @@ class BuildIndexTest(unittest.TestCase):
             root = Path(td)
             for d in ("plugins", "templates", "themes"):
                 (root / "entries" / d).mkdir(parents=True)
-            plugin_src = json.loads((REPO_ROOT / "entries/plugins/channel-slack.json").read_text("utf-8"))
+            plugin_src = _sample_tier2_plugin("sample-dup-id")
             tmpl_src = json.loads((REPO_ROOT / "entries/templates/trade-quote-starter.json").read_text("utf-8"))
             tmpl_src["id"] = plugin_src["id"]
-            (root / "entries/plugins/channel-slack.json").write_text(json.dumps(plugin_src), "utf-8")
+            (root / "entries/plugins/sample-dup-id.json").write_text(json.dumps(plugin_src), "utf-8")
             (root / "entries/templates/trade-quote-starter.json").write_text(json.dumps(tmpl_src), "utf-8")
 
             with self.assertRaises(build_index.ValidationError) as ctx:
@@ -343,11 +255,11 @@ class BuildIndexTest(unittest.TestCase):
             self.assertTrue(any("duplicate id" in e for e in ctx.exception.errors))
 
     def test_04_rejects_invalid_semver_and_min_host_version(self) -> None:
-        plugin = json.loads((REPO_ROOT / "entries/plugins/channel-slack.json").read_text("utf-8"))
+        plugin = _sample_tier2_plugin()
         bad = copy.deepcopy(plugin)
         bad["version"] = "v0.8"
         bad["minHostVersion"] = "01.0.0"
-        errs = build_index.validate_entry(bad, "plugin", bad["slug"], "entries/plugins/channel-slack.json")
+        errs = build_index.validate_entry(bad, "plugin", bad["slug"], "entries/plugins/sample-sidecar.json")
         self.assertTrue(any("version 'v0.8' must be valid SemVer" in e for e in errs))
         self.assertTrue(any("minHostVersion '01.0.0' must be valid SemVer" in e for e in errs))
 
@@ -372,34 +284,34 @@ class BuildIndexTest(unittest.TestCase):
         self.assertTrue(any("forbidden secret" in e for e in errs))
 
     def test_07_rejects_plugin_with_xss_secret_or_local_path(self) -> None:
-        plugin = json.loads((REPO_ROOT / "entries/plugins/channel-slack.json").read_text("utf-8"))
+        plugin = _sample_tier2_plugin()
         bad = copy.deepcopy(plugin)
         fake_pat = "ghp_" + "A" * 24
         fake_local = "/" + "Users/alice/dev"
         bad["description"]["en"] = f"<iframe src=evil> {fake_pat} {fake_local}"
-        errs = build_index.validate_entry(bad, "plugin", bad["slug"], "entries/plugins/channel-slack.json")
+        errs = build_index.validate_entry(bad, "plugin", bad["slug"], "entries/plugins/sample-sidecar.json")
         self.assertTrue(any("forbidden executable/script pattern" in e for e in errs))
         self.assertTrue(any("gh[pousr]_" in e for e in errs))
         self.assertTrue(any("Users" in e for e in errs))
 
     def test_08_rejects_published_tier2_plugin_without_sha256_or_missing_arch(self) -> None:
-        plugin = json.loads((REPO_ROOT / "entries/plugins/channel-slack.json").read_text("utf-8"))
+        plugin = _sample_tier2_plugin()
         bad = copy.deepcopy(plugin)
         bad["status"] = "published"
         del bad["artifacts"]["fdbpkg"]["darwin-arm64"]
         bad["artifacts"]["fdbpkg"]["linux-amd64"]["sha256"] = None
-        errs = build_index.validate_entry(bad, "plugin", bad["slug"], "entries/plugins/channel-slack.json")
+        errs = build_index.validate_entry(bad, "plugin", bad["slug"], "entries/plugins/sample-sidecar.json")
         self.assertTrue(any("darwin-arm64" in e for e in errs))
         self.assertTrue(any("published asset requires 64-hex sha256" in e for e in errs))
 
     def test_09_rejects_published_tier2_plugin_missing_bool_or_oversized_size_bytes(self) -> None:
-        plugin = json.loads((REPO_ROOT / "entries/plugins/channel-slack.json").read_text("utf-8"))
+        plugin = _sample_tier2_plugin()
         bad = copy.deepcopy(plugin)
         bad["status"] = "published"
         bad["artifacts"]["fdbpkg"]["linux-amd64"]["sizeBytes"] = build_index.MAX_TIER2_BYTES + 1
         bad["artifacts"]["fdbpkg"]["linux-arm64"]["sizeBytes"] = True
         del bad["artifacts"]["fdbpkg"]["darwin-arm64"]["sizeBytes"]
-        errs = build_index.validate_entry(bad, "plugin", bad["slug"], "entries/plugins/channel-slack.json")
+        errs = build_index.validate_entry(bad, "plugin", bad["slug"], "entries/plugins/sample-sidecar.json")
         self.assertTrue(any("linux-amd64.sizeBytes" in e for e in errs))
         self.assertTrue(any("linux-arm64.sizeBytes" in e for e in errs))
         self.assertTrue(any("darwin-arm64.sizeBytes" in e for e in errs))
@@ -435,7 +347,7 @@ class BuildIndexTest(unittest.TestCase):
         self.assertTrue(any("sizeBytes" in e for e in errs_pub))
 
     def test_12_rejects_http_untrusted_origins_traversal_and_untrusted_oci(self) -> None:
-        plugin = json.loads((REPO_ROOT / "entries/plugins/channel-slack.json").read_text("utf-8"))
+        plugin = _sample_tier2_plugin()
         cases = [
             ("http://github.com/fdbase/plugins", "must be an https:// URL"),
             ("https://evil.example/fdbase/plugins", "not pinned to a trusted origin"),
@@ -447,42 +359,41 @@ class BuildIndexTest(unittest.TestCase):
         for bad_url, expected_substr in cases:
             bad = copy.deepcopy(plugin)
             bad["repository"] = bad_url
-            errs = build_index.validate_entry(bad, "plugin", bad["slug"], "entries/plugins/channel-slack.json")
+            errs = build_index.validate_entry(bad, "plugin", bad["slug"], "entries/plugins/sample-sidecar.json")
             self.assertTrue(
                 any(expected_substr in e for e in errs),
                 f"expected '{expected_substr}' for {bad_url}, got {errs}",
             )
 
-        feishu = json.loads((REPO_ROOT / "entries/plugins/channel-feishu.json").read_text("utf-8"))
-        bad_oci = copy.deepcopy(feishu)
-        bad_oci["artifacts"]["oci"]["image"] = "docker.io/evil/channel-feishu:0.14.0"
-        errs_oci = build_index.validate_entry(bad_oci, "plugin", bad_oci["slug"], "entries/plugins/channel-feishu.json")
+        bad_oci = copy.deepcopy(plugin)
+        bad_oci["artifacts"]["oci"]["image"] = "docker.io/evil/sample-sidecar:1.0.0"
+        errs_oci = build_index.validate_entry(bad_oci, "plugin", bad_oci["slug"], "entries/plugins/sample-sidecar.json")
         self.assertTrue(any("trusted OCI origin" in e for e in errs_oci))
 
     def test_13_allow_custom_origins_permits_private_https_mirror_only(self) -> None:
-        plugin = json.loads((REPO_ROOT / "entries/plugins/channel-feishu.json").read_text("utf-8"))
+        plugin = _sample_tier2_plugin()
         mirror = copy.deepcopy(plugin)
         mirror["repository"] = "https://git.corp.example/fdbase/plugins"
         for arch in build_index.REQUIRED_TIER2_ARCHES:
             mirror["artifacts"]["fdbpkg"][arch]["url"] = (
-                f"https://artifacts.corp.example/fdbase/channel-feishu-0.14.0-{arch}.fdbpkg"
+                f"https://artifacts.corp.example/fdbase/sample-sidecar-1.0.0-{arch}.fdbpkg"
             )
-        mirror["artifacts"]["oci"]["image"] = "registry.corp.example/fdbase/channel-feishu:0.14.0"
+        mirror["artifacts"]["oci"]["image"] = "registry.corp.example/fdbase/sample-sidecar:1.0.0"
 
         errs_strict = build_index.validate_entry(
-            mirror, "plugin", mirror["slug"], "entries/plugins/channel-feishu.json", strict_origins=True
+            mirror, "plugin", mirror["slug"], "entries/plugins/sample-sidecar.json", strict_origins=True
         )
         self.assertTrue(errs_strict)
 
         errs_custom = build_index.validate_entry(
-            mirror, "plugin", mirror["slug"], "entries/plugins/channel-feishu.json", strict_origins=False
+            mirror, "plugin", mirror["slug"], "entries/plugins/sample-sidecar.json", strict_origins=False
         )
         self.assertEqual(errs_custom, [])
 
         # Custom origin mode MUST still forbid plaintext http://
         mirror["repository"] = "http://git.corp.example/fdbase/plugins"
         errs_http = build_index.validate_entry(
-            mirror, "plugin", mirror["slug"], "entries/plugins/channel-feishu.json", strict_origins=False
+            mirror, "plugin", mirror["slug"], "entries/plugins/sample-sidecar.json", strict_origins=False
         )
         self.assertTrue(any("must be an https:// URL" in e for e in errs_http))
 
@@ -564,7 +475,9 @@ class BuildIndexTest(unittest.TestCase):
             )
 
             # Tampered payload MUST fail
-            tampered = out_index.read_bytes().replace(b"channel-slack", b"channel-evil!")
+            raw_bytes = out_index.read_bytes()
+            self.assertIn(b"tone-light", raw_bytes)
+            tampered = raw_bytes.replace(b"tone-light", b"tone-evil!")
             self.assertFalse(
                 build_index.verify_bytes_ed25519(
                     tampered,
@@ -663,7 +576,8 @@ class BuildIndexTest(unittest.TestCase):
             root = Path(td)
             (root / ".github/workflows").mkdir(parents=True)
             (root / ".github/workflows/bad.yml").write_text(
-                "name: Bad\non: [push]\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n",
+                "name: Bad\non:\n  pull_request_target:\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n"
+                "      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n",
                 encoding="utf-8",
             )
             fake_key = "ghp_" + "B" * 24
@@ -674,6 +588,7 @@ class BuildIndexTest(unittest.TestCase):
             errs = HYGIENE.check_repo_hygiene(root)
             self.assertTrue(any("40-char commit SHA" in e for e in errs))
             self.assertTrue(any("permissions:" in e for e in errs))
+            self.assertTrue(any("pull_request_target" in e for e in errs))
             self.assertTrue(any("broken relative Markdown link" in e for e in errs))
             self.assertTrue(any("non-HTTPS Markdown link" in e for e in errs))
             self.assertTrue(any("GitHub token" in e for e in errs))
@@ -794,10 +709,14 @@ class BuildIndexTest(unittest.TestCase):
         self.assertIn("audio_bridge", build_index.ALLOWED_PLUGIN_CATEGORIES)
         self.assertEqual(build_index.MAX_DEVICE_CARD_BYTES, 16 * 1024)
 
-        plugin = json.loads((REPO_ROOT / "entries/plugins/ext-local-asr.json").read_text("utf-8"))
+        plugin = _sample_tier2_plugin("sample-asr", category="asr")
+        self.assertEqual(
+            build_index.validate_entry(plugin, "plugin", plugin["slug"], "entries/plugins/sample-asr.json"),
+            [],
+        )
         bad_cat = copy.deepcopy(plugin)
         bad_cat["category"] = "firmware"
-        errs_cat = build_index.validate_entry(bad_cat, "plugin", bad_cat["slug"], "entries/plugins/ext-local-asr.json")
+        errs_cat = build_index.validate_entry(bad_cat, "plugin", bad_cat["slug"], "entries/plugins/sample-asr.json")
         self.assertTrue(any("category" in e for e in errs_cat))
 
         card = json.loads((REPO_ROOT / "entries/templates/card-omi-ble-opus.json").read_text("utf-8"))
@@ -828,25 +747,19 @@ class BuildIndexTest(unittest.TestCase):
         self.assertTrue(any("zero-code template must not declare 'binaries'" in e for e in errs_code))
 
     def test_21_declarative_presets_validate_cross_refs_and_enforce_zero_code_boundary(self) -> None:
+        self.assertEqual(
+            build_index.KNOWN_BUILTIN_MODULES,
+            {"chat", "bots", "workspace", "tables", "meetings", "workflows", "calendar"},
+        )
+
         doc = build_index.build_index_document(REPO_ROOT)
         presets = doc.get("presets", [])
-        self.assertEqual(len(presets), 4)
+        self.assertEqual(len(presets), 1)
         by_id = {p["id"]: p for p in presets}
-        self.assertEqual(
-            set(by_id.keys()),
-            {
-                "personal-ai-starter",
-                "personal-workspace",
-                "enterprise-collab-suite",
-                "enterprise-ontology-fde",
-            },
-        )
+        self.assertEqual(set(by_id.keys()), {"personal-ai-starter"})
         self.assertEqual(by_id["personal-ai-starter"]["mode"], "opc")
-        self.assertEqual(by_id["personal-workspace"]["mode"], "opc")
-        self.assertEqual(by_id["enterprise-collab-suite"]["mode"], "enterprise")
-        self.assertEqual(by_id["enterprise-ontology-fde"]["mode"], "enterprise")
 
-        # Verify every official preset uses strictly post-Stage-3A/3B built-in module slugs.
+        # Verify every official preset uses strictly the 7 retained Core Plugin slugs.
         for preset in presets:
             bm = preset["builtin_modules"]
             for slug in bm["enable"] + bm["disable"]:
@@ -855,42 +768,9 @@ class BuildIndexTest(unittest.TestCase):
 
         self.assertEqual(
             by_id["personal-ai-starter"]["builtin_modules"],
-            {"enable": ["kb", "tables", "dev-studio"], "disable": ["collab", "channels"]},
-        )
-        self.assertEqual(
-            by_id["personal-workspace"]["builtin_modules"],
-            {"enable": ["kb", "tables", "workflows", "dev-studio", "git-kb"], "disable": ["channels", "collab"]},
-        )
-        self.assertEqual(
-            by_id["enterprise-collab-suite"]["builtin_modules"],
-            {"enable": ["kb", "tables", "collab", "workflows", "channels", "dev-studio"], "disable": []},
-        )
-        self.assertEqual(
-            by_id["enterprise-collab-suite"]["plugins"],
-            [
-                "workspace-hub-chat",
-                "workspace-calendar",
-                "workspace-meetings",
-                "workspace-projects",
-                "ext-approval-flow",
-                "ext-pm",
-            ],
-        )
-        self.assertEqual(
-            by_id["enterprise-ontology-fde"]["builtin_modules"],
             {
-                "enable": [
-                    "ontology",
-                    "connectors",
-                    "workflows",
-                    "kb",
-                    "tables",
-                    "collab",
-                    "dev-studio",
-                    "git-kb",
-                    "kb-connectors",
-                ],
-                "disable": ["channels"],
+                "enable": ["chat", "bots", "workspace", "tables"],
+                "disable": ["meetings", "workflows", "calendar"],
             },
         )
 
@@ -898,10 +778,10 @@ class BuildIndexTest(unittest.TestCase):
         known_templates = {t["slug"] for t in doc["templates"]}
         known_themes = {th["slug"] for th in doc["themes"]}
 
-        # Rejects retired Stage 3A/3B built-in slugs and unknown built-in slugs in presets.
+        # Rejects retired built-in slugs (deleted core modules) and unknown built-in slugs in presets.
         bad_retired = copy.deepcopy(by_id["personal-ai-starter"])
-        bad_retired["builtin_modules"]["enable"] = ["kb", "conversations", "mod-calendar", "unknown-mod"]
-        bad_retired["builtin_modules"]["disable"] = ["projects", "meetings", "agent-rooms"]
+        bad_retired["builtin_modules"]["enable"] = ["workspace", "kb", "ontology", "channels", "unknown-mod"]
+        bad_retired["builtin_modules"]["disable"] = ["collab", "projects", "dev-studio", "git-kb", "connectors", "refinery"]
         retired_errs = build_index.validate_preset(
             bad_retired,
             bad_retired["id"],
@@ -910,17 +790,17 @@ class BuildIndexTest(unittest.TestCase):
             known_template_slugs=known_templates,
             known_theme_slugs=known_themes,
         )
-        for retired_slug in ("conversations", "mod-calendar", "projects", "meetings", "agent-rooms"):
+        for retired_slug in ("kb", "ontology", "channels", "collab", "projects", "dev-studio", "git-kb", "connectors", "refinery"):
             self.assertTrue(
-                any(retired_slug in e and "retired post-Stage-3A/3B" in e for e in retired_errs),
+                any(retired_slug in e and "retired built-in module slug" in e for e in retired_errs),
                 f"expected retired error for {retired_slug}, got {retired_errs}",
             )
         self.assertTrue(any("unknown built-in module slug 'unknown-mod'" in e for e in retired_errs))
 
         # Rejects unknown plugin/template/theme references, invalid mode, builtin overlap, and embedded assets/scripts.
-        bad = copy.deepcopy(by_id["enterprise-collab-suite"])
+        bad = copy.deepcopy(by_id["personal-ai-starter"])
         bad["mode"] = "hybrid"
-        bad["builtin_modules"]["disable"] = ["kb"]
+        bad["builtin_modules"]["disable"] = ["workspace"]
         bad["plugins"] = ["nonexistent-plugin"]
         bad["templates"] = ["nonexistent-template"]
         bad["theme"] = "nonexistent-theme"
@@ -955,69 +835,57 @@ class BuildIndexTest(unittest.TestCase):
             self.assertFalse(build_index.verify_bytes_ed25519(tampered, sig, pub_path.read_text("utf-8")))
 
     def test_22_tier3_plugin_requires_pinned_oci_digest_when_published(self) -> None:
-        dify_rt = json.loads((REPO_ROOT / "entries/plugins/ext-dify-runtime.json").read_text("utf-8"))
+        rt = _sample_tier3_plugin()
         self.assertEqual(
-            build_index.validate_entry(dify_rt, "plugin", dify_rt["slug"], "entries/plugins/ext-dify-runtime.json"),
+            build_index.validate_entry(rt, "plugin", rt["slug"], "entries/plugins/sample-runtime.json"),
             [],
         )
 
-        bad_missing_digest = copy.deepcopy(dify_rt)
+        bad_missing_digest = copy.deepcopy(rt)
         bad_missing_digest["artifacts"]["oci"]["digest"] = None
         errs_digest = build_index.validate_entry(
-            bad_missing_digest, "plugin", bad_missing_digest["slug"], "entries/plugins/ext-dify-runtime.json"
+            bad_missing_digest, "plugin", bad_missing_digest["slug"], "entries/plugins/sample-runtime.json"
         )
         self.assertTrue(any("published OCI artifact requires pinned" in e for e in errs_digest))
 
-        bad_missing_oci = copy.deepcopy(dify_rt)
+        bad_missing_oci = copy.deepcopy(rt)
         bad_missing_oci["artifacts"] = {}
         errs_oci = build_index.validate_entry(
-            bad_missing_oci, "plugin", bad_missing_oci["slug"], "entries/plugins/ext-dify-runtime.json"
+            bad_missing_oci, "plugin", bad_missing_oci["slug"], "entries/plugins/sample-runtime.json"
         )
         self.assertTrue(any("tier3 plugins must declare an OCI container artifact" in e for e in errs_oci))
 
-        js_conn = json.loads((REPO_ROOT / "entries/plugins/ext-js-connectors.json").read_text("utf-8"))
-        self.assertEqual(
-            build_index.validate_entry(js_conn, "plugin", js_conn["slug"], "entries/plugins/ext-js-connectors.json"),
-            [],
-        )
-        bad_js_pub = copy.deepcopy(js_conn)
-        bad_js_pub["artifacts"]["oci"]["digest"] = None
-        errs_js_pub = build_index.validate_entry(
-            bad_js_pub, "plugin", bad_js_pub["slug"], "entries/plugins/ext-js-connectors.json"
-        )
-        self.assertTrue(any("published OCI artifact requires pinned" in e for e in errs_js_pub))
-
     def test_23_tier15_trusted_esm_plugin_validation(self) -> None:
-        tables_pro = json.loads((REPO_ROOT / "entries/plugins/plugin-tables-pro.json").read_text("utf-8"))
+        esm = _sample_tier15_plugin()
         self.assertEqual(
-            build_index.validate_entry(tables_pro, "plugin", tables_pro["slug"], "entries/plugins/plugin-tables-pro.json"),
+            build_index.validate_entry(esm, "plugin", esm["slug"], "entries/plugins/sample-esm-ui.json"),
             [],
         )
 
-        bad_egress = copy.deepcopy(tables_pro)
+        bad_egress = copy.deepcopy(esm)
         bad_egress["egressDomains"] = ["example.com"]
         bad_egress["renderMode"] = "iframe"
-        bad_egress["artifacts"]["oci"] = {"image": "ghcr.io/fdbase/plugin-tables-pro:1.0.0", "digest": None}
+        bad_egress["artifacts"]["oci"] = {"image": "ghcr.io/fdbase/sample-esm-ui:1.0.0", "digest": None}
         errs = build_index.validate_entry(
-            bad_egress, "plugin", bad_egress["slug"], "entries/plugins/plugin-tables-pro.json"
+            bad_egress, "plugin", bad_egress["slug"], "entries/plugins/sample-esm-ui.json"
         )
         self.assertTrue(any("must not declare 'oci'" in e for e in errs))
         self.assertTrue(any("must declare empty egressDomains" in e for e in errs))
         self.assertTrue(any("renderMode must be 'trusted_esm'" in e for e in errs))
 
-        bad_oversized = copy.deepcopy(tables_pro)
+        bad_oversized = copy.deepcopy(esm)
         bad_oversized["artifacts"]["fdbpkg"]["sizeBytes"] = build_index.MAX_TIER1_BYTES + 1
         bad_oversized["artifacts"]["fdbpkg"]["sha256"] = None
         errs_size = build_index.validate_entry(
-            bad_oversized, "plugin", bad_oversized["slug"], "entries/plugins/plugin-tables-pro.json"
+            bad_oversized, "plugin", bad_oversized["slug"], "entries/plugins/sample-esm-ui.json"
         )
         self.assertTrue(any("sizeBytes" in e for e in errs_size))
         self.assertTrue(any("published asset requires 64-hex sha256" in e for e in errs_size))
 
     def test_24_plugin_mobile_support_capabilities_and_extsdk_range_validation(self) -> None:
-        ws = json.loads((REPO_ROOT / "entries/plugins/workspace-calendar.json").read_text("utf-8"))
+        ws = _sample_tier2_plugin("sample-mobile", with_mobile=True)
         self.assertEqual(
-            build_index.validate_entry(ws, "plugin", ws["slug"], "entries/plugins/workspace-calendar.json"),
+            build_index.validate_entry(ws, "plugin", ws["slug"], "entries/plugins/sample-mobile.json"),
             [],
         )
 
@@ -1029,13 +897,13 @@ class BuildIndexTest(unittest.TestCase):
             "mobileFallback": "iframe_popup",
             "toneIrSchema": "tone.blocks/v99",
             "toneIrEndpoints": [
-                "https://evil.example/api/v1/ext/routes/workspace-calendar/mobile/summary",
+                "https://evil.example/api/v1/ext/routes/sample-mobile/mobile/summary",
                 "/api/v1/ext/routes/other-plugin/mobile/summary",
-                "/api/v1/ext/routes/workspace-calendar/../other/mobile/summary",
+                "/api/v1/ext/routes/sample-mobile/../other/mobile/summary",
                 "//evil.example/summary",
             ],
         }
-        errs = build_index.validate_entry(bad, "plugin", bad["slug"], "entries/plugins/workspace-calendar.json")
+        errs = build_index.validate_entry(bad, "plugin", bad["slug"], "entries/plugins/sample-mobile.json")
         self.assertTrue(any("extsdkRange: invalid SemVer range" in e for e in errs))
         self.assertTrue(any("duplicate capability" in e for e in errs))
         self.assertTrue(any("invalid capability identifier" in e for e in errs))
@@ -1048,9 +916,9 @@ class BuildIndexTest(unittest.TestCase):
         self.assertTrue(any("toneIrEndpoints[3]" in e for e in errs))
 
     def test_25_blocks_metadata_and_localhost_egress_and_allows_app_runtime_categories(self) -> None:
-        base = json.loads((REPO_ROOT / "entries/plugins/ext-office-refinery-pro.json").read_text("utf-8"))
+        base = _sample_tier2_plugin("sample-egress")
         self.assertEqual(
-            build_index.validate_entry(base, "plugin", base["slug"], "entries/plugins/ext-office-refinery-pro.json"),
+            build_index.validate_entry(base, "plugin", base["slug"], "entries/plugins/sample-egress.json"),
             [],
         )
 
@@ -1059,7 +927,7 @@ class BuildIndexTest(unittest.TestCase):
             ok_cat = copy.deepcopy(base)
             ok_cat["category"] = cat
             self.assertEqual(
-                build_index.validate_entry(ok_cat, "plugin", ok_cat["slug"], "entries/plugins/ext-office-refinery-pro.json"),
+                build_index.validate_entry(ok_cat, "plugin", ok_cat["slug"], "entries/plugins/sample-egress.json"),
                 [],
             )
 
@@ -1086,30 +954,32 @@ class BuildIndexTest(unittest.TestCase):
         ):
             bad = copy.deepcopy(base)
             bad["egressDomains"] = [bad_dom]
-            errs = build_index.validate_entry(bad, "plugin", bad["slug"], "entries/plugins/ext-office-refinery-pro.json")
+            errs = build_index.validate_entry(bad, "plugin", bad["slug"], "entries/plugins/sample-egress.json")
             self.assertTrue(errs, f"expected egress domain {bad_dom!r} to be rejected")
 
         # Valid FQDNs, scoped subdomain wildcards, and punycode TLDs must be accepted.
         for good_dom in ("api.example.com", "*.atlassian.net", "example.xn--fiqs8s"):
             good = copy.deepcopy(base)
             good["egressDomains"] = [good_dom]
-            errs = build_index.validate_entry(good, "plugin", good["slug"], "entries/plugins/ext-office-refinery-pro.json")
+            errs = build_index.validate_entry(good, "plugin", good["slug"], "entries/plugins/sample-egress.json")
             self.assertEqual(errs, [], f"expected egress domain {good_dom!r} to be accepted")
 
     def test_26_source_to_registry_consistency_detects_missing_id_and_egress_drift(self) -> None:
-        doc = build_index.build_index_document(REPO_ROOT)
-        refinery = next(p for p in doc["plugins"] if p["slug"] == "ext-office-refinery-pro")
+        plugins = [
+            _sample_tier2_plugin("sample-ok", version="1.0.0"),
+            _sample_tier2_plugin("sample-drift", version="1.0.0"),
+        ]
         with tempfile.TemporaryDirectory() as td:
             src_repo = Path(td) / "plugins"
             # 1. Matching plugin passes cleanly.
-            p_ok = src_repo / "ext-office-refinery-pro"
+            p_ok = src_repo / "sample-ok"
             p_ok.mkdir(parents=True)
             (p_ok / "fdbase-extension.json").write_text(
                 json.dumps(
                     {
-                        "slug": "ext-office-refinery-pro",
-                        "id": "fdbase.ext-office-refinery-pro",
-                        "version": refinery["version"],
+                        "slug": "sample-ok",
+                        "id": "fdbase.sample-ok",
+                        "version": "1.0.0",
                         "license": "Apache-2.0",
                         "runtime": {"tier": "sidecar"},
                         "permissions": {"egressDomains": []},
@@ -1118,18 +988,18 @@ class BuildIndexTest(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(
-                build_index.validate_source_consistency(doc["plugins"], [src_repo], strict_versions=True),
+                build_index.validate_source_consistency(plugins, [src_repo], strict_versions=True),
                 [],
             )
 
             # 2. Missing plugin, id mismatch, and egress drift are caught.
-            p_drift = src_repo / "ext-pm"
+            p_drift = src_repo / "sample-drift"
             p_drift.mkdir(parents=True)
             (p_drift / "fdbase-extension.json").write_text(
                 json.dumps(
                     {
-                        "slug": "ext-pm",
-                        "id": "ext-pm",
+                        "slug": "sample-drift",
+                        "id": "sample-drift",
                         "version": "1.0.0",
                         "license": "Apache-2.0",
                         "runtime": {"tier": "sidecar"},
@@ -1153,11 +1023,11 @@ class BuildIndexTest(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            errs = build_index.validate_source_consistency(doc["plugins"], [src_repo])
+            errs = build_index.validate_source_consistency(plugins, [src_repo])
             joined = "\n".join(errs)
             self.assertIn("source plugin 'ext-brand-new' missing", joined)
-            self.assertIn("plugin 'ext-pm' id mismatch", joined)
-            self.assertIn("plugin 'ext-pm' egressDomains drift", joined)
+            self.assertIn("plugin 'sample-drift' id mismatch", joined)
+            self.assertIn("plugin 'sample-drift' egressDomains drift", joined)
 
     def test_27_tuf_lite_fields_defaults_monotonic_seq_and_expires_at(self) -> None:
         doc = build_index.build_index_document(REPO_ROOT)
@@ -1222,21 +1092,21 @@ class BuildIndexTest(unittest.TestCase):
         self.assertTrue(any("index.snapshotUrl" in e for e in errs))
 
     def test_28_tuf_lite_entry_yanked_revocation_and_atomic_pointer_roundtrip(self) -> None:
-        plugin = json.loads((REPO_ROOT / "entries/plugins/channel-slack.json").read_text("utf-8"))
+        plugin = _sample_tier2_plugin("sample-yanked")
 
         # Entry-level optional yanked / revokedReason validation.
         ok_yanked = copy.deepcopy(plugin)
         ok_yanked["yanked"] = True
         ok_yanked["revokedReason"] = "CVE-2026-9999: critical parser bug"
         self.assertEqual(
-            build_index.validate_entry(ok_yanked, "plugin", ok_yanked["slug"], "entries/plugins/channel-slack.json"),
+            build_index.validate_entry(ok_yanked, "plugin", ok_yanked["slug"], "entries/plugins/sample-yanked.json"),
             [],
         )
 
         bad_yanked = copy.deepcopy(plugin)
         bad_yanked["yanked"] = "yes"
         bad_yanked["revokedReason"] = "   "
-        errs = build_index.validate_entry(bad_yanked, "plugin", bad_yanked["slug"], "entries/plugins/channel-slack.json")
+        errs = build_index.validate_entry(bad_yanked, "plugin", bad_yanked["slug"], "entries/plugins/sample-yanked.json")
         self.assertTrue(any(".yanked: must be a boolean" in e for e in errs))
         self.assertTrue(any(".revokedReason: must be a non-empty string" in e for e in errs))
 
@@ -1244,7 +1114,7 @@ class BuildIndexTest(unittest.TestCase):
             root = Path(td)
             for d in ("plugins", "templates", "themes"):
                 (root / "entries" / d).mkdir(parents=True)
-            (root / "entries/plugins/channel-slack.json").write_text(json.dumps(ok_yanked), encoding="utf-8")
+            (root / "entries/plugins/sample-yanked.json").write_text(json.dumps(ok_yanked), encoding="utf-8")
 
             extra_sha = "a" * 64
             doc = build_index.build_index_document(

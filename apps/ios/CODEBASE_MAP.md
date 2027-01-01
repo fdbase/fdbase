@@ -16,11 +16,11 @@
 - **Layer 1 (Infra — depends only on `FDBCore`, plus `FDBNetworking -> FDBSecurity`)**:
   - `Sources/FDBSecurity/`, `Sources/FDBNetworking/`, `Sources/FDBPersistence/`, `Sources/FDBDiagnostics/`, `Sources/FDBVoiceCapture/`, `Sources/FDBSystemIntegrations/`
 - **Layer 2 (Tone IR)**: `Sources/ToneIR/` — 14 L1 blocks + 9 native charts (`ToneUI` + `FDBCore`).
-- **Layer 3 (10 strictly isolated Features — depend only on `FDBCore`, `ToneUI`, `ToneIR`)**:
+- **Layer 3 (11 strictly isolated Features — depend only on `FDBCore`, `ToneUI`, `ToneIR`)**:
   - `Sources/FeatureOnboarding/`, `Sources/FeatureHub/`, `Sources/FeatureChat/`, `Sources/FeatureApprovals/`, `Sources/FeatureSpaces/`
-  - `Sources/FeatureKB/`, `Sources/FeatureTables/`, `Sources/FeatureCalendar/`, `Sources/FeatureOntology/`, `Sources/FeatureSettings/`
+  - `Sources/FeatureKB/`, `Sources/FeatureTables/`, `Sources/FeatureCalendar/`, `Sources/FeatureBots/`, `Sources/FeatureMemory/`, `Sources/FeatureSettings/`
 - **Layer 4 (Composition Root)**: `Sources/FDBAppShell/` — Wires all infra + features and `fdb://` routing.
-- **Tests**: `Tests/` (21 Swift Testing targets incl. `Tests/ToneSnapshotTests/`), `UITests/FDBaseUITests.swift` (XCUIApplication E2E, zero internal imports).
+- **Tests**: `Tests/` (22 Swift Testing targets incl. `Tests/ToneSnapshotTests/`), `UITests/FDBaseUITests.swift` (XCUIApplication E2E, zero internal imports).
 
 ## 3. Shared Mobile Contracts (`contracts/`)
 - `contracts/tone-tokens.json` — Upstream Tone UI v1.3 token SSOT -> `contracts/generated/ToneTokens.swift`.

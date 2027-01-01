@@ -12,15 +12,7 @@ members = [
     "crates/fdbase-mod-tables",
     "crates/fdbase-mod-calendar",
     "crates/fdbase-mod-meetings",
-    "crates/fdbase-mod-projects",
-    "crates/fdbase-mod-collab",
-    "crates/fdbase-mod-refinery",
-    "crates/fdbase-mod-gitkb",
     "crates/fdbase-mod-workflows",
-    "crates/fdbase-mod-ontology",
-    "crates/fdbase-mod-connectors",
-    "crates/fdbase-mod-channels",
-    "crates/fdbase-mod-devstudio",
     "crates/fdbase-mod-bots",
     "crates/fdbase-mod-memory-dreamer",
     "crates/fdbase-server",
@@ -52,15 +44,7 @@ fdbase-mod-kb = { path = "crates/fdbase-mod-kb" }
 fdbase-mod-tables = { path = "crates/fdbase-mod-tables" }
 fdbase-mod-calendar = { path = "crates/fdbase-mod-calendar" }
 fdbase-mod-meetings = { path = "crates/fdbase-mod-meetings" }
-fdbase-mod-projects = { path = "crates/fdbase-mod-projects" }
-fdbase-mod-collab = { path = "crates/fdbase-mod-collab" }
-fdbase-mod-refinery = { path = "crates/fdbase-mod-refinery" }
-fdbase-mod-gitkb = { path = "crates/fdbase-mod-gitkb" }
 fdbase-mod-workflows = { path = "crates/fdbase-mod-workflows" }
-fdbase-mod-ontology = { path = "crates/fdbase-mod-ontology" }
-fdbase-mod-connectors = { path = "crates/fdbase-mod-connectors" }
-fdbase-mod-channels = { path = "crates/fdbase-mod-channels" }
-fdbase-mod-devstudio = { path = "crates/fdbase-mod-devstudio" }
 fdbase-mod-bots = { path = "crates/fdbase-mod-bots" }
 fdbase-mod-memory-dreamer = { path = "crates/fdbase-mod-memory-dreamer" }
 fdbase-server = { path = "crates/fdbase-server" }

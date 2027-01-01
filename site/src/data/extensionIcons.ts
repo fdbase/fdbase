@@ -2,9 +2,6 @@
 
 export const EXTENSION_ICON_SLUGS: ReadonlySet<string> = new Set([
   "crm-pipeline",
-  "ext-matrix-extractor",
-  "ext-office-refinery",
-  "ext-webhook-ingest",
   "finance-approval",
   "kb-wiki-ops",
   "project-sprint",

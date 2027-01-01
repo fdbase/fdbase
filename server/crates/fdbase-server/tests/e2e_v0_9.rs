@@ -35,7 +35,7 @@ use fdbase_proto::dto::compat::{
     PairCodeCreateResponse, PairCodeRedeemRequest, PairCodeRedeemResponse, ShellBootstrapResponse,
     WebTicketCreateResponse, WebTicketRedeemRequest, WebTicketRedeemResponse,
 };
-use fdbase_proto::dto::plugins::{CORE_PLUGIN_KB, UpdatePluginStateRequest};
+use fdbase_proto::dto::plugins::{CORE_PLUGIN_WORKSPACE, UpdatePluginStateRequest};
 use fdbase_proto::{UpdateJobStatus, UpdateMode};
 use fdbase_server::routes::auth::MeResponse;
 use fdbase_updater::{
@@ -194,7 +194,7 @@ async fn e2e_v0_9_multi_client_compat_bootstrap_pair_ticket_and_compute_ws()
         "/api/v1/plugins",
         Some(&token),
         Some(&UpdatePluginStateRequest {
-            plugin_id: CORE_PLUGIN_KB.to_string(),
+            plugin_id: CORE_PLUGIN_WORKSPACE.to_string(),
             space_id: Some(tenant.space_id),
             enabled: Some(false),
         }),
@@ -230,7 +230,7 @@ async fn e2e_v0_9_multi_client_compat_bootstrap_pair_ticket_and_compute_ws()
     assert!(
         !compat_caps
             .enabled_plugins
-            .contains(&CORE_PLUGIN_KB.to_string())
+            .contains(&CORE_PLUGIN_WORKSPACE.to_string())
     );
 
     // 2. GET /api/v1/capabilities — outdated client version flags update_required cleanly.

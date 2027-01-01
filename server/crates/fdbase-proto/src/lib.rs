@@ -16,26 +16,12 @@ pub use dto::calendar::{
     CreateCalendarEventRequest, CreateCalendarRequest, FreeBusyResponse, ImportIcsRequest,
     ImportIcsResponse, UpdateCalendarEventRequest, UpdateCalendarRequest,
 };
-pub use dto::channels::{
-    ChannelBindingSummary, ChannelImCardCallbackRequest, ChannelImCardCallbackResponse,
-    ChannelImCardSummary, CreateChannelBindingRequest, SendChannelImCardRequest,
-};
-pub use dto::collab::{
-    CollabAnchor, CollabCommentView, CollabPresenceHeartbeatRequest, CollabPresenceMember,
-    CollabThreadSummary, CreateCollabCommentRequest, CreateCollabThreadRequest,
-    UpdateCollabThreadStatusRequest,
-};
 pub use dto::compat::{
     ClientCapabilitiesResponse, ComputeNodeHeartbeatRequest, ComputeNodeHeartbeatResponse,
     MinClientVersion, PairCodeCreateResponse, PairCodeRedeemRequest, PairCodeRedeemResponse,
     ShellBootstrapResponse, WebTicketCreateResponse, WebTicketRedeemRequest,
     WebTicketRedeemResponse,
 };
-pub use dto::connectors::{
-    ConnectorInboundSyncRequest, ConnectorSummary, ConnectorSyncResult, ConnectorSyncRunSummary,
-    ConnectorWritebackRequest, CreateConnectorRequest, UpdateConnectorRequest,
-};
-pub use dto::devstudio::{DevStudioProbeSummary, RunDevStudioProbeRequest};
 pub use dto::ext::{
     GlobalSearchHit, GlobalSearchResponse, ToolDescriptor, ToolExecutionOutput, ToolInvocation,
     ToolRiskLevel,
@@ -45,11 +31,6 @@ pub use dto::fitout::{
     ApplyOverlayPatchRequest, FitoutInstallSummary, FitoutManifestSpec, ImportFitoutRequest,
     OverlayRevisionSummary, OverlayUpgradeResult,
 };
-pub use dto::gitkb::{
-    GitKbFileSnapshot, GitKbPullRequest, GitKbPushRequest, GitKbRemoteCheckRequest,
-    GitKbRemoteCheckResponse, GitKbRepoConfigSummary, GitKbSyncResult, GitKbSyncRunSummary,
-    UpsertGitKbRepoRequest,
-};
 pub use dto::kb::{
     CreateDocumentRequest, CreateFolderRequest, DocumentCitation, DocumentDetail, DocumentSummary,
     FolderSummary, KbSearchHit, UpdateDocumentRequest, UpdateFolderRequest,
@@ -57,24 +38,6 @@ pub use dto::kb::{
 pub use dto::meetings::{
     CreateMeetingActionItemRequest, CreateMeetingRequest, MeetingActionItemSummary, MeetingDetail,
     MeetingSummary, UpdateMeetingActionItemRequest, UpdateMeetingRequest,
-};
-pub use dto::ontology::{
-    CreateOntologyActionTypeRequest, CreateOntologyLinkRequest, CreateOntologyLinkTypeRequest,
-    CreateOntologyObjectRequest, CreateOntologyObjectTypeRequest, ExecuteOntologyActionRequest,
-    OntologyActionRunSummary, OntologyActionTypeSummary, OntologyLinkSummary,
-    OntologyLinkTypeSummary, OntologyObjectSummary, OntologyObjectTypeSummary, OntologyOspRule,
-    OntologyPropertySpec, OntologyPspRule, QueryOntologyObjectsRequest,
-    QueryOntologyObjectsResponse, UpdateOntologyObjectRequest, UpdateOntologyObjectTypeRequest,
-};
-pub use dto::projects::{
-    BatchTransitionTasksRequest, BatchTransitionTasksResponse, CreateMilestoneRequest,
-    CreateProjectRequest, CreateTaskRequest, MilestoneSummary, ProjectDetail, ProjectSummary,
-    TaskSummary, TransitionTaskRequest, UpdateMilestoneRequest, UpdateProjectRequest,
-    UpdateTaskRequest,
-};
-pub use dto::refinery::{
-    ChunkBbox, RefineryChunkView, RefineryDocumentDetail, RefineryDocumentSummary,
-    RefinerySearchHit, SubmitRefineryTextRequest,
 };
 pub use dto::tables::{
     BulkImportRecordsRequest, BulkImportRecordsResponse, CreateFieldRequest, CreateRecordRequest,
@@ -327,121 +290,6 @@ define_str_enum! {
 }
 
 define_str_enum! {
-    /// Lifecycle status of a project.
-    pub enum ProjectStatus {
-        Active => "active",
-        Archived => "archived",
-    }
-}
-
-define_str_enum! {
-    /// Lifecycle status of a project milestone.
-    pub enum MilestoneStatus {
-        Open => "open",
-        Completed => "completed",
-    }
-}
-
-define_str_enum! {
-    /// Lifecycle status of a project task.
-    pub enum TaskStatus {
-        Backlog => "backlog",
-        Todo => "todo",
-        InProgress => "in_progress",
-        InReview => "in_review",
-        Done => "done",
-        Cancelled => "cancelled",
-    }
-}
-
-impl TaskStatus {
-    /// Returns the valid next lifecycle statuses reachable from `self`.
-    #[must_use]
-    pub const fn allowed_transitions(&self) -> &'static [Self] {
-        match self {
-            Self::Backlog => &[Self::Todo, Self::InProgress, Self::Cancelled],
-            Self::Todo => &[Self::Backlog, Self::InProgress, Self::Cancelled],
-            Self::InProgress => &[Self::Todo, Self::InReview, Self::Done, Self::Cancelled],
-            Self::InReview => &[Self::InProgress, Self::Done, Self::Cancelled],
-            Self::Done => &[Self::InProgress],
-            Self::Cancelled => &[Self::Backlog, Self::Todo],
-        }
-    }
-
-    /// Returns whether transitioning from `self` to `next` is permitted.
-    ///
-    /// Same-status transitions (`*self == next`) are always treated as valid no-ops.
-    #[must_use]
-    pub fn can_transition_to(&self, next: Self) -> bool {
-        *self == next || self.allowed_transitions().contains(&next)
-    }
-}
-
-define_str_enum! {
-    /// Priority level of a project task.
-    pub enum TaskPriority {
-        Low => "low",
-        Medium => "medium",
-        High => "high",
-        Urgent => "urgent",
-    }
-}
-
-define_str_enum! {
-    /// Lifecycle status of a collaboration annotation thread.
-    pub enum CollabThreadStatus {
-        Open => "open",
-        Resolved => "resolved",
-    }
-}
-
-define_str_enum! {
-    /// Execution status of an asynchronous document refinery job.
-    pub enum RefineryJobStatus {
-        Queued => "queued",
-        Processing => "processing",
-        Ready => "ready",
-        Failed => "failed",
-    }
-}
-
-define_str_enum! {
-    /// Parser implementation used to refine an unstructured document.
-    pub enum RefineryParserKind {
-        Builtin => "builtin",
-        WireExternal => "wire_external",
-    }
-}
-
-define_str_enum! {
-    /// Authentication method used when connecting to a remote GitKB repository.
-    pub enum GitKbAuthKind {
-        None => "none",
-        Pat => "pat",
-        SshKey => "ssh_key",
-    }
-}
-
-define_str_enum! {
-    /// Sync direction for a GitKB pull/push execution.
-    pub enum GitKbSyncDirection {
-        Pull => "pull",
-        Push => "push",
-    }
-}
-
-define_str_enum! {
-    /// Execution or repository sync status for GitKB.
-    pub enum GitKbSyncStatus {
-        Idle => "idle",
-        Succeeded => "succeeded",
-        Conflict => "conflict",
-        Failed => "failed",
-        PendingApproval => "pending_approval",
-    }
-}
-
-define_str_enum! {
     /// Trigger mechanism that initiates a workflow run.
     pub enum WorkflowTriggerKind {
         Manual => "manual",
@@ -482,75 +330,6 @@ define_str_enum! {
         Succeeded => "succeeded",
         Failed => "failed",
         Skipped => "skipped",
-    }
-}
-
-define_str_enum! {
-    /// Property-level Security Policy (PSP) masking strategy.
-    pub enum OntologyPspMaskKind {
-        Redact => "redact",
-        Hash => "hash",
-        Partial => "partial",
-        Hide => "hide",
-    }
-}
-
-define_str_enum! {
-    /// Execution lifecycle status of a kinetic ontology action run.
-    pub enum OntologyActionStatus {
-        PendingApproval => "pending_approval",
-        Executed => "executed",
-        Rejected => "rejected",
-        Failed => "failed",
-    }
-}
-
-define_str_enum! {
-    /// Operational lifecycle status of an external connector.
-    pub enum ConnectorStatus {
-        Active => "active",
-        Paused => "paused",
-        Error => "error",
-    }
-}
-
-define_str_enum! {
-    /// Data flow direction of a connector sync execution.
-    pub enum ConnectorDirection {
-        Inbound => "inbound",
-        Outbound => "outbound",
-    }
-}
-
-define_str_enum! {
-    /// Outcome status of a connector sync or writeback run.
-    pub enum ConnectorSyncStatus {
-        Succeeded => "succeeded",
-        BlockedAntiloop => "blocked_antiloop",
-        RateLimited => "rate_limited",
-        PendingApproval => "pending_approval",
-        Failed => "failed",
-    }
-}
-
-define_str_enum! {
-    /// External IM or notification provider kind for a channel binding.
-    pub enum ChannelProviderKind {
-        Feishu => "feishu",
-        Wecom => "wecom",
-        Email => "email",
-        Webhook => "webhook",
-        Custom => "custom",
-    }
-}
-
-define_str_enum! {
-    /// Lifecycle status of an interactive IM approval card.
-    pub enum ChannelCardStatus {
-        Sent => "sent",
-        Approved => "approved",
-        Rejected => "rejected",
-        Expired => "expired",
     }
 }
 
@@ -722,29 +501,9 @@ mod tests {
             CalendarEventId::new(),
             MeetingId::new(),
             MeetingActionItemId::new(),
-            ProjectId::new(),
-            MilestoneId::new(),
-            TaskId::new(),
-            CollabThreadId::new(),
-            CollabCommentId::new(),
-            RefineryDocumentId::new(),
-            RefineryChunkId::new(),
-            GitKbRepoId::new(),
-            GitKbSyncRunId::new(),
             WorkflowId::new(),
             WorkflowRunId::new(),
             WorkflowStepRunId::new(),
-            OntologyObjectTypeId::new(),
-            OntologyLinkTypeId::new(),
-            OntologyActionTypeId::new(),
-            OntologyObjectId::new(),
-            OntologyLinkId::new(),
-            OntologyActionRunId::new(),
-            ConnectorId::new(),
-            ConnectorSyncRunId::new(),
-            ChannelBindingId::new(),
-            ChannelCardId::new(),
-            DevStudioProbeId::new(),
             FitoutInstallId::new(),
             OverlayRevisionId::new(),
         );
@@ -836,68 +595,6 @@ mod tests {
             "medium".parse::<MeetingActionPriority>()?,
             MeetingActionPriority::Medium
         );
-        assert_eq!(ProjectStatus::Active.as_str(), "active");
-        assert_eq!(
-            "archived".parse::<ProjectStatus>()?,
-            ProjectStatus::Archived
-        );
-        assert_eq!(MilestoneStatus::Open.as_str(), "open");
-        assert_eq!(
-            "completed".parse::<MilestoneStatus>()?,
-            MilestoneStatus::Completed
-        );
-        assert_eq!(TaskStatus::InReview.as_str(), "in_review");
-        assert_eq!("backlog".parse::<TaskStatus>()?, TaskStatus::Backlog);
-        assert_eq!(TaskPriority::Urgent.as_str(), "urgent");
-        assert_eq!("low".parse::<TaskPriority>()?, TaskPriority::Low);
-        assert_eq!(CollabThreadStatus::Open.as_str(), "open");
-        assert_eq!(
-            "resolved".parse::<CollabThreadStatus>()?,
-            CollabThreadStatus::Resolved
-        );
-        assert_eq!(RefineryJobStatus::Processing.as_str(), "processing");
-        assert_eq!(
-            "queued".parse::<RefineryJobStatus>()?,
-            RefineryJobStatus::Queued
-        );
-        assert_eq!(
-            "ready".parse::<RefineryJobStatus>()?,
-            RefineryJobStatus::Ready
-        );
-        assert_eq!(
-            "failed".parse::<RefineryJobStatus>()?,
-            RefineryJobStatus::Failed
-        );
-        assert_eq!(RefineryParserKind::Builtin.as_str(), "builtin");
-        assert_eq!(
-            "wire_external".parse::<RefineryParserKind>()?,
-            RefineryParserKind::WireExternal
-        );
-        assert_eq!(GitKbAuthKind::None.as_str(), "none");
-        assert_eq!("pat".parse::<GitKbAuthKind>()?, GitKbAuthKind::Pat);
-        assert_eq!("ssh_key".parse::<GitKbAuthKind>()?, GitKbAuthKind::SshKey);
-        assert_eq!(GitKbSyncDirection::Pull.as_str(), "pull");
-        assert_eq!(
-            "push".parse::<GitKbSyncDirection>()?,
-            GitKbSyncDirection::Push
-        );
-        assert_eq!(GitKbSyncStatus::Idle.as_str(), "idle");
-        assert_eq!(
-            "succeeded".parse::<GitKbSyncStatus>()?,
-            GitKbSyncStatus::Succeeded
-        );
-        assert_eq!(
-            "conflict".parse::<GitKbSyncStatus>()?,
-            GitKbSyncStatus::Conflict
-        );
-        assert_eq!(
-            "failed".parse::<GitKbSyncStatus>()?,
-            GitKbSyncStatus::Failed
-        );
-        assert_eq!(
-            "pending_approval".parse::<GitKbSyncStatus>()?,
-            GitKbSyncStatus::PendingApproval
-        );
         assert_eq!(WorkflowTriggerKind::Manual.as_str(), "manual");
         assert_eq!(
             "webhook".parse::<WorkflowTriggerKind>()?,
@@ -966,72 +663,6 @@ mod tests {
             "skipped".parse::<WorkflowStepStatus>()?,
             WorkflowStepStatus::Skipped
         );
-        assert_eq!(OntologyPspMaskKind::Redact.as_str(), "redact");
-        assert_eq!(
-            "hash".parse::<OntologyPspMaskKind>()?,
-            OntologyPspMaskKind::Hash
-        );
-        assert_eq!(
-            "partial".parse::<OntologyPspMaskKind>()?,
-            OntologyPspMaskKind::Partial
-        );
-        assert_eq!(
-            "hide".parse::<OntologyPspMaskKind>()?,
-            OntologyPspMaskKind::Hide
-        );
-        assert_eq!(
-            OntologyActionStatus::PendingApproval.as_str(),
-            "pending_approval"
-        );
-        assert_eq!(
-            "executed".parse::<OntologyActionStatus>()?,
-            OntologyActionStatus::Executed
-        );
-        assert_eq!(
-            "rejected".parse::<OntologyActionStatus>()?,
-            OntologyActionStatus::Rejected
-        );
-        assert_eq!(
-            "failed".parse::<OntologyActionStatus>()?,
-            OntologyActionStatus::Failed
-        );
-        assert_eq!(ConnectorStatus::Active.as_str(), "active");
-        assert_eq!(
-            "paused".parse::<ConnectorStatus>()?,
-            ConnectorStatus::Paused
-        );
-        assert_eq!("error".parse::<ConnectorStatus>()?, ConnectorStatus::Error);
-        assert_eq!(ConnectorDirection::Inbound.as_str(), "inbound");
-        assert_eq!(
-            "outbound".parse::<ConnectorDirection>()?,
-            ConnectorDirection::Outbound
-        );
-        assert_eq!(
-            ConnectorSyncStatus::BlockedAntiloop.as_str(),
-            "blocked_antiloop"
-        );
-        assert_eq!(
-            "rate_limited".parse::<ConnectorSyncStatus>()?,
-            ConnectorSyncStatus::RateLimited
-        );
-        assert_eq!(
-            "pending_approval".parse::<ConnectorSyncStatus>()?,
-            ConnectorSyncStatus::PendingApproval
-        );
-        assert_eq!(ChannelProviderKind::Feishu.as_str(), "feishu");
-        assert_eq!(
-            "wecom".parse::<ChannelProviderKind>()?,
-            ChannelProviderKind::Wecom
-        );
-        assert_eq!(
-            "custom".parse::<ChannelProviderKind>()?,
-            ChannelProviderKind::Custom
-        );
-        assert_eq!(ChannelCardStatus::Sent.as_str(), "sent");
-        assert_eq!(
-            "expired".parse::<ChannelCardStatus>()?,
-            ChannelCardStatus::Expired
-        );
         assert_eq!(FitoutAssetKind::Template.as_str(), "template");
         assert_eq!(
             "fitout".parse::<FitoutAssetKind>()?,
@@ -1058,52 +689,6 @@ mod tests {
 
         assert!("unknown_role".parse::<Role>().is_err());
         Ok(())
-    }
-
-    #[test]
-    fn task_status_state_machine_enforces_allowed_and_forbidden_transitions() {
-        let all = [
-            TaskStatus::Backlog,
-            TaskStatus::Todo,
-            TaskStatus::InProgress,
-            TaskStatus::InReview,
-            TaskStatus::Done,
-            TaskStatus::Cancelled,
-        ];
-        for status in all {
-            assert!(status.can_transition_to(status));
-        }
-
-        // Allowed transitions
-        assert!(TaskStatus::Backlog.can_transition_to(TaskStatus::Todo));
-        assert!(TaskStatus::Backlog.can_transition_to(TaskStatus::InProgress));
-        assert!(TaskStatus::Backlog.can_transition_to(TaskStatus::Cancelled));
-        assert!(TaskStatus::Todo.can_transition_to(TaskStatus::Backlog));
-        assert!(TaskStatus::Todo.can_transition_to(TaskStatus::InProgress));
-        assert!(TaskStatus::Todo.can_transition_to(TaskStatus::Cancelled));
-        assert!(TaskStatus::InProgress.can_transition_to(TaskStatus::Todo));
-        assert!(TaskStatus::InProgress.can_transition_to(TaskStatus::InReview));
-        assert!(TaskStatus::InProgress.can_transition_to(TaskStatus::Done));
-        assert!(TaskStatus::InProgress.can_transition_to(TaskStatus::Cancelled));
-        assert!(TaskStatus::InReview.can_transition_to(TaskStatus::InProgress));
-        assert!(TaskStatus::InReview.can_transition_to(TaskStatus::Done));
-        assert!(TaskStatus::InReview.can_transition_to(TaskStatus::Cancelled));
-        assert!(TaskStatus::Done.can_transition_to(TaskStatus::InProgress));
-        assert!(TaskStatus::Cancelled.can_transition_to(TaskStatus::Backlog));
-        assert!(TaskStatus::Cancelled.can_transition_to(TaskStatus::Todo));
-
-        // Explicitly forbidden transitions
-        assert!(!TaskStatus::Backlog.can_transition_to(TaskStatus::Done));
-        assert!(!TaskStatus::Backlog.can_transition_to(TaskStatus::InReview));
-        assert!(!TaskStatus::Todo.can_transition_to(TaskStatus::Done));
-        assert!(!TaskStatus::Todo.can_transition_to(TaskStatus::InReview));
-        assert!(!TaskStatus::Done.can_transition_to(TaskStatus::Backlog));
-        assert!(!TaskStatus::Done.can_transition_to(TaskStatus::Todo));
-        assert!(!TaskStatus::Done.can_transition_to(TaskStatus::InReview));
-        assert!(!TaskStatus::Done.can_transition_to(TaskStatus::Cancelled));
-        assert!(!TaskStatus::Cancelled.can_transition_to(TaskStatus::Done));
-        assert!(!TaskStatus::Cancelled.can_transition_to(TaskStatus::InProgress));
-        assert!(!TaskStatus::Cancelled.can_transition_to(TaskStatus::InReview));
     }
 
     #[test]

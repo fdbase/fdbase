@@ -175,11 +175,6 @@ struct ToneIRPerformanceAndUXTests {
         #expect(customCallbacks.hasExportHandler == false)
 
         #expect(ToneFilterBarHumanizer.humanizeFieldKey("fld_risk_tier") == "风险等级")
-
-        // Cached ontology number formatting produces consistent output
-        #expect(ToneIROntologyRuntime.formatMetricValue(.int(12_345)) == "12,345")
-        #expect(ToneIROntologyRuntime.formatMetricValue(.double(98_765.432)) == "98,765.43")
-        #expect(ToneIROntologyRuntime.formatMetricValue(.double(.nan)) == "—")
     }
 
     @Test("ToneApprovalCardResolver extracts approval_id with fallback and scrubs raw machine scopes in L0")

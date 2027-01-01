@@ -62,18 +62,26 @@ function buildStoreNetwork(
           enabled: true,
         },
         {
-          id: "core.kb",
-          module_id: "kb",
-          name: "Knowledge Base",
-          description: "KB",
+          id: "core.workspace",
+          module_id: "workspace",
+          name: "Knowledge Workspace",
+          description: "Workspace",
           driver: "builtin",
           enabled: true,
         },
         {
-          id: "core.collab",
-          module_id: "collab",
-          name: "Collab",
-          description: "Collab",
+          id: "core.workflows",
+          module_id: "workflows",
+          name: "Automation Workflows",
+          description: "Workflows",
+          driver: "builtin",
+          enabled: false,
+        },
+        {
+          id: "core.calendar",
+          module_id: "calendar",
+          name: "Calendar & Deadlines",
+          description: "Calendar",
           driver: "builtin",
           enabled: false,
         },
@@ -83,9 +91,9 @@ function buildStoreNetwork(
       admin_visible_g3_included: false,
       items: [
         {
-          id: "ext-office-refinery",
-          name: "Office Refinery",
-          description: "Pure-Rust Office parser",
+          id: "ext-custom-linter",
+          name: "Custom Sidecar Linter",
+          description: "Pure-Rust custom linter",
           grade: "G1",
           driver: "sidecar",
           capabilities: ["tools", "http"],
@@ -101,10 +109,10 @@ function buildStoreNetwork(
     "GET */api/v1/skills*": jsonResp({ skills: [] }),
     "GET */api/v1/fitout/installs*": jsonResp({ installs: [] }),
     "PATCH */api/v1/plugins": jsonResp({
-      id: "core.collab",
-      module_id: "collab",
-      name: "Collab",
-      description: "Collab",
+      id: "core.workflows",
+      module_id: "workflows",
+      name: "Automation Workflows",
+      description: "Workflows",
       driver: "builtin",
       enabled: true,
     }),
@@ -113,9 +121,9 @@ function buildStoreNetwork(
 }
 
 describe("Plugin Marketplace icon coverage & catalog merge", () => {
-  test("maps all 16 built-in core modules and 10 official Registry entries to dedicated SVG assets", () => {
-    expect(CORE_PLUGIN_META.length).toBe(16);
-    expect(OFFICIAL_REGISTRY_ENTRIES.length).toBe(10);
+  test("maps all 7 built-in core modules and 7 official Registry entries to dedicated SVG assets", () => {
+    expect(CORE_PLUGIN_META.length).toBe(7);
+    expect(OFFICIAL_REGISTRY_ENTRIES.length).toBe(7);
     expect(PLUGIN_MARKET_GROUP_ORDER.length).toBe(9);
 
     for (const core of CORE_PLUGIN_META) {
@@ -139,28 +147,15 @@ describe("Plugin Marketplace icon coverage & catalog merge", () => {
     const items = mergePluginStoreCatalog({
       backendPlugins: [
         {
-          id: "core.collab",
-          module_id: "collab",
-          name: "Collab",
-          description: "Collab",
+          id: "core.workflows",
+          module_id: "workflows",
+          name: "Automation Workflows",
+          description: "Workflows",
           driver: "builtin",
           enabled: false,
         },
       ],
       extensionCatalog: [
-        {
-          id: "ext-office-refinery",
-          name: "Office Refinery",
-          description: "Office parser",
-          grade: "G1",
-          driver: "sidecar",
-          capabilities: ["tools"],
-          ui_slots: [],
-          enabled: true,
-          status: "connected",
-          source: "wire",
-          network_policy: "none",
-        },
         {
           id: "skill.contract-reviewer",
           name: "Contract Reviewer Skill",
@@ -222,51 +217,40 @@ describe("Plugin Marketplace icon coverage & catalog merge", () => {
     expect(byKey("core.meetings")?.marketGroup).toBe("ai_agents");
     expect(byKey("skill.contract-reviewer")?.marketGroup).toBe("ai_agents");
 
-    // 2. knowledge_docs
+    // 2. knowledge_docs (core.workspace absorbs core.kb)
     expect(byKey("core.workspace")?.marketGroup).toBe("knowledge_docs");
     expect(byKey("core.workspace")?.openRoute).toBe("workspace");
     expect(byKey("core.workspace")?.enabled).toBe(true);
     expect(byKey("core.workspace")?.uiSlots).toContain("workspace_node");
-    expect(byKey("core.kb")?.marketGroup).toBe("knowledge_docs");
-    expect(byKey("core.kb")?.openRoute).toBe("workspace");
-    expect(byKey("core.kb")?.uiSlots).toContain("workspace_node");
-    expect(byKey("core.refinery")?.marketGroup).toBe("knowledge_docs");
-    expect(byKey("ext-office-refinery")?.marketGroup).toBe("knowledge_docs");
-    expect(byKey("ext-office-refinery")?.status).toBe("connected");
-    expect(byKey("ext-office-refinery")?.tools?.length).toBe(4);
-    expect(byKey("ext-office-refinery")?.developer).toBe("FDBase 官方");
+    expect(byKey("core.kb")).toBeUndefined();
+    expect(byKey("core.refinery")).toBeUndefined();
 
     // 3. data_extraction
     expect(byKey("core.tables")?.marketGroup).toBe("data_extraction");
     expect(byKey("core.tables")?.uiSlots).toContain("workspace_node");
-    expect(byKey("core.ontology")?.marketGroup).toBe("data_extraction");
-    expect(byKey("ext-matrix-extractor")?.marketGroup).toBe("data_extraction");
+    expect(byKey("core.ontology")).toBeUndefined();
 
     // 4. team_collab
-    expect(byKey("core.projects")?.marketGroup).toBe("team_collab");
-    expect(byKey("core.projects")?.enabled).toBe(false);
-    expect(byKey("core.projects")?.title).toBe("研发工单 / Issue 追踪");
-    expect(byKey("core.projects")?.uiSlots).toContain("workspace_node");
     expect(byKey("core.calendar")?.marketGroup).toBe("team_collab");
     expect(byKey("core.calendar")?.uiSlots).toContain("workspace_node");
     expect(byKey("core.meetings")?.uiSlots).toContain("workspace_node");
-    const collab = byKey("core.collab");
-    expect(collab?.enabled).toBe(false);
-    expect(collab?.title).toBe("协同评论与批注");
-    expect(collab?.developer).toBe("FDBase 官方");
-    expect(collab?.marketGroup).toBe("team_collab");
+    expect(byKey("core.projects")).toBeUndefined();
+    expect(byKey("core.collab")).toBeUndefined();
 
     // 5. integration_auto
-    expect(byKey("core.workflows")?.marketGroup).toBe("integration_auto");
-    expect(byKey("core.connectors")?.marketGroup).toBe("integration_auto");
-    expect(byKey("core.channels")?.marketGroup).toBe("integration_auto");
-    expect(byKey("ext-webhook-ingest")?.marketGroup).toBe("integration_auto");
+    const workflows = byKey("core.workflows");
+    expect(workflows?.marketGroup).toBe("integration_auto");
+    expect(workflows?.enabled).toBe(false);
+    expect(workflows?.title).toBe("自动化工作流");
+    expect(workflows?.developer).toBe("FDBase 官方");
     expect(byKey("mcp.linear-sync")?.marketGroup).toBe("integration_auto");
+    expect(byKey("core.connectors")).toBeUndefined();
+    expect(byKey("core.channels")).toBeUndefined();
 
     // 6. dev_tools
-    expect(byKey("core.devstudio")?.marketGroup).toBe("dev_tools");
-    expect(byKey("core.gitkb")?.marketGroup).toBe("dev_tools");
     expect(byKey("ext-custom-linter")?.marketGroup).toBe("dev_tools");
+    expect(byKey("core.devstudio")).toBeUndefined();
+    expect(byKey("core.gitkb")).toBeUndefined();
 
     // 7. local_engines
     const claude = byKey("harness:claude");
@@ -319,7 +303,7 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     expect(app.texts()).toContain("本机 CLI 引擎");
     expect(app.texts()).toContain("场景模板");
     expect(app.texts()).toContain("外观主题");
-    expect(app.texts()).toContain("Office 文档解析与生成引擎");
+    expect(app.texts()).toContain("Custom Sidecar Linter");
     expect(app.texts()).toContain("CRM 销售商机管道");
     expect(app.texts()).toContain("Tone 纸白浅色");
 
@@ -327,7 +311,7 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     expect(app.texts()).not.toContain("开发者：FDBase 官方");
 
     // Clicking "打开" on an enabled module navigates directly to its workbench route
-    await app.press("id:plugin-open-route-core.kb");
+    await app.press("id:plugin-open-route-core.workspace");
     await app.waitFor("text:route:workspace");
 
     // Orthogonal Capsule Tab: Templates (only templates, not themes or core)
@@ -335,23 +319,22 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     await app.waitFor("id:plugins-section-templates");
     expect(app.texts()).toContain("CRM 销售商机管道");
     expect(app.texts()).not.toContain("Tone 纸白浅色");
-    expect(app.texts()).not.toContain("AI 知识馆");
+    expect(app.texts()).not.toContain("统一知识库工作区");
 
     // Orthogonal Capsule Tab: Themes (only themes, not templates)
     await app.press("id:plugins-tab-theme");
     await app.waitFor("id:plugins-section-themes");
     expect(app.texts()).toContain("Tone 纸白浅色");
     expect(app.texts()).not.toContain("CRM 销售商机管道");
-    expect(app.texts()).not.toContain("AI 知识馆");
+    expect(app.texts()).not.toContain("统一知识库工作区");
 
-    // Capsule Tab: Core Modules preserves all 6 core business group sections (never flattened)
+    // Capsule Tab: Core Modules preserves all 5 active core business group sections (never flattened)
     await app.press("id:plugins-tab-core");
     await app.waitFor("id:plugins-section-ai_agents");
     await app.waitFor("id:plugins-section-knowledge_docs");
     await app.waitFor("id:plugins-section-data_extraction");
     await app.waitFor("id:plugins-section-team_collab");
     await app.waitFor("id:plugins-section-integration_auto");
-    await app.waitFor("id:plugins-section-dev_tools");
     expect(app.texts()).not.toContain("CRM 销售商机管道");
     expect(app.texts()).not.toContain("Tone 纸白浅色");
     expect(app.texts()).not.toContain("Claude Code");
@@ -360,8 +343,8 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     await app.press("id:plugins-manage-toggle");
     await app.waitFor("text:返回市场");
     expect(app.texts()).not.toContain("CRM 销售商机管道");
-    expect(app.texts()).not.toContain("协同评论与批注");
-    expect(app.texts()).toContain("AI 知识馆");
+    expect(app.texts()).not.toContain("自动化工作流");
+    expect(app.texts()).toContain("统一知识库工作区");
 
     // Switch back to Marketplace mode
     await app.press("id:plugins-manage-toggle");
@@ -369,16 +352,13 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     await app.waitFor("id:plugins-section-templates");
     await app.waitFor("id:plugins-section-themes");
 
-    // Open Sidecar Extension detail view and verify fine-grained breadcrumb, developer & tools
-    await app.press("id:plugin-card-open-ext-office-refinery");
+    // Open Core module detail view and verify fine-grained breadcrumb & developer
+    await app.press("id:plugin-more-core.workspace");
     await app.waitFor("id:plugin-detail-view");
     await app.waitFor("id:plugin-detail-breadcrumb-group");
     await app.waitFor("id:plugin-detail-developer");
-    await app.waitFor("id:plugin-detail-tools");
     expect(app.texts()).toContain("知识与文档");
-    expect(app.texts()).toContain("开发者：FDBase 官方 · Apache-2.0");
     expect(app.texts()).toContain("FDBase 官方");
-    expect(app.texts()).toContain("office_parse_docir");
 
     // Return to Marketplace Home
     await app.press("id:plugin-detail-back");
@@ -411,22 +391,19 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     await app.waitFor("id:plugins-section-ai_agents");
 
     // Toggle a built-in core module switch
-    await app.press("id:plugin-switch-core.collab");
-    await app.waitFor("text:已启用「协同评论与批注」");
+    await app.press("id:plugin-switch-core.workflows");
+    await app.waitFor("text:已启用「自动化工作流」");
 
     // Filter by search query (still grouped under integration_auto)
-    await app.type("id:plugins-store-search", "Webhook");
+    await app.type("id:plugins-store-search", "自动化工作流");
     await app.waitFor("id:plugins-section-integration_auto");
-    await app.waitFor("id:plugin-card-ext-webhook-ingest");
-    expect(app.texts()).toContain("通用签名 Webhook 接入");
+    await app.waitFor("id:plugin-card-core.workflows");
+    expect(app.texts()).toContain("自动化工作流");
 
-    // Verify Webhook detail breadcrumb shows 集成与自动化 and actionable Sidecar deployment guidance (U6)
-    await app.press("id:plugin-card-open-ext-webhook-ingest");
+    // Verify detail breadcrumb shows 集成与自动化
+    await app.press("id:plugin-more-core.workflows");
     await app.waitFor("id:plugin-detail-view");
     expect(app.texts()).toContain("集成与自动化");
-    await app.waitFor("id:plugin-detail-copy-btn");
-    await app.waitFor("id:plugin-detail-install-box");
-    expect(app.texts()).toContain("fdbase plugin install ext-webhook-ingest");
 
     // Return and verify direct navigation links to MCP / Skills / Harness settings sections
     await app.press("id:plugin-detail-back");
@@ -444,13 +421,13 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
       network: buildStoreNetwork(),
     });
 
-    await app.waitFor("id:plugin-switch-core.kb");
-    await app.waitFor("id:plugin-switch-core.collab");
+    await app.waitFor("id:plugin-switch-core.workspace");
+    await app.waitFor("id:plugin-switch-core.workflows");
 
-    const onThumbStyle = app.viewStyle("id:plugin-switch-core.kb-thumb");
-    const offThumbStyle = app.viewStyle("id:plugin-switch-core.collab-thumb");
-    const onA11y = app.accessibility("id:plugin-switch-core.kb");
-    const offA11y = app.accessibility("id:plugin-switch-core.collab");
+    const onThumbStyle = app.viewStyle("id:plugin-switch-core.workspace-thumb");
+    const offThumbStyle = app.viewStyle("id:plugin-switch-core.workflows-thumb");
+    const onA11y = app.accessibility("id:plugin-switch-core.workspace");
+    const offA11y = app.accessibility("id:plugin-switch-core.workflows");
     expect(onA11y?.checked).toBe("true");
     expect(offA11y?.checked).toBe("false");
     // In dark mode: checked track is white (#ffffffff), so thumb MUST be dark (#000000ff),
@@ -478,7 +455,7 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     await app.waitFor("text:本地开发插件已完成热重载");
 
     // Open Sidecar detail page and open ManifestV2 Sandbox Permission Review modal
-    await app.press("id:plugin-card-open-ext-office-refinery");
+    await app.press("id:plugin-card-open-ext-custom-linter");
     await app.waitFor("id:plugin-detail-view");
     await app.waitFor("id:plugin-detail-permissions-btn");
     await app.press("id:plugin-detail-permissions-btn");
@@ -486,7 +463,7 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     await app.waitFor("id:plugin-perm-network");
     await app.waitFor("id:plugin-perm-scopes");
     await app.waitFor("id:plugin-perm-slots");
-    expect(app.texts()).toContain("权限审查 · Office 文档解析与生成引擎");
+    expect(app.texts()).toContain("权限审查 · Custom Sidecar Linter");
     await app.press("id:plugin-permission-cancel-btn");
   });
 
@@ -641,7 +618,7 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     expect(app.texts()).not.toContain("PR 代码审查官");
   });
 
-  test("supports one-click template deploy, Tone theme switch, starter bundle assembly, and dynamic 16 core count", async () => {
+  test("supports one-click template deploy, Tone theme switch, starter bundle assembly, and dynamic 7 core count", async () => {
     const app = await open("./PluginsStoreTestHarness.tsx", {
       width: 1280,
       height: 860,
@@ -656,10 +633,10 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
           installed_at: "2027-01-01T00:00:00Z",
         }),
         "PATCH */api/v1/plugins": jsonResp({
-          id: "core.projects",
-          module_id: "projects",
-          name: "Projects",
-          description: "Projects",
+          id: "core.calendar",
+          module_id: "calendar",
+          name: "Calendar & Deadlines",
+          description: "Calendar",
           driver: "builtin",
           enabled: true,
         }),
@@ -681,15 +658,15 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     await app.waitFor("text:theme:tone-obsidian-dark");
     await app.waitFor("id:plugin-theme-active-tone-obsidian-dark");
 
-    // One-click apply AI Starter Bundle (enables disabled core.collab + deploys kb-wiki-ops)
+    // One-click apply AI Starter Bundle (enables disabled core.calendar + deploys kb-wiki-ops)
     await app.waitFor("id:starter-bundle-apply-team-knowledge-ops");
     await app.press("id:starter-bundle-apply-team-knowledge-ops");
     await app.waitFor("text:已装配方案「团队知识与会议中枢」（启用 1 个模块，部署 1 个模板）");
 
-    // Verify dynamic 16 core count in Source Popover (no hardcoded 15)
+    // Verify dynamic 7 core count in Source Popover
     await app.press("id:plugins-source-btn");
     await app.waitFor("id:plugins-source-core-count");
-    expect(app.texts().some((t) => t.endsWith("/ 16"))).toBe(true);
+    expect(app.texts().some((t) => t.endsWith("/ 7"))).toBe(true);
   });
 });
 

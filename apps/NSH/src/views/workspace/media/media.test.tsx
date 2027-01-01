@@ -1,6 +1,6 @@
 /**
  * Unit tests for W30 ADR-0005 full-media knowledge sub-plugins (`ext.photos`, `ext.videos`,
- * `ext.audio`, `ext.whiteboard`) and unified `core.kb` graceful degradation.
+ * `ext.audio`, `ext.whiteboard`) and unified `core.workspace` graceful degradation.
  */
 import { describe, expect, test } from "nsh/test";
 import {
@@ -33,7 +33,7 @@ describe("W30 Media Sub-Plugin Registry & Graceful Degradation (ADR-0005)", () =
       expect(spec.embedSlashCommand.startsWith("/")).toBe(true);
     }
 
-    expect(isMediaPluginId("core.kb")).toBe(false);
+    expect(isMediaPluginId("core.workspace")).toBe(false);
     expect(resolveMediaPluginForMime("image/webp")).toBe("ext.photos");
     expect(resolveMediaPluginForMime("video/mp4")).toBe("ext.videos");
     expect(resolveMediaPluginForMime("audio/wav")).toBe("ext.audio");
@@ -43,8 +43,8 @@ describe("W30 Media Sub-Plugin Registry & Graceful Degradation (ADR-0005)", () =
     expect(resolveMediaPluginForMime("application/pdf")).toBeNull();
   });
 
-  test("degrades automatically to core.kb File card whenever a media sub-plugin is disabled", () => {
-    const active = ["core.workspace", "core.kb", "ext.photos"];
+  test("degrades automatically to core.workspace File card whenever a media sub-plugin is disabled", () => {
+    const active = ["core.workspace", "ext.photos"];
     expect(shouldDegradeMediaPlugin("ext.photos", active)).toBe(false);
     expect(shouldDegradeMediaPlugin("ext.videos", active)).toBe(true);
     expect(shouldDegradeMediaPlugin("ext.audio", active)).toBe(true);

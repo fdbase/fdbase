@@ -135,7 +135,7 @@ test('parseBotMessageTrace extracts structured tool_trace blocks cleanly', () =>
     '```tool_trace',
     JSON.stringify([
       {
-        tool_name: 'core.kb.search',
+        tool_name: 'core.workspace.search',
         status: 'completed',
         summary: '检索了 3 篇空间文档',
         duration_ms: 420,
@@ -148,7 +148,7 @@ test('parseBotMessageTrace extracts structured tool_trace blocks cleanly', () =>
 
   const parsed = parseBotMessageTrace(raw);
   assert.equal(parsed.steps.length, 1);
-  assert.equal(parsed.steps[0].tool_name, 'core.kb.search');
+  assert.equal(parsed.steps[0].tool_name, 'core.workspace.search');
   assert.equal(parsed.steps[0].status, 'completed');
   assert.equal(parsed.cleanContent, '已完成核对，关键结论如下。');
 });
@@ -236,7 +236,7 @@ test('backend BotSummary and Create/Update payload contract normalization', () =
 
 test('backend BotPluginBindingDto, ThreadMessage, and TeamTask normalization', () => {
   const input = toBotBindingInput({
-    plugin_id: 'core.kb',
+    plugin_id: 'core.workspace',
     role: 'write',
     require_hitl: true,
     enabled: true,
@@ -356,9 +356,9 @@ test('trigger presets, event labels, and Cron expression validation', () => {
   assert.equal(parseSopGraphJsonInput('{"nodes":[{"step":1,"title":"巡检"}]}').ok, true);
 });
 
-test('presets and 8 capability plugin copy entries are complete', () => {
+test('presets and 9 capability plugin copy entries are complete', () => {
   assert.equal(BOT_ROLE_PRESETS.length, 3);
-  assert.equal(Object.keys(PLUGIN_COPY).length, 8);
+  assert.equal(Object.keys(PLUGIN_COPY).length, 9);
 });
 
 test('parseBotMessageTrace extracts approval_id and formatQuotedReply formats quotes', () => {
@@ -434,7 +434,7 @@ test('useBotsRealtime reducer handles bot_reply_delta, bot_tool_step, and bot_ac
       thread_id: 'th-1',
       bot_id: 'b-1',
       bot_slug: 'reviewer',
-      tool_name: 'core.kb.write',
+      tool_name: 'core.workspace.write',
       summary: '准备写入架构评审纪要',
       status: 'pending_approval',
       approval_id: 'apr-42',

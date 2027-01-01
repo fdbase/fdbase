@@ -31,7 +31,6 @@ let package = Package(
         .library(name: "FeatureKB", targets: ["FeatureKB"]),
         .library(name: "FeatureTables", targets: ["FeatureTables"]),
         .library(name: "FeatureCalendar", targets: ["FeatureCalendar"]),
-        .library(name: "FeatureOntology", targets: ["FeatureOntology"]),
         .library(name: "FeatureBots", targets: ["FeatureBots"]),
         .library(name: "FeatureMemory", targets: ["FeatureMemory"]),
         .library(name: "FeatureSettings", targets: ["FeatureSettings"]),
@@ -133,11 +132,6 @@ let package = Package(
             swiftSettings: swift6Settings
         ),
         .target(
-            name: "FeatureOntology",
-            dependencies: ["FDBCore", "ToneUI", "ToneIR"],
-            swiftSettings: swift6Settings
-        ),
-        .target(
             name: "FeatureBots",
             dependencies: ["FDBCore", "ToneUI", "ToneIR"],
             swiftSettings: swift6Settings
@@ -174,7 +168,6 @@ let package = Package(
                 "FeatureKB",
                 "FeatureTables",
                 "FeatureCalendar",
-                "FeatureOntology",
                 "FeatureBots",
                 "FeatureMemory",
                 "FeatureSettings",
@@ -266,11 +259,6 @@ let package = Package(
         .testTarget(
             name: "FeatureCalendarTests",
             dependencies: ["FeatureCalendar", "FDBCore"],
-            swiftSettings: swift6Settings
-        ),
-        .testTarget(
-            name: "FeatureOntologyTests",
-            dependencies: ["FeatureOntology", "FDBCore"],
             swiftSettings: swift6Settings
         ),
         .testTarget(

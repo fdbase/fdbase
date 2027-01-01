@@ -24,12 +24,10 @@ use fdbase_mod_memory_dreamer::{DreamAction, DreamProposalDraft};
 use fdbase_platform::memory::compliance::RightToBeForgottenProof;
 use fdbase_proto::dto::memory::{
     MemoryAuthorKind, MemoryConflictBody, MemoryDriverKind, MemoryEntryView, MemoryIngestRequest,
-    MemoryKind, MemoryRecallRequest, MemoryRecallResponse, MemoryTier,
+    MemoryKind, MemoryProviderConfigView, MemoryRecallRequest, MemoryRecallResponse, MemoryTier,
     UpdateMemoryProviderConfigRequest,
 };
-use fdbase_proto::dto::plugins::{
-    CORE_PLUGIN_MEMORY_DREAMER, PluginListResponse, PluginSummary, UpdatePluginStateRequest,
-};
+use fdbase_proto::dto::plugins::PluginListResponse;
 use fdbase_proto::dto::spaces::{CreateSpaceRequest, SpaceSummary};
 use fdbase_proto::dto::workspace::WorkspaceNodeListResponse;
 use fdbase_server::routes::memory_evolution::{
@@ -56,7 +54,8 @@ async fn pg17_e2e_memory_evolution_m1_to_m7_and_e4_e5_e7() -> Result<(), Box<dyn
     let space_id = tenant.space_id;
 
     // ------------------------------------------------------------------
-    // 0. Verify `core.memory_dreamer` is registered and defaults disabled
+    // 0. Verify background dreamer is NOT a standalone plugin and defaults
+    //    disabled in MemoryHub config (`dreamer_enabled == false`)
     // ------------------------------------------------------------------
     let plugins: PluginListResponse = send_json::<(), _>(
         &app,
@@ -67,19 +66,30 @@ async fn pg17_e2e_memory_evolution_m1_to_m7_and_e4_e5_e7() -> Result<(), Box<dyn
         StatusCode::OK,
     )
     .await?;
-    let dreamer_plugin = plugins
-        .plugins
-        .iter()
-        .find(|p| p.id == CORE_PLUGIN_MEMORY_DREAMER);
+    assert_eq!(plugins.plugins.len(), 7);
     assert!(
-        dreamer_plugin.is_some(),
-        "core.memory_dreamer must be registered"
+        plugins
+            .plugins
+            .iter()
+            .all(|p| p.id != "core.memory_dreamer"),
+        "core.memory_dreamer must no longer be exposed as a standalone plugin"
     );
-    if let Some(p) = dreamer_plugin {
-        assert!(!p.enabled, "core.memory_dreamer must default to disabled");
-    }
 
-    // M2: When core.memory_dreamer is disabled, trigger silently skips with 0 LLM calls.
+    let initial_mem_cfg: MemoryProviderConfigView = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/spaces/{space_id}/memory/config"),
+        Some(token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert!(
+        !initial_mem_cfg.dreamer_enabled,
+        "MemoryHub dreamer_enabled must default to false"
+    );
+
+    // M2: When MemoryHub dreamer_enabled is false, trigger silently skips with 0 LLM calls.
     let skipped_trigger: TriggerDreamRunResponse = send_json(
         &app,
         Method::POST,
@@ -190,6 +200,7 @@ async fn pg17_e2e_memory_evolution_m1_to_m7_and_e4_e5_e7() -> Result<(), Box<dyn
             strategy_skill_slug: Some("memory-default-personal".to_string()),
             hot_token_cap: Some(200),
             index_token_cap: None,
+            dreamer_enabled: None,
         }),
         StatusCode::OK,
     )
@@ -282,37 +293,27 @@ async fn pg17_e2e_memory_evolution_m1_to_m7_and_e4_e5_e7() -> Result<(), Box<dyn
     assert_eq!(wb_conflict.current_rev, wb_ok.version_rev);
 
     // ------------------------------------------------------------------
-    // 3. M2 & M3: Enable `core.memory_dreamer`, test sanitization,
-    //    personal auto-apply + 1-click undo, 1/4 circuit breaker,
-    //    and team Space batch HITL partial merge
+    // 3. M2 & M3: Enable background dreamer via MemoryHub config, test
+    //    sanitization, personal auto-apply + 1-click undo, 1/4 circuit
+    //    breaker, and team Space batch HITL partial merge
     // ------------------------------------------------------------------
-    // Enable at org level first (default_enabled=false at org overrides space overrides) then space
-    let _: PluginSummary = send_json(
+    let enabled_mem_cfg: MemoryProviderConfigView = send_json(
         &app,
-        Method::PATCH,
-        "/api/v1/plugins",
+        Method::PUT,
+        &format!("/api/v1/spaces/{space_id}/memory/config"),
         Some(token),
-        Some(&UpdatePluginStateRequest {
-            plugin_id: CORE_PLUGIN_MEMORY_DREAMER.to_string(),
-            enabled: Some(true),
-            space_id: None,
+        Some(&UpdateMemoryProviderConfigRequest {
+            active_driver: MemoryDriverKind::BuiltinSpace,
+            mcp_server_id: None,
+            strategy_skill_slug: Some("memory-default-personal".to_string()),
+            hot_token_cap: None,
+            index_token_cap: None,
+            dreamer_enabled: Some(true),
         }),
         StatusCode::OK,
     )
     .await?;
-    let _: PluginSummary = send_json(
-        &app,
-        Method::PATCH,
-        "/api/v1/plugins",
-        Some(token),
-        Some(&UpdatePluginStateRequest {
-            plugin_id: CORE_PLUGIN_MEMORY_DREAMER.to_string(),
-            enabled: Some(true),
-            space_id: Some(space_id),
-        }),
-        StatusCode::OK,
-    )
-    .await?;
+    assert!(enabled_mem_cfg.dreamer_enabled);
 
     // 3a. Personal Space auto-apply + sanitization + 1-click undo
     let personal_dream: TriggerDreamRunResponse = send_json(

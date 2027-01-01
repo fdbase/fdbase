@@ -119,7 +119,7 @@ const DOCS_COPY: Record<Locale, DocsCopy> = {
       { name: "fde", scope: "精装交付档：含开放企业本体、OSP/PSP 策略与 HITL 审批工作台" },
       { name: "workspace", scope: "完整工作台：全部协作视图、AI 会议同步、自动化与多端扩展" },
     ],
-    connectorsBoxTitle: "注册表已验证官方引擎与出网白名单",
+    connectorsBoxTitle: "注册表已验证声明式模板与零出站边界",
     egressLabel: "声明出网域名",
     fitoutBoxTitle: "当前注册表精装包信息",
     inspectPackLabel: "查看包详情",
@@ -161,29 +161,29 @@ curl -fsS http://localhost:8080/healthz
         id: "connector",
         num: "02",
         duration: "2 min",
-        navTitle: "安装纯 Rust 引擎",
-        title: "安装官方零厂商绑定引擎与外部通道接入",
+        navTitle: "安装模板与 MCP 扩展",
+        title: "安装官方零代码模板与 MCP / Wire v2 外部扩展",
         summary:
-          "通过 fdbase ext install 从签名注册表一键安装官方纯 Rust Wire v2 引擎（严格零外网出站）；飞书、企微、邮件等第三方 SaaS 通道按 ADR-0002 通过标准 MCP、SKILL.md 或社区插件按需接入。",
+          "通过 fdbase ext install 从签名注册表一键安装官方声明式模板与主题（严格零外网出站）；外部文档源、重型文档解析以及飞书、企微、邮件等第三方 SaaS 通道按 ADR-0002 / DECISIONS #21 通过标准 MCP、SKILL.md 或社区 Wire v2 插件按需接入。",
         steps: [
           {
-            title: "安装官方签名纯 Rust 引擎",
-            body: "命令行会自动校验 registry/index.json 的双层 Ed25519 签名及对应 .fdbpkg 的 SHA-256 摘要。",
+            title: "安装官方签名模板与主题",
+            body: "命令行会自动校验 registry/index.json 的双层 Ed25519 签名及对应制品的 SHA-256 摘要。",
             codeBlock: {
-              title: "shell · Install Official Pure-Rust Engines",
-              code: `# Install zero-vendor pure-Rust Wire v2 engines
-fdbase ext install ext-office-refinery
-fdbase ext install ext-matrix-extractor
-fdbase ext install ext-webhook-ingest`,
+              title: "shell · Install Official Declarative Templates & Themes",
+              code: `# Install zero-code declarative templates & OKLCH themes
+fdbase ext install crm-pipeline
+fdbase ext install kb-wiki-ops
+fdbase ext install tone-slate-pro`,
             },
           },
           {
-            title: "核验出网白名单后再启用",
-            body: "每个插件只能访问其 fdbase-extension.json 声明的 egressDomains（官方三引擎均为零出站），支持启用前只读核查。",
+            title: "按需接入外部 MCP Server 或自定义插件",
+            body: "每个外部插件只能访问其 fdbase-extension.json 声明的 egressDomains，支持启用前只读核查。",
             codeBlock: {
               title: "shell · Inspect Egress Allowlist",
-              code: `fdbase ext inspect ext-office-refinery --egress
-fdbase ext enable ext-office-refinery`,
+              code: `fdbase ext inspect kb-wiki-ops --egress
+fdbase ext enable kb-wiki-ops`,
             },
           },
         ],
@@ -350,7 +350,7 @@ fdbase pkg sign ./dist/my-ext-0.1.0.fdbpkg --key ./publisher-ed25519.key
       { name: "fde", scope: "Delivery tier: adds Open Enterprise Ontology, OSP/PSP & HITL approvals" },
       { name: "workspace", scope: "Full workbench: views, AI meeting sync, workflows & all clients" },
     ],
-    connectorsBoxTitle: "Verified official engines & egress allowlists",
+    connectorsBoxTitle: "Verified declarative templates & zero-egress boundary",
     egressLabel: "Declared egress",
     fitoutBoxTitle: "Live registry Fit-Out package metadata",
     inspectPackLabel: "Inspect package",
@@ -392,29 +392,29 @@ curl -fsS http://localhost:8080/healthz
         id: "connector",
         num: "02",
         duration: "2 min",
-        navTitle: "Install Core Engines",
-        title: "Install Zero-Vendor Pure-Rust Engines & MCP Channels",
+        navTitle: "Templates & MCP",
+        title: "Install Declarative Templates & MCP / Wire v2 Extensions",
         summary:
-          "Install official zero-vendor pure-Rust Wire v2 engines via fdbase ext install and audit their egressDomains allowlist (strictly zero egress by default). Per ADR-0002, connect 3rd-party SaaS channels like Feishu, WeCom, or Email via standard MCP, SKILL.md, or community plugins.",
+          "Install official zero-code templates and Tone UI themes via fdbase ext install (strictly zero egress by default). Per ADR-0002 & DECISIONS #21, connect external doc sources, heavy parsers, or 3rd-party SaaS channels like Feishu, WeCom, or Email via standard MCP, SKILL.md, or community Wire v2 plugins.",
         steps: [
           {
-            title: "Install official signed pure-Rust engines",
-            body: "The CLI verifies dual-layer Ed25519 signatures on registry/index.json and checks each .fdbpkg SHA-256 checksum automatically.",
+            title: "Install official signed templates and themes",
+            body: "The CLI verifies dual-layer Ed25519 signatures on registry/index.json and checks each artifact SHA-256 checksum automatically.",
             codeBlock: {
-              title: "shell · Install Official Pure-Rust Engines",
-              code: `# Install zero-vendor pure-Rust Wire v2 engines
-fdbase ext install ext-office-refinery
-fdbase ext install ext-matrix-extractor
-fdbase ext install ext-webhook-ingest`,
+              title: "shell · Install Official Declarative Templates & Themes",
+              code: `# Install zero-code declarative templates & OKLCH themes
+fdbase ext install crm-pipeline
+fdbase ext install kb-wiki-ops
+fdbase ext install tone-slate-pro`,
             },
           },
           {
             title: "Inspect egress allowlist and enable",
-            body: "Every sidecar is restricted at runtime to the egressDomains declared in fdbase-extension.json (all three official engines declare zero egress).",
+            body: "Every external extension is restricted at runtime to the egressDomains declared in fdbase-extension.json (all official templates & themes declare zero egress).",
             codeBlock: {
               title: "shell · Inspect Egress Allowlist",
-              code: `fdbase ext inspect ext-office-refinery --egress
-fdbase ext enable ext-office-refinery`,
+              code: `fdbase ext inspect kb-wiki-ops --egress
+fdbase ext enable kb-wiki-ops`,
             },
           },
         ],
@@ -609,7 +609,7 @@ export function DocsPage({ locale, entries, onNavigate }: DocsPageProps) {
   const nextGuide = activeIndex < t.guides.length - 1 ? t.guides[activeIndex + 1] : null;
 
   const featuredConnectors = useMemo(() => {
-    const slugs = ["ext-office-refinery", "ext-matrix-extractor", "ext-webhook-ingest"];
+    const slugs = ["crm-pipeline", "kb-wiki-ops", "finance-approval"];
     return slugs
       .map((slug) => entries.find((e) => e.slug === slug))
       .filter((item): item is RegistryEntry => item !== undefined);

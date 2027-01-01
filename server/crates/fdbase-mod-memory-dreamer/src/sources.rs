@@ -2,7 +2,7 @@
 //!
 //! - Extracts structured candidate memories from finalized meeting summaries/notes with canonical
 //!   `fdb://meetings/{meeting_id}` provenance.
-//! - Marks existing `memory_entries` as `stale = TRUE` when backing `core.kb` documents or
+//! - Marks existing `memory_entries` as `stale = TRUE` when backing `core.workspace` documents or
 //!   `core.tables` rows are updated or deleted, without bumping `memory_rev` (Red Line 5).
 
 use chrono::{DateTime, Utc};
@@ -52,7 +52,7 @@ impl SourcePluginKind {
     #[must_use]
     pub const fn as_str(&self) -> &'static str {
         match self {
-            Self::Kb => "core.kb",
+            Self::Kb => "core.workspace",
             Self::Tables => "core.tables",
             Self::Meetings => "core.meetings",
         }
@@ -77,7 +77,7 @@ impl SourceChangeKind {
     }
 }
 
-/// Event describing an upstream `core.kb` or `core.tables` change for E2 `stale` marking.
+/// Event describing an upstream `core.workspace` or `core.tables` change for E2 `stale` marking.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceChangeEvent {
     pub org_id: OrgId,
@@ -433,7 +433,7 @@ echo '决策：不应被抽入的代码块内容'
             entries[0]
                 .stale_reason
                 .as_deref()
-                .is_some_and(|r| r.contains("core.kb deleted"))
+                .is_some_and(|r| r.contains("core.workspace deleted"))
         );
         assert_eq!(entries[0].stale_marked_at, Some(now));
         assert!(!entries[1].stale);

@@ -402,18 +402,18 @@ struct FeatureHubTests {
                     )
                 ),
                 UIManifestSlot(
-                    id: "workspace-projects-nav",
+                    id: "workspace-meetings-nav",
                     slot: "nav.workspace",
-                    extensionID: "workspace-projects",
-                    title: "Projects",
-                    titleZh: "项目",
+                    extensionID: "workspace-meetings",
+                    title: "Meetings",
+                    titleZh: "会议",
                     order: 20,
-                    entryURL: "/apps/workspace-projects/index.html",
+                    entryURL: "/apps/workspace-meetings/index.html",
                     meta: UIManifestSlotMeta(
                         platforms: ["web", "desktop"],
                         mobileFallback: MobileFallbackPolicy(mode: .summaryCard),
                         renderMode: "iframe",
-                        toneIREndpoint: "/api/v1/ext/routes/workspace-projects/mobile/summary"
+                        toneIREndpoint: "/api/v1/ext/routes/workspace-meetings/mobile/summary"
                     )
                 ),
                 UIManifestSlot(
@@ -471,13 +471,13 @@ struct FeatureHubTests {
         let vm = HubViewModel(endpoint: endpoint, apiClient: api, offlineCacheStore: cache)
         await vm.load()
 
-        #expect(vm.extensionApps.map(\.extensionSlug) == ["workspace-calendar", "workspace-projects", "ext-pm"])
+        #expect(vm.extensionApps.map(\.extensionSlug) == ["workspace-calendar", "workspace-meetings", "ext-pm"])
         #expect(vm.extensionApps.allSatisfy { $0.extensionSlug != "ext-evil" })
         let pmApp = vm.extensionApps.first { $0.extensionSlug == "ext-pm" }
         #expect(pmApp?.relatedDynamicSlots.map(\.id) == ["pm.milestones.timeline"])
         #expect(vm.dynamicWidgets.map(\.id) == ["pm.milestones.timeline"])
 
-        // Simulate uninstalling workspace-projects and installing a brand-new external plugin ext-crm-lite
+        // Simulate uninstalling workspace-meetings and installing a brand-new external plugin ext-crm-lite
         let updatedManifest = UIManifest(
             slots: [
                 UIManifestSlot(

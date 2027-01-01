@@ -466,8 +466,6 @@ public final class CalendarViewModel {
             return "打开关联空间"
         case .spaceTable, .tables:
             return "查看关联数据表"
-        case .spaceOntology, .ontology:
-            return "查看关联实体"
         case .spaceMemory, .memory:
             return "查看关联记忆"
         case .calendar:

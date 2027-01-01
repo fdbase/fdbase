@@ -218,14 +218,14 @@ const FALLBACK_PRESET_TEMPLATES: PresetBotTemplate[] = [
     harness_engine: 'builtin',
     permission_matrix: [
       {
-        plugin_id: 'core.kb',
+        plugin_id: 'core.workspace',
         plugin_driver: 'builtin',
         allowed_capabilities: ['read'],
         required_role: 'member',
         hitl_required: false,
       },
       {
-        plugin_id: 'core.tasks',
+        plugin_id: 'core.tables',
         plugin_driver: 'builtin',
         allowed_capabilities: ['read', 'write'],
         required_role: 'member',
@@ -253,7 +253,7 @@ const FALLBACK_PRESET_TEMPLATES: PresetBotTemplate[] = [
     harness_engine: 'builtin',
     permission_matrix: [
       {
-        plugin_id: 'core.kb',
+        plugin_id: 'core.workspace',
         plugin_driver: 'builtin',
         allowed_capabilities: ['read', 'write'],
         required_role: 'member',

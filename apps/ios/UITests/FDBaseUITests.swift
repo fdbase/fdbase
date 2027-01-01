@@ -257,7 +257,7 @@ final class FDBaseUITests: XCTestCase {
         )
     }
 
-    // MARK: - 7. All 4 M2 Workspace Modules from Hub (KB, Tables, Calendar, Ontology)
+    // MARK: - 7. All 3 M2 Workspace Modules from Hub (KB, Tables, Calendar)
 
     @MainActor
     func testHermeticWorkspaceModulesFlow() throws {
@@ -363,35 +363,6 @@ final class FDBaseUITests: XCTestCase {
         let calBack = buttonOrElement(withIdentifier: "calendar_back_btn", in: app)
         if calBack.waitForExistence(timeout: 4) { calBack.tap() }
         XCTAssertTrue(hubTab.waitForExistence(timeout: 6), "Hub tab bar must remain intact after Calendar")
-
-        // 7d. Ontology (object detail -> linked object -> action dry-run)
-        let ontologyTile = buttonOrElement(withIdentifier: "hub_module_ontology", in: app)
-        XCTAssertTrue(scrollToElement(ontologyTile, in: app, maxSwipes: 3), "Hub must expose hub_module_ontology")
-        ontologyTile.tap()
-
-        let primaryObj = buttonOrElement(withIdentifier: "ontology_object_svc_mobile_gateway", in: app)
-        XCTAssertTrue(primaryObj.waitForExistence(timeout: 8), "Ontology must render seeded primary object")
-        primaryObj.tap()
-
-        let linkedObj = element(withIdentifier: "ontology_linked_inc_2026_12", in: app)
-        XCTAssertTrue(scrollToElement(linkedObj, in: app, maxSwipes: 3), "Ontology detail must show linked incident")
-
-        let actionBtn = buttonOrElement(withIdentifier: "ontology_action_verify_deployment", in: app)
-        XCTAssertTrue(scrollToElement(actionBtn, in: app, maxSwipes: 3), "Ontology detail must list verify_deployment action")
-        actionBtn.tap()
-
-        let dryRunBtn = app.buttons["ontology_action_dry_run_btn"].firstMatch
-        XCTAssertTrue(scrollToElement(dryRunBtn, in: app, maxSwipes: 3), "Action sheet must expose dry-run button")
-        dryRunBtn.tap()
-        captureScreenshot(named: "hermetic-11-ontology.png", directory: screenshotDir)
-
-        let ontBack = buttonOrElement(withIdentifier: "ontology_back_btn", in: app)
-        for _ in 0..<3 {
-            if waitForHittable(ontBack, timeout: 3) {
-                ontBack.tap()
-            }
-        }
-        XCTAssertTrue(hubTab.waitForExistence(timeout: 6), "Hub tab bar must remain intact after Ontology")
     }
 
     // MARK: - 8. Settings (Theme Cycle, L2 Diagnostics, Feedback, Session Revoke, Two-Step Logout)

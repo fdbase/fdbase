@@ -4,7 +4,7 @@ description: 设计或实现统一知识管理容器插件 core.workspace、知�
 
 # ADR-0005: 统一知识工作区抽象（`core.workspace`）与知识类型子插件架构
 
-- **状态**：Accepted（演进细化 [ADR-0002](0002-unified-workspace-and-plugin-constitution.md) 并与 [ADR-0004](0004-composable-widget-canvas-and-home.md) 形成对称双容器架构）
+- **状态**：Accepted（演进细化 [ADR-0002](0002-unified-workspace-and-plugin-constitution.md) 并与 [ADR-0004](0004-composable-widget-canvas-and-home.md) 形成对称双容器架构；经 [DECISIONS.md #21](../DECISIONS.md) 进一步收敛：`core.kb` 已并入 `core.workspace` 统一暴露，`core.projects`/`core.refinery`/`core.gitkb`/`core.collab`/`core.ontology`/`core.connectors`/`core.channels`/`core.devstudio` 已删除）
 - **日期**：2027-01-01
 - **适用范围**：`server/`（`fdbase-core`、`fdbase-ext`、`fdbase-mod-kb`、`fdbase-mod-tables`、`fdbase-mod-meetings`、`fdbase-mod-calendar`、`fdbase-mod-projects`）、`apps/{NSH,web,ios,android}/`、`plugins/`
 - **关联文档**：[docs/README.md](../README.md)、[DECISIONS.md](../DECISIONS.md)（决策 `#11`、`#16`、`#17`）、[WORKSPACE_NOTION_POLISH_TASKS.md](../WORKSPACE_NOTION_POLISH_TASKS.md)、[ADR-0002](0002-unified-workspace-and-plugin-constitution.md)、[ADR-0003](0003-nsh-native-desktop-architecture.md)、[ADR-0004](0004-composable-widget-canvas-and-home.md)、[docs/design/visual-language.md](../design/visual-language.md)

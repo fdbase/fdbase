@@ -206,7 +206,6 @@ const WIDGET_KEYWORD_RULES: readonly { pattern: RegExp; matchSource: (sourceId: 
   { pattern: /触发器|机器人|bots?|triggers?/i, matchSource: (s) => s.includes("bot_triggers") || s.includes("bot_") },
   { pattern: /记忆|memor(?:y|ies)/i, matchSource: (s) => s.includes("pinned_memories") || s.includes("memory") },
   { pattern: /工作流|workflows?/i, matchSource: (s) => s.includes("workflow") },
-  { pattern: /项目进度|项目|projects?/i, matchSource: (s) => s.includes("project") },
   { pattern: /会议|meetings?/i, matchSource: (s) => s.includes("meeting") },
   { pattern: /团队用量|用量|usage/i, matchSource: (s) => s.includes("usage") },
 ];

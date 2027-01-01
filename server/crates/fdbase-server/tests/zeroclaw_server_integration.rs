@@ -40,8 +40,8 @@ use fdbase_proto::dto::chat::{
 use fdbase_proto::dto::gateway::{CreateProviderRequest, ProviderSummary};
 use fdbase_proto::dto::kb::{CreateDocumentRequest, DocumentDetail};
 use fdbase_proto::dto::plugins::{
-    CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_KB, CORE_PLUGIN_PROJECTS,
-    CORE_PLUGIN_TABLES, PluginSummary, UpdatePluginStateRequest,
+    CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKSPACE,
+    PluginSummary, UpdatePluginStateRequest,
 };
 use fdbase_proto::dto::tables::{CreateTableRequest, QueryRecordsResponse, TableDetail};
 use fdbase_proto::sync::LockExt;
@@ -51,8 +51,8 @@ use fdbase_proto::{
 };
 use fdbase_server::bot_executor::{GatewayBotReplyExecutor, format_reply_with_tool_trace};
 use fdbase_server::bot_tools::{
-    BotToolTraceEntry, TOOL_KB_SEARCH_DOCUMENTS, TOOL_PROJECTS_LIST_TASKS, TOOL_TABLES_CREATE_ROW,
-    TOOL_TABLES_LIST, WritePolicyDecision, evaluate_write_policy,
+    BotToolTraceEntry, TOOL_KB_SEARCH_DOCUMENTS, TOOL_TABLES_CREATE_ROW, TOOL_TABLES_LIST,
+    WritePolicyDecision, evaluate_write_policy,
 };
 use fdbase_server::chat_bridge::SessionNonceCache;
 use fdbase_server::zeroclaw_bridge::{
@@ -286,7 +286,7 @@ async fn offline_zeroclaw_chat_multistep_malformed_repair_compaction_hitl_and_ca
             description: "Search space KB".to_string(),
             parameters: json!({ "type": "object" }),
             risk_level: AgentToolRiskLevel::ReadOnly,
-            plugin_id: Some(CORE_PLUGIN_KB.to_string()),
+            plugin_id: Some(CORE_PLUGIN_WORKSPACE.to_string()),
             required_capabilities: Vec::new(),
         },
         calls: Arc::clone(&kb_calls),
@@ -488,10 +488,9 @@ fn offline_zeroclaw_bots_routing_rbac_and_server_security_invariant()
     }))?;
 
     let bindings = vec![
-        sample_binding(CORE_PLUGIN_KB, &["read"], false, true),
+        sample_binding(CORE_PLUGIN_WORKSPACE, &["read"], false, true),
         sample_binding(CORE_PLUGIN_TABLES, &["read"], true, true),
         sample_binding(CORE_PLUGIN_CALENDAR, &["read", "write"], true, true),
-        sample_binding(CORE_PLUGIN_PROJECTS, &["read"], false, false), // disabled
     ];
 
     let assembled = assemble_bot_tool_descriptors(&bindings, Some(&poisoned_registry));
@@ -500,7 +499,6 @@ fn offline_zeroclaw_bots_routing_rbac_and_server_security_invariant()
     assert!(names.contains(&TOOL_TABLES_LIST));
     assert!(names.contains(&"calendar_list_events"));
     assert!(!names.contains(&TOOL_TABLES_CREATE_ROW)); // tables is read-only
-    assert!(!names.contains(&TOOL_PROJECTS_LIST_TASKS)); // projects binding disabled
     assert!(!names.contains(&"run_shell"));
     assert!(!names.contains(&"file_write"));
     assert!(is_forbidden_server_tool("run_shell"));

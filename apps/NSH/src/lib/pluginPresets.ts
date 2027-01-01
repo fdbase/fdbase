@@ -431,17 +431,10 @@ export const AI_STARTER_BUNDLES: readonly AiStarterBundle[] = [
       "zh-CN": "个人 AI 研发工作台",
     },
     summary: {
-      en: "Combines AI Chat, Bots, Workspace docs, Knowledge Base, Git code indexing, Dev Studio, and the Project Sprint template.",
-      "zh-CN": "整合 AI 对话、智能体、工作空间、知识库、Git 代码知识库、开发工坊与研发迭代交付模板。",
+      en: "Combines AI Chat, Bots, Knowledge Workspace, Tables, and the Project Sprint template.",
+      "zh-CN": "整合 AI 对话、智能体、知识库工作区、多维表与研发迭代交付模板。",
     },
-    corePlugins: [
-      "core.chat",
-      "core.bots",
-      "core.workspace",
-      "core.kb",
-      "core.gitkb",
-      "core.devstudio",
-    ],
+    corePlugins: ["core.chat", "core.bots", "core.workspace", "core.tables"],
     templateSlugs: ["project-sprint"],
   },
   {
@@ -451,18 +444,10 @@ export const AI_STARTER_BUNDLES: readonly AiStarterBundle[] = [
       "zh-CN": "团队知识与会议中枢",
     },
     summary: {
-      en: "Unifies AI Chat, Workspace, Knowledge Base, Meetings, Calendar, Collab comments, Document Refinery, and the Wiki Ops template.",
-      "zh-CN": "联动 AI 对话、工作空间、知识库、会议纪要、日程、协同批注、文档精炼引擎与活水知识库模板。",
+      en: "Unifies AI Chat, Knowledge Workspace, Meetings, Calendar, and the Wiki Ops template.",
+      "zh-CN": "联动 AI 对话、知识库工作区、会议纪要、日程与活水知识库模板。",
     },
-    corePlugins: [
-      "core.chat",
-      "core.workspace",
-      "core.kb",
-      "core.meetings",
-      "core.calendar",
-      "core.collab",
-      "core.refinery",
-    ],
+    corePlugins: ["core.chat", "core.workspace", "core.meetings", "core.calendar"],
     templateSlugs: ["kb-wiki-ops"],
   },
   {
@@ -472,16 +457,10 @@ export const AI_STARTER_BUNDLES: readonly AiStarterBundle[] = [
       "zh-CN": "业务单据与财务自动化",
     },
     summary: {
-      en: "Pairs AI Chat, Structured Tables, Workflows, Ontology, and Connectors with CRM Sales Pipeline and Finance Approval templates.",
-      "zh-CN": "结合 AI 对话、多维数据表、自动化工作流、业务本体与外部连接器，一键部署 CRM 与财务审批模板。",
+      en: "Pairs AI Chat, Structured Tables, and Automation Workflows with CRM Sales Pipeline and Finance Approval templates.",
+      "zh-CN": "结合 AI 对话、多维数据表与自动化工作流，一键部署 CRM 与财务审批模板。",
     },
-    corePlugins: [
-      "core.chat",
-      "core.tables",
-      "core.workflows",
-      "core.ontology",
-      "core.connectors",
-    ],
+    corePlugins: ["core.chat", "core.tables", "core.workflows"],
     templateSlugs: ["crm-pipeline", "finance-approval"],
   },
 ];
@@ -502,7 +481,7 @@ const TEMPLATE_FITOUT_BUILDERS: Record<string, () => TemplateFitoutManifestSpec>
     name: "CRM Sales Pipeline",
     version: "1.0.0",
     asset_kind: "template",
-    requires_plugins: ["ext-webhook-ingest"],
+    requires_plugins: ["core.tables", "core.workflows"],
     theme_tokens: {},
     config_json: {
       locale_names: {
@@ -586,20 +565,6 @@ const TEMPLATE_FITOUT_BUILDERS: Record<string, () => TemplateFitoutManifestSpec>
       ],
       workflows: [
         {
-          id: "wf_crm_inbound_lead",
-          name: "Signed Webhook Inbound Lead Capture",
-          trigger: {
-            plugin: "ext-webhook-ingest",
-            route: "/webhook/ingest/crm-lead",
-          },
-          target_table: "contacts",
-          field_mappings: [
-            { target_field: "full_name", source_path: "lead.name", required: true },
-            { target_field: "email", source_path: "lead.email", required: true },
-            { target_field: "title", source_path: "lead.role", required: false },
-          ],
-        },
-        {
           id: "wf_crm_discount_approval",
           name: "High Discount HITL Approval",
           trigger: {
@@ -612,13 +577,6 @@ const TEMPLATE_FITOUT_BUILDERS: Record<string, () => TemplateFitoutManifestSpec>
           notify_via: "webhook_or_mcp",
         },
       ],
-      ontology: {
-        entities: ["Account", "Contact", "Deal"],
-        relations: [
-          { from: "Contact", type: "WORKS_AT", to: "Account" },
-          { from: "Deal", type: "BELONGS_TO", to: "Account" },
-        ],
-      },
     },
   }),
 
@@ -627,7 +585,7 @@ const TEMPLATE_FITOUT_BUILDERS: Record<string, () => TemplateFitoutManifestSpec>
     name: "Project Sprint & Delivery",
     version: "1.0.0",
     asset_kind: "template",
-    requires_plugins: ["ext-webhook-ingest"],
+    requires_plugins: ["core.tables", "core.workflows"],
     theme_tokens: {},
     config_json: {
       locale_names: {
@@ -709,26 +667,6 @@ const TEMPLATE_FITOUT_BUILDERS: Record<string, () => TemplateFitoutManifestSpec>
       ],
       workflows: [
         {
-          id: "wf_sprint_ci_alert",
-          name: "CI Failure Webhook Triage",
-          trigger: {
-            plugin: "ext-webhook-ingest",
-            route: "/webhook/ingest/ci-events",
-          },
-          target_table: "issues",
-          field_mappings: [
-            { target_field: "key", source_path: "run.id", required: true },
-            { target_field: "title", source_path: "run.summary", required: true },
-            {
-              target_field: "priority",
-              source_path: "run.severity",
-              required: false,
-              default_value: "P1",
-            },
-          ],
-          notify_via: "webhook_or_mcp",
-        },
-        {
           id: "wf_release_gate_approval",
           name: "Production Release Gate Approval",
           trigger: {
@@ -740,13 +678,6 @@ const TEMPLATE_FITOUT_BUILDERS: Record<string, () => TemplateFitoutManifestSpec>
           approver_role: "release_manager",
         },
       ],
-      ontology: {
-        entities: ["Sprint", "Issue", "DeliveryRisk"],
-        relations: [
-          { from: "Issue", type: "ASSIGNED_TO_SPRINT", to: "Sprint" },
-          { from: "DeliveryRisk", type: "IMPACTS", to: "Sprint" },
-        ],
-      },
     },
   }),
 
@@ -755,7 +686,7 @@ const TEMPLATE_FITOUT_BUILDERS: Record<string, () => TemplateFitoutManifestSpec>
     name: "Living Knowledge Base & Wiki Ops",
     version: "1.0.0",
     asset_kind: "template",
-    requires_plugins: ["ext-office-refinery"],
+    requires_plugins: ["core.workspace", "core.tables"],
     theme_tokens: {},
     config_json: {
       locale_names: {
@@ -763,7 +694,7 @@ const TEMPLATE_FITOUT_BUILDERS: Record<string, () => TemplateFitoutManifestSpec>
         "zh-CN": "活水知识库与文档运营",
       },
       summary:
-        "Structured enterprise knowledge governance with Office document refinery, external MCP/webhook doc sync, freshness audits, and terminology glossary.",
+        "Structured enterprise knowledge governance with Knowledge Workspace directories, external MCP doc sync, freshness audits, and terminology glossary.",
       tables: [
         {
           slug: "doc_catalog",
@@ -816,20 +747,6 @@ const TEMPLATE_FITOUT_BUILDERS: Record<string, () => TemplateFitoutManifestSpec>
       ],
       workflows: [
         {
-          id: "wf_kb_office_ingest",
-          name: "Office Document Refinery Pipeline",
-          trigger: {
-            event: "kb.file.uploaded",
-            mime_types: [
-              "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-              "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            ],
-          },
-          processor_plugin: "ext-office-refinery",
-          target_table: "doc_catalog",
-        },
-        {
           id: "wf_kb_external_sync",
           name: "External Wiki Sync & Attestation",
           trigger: {
@@ -839,10 +756,6 @@ const TEMPLATE_FITOUT_BUILDERS: Record<string, () => TemplateFitoutManifestSpec>
           requires_human_approval: false,
         },
       ],
-      ontology: {
-        entities: ["Document", "GlossaryTerm"],
-        relations: [{ from: "GlossaryTerm", type: "DEFINED_IN", to: "Document" }],
-      },
     },
   }),
 
@@ -851,7 +764,7 @@ const TEMPLATE_FITOUT_BUILDERS: Record<string, () => TemplateFitoutManifestSpec>
     name: "Finance & Procurement Approval",
     version: "1.0.0",
     asset_kind: "template",
-    requires_plugins: ["ext-matrix-extractor"],
+    requires_plugins: ["core.tables", "core.workflows"],
     theme_tokens: {},
     config_json: {
       locale_names: {
@@ -859,7 +772,7 @@ const TEMPLATE_FITOUT_BUILDERS: Record<string, () => TemplateFitoutManifestSpec>
         "zh-CN": "财务采购与分层审批",
       },
       summary:
-        "Purchase requests, vendor ledger, structured invoice extraction via Matrix Extractor, and tiered HITL finance approvals.",
+        "Purchase requests, vendor ledger, structured invoice tracking, and tiered HITL finance approvals.",
       tables: [
         {
           slug: "vendors",
@@ -944,16 +857,6 @@ const TEMPLATE_FITOUT_BUILDERS: Record<string, () => TemplateFitoutManifestSpec>
       ],
       workflows: [
         {
-          id: "wf_finance_invoice_extract",
-          name: "Structured Invoice Matrix Extraction",
-          trigger: {
-            event: "kb.file.uploaded",
-            folder: "Vendor Contracts",
-          },
-          extractor_plugin: "ext-matrix-extractor",
-          target_table: "invoices",
-        },
-        {
           id: "wf_finance_tiered_hitl",
           name: "Tiered Spend HITL Approval Gate",
           trigger: {
@@ -969,13 +872,6 @@ const TEMPLATE_FITOUT_BUILDERS: Record<string, () => TemplateFitoutManifestSpec>
           notify_via: "webhook_or_mcp",
         },
       ],
-      ontology: {
-        entities: ["Vendor", "PurchaseRequest", "Invoice"],
-        relations: [
-          { from: "PurchaseRequest", type: "ORDERS_FROM", to: "Vendor" },
-          { from: "Invoice", type: "SETTLES", to: "PurchaseRequest" },
-        ],
-      },
     },
   }),
 };

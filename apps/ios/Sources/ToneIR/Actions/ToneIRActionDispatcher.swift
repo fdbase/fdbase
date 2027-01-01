@@ -5,8 +5,7 @@ import ToneUI
 
 /// Executes real interactive actions dispatched from L1 Tone IR blocks (`RunAgentButton`,
 /// `FormBlock`, `ApprovalActionCard`, `ExportDocButton`) against the authenticated host API:
-/// - `action://<namespace>/<action_type>` -> `POST /api/v1/ontology/spaces/{slug}/namespaces/{namespace}/actions/{actionType}/execute`
-/// - `/api/v1/ext/routes/<slug>/...` -> controlled plugin proxy `POST` validated by `ToneIREndpointValidator`
+/// - `/api/v1/ext/routes/<slug>/...` -> controlled plugin proxy `POST`/`GET` validated by `ToneIREndpointValidator`
 /// - Direct approval decisions (`onApprove` / `onReject`) -> `POST /api/v1/approvals/{id}/decide` when no custom URI is attached
 public struct ToneIRActionDispatcher: Sendable {
     private let endpoint: ServerEndpoint
@@ -43,14 +42,7 @@ public struct ToneIRActionDispatcher: Sendable {
             )
         }
 
-        if let parsedOntology = OntologyActionURI.parse(trimmed) {
-            return await executeOntology(
-                uri: parsedOntology,
-                params: params,
-                defaultSpaceSlug: defaultSpaceSlug
-            )
-        }
-
+        _ = defaultSpaceSlug
         if trimmed.hasPrefix("/") {
             return await executeExtensionRoute(
                 rawRoute: trimmed,
@@ -157,54 +149,6 @@ public struct ToneIRActionDispatcher: Sendable {
     }
 
     // MARK: - Private Executors
-
-    private func executeOntology(
-        uri: OntologyActionURI,
-        params: [String: String],
-        defaultSpaceSlug: String?
-    ) async -> ToneIRActionOutcome {
-        let spaceSlug = Self.resolveSpaceSlug(params: params, defaultSpaceSlug: defaultSpaceSlug)
-        var jsonParams: [String: AnyJSONValue] = [:]
-        for (key, value) in params where key != "space_slug" && key != "space" {
-            jsonParams[key] = .string(value)
-        }
-
-        do {
-            let response = try await apiClient.executeOntologyAction(
-                endpoint: endpoint,
-                spaceSlug: spaceSlug,
-                namespace: uri.namespace,
-                actionType: uri.actionType,
-                request: OntologyActionExecuteRequest(parameters: jsonParams, dryRun: false)
-            )
-
-            if response.isPendingApproval {
-                let message = locale == .zh
-                    ? "操作已提交审批确认，请前往审批中心处理。"
-                    : "Submitted for approval confirmation. Review it in Approvals."
-                return .pendingApproval(approvalID: response.approvalID, message: message)
-            }
-
-            let normalizedStatus = response.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if normalizedStatus == "rejected" || normalizedStatus == "failed" {
-                return .failed(
-                    error: HumanError(
-                        title: locale == .zh ? "操作未能执行" : "Action could not be completed",
-                        message: locale == .zh
-                            ? "服务端校验未通过或当前状态不允许执行该操作。"
-                            : "The server rejected this action. Please review the details and try again.",
-                        recoveryAction: .fixInput,
-                        diagnostic: response.error ?? "ontology_action_\(normalizedStatus)"
-                    )
-                )
-            }
-
-            let message = locale == .zh ? "操作已执行完成。" : "Action completed."
-            return .succeeded(message: message)
-        } catch {
-            return .failed(error: HumanError.present(anyError: error, locale: locale))
-        }
-    }
 
     private func executeExtensionRoute(
         rawRoute: String,
@@ -328,20 +272,6 @@ public struct ToneIRActionDispatcher: Sendable {
         return object["root"] != nil || object["blocks"] != nil
     }
 
-    private static func resolveSpaceSlug(params: [String: String], defaultSpaceSlug: String?) -> String {
-        let candidates = [
-            params["space_slug"],
-            params["space"],
-            defaultSpaceSlug,
-        ]
-        for candidate in candidates {
-            if let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
-                return trimmed
-            }
-        }
-        return "org-all"
-    }
-
     private static func decodeJSONObject(_ data: Data) -> [String: AnyJSONValue]? {
         guard !data.isEmpty,
               let decoded = try? JSONDecoder().decode(AnyJSONValue.self, from: data),
@@ -385,23 +315,17 @@ public final class ToneIRActionSession {
     public var exportedPayload: ToneIRExportPayload?
 
     @ObservationIgnored private let dispatcher: ToneIRActionDispatcher
-    @ObservationIgnored private weak var ontologyRuntime: ToneIROntologyRuntime?
-    @ObservationIgnored private let refreshesOntologyOnSuccess: Bool
 
     public init(
         endpoint: ServerEndpoint,
         apiClient: any FDBAPIClientProtocol,
-        locale: ErrorLocale = .zh,
-        ontologyRuntime: ToneIROntologyRuntime? = nil,
-        refreshesOntologyOnSuccess: Bool = true
+        locale: ErrorLocale = .zh
     ) {
         self.dispatcher = ToneIRActionDispatcher(
             endpoint: endpoint,
             apiClient: apiClient,
             locale: locale
         )
-        self.ontologyRuntime = ontologyRuntime
-        self.refreshesOntologyOnSuccess = refreshesOntologyOnSuccess
     }
 
     public func clearOutcome() {
@@ -431,28 +355,14 @@ public final class ToneIRActionSession {
         isExecuting = true
         outcome = nil
 
-        let result: ToneIRActionOutcome
-        let alreadyRefreshedOntology: Bool
-        if let ontologyRuntime, OntologyActionURI.parse(trimmed) != nil {
-            result = await ontologyRuntime.executeAction(
-                actionURI: trimmed,
-                params: params,
-                spaceSlug: defaultSpaceSlug,
-                autoRefresh: refreshesOntologyOnSuccess
-            )
-            alreadyRefreshedOntology = refreshesOntologyOnSuccess
-        } else {
-            result = await dispatcher.executeAction(
-                actionURI: trimmed,
-                params: params,
-                defaultSpaceSlug: defaultSpaceSlug,
-                expectedExtensionID: expectedExtensionID
-            )
-            alreadyRefreshedOntology = false
-        }
+        let result = await dispatcher.executeAction(
+            actionURI: trimmed,
+            params: params,
+            defaultSpaceSlug: defaultSpaceSlug,
+            expectedExtensionID: expectedExtensionID
+        )
         await finish(
             result: result,
-            alreadyRefreshedOntology: alreadyRefreshedOntology,
             onDocumentUpdated: onDocumentUpdated,
             onActionSucceeded: onActionSucceeded,
             onPendingApprovalCreated: onPendingApprovalCreated,
@@ -733,7 +643,6 @@ public final class ToneIRActionSession {
 
     private func finish(
         result: ToneIRActionOutcome,
-        alreadyRefreshedOntology: Bool = false,
         onDocumentUpdated: (@MainActor (ToneIRDocument) -> Void)?,
         onActionSucceeded: (@MainActor () async -> Void)?,
         onPendingApprovalCreated: (@MainActor (String?) -> Void)?,
@@ -743,9 +652,6 @@ public final class ToneIRActionSession {
         outcome = result
         switch result {
         case .succeeded:
-            if !alreadyRefreshedOntology && refreshesOntologyOnSuccess {
-                await ontologyRuntime?.invalidateAndRefresh()
-            }
             await onActionSucceeded?()
         case let .loadedDocument(document, _):
             onDocumentUpdated?(document)

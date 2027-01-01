@@ -76,7 +76,6 @@ Lcom/fdbase/mobile/feature/settings/SettingsViewModel;
 Lcom/fdbase/mobile/feature/kb/KbRouteKt;
 Lcom/fdbase/mobile/feature/tables/TablesRouteKt;
 Lcom/fdbase/mobile/feature/calendar/CalendarRouteKt;
-Lcom/fdbase/mobile/feature/ontology/OntologyRouteKt;
 Lcom/fdbase/mobile/feature/voicecapture/VoiceCaptureRouteKt;
 Lcom/fdbase/mobile/feature/onboarding/**;
 Lcom/fdbase/mobile/feature/hub/**;

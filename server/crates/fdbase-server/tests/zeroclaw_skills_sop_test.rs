@@ -38,7 +38,8 @@ use fdbase_proto::dto::chat::{
 };
 use fdbase_proto::dto::gateway::{CreateProviderRequest, ProviderSummary};
 use fdbase_proto::dto::plugins::{
-    CORE_PLUGIN_BOTS, CORE_PLUGIN_KB, CORE_PLUGIN_TABLES, PluginSummary, UpdatePluginStateRequest,
+    CORE_PLUGIN_BOTS, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKSPACE, PluginSummary,
+    UpdatePluginStateRequest,
 };
 use fdbase_proto::dto::skills::{CreateSkillRequest, SkillSummary};
 use fdbase_proto::sync::LockExt;
@@ -1026,7 +1027,7 @@ async fn pg17_e2e_bot_trigger_sop_graph_rejects_invalid_400_and_runs_dag_with_fa
         Some(&SetBotPluginBindingsRequest {
             bindings: vec![
                 BotPluginBindingInput {
-                    plugin_id: CORE_PLUGIN_KB.to_string(),
+                    plugin_id: CORE_PLUGIN_WORKSPACE.to_string(),
                     plugin_driver: "core".to_string(),
                     allowed_capabilities: vec!["read".to_string()],
                     required_role: Some("member".to_string()),

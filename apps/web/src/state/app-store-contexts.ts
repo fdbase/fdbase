@@ -4,7 +4,6 @@ import type {
   ApprovalSummary,
   AttentionDot,
   AuthResponse,
-  CollabActivityEvent,
   ConversationSummary,
   OrgSummary,
   PluginSummary,
@@ -68,10 +67,8 @@ export interface AppApprovalsContextValue {
   pendingApprovalCount: number;
 }
 
-/** High-frequency realtime collab activity and SSE resync epoch ticks. */
+/** High-frequency realtime SSE resync epoch ticks. */
 export interface AppRealtimeContextValue {
-  collabEventSeq: number;
-  lastCollabEvent: CollabActivityEvent | null;
   resyncEpoch: number;
 }
 

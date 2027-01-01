@@ -9,8 +9,7 @@ use fdbase_proto::dto::canvases::{
 };
 use fdbase_proto::dto::ext_catalog::PluginWidgetQuickActions;
 use fdbase_proto::dto::plugins::{
-    CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_MEETINGS, CORE_PLUGIN_PROJECTS,
-    CORE_PLUGIN_WORKFLOWS,
+    CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_MEETINGS, CORE_PLUGIN_WORKFLOWS,
 };
 use fdbase_proto::{AppError, TableId, UserId};
 use serde_json::json;
@@ -53,7 +52,6 @@ const BUILTIN_WIDGET_TYPES: &[&str] = &[
     "bot_triggers",
     "bot_team_tasks",
     "workflow_runs",
-    "project_progress",
     "recent_meetings",
     "pinned_memories",
     "team_usage",
@@ -129,17 +127,6 @@ pub(super) const CORE_PLUGIN_WIDGET_SPECS: &[CorePluginWidgetSpec] = &[
         default_size: WidgetSize::S1x1,
         open_route: Some("workflows"),
         create_command: None,
-    },
-    CorePluginWidgetSpec {
-        plugin_id: CORE_PLUGIN_PROJECTS,
-        widget_type: "project_progress",
-        primitive: WidgetPrimitive::Progress,
-        title: "项目进度",
-        description: "汇总当前空间活跃项目及任务完成度，宽卡同步展示项目清单",
-        supported_sizes: &[WidgetSize::S1x1, WidgetSize::S2x1, WidgetSize::S2x2],
-        default_size: WidgetSize::S1x1,
-        open_route: Some("projects"),
-        create_command: Some("projects.create_task"),
     },
     CorePluginWidgetSpec {
         plugin_id: CORE_PLUGIN_MEETINGS,
@@ -745,17 +732,16 @@ mod tests {
     }
 
     #[test]
-    fn all_eight_core_plugin_widgets_pass_validation_and_appear_in_sources()
+    fn all_seven_core_plugin_widgets_pass_validation_and_appear_in_sources()
     -> Result<(), Box<dyn std::error::Error>> {
         let sources = core_plugin_widget_sources(|plugin_id| plugin_id != CORE_PLUGIN_MEETINGS);
-        assert_eq!(sources.len(), 8);
+        assert_eq!(sources.len(), 7);
 
         let expected_types = [
             "calendar_schedule",
             "bot_triggers",
             "bot_team_tasks",
             "workflow_runs",
-            "project_progress",
             "recent_meetings",
             "pinned_memories",
             "team_usage",

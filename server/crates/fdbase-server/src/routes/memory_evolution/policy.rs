@@ -1,6 +1,6 @@
 //! ADR-0006 P2 Memory Evolution HTTP routes (M1–M7 & E4/E5/E7):
 //! - M1: Space `SKILL.md` memory policy read/write & builtin templates
-//! - M2/M3: Optional `core.memory_dreamer` runs, trigger (silent skip when disabled), 1-click undo,
+//! - M2/M3: Built-in MemoryHub dreamer runs, trigger (silent skip when disabled), 1-click undo,
 //!   team Space batch HITL partial/all/reject decisions, and user cross-space preference `opt-in`
 //! - M4: Controlled external Markdown projection writeback through `MemoryHub` CAS (409 on conflict)
 //! - M7: Batch memory import with redaction, injection rejection, fingerprint dedup & tombstone skip
@@ -231,6 +231,7 @@ pub async fn update_memory_policy(
                 strategy_skill_slug: Some(slug.clone()),
                 hot_token_cap: None,
                 index_token_cap: None,
+                dreamer_enabled: None,
             },
         )
         .await?;

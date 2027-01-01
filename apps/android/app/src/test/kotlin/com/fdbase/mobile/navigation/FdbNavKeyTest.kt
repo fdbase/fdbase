@@ -24,8 +24,7 @@ class FdbNavKeyTest {
             "fdb://tables/finance" to FdbNavKey.Tables(spaceSlug = "finance", tableId = null),
             "fdb://calendar" to FdbNavKey.Calendar(spaceSlug = null),
             "fdb://calendar/team-alpha" to FdbNavKey.Calendar(spaceSlug = "team-alpha"),
-            "fdb://ontology/supply-chain/ops" to FdbNavKey.Ontology(spaceSlug = "supply-chain", namespace = "ops"),
-            "fdb://ontology/supply-chain" to FdbNavKey.Ontology(spaceSlug = "supply-chain", namespace = null),
+            "fdb://memory/engineering" to FdbNavKey.Memory(spaceSlug = "engineering"),
         )
 
         for ((uri, expectedKey) in cases) {
@@ -57,7 +56,7 @@ class FdbNavKeyTest {
             FdbNavKey.KnowledgeBase(spaceSlug = "handbook"),
             FdbNavKey.Tables(spaceSlug = "finance", tableId = "tbl_1"),
             FdbNavKey.Calendar(spaceSlug = "team-ops"),
-            FdbNavKey.Ontology(spaceSlug = "supply", namespace = "core"),
+            FdbNavKey.Memory(spaceSlug = "engineering"),
         )
 
         // Ensure every declared sealed subtype of FdbNavKey is covered by this test & SerializersModule

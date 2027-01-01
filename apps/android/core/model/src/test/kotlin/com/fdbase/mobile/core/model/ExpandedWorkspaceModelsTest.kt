@@ -43,16 +43,7 @@ class ExpandedWorkspaceModelsTest {
         )
         assertNull(FdbDeepLinkParser.parse("fdb://calendar/a/b"))
 
-        assertEquals(
-            FdbRoute.Ontology(spaceSlug = "sales", namespace = null),
-            FdbDeepLinkParser.parse("fdb://ontology/sales"),
-        )
-        assertEquals(
-            FdbRoute.Ontology(spaceSlug = "sales", namespace = "crm"),
-            FdbDeepLinkParser.parse("fdb://ontology/sales/crm"),
-        )
-        assertNull(FdbDeepLinkParser.parse("fdb://ontology"))
-        assertNull(FdbDeepLinkParser.parse("fdb://ontology/sales/%2e%2e"))
+        assertNull(FdbDeepLinkParser.parse("fdb://ontology/sales"))
 
         assertEquals(
             FdbRoute.Memory(spaceSlug = "engineering"),
@@ -82,11 +73,5 @@ class ExpandedWorkspaceModelsTest {
 
         val record = WorkspaceTableRecord(id = "rec_1", cells = mapOf("amount" to "1280"))
         assertEquals("1280", record.valueFor(field))
-
-        val highRiskAction = OntologyActionTypeDef(name = "close_deal", riskLevel = "l3")
-        assertTrue(highRiskAction.isHighRisk)
-
-        val outcome = OntologyActionOutcome(status = "pending_approval", approvalId = "apr_99")
-        assertTrue(outcome.isPendingApproval)
     }
 }

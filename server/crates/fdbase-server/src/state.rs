@@ -11,18 +11,10 @@ use fdbase_ext::{
 };
 use fdbase_mod_bots::BotsService;
 use fdbase_mod_calendar::CalendarService;
-use fdbase_mod_channels::ChannelsService;
 use fdbase_mod_chat::ChatService;
-use fdbase_mod_collab::CollabService;
-use fdbase_mod_connectors::ConnectorsService;
-use fdbase_mod_devstudio::DevStudioService;
-use fdbase_mod_gitkb::GitKbService;
 use fdbase_mod_kb::KbService;
 use fdbase_mod_meetings::MeetingsService;
 use fdbase_mod_memory_dreamer::MemoryDreamerRepo;
-use fdbase_mod_ontology::OntologyService;
-use fdbase_mod_projects::ProjectsService;
-use fdbase_mod_refinery::RefineryService;
 use fdbase_mod_tables::TablesService;
 use fdbase_mod_workflows::WorkflowService;
 use fdbase_platform::PlatformConfig;
@@ -53,15 +45,7 @@ pub struct RuntimeServices {
     pub tables: Arc<TablesService>,
     pub calendar: Arc<CalendarService>,
     pub meetings: Arc<MeetingsService>,
-    pub projects: Arc<ProjectsService>,
-    pub collab: Arc<CollabService>,
-    pub refinery: Arc<RefineryService>,
-    pub gitkb: Arc<GitKbService>,
     pub workflows: Arc<WorkflowService>,
-    pub ontology: Arc<OntologyService>,
-    pub connectors: Arc<ConnectorsService>,
-    pub channels: Arc<ChannelsService>,
-    pub devstudio: Arc<DevStudioService>,
     pub bots: Arc<BotsService>,
     pub canvases: Arc<CanvasService>,
     pub fitout: Arc<FitoutService>,
@@ -87,15 +71,7 @@ impl std::fmt::Debug for RuntimeServices {
             .field("tables", &self.tables)
             .field("calendar", &self.calendar)
             .field("meetings", &self.meetings)
-            .field("projects", &self.projects)
-            .field("collab", &self.collab)
-            .field("refinery", &self.refinery)
-            .field("gitkb", &self.gitkb)
             .field("workflows", &self.workflows)
-            .field("ontology", &self.ontology)
-            .field("connectors", &self.connectors)
-            .field("channels", &self.channels)
-            .field("devstudio", &self.devstudio)
             .field("bots", &self.bots)
             .field("fitout", &self.fitout)
             .field("updater", &self.updater)
@@ -145,7 +121,7 @@ impl AppState {
         }
     }
 
-    /// Creates a full production `AppState` wired to PG17 core, chat, kb, tables, calendar, meetings, projects, collab, refinery, updater, modules, and blob storage.
+    /// Creates a full production `AppState` wired to PG17 core, chat, kb, tables, calendar, meetings, workflows, bots, updater, modules, and blob storage.
     #[must_use]
     // reason: wires all L3 module services into AppState at server bootstrap
     #[allow(clippy::too_many_arguments)]
@@ -157,15 +133,7 @@ impl AppState {
         tables: Arc<TablesService>,
         calendar: Arc<CalendarService>,
         meetings: Arc<MeetingsService>,
-        projects: Arc<ProjectsService>,
-        collab: Arc<CollabService>,
-        refinery: Arc<RefineryService>,
-        gitkb: Arc<GitKbService>,
         workflows: Arc<WorkflowService>,
-        ontology: Arc<OntologyService>,
-        connectors: Arc<ConnectorsService>,
-        channels: Arc<ChannelsService>,
-        devstudio: Arc<DevStudioService>,
         bots: Arc<BotsService>,
         updater: Arc<fdbase_updater::UpdaterService>,
         modules: Arc<ModuleRegistry>,
@@ -183,7 +151,6 @@ impl AppState {
             Arc::clone(&memory),
             Arc::clone(&kb),
             Arc::clone(&tables),
-            Arc::clone(&projects),
         ));
         let bots = Arc::new(bots.with_executor_override(
             Arc::clone(&bot_executor) as Arc<dyn fdbase_mod_bots::BotReplyExecutor>
@@ -193,15 +160,9 @@ impl AppState {
             Arc::clone(&tables),
             Arc::clone(&calendar),
             Arc::clone(&meetings),
-            Arc::clone(&projects),
-            Arc::clone(&collab),
-            Arc::clone(&refinery),
-            Arc::clone(&gitkb),
             Arc::clone(&workflows),
-            Arc::clone(&ontology),
             Arc::clone(&bots),
             Arc::clone(&memory),
-            core.plugins.clone(),
         ) {
             Ok(reg) => reg,
             Err(err) => {
@@ -217,9 +178,6 @@ impl AppState {
             Arc::clone(&tables),
             Arc::clone(&calendar),
             Arc::clone(&meetings),
-            Arc::clone(&projects),
-            Arc::clone(&refinery),
-            Arc::clone(&ontology),
             Arc::clone(&memory),
         ) {
             Ok(hub) => hub,
@@ -238,7 +196,6 @@ impl AppState {
             calendar: Arc::clone(&calendar),
             bots: Arc::clone(&bots),
             workflows: Arc::clone(&workflows),
-            projects: Arc::clone(&projects),
             meetings: Arc::clone(&meetings),
             memory: Arc::clone(&memory),
             wire: Arc::clone(&wire),
@@ -268,15 +225,7 @@ impl AppState {
             tables,
             calendar,
             meetings,
-            projects,
-            collab,
-            refinery,
-            gitkb,
             workflows,
-            ontology,
-            connectors,
-            channels,
-            devstudio,
             bots,
             canvases,
             fitout,

@@ -114,7 +114,7 @@ test('lintMigrationSqlOwnership detects business-module tables in core migration
   const impureCore = `
 CREATE TABLE IF NOT EXISTS orgs (id UUID PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS kb_documents (id UUID PRIMARY KEY);
-CREATE TABLE IF NOT EXISTS ontology_entities (id UUID PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS workflow_runs (id UUID PRIMARY KEY);
 `;
   const hits = lintMigrationSqlOwnership('server/migrations/0002_spaces_and_vault.sql', impureCore);
   assert.equal(hits.length, 2);
@@ -124,7 +124,7 @@ CREATE TABLE IF NOT EXISTS ontology_entities (id UUID PRIMARY KEY);
   assert.match(hits[0].message, /Fix:/);
 
   assert.equal(hits[1].rule, 'sql-ownership-core-purity');
-  assert.equal(hits[1].table, 'ontology_entities');
+  assert.equal(hits[1].table, 'workflow_runs');
   assert.equal(hits[1].line, 4);
 });
 

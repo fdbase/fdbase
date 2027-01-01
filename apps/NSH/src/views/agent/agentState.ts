@@ -509,7 +509,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     const spaceId = space?.id ?? activeSpaceId();
     if (!spaceId) return null;
     const enabled = space?.enabled_plugins ?? [];
-    if (enabled.length > 0 && !enabled.includes("core.memory") && !enabled.includes("core.kb")) {
+    if (enabled.length > 0 && !enabled.includes("core.memory") && !enabled.includes("core.workspace")) {
       return null;
     }
     return {

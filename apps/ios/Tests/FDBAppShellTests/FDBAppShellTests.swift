@@ -581,7 +581,7 @@ struct FDBAppShellTests {
     }
 
     @MainActor
-    @Test("Routes expanded M2 workspace deep links (KB, Tables, Calendar, Ontology) cleanly without cross-feature coupling")
+    @Test("Routes expanded M2 workspace deep links (KB, Tables, Calendar) cleanly without cross-feature coupling")
     func expandedWorkspaceDeepLinkRouting() async {
         let (container, _, _, cache, _) = makeTestContainer(tempDirName: "m2_deeplinks")
         defer { Task { await cache.closeAll() } }
@@ -602,15 +602,6 @@ struct FDBAppShellTests {
 
         await router.consumeDeepLink(.calendar(eventID: "ev_9"), onboardingViewModel: onboardingVM)
         #expect(router.activeWorkspaceModule == .calendar(eventID: "ev_9"))
-
-        await router.consumeDeepLink(
-            .ontology(spaceSlug: "supply", namespace: "procurement", objectType: "purchase_order", objectID: "po_1"),
-            onboardingViewModel: onboardingVM
-        )
-        #expect(
-            router.activeWorkspaceModule
-                == .ontology(spaceSlug: "supply", namespace: "procurement", objectType: "purchase_order", objectID: "po_1")
-        )
 
         // Returning to hub clears active workspace module
         await router.consumeDeepLink(.hub, onboardingViewModel: onboardingVM)

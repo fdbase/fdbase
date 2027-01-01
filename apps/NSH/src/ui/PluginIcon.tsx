@@ -3,31 +3,19 @@
  * built-in core modules, and local CLI Agent Harnesses.
  *
  * Resolution order:
- * 1. Exact 48×48 SVG asset for all 15 built-in Core modules & 10 official Registry entries.
+ * 1. Exact 48×48 SVG asset for all 7 built-in Core modules & 7 official Registry entries.
  * 2. Official brand mark via `<EngineIcon />` inside a matching G² App icon container for CLI Harnesses.
  * 3. Category-aware `<ToneIcon />` fallback inside a rounded App icon container (never bare text).
  */
 import { Image, type ImageAsset, type JSX, View, type ViewStyle } from "nsh";
 import coreBotsSvg from "../../assets/icons/extensions/core-bots.svg";
 import coreCalendarSvg from "../../assets/icons/extensions/core-calendar.svg";
-import coreChannelsSvg from "../../assets/icons/extensions/core-channels.svg";
 import coreChatSvg from "../../assets/icons/extensions/core-chat.svg";
-import coreCollabSvg from "../../assets/icons/extensions/core-collab.svg";
-import coreConnectorsSvg from "../../assets/icons/extensions/core-connectors.svg";
-import coreDevstudioSvg from "../../assets/icons/extensions/core-devstudio.svg";
-import coreGitkbSvg from "../../assets/icons/extensions/core-gitkb.svg";
-import coreKbSvg from "../../assets/icons/extensions/core-kb.svg";
 import coreMeetingsSvg from "../../assets/icons/extensions/core-meetings.svg";
-import coreOntologySvg from "../../assets/icons/extensions/core-ontology.svg";
-import coreProjectsSvg from "../../assets/icons/extensions/core-projects.svg";
-import coreRefinerySvg from "../../assets/icons/extensions/core-refinery.svg";
 import coreTablesSvg from "../../assets/icons/extensions/core-tables.svg";
 import coreWorkflowsSvg from "../../assets/icons/extensions/core-workflows.svg";
 import coreWorkspaceSvg from "../../assets/icons/extensions/core-workspace.svg";
 import crmPipelineSvg from "../../assets/icons/extensions/crm-pipeline.svg";
-import extMatrixExtractorSvg from "../../assets/icons/extensions/ext-matrix-extractor.svg";
-import extOfficeRefinerySvg from "../../assets/icons/extensions/ext-office-refinery.svg";
-import extWebhookIngestSvg from "../../assets/icons/extensions/ext-webhook-ingest.svg";
 import financeApprovalSvg from "../../assets/icons/extensions/finance-approval.svg";
 import kbWikiOpsSvg from "../../assets/icons/extensions/kb-wiki-ops.svg";
 import projectSprintSvg from "../../assets/icons/extensions/project-sprint.svg";
@@ -41,9 +29,6 @@ import { ToneIcon, type ToneIconName } from "./ToneIcon";
 export type PluginIconSize = "sm" | "md" | "lg";
 
 export type PluginIconKey =
-  | "ext-office-refinery"
-  | "ext-matrix-extractor"
-  | "ext-webhook-ingest"
   | "crm-pipeline"
   | "project-sprint"
   | "kb-wiki-ops"
@@ -53,25 +38,13 @@ export type PluginIconKey =
   | "tone-slate-pro"
   | "core-chat"
   | "core-workspace"
-  | "core-kb"
   | "core-tables"
   | "core-calendar"
   | "core-meetings"
-  | "core-projects"
-  | "core-collab"
-  | "core-refinery"
-  | "core-gitkb"
   | "core-workflows"
-  | "core-ontology"
-  | "core-connectors"
-  | "core-channels"
-  | "core-devstudio"
   | "core-bots";
 
 export const PLUGIN_ICON_ASSETS: Record<PluginIconKey, ImageAsset> = {
-  "ext-office-refinery": extOfficeRefinerySvg,
-  "ext-matrix-extractor": extMatrixExtractorSvg,
-  "ext-webhook-ingest": extWebhookIngestSvg,
   "crm-pipeline": crmPipelineSvg,
   "project-sprint": projectSprintSvg,
   "kb-wiki-ops": kbWikiOpsSvg,
@@ -81,38 +54,20 @@ export const PLUGIN_ICON_ASSETS: Record<PluginIconKey, ImageAsset> = {
   "tone-slate-pro": toneSlateProSvg,
   "core-chat": coreChatSvg,
   "core-workspace": coreWorkspaceSvg,
-  "core-kb": coreKbSvg,
   "core-tables": coreTablesSvg,
   "core-calendar": coreCalendarSvg,
   "core-meetings": coreMeetingsSvg,
-  "core-projects": coreProjectsSvg,
-  "core-collab": coreCollabSvg,
-  "core-refinery": coreRefinerySvg,
-  "core-gitkb": coreGitkbSvg,
   "core-workflows": coreWorkflowsSvg,
-  "core-ontology": coreOntologySvg,
-  "core-connectors": coreConnectorsSvg,
-  "core-channels": coreChannelsSvg,
-  "core-devstudio": coreDevstudioSvg,
   "core-bots": coreBotsSvg,
 };
 
 const CORE_MODULE_ICON_MAP: Record<string, PluginIconKey> = {
   chat: "core-chat",
   workspace: "core-workspace",
-  kb: "core-kb",
   tables: "core-tables",
   calendar: "core-calendar",
   meetings: "core-meetings",
-  projects: "core-projects",
-  collab: "core-collab",
-  refinery: "core-refinery",
-  gitkb: "core-gitkb",
   workflows: "core-workflows",
-  ontology: "core-ontology",
-  connectors: "core-connectors",
-  channels: "core-channels",
-  devstudio: "core-devstudio",
   bots: "core-bots",
 };
 

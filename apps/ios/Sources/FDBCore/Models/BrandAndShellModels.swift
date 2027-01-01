@@ -613,7 +613,7 @@ public struct ShellBootstrap: Sendable, Codable, Equatable, Hashable {
         osLayoutRevision = try container.decodeIfPresent(Int.self, forKey: .osLayoutRevision) ?? osLayout?.revision ?? 0
     }
 
-    /// Evaluates whether a plugin (`core.chat`, `core.kb`, `workspace-hub-chat`, etc.) is enabled
+    /// Evaluates whether a plugin (`core.chat`, `core.workspace`, `workspace-hub-chat`, etc.) is enabled
     /// across `enabled_plugins` (`fdbase`), `capabilities`, and `ui_manifest`.
     public func isPluginEnabled(_ pluginID: String) -> Bool {
         let aliases = ServerCapabilities.canonicalPluginAliases(for: pluginID)

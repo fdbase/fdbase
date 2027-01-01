@@ -212,20 +212,12 @@ public struct ServerCapabilities: Sendable, Codable, Equatable, Hashable {
         guard !normalized.isEmpty else { return [] }
         let aliasGroups: [Set<String>] = [
             ["core.chat", "chat", "workspace-hub-chat", "fdbase.workspace-hub-chat"],
-            ["core.kb", "kb", "knowledge-base"],
+            ["core.bots", "bots"],
+            ["core.workspace", "workspace"],
             ["core.tables", "tables"],
-            ["core.calendar", "calendar", "workspace-calendar", "fdbase.workspace-calendar"],
             ["core.meetings", "meetings", "workspace-meetings", "fdbase.workspace-meetings"],
-            ["core.ontology", "ontology"],
-            ["core.approvals", "approvals"],
-            ["core.projects", "projects"],
             ["core.workflows", "workflows"],
-            ["core.rag", "rag"],
-            ["core.gitkb", "gitkb"],
-            ["core.refinery", "refinery"],
-            ["core.collab", "collab"],
-            ["core.connectors", "connectors"],
-            ["core.channels", "channels"],
+            ["core.calendar", "calendar", "workspace-calendar", "fdbase.workspace-calendar"],
         ]
         for group in aliasGroups where group.contains(normalized) {
             return group

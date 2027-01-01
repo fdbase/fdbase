@@ -520,7 +520,7 @@ describe("Agent Workbench pure reducers & store invariants", () => {
     // 3. Consecutive read/search tool grouping leaves mutating & approval steps standalone
     const blocks = groupConsecutiveToolSteps([
       { id: "t1", name: "workspace.read_file", status: "completed", durationMs: 100 },
-      { id: "t2", name: "core.kb.search", status: "completed", durationMs: 250 },
+      { id: "t2", name: "core.workspace.search", status: "completed", durationMs: 250 },
       { id: "t3", name: "workspace.write_file", status: "completed", durationMs: 80 },
       { id: "t4", name: "grep_search", status: "running" },
     ]);

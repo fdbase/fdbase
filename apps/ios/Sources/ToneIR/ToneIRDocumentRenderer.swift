@@ -132,64 +132,39 @@ public struct ToneIRBlockView: View {
 public struct ToneIRDocumentView: View {
     @Environment(\.toneTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.toneIROntologyRuntime) private var environmentOntologyRuntime
 
     private let document: ToneIRDocument
     private let prevalidated: ToneIRValidatedDocument?
     private let callbacks: ToneIRCallbacks
     private let validator: any ToneIRValidator
     private let surfaceStyleOverride: ToneIRSurfaceStyle?
-    private let ontologyRuntimeOverride: ToneIROntologyRuntime?
-    public let autoResolveOntologyBindings: Bool
 
     public init(
         document: ToneIRDocument,
         callbacks: ToneIRCallbacks = ToneIRCallbacks(),
         validator: any ToneIRValidator = DefaultToneIRValidator.shared,
-        surfaceStyle: ToneIRSurfaceStyle? = nil,
-        ontologyRuntime: ToneIROntologyRuntime? = nil,
-        autoResolveOntologyBindings: Bool = true
+        surfaceStyle: ToneIRSurfaceStyle? = nil
     ) {
         self.document = document
         self.prevalidated = nil
         self.callbacks = callbacks
         self.validator = validator
         self.surfaceStyleOverride = surfaceStyle
-        self.ontologyRuntimeOverride = ontologyRuntime
-        self.autoResolveOntologyBindings = autoResolveOntologyBindings
     }
 
     public init(
         validatedDocument: ToneIRValidatedDocument,
         callbacks: ToneIRCallbacks = ToneIRCallbacks(),
-        surfaceStyle: ToneIRSurfaceStyle? = nil,
-        ontologyRuntime: ToneIROntologyRuntime? = nil,
-        autoResolveOntologyBindings: Bool = true
+        surfaceStyle: ToneIRSurfaceStyle? = nil
     ) {
         self.document = validatedDocument.document
         self.prevalidated = validatedDocument
         self.callbacks = callbacks
         self.validator = DefaultToneIRValidator.shared
         self.surfaceStyleOverride = surfaceStyle
-        self.ontologyRuntimeOverride = ontologyRuntime
-        self.autoResolveOntologyBindings = autoResolveOntologyBindings
-    }
-
-    /// Resolves dynamic `ontology://` bindings for this document when `autoResolveOntologyBindings`
-    /// is enabled. Skips automatically when an outer controller (such as `DynamicToneIRSlotController`)
-    /// manages filtered binding resolution.
-    @MainActor
-    public func performAutoResolveIfNeeded(using runtime: ToneIROntologyRuntime?) async {
-        guard autoResolveOntologyBindings,
-              let runtime,
-              ToneIROntologyRuntime.documentHasDynamicBindings(document) else {
-            return
-        }
-        await runtime.resolveBindings(for: document)
     }
 
     public var body: some View {
-        let activeRuntime = ontologyRuntimeOverride ?? environmentOntologyRuntime
         let validationResult: ToneIRValidationResult = {
             if let prevalidated {
                 return .valid(blockCount: prevalidated.blockCount, maxDepth: prevalidated.maxDepth)
@@ -223,10 +198,6 @@ public struct ToneIRDocumentView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .toneIROntologyRuntime(activeRuntime)
-                .task(id: document) {
-                    await performAutoResolveIfNeeded(using: activeRuntime)
-                }
 
             case let .invalid(issues):
                 let diag = issues.map { "\($0.code) @ \($0.path): \($0.message)" }.joined(separator: "\n")

@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 /**
- * Deterministically syncs the 10 curated FDBase Registry entries (3 zero-vendor pure-Rust
- * Wire v2 sidecar engines + 4 zero-code declarative templates + 3 OKLCH Tone UI themes),
- * the 14 built-in Obsidian-style Core Plugins, and 4 declarative Presets from
- * ../plugins/registry/index.json (falling back to ../fdbase-plugins/registry/index.json
- * when run standalone) plus plugin/template/theme manifests.
+ * Deterministically syncs the 7 curated FDBase Registry entries (4 zero-code declarative
+ * templates + 3 OKLCH Tone UI themes), the 7 built-in Obsidian-style Core Plugins, and
+ * 4 declarative Presets from ../plugins/registry/index.json (falling back to
+ * ../fdbase-plugins/registry/index.json when run standalone) plus template/theme manifests.
  *
  * Outputs:
  *   - src/data/registry.ts
@@ -68,12 +67,15 @@ const sitemapPath = path.resolve(siteRoot, "public", "sitemap.xml");
 const REPOSITORY_URL = "https://github.com/fdbase/fdbase";
 const MIN_HOST_VERSION = "1.0.0";
 
-// ADR-0002 §6: 3rd-party SaaS channels & vendor connectors retired from official main-repo maintenance.
+// ADR-0002 §6 & DECISIONS.md #21: retired sidecars & 3rd-party SaaS channels excluded from official main-repo registry.
 const RETIRED_OFFICIAL_SLUGS = new Set([
   "channel-feishu",
   "channel-wecom",
   "channel-email",
   "ext-conn-feishu",
+  "ext-office-refinery",
+  "ext-matrix-extractor",
+  "ext-webhook-ingest",
 ]);
 
 const THEME_METADATA = {
@@ -100,15 +102,26 @@ const THEME_METADATA = {
   },
 };
 
+const TEMPLATE_EN_DESCRIPTIONS = {
+  "crm-pipeline":
+    "End-to-end B2B lead capture, deal stage pipeline, revenue forecasting, and HITL discount approval.",
+  "project-sprint":
+    "Agile sprint planning, issue triage, milestone tracking, and release gate approvals built on Multidimensional Tables and Workflows.",
+  "kb-wiki-ops":
+    "Structured enterprise knowledge governance template combining Knowledge Workspace Markdown pages, MCP external doc sync, freshness audits, and glossary management.",
+  "finance-approval":
+    "Purchase requests, vendor ledger, structured invoice tables, and tiered HITL finance approvals.",
+};
+
 const TEMPLATE_ZH_DESCRIPTIONS = {
   "crm-pipeline":
     "端到端 B2B 线索采集、商机阶段管线、营收预测与超权限折扣 HITL 人工审批零代码模板。",
   "project-sprint":
-    "敏捷迭代规划、缺陷分诊、里程碑追踪、CI Webhook 接入与发布门禁审批零代码模板。",
+    "基于多维表格与工作流的敏捷迭代规划、缺陷分诊、里程碑追踪与发布门禁审批零代码模板。",
   "kb-wiki-ops":
-    "结构化企业知识治理模板：融合 Office 文档解析、外部文档 MCP 同步、时效巡检与术语词典。",
+    "结构化企业知识治理模板：基于知识工作区 Markdown 文档、外部文档 MCP 同步、时效巡检与术语词典。",
   "finance-approval":
-    "采购申请、供应商台账、Matrix Extractor 发票结构化提取与分层财务 HITL 审批零代码模板。",
+    "采购申请、供应商台账、发票结构化多维表与分层财务 HITL 审批零代码模板。",
 };
 
 const CORE_PLUGINS = [
@@ -117,21 +130,32 @@ const CORE_PLUGINS = [
     moduleId: "chat",
     category: "workspace",
     defaultEnabled: true,
-    name: { en: "AI Chat & Agent Hub", "zh-CN": "AI 助手与对话编排" },
+    name: { en: "AI Chat & Agent Hub", "zh-CN": "对话工作台" },
     description: {
-      en: "SSE streaming AI conversations, tool invocation, and public #channel guardrails.",
-      "zh-CN": "原生 SSE 流式对话、工具调用编排与公开群聊防越权护栏。",
+      en: "SSE streaming AI conversations, built-in ZeroClaw agent tool loops, and public #channel guardrails.",
+      "zh-CN": "原生 SSE 流式对话、内置默认 Agent 工具编排与公开群聊防越权护栏。",
     },
   },
   {
-    id: "core.kb",
-    moduleId: "kb",
+    id: "core.bots",
+    moduleId: "bots",
+    category: "workspace",
+    defaultEnabled: true,
+    name: { en: "Multi-Bot Collaboration", "zh-CN": "多 Bot 协作" },
+    description: {
+      en: "Named Bots, group @mention/@all orchestration, scheduled triggers, and HITL-gated local harness delegation.",
+      "zh-CN": "命名值班 Bot、群聊 @mention/@all 协同、定时触发器与受 HITL 保护的本机算力委托。",
+    },
+  },
+  {
+    id: "core.workspace",
+    moduleId: "workspace",
     category: "knowledge",
     defaultEnabled: true,
-    name: { en: "Knowledge Base", "zh-CN": "AI 知识馆" },
+    name: { en: "Knowledge Workspace", "zh-CN": "知识工作区" },
     description: {
-      en: "Space-scoped document spaces, Markdown/block editing, and PG17 ACL isolation.",
-      "zh-CN": "基于空间隔离的企业知识库、富块编辑与 PostgreSQL 17 原生权限控制。",
+      en: "Unified space tree combining Markdown pages, basic file storage, backlinks, and PG17 ACL isolation.",
+      "zh-CN": "统一空间目录树、Markdown 富文档编辑、基础文件存储、双链与 PostgreSQL 17 原生权限隔离。",
     },
   },
   {
@@ -139,21 +163,10 @@ const CORE_PLUGINS = [
     moduleId: "tables",
     category: "data",
     defaultEnabled: true,
-    name: { en: "Multidimensional Tables", "zh-CN": "多维业务表" },
+    name: { en: "Multidimensional Tables", "zh-CN": "多维表格" },
     description: {
-      en: "Strongly-typed business tables, views, formulas, and OSP/PSP field masking.",
-      "zh-CN": "强类型结构化多维表、多视图切换与角色级 OSP/PSP 字段剥敏。",
-    },
-  },
-  {
-    id: "core.calendar",
-    moduleId: "calendar",
-    category: "workspace",
-    defaultEnabled: true,
-    name: { en: "Calendar & Deadlines", "zh-CN": "日历与节点提醒" },
-    description: {
-      en: "Unified team scheduling, statutory P0 deadlines, and milestone reminders.",
-      "zh-CN": "统一日程排期、P0 关键节点预警与跨空间里程碑联动。",
+      en: "Strongly-typed business tables, Row-as-Page, multi-views, formulas, and role-scoped field masking.",
+      "zh-CN": "强类型结构化多维表、Row-as-Page、多视图切换、公式汇总与角色级字段权限控制。",
     },
   },
   {
@@ -161,54 +174,10 @@ const CORE_PLUGINS = [
     moduleId: "meetings",
     category: "workspace",
     defaultEnabled: true,
-    name: { en: "AI Meetings", "zh-CN": "AI 会议纪要" },
+    name: { en: "AI Meetings", "zh-CN": "会议录音与纪要" },
     description: {
-      en: "Structured meeting transcripts, action items, and permission-scoped summaries.",
-      "zh-CN": "会议纪要沉淀、待办自动抽取与遵循空间权限的摘要检索。",
-    },
-  },
-  {
-    id: "core.projects",
-    moduleId: "projects",
-    category: "workspace",
-    defaultEnabled: true,
-    name: { en: "Projects & Milestones", "zh-CN": "项目与里程碑" },
-    description: {
-      en: "Sprint boards, Gantt schedules, dependency tracking, and delivery gates.",
-      "zh-CN": "项目看板、甘特排期、依赖追踪与交付门禁管理。",
-    },
-  },
-  {
-    id: "core.collab",
-    moduleId: "collab",
-    category: "workspace",
-    defaultEnabled: true,
-    name: { en: "Collaboration & Reviews", "zh-CN": "协同评论与批注" },
-    description: {
-      en: "Inline comments, @mentions, review threads, and change notifications.",
-      "zh-CN": "行内批注、@提及、评审讨论串与实时变更提醒。",
-    },
-  },
-  {
-    id: "core.refinery",
-    moduleId: "refinery",
-    category: "knowledge",
-    defaultEnabled: true,
-    name: { en: "Document Refinery", "zh-CN": "文档精炼引擎" },
-    description: {
-      en: "Built-in document chunking, metadata extraction, and normalized DocIr pipelines.",
-      "zh-CN": "内置文档切分、元数据提取与标准化 DocIr 精炼流水线。",
-    },
-  },
-  {
-    id: "core.gitkb",
-    moduleId: "gitkb",
-    category: "knowledge",
-    defaultEnabled: true,
-    name: { en: "Git Knowledge Sync", "zh-CN": "Git 知识库同步" },
-    description: {
-      en: "Two-way Markdown & docs synchronization with Git repositories.",
-      "zh-CN": "与 Git 代码仓库双向同步 Markdown 工程文档与变更历史。",
+      en: "Local dual-track meeting recording, offline transcription, structured notes, and action-item extraction.",
+      "zh-CN": "本地双轨会议录音、离线转写、结构化纪要沉淀与待办自动抽取。",
     },
   },
   {
@@ -216,54 +185,21 @@ const CORE_PLUGINS = [
     moduleId: "workflows",
     category: "automation",
     defaultEnabled: true,
-    name: { en: "Automation Workflows", "zh-CN": "自动化工作流" },
+    name: { en: "Automation Workflows", "zh-CN": "工作流引擎" },
     description: {
-      en: "Event-driven DAG workflows with deterministic HITL approval checkpoints.",
-      "zh-CN": "事件驱动自动化 DAG 编排与不可绕过的 HITL 人工审批节点。",
+      en: "Event-driven DAG workflows with deterministic HITL approval checkpoints and MCP / Wire v2 actions.",
+      "zh-CN": "事件驱动自动化 DAG 编排、不可绕过的 HITL 人工审批节点与 MCP / Wire v2 动作触发。",
     },
   },
   {
-    id: "core.ontology",
-    moduleId: "ontology",
-    category: "enterprise",
+    id: "core.calendar",
+    moduleId: "calendar",
+    category: "workspace",
     defaultEnabled: true,
-    name: { en: "Enterprise Ontology", "zh-CN": "企业数据本体" },
+    name: { en: "Calendar & Deadlines", "zh-CN": "日程日历" },
     description: {
-      en: "Semantic object types, Kinetic writeback actions, and RFC 7396 Fit-Out overlays.",
-      "zh-CN": "语义对象建模、Kinetic 受控写回动作与 RFC 7396 精装三层叠加。",
-    },
-  },
-  {
-    id: "core.connectors",
-    moduleId: "connectors",
-    category: "integration",
-    defaultEnabled: true,
-    name: { en: "External Connectors", "zh-CN": "外部连接器框架" },
-    description: {
-      en: "Incremental cursor sync, ACL mirroring, and egress-audited connector runtime.",
-      "zh-CN": "增量游标同步、源系统权限镜像与严格出网白名单托管。",
-    },
-  },
-  {
-    id: "core.channels",
-    moduleId: "channels",
-    category: "integration",
-    defaultEnabled: true,
-    name: { en: "IM Channels Gateway", "zh-CN": "IM 消息通道网关" },
-    description: {
-      en: "Unified inbound/outbound routing for MCP, SKILL.md, and community IM/Email channel adapters with interactive HITL cards.",
-      "zh-CN": "支持 MCP、SKILL.md 与社区 IM/邮件通道适配器的统一消息路由与交互式审批卡片回调。",
-    },
-  },
-  {
-    id: "core.devstudio",
-    moduleId: "devstudio",
-    category: "developer",
-    defaultEnabled: true,
-    name: { en: "Developer Studio & MCP", "zh-CN": "开发者工坊与 MCP" },
-    description: {
-      en: "Wire v2 JSON-RPC 2.0 plugin bridge, Wasmtime sandbox, MCP tools, and OSDK.",
-      "zh-CN": "Wire v2 JSON-RPC 2.0 插件桥、Wasmtime 沙盒、MCP 工具与 OSDK。",
+      en: "Unified team scheduling, statutory P0 deadlines, ICS feeds, and milestone reminders.",
+      "zh-CN": "统一日程排期、P0 关键节点预警、ICS 订阅与跨空间里程碑联动。",
     },
   },
 ];
@@ -276,15 +212,15 @@ const CURATED_PRESETS = [
     mode: "opc",
     name: {
       en: "Personal AI Starter",
-      "zh-CN": "个人 AI 知识馆（极简起步）",
+      "zh-CN": "个人 AI 工作区（极简起步）",
     },
     description: {
-      en: "Minimal quiet solo workspace powered by the Rust microkernel with AI Chat, Knowledge Base, Tables, and Developer Studio.",
-      "zh-CN": "基于 Rust 微核的单人极简静默工作台：开启 AI 助手、知识馆、多维表与 MCP 开发者工坊，零团队噪音。",
+      en: "Minimal quiet solo workspace powered by the Rust microkernel with AI Chat, Knowledge Workspace, and Multidimensional Tables.",
+      "zh-CN": "基于 Rust 微核的单人极简静默工作台：开启对话工作台、知识工作区与多维表格，零团队噪音。",
     },
     builtin_modules: {
-      enable: ["chat", "kb", "tables", "devstudio"],
-      disable: ["collab", "channels", "ontology"],
+      enable: ["chat", "workspace", "tables"],
+      disable: ["bots", "workflows"],
     },
     plugins: [],
     templates: [],
@@ -300,25 +236,22 @@ const CURATED_PRESETS = [
       "zh-CN": "个人全能工作台",
     },
     description: {
-      en: "Full solo AI workbench enabling 10 built-in Core Plugins plus the pure-Rust Office Refinery sidecar and Living KB template.",
-      "zh-CN": "面向创作者与独立开发者的全能工作台：开启 10 项内置核心插件，联动纯 Rust Office 文档引擎与活水知识库模板。",
+      en: "Full solo AI workbench enabling all 7 lean Core Plugins plus built-in MemoryHub, Local Harness, and the Living KB template.",
+      "zh-CN": "面向创作者与独立开发者的全能工作台：开启全部 7 项精简核心插件，搭配内置记忆中枢、本机算力节点与活水知识库模板。",
     },
     builtin_modules: {
       enable: [
         "chat",
-        "kb",
+        "bots",
+        "workspace",
         "tables",
-        "calendar",
         "meetings",
-        "projects",
-        "refinery",
-        "gitkb",
         "workflows",
-        "devstudio",
+        "calendar",
       ],
-      disable: ["collab", "channels"],
+      disable: [],
     },
-    plugins: ["ext-office-refinery"],
+    plugins: [],
     templates: ["kb-wiki-ops"],
     theme: "tone-paper-light",
   },
@@ -332,66 +265,51 @@ const CURATED_PRESETS = [
       "zh-CN": "企业团队协作台",
     },
     description: {
-      en: "Team-ready enterprise workspace pairing 11 built-in Core Plugins with pure-Rust Office Refinery & Webhook Ingest engines plus Sprint & Wiki templates (connect Feishu/WeCom/Email via MCP or community adapters).",
-      "zh-CN": "开箱即用的企业团队协作底座：内置 11 项核心插件，联动纯 Rust Office 精炼与签名 Webhook 引擎及研发迭代与知识库模板（飞书/企微/邮件可通过 MCP 或社区适配器接入）。",
+      en: "Team-ready enterprise workspace pairing all 7 lean Core Plugins with Sprint & Wiki templates (connect Feishu/WeCom/Email via MCP, SKILL.md, or community Wire v2 adapters).",
+      "zh-CN": "开箱即用的企业团队协作底座：开启全部 7 项精简核心插件，搭配研发迭代与知识库模板（飞书/企微/邮件可通过标准 MCP、SKILL.md 或社区适配器接入）。",
     },
     builtin_modules: {
       enable: [
         "chat",
-        "kb",
+        "bots",
+        "workspace",
         "tables",
-        "calendar",
         "meetings",
-        "projects",
-        "collab",
-        "refinery",
         "workflows",
-        "channels",
-        "devstudio",
+        "calendar",
       ],
       disable: [],
     },
-    plugins: [
-      "ext-office-refinery",
-      "ext-webhook-ingest",
-    ],
+    plugins: [],
     templates: ["project-sprint", "kb-wiki-ops"],
     theme: "tone-slate-pro",
   },
   {
     schemaVersion: "fdbase.registry.preset/v1",
-    id: "enterprise-ontology-fde",
+    id: "enterprise-fde-suite",
     version: "1.0.0",
     mode: "enterprise",
     name: {
-      en: "Enterprise Ontology & FDE Base",
-      "zh-CN": "企业数据本体与 FDE 交付底座",
+      en: "Enterprise FDE Delivery Base",
+      "zh-CN": "企业 FDE 交付底座",
     },
     description: {
-      en: "Forward-Deployed Engineering foundation combining Enterprise Ontology, Connectors, pure-Rust Matrix Extractor, Webhook Ingest, CRM Pipeline, and Finance Approval templates.",
-      "zh-CN": "面向企业数据本体与 FDE 现场交付的专业底座：开启本体引擎、连接器与工作流，集成矩阵提取、签名 Webhook、CRM 与财务审批模板。",
+      en: "Forward-Deployed Engineering foundation combining all 7 lean Core Plugins, HITL Workflows, CRM Pipeline, and Finance Approval templates.",
+      "zh-CN": "面向 FDE 现场交付的专业底座：开启全部 7 项精简核心插件与 HITL 审批工作流，内置 CRM 商机管道与财务审批模板。",
     },
     builtin_modules: {
       enable: [
         "chat",
-        "kb",
+        "bots",
+        "workspace",
         "tables",
-        "collab",
-        "refinery",
-        "gitkb",
+        "meetings",
         "workflows",
-        "ontology",
-        "connectors",
-        "channels",
-        "devstudio",
+        "calendar",
       ],
       disable: [],
     },
-    plugins: [
-      "ext-office-refinery",
-      "ext-matrix-extractor",
-      "ext-webhook-ingest",
-    ],
+    plugins: [],
     templates: ["crm-pipeline", "finance-approval"],
     theme: "tone-obsidian-dark",
   },
@@ -521,10 +439,7 @@ function readCuratedIndex(regRoot) {
       const nameEn = tpl.config_json?.locale_names?.en || tpl.name || slug;
       const nameZh = tpl.config_json?.locale_names?.["zh-CN"] || nameEn;
       const rawDescEn = tpl.config_json?.summary || `${nameEn} zero-code declarative template.`;
-      const descEn =
-        slug === "kb-wiki-ops"
-          ? "Structured enterprise knowledge governance template combining pure-Rust Office parsing, MCP external doc sync, freshness audits, and glossary management."
-          : rawDescEn;
+      const descEn = TEMPLATE_EN_DESCRIPTIONS[slug] || rawDescEn;
       const descZh = TEMPLATE_ZH_DESCRIPTIONS[slug] || descEn;
       const requiresPlugins = (Array.isArray(tpl.requires_plugins) ? tpl.requires_plugins : []).filter(
         (pluginSlug) => !RETIRED_OFFICIAL_SLUGS.has(pluginSlug),
@@ -723,7 +638,7 @@ ${tableListEn}
 ## Declarative Guarantees
 - **Zero-Code Tier**: Pure declarative JSON template with zero executable code and zero external network egress.
 - **L5 Sovereignty**: Applying or upgrading this template never overwrites your custom fields or approval rules.
-${reqPlugins.length ? `- **Recommended Sidecar Plugins**: ${reqPlugins.map((p) => `\`${p}\``).join(", ")}` : ""}
+${reqPlugins.length ? `- **Required Core Plugins**: ${reqPlugins.map((p) => `\`${p}\``).join(", ")}` : ""}
 `;
 
   const zh = `# ${entry.name["zh-CN"]}（\`${entry.slug}\`）
@@ -736,7 +651,7 @@ ${tableListZh}
 ## 声明式与升级保障
 - **零代码形态**：纯声明式 JSON 模板，不含任何可执行代码，严格零外网出站。
 - **升级保真**：套用或升级模板绝不覆盖租户 L5 自定义字段与审批规则，卸载绝不删表。
-${reqPlugins.length ? `- **联动纯 Rust 插件**：${reqPlugins.map((p) => `\`${p}\``).join("、")}` : ""}
+${reqPlugins.length ? `- **所需核心插件**：${reqPlugins.map((p) => `\`${p}\``).join("、")}` : ""}
 `;
 
   return { en: en.trim(), zh: zh.trim() };
@@ -1175,18 +1090,18 @@ function generateLlmsTxt(snapshot) {
 
   return `# FDBase
 
-> The all-in-one, pluggable open-source AI base — compose capabilities freely. One 512 MB immutable security microkernel (single static Rust binary + standard PostgreSQL 17 + S3/local storage) with ${CORE_PLUGINS.length} Obsidian-style built-in Core Plugins, dual-mode onboarding (Personal / Enterprise), declarative Presets, and ${plugins.length} pure-Rust Wire v2 sidecar plugins that never drop your tables on uninstall.
+> The all-in-one, pluggable open-source AI base — compose capabilities freely. One 512 MB immutable security microkernel (single static Rust binary + standard PostgreSQL 17 + S3/local storage) with ${CORE_PLUGINS.length} lean Obsidian-style built-in Core Plugins, built-in Local Harness & MemoryHub, dual-mode onboarding (Personal / Enterprise), declarative Presets, and an open MCP / Wire v2 / Wasmtime extension SDK that never drops your tables on uninstall.
 
-FDBase unifies Personal AI Knowledge & Workspace capabilities with Enterprise Data Ontology, Kinetic HITL writeback actions, and Dynamic AI agent guardrails on standard PostgreSQL 17 without Neo4j, Spark, or Kafka. Extensions communicate over Wire v2 JSON-RPC 2.0 WebSocket (\`fdbase.ext/v2\`) and distribute through an Ed25519-signed registry (\`fdbase.registry.index/v1\`).
+FDBase unifies Personal AI Knowledge & Workspace capabilities with governed Enterprise tables, HITL approval workflows, and Dynamic AI agent guardrails on standard PostgreSQL 17 without Neo4j, Spark, or Kafka. Extensions communicate over standard MCP, \`SKILL.md\`, Wasmtime, or Wire v2 JSON-RPC 2.0 WebSocket (\`fdbase.ext/v2\`) and distribute through an Ed25519-signed registry (\`fdbase.registry.index/v1\`).
 
 ## Core Pages
 
-- [Home](https://fdbase.com/): Dual-mode Personal / Enterprise AI-Native digital base overview, interactive 4-mode Preset Morph Showcase, live workspace preview, commercial industry Fit-Out bridges, and curated extensions.
-- [Extensions Directory](https://fdbase.com/extensions): ${CORE_PLUGINS.length} built-in Obsidian-style Core Plugins, ${presets.length} official declarative Presets, and all ${snapshot.entries.length} curated Ed25519-signed registry entries (${plugins.length} pure-Rust sidecar plugins, ${templates.length} zero-code templates, ${themes.length} OKLCH themes) with explicit egress allowlists and SHA-256 supply-chain ledgers.
+- [Home](https://fdbase.com/): Dual-mode Personal / Enterprise AI-Native digital base overview, interactive 4-mode Preset Morph Showcase, live workspace preview, commercial industry Fit-Out bridges, and curated templates & themes.
+- [Extensions Directory](https://fdbase.com/extensions): ${CORE_PLUGINS.length} built-in Obsidian-style Core Plugins, ${presets.length} official declarative Presets, and all ${snapshot.entries.length} curated Ed25519-signed registry entries (${templates.length} zero-code templates, ${themes.length} OKLCH themes${plugins.length > 0 ? `, ${plugins.length} sidecar plugins` : ""}) with SHA-256 supply-chain ledgers.
 - [30-Second Interactive Playground](https://fdbase.com/playground): Zero-login browser simulators for (A) public \`#channel\` minimal-intersection retrieval guardrails + HITL ERP writeback approval audit loops and (B) RFC 7396 \`Base <- Fit-Out <- Tenant Overlay\` upgrades that never overwrite L5 tenant customizations.
 - [Download & Deployment](https://fdbase.com/download): 1-minute Personal quickstart (\`fdbase local up\` / \`docker-compose.personal.yml\` + Desktop thin shell), pure-native Android/iOS clients, and Enterprise 4-mode deployment (Docker Compose, Linux systemd, Kubernetes Helm OCI, Source / Air-Gapped).
-- [Quickstart Docs](https://fdbase.com/docs): Hands-on guides covering Personal & Enterprise self-hosting, pure-Rust connectors, Preset & industry Fit-Out installation, Desktop/Mobile pairing, and building & signing custom \`.fdbpkg\` packages with \`fdbase-plugin-sdk\`.
-- [Architecture & Security](https://fdbase.com/architecture): 5-layer clean stack (L1 immutable Rust security microkernel to L5 tenant overlay), ${CORE_PLUGINS.length} Obsidian-style Core Plugins, Wire v2 JSON-RPC 2.0 sidecars, dual-UID 10001/10002 isolation, and Ed25519 offline signing.
+- [Quickstart Docs](https://fdbase.com/docs): Hands-on guides covering Personal & Enterprise self-hosting, declarative templates & MCP connectors, Preset & industry Fit-Out installation, Desktop/Mobile pairing, and building & signing custom \`.fdbpkg\` packages with \`fdbase-plugin-sdk\`.
+- [Architecture & Security](https://fdbase.com/architecture): 5-layer clean stack (L1 immutable Rust security microkernel to L5 tenant overlay), ${CORE_PLUGINS.length} lean Obsidian-style Core Plugins, Wire v2 JSON-RPC 2.0 SDK, dual-UID 10001/10002 isolation, and Ed25519 offline signing.
 - [Enterprise Security Review Packet](https://fdbase.com/security): Print-ready CTO & InfoSec dossier detailing Dual-UID 10001/10002 isolation, OSP/PSP row & field policies, HITL gates, Ed25519 + Cosign/SLSA/SBOM verification commands, zero telemetry, and responsible disclosure.
 - [Engineering Changelog](https://fdbase.com/changelog): Chronological milestones, live stable manifest feed, and Atom/RSS subscriptions.
 - [FDE Partner & Delivery Hub](https://fdbase.com/fde): Dual-track hub for Forward Deployed Engineers building reusable vertical \`.fdbpkg\` Fit-Outs and enterprise teams comparing free self-hosting with FDE-assisted delivery (connected to [FDE Academy](https://learn.fdbase.com)).
@@ -1207,25 +1122,22 @@ ${presetLines}
 - [Zero-Trust Law Firm Legal Operations Commercial Fit-Out](https://fdbase.com/solutions/law-firm): On-premise commercial \`.fdbpkg\` Fit-Out with 6 interactive guardrail scenes (demo data) covering mutual \`LIT\`/\`CORP\`/\`IP_INTL\` Chinese-wall isolation, conflict-of-interest HITL blocks, page-cited M&A DD matrix auditing, P0 statutory deadline calendars, passwordless client portals, and zero-miss lawyer departure handovers (1-on-1 demo & licensing: \`business@fdbase.com\`).
 - [Interior Design & Build Multi-Site Operations Commercial Fit-Out](https://fdbase.com/solutions/interior-renovation): On-premise commercial \`.fdbpkg\` Fit-Out with 6 interactive guardrail scenes (demo data) covering multi-site Gantt scheduling, \`NORTH_RES\`/\`SOUTH_RES\`/\`COMM_ZONE\` regional isolation, factory supplier-cost and site-margin PSP masking, >=CNY 20,000 change-order and procurement HITL, blueprint-vs-BOQ omission auditing, passwordless homeowner e-sign portals, and per-site CEO margin cockpit (1-on-1 demo & licensing: \`business@fdbase.com\`).
 - [Discrete Manufacturing & OEM Factory Operations Commercial Fit-Out](https://fdbase.com/solutions/oem-manufacturing): Plant-intranet commercial \`.fdbpkg\` Fit-Out (512 MB RAM baseline) with 6 interactive guardrail scenes (demo data) covering multi-line production Gantt & kitting alerts, \`DIE_CAST\`/\`CNC_MACH\`/\`ASSEMBLY\` plant-unit OSP isolation, raw-material and target-cost PSP masking, BOM revision omission auditing, passwordless anti-kickback supplier bidding portals, >=CNY 500K OEM quote & >8% supplier PO HITL, and per-line net margin & stagnant-stock cockpit (1-on-1 demo & licensing: \`business@fdbase.com\`).
-- [Omnichannel B2B Sales & AI Pre-Sales CRM](https://fdbase.com/solutions/sales-crm): Open-source starter unifying signed webhook leads and MCP / SKILL.md / community IM & Email channel adapters into a deal pipeline with AI qualification and HITL discount approvals (\`crm-pipeline\`, \`ext-webhook-ingest\`, \`tone-slate-pro\`).
-- [Zero-Leak Enterprise Private Knowledge Base](https://fdbase.com/solutions/enterprise-kb): Open-source starter parsing DOCX/XLSX/PPTX/PDF and structured matrices with public \`#channel\` minimal-intersection retrieval isolation, plus optional external workspace sync via MCP / SKILL.md (\`kb-wiki-ops\`, \`ext-office-refinery\`, \`ext-matrix-extractor\`, \`tone-slate-pro\`).
+- [Omnichannel B2B Sales & AI Pre-Sales CRM](https://fdbase.com/solutions/sales-crm): Open-source starter unifying inbound leads and MCP / SKILL.md / community channel adapters into a deal pipeline with AI qualification and HITL discount approvals (\`crm-pipeline\`, \`tone-slate-pro\`).
+- [Zero-Leak Enterprise Private Knowledge Base](https://fdbase.com/solutions/enterprise-kb): Open-source starter built on Knowledge Workspace (\`core.workspace\`) with public \`#channel\` minimal-intersection retrieval isolation and optional external workspace sync via MCP / SKILL.md (\`kb-wiki-ops\`, \`tone-slate-pro\`).
 
 ## Honest Architecture Comparisons
 
 - [Comparisons Overview](https://fdbase.com/compare): Engineering-grounded decision guides comparing architecture, deployment footprint, sovereignty, and best-fit scenarios.
 - [FDBase vs Palantir Foundry](https://fdbase.com/compare/foundry): When Fortune 500 enterprises should buy Foundry vs when teams and FDEs choose single Rust binary + standard PostgreSQL 17 FDBase.
-- [FDBase vs Dify / n8n / Coze](https://fdbase.com/compare/workflow): Prompt and workflow orchestrators vs OS-grade enterprise data ontology, Dual-UID security microkernel, native clients, and upgradeable \`.fdbpkg\` Fit-Outs.
-- [FDBase with Feishu / DingTalk / Slack](https://fdbase.com/compare/im): How FDBase complements workplace IM as thin chat front-ends and knowledge sources while keeping ontology, approvals, and audit trails sovereign in your PostgreSQL 17.
+- [FDBase vs Dify / n8n / Coze](https://fdbase.com/compare/workflow): Prompt and workflow orchestrators vs OS-grade enterprise data governance, Dual-UID security microkernel, native clients, and upgradeable \`.fdbpkg\` Fit-Outs.
+- [FDBase with Feishu / DingTalk / Slack](https://fdbase.com/compare/im): How FDBase complements workplace IM as thin chat front-ends and knowledge sources while keeping tables, approvals, and audit trails sovereign in your PostgreSQL 17.
 
 ## Unified 6-in-1 Pure-Rust Monorepo
 
-- [fdbase/fdbase](https://github.com/fdbase/fdbase): Unified 6-in-1 monorepo housing \`server/\` (pure-Rust microkernel \`fdbased\` + ${CORE_PLUGINS.length} Obsidian-style Core Plugins + L1/L2 protocols), \`apps/web/\` (Web Studio), \`apps/NSH/\` (Longbridge NSH native desktop + zero-IPC Rust \`fdbase-nshm\` & \`edge/\`), \`apps/ios/\` (Swift 6 + SwiftUI), \`apps/android/\` (Kotlin 2 + Jetpack Compose), \`plugins/\` (pure Apache-2.0 \`fdbase-plugin-sdk\`, ${plugins.length} pure-Rust sidecars, ${templates.length} templates, ${themes.length} OKLCH themes, signed \`registry/index.json\`), and \`site/\` (\`https://fdbase.com\`).
+- [fdbase/fdbase](https://github.com/fdbase/fdbase): Unified 6-in-1 monorepo housing \`server/\` (pure-Rust microkernel \`fdbased\` + ${CORE_PLUGINS.length} lean Obsidian-style Core Plugins + L1/L2 protocols), \`apps/web/\` (Web Studio), \`apps/NSH/\` (Longbridge NSH native desktop + zero-IPC Rust \`fdbase-nshm\` & \`edge/\`), \`apps/ios/\` (Swift 6 + SwiftUI), \`apps/android/\` (Kotlin 2 + Jetpack Compose), \`plugins/\` (pure Apache-2.0 \`fdbase-plugin-sdk\`, starter plugin scaffold, ${templates.length} templates, ${themes.length} OKLCH themes, signed \`registry/index.json\`), and \`site/\` (\`https://fdbase.com\`).
 
 ## Verified Extensions Index (${snapshot.entries.length} Curated — Ed25519 Signed)
-
-### Zero-Vendor Pure-Rust Sidecar Engines (${plugins.length} — Wire v2 JSON-RPC 2.0)
-${pluginLines}
-
+${plugins.length > 0 ? `\n### Zero-Vendor Pure-Rust Sidecar Engines (${plugins.length} — Wire v2 JSON-RPC 2.0)\n${pluginLines}\n` : ""}
 ### Declarative Templates (${templates.length} — Zero-Code, Zero Egress)
 ${templateLines}
 
@@ -1341,15 +1253,15 @@ function generateLlmsFullTxt(snapshot) {
 - **Registry Snapshot Synced At**: \`${snapshot.generatedAt}\`
 - **Dual Onboarding Modes**: **Personal (\`opc\`)** — quiet solo AI workbench with controlled single-owner self-approval and lightweight local storage; **Team & Enterprise (\`enterprise\`)** — full multi-member RBAC/ACL, mandatory dual-person HITL approvals, S3/HA/K8s. Personal workspaces upgrade in-place to Enterprise with zero data migration.
 - **Data Sovereignty Guarantee**: All ${CORE_PLUGINS.length} Obsidian-style Core Plugins and all external sidecars can be toggled or uninstalled independently at runtime — **uninstalling never runs \`DROP TABLE\` or \`DROP SCHEMA\`** so historical data is preserved losslessly.
-- **Licensing**: Core & Clients (\`server/\`, \`apps/web/\`, \`apps/NSH/\`, \`apps/ios/\`, \`apps/android/\`): **FDBase Open Source License**; SDKs, Open Protocols & Official Plugins (\`plugins/\`, \`fdbase-plugin-sdk\`, ${plugins.length} pure-Rust sidecars, ${templates.length} templates, ${themes.length} OKLCH themes, and signed \`registry/\`): pure **Apache License 2.0**.
+- **Licensing**: Core & Clients (\`server/\`, \`apps/web/\`, \`apps/NSH/\`, \`apps/ios/\`, \`apps/android/\`): **FDBase Open Source License**; SDKs, Open Protocols & Registry Assets (\`plugins/\`, \`fdbase-plugin-sdk\`, ${templates.length} templates, ${themes.length} OKLCH themes, starter scaffold, and signed \`registry/\`): pure **Apache License 2.0**.
 
 ## 2. Five-Layer Clean Architecture
 
 1. **L5 — Tenant Overlay**: Workspace-level overrides, role/field dynamic policies (OSP/PSP), and white-label brand bindings without forking core code.
-2. **L4 — Turnkey Industry Fit-Out (\`.fdbpkg\`)**: Zero-code declarative blueprints combining ontology schemas, views, Tone IR bindings, HITL actions, and sandboxed AI evals.
-3. **L3 — Unprivileged Bricks**: ${CORE_PLUGINS.length} Obsidian-style toggleable built-in Core Plugins (\`core.chat\` through \`core.devstudio\`) plus out-of-process pure-Rust sidecars executed under lowered UID \`10002\` (\`cap_drop: [ALL]\`, \`read_only\`, \`egressDomains\` allowlist) communicating over \`Wire v2\` JSON-RPC 2.0 Reverse WebSocket (\`fdbase.ext/v2\`) and Wasmtime sandboxes.
-4. **L2 — Locked Open Protocols**: Open Enterprise Ontology (\`fdbase.ontology/v1\`), OSDK, MCP, \`Wire v2\`, and 14+9 L1 Tone IR rendered natively across Web, Desktop, Android, and iOS.
-5. **L1 — Immutable Rust Security Microkernel**: Single static Rust binary (\`fdbased\`, \`UID 10001\`, Axum + Tokio + SQLx + Ed25519) backed by standard PostgreSQL 17 with Materialized Projections, HITL Writeback, dual-layer Ed25519 offline signing, and public \`#channel\` minimal-intersection retrieval guardrails.
+2. **L4 — Turnkey Industry Fit-Out (\`.fdbpkg\`)**: Zero-code declarative blueprints combining typed table schemas, views, Tone IR bindings, HITL actions, and sandboxed AI evals.
+3. **L3 — Unprivileged Bricks**: ${CORE_PLUGINS.length} lean Obsidian-style toggleable built-in Core Plugins (\`core.chat\` through \`core.calendar\`) plus out-of-process Wire v2 JSON-RPC 2.0 sidecars (\`fdbase.ext/v2\`, UID \`10002\`, \`cap_drop: [ALL]\`, \`egressDomains\` allowlist), MCP servers, \`SKILL.md\` capsules, and Wasmtime sandboxes.
+4. **L2 — Locked Open Protocols**: Bidirectional MCP, \`Wire v2\`, OpenAPI 3.1, and 14+9 L1 Tone IR rendered natively across Web, Desktop, Android, and iOS.
+5. **L1 — Immutable Rust Security Microkernel**: Single static Rust binary (\`fdbased\`, \`UID 10001\`, Axum + Tokio + SQLx + Ed25519) backed by standard PostgreSQL 17 with built-in MemoryHub, HITL Writeback, dual-layer Ed25519 offline signing, and public \`#channel\` minimal-intersection retrieval guardrails.
 
 ## 3. Built-in Obsidian-Style Core Plugins (${CORE_PLUGINS.length})
 
@@ -1363,22 +1275,18 @@ ${presets.map(formatPresetBlock).join("\n\n")}
 
 | Directory | License | Role |
 | :--- | :--- | :--- |
-| \`server/\` | FDBase Open Source License | Pure-Rust microkernel (\`fdbased\`), ${CORE_PLUGINS.length} Obsidian-style Core Plugins, L1/L2 open protocols, \`fdbase-cli\`, \`fdbase-conformance\` |
+| \`server/\` | FDBase Open Source License | Pure-Rust microkernel (\`fdbased\`), ${CORE_PLUGINS.length} lean Obsidian-style Core Plugins, L1/L2 open protocols, \`fdbase-cli\`, \`fdbase-conformance\` |
 | \`apps/web/\` | FDBase Open Source License | Tone UI v1.3 Web Studio & Workbench |
 | \`apps/NSH/\` | FDBase Open Source License | Longbridge NSH native desktop client + zero-IPC in-process Rust \`fdbase-nshm\` & \`edge/\` |
 | \`apps/ios/\` | FDBase Open Source License | Pure-native iOS (Swift 6 + SwiftUI, Keychain) client with native 14+9 L1 Tone IR |
 | \`apps/android/\` | FDBase Open Source License | Pure-native Android (Kotlin 2 + Jetpack Compose, API 36, Tink+Keystore) client with native 14+9 L1 Tone IR |
-| \`plugins/\` | Pure Apache License 2.0 | \`fdbase-plugin-sdk\`, ${plugins.length} pure-Rust sidecars, ${templates.length} declarative templates, ${themes.length} OKLCH themes, Ed25519-signed \`registry/index.json\` |
+| \`plugins/\` | Pure Apache License 2.0 | \`fdbase-plugin-sdk\`, starter plugin scaffold, ${templates.length} declarative templates, ${themes.length} OKLCH themes, Ed25519-signed \`registry/index.json\` |
 | \`site/\` | All Rights Reserved | Official website (\`https://fdbase.com\`) & Cloudflare R2 edge gateway (\`/releases/*\`, \`/registry/*\`) |
 
 ## 6. Official Signed Registry Catalog (${snapshot.entries.length} Curated Entries)
 
 All entries below are verified in \`https://fdbase.com/registry/index.json\`.
-
-### Zero-Vendor Pure-Rust Sidecar Engines (${plugins.length} — Wire v2 JSON-RPC 2.0)
-
-${plugins.map(formatEntryBlock).join("\n\n")}
-
+${plugins.length > 0 ? `\n### Zero-Vendor Pure-Rust Sidecar Engines (${plugins.length} — Wire v2 JSON-RPC 2.0)\n\n${plugins.map(formatEntryBlock).join("\n\n")}\n` : ""}
 ### Declarative Templates (${templates.length} — Zero-Code, Zero Egress)
 
 ${templates.map(formatEntryBlock).join("\n\n")}

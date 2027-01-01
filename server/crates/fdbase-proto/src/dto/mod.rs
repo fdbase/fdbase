@@ -6,27 +6,19 @@ pub mod auth;
 pub mod bots;
 pub mod calendar;
 pub mod canvases;
-pub mod channels;
 pub mod chat;
-pub mod collab;
 pub mod compat;
-pub mod connectors;
-pub mod devstudio;
 pub mod events;
 pub mod ext;
 pub mod ext_catalog;
 pub mod fitout;
 pub mod gateway;
-pub mod gitkb;
 pub mod kb;
 pub mod mcp;
 pub mod meetings;
 pub mod memory;
 pub mod oidc;
-pub mod ontology;
 pub mod plugins;
-pub mod projects;
-pub mod refinery;
 pub mod settings;
 pub mod setup;
 pub mod shares;
@@ -402,64 +394,32 @@ mod tests {
             Some(plugins::CORE_PLUGIN_CHAT)
         );
         assert_eq!(
+            plugins::plugin_id_for_module("bots"),
+            Some(plugins::CORE_PLUGIN_BOTS)
+        );
+        assert_eq!(
             plugins::plugin_id_for_module("workspace"),
             Some(plugins::CORE_PLUGIN_WORKSPACE)
         );
         assert_eq!(
             plugins::plugin_id_for_module("kb"),
-            Some(plugins::CORE_PLUGIN_KB)
+            Some(plugins::CORE_PLUGIN_WORKSPACE)
         );
         assert_eq!(
             plugins::plugin_id_for_module("tables"),
             Some(plugins::CORE_PLUGIN_TABLES)
         );
         assert_eq!(
-            plugins::plugin_id_for_module("calendar"),
-            Some(plugins::CORE_PLUGIN_CALENDAR)
-        );
-        assert_eq!(
             plugins::plugin_id_for_module("meetings"),
             Some(plugins::CORE_PLUGIN_MEETINGS)
-        );
-        assert_eq!(
-            plugins::plugin_id_for_module("projects"),
-            Some(plugins::CORE_PLUGIN_PROJECTS)
-        );
-        assert_eq!(
-            plugins::plugin_id_for_module("collab"),
-            Some(plugins::CORE_PLUGIN_COLLAB)
-        );
-        assert_eq!(
-            plugins::plugin_id_for_module("refinery"),
-            Some(plugins::CORE_PLUGIN_REFINERY)
-        );
-        assert_eq!(
-            plugins::plugin_id_for_module("gitkb"),
-            Some(plugins::CORE_PLUGIN_GITKB)
         );
         assert_eq!(
             plugins::plugin_id_for_module("workflows"),
             Some(plugins::CORE_PLUGIN_WORKFLOWS)
         );
         assert_eq!(
-            plugins::plugin_id_for_module("ontology"),
-            Some(plugins::CORE_PLUGIN_ONTOLOGY)
-        );
-        assert_eq!(
-            plugins::plugin_id_for_module("connectors"),
-            Some(plugins::CORE_PLUGIN_CONNECTORS)
-        );
-        assert_eq!(
-            plugins::plugin_id_for_module("channels"),
-            Some(plugins::CORE_PLUGIN_CHANNELS)
-        );
-        assert_eq!(
-            plugins::plugin_id_for_module("devstudio"),
-            Some(plugins::CORE_PLUGIN_DEVSTUDIO)
-        );
-        assert_eq!(
-            plugins::plugin_id_for_module("bots"),
-            Some(plugins::CORE_PLUGIN_BOTS)
+            plugins::plugin_id_for_module("calendar"),
+            Some(plugins::CORE_PLUGIN_CALENDAR)
         );
         assert_eq!(plugins::plugin_id_for_module("unknown"), None);
 
@@ -468,74 +428,39 @@ mod tests {
             Some("chat")
         );
         assert_eq!(
-            plugins::module_id_for_plugin(plugins::CORE_PLUGIN_WORKSPACE),
-            Some("workspace")
+            plugins::module_id_for_plugin(plugins::CORE_PLUGIN_BOTS),
+            Some("bots")
         );
         assert_eq!(
-            plugins::module_id_for_plugin(plugins::CORE_PLUGIN_KB),
-            Some("kb")
+            plugins::module_id_for_plugin(plugins::CORE_PLUGIN_WORKSPACE),
+            Some("workspace")
         );
         assert_eq!(
             plugins::module_id_for_plugin(plugins::CORE_PLUGIN_TABLES),
             Some("tables")
         );
         assert_eq!(
-            plugins::module_id_for_plugin(plugins::CORE_PLUGIN_CALENDAR),
-            Some("calendar")
-        );
-        assert_eq!(
             plugins::module_id_for_plugin(plugins::CORE_PLUGIN_MEETINGS),
             Some("meetings")
-        );
-        assert_eq!(
-            plugins::module_id_for_plugin(plugins::CORE_PLUGIN_PROJECTS),
-            Some("projects")
-        );
-        assert_eq!(
-            plugins::module_id_for_plugin(plugins::CORE_PLUGIN_COLLAB),
-            Some("collab")
-        );
-        assert_eq!(
-            plugins::module_id_for_plugin(plugins::CORE_PLUGIN_REFINERY),
-            Some("refinery")
-        );
-        assert_eq!(
-            plugins::module_id_for_plugin(plugins::CORE_PLUGIN_GITKB),
-            Some("gitkb")
         );
         assert_eq!(
             plugins::module_id_for_plugin(plugins::CORE_PLUGIN_WORKFLOWS),
             Some("workflows")
         );
         assert_eq!(
-            plugins::module_id_for_plugin(plugins::CORE_PLUGIN_ONTOLOGY),
-            Some("ontology")
+            plugins::module_id_for_plugin(plugins::CORE_PLUGIN_CALENDAR),
+            Some("calendar")
         );
-        assert_eq!(
-            plugins::module_id_for_plugin(plugins::CORE_PLUGIN_CONNECTORS),
-            Some("connectors")
-        );
-        assert_eq!(
-            plugins::module_id_for_plugin(plugins::CORE_PLUGIN_CHANNELS),
-            Some("channels")
-        );
-        assert_eq!(
-            plugins::module_id_for_plugin(plugins::CORE_PLUGIN_DEVSTUDIO),
-            Some("devstudio")
-        );
-        assert_eq!(
-            plugins::module_id_for_plugin(plugins::CORE_PLUGIN_BOTS),
-            Some("bots")
-        );
+        assert_eq!(plugins::module_id_for_plugin("core.kb"), None);
         assert_eq!(plugins::module_id_for_plugin("ext.custom"), None);
 
         let now = Utc::now();
         let space_id = SpaceId::new();
         let summary = plugins::PluginSummary {
-            id: plugins::CORE_PLUGIN_KB.to_string(),
-            module_id: "kb".to_string(),
-            name: "Knowledge Base".to_string(),
-            description: "Workspace documents and semantic search".to_string(),
+            id: plugins::CORE_PLUGIN_WORKSPACE.to_string(),
+            module_id: "workspace".to_string(),
+            name: "知识工作区".to_string(),
+            description: "统一目录树、Markdown 文档与基础文件".to_string(),
             category: "core".to_string(),
             default_enabled: true,
             org_enabled: true,
@@ -1263,468 +1188,6 @@ mod tests {
     }
 
     #[test]
-    fn projects_dtos_and_double_option_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
-        let now = Utc::now();
-        let org_id = OrgId::new();
-        let space_id = SpaceId::new();
-        let user_id = UserId::new();
-        let project_id = crate::ProjectId::new();
-        let milestone_id = crate::MilestoneId::new();
-        let task_id = crate::TaskId::new();
-
-        let project = projects::ProjectSummary {
-            id: project_id,
-            org_id,
-            space_id,
-            key: "FDB".to_string(),
-            name: "Core Platform".to_string(),
-            description: "Microkernel roadmap".to_string(),
-            status: crate::ProjectStatus::Active,
-            lead_name: Some("Alice".to_string()),
-            color: "#6366f1".to_string(),
-            milestone_count: 1,
-            task_count: 1,
-            done_task_count: 0,
-            created_by: Some(user_id),
-            created_at: now,
-            updated_at: now,
-        };
-        let milestone = projects::MilestoneSummary {
-            id: milestone_id,
-            project_id,
-            org_id,
-            space_id,
-            title: "v0.3 Launch".to_string(),
-            description: "Ship projects workbench".to_string(),
-            status: crate::MilestoneStatus::Open,
-            due_at: Some(now),
-            task_count: 1,
-            done_task_count: 0,
-            position: 0,
-            created_by: Some(user_id),
-            created_at: now,
-            updated_at: now,
-        };
-        let task = projects::TaskSummary {
-            id: task_id,
-            project_id,
-            milestone_id: Some(milestone_id),
-            org_id,
-            space_id,
-            sequence_no: 1,
-            title: "Implement state machine".to_string(),
-            description: "Guard illegal transitions".to_string(),
-            status: crate::TaskStatus::InProgress,
-            priority: crate::TaskPriority::Urgent,
-            assignee_name: Some("Bob".to_string()),
-            due_at: Some(now),
-            labels: vec!["backend".to_string(), "t31".to_string()],
-            linked_uris: vec!["fdb://kb/doc/1".to_string()],
-            position: 10,
-            created_by: Some(user_id),
-            created_at: now,
-            updated_at: now,
-        };
-        let detail = projects::ProjectDetail {
-            project,
-            milestones: vec![milestone],
-            tasks: vec![task.clone()],
-        };
-        let decoded_detail: projects::ProjectDetail =
-            serde_json::from_str(&serde_json::to_string(&detail)?)?;
-        assert_eq!(detail, decoded_detail);
-
-        let batch_req = projects::BatchTransitionTasksRequest {
-            task_ids: vec![task_id],
-            status: crate::TaskStatus::InReview,
-            note: Some("Ready for QA".to_string()),
-        };
-        let decoded_batch_req: projects::BatchTransitionTasksRequest =
-            serde_json::from_str(&serde_json::to_string(&batch_req)?)?;
-        assert_eq!(batch_req, decoded_batch_req);
-
-        let batch_resp = projects::BatchTransitionTasksResponse {
-            updated_count: 1,
-            tasks: vec![task],
-        };
-        let decoded_batch_resp: projects::BatchTransitionTasksResponse =
-            serde_json::from_str(&serde_json::to_string(&batch_resp)?)?;
-        assert_eq!(batch_resp, decoded_batch_resp);
-
-        let transition_req = projects::TransitionTaskRequest {
-            status: crate::TaskStatus::Done,
-            note: None,
-        };
-        let decoded_transition: projects::TransitionTaskRequest =
-            serde_json::from_str(&serde_json::to_string(&transition_req)?)?;
-        assert_eq!(transition_req, decoded_transition);
-
-        // Verify double-option semantics on UpdateMilestoneRequest
-        let ms_omitted: projects::UpdateMilestoneRequest =
-            serde_json::from_value(json!({"title": "Renamed"}))?;
-        assert_eq!(ms_omitted.due_at, None);
-        let ms_cleared: projects::UpdateMilestoneRequest =
-            serde_json::from_value(json!({"due_at": null}))?;
-        assert_eq!(ms_cleared.due_at, Some(None));
-        let ms_set: projects::UpdateMilestoneRequest =
-            serde_json::from_value(json!({"due_at": now}))?;
-        assert_eq!(ms_set.due_at, Some(Some(now)));
-
-        // Verify double-option semantics on UpdateTaskRequest
-        let task_omitted: projects::UpdateTaskRequest =
-            serde_json::from_value(json!({"title": "Renamed"}))?;
-        assert_eq!(task_omitted.milestone_id, None);
-        assert_eq!(task_omitted.assignee_name, None);
-        assert_eq!(task_omitted.due_at, None);
-
-        let task_cleared: projects::UpdateTaskRequest = serde_json::from_value(json!({
-            "milestone_id": null,
-            "assignee_name": null,
-            "due_at": null
-        }))?;
-        assert_eq!(task_cleared.milestone_id, Some(None));
-        assert_eq!(task_cleared.assignee_name, Some(None));
-        assert_eq!(task_cleared.due_at, Some(None));
-
-        let task_set: projects::UpdateTaskRequest = serde_json::from_value(json!({
-            "milestone_id": milestone_id,
-            "assignee_name": "Carol",
-            "due_at": now
-        }))?;
-        assert_eq!(task_set.milestone_id, Some(Some(milestone_id)));
-        assert_eq!(task_set.assignee_name, Some(Some("Carol".to_string())));
-        assert_eq!(task_set.due_at, Some(Some(now)));
-
-        Ok(())
-    }
-
-    #[test]
-    fn collab_and_refinery_dtos_and_events_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
-        let now = Utc::now();
-        let org_id = OrgId::new();
-        let space_id = SpaceId::new();
-        let user_id = UserId::new();
-        let thread_id = crate::CollabThreadId::new();
-        let comment_id = crate::CollabCommentId::new();
-
-        let anchor = collab::CollabAnchor {
-            quote: Some("Zero-drift contract".to_string()),
-            section_path: Some("Architecture > L0".to_string()),
-            page_no: Some(2),
-            start_offset: Some(120),
-            end_offset: Some(139),
-            bbox_json: Some(json!({"x": 0.1, "y": 0.2, "w": 0.5, "h": 0.05})),
-        };
-        let comment = collab::CollabCommentView {
-            id: comment_id,
-            thread_id,
-            org_id,
-            space_id,
-            author_user_id: user_id,
-            author_name: "Alice".to_string(),
-            body: "Looks great @bob".to_string(),
-            mentions: vec!["bob".to_string()],
-            created_at: now,
-            updated_at: now,
-        };
-        let thread = collab::CollabThreadSummary {
-            id: thread_id,
-            org_id,
-            space_id,
-            target_uri: "fdb://kb/doc/42".to_string(),
-            status: crate::CollabThreadStatus::Open,
-            anchor: anchor.clone(),
-            created_by: user_id,
-            created_by_name: "Alice".to_string(),
-            resolved_by: None,
-            resolved_at: None,
-            comment_count: 1,
-            comments: vec![comment],
-            created_at: now,
-            updated_at: now,
-        };
-        let decoded_thread: collab::CollabThreadSummary =
-            serde_json::from_str(&serde_json::to_string(&thread)?)?;
-        assert_eq!(thread, decoded_thread);
-
-        let create_thread = collab::CreateCollabThreadRequest {
-            space_id,
-            target_uri: "fdb://kb/doc/42".to_string(),
-            anchor: Some(anchor),
-            body: "Initial note".to_string(),
-        };
-        let decoded_create_thread: collab::CreateCollabThreadRequest =
-            serde_json::from_str(&serde_json::to_string(&create_thread)?)?;
-        assert_eq!(create_thread, decoded_create_thread);
-
-        let create_comment = collab::CreateCollabCommentRequest {
-            body: "Follow-up".to_string(),
-        };
-        let decoded_create_comment: collab::CreateCollabCommentRequest =
-            serde_json::from_str(&serde_json::to_string(&create_comment)?)?;
-        assert_eq!(create_comment, decoded_create_comment);
-
-        let status_req = collab::UpdateCollabThreadStatusRequest {
-            status: crate::CollabThreadStatus::Resolved,
-        };
-        let decoded_status_req: collab::UpdateCollabThreadStatusRequest =
-            serde_json::from_str(&serde_json::to_string(&status_req)?)?;
-        assert_eq!(status_req, decoded_status_req);
-
-        let heartbeat = collab::CollabPresenceHeartbeatRequest {
-            space_id,
-            target_uri: "fdb://kb/doc/42".to_string(),
-            cursor_label: Some("Section 2".to_string()),
-        };
-        let decoded_heartbeat: collab::CollabPresenceHeartbeatRequest =
-            serde_json::from_str(&serde_json::to_string(&heartbeat)?)?;
-        assert_eq!(heartbeat, decoded_heartbeat);
-
-        let member = collab::CollabPresenceMember {
-            user_id,
-            display_name: "Alice".to_string(),
-            target_uri: "fdb://kb/doc/42".to_string(),
-            cursor_label: Some("Section 2".to_string()),
-            last_seen_at: now,
-        };
-        let decoded_member: collab::CollabPresenceMember =
-            serde_json::from_str(&serde_json::to_string(&member)?)?;
-        assert_eq!(member, decoded_member);
-
-        let collab_ev = events::SequencedEvent {
-            rev: 99,
-            event: events::SystemEvent::CollabActivity {
-                org_id,
-                space_id,
-                target_uri: "fdb://kb/doc/42".to_string(),
-                thread_id,
-                action: "comment_created".to_string(),
-                actor_name: "Alice".to_string(),
-                mentions: vec!["bob".to_string()],
-                attention_dot: events::AttentionDot::Unread,
-            },
-        };
-        let collab_ev_val = serde_json::to_value(&collab_ev)?;
-        assert_eq!(collab_ev_val.get("type"), Some(&json!("collab_activity")));
-        assert_eq!(collab_ev_val.get("action"), Some(&json!("comment_created")));
-        let decoded_collab_ev: events::SequencedEvent = serde_json::from_value(collab_ev_val)?;
-        assert_eq!(collab_ev, decoded_collab_ev);
-
-        let refinery_doc_id = crate::RefineryDocumentId::new();
-        let chunk_id = crate::RefineryChunkId::new();
-        let doc = refinery::RefineryDocumentSummary {
-            id: refinery_doc_id,
-            org_id,
-            space_id,
-            source_uri: "fdb://kb/doc/42".to_string(),
-            title: "Design Spec".to_string(),
-            filename: "spec.md".to_string(),
-            mime_type: "text/markdown".to_string(),
-            size_bytes: 2048,
-            content_sha256: "a".repeat(64),
-            parser_kind: crate::RefineryParserKind::Builtin,
-            status: crate::RefineryJobStatus::Ready,
-            job_id: Some(uuid::Uuid::new_v4()),
-            chunk_count: 1,
-            page_count: 3,
-            error_message: None,
-            created_by: Some(user_id),
-            created_at: now,
-            updated_at: now,
-        };
-        let chunk = refinery::RefineryChunkView {
-            id: chunk_id,
-            refinery_doc_id,
-            org_id,
-            space_id,
-            source_uri: "fdb://kb/doc/42".to_string(),
-            chunk_index: 0,
-            heading_path: vec!["Intro".to_string(), "Scope".to_string()],
-            page_no: 1,
-            start_offset: 0,
-            end_offset: 180,
-            bbox: Some(refinery::ChunkBbox {
-                page: 1,
-                x: 0.05,
-                y: 0.1,
-                w: 0.9,
-                h: 0.25,
-            }),
-            content: "Refined text chunk".to_string(),
-            token_estimate: 42,
-            created_at: now,
-        };
-        let detail = refinery::RefineryDocumentDetail {
-            document: doc,
-            chunks: vec![chunk.clone()],
-        };
-        let decoded_detail: refinery::RefineryDocumentDetail =
-            serde_json::from_str(&serde_json::to_string(&detail)?)?;
-        assert_eq!(detail, decoded_detail);
-
-        let submit_req = refinery::SubmitRefineryTextRequest {
-            space_id,
-            source_uri: "fdb://kb/doc/42".to_string(),
-            title: "Design Spec".to_string(),
-            filename: Some("spec.md".to_string()),
-            mime_type: Some("text/markdown".to_string()),
-            content: "# Intro\nRefined text chunk".to_string(),
-            parser_kind: Some(crate::RefineryParserKind::Builtin),
-        };
-        let decoded_submit: refinery::SubmitRefineryTextRequest =
-            serde_json::from_str(&serde_json::to_string(&submit_req)?)?;
-        assert_eq!(submit_req, decoded_submit);
-
-        let hit = refinery::RefinerySearchHit {
-            chunk,
-            document_title: "Design Spec".to_string(),
-            snippet: "<b>Refined</b> text chunk".to_string(),
-            rank: 0.92,
-        };
-        let decoded_hit: refinery::RefinerySearchHit =
-            serde_json::from_str(&serde_json::to_string(&hit)?)?;
-        assert_eq!(hit, decoded_hit);
-
-        Ok(())
-    }
-
-    #[test]
-    fn gitkb_dtos_roundtrip_and_never_expose_secret() -> Result<(), Box<dyn std::error::Error>> {
-        let now = Utc::now();
-        let org_id = OrgId::new();
-        let space_id = SpaceId::new();
-        let user_id = UserId::new();
-        let repo_id = crate::GitKbRepoId::new();
-        let run_id = crate::GitKbSyncRunId::new();
-        let approval_id = ApprovalId::new();
-        let doc_id = crate::DocumentId::new();
-        let scheme = "https";
-        let remote_url = format!("{scheme}://git.local/org/kb.git");
-
-        let config = gitkb::GitKbRepoConfigSummary {
-            id: repo_id,
-            org_id,
-            space_id,
-            remote_url: remote_url.clone(),
-            branch: "main".to_string(),
-            path_prefix: "docs".to_string(),
-            auth_kind: crate::GitKbAuthKind::Pat,
-            has_credential: true,
-            credential_fingerprint: Some("sha256:abcd1234".to_string()),
-            allow_ssh: false,
-            require_push_approval: true,
-            auto_rag_sync: true,
-            last_synced_commit: Some("0123456789abcdef".to_string()),
-            last_sync_status: crate::GitKbSyncStatus::Succeeded,
-            last_sync_error: None,
-            last_synced_at: Some(now),
-            created_at: now,
-            updated_at: now,
-        };
-        let config_val = serde_json::to_value(&config)?;
-        assert_eq!(config_val.get("has_credential"), Some(&json!(true)));
-        assert!(config_val.get("credential_secret").is_none());
-        assert!(config_val.get("secret").is_none());
-        assert!(config_val.get("pat").is_none());
-        assert!(config_val.get("ssh_key").is_none());
-        let decoded_config: gitkb::GitKbRepoConfigSummary = serde_json::from_value(config_val)?;
-        assert_eq!(config, decoded_config);
-
-        let upsert_req = gitkb::UpsertGitKbRepoRequest {
-            space_id,
-            remote_url: remote_url.clone(),
-            branch: Some("main".to_string()),
-            path_prefix: Some("docs".to_string()),
-            auth_kind: Some(crate::GitKbAuthKind::Pat),
-            credential_secret: Some("ghp_example_secret".to_string()),
-            clear_credential: Some(false),
-            allow_ssh: Some(false),
-            require_push_approval: Some(true),
-            auto_rag_sync: Some(true),
-        };
-        let decoded_upsert: gitkb::UpsertGitKbRepoRequest =
-            serde_json::from_str(&serde_json::to_string(&upsert_req)?)?;
-        assert_eq!(upsert_req, decoded_upsert);
-
-        let run = gitkb::GitKbSyncRunSummary {
-            id: run_id,
-            repo_id,
-            space_id,
-            direction: crate::GitKbSyncDirection::Push,
-            status: crate::GitKbSyncStatus::PendingApproval,
-            commit_before: Some("0123456789abcdef".to_string()),
-            commit_after: None,
-            files_added: 1,
-            files_updated: 2,
-            files_deleted: 0,
-            conflict_paths: vec![],
-            message: Some("Awaiting HITL push approval".to_string()),
-            approval_id: Some(approval_id),
-            triggered_by: Some(user_id),
-            created_at: now,
-            finished_at: None,
-        };
-        let sync_result = gitkb::GitKbSyncResult {
-            run,
-            config,
-            approval_id: Some(approval_id),
-            requires_approval: true,
-            conflict_detected: false,
-        };
-        let decoded_result: gitkb::GitKbSyncResult =
-            serde_json::from_str(&serde_json::to_string(&sync_result)?)?;
-        assert_eq!(sync_result, decoded_result);
-
-        let pull_req = gitkb::GitKbPullRequest {
-            space_id,
-            dry_run: Some(true),
-        };
-        let decoded_pull: gitkb::GitKbPullRequest =
-            serde_json::from_str(&serde_json::to_string(&pull_req)?)?;
-        assert_eq!(pull_req, decoded_pull);
-
-        let push_req = gitkb::GitKbPushRequest {
-            space_id,
-            commit_message: Some("sync: update docs".to_string()),
-            dry_run: Some(false),
-        };
-        let decoded_push: gitkb::GitKbPushRequest =
-            serde_json::from_str(&serde_json::to_string(&push_req)?)?;
-        assert_eq!(push_req, decoded_push);
-
-        let check_req = gitkb::GitKbRemoteCheckRequest { space_id };
-        let decoded_check_req: gitkb::GitKbRemoteCheckRequest =
-            serde_json::from_str(&serde_json::to_string(&check_req)?)?;
-        assert_eq!(check_req, decoded_check_req);
-
-        let check_resp = gitkb::GitKbRemoteCheckResponse {
-            ok: true,
-            remote_url,
-            branch: "main".to_string(),
-            remote_head: Some("fedcba9876543210".to_string()),
-            last_synced_commit: Some("0123456789abcdef".to_string()),
-            diverged: true,
-            message: "Remote has newer commits".to_string(),
-        };
-        let decoded_check_resp: gitkb::GitKbRemoteCheckResponse =
-            serde_json::from_str(&serde_json::to_string(&check_resp)?)?;
-        assert_eq!(check_resp, decoded_check_resp);
-
-        let snapshot = gitkb::GitKbFileSnapshot {
-            rel_path: "docs/architecture.md".to_string(),
-            title: "Architecture".to_string(),
-            content_md: "# Architecture\nL0..L4".to_string(),
-            kb_doc_id: Some(doc_id),
-            content_sha256: "c".repeat(64),
-        };
-        let decoded_snapshot: gitkb::GitKbFileSnapshot =
-            serde_json::from_str(&serde_json::to_string(&snapshot)?)?;
-        assert_eq!(snapshot, decoded_snapshot);
-
-        Ok(())
-    }
-
-    #[test]
     fn workflows_dtos_roundtrip_and_never_expose_webhook_secret()
     -> Result<(), Box<dyn std::error::Error>> {
         let now = Utc::now();
@@ -1852,476 +1315,12 @@ mod tests {
     }
 
     #[test]
-    fn ontology_dtos_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
+    fn fitout_dtos_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
         let now = Utc::now();
         let org_id = OrgId::new();
         let space_id = SpaceId::new();
-        let user_id = UserId::new();
-        let obj_type_id = crate::OntologyObjectTypeId::new();
-        let target_type_id = crate::OntologyObjectTypeId::new();
-        let link_type_id = crate::OntologyLinkTypeId::new();
-        let action_type_id = crate::OntologyActionTypeId::new();
-        let obj_id = crate::OntologyObjectId::new();
-        let target_obj_id = crate::OntologyObjectId::new();
-        let link_id = crate::OntologyLinkId::new();
-        let action_run_id = crate::OntologyActionRunId::new();
-        let approval_id = ApprovalId::new();
-
-        let prop = ontology::OntologyPropertySpec {
-            key: "ssn".to_string(),
-            name: "SSN".to_string(),
-            prop_type: "string".to_string(),
-            required: true,
-            psp: Some(ontology::OntologyPspRule {
-                allowed_roles: vec!["owner".to_string(), "admin".to_string()],
-                mask_kind: crate::OntologyPspMaskKind::Partial,
-                mask_replacement: Some("***-**-****".to_string()),
-            }),
-        };
-        let osp = ontology::OntologyOspRule {
-            allowed_roles: vec![
-                "owner".to_string(),
-                "admin".to_string(),
-                "member".to_string(),
-            ],
-            restrict_to_owner_for_roles: vec!["member".to_string()],
-            owner_field: Some("owner_user_id".to_string()),
-        };
-        let obj_type = ontology::OntologyObjectTypeSummary {
-            id: obj_type_id,
-            org_id,
-            space_id,
-            api_name: "customer".to_string(),
-            display_name: "Customer".to_string(),
-            description: "Customer account entity".to_string(),
-            primary_key_field: "customer_code".to_string(),
-            properties: vec![prop.clone()],
-            osp_policy: osp.clone(),
-            created_at: now,
-            updated_at: now,
-        };
-        let decoded_obj_type: ontology::OntologyObjectTypeSummary =
-            serde_json::from_str(&serde_json::to_string(&obj_type)?)?;
-        assert_eq!(obj_type, decoded_obj_type);
-
-        let create_type = ontology::CreateOntologyObjectTypeRequest {
-            space_id,
-            api_name: "customer".to_string(),
-            display_name: "Customer".to_string(),
-            description: Some("Customer account entity".to_string()),
-            primary_key_field: Some("customer_code".to_string()),
-            properties: vec![prop.clone()],
-            osp_policy: Some(osp.clone()),
-        };
-        let decoded_create_type: ontology::CreateOntologyObjectTypeRequest =
-            serde_json::from_str(&serde_json::to_string(&create_type)?)?;
-        assert_eq!(create_type, decoded_create_type);
-
-        let update_type = ontology::UpdateOntologyObjectTypeRequest {
-            display_name: Some("Enterprise Customer".to_string()),
-            description: None,
-            properties: Some(vec![prop]),
-            osp_policy: Some(osp),
-        };
-        let decoded_update_type: ontology::UpdateOntologyObjectTypeRequest =
-            serde_json::from_str(&serde_json::to_string(&update_type)?)?;
-        assert_eq!(update_type, decoded_update_type);
-
-        let link_type = ontology::OntologyLinkTypeSummary {
-            id: link_type_id,
-            org_id,
-            space_id,
-            api_name: "owns_order".to_string(),
-            display_name: "Owns Order".to_string(),
-            source_type_id: obj_type_id,
-            target_type_id,
-            cardinality: "one_to_many".to_string(),
-            created_at: now,
-        };
-        let decoded_link_type: ontology::OntologyLinkTypeSummary =
-            serde_json::from_str(&serde_json::to_string(&link_type)?)?;
-        assert_eq!(link_type, decoded_link_type);
-
-        let create_link_type = ontology::CreateOntologyLinkTypeRequest {
-            space_id,
-            api_name: "owns_order".to_string(),
-            display_name: "Owns Order".to_string(),
-            source_type_id: obj_type_id,
-            target_type_id,
-            cardinality: Some("one_to_many".to_string()),
-        };
-        let decoded_create_link_type: ontology::CreateOntologyLinkTypeRequest =
-            serde_json::from_str(&serde_json::to_string(&create_link_type)?)?;
-        assert_eq!(create_link_type, decoded_create_link_type);
-
-        let action_type = ontology::OntologyActionTypeSummary {
-            id: action_type_id,
-            org_id,
-            space_id,
-            api_name: "freeze_account".to_string(),
-            display_name: "Freeze Account".to_string(),
-            description: "Freeze high-risk customer account".to_string(),
-            target_type_id: obj_type_id,
-            requires_approval: true,
-            risk_level: ApprovalRiskLevel::High,
-            allowed_roles: vec!["owner".to_string(), "admin".to_string()],
-            allowed_patch_fields: vec!["status".to_string()],
-            created_at: now,
-        };
-        let decoded_action_type: ontology::OntologyActionTypeSummary =
-            serde_json::from_str(&serde_json::to_string(&action_type)?)?;
-        assert_eq!(action_type, decoded_action_type);
-
-        let create_action_type = ontology::CreateOntologyActionTypeRequest {
-            space_id,
-            api_name: "freeze_account".to_string(),
-            display_name: "Freeze Account".to_string(),
-            description: Some("Freeze high-risk customer account".to_string()),
-            target_type_id: obj_type_id,
-            requires_approval: Some(true),
-            risk_level: Some(ApprovalRiskLevel::High),
-            allowed_roles: Some(vec!["owner".to_string()]),
-            allowed_patch_fields: Some(vec!["status".to_string()]),
-        };
-        let decoded_create_action_type: ontology::CreateOntologyActionTypeRequest =
-            serde_json::from_str(&serde_json::to_string(&create_action_type)?)?;
-        assert_eq!(create_action_type, decoded_create_action_type);
-
-        let obj = ontology::OntologyObjectSummary {
-            id: obj_id,
-            org_id,
-            space_id,
-            object_type_id: obj_type_id,
-            object_type_api_name: "customer".to_string(),
-            external_key: "CUST-001".to_string(),
-            title: "Acme Corp".to_string(),
-            owner_user_id: Some(user_id),
-            properties: json!({"ssn": "***-**-6789", "tier": "enterprise"}),
-            masked_fields: vec!["ssn".to_string()],
-            hidden_fields: vec![],
-            created_at: now,
-            updated_at: now,
-        };
-        let query_resp = ontology::QueryOntologyObjectsResponse {
-            objects: vec![obj],
-            total: 1,
-            policy_applied: true,
-        };
-        let decoded_query_resp: ontology::QueryOntologyObjectsResponse =
-            serde_json::from_str(&serde_json::to_string(&query_resp)?)?;
-        assert_eq!(query_resp, decoded_query_resp);
-
-        let create_obj = ontology::CreateOntologyObjectRequest {
-            space_id,
-            object_type_id: obj_type_id,
-            external_key: Some("CUST-001".to_string()),
-            title: "Acme Corp".to_string(),
-            owner_user_id: Some(user_id),
-            properties: json!({"tier": "enterprise"}),
-        };
-        let decoded_create_obj: ontology::CreateOntologyObjectRequest =
-            serde_json::from_str(&serde_json::to_string(&create_obj)?)?;
-        assert_eq!(create_obj, decoded_create_obj);
-
-        let update_obj = ontology::UpdateOntologyObjectRequest {
-            title: Some("Acme Global".to_string()),
-            owner_user_id: None,
-            properties: Some(json!({"tier": "strategic"})),
-        };
-        let decoded_update_obj: ontology::UpdateOntologyObjectRequest =
-            serde_json::from_str(&serde_json::to_string(&update_obj)?)?;
-        assert_eq!(update_obj, decoded_update_obj);
-
-        let query_req = ontology::QueryOntologyObjectsRequest {
-            space_id,
-            object_type_id: Some(obj_type_id),
-            object_type_api_name: Some("customer".to_string()),
-            q: Some("Acme".to_string()),
-            limit: Some(25),
-        };
-        let decoded_query_req: ontology::QueryOntologyObjectsRequest =
-            serde_json::from_str(&serde_json::to_string(&query_req)?)?;
-        assert_eq!(query_req, decoded_query_req);
-
-        let link = ontology::OntologyLinkSummary {
-            id: link_id,
-            org_id,
-            space_id,
-            link_type_id,
-            source_object_id: obj_id,
-            target_object_id: target_obj_id,
-            metadata_json: json!({"since": "2026-01-01"}),
-            created_at: now,
-        };
-        let decoded_link: ontology::OntologyLinkSummary =
-            serde_json::from_str(&serde_json::to_string(&link)?)?;
-        assert_eq!(link, decoded_link);
-
-        let create_link = ontology::CreateOntologyLinkRequest {
-            space_id,
-            link_type_id,
-            source_object_id: obj_id,
-            target_object_id: target_obj_id,
-            metadata_json: Some(json!({"weight": 1})),
-        };
-        let decoded_create_link: ontology::CreateOntologyLinkRequest =
-            serde_json::from_str(&serde_json::to_string(&create_link)?)?;
-        assert_eq!(create_link, decoded_create_link);
-
-        let exec_req = ontology::ExecuteOntologyActionRequest {
-            target_object_id: obj_id,
-            params_json: json!({"status": "frozen"}),
-            note: Some("Risk alert triggered".to_string()),
-        };
-        let decoded_exec: ontology::ExecuteOntologyActionRequest =
-            serde_json::from_str(&serde_json::to_string(&exec_req)?)?;
-        assert_eq!(exec_req, decoded_exec);
-
-        let action_run = ontology::OntologyActionRunSummary {
-            id: action_run_id,
-            org_id,
-            space_id,
-            action_type_id,
-            target_object_id: obj_id,
-            status: crate::OntologyActionStatus::PendingApproval,
-            params_json: json!({"status": "frozen"}),
-            result_json: json!({}),
-            approval_id: Some(approval_id),
-            requested_by: user_id,
-            error_message: None,
-            created_at: now,
-            executed_at: None,
-        };
-        let decoded_action_run: ontology::OntologyActionRunSummary =
-            serde_json::from_str(&serde_json::to_string(&action_run)?)?;
-        assert_eq!(action_run, decoded_action_run);
-
-        Ok(())
-    }
-
-    #[test]
-    fn connectors_channels_devstudio_and_fitout_dtos_roundtrip()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let now = Utc::now();
-        let org_id = OrgId::new();
-        let space_id = SpaceId::new();
-        let user_id = UserId::new();
-        let conv_id = ConversationId::new();
-        let approval_id = ApprovalId::new();
-        let connector_id = crate::ConnectorId::new();
-        let sync_run_id = crate::ConnectorSyncRunId::new();
-        let binding_id = crate::ChannelBindingId::new();
-        let card_id = crate::ChannelCardId::new();
-        let probe_id = crate::DevStudioProbeId::new();
         let install_id = crate::FitoutInstallId::new();
         let revision_id = crate::OverlayRevisionId::new();
-
-        let connector = connectors::ConnectorSummary {
-            id: connector_id,
-            org_id,
-            space_id,
-            name: "Linear Sync".to_string(),
-            connector_kind: "linear".to_string(),
-            plugin_id: plugins::CORE_PLUGIN_CONNECTORS.to_string(),
-            status: crate::ConnectorStatus::Active,
-            rate_limit_rpm: 60,
-            require_writeback_approval: true,
-            cursor_json: json!({"offset": 42}),
-            last_sync_status: Some(crate::ConnectorSyncStatus::Succeeded),
-            last_synced_at: Some(now),
-            created_at: now,
-            updated_at: now,
-        };
-        let conn_val = serde_json::to_value(&connector)?;
-        assert!(conn_val.get("secret").is_none());
-        let decoded_conn: connectors::ConnectorSummary = serde_json::from_value(conn_val)?;
-        assert_eq!(connector, decoded_conn);
-
-        let create_conn = connectors::CreateConnectorRequest {
-            space_id,
-            name: "Linear Sync".to_string(),
-            connector_kind: "linear".to_string(),
-            plugin_id: plugins::CORE_PLUGIN_CONNECTORS.to_string(),
-            rate_limit_rpm: Some(60),
-            require_writeback_approval: Some(true),
-            config_json: Some(json!({"team": "ENG"})),
-        };
-        assert_eq!(
-            create_conn,
-            serde_json::from_str(&serde_json::to_string(&create_conn)?)?
-        );
-
-        let update_conn = connectors::UpdateConnectorRequest {
-            name: Some("Linear v2".to_string()),
-            status: Some(crate::ConnectorStatus::Paused),
-            rate_limit_rpm: Some(30),
-            require_writeback_approval: Some(false),
-            cursor_json: Some(json!({"offset": 100})),
-        };
-        assert_eq!(
-            update_conn,
-            serde_json::from_str(&serde_json::to_string(&update_conn)?)?
-        );
-
-        let inbound_req = connectors::ConnectorInboundSyncRequest {
-            idempotency_key: "in-001".to_string(),
-            origin_echo: Some("echo-token-1".to_string()),
-            next_cursor_json: Some(json!({"offset": 50})),
-            records_json: vec![json!({"id": "EXT-1"})],
-        };
-        assert_eq!(
-            inbound_req,
-            serde_json::from_str(&serde_json::to_string(&inbound_req)?)?
-        );
-
-        let writeback_req = connectors::ConnectorWritebackRequest {
-            idempotency_key: "wb-001".to_string(),
-            target_external_id: "EXT-1".to_string(),
-            payload_json: json!({"state": "done"}),
-            note: Some("Synced from FDBase".to_string()),
-        };
-        assert_eq!(
-            writeback_req,
-            serde_json::from_str(&serde_json::to_string(&writeback_req)?)?
-        );
-
-        let sync_run = connectors::ConnectorSyncRunSummary {
-            id: sync_run_id,
-            connector_id,
-            space_id,
-            direction: crate::ConnectorDirection::Outbound,
-            status: crate::ConnectorSyncStatus::PendingApproval,
-            idempotency_key: "wb-001".to_string(),
-            origin_echo: None,
-            records_processed: 1,
-            cursor_after_json: json!({"offset": 50}),
-            approval_id: Some(approval_id),
-            message: Some("Awaiting writeback approval".to_string()),
-            created_at: now,
-        };
-        let sync_result = connectors::ConnectorSyncResult {
-            run: sync_run,
-            connector,
-            antiloop_blocked: false,
-            rate_limited: false,
-            requires_approval: true,
-            approval_id: Some(approval_id),
-            outbound_echo_token: Some("echo-out-1".to_string()),
-        };
-        assert_eq!(
-            sync_result,
-            serde_json::from_str(&serde_json::to_string(&sync_result)?)?
-        );
-
-        let binding = channels::ChannelBindingSummary {
-            id: binding_id,
-            org_id,
-            space_id,
-            provider_kind: crate::ChannelProviderKind::Feishu,
-            display_name: "Ops Alerts".to_string(),
-            external_chat_id: "oc_12345".to_string(),
-            conversation_id: Some(conv_id),
-            enabled: true,
-            has_signing_secret: true,
-            created_at: now,
-            updated_at: now,
-        };
-        let binding_val = serde_json::to_value(&binding)?;
-        assert_eq!(binding_val.get("has_signing_secret"), Some(&json!(true)));
-        assert!(binding_val.get("signing_secret").is_none());
-        let decoded_binding: channels::ChannelBindingSummary = serde_json::from_value(binding_val)?;
-        assert_eq!(binding, decoded_binding);
-
-        let create_binding = channels::CreateChannelBindingRequest {
-            space_id,
-            provider_kind: crate::ChannelProviderKind::Wecom,
-            display_name: "Approval Group".to_string(),
-            external_chat_id: "wr_999".to_string(),
-            conversation_id: None,
-            signing_secret: Some("chsec_123".to_string()),
-        };
-        assert_eq!(
-            create_binding,
-            serde_json::from_str(&serde_json::to_string(&create_binding)?)?
-        );
-
-        let card = channels::ChannelImCardSummary {
-            id: card_id,
-            binding_id,
-            space_id,
-            approval_id,
-            callback_token: "cb_tok_abc".to_string(),
-            title: "Approve Writeback".to_string(),
-            summary: "Confirm external sync".to_string(),
-            status: crate::ChannelCardStatus::Sent,
-            expires_at: now,
-            created_at: now,
-            resolved_at: None,
-        };
-        let send_card = channels::SendChannelImCardRequest {
-            binding_id,
-            approval_id,
-            title: "Approve Writeback".to_string(),
-            summary: "Confirm external sync".to_string(),
-            ttl_secs: Some(900),
-        };
-        assert_eq!(
-            send_card,
-            serde_json::from_str(&serde_json::to_string(&send_card)?)?
-        );
-
-        let cb_req = channels::ChannelImCardCallbackRequest {
-            callback_token: "cb_tok_abc".to_string(),
-            decision: ApprovalDecision::Approve,
-            timestamp: 1_767_000_000,
-            nonce: "nonce-1".to_string(),
-            signature: "sig-hex".to_string(),
-            actor_external_id: "ou_reviewer".to_string(),
-            note: Some("LGTM".to_string()),
-        };
-        assert_eq!(
-            cb_req,
-            serde_json::from_str(&serde_json::to_string(&cb_req)?)?
-        );
-
-        let cb_resp = channels::ChannelImCardCallbackResponse {
-            card,
-            approval_id,
-            decision: ApprovalDecision::Approve,
-            verified: true,
-        };
-        assert_eq!(
-            cb_resp,
-            serde_json::from_str(&serde_json::to_string(&cb_resp)?)?
-        );
-
-        let probe = devstudio::DevStudioProbeSummary {
-            id: probe_id,
-            org_id,
-            space_id,
-            probe_kind: "webhook_hmac".to_string(),
-            ok: true,
-            summary: "Signature verified".to_string(),
-            diagnostics: vec!["hmac-sha256 match".to_string()],
-            created_by: Some(user_id),
-            created_at: now,
-        };
-        let probe_val = serde_json::to_value(&probe)?;
-        assert!(probe_val.get("test_secret").is_none());
-        let decoded_probe: devstudio::DevStudioProbeSummary = serde_json::from_value(probe_val)?;
-        assert_eq!(probe, decoded_probe);
-
-        let run_probe = devstudio::RunDevStudioProbeRequest {
-            space_id,
-            probe_kind: "webhook_hmac".to_string(),
-            payload_json: json!({"event": "ping"}),
-            signature_header: Some("sha256=deadbeef".to_string()),
-            test_secret: Some("probe_secret".to_string()),
-        };
-        assert_eq!(
-            run_probe,
-            serde_json::from_str(&serde_json::to_string(&run_probe)?)?
-        );
 
         let mut theme_tokens = std::collections::BTreeMap::new();
         theme_tokens.insert("accent".to_string(), "#0ea5e9".to_string());
@@ -2406,7 +1405,7 @@ mod tests {
                 android: "0.1.0".to_string(),
             },
             space_id: Some(space_id),
-            enabled_plugins: vec!["core.chat".to_string(), "core.kb".to_string()],
+            enabled_plugins: vec!["core.chat".to_string(), "core.workspace".to_string()],
             features: vec!["events.sse.since_rev".to_string()],
             client_compatible: true,
             update_required: false,

@@ -277,12 +277,12 @@ export function WorkspaceView(): JSX.Element {
   };
 
   const tablesEnabled = computed<boolean>(() => isPluginEnabled("core.tables"));
-  const kbEnabled = computed<boolean>(() => isPluginEnabled("core.kb"));
+  const workspaceEnabled = computed<boolean>(() => isPluginEnabled("core.workspace"));
 
   const disabledPlugins = computed<ReadonlySet<string>>(() => {
     const set = new Set<string>();
     if (!tablesEnabled()) set.add("core.tables");
-    if (!kbEnabled()) set.add("core.kb");
+    if (!workspaceEnabled()) set.add("core.workspace");
     for (const p of spacePlugins()) {
       if (!p.enabled) set.add(p.id);
     }
@@ -760,7 +760,7 @@ export function WorkspaceView(): JSX.Element {
         space_id: spaceId,
         parent_id: parentNodeId,
         position: Date.now(),
-        provider_plugin: "core.kb",
+        provider_plugin: "core.workspace",
         node_kind: "page",
         target_uri: `fdb://${spaceId}/page/${created.id}`,
         title_cache: created.title,
@@ -773,7 +773,7 @@ export function WorkspaceView(): JSX.Element {
         try {
           registered = await apiClient.createWorkspaceNode(spaceId, {
             parent_id: parentNodeId,
-            provider_plugin: "core.kb",
+            provider_plugin: "core.workspace",
             node_kind: "page",
             target_uri: fallbackNode.target_uri,
             title_cache: created.title,
@@ -880,7 +880,7 @@ export function WorkspaceView(): JSX.Element {
       space_id: spaceId,
       parent_id: parentNodeId,
       position: Date.now(),
-      provider_plugin: "core.kb",
+      provider_plugin: "core.workspace",
       node_kind: "file",
       target_uri: `fdb://${spaceId}/file/${uploaded.id}`,
       title_cache: uploaded.title,
@@ -893,7 +893,7 @@ export function WorkspaceView(): JSX.Element {
       try {
         registered = await apiClient.createWorkspaceNode(spaceId, {
           parent_id: parentNodeId,
-          provider_plugin: "core.kb",
+          provider_plugin: "core.workspace",
           node_kind: "file",
           target_uri: fallbackNode.target_uri,
           title_cache: uploaded.title,
@@ -1034,7 +1034,7 @@ export function WorkspaceView(): JSX.Element {
             space_id: spaceId,
             parent_id: parentNodeId,
             position: node.position + 1,
-            provider_plugin: "core.kb",
+            provider_plugin: "core.workspace",
             node_kind: "page",
             target_uri: `fdb://${spaceId}/page/${created.id}`,
             title_cache: created.title,
@@ -1050,7 +1050,7 @@ export function WorkspaceView(): JSX.Element {
               duplicated = await apiClient.createWorkspaceNode(spaceId, {
                 parent_id: parentNodeId,
                 position: node.position + 1,
-                provider_plugin: "core.kb",
+                provider_plugin: "core.workspace",
                 node_kind: "page",
                 target_uri: localCopy.target_uri,
                 title_cache: created.title,
@@ -1454,8 +1454,8 @@ export function WorkspaceView(): JSX.Element {
       node.target_uri ||
       `fdb://${node.space_id}/${node.node_kind}/${extractTargetIdFromNode(node)}`;
     const prompt = isEn()
-      ? `Run the end-to-end FDBase knowledge pipeline on "${title}" (${node.node_kind}, ${uri}): 1) Extract structured facts via Refinery, 2) Propose structured rows for a multidimensional table (require HITL approval before writing), 3) Draft a concise summary page linked back to ${uri}, and 4) Prepare a Home Bento summary card for pinning.`
-      : `请针对「${title}」（类型：${node.node_kind}，URI：${uri}）执行端到端知识流管道：1）通过 Refinery 提炼关键结构化信息；2）整理为多维表记录草案并在写入前发起 HITL 审批；3）生成关联回 ${uri} 的汇总文档页；4）输出可固定到首页 Bento 画布的摘要卡片。`;
+      ? `Run the end-to-end FDBase knowledge pipeline on "${title}" (${node.node_kind}, ${uri}): 1) Extract key structured facts, 2) Propose structured rows for a multidimensional table (require HITL approval before writing), 3) Draft a concise summary page linked back to ${uri}, and 4) Prepare a Home Bento summary card for pinning.`
+      : `请针对「${title}」（类型：${node.node_kind}，URI：${uri}）执行端到端知识流管道：1）提炼关键结构化信息；2）整理为多维表记录草案并在写入前发起 HITL 审批；3）生成关联回 ${uri} 的汇总文档页；4）输出可固定到首页 Bento 画布的摘要卡片。`;
     pushToast({
       title: isEn() ? `Dispatched AI pipeline for "${title}"` : `已派发「${title}」AI 知识流管道`,
       severity: "success",
@@ -1633,7 +1633,6 @@ export function WorkspaceView(): JSX.Element {
     spacePlugins().filter(
       (p) =>
         p.enabled &&
-        p.id !== "core.kb" &&
         p.id !== "core.tables" &&
         p.id !== "core.workspace" &&
         (p.id.startsWith("ext.") ||
@@ -1900,9 +1899,9 @@ export function WorkspaceView(): JSX.Element {
               }
             >
               <CreateNodeMenu
-                kbEnabled={kbEnabled()}
+                kbEnabled={workspaceEnabled()}
                 tablesEnabled={tablesEnabled()}
-                filesEnabled={kbEnabled()}
+                filesEnabled={workspaceEnabled()}
                 extraOptions={buildExtraCreateOptions(null)}
                 onCreatePage={() => void handleQuickCreatePage(null)}
                 onCreateTable={() => handleOpenCreateTable(null)}
@@ -2030,7 +2029,7 @@ export function WorkspaceView(): JSX.Element {
                               <WorkspaceContextMenu
                                 node={favNode()}
                                 open={openContextMenuKey() === menuKey()}
-                                kbEnabled={kbEnabled()}
+                                kbEnabled={workspaceEnabled()}
                                 tablesEnabled={tablesEnabled()}
                                 canMoveUp={moveState().canMoveUp}
                                 canMoveDown={moveState().canMoveDown}
@@ -2127,7 +2126,7 @@ export function WorkspaceView(): JSX.Element {
                     <WorkspaceContextMenu
                       node={currentNode() as WorkspaceNode}
                       open={isCtxOpen()}
-                      kbEnabled={kbEnabled()}
+                      kbEnabled={workspaceEnabled()}
                       tablesEnabled={tablesEnabled()}
                       canMoveUp={moveState().canMoveUp}
                       canMoveDown={moveState().canMoveDown}
@@ -2285,7 +2284,7 @@ export function WorkspaceView(): JSX.Element {
                           >
                             <If
                               when={
-                                (kbEnabled() || tablesEnabled()) &&
+                                (workspaceEnabled() || tablesEnabled()) &&
                                 currentNode()?.node_kind !== "file"
                               }
                             >
@@ -2325,9 +2324,9 @@ export function WorkspaceView(): JSX.Element {
                               >
                                 <CreateNodeMenu
                                   parentTitle={currentNode()?.title_cache || entry.label}
-                                  kbEnabled={kbEnabled()}
+                                  kbEnabled={workspaceEnabled()}
                                   tablesEnabled={tablesEnabled()}
-                                  filesEnabled={kbEnabled()}
+                                  filesEnabled={workspaceEnabled()}
                                   extraOptions={buildExtraCreateOptions(entry.id)}
                                   onCreatePage={() => void handleQuickCreatePage(entry.id)}
                                   onCreateTable={() => handleOpenCreateTable(entry.id)}
@@ -2377,7 +2376,7 @@ export function WorkspaceView(): JSX.Element {
                             >
                               <WorkspaceNodeMenuContent
                                 node={currentNode() as WorkspaceNode}
-                                kbEnabled={kbEnabled()}
+                                kbEnabled={workspaceEnabled()}
                                 tablesEnabled={tablesEnabled()}
                                 canMoveUp={moveState().canMoveUp}
                                 canMoveDown={moveState().canMoveDown}

@@ -1117,18 +1117,6 @@ class ChatViewModel internal constructor(
     fun onOpenDeepLink(uri: String) {
         val trimmed = uri.trim()
         if (trimmed.isEmpty()) return
-        if (trimmed.startsWith("ontology://", ignoreCase = true)) {
-            _uiState.update {
-                it.copy(
-                    error = HumanError(
-                        title = "暂不支持直接打开此链接",
-                        message = "对象引用链接目前仅支持在桌面端工作区中查看。",
-                        recoveryAction = ErrorRecoveryAction.DISMISS,
-                    ),
-                )
-            }
-            return
-        }
         if (trimmed.startsWith("action://", ignoreCase = true)) {
             _uiState.update {
                 it.copy(

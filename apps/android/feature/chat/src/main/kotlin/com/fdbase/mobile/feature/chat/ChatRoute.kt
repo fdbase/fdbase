@@ -403,7 +403,6 @@ private fun StreamingTurnItemView(
         { url ->
             val trimmed = url.trim()
             if (trimmed.startsWith("fdb://", ignoreCase = true) ||
-                trimmed.startsWith("ontology://", ignoreCase = true) ||
                 trimmed.startsWith("action://", ignoreCase = true)
             ) {
                 onOpenDeepLink(trimmed)
@@ -552,8 +551,7 @@ private fun ChatMessageItemView(
                 trimmed.startsWith("action://", ignoreCase = true) -> {
                     onExecuteAction(trimmed, emptyMap())
                 }
-                trimmed.startsWith("fdb://", ignoreCase = true) ||
-                    trimmed.startsWith("ontology://", ignoreCase = true) -> {
+                trimmed.startsWith("fdb://", ignoreCase = true) -> {
                     onOpenDeepLink(trimmed)
                 }
                 trimmed.startsWith("https://", ignoreCase = true) ||

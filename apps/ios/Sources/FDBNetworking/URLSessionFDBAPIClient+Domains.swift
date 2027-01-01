@@ -1,7 +1,7 @@
 import FDBCore
 import Foundation
 
-// MARK: - Domain API Endpoints (Tables, Calendar, Ontology, Chat, Agent Runs, Approvals, Extensions)
+// MARK: - Domain API Endpoints (Tables, Calendar, Chat, Agent Runs, Approvals, Extensions)
 
 extension URLSessionFDBAPIClient {
     // MARK: - Multi-Dimensional Tables (/api/v1/tables/*)
@@ -226,185 +226,6 @@ extension URLSessionFDBAPIClient {
             durationMinutes: request.durationMinutes,
             slots: []
         )
-    }
-
-    // MARK: - Native Built-In Ontology (/api/v1/ontology/*)
-
-    public func listOntologySchemas(
-        endpoint: ServerEndpoint,
-        spaceSlug: String
-    ) async throws -> [OntologySchemaRecord] {
-        let safeSpace = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_id")
-        return try await executeAuthenticated(
-            endpoint: endpoint,
-            pathSegments: ["api", "v1", "ontology", "object-types"],
-            method: "GET",
-            queryItems: [URLQueryItem(name: "space_id", value: safeSpace)]
-        ) { data, _ in
-            try Self.decodeListEnvelope(OntologySchemaRecord.self, from: data, envelopeKeys: ["items", "schemas", "object_types"])
-        }
-    }
-
-    public func queryOntologyObjects(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-        namespace: String,
-        objectType: String,
-        request: OntologyQueryObjectsRequest
-    ) async throws -> OntologyQueryObjectsResult {
-        let safeSpace = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_id")
-        _ = try Self.validateSinglePathSegment(namespace, fieldName: "namespace")
-        let safeObjectType = try Self.validateSinglePathSegment(objectType, fieldName: "object_type")
-        let wireBody = NativeQueryOntologyObjectsBody(
-            spaceID: safeSpace,
-            objectTypeAPIName: safeObjectType,
-            limit: request.limit
-        )
-        let bodyData = try Self.codecPool.encode(wireBody)
-        return try await executeAuthenticated(
-            endpoint: endpoint,
-            pathSegments: ["api", "v1", "ontology", "objects", "query"],
-            method: "POST",
-            bodyData: bodyData
-        ) { data, _ in
-            try Self.codecPool.decode(OntologyQueryObjectsResult.self, from: data)
-        }
-    }
-
-    public func fetchOntologyObject(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-        namespace: String,
-        objectType: String,
-        objectID: String
-    ) async throws -> OntologyObjectInstance {
-        _ = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_id")
-        _ = try Self.validateSinglePathSegment(namespace, fieldName: "namespace")
-        _ = try Self.validateSinglePathSegment(objectType, fieldName: "object_type")
-        let safeObjectID = try Self.validateSinglePathSegment(objectID, fieldName: "object_id")
-        return try await executeAuthenticated(
-            endpoint: endpoint,
-            pathSegments: ["api", "v1", "ontology", "objects", safeObjectID],
-            method: "GET"
-        ) { data, _ in
-            try Self.codecPool.decode(OntologyObjectInstance.self, from: data)
-        }
-    }
-
-    public func traverseOntologyLinks(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-        namespace: String,
-        linkType: String,
-        request: OntologyTraverseLinksRequest
-    ) async throws -> OntologyTraverseLinksResult {
-        let safeSpace = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_id")
-        let safeNamespace = try Self.validateSinglePathSegment(namespace, fieldName: "namespace")
-        _ = try Self.validateSinglePathSegment(linkType, fieldName: "link_type")
-        var items: [URLQueryItem] = [URLQueryItem(name: "space_id", value: safeSpace)]
-        if let firstObjectID = request.fromIDs.first.flatMap(Self.nonBlank) {
-            items.append(URLQueryItem(name: "object_id", value: firstObjectID))
-        }
-        return try await executeAuthenticated(
-            endpoint: endpoint,
-            pathSegments: ["api", "v1", "ontology", "links"],
-            method: "GET",
-            queryItems: items
-        ) { data, _ in
-            if let direct = try? Self.codecPool.decode(OntologyTraverseLinksResult.self, from: data),
-               !direct.edges.isEmpty || !direct.items.isEmpty {
-                return direct
-            }
-            let edges = (try? Self.decodeListEnvelope(OntologyLinkEdge.self, from: data, envelopeKeys: ["links", "edges", "items"])) ?? []
-            return OntologyTraverseLinksResult(
-                namespace: safeNamespace,
-                linkPath: request.linkPath,
-                edges: edges
-            )
-        }
-    }
-
-    public func listOntologyActionExecutions(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-        namespace: String?,
-        limit: Int?
-    ) async throws -> [OntologyActionExecutionRecord] {
-        let safeSpace = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_id")
-        var items: [URLQueryItem] = [URLQueryItem(name: "space_id", value: safeSpace)]
-        _ = namespace
-        if let limit {
-            items.append(URLQueryItem(name: "limit", value: String(limit)))
-        }
-        return try await executeAuthenticated(
-            endpoint: endpoint,
-            pathSegments: ["api", "v1", "ontology", "action-runs"],
-            method: "GET",
-            queryItems: items
-        ) { data, _ in
-            try Self.decodeListEnvelope(OntologyActionExecutionRecord.self, from: data, envelopeKeys: ["items", "runs"])
-        }
-    }
-
-    public func batchQueryOntologyObjects(
-        endpoint: ServerEndpoint,
-        request: OntologyBatchQueryRequest
-    ) async throws -> OntologyBatchQueryResult {
-        guard !request.queries.isEmpty else {
-            throw FDBAppError.problem(
-                ProblemDetail(
-                    code: "validation_failed",
-                    status: 422,
-                    title: "Empty batch query",
-                    detail: "queries must not be empty"
-                )
-            )
-        }
-        guard request.queries.count <= OntologyBatchQueryRequest.maxBatchQueryItems else {
-            throw FDBAppError.problem(
-                ProblemDetail(
-                    code: "validation_failed",
-                    status: 422,
-                    title: "Batch query limit exceeded",
-                    detail: "queries exceeds maximum batch size of \(OntologyBatchQueryRequest.maxBatchQueryItems)"
-                )
-            )
-        }
-        var results: [OntologyBatchQueryItemResult] = []
-        results.reserveCapacity(request.queries.count)
-        for (idx, item) in request.queries.enumerated() {
-            let resolvedSpace = Self.nonBlank(item.spaceSlug) ?? "default"
-            do {
-                let single = try await queryOntologyObjects(
-                    endpoint: endpoint,
-                    spaceSlug: resolvedSpace,
-                    namespace: item.namespace,
-                    objectType: item.objectType,
-                    request: OntologyQueryObjectsRequest(
-                        filters: item.filters,
-                        sort: item.sort,
-                        limit: item.limit ?? 50,
-                        offset: item.offset ?? 0
-                    )
-                )
-                results.append(
-                    OntologyBatchQueryItemResult(
-                        key: item.key,
-                        index: idx,
-                        result: single
-                    )
-                )
-            } catch {
-                results.append(
-                    OntologyBatchQueryItemResult(
-                        key: item.key,
-                        index: idx,
-                        error: "ontology_query_failed"
-                    )
-                )
-            }
-        }
-        return OntologyBatchQueryResult(results: results)
     }
 
     // MARK: - Conversations (Native /api/v1/conversations*)
@@ -1091,7 +912,7 @@ extension URLSessionFDBAPIClient {
         }
     }
 
-    // MARK: - Dynamic Plugin Tone IR & Ontology Actions
+    // MARK: - Dynamic Plugin Tone IR
 
     public func fetchToneIRDocument(
         endpoint: ServerEndpoint,
@@ -1128,56 +949,6 @@ extension URLSessionFDBAPIClient {
             throw FDBAppError.httpStatus(413, rawBody: "tone_ir_payload_exceeds_max_bytes")
         }
         return data
-    }
-
-    public func executeOntologyAction(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-        namespace: String,
-        actionType: String,
-        request: OntologyActionExecuteRequest
-    ) async throws -> OntologyActionExecuteResponse {
-        _ = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_id")
-        _ = try Self.validateSinglePathSegment(namespace, fieldName: "namespace")
-        let safeActionTypeID = try Self.validateSinglePathSegment(actionType, fieldName: "action_type_id")
-        let targetObjectID = request.parameters["target_object_id"]?.stringValue
-            ?? request.parameters["object_id"]?.stringValue
-            ?? ""
-        let wireReq = NativeExecuteOntologyActionBody(
-            targetObjectID: targetObjectID,
-            paramsJSON: .object(request.parameters),
-            note: request.parameters["note"]?.stringValue
-        )
-        let bodyData = try Self.codecPool.encode(wireReq)
-
-        return try await executeAuthenticated(
-            endpoint: endpoint,
-            pathSegments: ["api", "v1", "ontology", "action-types", safeActionTypeID, "execute"],
-            method: "POST",
-            bodyData: bodyData
-        ) { data, response in
-            if data.isEmpty {
-                let pending = response.statusCode == 202
-                return OntologyActionExecuteResponse(
-                    status: pending ? "pending_approval" : "succeeded",
-                    requiresApproval: pending
-                )
-            }
-            let decoded = try Self.codecPool.decode(OntologyActionExecuteResponse.self, from: data)
-            if response.statusCode == 202 && !decoded.isPendingApproval {
-                return OntologyActionExecuteResponse(
-                    executionID: decoded.executionID,
-                    actionURI: decoded.actionURI,
-                    namespace: decoded.namespace,
-                    actionType: decoded.actionType,
-                    status: "pending_approval",
-                    requiresApproval: true,
-                    approvalID: decoded.approvalID,
-                    error: decoded.error
-                )
-            }
-            return decoded
-        }
     }
 
     /// Strictly validates a single dynamic URL path segment (such as `conversation_id`, `approval_id`,

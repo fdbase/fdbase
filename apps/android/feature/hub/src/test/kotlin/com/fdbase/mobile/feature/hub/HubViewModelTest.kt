@@ -44,13 +44,11 @@ import com.fdbase.mobile.core.network.CreateAgentRunRequest
 import com.fdbase.mobile.core.network.CreateConversationRequest
 import com.fdbase.mobile.core.network.DecideApprovalResponse
 import com.fdbase.mobile.core.network.DesktopExchangeRequest
-import com.fdbase.mobile.core.network.ExecuteOntologyActionRequest
 import com.fdbase.mobile.core.network.FdbaseApiClient
 import com.fdbase.mobile.core.network.GetAgentRunResult
 import com.fdbase.mobile.core.network.HeadlessAgentRun
 import com.fdbase.mobile.core.network.LoginRequest
 import com.fdbase.mobile.core.network.LoginResponse
-import com.fdbase.mobile.core.network.OntologyActionExecuteResponse
 import com.fdbase.mobile.core.network.PairCodeRedeemRequest
 import com.fdbase.mobile.core.network.PairCodeRedeemResponse
 import com.fdbase.mobile.core.network.SendMessageRequest
@@ -408,7 +406,7 @@ class HubViewModelTest {
     }
 
     @Test
-    fun `executeToneAction wires real Ontology HITL and extension proxy actions with live refresh`() = runTest {
+    fun `executeToneAction wires extension proxy HITL and live refresh`() = runTest {
         val initialDoc = """{"schema_version":"tone.blocks/v1","title":"V1","blocks":[{"id":"m1","type":"MetricStrip","items":[{"label":"进度","value":"1"}]}]}"""
         val refreshedDoc = """{"schema_version":"tone.blocks/v1","title":"V2","blocks":[{"id":"m1","type":"MetricStrip","items":[{"label":"进度","value":"2"}]}]}"""
         var fetchCount = 0
@@ -449,17 +447,12 @@ class HubViewModelTest {
                     AppResult.Success(if (fetchCount == 1) initialDoc else refreshedDoc)
                 } else if (method == "POST" && slug == "ext-pm" && path == "actions/bump") {
                     AppResult.Success("""{"status":"succeeded"}""")
+                } else if (method == "POST" && slug == "ext-pm" && path == "actions/reschedule") {
+                    AppResult.Success("""{"status":"pending_approval","approval_id":"apr_99"}""")
                 } else {
                     AppResult.Success("{}")
                 }
             }
-            ontologyActionResult = AppResult.Success(
-                OntologyActionExecuteResponse(
-                    executionId = "exec_99",
-                    status = "pending_approval",
-                    approvalId = "apr_99",
-                ),
-            )
             approvalCountResult = AppResult.Success(ApprovalCountSummary(count = 1, pending = 1))
         }
 
@@ -479,11 +472,11 @@ class HubViewModelTest {
         assertTrue(vm.uiState.value.actionStatusBySlotId["pm.milestones.timeline"] is ToneIrActionStatus.Succeeded)
         assertEquals("V2", (vm.uiState.value.dynamicSlots.single().loadState as DynamicToneIrLoadState.Ready).document.title)
 
-        // 2. Ontology action triggers HITL PendingApproval and bumps pending approvals so OPC mode reveals approvals
+        // 2. Extension proxy action triggers HITL PendingApproval and bumps pending approvals so OPC mode reveals approvals
         vm.executeToneAction(
             slotId = "pm.milestones.timeline",
             pluginSlug = "ext-pm",
-            actionUri = "action://pm/reschedule_work_item_cycle",
+            actionUri = "/api/v1/ext/routes/ext-pm/actions/reschedule",
             params = mapOf("cycle" to "Q4"),
         )
         advanceUntilIdle()
@@ -698,9 +691,6 @@ private class FakeHubApiClient : FdbaseApiClient {
     var listConversationsCalls: Int = 0
     var createConversationCalls: Int = 0
     var approvalCountResult: AppResult<ApprovalCountSummary> = AppResult.Success(ApprovalCountSummary())
-    var ontologyActionResult: AppResult<OntologyActionExecuteResponse> = AppResult.Success(
-        OntologyActionExecuteResponse(executionId = "exec_1", status = "succeeded"),
-    )
     var extensionRouteHandler: (slug: String, path: String, method: String) -> AppResult<String> =
         { _, _, _ -> AppResult.Success("{}") }
 
@@ -773,6 +763,4 @@ private class FakeHubApiClient : FdbaseApiClient {
     override suspend fun fetchUiManifest(endpoint: ServerEndpoint): AppResult<UiManifest> = AppResult.Success(UiManifest())
     override suspend fun invokeExtensionRoute(endpoint: ServerEndpoint, slug: String, path: String, method: String, queryParams: Map<String, String>, bodyJson: String?, idempotencyKey: String?, extraHeaders: Map<String, String>): AppResult<String> =
         extensionRouteHandler(slug, path, method)
-    override suspend fun executeOntologyAction(endpoint: ServerEndpoint, spaceSlug: String, namespace: String, actionType: String, request: ExecuteOntologyActionRequest, idempotencyKey: String?): AppResult<OntologyActionExecuteResponse> =
-        ontologyActionResult
 }
