@@ -14,6 +14,7 @@ pub mod git_ops;
 pub mod local_server;
 pub mod oidc;
 pub mod runtime;
+pub mod speech;
 pub mod workspace_cap;
 
 use std::cell::Cell;
@@ -1750,7 +1751,43 @@ impl Edge {
         to_json_string(&val)
     }
 
-    // ── Voice Dictation (Local ASR CLI) ─────────────────────────────────────
+    // ── Voice Dictation (Native macOS Speech Helper + Legacy Dispatch) ─────
+
+    /// Returns native on-device speech dictation availability and session state.
+    pub async fn speech_dictation_status() -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let st = with_ctx(dirs, |ctx| async move { Ok(ctx.speech.status().await) }).await?;
+        to_json_string(&st)
+    }
+
+    /// Starts native on-device speech dictation (`{ locale? }`) via `fdbase-speech-macos` JSONL stream.
+    pub async fn speech_dictation_start(req_json: Option<String>) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let input: crate::speech::SpeechStartInput = match req_json.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => parse_json_arg(raw)?,
+            _ => crate::speech::SpeechStartInput::default(),
+        };
+        let st = with_ctx(
+            dirs,
+            move |ctx| async move { ctx.speech.start(input).await },
+        )
+        .await?;
+        to_json_string(&st)
+    }
+
+    /// Stops active native on-device speech dictation and returns the final transcript snapshot.
+    pub async fn speech_dictation_stop() -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let st = with_ctx(dirs, |ctx| async move { ctx.speech.stop().await }).await?;
+        to_json_string(&st)
+    }
+
+    /// Cancels active native on-device speech dictation and increments generation to drop late callbacks.
+    pub async fn speech_dictation_cancel() -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let st = with_ctx(dirs, |ctx| async move { ctx.speech.cancel().await }).await?;
+        to_json_string(&st)
+    }
 
     /// Returns local voice dictation engine availability (`{ available, engineId, models, readyForDispatch }`).
     pub async fn voice_dictation_status() -> Result<String, JsError> {

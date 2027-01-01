@@ -112,6 +112,51 @@ function AgentTestHarness() {
       models: voiceAvailable() ? ["base"] : [],
       readyForDispatch: voiceAvailable(),
     }),
+    speechDictationStatus: async () => ({
+      available: voiceAvailable(),
+      active: false,
+      generation: 0,
+      backend: "macos_speech_helper",
+      locale: "zh-Hans",
+      transcript: "",
+      helperPath: null,
+    }),
+    speechDictationStart: async () => {
+      lastEventLog.set("speechStart:ok");
+      return {
+        available: true,
+        active: true,
+        generation: 1,
+        backend: "macos_speech_helper",
+        locale: "zh-Hans",
+        transcript: "",
+        helperPath: null,
+      };
+    },
+    speechDictationStop: async () => {
+      lastEventLog.set("speechStop:ok");
+      return {
+        available: true,
+        active: false,
+        generation: 1,
+        backend: "macos_speech_helper",
+        locale: "zh-Hans",
+        transcript: "",
+        helperPath: null,
+      };
+    },
+    speechDictationCancel: async () => {
+      lastEventLog.set("speechCancel:ok");
+      return {
+        available: true,
+        active: false,
+        generation: 2,
+        backend: "macos_speech_helper",
+        locale: "zh-Hans",
+        transcript: "",
+        helperPath: null,
+      };
+    },
     voiceDictationDispatch: async (req) => {
       lastEventLog.set(`voiceDispatch:${req.transcript}`);
       return {
