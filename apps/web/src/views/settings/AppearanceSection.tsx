@@ -1,13 +1,36 @@
+import { Monitor, Moon, Palette, Sun } from 'lucide-react';
 import { useSettingsGeneral } from '../../hooks/useSettings';
 import { guardFormImeEnter } from '../../lib/ime';
-import { Select } from '../../primitives';
 import type { ThemePreference } from '../../state/app-store';
 import { SettingsPageHeader } from './SettingsPageHeader';
+import {
+  SettingsOptionCards,
+  SettingsRowIcon,
+  type SettingsOptionCardItem,
+} from './SettingsVisualControls';
 
-const THEME_OPTIONS: ReadonlyArray<{ readonly value: ThemePreference; readonly label: string }> = [
-  { value: 'system', label: '跟随系统' },
-  { value: 'light', label: '浅色' },
-  { value: 'dark', label: '深色' },
+const THEME_CARD_OPTIONS: ReadonlyArray<SettingsOptionCardItem<ThemePreference>> = [
+  {
+    value: 'system',
+    title: '跟随系统',
+    icon: <Monitor size={14} strokeWidth={1.75} />,
+    thumbnailSrc: '/settings/theme-system.png',
+    thumbnailAlt: '跟随系统主题预览',
+  },
+  {
+    value: 'light',
+    title: '浅色',
+    icon: <Sun size={14} strokeWidth={1.75} />,
+    thumbnailSrc: '/settings/theme-light.png',
+    thumbnailAlt: '浅色主题预览',
+  },
+  {
+    value: 'dark',
+    title: '深色',
+    icon: <Moon size={14} strokeWidth={1.75} />,
+    thumbnailSrc: '/settings/theme-dark.png',
+    thumbnailAlt: '深色主题预览',
+  },
 ];
 
 export function AppearanceSection({ isAdmin }: { isAdmin: boolean }) {
@@ -15,6 +38,7 @@ export function AppearanceSection({ isAdmin }: { isAdmin: boolean }) {
     useSettingsGeneral(isAdmin);
   const isLoading = phase === 'loading';
   const isSaving = phase === 'saving';
+  const orgTheme = (form.defaultTheme || 'system') as ThemePreference;
 
   return (
     <>
@@ -27,23 +51,20 @@ export function AppearanceSection({ isAdmin }: { isAdmin: boolean }) {
       {feedback.kind === 'notice' ? <div className="settings-notice is-success" role="status">{feedback.message}</div> : null}
 
       <div className="settings-card" data-settings-anchor="appearance-device-theme">
-        <div className="settings-row">
-          <div className="settings-row-info">
+        <div className="settings-row-stack">
+          <div className="settings-row-title-wrap">
+            <SettingsRowIcon>
+              <Monitor size={15} strokeWidth={1.75} />
+            </SettingsRowIcon>
             <span className="settings-row-title">当前设备主题</span>
           </div>
-          <div className="settings-segmented" role="group" aria-label="当前设备主题">
-            {THEME_OPTIONS.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                className={`settings-seg-btn${theme === opt.value ? ' is-active' : ''}`}
-                aria-pressed={theme === opt.value}
-                onClick={() => setTheme(opt.value)}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
+          <SettingsOptionCards
+            ariaLabel="当前设备主题"
+            value={theme}
+            options={THEME_CARD_OPTIONS}
+            onChange={setTheme}
+            columns={3}
+          />
         </div>
       </div>
 
@@ -53,24 +74,22 @@ export function AppearanceSection({ isAdmin }: { isAdmin: boolean }) {
         onSubmit={(e) => void handleSaveSettings(e)}
         onKeyDown={guardFormImeEnter}
       >
-        <div className="settings-row">
-          <div className="settings-row-info">
-            <label className="settings-row-title" htmlFor="settings-default-theme">组织默认主题</label>
+        <div className="settings-row-stack">
+          <div className="settings-row-title-wrap">
+            <SettingsRowIcon>
+              <Palette size={15} strokeWidth={1.75} />
+            </SettingsRowIcon>
+            <span className="settings-row-title">组织默认主题</span>
           </div>
-          <div className="settings-control-col">
-            <Select
-              id="settings-default-theme"
-              ariaLabel="组织默认主题"
-              value={form.defaultTheme}
-              onChange={(val) => updateFormField('defaultTheme', val)}
-              disabled={!isAdmin || isLoading}
-              options={[
-                { value: 'system', label: '跟随系统' },
-                { value: 'light', label: '浅色' },
-                { value: 'dark', label: '深色' },
-              ]}
-            />
-          </div>
+          <SettingsOptionCards
+            id="settings-default-theme"
+            ariaLabel="组织默认主题"
+            value={orgTheme}
+            options={THEME_CARD_OPTIONS}
+            onChange={(val) => updateFormField('defaultTheme', val)}
+            disabled={!isAdmin || isLoading}
+            columns={3}
+          />
         </div>
         {isAdmin ? (
           <div className="settings-row">

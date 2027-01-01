@@ -1,8 +1,20 @@
+import {
+  FlaskConical,
+  Globe,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react';
 import type { UpdateJobStatus } from '../../api/types';
 import type { useSettingsGeneral } from '../../hooks/useSettings';
 import { guardFormImeEnter } from '../../lib/ime';
-import { Select } from '../../primitives';
 import { formatDateTime } from './settingsFormat';
+import {
+  SettingsAdvancedDetails,
+  SettingsOptionCards,
+  SettingsRowIcon,
+  type SettingsOptionCardItem,
+} from './SettingsVisualControls';
 
 const UPDATE_JOB_LABELS: Record<UpdateJobStatus, string> = {
   pending: '等待中',
@@ -13,6 +25,24 @@ const UPDATE_JOB_LABELS: Record<UpdateJobStatus, string> = {
   rolled_back: '已回滚',
   failed: '失败',
 };
+
+const UPDATE_CHANNEL_OPTIONS: ReadonlyArray<SettingsOptionCardItem<string>> = [
+  {
+    value: 'stable',
+    title: '稳定版',
+    icon: <ShieldCheck size={15} strokeWidth={1.75} />,
+  },
+  {
+    value: 'beta',
+    title: '预览版',
+    icon: <FlaskConical size={15} strokeWidth={1.75} />,
+  },
+  {
+    value: 'nightly',
+    title: '每日构建',
+    icon: <Sparkles size={15} strokeWidth={1.75} />,
+  },
+];
 
 type GeneralSettingsState = ReturnType<typeof useSettingsGeneral>;
 
@@ -49,42 +79,48 @@ export function GeneralSystemPanel({
         onSubmit={(e) => void handleSaveSettings(e)}
         onKeyDown={guardFormImeEnter}
       >
+        <div className="settings-row">
+          <div className="settings-row-title-wrap">
+            <SettingsRowIcon>
+              <Globe size={15} strokeWidth={1.75} />
+            </SettingsRowIcon>
+            <label className="settings-row-title" htmlFor="settings-site-name">
+              站点名称
+            </label>
+          </div>
+          <div className="settings-control-col">
+            <input
+              id="settings-site-name"
+              className="settings-input"
+              value={form.siteName}
+              onChange={(e) => updateFormField('siteName', e.target.value)}
+              disabled={!isAdmin || isLoading}
+              placeholder="FDBase"
+            />
+          </div>
+        </div>
+
         <div className="settings-row-stack">
-          <div className="settings-form-grid">
+          <div className="settings-row-title-wrap">
+            <SettingsRowIcon>
+              <Sparkles size={15} strokeWidth={1.75} />
+            </SettingsRowIcon>
+            <span className="settings-row-title">更新通道</span>
+          </div>
+          <SettingsOptionCards
+            id="settings-update-channel"
+            ariaLabel="更新通道"
+            value={form.updateChannel || 'stable'}
+            options={UPDATE_CHANNEL_OPTIONS}
+            onChange={(val) => updateFormField('updateChannel', val)}
+            disabled={!isAdmin || isLoading}
+            columns={3}
+          />
+        </div>
+
+        <div className="settings-row-stack">
+          <SettingsAdvancedDetails summary="高级选项">
             <div className="settings-field">
-              <label className="settings-label" htmlFor="settings-site-name">
-                站点名称
-              </label>
-              <input
-                id="settings-site-name"
-                className="settings-input"
-                value={form.siteName}
-                onChange={(e) => updateFormField('siteName', e.target.value)}
-                disabled={!isAdmin || isLoading}
-                placeholder="FDBase"
-              />
-            </div>
-            <div className="settings-field">
-              <label
-                className="settings-label"
-                htmlFor="settings-update-channel"
-              >
-                更新通道
-              </label>
-              <Select
-                id="settings-update-channel"
-                ariaLabel="更新通道"
-                value={form.updateChannel}
-                onChange={(val) => updateFormField('updateChannel', val)}
-                disabled={!isAdmin || isLoading}
-                options={[
-                  { value: 'stable', label: 'stable（稳定版）' },
-                  { value: 'beta', label: 'beta（预览版）' },
-                  { value: 'nightly', label: 'nightly（每日构建）' },
-                ]}
-              />
-            </div>
-            <div className="settings-field is-full">
               <label
                 className="settings-label"
                 htmlFor="settings-manifest-url"
@@ -97,10 +133,10 @@ export function GeneralSystemPanel({
                 value={form.manifestUrl}
                 onChange={(e) => updateFormField('manifestUrl', e.target.value)}
                 disabled={!isAdmin || isLoading}
-                placeholder="留空使用默认发布清单地址（release.json）"
+                placeholder="留空使用默认发布清单地址"
               />
             </div>
-          </div>
+          </SettingsAdvancedDetails>
 
           {isAdmin ? (
             <div className="settings-row-actions">
@@ -120,13 +156,18 @@ export function GeneralSystemPanel({
       <h3 className="settings-section-title">运行版本与升级历史</h3>
       <div className="settings-card" data-settings-anchor="general-version">
         <div className="settings-row">
-          <div className="settings-row-info">
-            <span className="settings-row-title">当前运行版本</span>
-            <span className="settings-row-sub">
-              {effectiveCheck?.update_available && effectiveCheck.latest_version
-                ? `检测到新版本 ${effectiveCheck.latest_version}（通道：${effectiveCheck.channel}）`
-                : `通道：${effectiveCheck?.channel ?? form.updateChannel} · 已是最新`}
-            </span>
+          <div className="settings-row-title-wrap">
+            <SettingsRowIcon>
+              <RefreshCw size={15} strokeWidth={1.75} />
+            </SettingsRowIcon>
+            <div className="settings-row-info">
+              <span className="settings-row-title">当前运行版本</span>
+              <span className="settings-row-sub">
+                {effectiveCheck?.update_available && effectiveCheck.latest_version
+                  ? `检测到新版本 ${effectiveCheck.latest_version}（通道：${effectiveCheck.channel}）`
+                  : `通道：${effectiveCheck?.channel ?? form.updateChannel} · 已是最新`}
+              </span>
+            </div>
           </div>
           <div className="settings-badges">
             <span className="settings-mono-badge tabular-nums">

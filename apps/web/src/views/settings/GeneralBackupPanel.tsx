@@ -1,10 +1,36 @@
-import { CloudUpload, DatabaseBackup, ShieldCheck } from 'lucide-react';
+import {
+  CloudUpload,
+  DatabaseBackup,
+  FolderInput,
+  ShieldCheck,
+} from 'lucide-react';
 import type { BackupRestoreMode } from '../../api/types';
 import type { useSettingsBackupUpdater } from '../../hooks/useSettingsBackupUpdater';
 import { guardFormImeEnter } from '../../lib/ime';
-import { BaseSwitch, Select } from '../../primitives';
+import { BaseSwitch } from '../../primitives';
 import { ConfirmDialog } from './ConfirmDialog';
 import { formatDateTime } from './settingsFormat';
+import {
+  HiddenTechDetail,
+  SettingsOptionCards,
+  SettingsRowIcon,
+  type SettingsOptionCardItem,
+} from './SettingsVisualControls';
+
+const BACKUP_RESTORE_MODE_OPTIONS: ReadonlyArray<
+  SettingsOptionCardItem<BackupRestoreMode>
+> = [
+  {
+    value: 'verify_only',
+    title: '仅校验摘要',
+    icon: <ShieldCheck size={15} strokeWidth={1.75} />,
+  },
+  {
+    value: 'restore',
+    title: '解包恢复至目录',
+    icon: <FolderInput size={15} strokeWidth={1.75} />,
+  },
+];
 
 type BackupUpdaterState = ReturnType<typeof useSettingsBackupUpdater>;
 
@@ -24,9 +50,7 @@ export function GeneralBackupPanel({ isAdmin, ops }: GeneralBackupPanelProps) {
   return (
     <>
       {/* P2-2: Encrypted PG17 + Blobs Backup, Verify/Restore & Remote Sync */}
-      <h3 className="settings-section-title">
-        加密备份与恢复
-      </h3>
+      <h3 className="settings-section-title">加密备份与恢复</h3>
       <div className="settings-card">
         {/* 1. Create Encrypted Backup */}
         <form
@@ -35,8 +59,10 @@ export function GeneralBackupPanel({ isAdmin, ops }: GeneralBackupPanelProps) {
           onSubmit={(e) => void ops.handleCreateBackup(e)}
           onKeyDown={guardFormImeEnter}
         >
-          <div className="settings-badges">
-            <DatabaseBackup size={14} strokeWidth={1.75} />
+          <div className="settings-row-title-wrap">
+            <SettingsRowIcon>
+              <DatabaseBackup size={15} strokeWidth={1.75} />
+            </SettingsRowIcon>
             <span className="settings-row-title">生成加密备份</span>
           </div>
           <div className="settings-form-grid">
@@ -87,10 +113,15 @@ export function GeneralBackupPanel({ isAdmin, ops }: GeneralBackupPanelProps) {
           </div>
           {ops.backupReceipt ? (
             <div className="settings-test-result is-ok" role="status">
-              <span>
-                已生成：<code>{ops.backupReceipt.backup_filename}</code>（
-                {ops.backupReceipt.manifest.blob_count} 个对象附件，摘要：{' '}
-                <code>{ops.backupReceipt.archive_sha256.slice(0, 16)}…</code>）
+              <span className="settings-meta-row">
+                <span>
+                  已生成：<code>{ops.backupReceipt.backup_filename}</code>（
+                  {ops.backupReceipt.manifest.blob_count} 个对象附件）
+                </span>
+                <HiddenTechDetail
+                  label="校验指纹"
+                  value={ops.backupReceipt.archive_sha256}
+                />
               </span>
               <span className="tabular-nums">
                 {(ops.backupReceipt.archive_size_bytes / 1024).toFixed(1)} KB
@@ -118,9 +149,23 @@ export function GeneralBackupPanel({ isAdmin, ops }: GeneralBackupPanelProps) {
           onSubmit={ops.handleSubmitVerifyOrRestore}
           onKeyDown={guardFormImeEnter}
         >
-          <div className="settings-badges">
-            <ShieldCheck size={14} strokeWidth={1.75} />
+          <div className="settings-row-title-wrap">
+            <SettingsRowIcon>
+              <ShieldCheck size={15} strokeWidth={1.75} />
+            </SettingsRowIcon>
             <span className="settings-row-title">备份完整性校验 / 解包恢复</span>
+          </div>
+          <div className="settings-field">
+            <span className="settings-label">执行模式</span>
+            <SettingsOptionCards
+              id="restore-mode"
+              ariaLabel="备份校验或恢复模式"
+              value={ops.restoreForm.mode}
+              disabled={!isAdmin || ops.restoreBusy}
+              onChange={(val) => patchRestore({ mode: val })}
+              options={BACKUP_RESTORE_MODE_OPTIONS}
+              columns={2}
+            />
           </div>
           <div className="settings-form-grid">
             <div className="settings-field">
@@ -134,22 +179,6 @@ export function GeneralBackupPanel({ isAdmin, ops }: GeneralBackupPanelProps) {
                 disabled={!isAdmin || ops.restoreBusy}
                 onChange={(e) => patchRestore({ backupFilename: e.target.value })}
                 placeholder="例如：fdbase-backup-2026.fdbak"
-              />
-            </div>
-            <div className="settings-field">
-              <label className="settings-label" htmlFor="restore-mode">
-                执行模式
-              </label>
-              <Select
-                id="restore-mode"
-                ariaLabel="备份校验或恢复模式"
-                value={ops.restoreForm.mode}
-                disabled={!isAdmin || ops.restoreBusy}
-                onChange={(val) => patchRestore({ mode: val as BackupRestoreMode })}
-                options={[
-                  { value: 'verify_only', label: '仅校验摘要' },
-                  { value: 'restore', label: '解包恢复至目录' },
-                ]}
               />
             </div>
             <div className="settings-field">
@@ -167,7 +196,7 @@ export function GeneralBackupPanel({ isAdmin, ops }: GeneralBackupPanelProps) {
                 autoComplete="off"
               />
             </div>
-            <div className="settings-field">
+            <div className="settings-field is-full">
               <label className="settings-label" htmlFor="restore-subdir">
                 恢复子目录（可选）
               </label>
@@ -217,8 +246,10 @@ export function GeneralBackupPanel({ isAdmin, ops }: GeneralBackupPanelProps) {
           onSubmit={(e) => void ops.handleSyncRemote(e)}
           onKeyDown={guardFormImeEnter}
         >
-          <div className="settings-badges">
-            <CloudUpload size={14} strokeWidth={1.75} />
+          <div className="settings-row-title-wrap">
+            <SettingsRowIcon>
+              <CloudUpload size={15} strokeWidth={1.75} />
+            </SettingsRowIcon>
             <span className="settings-row-title">同步加密备份至远端实例</span>
           </div>
           <div className="settings-form-grid">
@@ -267,9 +298,12 @@ export function GeneralBackupPanel({ isAdmin, ops }: GeneralBackupPanelProps) {
           </div>
           {ops.syncReceipt ? (
             <div className="settings-test-result is-ok" role="status">
-              <span>
-                远端同步成功（HTTP {ops.syncReceipt.status_code} · SHA-256:{' '}
-                <code>{ops.syncReceipt.archive_sha256.slice(0, 16)}…</code>）
+              <span className="settings-meta-row">
+                <span>远端同步成功（HTTP {ops.syncReceipt.status_code}）</span>
+                <HiddenTechDetail
+                  label="校验指纹"
+                  value={ops.syncReceipt.archive_sha256}
+                />
               </span>
               <span className="tabular-nums">
                 {formatDateTime(ops.syncReceipt.synced_at)}
