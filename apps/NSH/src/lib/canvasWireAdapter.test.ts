@@ -1145,10 +1145,15 @@ describe("T7 Deep-Link Resolution & Exact Parameter Forwarding", () => {
     });
 
     expect(resolveWidgetDeepLink(`/spaces/${SPACE_ID}/calendar/ev-9`)).toEqual({
-      route: "pages",
-      params: { workspaceKind: "page", pageId: "ev-9", anchor: "calendar/ev-9" },
-      pluginSection: "calendar",
+      route: "calendar",
+      params: { eventId: "ev-9" },
       targetId: "ev-9",
+    });
+
+    expect(resolveWidgetDeepLink(`fdb://default/calendar/event/ev-42`)).toEqual({
+      route: "calendar",
+      params: { eventId: "ev-42" },
+      targetId: "ev-42",
     });
 
     expect(resolveWidgetDeepLink(`/spaces/${SPACE_ID}/meetings/m-1`)).toEqual({

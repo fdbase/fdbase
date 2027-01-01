@@ -131,8 +131,8 @@ export function getCorePluginWidgetSources(
       default_size: "2x1",
       supported_sizes: ["1x1", "2x1", "2x2"],
       default_appearance: { surface: "default" },
-      uri: "fdb://space/pages",
-      open_route: "pages",
+      uri: "fdb://space/calendar",
+      open_route: "calendar",
       enabled: isEnabled("core.calendar"),
     },
     {
@@ -675,7 +675,7 @@ export function resolveWidgetsLocally(
         status: "ok",
         title: w.title || t("widget.plugin.calendarSchedule"),
         icon: w.icon || "calendar",
-        uri: "fdb://space/pages",
+        uri: "fdb://space/calendar",
         spec:
           w.size === "1x1"
             ? calendarSpec

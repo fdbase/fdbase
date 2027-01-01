@@ -113,15 +113,22 @@ export function dispatchWidgetAction(
     .replace(/^\/+/, "");
   const parts = clean.split("/").filter(Boolean);
   const section = parts[0];
-  const id = section === "kb" && parts[1] === "documents" ? parts[2] : parts[1];
+  const id =
+    section === "kb" && parts[1] === "documents"
+      ? parts[2]
+      : section === "calendar" && (parts[1] === "event" || parts[1] === "events")
+        ? parts[2]
+        : parts[1];
   switch (section) {
     case "kb":
     case "pages":
     case "documents":
     case "workspace":
-    case "calendar":
     case "meetings":
       navigate("pages", id ? { pageId: id } : {});
+      break;
+    case "calendar":
+      navigate("calendar", id ? { eventId: id } : {});
       break;
     case "tables":
       navigate("tables", id ? { tableId: id } : {});

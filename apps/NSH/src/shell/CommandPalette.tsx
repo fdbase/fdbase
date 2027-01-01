@@ -18,6 +18,7 @@ import {
   activeRoute,
   activeRouteParams,
   activeServer,
+  activeSpace,
   activeSpaceId,
   appearanceMode,
   commandPaletteOpen,
@@ -116,9 +117,15 @@ function matchesQuery(item: CommandItem, lowerTerm: string): boolean {
   return false;
 }
 
+function isCalendarPluginEnabled(): boolean {
+  const enabled = activeSpace()?.enabled_plugins;
+  if (!Array.isArray(enabled)) return true;
+  return enabled.includes("core.calendar") || enabled.includes("calendar");
+}
+
 function buildNavItems(): CommandItem[] {
   const cur = activeRoute();
-  return [
+  const items: CommandItem[] = [
     {
       id: "nav:home",
       label: t("cmd.nav.home"),
@@ -177,6 +184,18 @@ function buildNavItems(): CommandItem[] {
       checked: cur === "bots",
       keywords: ["bots", "colleagues", "team", "rooms", "AI 同事", "协作群"],
     },
+    ...(isCalendarPluginEnabled()
+      ? [
+          {
+            id: "nav:calendar",
+            label: t("cmd.nav.calendar"),
+            group: t("cmd.group.nav"),
+            shortcut: getRouteShortcutCombo("calendar"),
+            checked: cur === "calendar",
+            keywords: ["calendar", "schedule", "events", "freebusy", "ics", "日历", "日程", "排期"],
+          },
+        ]
+      : []),
     {
       id: "nav:meetings",
       label: t("cmd.nav.meetings"),
@@ -209,6 +228,7 @@ function buildNavItems(): CommandItem[] {
       keywords: ["settings", "servers", "audio", "设置"],
     },
   ];
+  return items;
 }
 
 function buildActionItems(): CommandItem[] {
@@ -491,6 +511,9 @@ function CommandPaletteInner(): JSX.Element {
         break;
       case "nav:bots":
         navigate("bots");
+        break;
+      case "nav:calendar":
+        navigate("calendar");
         break;
       case "nav:meetings":
         navigate("meetings");

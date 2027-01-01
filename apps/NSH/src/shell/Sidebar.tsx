@@ -15,6 +15,7 @@ import { type MessageKey, t } from "../lib/i18n";
 import { getRouteShortcutLabel, getWorkbenchShortcutLabel } from "../lib/shortcuts";
 import {
   activeRoute,
+  activeSpace,
   agentNotificationDot,
   botsNotificationDot,
   effectiveSidebarMode,
@@ -31,6 +32,7 @@ interface NavItemSpec {
   route: WorkbenchRoute;
   labelKey: MessageKey;
   icon: ToneIconName;
+  pluginId?: string;
 }
 
 const PRIMARY_ITEMS: NavItemSpec[] = [
@@ -39,9 +41,18 @@ const PRIMARY_ITEMS: NavItemSpec[] = [
   { route: "workspace", labelKey: "nav.workspace", icon: "book-open" },
   { route: "memory", labelKey: "nav.memory", icon: "brain" },
   { route: "bots", labelKey: "nav.bots", icon: "users" },
+  { route: "calendar", labelKey: "nav.calendar", icon: "calendar", pluginId: "core.calendar" },
   { route: "meetings", labelKey: "nav.meetings", icon: "mic" },
   { route: "plugins", labelKey: "nav.plugins", icon: "blocks" },
 ];
+
+function isNavItemEnabled(item: NavItemSpec): boolean {
+  if (!item.pluginId) return true;
+  const enabled = activeSpace()?.enabled_plugins;
+  if (!Array.isArray(enabled)) return true;
+  const shortId = item.pluginId.startsWith("core.") ? item.pluginId.slice(5) : item.pluginId;
+  return enabled.includes(item.pluginId) || enabled.includes(shortId);
+}
 
 function isRouteSelected(itemRoute: WorkbenchRoute, current: WorkbenchRoute): boolean {
   if (itemRoute === "workspace") {
@@ -81,7 +92,7 @@ export function Sidebar(): JSX.Element {
       }`}
     >
       <View class={isExpanded() ? "gap-1" : "items-center gap-1"}>
-        <Each of={PRIMARY_ITEMS} key={(item) => item.route}>
+        <Each of={PRIMARY_ITEMS.filter(isNavItemEnabled)} key={(item) => item.route}>
           {(item) => {
             const isSelected = () => isRouteSelected(item().route, activeRoute());
             const shortcut = () => getRouteShortcutLabel(item().route);

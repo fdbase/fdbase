@@ -39,7 +39,7 @@ function buildOverviewLayout(): CanvasLayout {
         x: 0,
         y: 0,
         appearance: { surface: "default" },
-        uri: "fdb://space/pages",
+        uri: "fdb://space/calendar",
       },
       {
         id: "w-recent-chats",
@@ -151,7 +151,7 @@ function buildFocusLayout(): CanvasLayout {
         x: 2,
         y: 0,
         appearance: { surface: "default" },
-        uri: "fdb://space/pages",
+        uri: "fdb://space/calendar",
       },
       {
         id: "w-focus-approvals",

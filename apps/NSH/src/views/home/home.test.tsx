@@ -468,12 +468,19 @@ describe("HomeView Polish, Deep Links, Undo & Silent Refresh (T6/T7/T9)", () => 
     dispatchHomeWidgetUri("fdb://default/memory");
     expect(activeRoute()).toBe("memory");
 
-    // Non-standalone plugin routes must never silently no-op: they navigate AND emit a Toast
+    // Calendar is a first-class standalone route (no workspace fallback or Toast)
     clearAllToasts();
     dispatchHomeWidgetUri("fdb://default/calendar");
-    expect(activeRoute()).toBe("workspace");
-    expect(visibleToasts().length).toBeGreaterThan(0);
+    expect(activeRoute()).toBe("calendar");
+    expect(activeRouteParams().eventId).toBeUndefined();
+    expect(visibleToasts().length).toBe(0);
 
+    dispatchHomeWidgetUri("fdb://default/calendar/event/ev-42");
+    expect(activeRoute()).toBe("calendar");
+    expect(activeRouteParams().eventId).toBe("ev-42");
+    expect(visibleToasts().length).toBe(0);
+
+    // Non-standalone plugin routes must never silently no-op: they navigate AND emit a Toast
     clearAllToasts();
     dispatchHomeWidgetUri("fdb://default/meetings");
     expect(activeRoute()).toBe("workspace");

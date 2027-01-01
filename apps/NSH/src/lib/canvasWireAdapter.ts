@@ -1079,13 +1079,11 @@ export function resolveWidgetDeepLink(
     }
 
     case "calendar": {
-      const itemId = extractId(["events"]) ?? query.eventId;
-      const params: RouteParams = {
-        workspaceKind: "page",
-        anchor: itemId ? `calendar/${itemId}` : "calendar",
-      };
-      if (itemId) params.pageId = itemId;
-      return { route: "pages", params, pluginSection: "calendar", targetId: itemId };
+      const itemId = extractId(["event", "events"]) ?? query.eventId;
+      const params: RouteParams = {};
+      if (itemId) params.eventId = itemId;
+      if (hashAnchor) params.anchor = hashAnchor;
+      return { route: "calendar", params, targetId: itemId };
     }
 
     case "meetings": {

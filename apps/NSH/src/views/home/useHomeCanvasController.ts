@@ -112,7 +112,10 @@ export function dispatchHomeWidgetUri(uri: string): void {
   const id =
     section === "kb" && parts[1]?.toLowerCase() === "documents"
       ? parts[2]
-      : parts[1];
+      : section === "calendar" &&
+          (parts[1]?.toLowerCase() === "event" || parts[1]?.toLowerCase() === "events")
+        ? parts[2]
+        : parts[1];
 
   switch (section) {
     case "kb":
@@ -155,11 +158,7 @@ export function dispatchHomeWidgetUri(uri: string): void {
       navigate("settings");
       return;
     case "calendar":
-      navigate("pages", id ? { pageId: id } : {});
-      pushToast({
-        title: isZhLocale() ? "已打开日程关联工作区" : "Opened workspace for calendar schedule",
-        severity: "neutral",
-      });
+      navigate("calendar", id ? { eventId: id } : {});
       return;
     case "meetings":
       navigate("pages", id ? { pageId: id } : {});

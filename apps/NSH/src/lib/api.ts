@@ -21,6 +21,8 @@ import type {
   BotThreadSummary,
   BotTriggerDto,
   BotTriggerRunDto,
+  CalendarEventSummary,
+  CalendarSummary,
   CanvasLayout,
   CanvasRecord,
   CanvasResolveResponse,
@@ -34,6 +36,8 @@ import type {
   CreateBotTeamTaskRequest,
   CreateBotThreadRequest,
   CreateBotTriggerRequest,
+  CreateCalendarEventRequest,
+  CreateCalendarRequest,
   CreateMcpServerRequest,
   CreateMeetingActionItemRequest,
   CreateMeetingRequest,
@@ -42,12 +46,16 @@ import type {
   CreateWorkspaceNodeRequest,
   FetchProviderModelsRequest,
   FetchProviderModelsResponse,
+  FindFreeSlotsResponse,
   FitoutInstallSummary,
+  FreeBusyResponse,
   GatewayModelItem,
   GatewayModelsResponse,
   GenerateMeetingMinutesRequest,
   GenerateMeetingMinutesResponse,
   ImportFitoutRequest,
+  ImportIcsRequest,
+  ImportIcsResponse,
   InvokeMcpToolRequest,
   KbNode,
   McpDiscoveredTool,
@@ -104,6 +112,8 @@ import type {
   UnifiedExtensionEntry,
   UpdateBotRequest,
   UpdateBotTriggerRequest,
+  UpdateCalendarEventRequest,
+  UpdateCalendarRequest,
   UpdateMcpServerRequest,
   UpdateMeetingActionItemRequest,
   UpdateMeetingRequest,
@@ -263,6 +273,41 @@ async function request<T>(
   }
   if (res.status === 204) return undefined as unknown as T;
   return (await res.json()) as T;
+}
+
+async function requestText(
+  method: string,
+  path: string,
+  opts?: { signal?: AbortSignal; accept?: string },
+): Promise<string> {
+  const origin = getApiOrigin();
+  const token = clientConfig.getToken();
+  const headers: Record<string, string> = {
+    Accept: opts?.accept ?? "text/plain",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+
+  const res = await fetch(`${origin}${path}`, {
+    method,
+    headers,
+    signal: opts?.signal,
+  });
+
+  if (res.status === 401) {
+    clientConfig.onUnauthorized?.();
+    throw new ApiError(401, t("common.sessionExpired"), "UNAUTHORIZED");
+  }
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const errJson = (await res.json()) as { error?: string; message?: string };
+      msg = errJson.message ?? errJson.error ?? msg;
+    } catch {
+      // keep status text
+    }
+    throw new ApiError(res.status, msg);
+  }
+  return await res.text();
 }
 
 /* ── Server DTO Normalizers ───────────────────────────────────────────── */
@@ -3076,6 +3121,137 @@ export const apiClient = {
     request<void>(
       "DELETE",
       `/api/v1/meetings/${encodeURIComponent(meetingId)}/action-items/${encodeURIComponent(itemId)}`,
+    ),
+
+  /* ── Core Calendar (`/api/v1/calendar/*`) ─────────────────────────── */
+  listCalendars: async (spaceId: string, signal?: AbortSignal): Promise<CalendarSummary[]> => {
+    const raw = await request<
+      CalendarSummary[] | { calendars?: CalendarSummary[]; items?: CalendarSummary[] }
+    >("GET", `/api/v1/calendar/calendars?space_id=${encodeURIComponent(spaceId)}`, undefined, {
+      signal,
+    });
+    if (Array.isArray(raw)) return raw;
+    return raw.calendars ?? raw.items ?? [];
+  },
+
+  createCalendar: (body: CreateCalendarRequest) =>
+    request<CalendarSummary>("POST", "/api/v1/calendar/calendars", body),
+
+  ensureDefaultCalendar: (spaceId: string) =>
+    request<CalendarSummary>("POST", "/api/v1/calendar/calendars/ensure-default", {
+      space_id: spaceId,
+    }),
+
+  updateCalendar: (calendarId: string, body: UpdateCalendarRequest) =>
+    request<CalendarSummary>(
+      "PATCH",
+      `/api/v1/calendar/calendars/${encodeURIComponent(calendarId)}`,
+      body,
+    ),
+
+  deleteCalendar: (calendarId: string) =>
+    request<void>("DELETE", `/api/v1/calendar/calendars/${encodeURIComponent(calendarId)}`),
+
+  listCalendarEvents: async (
+    params: { space_id: string; calendar_id?: string; start?: string; end?: string },
+    signal?: AbortSignal,
+  ): Promise<CalendarEventSummary[]> => {
+    const qs = new URLSearchParams();
+    qs.set("space_id", params.space_id);
+    if (params.calendar_id) qs.set("calendar_id", params.calendar_id);
+    if (params.start) qs.set("start", params.start);
+    if (params.end) qs.set("end", params.end);
+    const raw = await request<
+      CalendarEventSummary[] | { events?: CalendarEventSummary[]; items?: CalendarEventSummary[] }
+    >("GET", `/api/v1/calendar/events?${qs.toString()}`, undefined, { signal });
+    if (Array.isArray(raw)) return raw;
+    return raw.events ?? raw.items ?? [];
+  },
+
+  getCalendarEvent: (eventId: string, signal?: AbortSignal) =>
+    request<CalendarEventSummary>(
+      "GET",
+      `/api/v1/calendar/events/${encodeURIComponent(eventId)}`,
+      undefined,
+      { signal },
+    ),
+
+  createCalendarEvent: (body: CreateCalendarEventRequest) =>
+    request<CalendarEventSummary>("POST", "/api/v1/calendar/events", body),
+
+  updateCalendarEvent: (eventId: string, body: UpdateCalendarEventRequest) =>
+    request<CalendarEventSummary>(
+      "PATCH",
+      `/api/v1/calendar/events/${encodeURIComponent(eventId)}`,
+      body,
+    ),
+
+  deleteCalendarEvent: (eventId: string) =>
+    request<void>("DELETE", `/api/v1/calendar/events/${encodeURIComponent(eventId)}`),
+
+  getCalendarFreeBusy: (
+    params: { space_id: string; start: string; end: string; calendar_id?: string },
+    signal?: AbortSignal,
+  ) => {
+    const qs = new URLSearchParams();
+    qs.set("space_id", params.space_id);
+    qs.set("start", params.start);
+    qs.set("end", params.end);
+    if (params.calendar_id) qs.set("calendar_id", params.calendar_id);
+    return request<FreeBusyResponse>(
+      "GET",
+      `/api/v1/calendar/freebusy?${qs.toString()}`,
+      undefined,
+      { signal },
+    );
+  },
+
+  findCalendarFreeSlots: (
+    params: {
+      space_id: string;
+      start: string;
+      end: string;
+      duration_minutes?: number;
+      calendar_id?: string;
+      timezone?: string;
+      work_start_hour?: number;
+      work_end_hour?: number;
+      max_results?: number;
+    },
+    signal?: AbortSignal,
+  ) => {
+    const qs = new URLSearchParams();
+    qs.set("space_id", params.space_id);
+    qs.set("start", params.start);
+    qs.set("end", params.end);
+    qs.set("duration_minutes", String(params.duration_minutes ?? 30));
+    if (params.calendar_id) qs.set("calendar_id", params.calendar_id);
+    if (params.timezone) qs.set("timezone", params.timezone);
+    if (params.work_start_hour !== undefined) {
+      qs.set("work_start_hour", String(params.work_start_hour));
+    }
+    if (params.work_end_hour !== undefined) {
+      qs.set("work_end_hour", String(params.work_end_hour));
+    }
+    if (params.max_results !== undefined) {
+      qs.set("max_results", String(params.max_results));
+    }
+    return request<FindFreeSlotsResponse>(
+      "GET",
+      `/api/v1/calendar/free-slots?${qs.toString()}`,
+      undefined,
+      { signal },
+    );
+  },
+
+  importCalendarIcs: (body: ImportIcsRequest) =>
+    request<ImportIcsResponse>("POST", "/api/v1/calendar/import.ics", body),
+
+  exportCalendarIcs: (calendarId: string, signal?: AbortSignal) =>
+    requestText(
+      "GET",
+      `/api/v1/calendar/calendars/${encodeURIComponent(calendarId)}/export.ics`,
+      { signal, accept: "text/calendar, text/plain" },
     ),
 
   /* ── ZCode Gateway Models Catalog ─────────────────────────────────── */

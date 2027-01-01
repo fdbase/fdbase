@@ -8,6 +8,7 @@ import { activeRoute } from "../lib/store";
 import { AgentWorkbenchView } from "./AgentWorkbenchView";
 import { ApprovalsView } from "./ApprovalsView";
 import { BotsView } from "./BotsView";
+import { CalendarView } from "./CalendarView";
 import { FilesView } from "./FilesView";
 import { HomeView } from "./HomeView";
 import { MeetingsView } from "./MeetingsView";
@@ -22,6 +23,7 @@ export {
   AgentWorkbenchView,
   ApprovalsView,
   BotsView,
+  CalendarView,
   FilesView,
   HomeView,
   MeetingsView,
@@ -56,6 +58,9 @@ export function WorkbenchViewRouter(): JSX.Element {
       </If>
       <If when={activeRoute() === "bots"}>
         <BotsView />
+      </If>
+      <If when={activeRoute() === "calendar"}>
+        <CalendarView />
       </If>
       <If when={activeRoute() === "meetings"}>
         <MeetingsView />

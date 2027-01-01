@@ -12,6 +12,7 @@ export type WorkbenchRoute =
   | "memory"
   | "agent"
   | "bots"
+  | "calendar"
   | "meetings"
   | "approvals"
   | "plugins"
@@ -28,6 +29,7 @@ export interface RouteParams {
   conversationId?: string;
   botId?: string;
   threadId?: string;
+  eventId?: string;
   openCreateBot?: boolean;
   initialPrompt?: string;
   settingsSection?: SettingsSection;
@@ -3043,5 +3045,151 @@ export interface LocalIntelligenceDiscoveryResult {
   cli_agents: DiscoveredCliAgent[];
   local_models: DiscoveredLocalModelServer[];
   local_asr?: DiscoveredLocalAsr | null;
+}
+
+/* ── Core Calendar (`/api/v1/calendar/*`) ─────────────────────────────── */
+
+export type CalendarEventStatus = "confirmed" | "tentative" | "cancelled";
+export type CalendarEventTransparency = "opaque" | "transparent";
+
+export interface CalendarSummary {
+  id: string;
+  org_id: string;
+  space_id: string;
+  name: string;
+  description: string;
+  color: string;
+  timezone: string;
+  is_default: boolean;
+  created_by?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateCalendarRequest {
+  space_id: string;
+  name: string;
+  description?: string;
+  color?: string;
+  timezone?: string;
+}
+
+export interface UpdateCalendarRequest {
+  name?: string;
+  description?: string;
+  color?: string;
+  timezone?: string;
+}
+
+export interface CalendarEventSummary {
+  id: string;
+  calendar_id: string;
+  org_id: string;
+  space_id: string;
+  title: string;
+  description: string;
+  location: string;
+  starts_at: string;
+  ends_at: string;
+  all_day: boolean;
+  timezone: string;
+  rrule?: string | null;
+  status: CalendarEventStatus;
+  transparency?: CalendarEventTransparency;
+  exdates?: string[];
+  attendees: string[];
+  linked_uris: string[];
+  external_uid?: string | null;
+  created_by?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CalendarEventOccurrence {
+  event_id: string;
+  calendar_id: string;
+  space_id: string;
+  title: string;
+  location: string;
+  starts_at: string;
+  ends_at: string;
+  all_day: boolean;
+  status: CalendarEventStatus;
+  transparency?: CalendarEventTransparency;
+  is_recurring: boolean;
+  rrule?: string | null;
+}
+
+export interface CreateCalendarEventRequest {
+  calendar_id: string;
+  title: string;
+  description?: string;
+  location?: string;
+  starts_at: string;
+  ends_at: string;
+  all_day?: boolean;
+  timezone?: string;
+  rrule?: string;
+  status?: CalendarEventStatus;
+  transparency?: CalendarEventTransparency;
+  exdates?: string[];
+  attendees?: string[];
+  linked_uris?: string[];
+}
+
+export interface UpdateCalendarEventRequest {
+  calendar_id?: string;
+  title?: string;
+  description?: string;
+  location?: string;
+  starts_at?: string;
+  ends_at?: string;
+  all_day?: boolean;
+  timezone?: string;
+  rrule?: string | null;
+  status?: CalendarEventStatus;
+  transparency?: CalendarEventTransparency;
+  exdates?: string[];
+  attendees?: string[];
+  linked_uris?: string[];
+}
+
+export interface CalendarConflict {
+  event_a: CalendarEventOccurrence;
+  event_b: CalendarEventOccurrence;
+  overlap_start: string;
+  overlap_end: string;
+}
+
+export interface FreeBusyResponse {
+  space_id: string;
+  range_start: string;
+  range_end: string;
+  occurrences: CalendarEventOccurrence[];
+  conflicts: CalendarConflict[];
+  truncated?: boolean;
+}
+
+export interface CalendarFreeSlot {
+  starts_at: string;
+  ends_at: string;
+}
+
+export interface FindFreeSlotsResponse {
+  space_id: string;
+  timezone: string;
+  duration_minutes: number;
+  slots: CalendarFreeSlot[];
+}
+
+export interface ImportIcsRequest {
+  calendar_id: string;
+  ics_content: string;
+}
+
+export interface ImportIcsResponse {
+  imported_count: number;
+  updated_count: number;
+  events: CalendarEventSummary[];
 }
 

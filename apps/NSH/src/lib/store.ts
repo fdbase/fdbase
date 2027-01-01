@@ -137,6 +137,7 @@ const VALID_ROUTES = new Set<WorkbenchRoute>([
   "memory",
   "agent",
   "bots",
+  "calendar",
   "meetings",
   "approvals",
   "plugins",
@@ -1854,6 +1855,28 @@ function applyResourceDeepLink(
   const convMatch = /\/conversations\/([^/?#]+)/.exec(cleanRoute);
   const pagesMatch = /\/pages\/([^/?#]+)/.exec(cleanRoute);
   const filesMatch = /\/files\/([^/?#]+)/.exec(cleanRoute);
+  const calendarEventMatch = /\/calendar\/(?:events?\/)?([^/?#]+)/.exec(cleanRoute);
+  const calendarRootMatch = /\/calendar(?:[/?#]|$)/.test(cleanRoute);
+
+  if (
+    res?.provider === "calendar" ||
+    res?.kind === "calendar" ||
+    res?.kind === "event" ||
+    calendarEventMatch ||
+    calendarRootMatch
+  ) {
+    const eventId =
+      res?.id ??
+      (calendarEventMatch ? decodeURIComponent(calendarEventMatch[1]) : undefined);
+    navigate("calendar", {
+      ...(eventId ? { eventId } : {}),
+      ...(anchor ? { anchor } : {}),
+    });
+    if (eventId) {
+      setPendingHighlightTarget({ kind: "resource", id: eventId, route: "calendar", anchor });
+    }
+    return;
+  }
 
   if (res?.provider === "tables" || res?.kind === "table" || tablesMatch) {
     const tableId = res?.id ?? (tablesMatch ? decodeURIComponent(tablesMatch[1]) : undefined);
