@@ -739,4 +739,124 @@ describe('useChatCanvas P1-W1 regression: conversation object-identity refresh d
     ]);
     expect(result.workspaceRefs).toEqual([]);
   });
+
+  it('drains multi-item queue with async attachment upload strictly sequentially without overlapping streams and keeps raw prompt empty for attachment-only items', async () => {
+    let resolveFirstStream: (() => void) | null = null;
+    let resolveUpload: ((doc: { id: string; kind: string; blob_key: string }) => void) | null = null;
+    let resolveSecondStream: (() => void) | null = null;
+    const sentBodies: Array<{ content: string; workspace_refs?: string[] }> = [];
+    let concurrentActive = 0;
+    let maxConcurrent = 0;
+
+    mockState.streamChatMessage.mockImplementation(
+      (
+        _convId: string,
+        body: { content: string; workspace_refs?: string[] },
+        onEvent: (ev: ChatStreamEvent) => void,
+      ) => {
+        sentBodies.push(body);
+        concurrentActive += 1;
+        maxConcurrent = Math.max(maxConcurrent, concurrentActive);
+        const callIdx = sentBodies.length;
+        if (callIdx === 1) {
+          return new Promise<void>((resolve) => {
+            resolveFirstStream = () => {
+              onEvent({ type: 'done' });
+              concurrentActive -= 1;
+              resolve();
+            };
+          });
+        }
+        if (callIdx === 2) {
+          return new Promise<void>((resolve) => {
+            resolveSecondStream = () => {
+              onEvent({ type: 'done' });
+              concurrentActive -= 1;
+              resolve();
+            };
+          });
+        }
+        onEvent({ type: 'done' });
+        concurrentActive -= 1;
+        return Promise.resolve();
+      },
+    );
+
+    mockState.uploadKbFile.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveUpload = resolve;
+        }),
+    );
+
+    let latestHook: ReturnType<typeof useChatCanvas> | null = null;
+    function Harness({ conv }: { conv: ConversationSummary | null }) {
+      const hook = useChatCanvas(conv);
+      latestHook = hook;
+      return null;
+    }
+
+    await act(async () => {
+      root!.render(<Harness conv={makeConversation()} />);
+    });
+
+    // 1. Start initial stream.
+    await act(async () => {
+      void latestHook!.handleSend({ extraContext: '首条流式消息' });
+    });
+    expect(sentBodies).toHaveLength(1);
+
+    // 2. Queue item #1 (attachment-only, empty draft) and item #2 (plain text).
+    const mockFile = new File(['pdf-bytes'], 'report.pdf', { type: 'application/pdf' });
+    await act(async () => {
+      latestHook!.handleQueueDraft([
+        {
+          id: 'att-seq-1',
+          file: mockFile,
+          name: 'report.pdf',
+          sizeBytes: 9,
+          mimeType: 'application/pdf',
+          kind: 'pdf',
+        },
+      ]);
+    });
+    await act(async () => {
+      latestHook!.handleComposerChange({
+        target: { value: '第二条纯文本排队消息', selectionStart: 10 },
+      } as unknown as ChangeEvent<HTMLTextAreaElement>);
+    });
+    await act(async () => {
+      latestHook!.handleQueueDraft();
+    });
+    expect(latestHook!.queuedMessages).toHaveLength(2);
+
+    // 3. Finish initial stream -> item #1 starts async upload; item #2 MUST wait (must NOT jump ahead!).
+    await act(async () => {
+      resolveFirstStream?.();
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    expect(mockState.uploadKbFile).toHaveBeenCalledTimes(1);
+    expect(sentBodies).toHaveLength(1); // Item #2 did NOT race ahead during item #1's upload!
+    expect(latestHook!.queuedMessages).toHaveLength(1);
+
+    // 4. Finish item #1 upload -> item #1 starts streaming with canonical 3-segment ref and default attachment prompt (NOT "已附加 1 个文件").
+    await act(async () => {
+      resolveUpload?.({ id: 'doc-seq-1', kind: 'file', blob_key: 'blob-seq-1' });
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    expect(sentBodies).toHaveLength(2);
+    expect(sentBodies[1].workspace_refs).toEqual(['fdb://space-1/file/doc-seq-1']);
+    expect(sentBodies[1].content).toContain('请分析已附加的文件内容。');
+    expect(sentBodies[1].content).not.toContain('已附加 1 个文件');
+
+    // 5. Finish item #1 stream -> item #2 now drains cleanly in order!
+    await act(async () => {
+      resolveSecondStream?.();
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    expect(sentBodies).toHaveLength(3);
+    expect(sentBodies[2].content).toBe('第二条纯文本排队消息');
+    expect(maxConcurrent).toBe(1);
+    expect(latestHook!.queuedMessages).toHaveLength(0);
+  });
 });

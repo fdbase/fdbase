@@ -157,8 +157,7 @@ export function LiveChatCanvas({
       !chat.mentionOpen &&
       e.key === 'Enter' &&
       !e.shiftKey &&
-      !e.altKey &&
-      (attachmentsCtrl.attachments.length > 0 || chat.isStreaming)
+      !e.altKey
     ) {
       e.preventDefault();
       void handleSubmitMessage();

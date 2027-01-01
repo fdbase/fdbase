@@ -130,6 +130,7 @@ export interface SendMessageExtras {
 }
 
 export interface QueuedChatPayload {
+  readonly rawText: string;
   readonly rawAttachments?: readonly ChatAttachment[];
   readonly citedDocs: readonly DocumentSummary[];
   readonly citedResources: readonly MentionResourceItem[];
@@ -235,6 +236,7 @@ export function useChatCanvas(
   const [queuedMessages, setQueuedMessages] = useState<
     readonly QueuedComposerMessage<QueuedChatPayload>[]
   >([]);
+  const [queueDrainTick, setQueueDrainTick] = useState(0);
 
   // Knowledge base @ citations (Page / Table / File), Space SKILL.md capsules & Agent tools
   const [spaceDocs, setSpaceDocs] = useState<DocumentSummary[]>([]);
@@ -270,6 +272,9 @@ export function useChatCanvas(
   const activeStreamAbortRef = useRef<AbortController | null>(null);
   const approvalResyncTimerRef = useRef<number | null>(null);
   const manualStopRef = useRef(false);
+  const sendingRef = useRef(false);
+  const drainingQueueRef = useRef(false);
+  const drainTokenRef = useRef(0);
   const conversationIdRef = useRef<string | null>(conversation?.id ?? null);
 
   useEffect(() => {
@@ -427,11 +432,13 @@ export function useChatCanvas(
   }, [captureHistoryAnchor, conversationId, messages, olderHistoryPhase.kind]);
 
   useEffect(() => {
-    // Abort any in-flight stream when switching conversations.
     if (activeStreamAbortRef.current) {
       activeStreamAbortRef.current.abort();
       activeStreamAbortRef.current = null;
     }
+    drainTokenRef.current += 1;
+    drainingQueueRef.current = false;
+    sendingRef.current = false;
 
     setMessages([]);
     setOlderHistoryPhase({ kind: 'none' });
@@ -590,6 +597,7 @@ export function useChatCanvas(
   const handleStopStream = useCallback(async () => {
     if (!conversation) return;
     manualStopRef.current = true;
+    sendingRef.current = false;
     activeStreamAbortRef.current?.abort();
     activeStreamAbortRef.current = null;
     setStreamPhase({ kind: 'idle' });
@@ -634,11 +642,12 @@ export function useChatCanvas(
         readonly rollbackMessages?: readonly MessageView[];
       } = { kind: 'send' },
     ) => {
-      if (!conversation) return;
+      if (!conversation || sendingRef.current) return;
       const trimmed = rawText.trim();
       const extraContext = extra?.extraContext?.trim() ?? '';
       const hasAttachments = Boolean(extra?.attachments && extra.attachments.length > 0);
       if (streamMode.kind !== 'regenerate' && !trimmed && !extraContext && !hasAttachments) return;
+      sendingRef.current = true;
 
       const displayPrompt = trimmed || '请分析已附加的文件内容。';
       const targetConvId = conversation.id;
@@ -1209,6 +1218,7 @@ export function useChatCanvas(
         coalescer.cancel();
         if (activeStreamAbortRef.current === controller) {
           activeStreamAbortRef.current = null;
+          sendingRef.current = false;
         }
         if (conversationIdRef.current === targetConvId) {
           setStreamPhase((prev) =>
@@ -1218,20 +1228,10 @@ export function useChatCanvas(
       }
     },
     [
-      activeSkill,
-      citedDocs,
-      citedResources,
-      conversation,
-      effortSync.effectiveEffort,
-      effortSync.visible,
-      pinToBottom,
-      refreshApprovals,
-      refreshConversations,
-      replyTo,
-      selectedModel,
-      selectedProviderId,
-      user?.display_name,
-      user?.id,
+      activeSkill, citedDocs, citedResources, conversation,
+      effortSync.effectiveEffort, effortSync.visible, pinToBottom,
+      refreshApprovals, refreshConversations, replyTo, selectedModel,
+      selectedProviderId, user?.display_name, user?.id,
     ],
   );
 
@@ -1241,6 +1241,7 @@ export function useChatCanvas(
       const attCount = rawAttachments?.length ?? 0;
       if (!trimmed && attCount === 0) return;
       const payload: QueuedChatPayload = {
+        rawText: trimmed,
         rawAttachments: attCount > 0 ? [...(rawAttachments ?? [])] : undefined,
         citedDocs: [...citedDocs],
         citedResources: [...citedResources],
@@ -1248,10 +1249,7 @@ export function useChatCanvas(
         replyTo,
       };
       setQueuedMessages((prev) =>
-        enqueueComposerMessage(prev, trimmed, {
-          attachmentCount: attCount,
-          payload,
-        }),
+        enqueueComposerMessage(prev, trimmed, { attachmentCount: attCount, payload }),
       );
       setDraft('');
       setReplyTo(null);
@@ -1328,6 +1326,9 @@ export function useChatCanvas(
       activeStreamAbortRef.current.abort();
       activeStreamAbortRef.current = null;
     }
+    drainTokenRef.current += 1;
+    drainingQueueRef.current = false;
+    sendingRef.current = false;
     setStreamPhase({ kind: 'idle' });
     setMessages([]);
     setOlderHistoryPhase({ kind: 'none' });
@@ -1344,50 +1345,68 @@ export function useChatCanvas(
     setLastUsage(null);
   }, []);
 
-  // Auto-drain next queued message when active stream completes cleanly.
+  // Auto-drain next queued message sequentially when active stream completes cleanly.
   useEffect(() => {
-    if (streamPhase.kind !== 'idle' || manualStopRef.current || !conversation) return;
-    if (queuedMessages.length === 0) return;
+    if (
+      streamPhase.kind !== 'idle' ||
+      manualStopRef.current ||
+      !conversation ||
+      drainingQueueRef.current ||
+      sendingRef.current ||
+      queuedMessages.length === 0
+    ) {
+      return;
+    }
     const { next, remaining } = dequeueComposerMessage(queuedMessages);
     if (!next) return;
+    const drainToken = drainTokenRef.current;
+    drainingQueueRef.current = true;
     setQueuedMessages(remaining);
     const targetConvId = conversation.id;
     const spaceId = conversation.space_id;
     const queuedPayload = next.payload;
     void (async () => {
-      let extra: SendMessageExtras | undefined = queuedPayload
-        ? {
-            citedDocs: queuedPayload.citedDocs,
-            citedResources: queuedPayload.citedResources,
-            activeSkill: queuedPayload.activeSkill,
-            replyTo: queuedPayload.replyTo,
+      try {
+        let extra: SendMessageExtras | undefined = queuedPayload
+          ? {
+              citedDocs: queuedPayload.citedDocs,
+              citedResources: queuedPayload.citedResources,
+              activeSkill: queuedPayload.activeSkill,
+              replyTo: queuedPayload.replyTo,
+            }
+          : undefined;
+        if (queuedPayload?.rawAttachments && queuedPayload.rawAttachments.length > 0) {
+          const prepared = await prepareChatAttachmentBatch(queuedPayload.rawAttachments, spaceId);
+          if (drainTokenRef.current !== drainToken || conversationIdRef.current !== targetConvId) {
+            return;
           }
-        : undefined;
-      if (queuedPayload?.rawAttachments && queuedPayload.rawAttachments.length > 0) {
-        const prepared = await prepareChatAttachmentBatch(
-          queuedPayload.rawAttachments,
-          spaceId,
-        );
-        if (conversationIdRef.current !== targetConvId) return;
-        if (prepared.failedUploads.length > 0) {
-          const reason = prepared.failedUploads
-            .map((f) => `附件「${f.name}」上传失败：${f.reason}`)
-            .join('；');
-          setStreamPhase({ kind: 'error', message: reason });
+          if (prepared.failedUploads.length > 0) {
+            const reason = prepared.failedUploads
+              .map((f) => `附件「${f.name}」上传失败：${f.reason}`)
+              .join('；');
+            setStreamPhase({ kind: 'error', message: reason });
+            return;
+          }
+          extra = {
+            ...extra,
+            extraContext: prepared.contextBlock,
+            extraDocIds: prepared.uploadedDocIds,
+            attachments: prepared.attachments,
+            workspaceRefs: prepared.workspaceRefs,
+          };
+        }
+        if (drainTokenRef.current !== drainToken || conversationIdRef.current !== targetConvId) {
           return;
         }
-        extra = {
-          ...extra,
-          extraContext: prepared.contextBlock,
-          extraDocIds: prepared.uploadedDocIds,
-          attachments: prepared.attachments,
-          workspaceRefs: prepared.workspaceRefs,
-        };
+        await sendMessageText(queuedPayload?.rawText ?? next.text, false, extra, { kind: 'send' });
+      } finally {
+        if (drainTokenRef.current === drainToken) {
+          drainingQueueRef.current = false;
+          setQueueDrainTick((t) => t + 1);
+        }
       }
-      if (conversationIdRef.current !== targetConvId) return;
-      await sendMessageText(next.text, false, extra, { kind: 'send' });
     })();
-  }, [conversation, queuedMessages, sendMessageText, streamPhase.kind]);
+  }, [conversation, queueDrainTick, queuedMessages, sendMessageText, streamPhase.kind]);
 
   const slashOptions = useMemo<SlashCommandOption[]>(
     () => buildSlashCommandOptions(spaceSkills, availableTools),
@@ -1870,87 +1889,31 @@ export function useChatCanvas(
     lastUsage?.context_window ?? activeModelEntry?.context_window ?? null;
 
   return {
-    streamContainerRef,
-    textareaRef,
-    messages,
+    streamContainerRef, textareaRef, messages, loadHistory, loadOlderHistory,
     loadingMessages: historyPhase.kind === 'loading',
     loadError: historyPhase.kind === 'error' ? historyPhase.message : null,
-    loadHistory,
-    hasMoreHistory:
-      olderHistoryPhase.kind === 'available' || olderHistoryPhase.kind === 'error',
+    hasMoreHistory: olderHistoryPhase.kind === 'available' || olderHistoryPhase.kind === 'error',
     loadingOlderHistory: olderHistoryPhase.kind === 'loading',
-    olderHistoryError:
-      olderHistoryPhase.kind === 'error' ? olderHistoryPhase.message : null,
-    loadOlderHistory,
-    draft,
-    replyTo,
-    setReplyTo,
-    handleQuoteMessage,
-    isStreaming,
+    olderHistoryError: olderHistoryPhase.kind === 'error' ? olderHistoryPhase.message : null,
+    draft, replyTo, setReplyTo, handleQuoteMessage, isStreaming,
     streamError: streamPhase.kind === 'error' ? streamPhase.message : null,
-    clearStreamError,
-    reportStreamError,
-    spaceDocs,
-    spaceResources,
-    citedDocs,
-    citedResources,
-    removeCitedDoc,
-    removeCitedResource,
-    spaceSkills,
-    activeSkill,
-    setActiveSkill,
-    slashOpen,
-    skillPickerOpen,
-    mentionOpen,
-    filteredSlashOptions,
-    clampedSlashIdx,
-    clampedSkillIdx,
-    filteredMentionDocs,
-    filteredMentionResources,
-    clampedMentionIdx,
-    closePopover,
-    setPopoverActiveIdx,
-    toggleSlashPopover,
-    toggleSkillPicker,
-    toggleMentionPicker,
-    handleSelectSkill,
-    handleSelectSlashOption,
-    handleSelectMentionDoc,
-    handleSelectMentionResource,
-    handleComposerChange,
-    handleComposerCompositionStart,
-    handleComposerCompositionEnd,
-    handleComposerKeyDown,
-    streamedToolTraces,
-    streamedThinking,
-    messageById,
-    approvalById,
-    unattachedApprovals,
-    decidingId,
-    decideErrors,
-    handleDecideInline,
-    handleStopStream,
-    handleSend,
-    editAndResendMessage,
-    regenerateAssistantMessage,
-    clearLocalView,
-    queuedMessages,
-    handleQueueDraft,
-    handleRemoveQueued,
-    handleClearQueued,
-    showScrollBottom,
-    scrollToBottom,
-    scrollToBottomIfPinned,
-    handleStreamScroll,
-    gatewayModels,
-    recentModelKeys,
-    modelOptions,
-    currentModelSelectValue,
-    handleModelSelectChange,
+    clearStreamError, reportStreamError,
+    spaceDocs, spaceResources, citedDocs, citedResources, removeCitedDoc, removeCitedResource,
+    spaceSkills, activeSkill, setActiveSkill,
+    slashOpen, skillPickerOpen, mentionOpen,
+    filteredSlashOptions, clampedSlashIdx, clampedSkillIdx,
+    filteredMentionDocs, filteredMentionResources, clampedMentionIdx,
+    closePopover, setPopoverActiveIdx, toggleSlashPopover, toggleSkillPicker, toggleMentionPicker,
+    handleSelectSkill, handleSelectSlashOption, handleSelectMentionDoc, handleSelectMentionResource,
+    handleComposerChange, handleComposerCompositionStart, handleComposerCompositionEnd, handleComposerKeyDown,
+    streamedToolTraces, streamedThinking, messageById, approvalById, unattachedApprovals,
+    decidingId, decideErrors, handleDecideInline,
+    handleStopStream, handleSend, editAndResendMessage, regenerateAssistantMessage, clearLocalView,
+    queuedMessages, handleQueueDraft, handleRemoveQueued, handleClearQueued,
+    showScrollBottom, scrollToBottom, scrollToBottomIfPinned, handleStreamScroll,
+    gatewayModels, recentModelKeys, modelOptions, currentModelSelectValue, handleModelSelectChange,
     reasoningEffort: effortSync.effectiveEffort,
     supportedEffortLevels: effortSync.supportedLevels,
-    setReasoningEffort,
-    usedTokens,
-    contextWindow,
+    setReasoningEffort, usedTokens, contextWindow,
   };
 }
