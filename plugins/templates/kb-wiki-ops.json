@@ -4,7 +4,9 @@
   "version": "1.0.0",
   "asset_kind": "template",
   "requires_plugins": [
-    "ext-office-refinery"
+    "core.workspace",
+    "core.tables",
+    "core.workflows"
   ],
   "theme_tokens": {},
   "config_json": {
@@ -12,7 +14,7 @@
       "en": "Living Knowledge Base & Wiki Ops",
       "zh-CN": "活水知识库与文档运营"
     },
-    "summary": "Structured enterprise knowledge governance with Office document refinery, external MCP/webhook doc sync, freshness audits, and terminology glossary.",
+    "summary": "Structured workspace knowledge governance with Markdown ingestion, external MCP doc sync, freshness audits, and terminology glossary.",
     "tables": [
       {
         "slug": "doc_catalog",
@@ -42,7 +44,7 @@
       { "slug": "by-domain", "table": "doc_catalog", "kind": "kanban", "group_by": "domain" },
       { "slug": "glossary-index", "table": "glossary_terms", "kind": "grid", "sort_by": "term" }
     ],
-    "kb_folders": [
+    "workspace_folders": [
       "Company Handbook",
       "Architecture Decisions",
       "Standard Operating Procedures",
@@ -50,34 +52,28 @@
     ],
     "workflows": [
       {
-        "id": "wf_kb_office_ingest",
-        "name": "Office Document Refinery Pipeline",
+        "id": "wf_workspace_doc_ingest",
+        "name": "Workspace Document Ingestion Pipeline",
         "trigger": {
-          "event": "kb.file.uploaded",
+          "event": "workspace.file.uploaded",
           "mime_types": [
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            "text/markdown",
+            "text/plain",
+            "application/json"
           ]
         },
-        "processor_plugin": "ext-office-refinery",
+        "processor_plugin": "core.workspace",
         "target_table": "doc_catalog"
       },
       {
-        "id": "wf_kb_external_sync",
-        "name": "External Wiki Sync & Attestation",
+        "id": "wf_workspace_review_audit",
+        "name": "Scheduled Freshness Audit",
         "trigger": {
           "schedule": "0 2 * * 1"
         },
-        "sync_via": "mcp_connector",
+        "processor_plugin": "core.workflows",
         "requires_human_approval": false
       }
-    ],
-    "ontology": {
-      "entities": ["Document", "GlossaryTerm"],
-      "relations": [
-        { "from": "GlossaryTerm", "type": "DEFINED_IN", "to": "Document" }
-      ]
-    }
+    ]
   }
 }

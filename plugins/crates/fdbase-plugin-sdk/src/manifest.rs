@@ -1004,10 +1004,10 @@ mod tests {
 
         let raw = json!({
             "schemaVersion": "fdbase.ext/v2",
-            "id": "ext.matrix-extractor",
-            "slug": "ext-matrix-extractor",
+            "id": "ext.sample-sidecar",
+            "slug": "sample-sidecar",
             "version": "1.0.0",
-            "name": { "en": "Matrix Extractor" },
+            "name": { "en": "Sample Sidecar" },
             "license": "Apache-2.0",
             "grade": "g1",
             "driver": "sidecar",

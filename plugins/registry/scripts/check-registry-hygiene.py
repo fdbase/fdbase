@@ -3,7 +3,8 @@
 
 Verifies:
 1. 100% 40-char SHA-pinned GitHub Actions across .github/workflows/*.{yml,yaml},
-   explicit `permissions:` declaration, and zero `pull_request_target` triggers.
+   explicit `permissions:` declaration, and zero unsafe `pull_request_target` triggers
+   (checking out untrusted PR head refs or granting write permissions).
 2. Zero leaked secrets or local filesystem paths across all repository text files.
 3. Valid relative Markdown links and HTTPS-only external links across all *.md files.
 """
@@ -21,6 +22,11 @@ ORG_REUSABLE_RE = re.compile(
     r"^fdbase/\.github/\.github/workflows/[A-Za-z0-9._-]+\.ya?ml@(?:main|[0-9a-f]{40})$"
 )
 MD_LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+PWN_REQUEST_REF_RE = re.compile(
+    r"github\.event\.pull_request\.head|refs/pull/|github\.head_ref",
+    re.IGNORECASE,
+)
+WRITE_PERMISSION_RE = re.compile(r"^\s*(?:permissions\s*:\s*write-all|[a-z-]+:\s*write)\b", re.MULTILINE)
 
 SECRET_PATTERNS = [
     ("private key block", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
@@ -66,7 +72,11 @@ def check_workflows(repo_root: Path) -> list[str]:
         if not re.search(r"^permissions\s*:", text, re.MULTILINE):
             errors.append(f"{rel}: missing explicit top-level 'permissions:' block")
         if re.search(r"^\s*pull_request_target\s*:", text, re.MULTILINE):
-            errors.append(f"{rel}: forbidden 'pull_request_target' trigger")
+            if PWN_REQUEST_REF_RE.search(text) or WRITE_PERMISSION_RE.search(text):
+                errors.append(
+                    f"{rel}: forbidden unsafe 'pull_request_target' trigger "
+                    "(must not check out PR head or request write permissions)"
+                )
 
         for lineno, line in enumerate(lines, start=1):
             stripped = line.strip()

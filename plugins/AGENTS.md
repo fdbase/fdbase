@@ -1,18 +1,16 @@
 # FDBase Plugins — Agent Rules (Pure-Rust Wire v2 Workspace)
 
 ## Repository Layout & Official Monorepo Boundary (ADR-0002)
-Per [ADR-0002](../docs/adr/0002-unified-workspace-and-plugin-constitution.md) (§6), the official monorepo maintains only zero-vendor, long-lived core engines, the SDK, generic declarative assets, and the signed registry:
+Per [ADR-0002](../docs/adr/0002-unified-workspace-and-plugin-constitution.md) (§6), the official monorepo maintains only the plugin SDK, community scaffolding, generic declarative templates/themes, a minimal MCP reference example, and the signed registry foundation:
 
 - `crates/fdbase-plugin-sdk/`: Canonical Rust Wire v2 JSON-RPC 2.0 sidecar SDK, `ManifestV2` (`fdbase.ext/v2`) schema & validator, and `fdbase-echo-sidecar` reference binary.
-- `plugins/`: Official zero-vendor hard-core pure-Rust sidecar engines (3 crates):
-  1. `ext-office-refinery` — Zero-egress Office document (`DOCX`/`XLSX`/`PPTX`/`PDF`) structured DocIR refinery sidecar
-  2. `ext-matrix-extractor` — Concurrent contract/invoice structured matrix field extractor sidecar
-  3. `ext-webhook-ingest` — Authenticated signed webhook ingestion and workflow trigger sidecar
-- `templates/`: Generic declarative workspace templates (`crm-pipeline`, `finance-approval`, `kb-wiki-ops`, `project-sprint`).
+- `examples/ext-auth-browser/`: Lightweight pure-Rust MCP stdio authenticated browser bridge reference with domain allowlist guardrails (zero dependency on deleted server modules).
+- `templates/`: Generic declarative workspace templates (`crm-pipeline`, `finance-approval`, `kb-wiki-ops`, `project-sprint`) aligned to the 7 retained Core Plugins (`core.chat`, `core.bots`, `core.workspace`, `core.tables`, `core.meetings`, `core.workflows`, `core.calendar`), plus the `starter-plugin/` scaffold template.
+- `scripts/`: Community plugin scaffolder (`scaffold-plugin.sh`).
 - `themes/`: Official declarative Tone UI themes (`tone-paper-light`, `tone-obsidian-dark`, `tone-slate-pro`).
-- `registry/`: Signed plugin catalog, public key, presets, and verification scripts (preserve intact).
+- `registry/`: Signed plugin catalog, public key, declarative entries/presets, and verification scripts (preserve intact).
 
-**Out of Official Monorepo Scope**: Third-party SaaS channels and vendor-specific connectors (Feishu, WeCom, Email, etc.) are intentionally retired from the official monorepo and live outside it via standard MCP servers, `SKILL.md` playbooks, or user/community-maintained external plugins.
+**Out of Official Monorepo Scope**: Heavy document parsers, vertical extractors, webhook/IM sidecars, and third-party SaaS connectors are intentionally kept out of the official monorepo and live outside it via standard MCP servers, `SKILL.md` playbooks, or user/community-maintained external plugins.
 
 ## Non-Negotiable Coding Rules
 1. **Zero `.unwrap()` / `.expect()` in production code**: Workspace clippy denies `unwrap_used` and `expect_used` (`allow-*-in-tests = true` in `clippy.toml`). Propagate errors with `?` and `SdkError`.
@@ -33,6 +31,7 @@ Before finishing any change, run:
 ```bash
 make fast
 make build-sidecar
-python3 -m unittest discover -s registry/scripts
+python3 -m unittest discover -s registry/scripts -v
+python3 registry/scripts/check-registry-hygiene.py
 ```
 Legacy Go plugin history is archived at Git tag `legacy-go-archive`.

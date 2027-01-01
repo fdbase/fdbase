@@ -4,7 +4,10 @@
   "version": "1.0.0",
   "asset_kind": "template",
   "requires_plugins": [
-    "ext-webhook-ingest"
+    "core.workspace",
+    "core.tables",
+    "core.workflows",
+    "core.calendar"
   ],
   "theme_tokens": {},
   "config_json": {
@@ -54,7 +57,7 @@
       { "slug": "backlog-triage", "table": "issues", "kind": "grid", "filter": { "status": "Backlog" } },
       { "slug": "open-risks", "table": "risk_register", "kind": "grid", "filter": { "status": "Open" } }
     ],
-    "kb_folders": [
+    "workspace_folders": [
       "Technical RFCs",
       "Sprint Retrospectives",
       "Release Checklists",
@@ -65,7 +68,7 @@
         "id": "wf_sprint_ci_alert",
         "name": "CI Failure Webhook Triage",
         "trigger": {
-          "plugin": "ext-webhook-ingest",
+          "plugin": "core.workflows",
           "route": "/webhook/ingest/ci-events"
         },
         "target_table": "issues",
@@ -74,7 +77,7 @@
           { "target_field": "title", "source_path": "run.summary", "required": true },
           { "target_field": "priority", "source_path": "run.severity", "required": false, "default_value": "P1" }
         ],
-        "notify_via": "webhook_or_mcp"
+        "notify_via": "core.chat"
       },
       {
         "id": "wf_release_gate_approval",
@@ -87,13 +90,6 @@
         "requires_human_approval": true,
         "approver_role": "release_manager"
       }
-    ],
-    "ontology": {
-      "entities": ["Sprint", "Issue", "DeliveryRisk"],
-      "relations": [
-        { "from": "Issue", "type": "ASSIGNED_TO_SPRINT", "to": "Sprint" },
-        { "from": "DeliveryRisk", "type": "IMPACTS", "to": "Sprint" }
-      ]
-    }
+    ]
   }
 }

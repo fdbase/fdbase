@@ -13,18 +13,14 @@ Catalog repository for the [FDBase](https://github.com/fdbase/fdbase) extension 
 
 ```text
 entries/
-  plugins/                    # Standalone plugins (channels, connectors, Office, ERP, PM & business apps)
-  templates/                  # No-code business templates
-  themes/                     # No-code visual themes
-presets/                      # Declarative ADR-0014 preset pointer manifests (opc / enterprise)
+  plugins/                    # Curated standalone plugin metadata (currently empty after pruning legacy entries)
+  templates/                  # Generic zero-code workspace & device-card templates
+  themes/                     # Zero-code Tone UI visual themes
+presets/                      # Declarative preset pointer manifests aligned to the 7 retained Core Plugins
 scripts/
   build_index.py              # Validates entries, builds dist/index.json, signs & checks URLs
   check-registry-hygiene.py   # Security & formatting checks
   test_build_index.py         # Offline unit tests
-.github/workflows/
-  ci.yml                      # PR validation
-  publish-registry.yml        # Builds, signs, and publishes index.json to Cloudflare R2
-  verify-links.yml            # Weekly download URL check
 ```
 
 ---

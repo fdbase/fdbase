@@ -4,7 +4,9 @@
   "version": "1.0.0",
   "asset_kind": "template",
   "requires_plugins": [
-    "ext-matrix-extractor"
+    "core.workspace",
+    "core.tables",
+    "core.workflows"
   ],
   "theme_tokens": {},
   "config_json": {
@@ -12,7 +14,7 @@
       "en": "Finance & Procurement Approval",
       "zh-CN": "财务采购与分层审批"
     },
-    "summary": "Purchase requests, vendor ledger, structured invoice extraction via Matrix Extractor, and tiered HITL finance approvals.",
+    "summary": "Purchase requests, vendor ledger, structured invoice intake via core workflows, and tiered HITL finance approvals.",
     "tables": [
       {
         "slug": "vendors",
@@ -54,7 +56,7 @@
       { "slug": "unreconciled-invoices", "table": "invoices", "kind": "grid", "filter": { "reconciled": false } },
       { "slug": "vendor-directory", "table": "vendors", "kind": "grid", "sort_by": "vendor_name" }
     ],
-    "kb_folders": [
+    "workspace_folders": [
       "Procurement Policies",
       "Approval Matrix & Thresholds",
       "Audit Trail Archive",
@@ -62,13 +64,13 @@
     ],
     "workflows": [
       {
-        "id": "wf_finance_invoice_extract",
-        "name": "Structured Invoice Matrix Extraction",
+        "id": "wf_finance_invoice_intake",
+        "name": "Structured Invoice Intake",
         "trigger": {
-          "event": "kb.file.uploaded",
+          "event": "workspace.file.uploaded",
           "folder": "Vendor Contracts"
         },
-        "extractor_plugin": "ext-matrix-extractor",
+        "processor_plugin": "core.workflows",
         "target_table": "invoices"
       },
       {
@@ -84,15 +86,8 @@
           { "max_amount_cny": 100000, "approver_role": "finance_controller" },
           { "min_amount_cny": 100001, "approver_role": "cfo" }
         ],
-        "notify_via": "webhook_or_mcp"
+        "notify_via": "core.chat"
       }
-    ],
-    "ontology": {
-      "entities": ["Vendor", "PurchaseRequest", "Invoice"],
-      "relations": [
-        { "from": "PurchaseRequest", "type": "ORDERS_FROM", "to": "Vendor" },
-        { "from": "Invoice", "type": "SETTLES", "to": "PurchaseRequest" }
-      ]
-    }
+    ]
   }
 }
