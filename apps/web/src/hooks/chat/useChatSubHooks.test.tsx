@@ -5,6 +5,7 @@ import type {
   ApprovalSummary,
   ConversationSummary,
   DocumentSummary,
+  MessageView,
   SkillSummary,
 } from '../../api/types';
 import { installMiniDom } from '../../test/miniDom';
@@ -13,6 +14,7 @@ const mockApi = vi.hoisted(() => ({
   decideApproval: vi.fn(),
   markRecentModel: vi.fn(),
   listKbDocuments: vi.fn(async (): Promise<DocumentSummary[]> => []),
+  listMessages: vi.fn(async (): Promise<MessageView[]> => []),
   listTables: vi.fn(async () => []),
   listTools: vi.fn(async () => []),
   listSkills: vi.fn(async (): Promise<SkillSummary[]> => []),
@@ -21,6 +23,7 @@ const mockApi = vi.hoisted(() => ({
 vi.mock('../../api/endpoints', () => ({
   decideApproval: mockApi.decideApproval,
   listKbDocuments: mockApi.listKbDocuments,
+  listMessages: mockApi.listMessages,
   listTables: mockApi.listTables,
   listTools: mockApi.listTools,
 }));
@@ -51,9 +54,12 @@ vi.mock('../useGatewayModels', () => ({
 
 import { buildOptimisticTurnPayload } from './chatTurnPayload';
 import { useChatApprovals } from './useChatApprovals';
+import { useChatHistory } from './useChatHistory';
 import { useChatModels } from './useChatModels';
 import { useChatPopovers } from './useChatPopovers';
+import { useChatQueue } from './useChatQueue';
 import { useChatSpaceContext } from './useChatSpaceContext';
+import type { ChatStreamPhase } from './chatCanvasTypes';
 import type { MentionResourceItem } from '../../views/chat/types';
 
 function makeConv(id = 'conv-1'): ConversationSummary {
@@ -317,5 +323,92 @@ describe('useChatCanvas Slice 1 extracted sub-hooks', () => {
     });
 
     expect(latest!.spaceSkills.map((s) => s.id)).toEqual(['sk-on']);
+  });
+
+  it('useChatHistory loads messages, builds messageById lookup, and resets cleanly', async () => {
+    const sampleMsg: MessageView = {
+      id: 'm-1', conversation_id: 'conv-1', org_id: 'org-1', space_id: 'space-1',
+      role: 'user', author_name: 'Alice', content: 'Hello', status: 'completed',
+      metadata_json: null, created_at: '2026-01-01T00:00:00Z',
+    };
+    mockApi.listMessages.mockResolvedValueOnce([sampleMsg]);
+
+    let latest: ReturnType<typeof useChatHistory> | null = null;
+    let currentMessages: MessageView[] = [];
+    function Harness() {
+      const [messages, setMessages] = useState<MessageView[]>([]);
+      const convIdRef = useRef<string | null>('conv-1');
+      currentMessages = messages;
+      latest = useChatHistory({
+        conversationId: 'conv-1',
+        conversationIdRef: convIdRef,
+        messages,
+        setMessages,
+        streamedThinking: {},
+        streamedToolTraces: {},
+        streamedApprovals: {},
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root!.render(<Harness />);
+    });
+    await act(async () => {
+      await latest!.loadHistory('conv-1');
+    });
+    expect(currentMessages).toHaveLength(1);
+    expect(latest!.messageById.get('m-1')?.content).toBe('Hello');
+
+    await act(async () => {
+      latest!.resetHistory(true);
+    });
+    expect(currentMessages).toHaveLength(0);
+    expect(latest!.historyPhase.kind).toBe('idle');
+  });
+
+  it('useChatQueue enqueues draft while streaming and drains once idle', async () => {
+    const sendMessageText = vi.fn(async () => {});
+    const clearComposerState = vi.fn();
+
+    let latest: ReturnType<typeof useChatQueue> | null = null;
+    function Harness({ phaseKind }: { phaseKind: ChatStreamPhase['kind'] }) {
+      const convIdRef = useRef<string | null>('conv-1');
+      const manualStopRef = useRef(false);
+      const sendingRef = useRef(false);
+      const [, setStreamPhase] = useState<ChatStreamPhase>({ kind: 'idle' });
+      latest = useChatQueue({
+        conversation: makeConv('conv-1'),
+        draft: 'follow up',
+        citedDocs: [],
+        citedResources: [],
+        activeSkill: null,
+        replyTo: null,
+        streamPhaseKind: phaseKind,
+        conversationIdRef: convIdRef,
+        manualStopRef,
+        sendingRef,
+        clearComposerState,
+        setStreamPhase,
+        sendMessageText,
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root!.render(<Harness phaseKind="streaming" />);
+    });
+    await act(async () => {
+      latest!.handleQueueDraft();
+    });
+    expect(latest!.queuedMessages).toHaveLength(1);
+    expect(clearComposerState).toHaveBeenCalledTimes(1);
+    expect(sendMessageText).not.toHaveBeenCalled();
+
+    await act(async () => {
+      root!.render(<Harness phaseKind="idle" />);
+    });
+    expect(sendMessageText).toHaveBeenCalledWith('follow up', false, expect.any(Object), { kind: 'send' });
+    expect(latest!.queuedMessages).toHaveLength(0);
   });
 });

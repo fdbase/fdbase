@@ -1,76 +1,29 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { humanizeApiError } from '../api/client';
-import { listMessages, stopConversationStream } from '../api/endpoints';
-import type {
-  ConversationSummary,
-  MessageId,
-  MessageView,
-  TokenUsage,
-} from '../api/types';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { stopConversationStream } from '../api/endpoints';
+import type { ConversationSummary, MessageId, MessageView, TokenUsage } from '../api/types';
+import { useAppActions, useAppApprovals, useAppSession } from '../state/app-store';
 import {
-  useAppActions,
-  useAppApprovals,
-  useAppSession,
-} from '../state/app-store';
-import type { ChatAttachment } from '../views/chat/types';
-import { prepareChatAttachmentBatch } from '../views/chat/useChatAttachments';
-import {
-  extractCitations,
-  extractPersistedThinking,
-  extractPersistedToolSteps,
-  HISTORY_PAGE_SIZE,
-  settleRunningToolSteps,
-  type MentionTrigger,
+  extractCitations, extractPersistedThinking, extractPersistedToolSteps,
+  settleRunningToolSteps, type MentionTrigger,
 } from './chatCanvasHelpers';
-import {
-  dequeueComposerMessage,
-  enqueueComposerMessage,
-  removeQueuedComposerMessage,
-  type QueuedComposerMessage,
-} from './streamCoalescer';
-import { useSmartScrollAnchor } from './useSmartScrollAnchor';
 import type {
-  ChatHistoryPhase,
-  ChatStreamPhase,
-  ComposerPopoverState,
-  LiveToolTraceStep,
-  LocalSlashAction,
-  MessageThinkingState,
-  ModelSelectOption,
-  OlderHistoryPhase,
-  QueuedChatPayload,
-  QuoteTarget,
-  SendMessageExtras,
-  SlashCommandOption,
-  UseChatCanvasOptions,
+  ChatStreamPhase, LiveToolTraceStep, LocalSlashAction, MessageThinkingState,
+  QuoteTarget, SendMessageExtras, UseChatCanvasOptions,
 } from './chat/chatCanvasTypes';
 import { runChatMessageStream, type ChatStreamMode } from './chat/chatStreamRunner';
 import { useChatApprovals } from './chat/useChatApprovals';
+import { useChatHistory } from './chat/useChatHistory';
 import { useChatModels } from './chat/useChatModels';
 import { useChatPopovers } from './chat/useChatPopovers';
+import { useChatQueue } from './chat/useChatQueue';
 import { useChatSpaceContext } from './chat/useChatSpaceContext';
 
-export {
-  extractCitations,
-  extractPersistedThinking,
-  extractPersistedToolSteps,
-  type MentionTrigger,
-};
+export { extractCitations, extractPersistedThinking, extractPersistedToolSteps, type MentionTrigger };
 export type {
-  ChatHistoryPhase,
-  ChatStreamPhase,
-  ComposerPopoverState,
-  LiveToolTraceStep,
-  LocalSlashAction,
-  MessageThinkingState,
-  ModelSelectOption,
-  OlderHistoryPhase,
-  QueuedChatPayload,
-  QuoteTarget,
-  SendMessageExtras,
-  SlashCommandOption,
-  UseChatCanvasOptions,
-};
+  ChatHistoryPhase, ChatStreamPhase, ComposerPopoverState, LiveToolTraceStep, LocalSlashAction,
+  MessageThinkingState, ModelSelectOption, OlderHistoryPhase, QueuedChatPayload, QuoteTarget,
+  SendMessageExtras, SlashCommandOption, UseChatCanvasOptions,
+} from './chat/chatCanvasTypes';
 
 /* ==========================================================================
    useChatCanvas Hook
@@ -82,48 +35,24 @@ export function useChatCanvas(
 ) {
   const { user } = useAppSession();
   const { approvals } = useAppApprovals();
-  const {
-    refreshApprovals,
-    refreshConversations,
-    clearConversationPendingApproval,
-  } = useAppActions();
+  const { refreshApprovals, refreshConversations, clearConversationPendingApproval } = useAppActions();
 
   const optionsRef = useRef(options);
   optionsRef.current = options;
 
   const [messages, setMessages] = useState<MessageView[]>([]);
-  const [historyPhase, setHistoryPhase] = useState<ChatHistoryPhase>({
-    kind: 'idle',
-  });
-  const [olderHistoryPhase, setOlderHistoryPhase] = useState<OlderHistoryPhase>({
-    kind: 'none',
-  });
-  const [historyPrependCount, setHistoryPrependCount] = useState(0);
-
   const [draft, setDraft] = useState('');
   const [replyTo, setReplyTo] = useState<QuoteTarget | null>(null);
-  const [streamPhase, setStreamPhase] = useState<ChatStreamPhase>({
-    kind: 'idle',
-  });
-
+  const [streamPhase, setStreamPhase] = useState<ChatStreamPhase>({ kind: 'idle' });
   const [lastUsage, setLastUsage] = useState<TokenUsage | null>(null);
+  const [streamedToolTraces, setStreamedToolTraces] = useState<Record<MessageId, LiveToolTraceStep[]>>({});
+  const [streamedThinking, setStreamedThinking] = useState<Record<MessageId, MessageThinkingState>>({});
+
   const {
-    gatewayModels,
-    recentModelKeys,
-    modelOptions,
-    selectedProviderId,
-    selectedModel,
-    currentModelSelectValue,
-    handleModelSelectChange,
-    effortSync,
-    setReasoningEffort,
-    usedTokens,
-    contextWindow,
+    gatewayModels, recentModelKeys, modelOptions,
+    selectedProviderId, selectedModel, currentModelSelectValue, handleModelSelectChange,
+    effortSync, setReasoningEffort, usedTokens, contextWindow,
   } = useChatModels(conversation, lastUsage);
-  const [queuedMessages, setQueuedMessages] = useState<
-    readonly QueuedComposerMessage<QueuedChatPayload>[]
-  >([]);
-  const [queueDrainTick, setQueueDrainTick] = useState(0);
 
   // Knowledge base @ citations (Page / Table / File), Space SKILL.md capsules & Agent tools
   const {
@@ -132,185 +61,49 @@ export function useChatCanvas(
     activeSkill, setActiveSkill, removeCitedDoc, removeCitedResource, resetSpaceSelection,
   } = useChatSpaceContext(conversation?.space_id);
 
-  const [streamedToolTraces, setStreamedToolTraces] = useState<
-    Record<MessageId, LiveToolTraceStep[]>
-  >({});
-
-  const [streamedThinking, setStreamedThinking] = useState<
-    Record<MessageId, MessageThinkingState>
-  >({});
-
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const activeStreamAbortRef = useRef<AbortController | null>(null);
   const manualStopRef = useRef(false);
   const sendingRef = useRef(false);
-  const drainingQueueRef = useRef(false);
-  const drainTokenRef = useRef(0);
-  const conversationIdRef = useRef<string | null>(conversation?.id ?? null);
+  const conversationId = conversation?.id ?? null;
+  const conversationIdRef = useRef<string | null>(conversationId);
   const loadHistoryRef = useRef<
     (convId: string, signal?: AbortSignal, silent?: boolean) => Promise<void>
   >(async () => {});
-  const onLocalSlashCommandRef = useRef<
-    ((action: LocalSlashAction) => void) | undefined
-  >(options?.onLocalSlashCommand);
+  const onLocalSlashCommandRef = useRef<((action: LocalSlashAction) => void) | undefined>(
+    options?.onLocalSlashCommand,
+  );
   onLocalSlashCommandRef.current = options?.onLocalSlashCommand;
   const onSubmitRef = useRef<() => void>(() => {});
 
   const {
-    streamedApprovals,
-    setStreamedApprovals,
-    approvalById,
-    unattachedApprovals,
-    decidingId,
-    decideErrors,
-    handleDecideInline,
+    streamedApprovals, setStreamedApprovals, approvalById,
+    unattachedApprovals, decidingId, decideErrors, handleDecideInline,
   } = useChatApprovals({
-    conversation,
-    conversationIdRef,
-    messages,
-    approvals,
-    loadHistoryRef,
-    refreshApprovals,
-    refreshConversations,
-    clearConversationPendingApproval,
+    conversation, conversationIdRef, messages, approvals, loadHistoryRef,
+    refreshApprovals, refreshConversations, clearConversationPendingApproval,
   });
 
   const popovers = useChatPopovers({
-    draft,
-    setDraft,
-    textareaRef,
-    spaceDocs,
-    spaceTables,
-    spaceSkills,
-    availableTools,
-    citedDocs,
-    setCitedDocs,
-    citedResources,
-    setCitedResources,
-    setActiveSkill,
-    onLocalSlashCommandRef,
-    onSubmitRef,
+    draft, setDraft, textareaRef, spaceDocs, spaceTables, spaceSkills, availableTools,
+    citedDocs, setCitedDocs, citedResources, setCitedResources, setActiveSkill,
+    onLocalSlashCommandRef, onSubmitRef,
   });
   const { closePopover } = popovers;
 
-  useEffect(() => {
-    conversationIdRef.current = conversation?.id ?? null;
-  }, [conversation?.id]);
-
-  const streamSignature = useMemo(() => {
-    const last = messages[messages.length - 1];
-    const thinkLen = last ? (streamedThinking[last.id]?.content.length ?? 0) : 0;
-    const toolLen = last ? (streamedToolTraces[last.id]?.length ?? 0) : 0;
-    return `${messages.length}:${last?.content.length ?? 0}:${thinkLen}:${toolLen}:${Object.keys(streamedApprovals).length}`;
-  }, [messages, streamedApprovals, streamedThinking, streamedToolTraces]);
-
   const {
-    containerRef: streamContainerRef,
-    showScrollBottom,
-    handleScroll: handleStreamScroll,
-    scrollToBottom,
-    scrollToBottomIfPinned,
-    pinToBottom,
-    captureHistoryAnchor,
-  } = useSmartScrollAnchor({
-    resetKey: conversation?.id ?? null,
-    contentSignature: streamSignature,
-    historyAnchorCount: historyPrependCount,
+    historyPhase, olderHistoryPhase, streamContainerRef, showScrollBottom, handleStreamScroll,
+    scrollToBottom, scrollToBottomIfPinned, pinToBottom, loadHistory, loadOlderHistory,
+    messageById, resetHistory,
+  } = useChatHistory({
+    conversationId, conversationIdRef, messages, setMessages,
+    streamedThinking, streamedToolTraces, streamedApprovals,
   });
-
-  // Load messages when active conversation changes.
-  const loadHistory = useCallback(
-    async (convId: string, signal?: AbortSignal, silent = false) => {
-      if (!silent) {
-        setHistoryPhase({ kind: 'loading' });
-      }
-      try {
-        const list = await listMessages(convId, { limit: HISTORY_PAGE_SIZE }, signal);
-        if (signal?.aborted || conversationIdRef.current !== convId) return;
-        setMessages(list);
-        setHistoryPhase({ kind: 'idle' });
-        setOlderHistoryPhase(
-          list.length >= HISTORY_PAGE_SIZE ? { kind: 'available' } : { kind: 'none' },
-        );
-        pinToBottom();
-        requestAnimationFrame(() => scrollToBottom('auto'));
-      } catch (err) {
-        if (signal?.aborted) return;
-        if (!silent) {
-          setHistoryPhase({ kind: 'error', message: humanizeApiError(err) });
-        }
-      }
-    },
-    [pinToBottom, scrollToBottom],
-  );
   loadHistoryRef.current = loadHistory;
 
-  const conversationId = conversation?.id ?? null;
-
-  const loadOlderHistory = useCallback(async () => {
-    if (!conversationId || olderHistoryPhase.kind === 'loading' || messages.length === 0) {
-      return;
-    }
-    const oldest = messages[0];
-    if (!oldest || oldest.id.startsWith('local-') || !oldest.created_at) return;
-    captureHistoryAnchor();
-    setOlderHistoryPhase({ kind: 'loading' });
-    try {
-      const older = await listMessages(conversationId, {
-        limit: HISTORY_PAGE_SIZE,
-        before: oldest.created_at,
-      });
-      if (conversationIdRef.current !== conversationId) return;
-      if (older.length > 0) {
-        setMessages((prev) => {
-          const existingIds = new Set(prev.map((m) => m.id));
-          const uniqueOlder = older.filter((m) => !existingIds.has(m.id));
-          return uniqueOlder.length > 0 ? [...uniqueOlder, ...prev] : prev;
-        });
-        setHistoryPrependCount((c) => c + 1);
-      }
-      setOlderHistoryPhase(
-        older.length >= HISTORY_PAGE_SIZE ? { kind: 'available' } : { kind: 'none' },
-      );
-    } catch (err) {
-      if (conversationIdRef.current !== conversationId) return;
-      setOlderHistoryPhase({ kind: 'error', message: humanizeApiError(err) });
-    }
-  }, [captureHistoryAnchor, conversationId, messages, olderHistoryPhase.kind]);
-
   useEffect(() => {
-    if (activeStreamAbortRef.current) {
-      activeStreamAbortRef.current.abort();
-      activeStreamAbortRef.current = null;
-    }
-    drainTokenRef.current += 1;
-    drainingQueueRef.current = false;
-    sendingRef.current = false;
-
-    setMessages([]);
-    setOlderHistoryPhase({ kind: 'none' });
-    setStreamPhase({ kind: 'idle' });
-    setReplyTo(null);
-    resetSpaceSelection();
-    closePopover();
-    setStreamedToolTraces({});
-    setStreamedThinking({});
-    setStreamedApprovals({});
-    setQueuedMessages([]);
-    setLastUsage(null);
-
-    if (!conversationId) {
-      setHistoryPhase({ kind: 'idle' });
-      return;
-    }
-
-    const controller = new AbortController();
-    void loadHistory(conversationId, controller.signal);
-
-    return () => {
-      controller.abort();
-    };
-  }, [closePopover, conversationId, loadHistory, resetSpaceSelection, setStreamedApprovals]);
+    conversationIdRef.current = conversationId;
+  }, [conversationId]);
 
   // Cleanup active stream on unmount.
   useEffect(() => {
@@ -318,15 +111,6 @@ export function useChatCanvas(
       activeStreamAbortRef.current?.abort();
     };
   }, []);
-
-  // Build lookup map for quote-replies.
-  const messageById = useMemo(() => {
-    const map = new Map<MessageId, MessageView>();
-    for (const msg of messages) {
-      map.set(msg.id, msg);
-    }
-    return map;
-  }, [messages]);
 
   const handleStopStream = useCallback(async () => {
     if (!conversation) return;
@@ -397,34 +181,44 @@ export function useChatCanvas(
     ],
   );
 
-  const handleQueueDraft = useCallback(
-    (rawAttachments?: readonly ChatAttachment[]) => {
-      const trimmed = draft.trim();
-      const attCount = rawAttachments?.length ?? 0;
-      if (!trimmed && attCount === 0) return;
-      const payload: QueuedChatPayload = {
-        rawText: trimmed,
-        rawAttachments: attCount > 0 ? [...(rawAttachments ?? [])] : undefined,
-        citedDocs: [...citedDocs],
-        citedResources: [...citedResources],
-        activeSkill,
-        replyTo,
-      };
-      setQueuedMessages((prev) =>
-        enqueueComposerMessage(prev, trimmed, { attachmentCount: attCount, payload }),
-      );
-      clearComposerState();
-    },
-    [activeSkill, citedDocs, citedResources, clearComposerState, draft, replyTo],
-  );
+  const {
+    queuedMessages, handleQueueDraft, handleRemoveQueued, handleClearQueued, resetQueue,
+  } = useChatQueue({
+    conversation, draft, citedDocs, citedResources, activeSkill, replyTo,
+    streamPhaseKind: streamPhase.kind, conversationIdRef, manualStopRef, sendingRef,
+    clearComposerState, setStreamPhase, sendMessageText,
+  });
 
-  const handleRemoveQueued = useCallback((id: string) => {
-    setQueuedMessages((prev) => removeQueuedComposerMessage(prev, id));
-  }, []);
+  // Reset per-conversation live state strictly when conversationId changes (P1-W1 stream survival).
+  useEffect(() => {
+    if (activeStreamAbortRef.current) {
+      activeStreamAbortRef.current.abort();
+      activeStreamAbortRef.current = null;
+    }
+    sendingRef.current = false;
 
-  const handleClearQueued = useCallback(() => {
-    setQueuedMessages([]);
-  }, []);
+    resetHistory(!conversationId);
+    setStreamPhase({ kind: 'idle' });
+    setReplyTo(null);
+    resetSpaceSelection();
+    closePopover();
+    setStreamedToolTraces({});
+    setStreamedThinking({});
+    setStreamedApprovals({});
+    resetQueue();
+    setLastUsage(null);
+
+    if (!conversationId) return;
+
+    const controller = new AbortController();
+    void loadHistory(conversationId, controller.signal);
+    return () => {
+      controller.abort();
+    };
+  }, [
+    closePopover, conversationId, loadHistory, resetHistory,
+    resetQueue, resetSpaceSelection, setStreamedApprovals,
+  ]);
 
   const handleSend = useCallback(
     async (extra?: SendMessageExtras) => {
@@ -486,82 +280,16 @@ export function useChatCanvas(
       activeStreamAbortRef.current.abort();
       activeStreamAbortRef.current = null;
     }
-    drainTokenRef.current += 1;
-    drainingQueueRef.current = false;
     sendingRef.current = false;
     setStreamPhase({ kind: 'idle' });
-    setMessages([]);
-    setOlderHistoryPhase({ kind: 'none' });
+    resetHistory(false);
     clearComposerState();
     setStreamedToolTraces({});
     setStreamedThinking({});
     setStreamedApprovals({});
-    setQueuedMessages([]);
+    resetQueue();
     setLastUsage(null);
-  }, [clearComposerState, setStreamedApprovals]);
-
-  // Auto-drain next queued message sequentially when active stream completes cleanly.
-  useEffect(() => {
-    if (
-      streamPhase.kind !== 'idle' ||
-      manualStopRef.current ||
-      !conversation ||
-      drainingQueueRef.current ||
-      sendingRef.current ||
-      queuedMessages.length === 0
-    ) {
-      return;
-    }
-    const { next, remaining } = dequeueComposerMessage(queuedMessages);
-    if (!next) return;
-    const drainToken = drainTokenRef.current;
-    drainingQueueRef.current = true;
-    setQueuedMessages(remaining);
-    const targetConvId = conversation.id;
-    const spaceId = conversation.space_id;
-    const queuedPayload = next.payload;
-    void (async () => {
-      try {
-        let extra: SendMessageExtras | undefined = queuedPayload
-          ? {
-              citedDocs: queuedPayload.citedDocs,
-              citedResources: queuedPayload.citedResources,
-              activeSkill: queuedPayload.activeSkill,
-              replyTo: queuedPayload.replyTo,
-            }
-          : undefined;
-        if (queuedPayload?.rawAttachments && queuedPayload.rawAttachments.length > 0) {
-          const prepared = await prepareChatAttachmentBatch(queuedPayload.rawAttachments, spaceId);
-          if (drainTokenRef.current !== drainToken || conversationIdRef.current !== targetConvId) {
-            return;
-          }
-          if (prepared.failedUploads.length > 0) {
-            const reason = prepared.failedUploads
-              .map((f) => `附件「${f.name}」上传失败：${f.reason}`)
-              .join('；');
-            setStreamPhase({ kind: 'error', message: reason });
-            return;
-          }
-          extra = {
-            ...extra,
-            extraContext: prepared.contextBlock,
-            extraDocIds: prepared.uploadedDocIds,
-            attachments: prepared.attachments,
-            workspaceRefs: prepared.workspaceRefs,
-          };
-        }
-        if (drainTokenRef.current !== drainToken || conversationIdRef.current !== targetConvId) {
-          return;
-        }
-        await sendMessageText(queuedPayload?.rawText ?? next.text, false, extra, { kind: 'send' });
-      } finally {
-        if (drainTokenRef.current === drainToken) {
-          drainingQueueRef.current = false;
-          setQueueDrainTick((t) => t + 1);
-        }
-      }
-    })();
-  }, [conversation, queueDrainTick, queuedMessages, sendMessageText, streamPhase.kind]);
+  }, [clearComposerState, resetHistory, resetQueue, setStreamedApprovals]);
 
   const clearStreamError = useCallback(() => {
     setStreamPhase((prev) =>
