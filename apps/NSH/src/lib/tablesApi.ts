@@ -8,6 +8,9 @@ import {
   serializeSavedViewForServer,
 } from "../views/tables/tableContract";
 import type {
+  AiFillRecordResponse,
+  BatchAiFillResponse,
+  CreatedTableShareLinkResponse,
   RecordMarkdownProjection,
   TableField,
   TableFieldType,
@@ -15,6 +18,8 @@ import type {
   TableRecord,
   TableSavedView,
   TableSchema,
+  TableSemanticFieldType,
+  TriggerTableButtonResponse,
 } from "./types";
 
 type JsonRequester = <T>(
@@ -66,41 +71,72 @@ interface ServerTableRecord {
   cells?: Record<string, unknown>;
   body_markdown?: string;
   version?: number;
+  row_seq?: number | null;
+  parent_record_id?: string | null;
+  created_by?: string | null;
+  updated_by?: string | null;
   created_at?: string;
   updated_at: string;
 }
 
+const ALL_SEMANTIC_TYPES = new Set<string>([
+  "date_range",
+  "member",
+  "relation",
+  "rollup",
+  "formula",
+  "currency",
+  "progress",
+  "rating",
+  "phone",
+  "barcode",
+  "location",
+  "attachment",
+  "stage",
+  "group",
+  "bi_relation",
+  "lookup",
+  "created_time",
+  "updated_time",
+  "created_by",
+  "updated_by",
+  "auto_number",
+  "button",
+  "ai_field",
+]);
+
 function toServerFieldType(raw: string): Exclude<TableFieldType, "relation"> {
   switch (raw) {
     case "number":
+    case "currency":
+    case "progress":
+    case "rating":
+      return "number";
     case "boolean":
-    case "date":
-    case "select":
-    case "multi_select":
-    case "url":
-    case "email":
-      return raw;
-    case "date_range":
-      return "date";
     case "checkbox":
       return "boolean";
-    case "person":
-    case "member":
-    case "relation":
-    case "rollup":
-    case "formula":
-      return "text";
+    case "date":
+    case "date_range":
+    case "created_time":
+    case "updated_time":
+      return "date";
+    case "select":
+    case "stage":
+      return "select";
+    case "multi_select":
+      return "multi_select";
+    case "url":
+      return "url";
+    case "email":
+      return "email";
     default:
       return "text";
   }
 }
 
 export function mapFieldType(raw: string, optionsJson?: Record<string, unknown>): TableFieldType {
-  if (
-    raw === "relation" ||
-    optionsJson?.semantic_type === "relation" ||
-    optionsJson?.kind === "relation"
-  ) {
+  const sem = optionsJson?.semantic_type ?? optionsJson?.kind;
+  if (raw === "relation" || sem === "relation") {
     return "relation";
   }
   return toServerFieldType(raw);
@@ -111,23 +147,11 @@ function mapSemanticFieldType(
   optionsJson?: Record<string, unknown>,
 ): TableField["semantic_type"] {
   const sem = optionsJson?.semantic_type ?? optionsJson?.kind;
-  if (
-    sem === "date_range" ||
-    sem === "member" ||
-    sem === "rollup" ||
-    sem === "formula" ||
-    sem === "relation"
-  ) {
-    return sem;
+  if (typeof sem === "string" && ALL_SEMANTIC_TYPES.has(sem)) {
+    return sem as TableSemanticFieldType | "relation";
   }
-  if (
-    raw === "date_range" ||
-    raw === "member" ||
-    raw === "rollup" ||
-    raw === "formula" ||
-    raw === "relation"
-  ) {
-    return raw;
+  if (ALL_SEMANTIC_TYPES.has(raw)) {
+    return raw as TableSemanticFieldType | "relation";
   }
   return undefined;
 }
@@ -213,8 +237,34 @@ function mapTableRecord(rec: ServerTableRecord): TableRecord {
     cells: raw,
     body_markdown: rec.body_markdown ?? "",
     ...(typeof rec.version === "number" ? { version: rec.version } : {}),
+    ...(rec.row_seq !== undefined ? { row_seq: rec.row_seq } : {}),
+    ...(rec.parent_record_id !== undefined ? { parent_record_id: rec.parent_record_id } : {}),
+    ...(rec.created_by !== undefined ? { created_by: rec.created_by } : {}),
+    ...(rec.updated_by !== undefined ? { updated_by: rec.updated_by } : {}),
     created_at: rec.created_at,
     updated_at: rec.updated_at,
+  };
+}
+
+type FieldTypeInput = TableFieldType | TableSemanticFieldType | "checkbox" | "person";
+
+function withSemanticFieldPayload(
+  fieldType: FieldTypeInput,
+  optionsJson?: Record<string, unknown>,
+): { field_type: Exclude<TableFieldType, "relation">; options_json?: Record<string, unknown> } {
+  const mapped = toServerFieldType(fieldType);
+  if (ALL_SEMANTIC_TYPES.has(fieldType)) {
+    return {
+      field_type: mapped,
+      options_json: {
+        ...(optionsJson ?? {}),
+        semantic_type: fieldType,
+      },
+    };
+  }
+  return {
+    field_type: mapped,
+    ...(optionsJson !== undefined ? { options_json: optionsJson } : {}),
   };
 }
 
@@ -243,7 +293,7 @@ export function createTablesApi(request: JsonRequester, requestText: TextRequest
         fields?: {
           key: string;
           name: string;
-          field_type: TableFieldType | "checkbox" | "person";
+          field_type: FieldTypeInput;
           options_json?: Record<string, unknown>;
         }[];
       },
@@ -256,15 +306,7 @@ export function createTablesApi(request: JsonRequester, requestText: TextRequest
           ? {
               fields: body.fields.map((f) => ({
                 ...f,
-                field_type: toServerFieldType(f.field_type),
-                ...(f.field_type === "relation"
-                  ? {
-                      options_json: {
-                        ...(f.options_json ?? {}),
-                        semantic_type: "relation",
-                      },
-                    }
-                  : {}),
+                ...withSemanticFieldPayload(f.field_type, f.options_json),
               })),
             }
           : {}),
@@ -300,7 +342,7 @@ export function createTablesApi(request: JsonRequester, requestText: TextRequest
       body: {
         key: string;
         name: string;
-        field_type: TableFieldType | "checkbox" | "person";
+        field_type: FieldTypeInput;
         required?: boolean;
         options_json?: Record<string, unknown>;
         position?: number;
@@ -312,15 +354,7 @@ export function createTablesApi(request: JsonRequester, requestText: TextRequest
         `/api/v1/tables/${encodeURIComponent(tableId)}/fields`,
         {
           ...body,
-          field_type: toServerFieldType(body.field_type),
-          ...(body.field_type === "relation"
-            ? {
-                options_json: {
-                  ...(body.options_json ?? {}),
-                  semantic_type: "relation",
-                },
-              }
-            : {}),
+          ...withSemanticFieldPayload(body.field_type, body.options_json),
         },
       ).then(mapServerField),
 
@@ -329,7 +363,7 @@ export function createTablesApi(request: JsonRequester, requestText: TextRequest
       fieldId: string,
       body: {
         name?: string;
-        field_type?: TableFieldType | "checkbox" | "person";
+        field_type?: FieldTypeInput;
         required?: boolean;
         options_json?: Record<string, unknown>;
         position?: number;
@@ -342,15 +376,7 @@ export function createTablesApi(request: JsonRequester, requestText: TextRequest
         {
           ...body,
           ...(body.field_type !== undefined
-            ? { field_type: toServerFieldType(body.field_type) }
-            : {}),
-          ...(body.field_type === "relation"
-            ? {
-                options_json: {
-                  ...(body.options_json ?? {}),
-                  semantic_type: "relation",
-                },
-              }
+            ? withSemanticFieldPayload(body.field_type, body.options_json)
             : {}),
         },
       ).then(mapServerField),
@@ -402,11 +428,17 @@ export function createTablesApi(request: JsonRequester, requestText: TextRequest
 
     createTableRecord: (
       tableId: string,
-      body: { cells?: TableRecord["cells"]; data?: Record<string, unknown>; body_markdown?: string },
+      body: {
+        cells?: TableRecord["cells"];
+        data?: Record<string, unknown>;
+        body_markdown?: string;
+        parent_record_id?: string | null;
+      },
     ) =>
       request<ServerTableRecord>("POST", `/api/v1/tables/${encodeURIComponent(tableId)}/records`, {
         data: body.data ?? body.cells ?? {},
         ...(body.body_markdown !== undefined ? { body_markdown: body.body_markdown } : {}),
+        ...(body.parent_record_id !== undefined ? { parent_record_id: body.parent_record_id } : {}),
       }).then(mapTableRecord),
 
     updateTableRecord: (
@@ -417,6 +449,8 @@ export function createTablesApi(request: JsonRequester, requestText: TextRequest
         data?: Record<string, unknown>;
         body_markdown?: string;
         expected_version?: number;
+        parent_record_id?: string | null;
+        clear_parent?: boolean;
       },
     ) =>
       request<ServerTableRecord>(
@@ -428,6 +462,10 @@ export function createTablesApi(request: JsonRequester, requestText: TextRequest
           ...(typeof body.expected_version === "number"
             ? { expected_version: body.expected_version }
             : {}),
+          ...(body.parent_record_id !== undefined
+            ? { parent_record_id: body.parent_record_id }
+            : {}),
+          ...(body.clear_parent !== undefined ? { clear_parent: body.clear_parent } : {}),
         },
       ).then(mapTableRecord),
 
@@ -444,13 +482,91 @@ export function createTablesApi(request: JsonRequester, requestText: TextRequest
         { records },
       ),
 
+    triggerTableButton: async (
+      tableId: string,
+      recordId: string,
+      fieldKey: string,
+      params?: Record<string, unknown>,
+    ): Promise<TriggerTableButtonResponse> => {
+      const res = await request<
+        Omit<TriggerTableButtonResponse, "record"> & { record?: ServerTableRecord | null }
+      >(
+        "POST",
+        `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}/button/${encodeURIComponent(fieldKey)}`,
+        params ? { params } : {},
+      );
+      return {
+        ...res,
+        record: res.record ? mapTableRecord(res.record) : null,
+      };
+    },
+
+    aiFillTableRecord: async (
+      tableId: string,
+      recordId: string,
+      fieldKey: string,
+    ): Promise<AiFillRecordResponse> => {
+      const res = await request<{
+        record: ServerTableRecord;
+        field_key: string;
+        value: unknown;
+      }>(
+        "POST",
+        `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}/ai-fill/${encodeURIComponent(fieldKey)}`,
+        {},
+      );
+      return {
+        record: mapTableRecord(res.record),
+        field_key: res.field_key,
+        value: res.value,
+      };
+    },
+
+    batchAiFillTableRecords: async (
+      tableId: string,
+      fieldKey: string,
+      recordIds: string[],
+    ): Promise<BatchAiFillResponse> => {
+      const res = await request<{
+        field_key: string;
+        updated: ServerTableRecord[];
+        failed: { record_id: string; error: string }[];
+      }>(
+        "POST",
+        `/api/v1/tables/${encodeURIComponent(tableId)}/ai-fill/${encodeURIComponent(fieldKey)}`,
+        { record_ids: recordIds },
+      );
+      return {
+        field_key: res.field_key,
+        updated: (res.updated ?? []).map(mapTableRecord),
+        failed: res.failed ?? [],
+      };
+    },
+
+    createTableShareLink: (body: {
+      space_id: string;
+      resource_id: string;
+      title?: string;
+      passcode?: string;
+      expires_in_hours?: number;
+    }) =>
+      request<CreatedTableShareLinkResponse>("POST", "/api/v1/shares", {
+        space_id: body.space_id,
+        resource_kind: "table",
+        resource_id: body.resource_id,
+        ...(body.title ? { title: body.title } : {}),
+        ...(body.passcode ? { passcode: body.passcode } : {}),
+        ...(typeof body.expires_in_hours === "number"
+          ? { expires_in_hours: body.expires_in_hours }
+          : {}),
+      }),
+
     exportTableCsv: (tableId: string, signal?: AbortSignal) =>
       requestText("GET", `/api/v1/tables/${encodeURIComponent(tableId)}/export.csv`, {
         signal,
         headers: { Accept: "text/csv" },
       }),
 
-    /** Lossless Obsidian Markdown + YAML Frontmatter export bundle for an entire table (OpenAPI). */
     exportTableObsidian: (tableId: string, signal?: AbortSignal) =>
       request<TableObsidianExportResponse>(
         "GET",
@@ -459,7 +575,6 @@ export function createTablesApi(request: JsonRequester, requestText: TextRequest
         { signal },
       ),
 
-    /** Lossless Obsidian Markdown + YAML Frontmatter projection for a single table record (OpenAPI). */
     exportRecordMarkdown: (tableId: string, recordId: string, signal?: AbortSignal) =>
       request<RecordMarkdownProjection>(
         "GET",

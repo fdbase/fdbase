@@ -2,7 +2,7 @@
  * TableGalleryView.tsx — Notion-grade Gallery card grid with markdown excerpt / tonal preview header,
  * strong-typed cell formatting, and Load More pagination support.
  */
-import { type JSX, Scroll, Text, View } from "nsh";
+import { Image, type JSX, Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
 import type { TableRecord, TableSchema } from "../../lib/types";
@@ -11,6 +11,7 @@ import { galleryCardBackdropForId } from "../workspace/chrome/coverPresets";
 import { getRecordTitle, stripMarkdownSummary } from "../workspace/workspaceData";
 import {
   type ExtendedFieldMeta,
+  extractRecordCoverAttachmentUrl,
   formatStrongCellValue,
   type SpaceMemberOption,
 } from "./tableContract";
@@ -23,6 +24,7 @@ export interface TableGalleryViewProps {
   relatedRecordsByTable: Readonly<Record<string, readonly TableRecord[]>>;
   spaceMembers: readonly SpaceMemberOption[];
   computedCellMap: ReadonlyMap<string, ComputedCellCacheEntry>;
+  coverFieldKey?: string | null;
   hasMoreRecords: boolean;
   totalRecords: number;
   loadedRecordCount: number;
@@ -48,26 +50,55 @@ export function TableGalleryView(props: TableGalleryViewProps): JSX.Element {
               class="rounded-[12px] bg-panel border border-border overflow-hidden w-[272px] flex-col items-start hover:border-outline active:scale-[0.985] focus-visible:outline-2 focus-visible:outline-ring"
               onPress={() => props.onOpenRow(rec())}
             >
-              {/* Soft Notion Gallery Preview Header */}
+              {/* Soft Notion / Feishu Gallery Preview Header (Attachment Image Cover -> Markdown -> Backdrop) */}
               <If
-                when={Boolean(rec().body_markdown?.trim())}
+                when={Boolean(
+                  extractRecordCoverAttachmentUrl(
+                    rec(),
+                    props.table.fields,
+                    props.fieldMetaByKey,
+                    props.coverFieldKey,
+                  ),
+                )}
                 else={
-                  <View
-                    testID={`tables-gallery-preview-${rec().id}`}
-                    style={{ backgroundImage: galleryCardBackdropForId(rec().id) }}
-                    class="w-full h-[108px] border-b border-border items-center justify-center"
+                  <If
+                    when={Boolean(rec().body_markdown?.trim())}
+                    else={
+                      <View
+                        testID={`tables-gallery-preview-${rec().id}`}
+                        style={{ backgroundImage: galleryCardBackdropForId(rec().id) }}
+                        class="w-full h-[108px] border-b border-border items-center justify-center"
+                      >
+                        <ToneIcon name="file-text" size={20} class="tint-ink-tertiary" />
+                      </View>
+                    }
                   >
-                    <ToneIcon name="file-text" size={20} class="tint-ink-tertiary" />
-                  </View>
+                    <View
+                      testID={`tables-gallery-preview-${rec().id}`}
+                      class="w-full h-[108px] bg-surface border-b border-border p-3.5 justify-start overflow-hidden"
+                    >
+                      <Text class="text-xs text-ink-secondary line-clamp-4">
+                        {stripMarkdownSummary(rec().body_markdown, 140)}
+                      </Text>
+                    </View>
+                  </If>
                 }
               >
                 <View
-                  testID={`tables-gallery-preview-${rec().id}`}
-                  class="w-full h-[108px] bg-surface border-b border-border p-3.5 justify-start overflow-hidden"
+                  testID={`tables-gallery-cover-${rec().id}`}
+                  class="w-full h-[108px] bg-surface border-b border-border overflow-hidden"
                 >
-                  <Text class="text-xs text-ink-secondary line-clamp-4">
-                    {stripMarkdownSummary(rec().body_markdown, 140)}
-                  </Text>
+                  <Image
+                    src={
+                      extractRecordCoverAttachmentUrl(
+                        rec(),
+                        props.table.fields,
+                        props.fieldMetaByKey,
+                        props.coverFieldKey,
+                      ) ?? ""
+                    }
+                    class="w-full h-full object-cover"
+                  />
                 </View>
               </If>
 

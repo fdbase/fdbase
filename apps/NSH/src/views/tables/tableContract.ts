@@ -5,5 +5,6 @@
  * - `./tableViewContract.ts`: unified `normalizeSavedView` (`dashboard` first-class) & RFC 4180 CSV/JSON import/export
  */
 export * from "./tableFieldTypes";
+export * from "./tableFeishuCodecs";
 export * from "./tableCellCodecs";
 export * from "./tableViewContract";

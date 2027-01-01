@@ -178,8 +178,15 @@ export function createTableStoragePrefs(deps: TableStoragePrefsDeps) {
           group_by: norm?.group_by ?? local?.group_by ?? null,
           frozen_columns: norm?.frozen_columns ?? local?.frozen_columns,
           hidden_columns: norm?.hidden_columns ?? local?.hidden_columns,
+          hidden_fields: norm?.hidden_fields ?? local?.hidden_fields,
           kanban_group_by: norm?.kanban_group_by ?? local?.kanban_group_by,
           calendar_date_field: norm?.calendar_date_field ?? local?.calendar_date_field,
+          end_date_field: norm?.end_date_field ?? local?.end_date_field,
+          hierarchy_enabled: norm?.hierarchy_enabled ?? local?.hierarchy_enabled,
+          locked: norm?.locked ?? local?.locked,
+          owner_user_id: norm?.owner_user_id ?? local?.owner_user_id,
+          form_config: norm?.form_config ?? local?.form_config,
+          dashboard_config: norm?.dashboard_config ?? local?.dashboard_config,
         };
       });
       deps.savedViews.set(merged);

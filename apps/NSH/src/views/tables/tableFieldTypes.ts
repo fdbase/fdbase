@@ -1,5 +1,5 @@
 /**
- * tableFieldTypes.ts — Field kinds, icons, palette, and `options_json` canonical read/write.
+ * tableFieldTypes.ts — All 31 Feishu-parity field kinds, icons, palette, and `options_json` canonical read/write.
  */
 import type { SelectItem } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
@@ -8,6 +8,10 @@ import type { ToneIconName } from "../../ui";
 
 export type ExtendedFieldKind = TableFieldType | TableSemanticFieldType;
 export type RollupAggregateOp = "count" | "sum" | "avg" | "min" | "max";
+export type RatingIconKind = "star" | "heart" | "flame";
+export type BarcodeFormatKind = "qr" | "code128" | "ean13";
+export type ButtonActionKind = "workflow" | "webhook" | "open_url" | "ai_fill";
+export type AiOutputFormatKind = "text" | "json" | "markdown";
 
 export interface RollupConfig {
   relationFieldKey: string;
@@ -17,6 +21,56 @@ export interface RollupConfig {
 
 export interface FormulaConfig {
   expression: string;
+}
+
+export interface CurrencyConfig {
+  currencyCode: string;
+  precision: number;
+}
+
+export interface ProgressConfig {
+  min: number;
+  max: number;
+  showPercent: boolean;
+  color?: string;
+}
+
+export interface RatingConfig {
+  max: number;
+  icon: RatingIconKind;
+}
+
+export interface BarcodeConfig {
+  format: BarcodeFormatKind;
+}
+
+export interface LookupConfig {
+  relationFieldKey: string;
+  targetFieldKey: string;
+}
+
+export interface AutoNumberConfig {
+  prefix: string;
+  suffix: string;
+  digits: number;
+  includeDate: boolean;
+}
+
+export interface ButtonFieldConfig {
+  label: string;
+  color?: string;
+  actionType: ButtonActionKind;
+  workflowId?: string;
+  webhookUrl?: string;
+  urlTemplate?: string;
+  targetFieldKey?: string;
+}
+
+export interface AiFieldConfig {
+  prompt: string;
+  sourceFields: string[];
+  autoRun: boolean;
+  outputFormat: AiOutputFormatKind;
 }
 
 export type CanonicalOptionColor = "gray" | "blue" | "green" | "amber" | "red" | "slate";
@@ -42,10 +96,19 @@ export interface ExtendedFieldMeta {
   optionItems?: SelectOptionItem[];
   optionColors?: Record<string, TagToneKey>;
   relationTarget?: string | null;
+  reverseFieldKey?: string | null;
   reminderEnabled?: boolean;
   allowMultipleMembers?: boolean;
   rollup?: RollupConfig;
   formula?: FormulaConfig;
+  currency?: CurrencyConfig;
+  progress?: ProgressConfig;
+  rating?: RatingConfig;
+  barcode?: BarcodeConfig;
+  lookup?: LookupConfig;
+  autoNumber?: AutoNumberConfig;
+  button?: ButtonFieldConfig;
+  aiField?: AiFieldConfig;
 }
 
 export interface SpaceMemberOption {
@@ -70,10 +133,32 @@ export const TAG_PALETTE: readonly TagToneSpec[] = [
   { key: "subtle", canonicalColor: "slate", labelZh: "石板", labelEn: "Slate", badgeClass: "bg-tint-strong border border-outline/40", textClass: "text-ink-secondary" },
 ] as const;
 
+/** All 31 Feishu Bitable strong field types. */
 export const EXTENDED_FIELD_KINDS: readonly ExtendedFieldKind[] = [
   "text", "number", "boolean", "date", "date_range", "select", "multi_select",
-  "member", "url", "email", "relation", "rollup", "formula",
+  "stage", "currency", "progress", "rating",
+  "member", "group", "phone", "email", "url", "barcode", "location", "attachment",
+  "relation", "bi_relation", "lookup", "rollup", "formula",
+  "created_time", "updated_time", "created_by", "updated_by", "auto_number",
+  "button", "ai_field",
 ] as const;
+
+export interface FieldKindGroup {
+  id: string;
+  labelZh: string;
+  labelEn: string;
+  kinds: readonly ExtendedFieldKind[];
+}
+
+export const FIELD_KIND_GROUPS: readonly FieldKindGroup[] = [
+  { id: "basic", labelZh: "基础字段", labelEn: "Basic", kinds: ["text", "number", "boolean", "date", "date_range", "select", "multi_select", "stage"] },
+  { id: "numeric_visual", labelZh: "数值与可视化", labelEn: "Numeric & Visual", kinds: ["currency", "progress", "rating"] },
+  { id: "contact_media", labelZh: "联系、地理与附件", labelEn: "Contact, Geo & Media", kinds: ["member", "group", "phone", "email", "url", "barcode", "location", "attachment"] },
+  { id: "relation_computed", labelZh: "关联与计算", labelEn: "Relation & Computed", kinds: ["relation", "bi_relation", "lookup", "rollup", "formula"] },
+  { id: "system_auto", labelZh: "系统与自动化", labelEn: "System & Automation", kinds: ["auto_number", "created_time", "updated_time", "created_by", "updated_by", "button", "ai_field"] },
+] as const;
+
+const EXTENDED_FIELD_KIND_SET = new Set<string>(EXTENDED_FIELD_KINDS);
 
 export function normalizeColorToTagTone(raw: unknown): TagToneKey | null {
   if (typeof raw !== "string") return null;
@@ -169,37 +254,82 @@ export function buildCanonicalSelectOptionsJson(
   return out;
 }
 
+/**
+ * Returns `true` for computed, system-managed, and action (`button`) columns that MUST be
+ * stripped from manual record PATCH payloads.
+ */
+export function isComputedOrSystemField(kind: ExtendedFieldKind): boolean {
+  switch (kind) {
+    case "rollup":
+    case "formula":
+    case "lookup":
+    case "created_time":
+    case "updated_time":
+    case "created_by":
+    case "updated_by":
+    case "auto_number":
+    case "button":
+      return true;
+    default:
+      return false;
+  }
+}
+
 export function isReadOnlyFieldKind(kind: ExtendedFieldKind): boolean {
-  return kind === "rollup" || kind === "formula";
+  return isComputedOrSystemField(kind);
+}
+
+export function isRelationLikeFieldKind(kind: ExtendedFieldKind): boolean {
+  return kind === "relation" || kind === "bi_relation";
+}
+
+export function isNumericFieldKind(kind: ExtendedFieldKind): boolean {
+  return kind === "number" || kind === "currency" || kind === "progress" || kind === "rating";
 }
 
 export function resolveExtendedFieldKind(field: TableField, meta?: ExtendedFieldMeta | null): ExtendedFieldKind {
-  if (meta?.semanticType) return meta.semanticType;
-  if (field.semantic_type) return field.semantic_type;
+  if (meta?.semanticType && EXTENDED_FIELD_KIND_SET.has(meta.semanticType)) return meta.semanticType;
+  if (field.semantic_type && EXTENDED_FIELD_KIND_SET.has(field.semantic_type)) return field.semantic_type;
   const optSem = field.options_json?.semantic_type ?? field.options_json?.kind;
-  if (
-    optSem === "date_range" || optSem === "member" || optSem === "rollup" ||
-    optSem === "formula" || optSem === "relation"
-  ) {
-    return optSem;
+  if (typeof optSem === "string" && EXTENDED_FIELD_KIND_SET.has(optSem)) {
+    return optSem as ExtendedFieldKind;
+  }
+  const opts = field.options_json;
+  if (opts) {
+    if (typeof opts.expression === "string" && opts.expression.trim()) return "formula";
+    if (opts.relation_field && opts.agg) return "rollup";
+    if (opts.relation_field && opts.target_field) return "lookup";
+    if (opts.target_table_id || opts.relation_target) return "relation";
   }
   return field.type;
 }
 
 export function resolveExtendedFieldIcon(kind: ExtendedFieldKind): ToneIconName {
   switch (kind) {
-    case "number": return "hash";
+    case "number": case "currency": return "hash";
     case "boolean": return "check-square";
-    case "date": return "calendar";
+    case "date": case "created_time": case "updated_time": return "calendar";
     case "date_range": return "clock";
     case "select": return "tag";
     case "multi_select": return "layers";
-    case "member": return "users";
+    case "stage": return "sliders-horizontal";
+    case "progress": return "target";
+    case "rating": return "star";
+    case "member": case "group": case "created_by": case "updated_by": return "users";
+    case "phone": return "message-square";
     case "url": return "link";
-    case "email": return "message-square";
+    case "email": return "inbox";
+    case "barcode": return "code";
+    case "location": return "map-pin";
+    case "attachment": return "paperclip";
     case "relation": return "git-branch";
+    case "bi_relation": return "arrow-up-down";
+    case "lookup": return "search";
     case "rollup": return "sigma";
     case "formula": return "sparkles";
+    case "auto_number": return "list-ordered";
+    case "button": return "zap";
+    case "ai_field": return "wand-2";
     default: return "type";
   }
 }
@@ -211,6 +341,24 @@ export function extendedFieldTypeLabel(kind: ExtendedFieldKind): string {
     case "member": return zh ? "成员" : "Member";
     case "rollup": return zh ? "汇总 (Rollup)" : "Rollup";
     case "formula": return zh ? "公式 (Formula)" : "Formula";
+    case "currency": return zh ? "货币" : "Currency";
+    case "progress": return zh ? "进度" : "Progress";
+    case "rating": return zh ? "评分" : "Rating";
+    case "phone": return zh ? "电话" : "Phone";
+    case "barcode": return zh ? "条码 / 二维码" : "Barcode / QR";
+    case "location": return zh ? "地理位置" : "Location";
+    case "attachment": return zh ? "附件" : "Attachment";
+    case "stage": return zh ? "流程阶段" : "Stage";
+    case "group": return zh ? "群组 / 部门" : "Group";
+    case "bi_relation": return zh ? "双向关联" : "Bi-relation";
+    case "lookup": return zh ? "查找引用 (Lookup)" : "Lookup";
+    case "created_time": return zh ? "创建时间" : "Created time";
+    case "updated_time": return zh ? "修改时间" : "Updated time";
+    case "created_by": return zh ? "创建人" : "Created by";
+    case "updated_by": return zh ? "修改人" : "Updated by";
+    case "auto_number": return zh ? "自动编号" : "Auto number";
+    case "button": return zh ? "按钮" : "Button";
+    case "ai_field": return zh ? "AI 自动填充" : "AI Field";
     default: {
       const translated = (t as (k: string) => string)(`tables.fieldType.${kind}`);
       return translated && !translated.startsWith("tables.fieldType.") ? translated : kind;
@@ -219,132 +367,19 @@ export function extendedFieldTypeLabel(kind: ExtendedFieldKind): string {
 }
 
 export function extendedFieldTypeSelectItems(): SelectItem[] {
-  return EXTENDED_FIELD_KINDS.map((kind) => ({ value: kind, title: extendedFieldTypeLabel(kind) }));
+  const zh = resolvedLocale() === "zh-CN";
+  const items: SelectItem[] = [];
+  for (const grp of FIELD_KIND_GROUPS) {
+    const prefix = zh ? grp.labelZh : grp.labelEn;
+    for (const kind of grp.kinds) {
+      items.push({ value: kind, title: `${prefix} · ${extendedFieldTypeLabel(kind)}` });
+    }
+  }
+  return items;
 }
 
-export function extractExtendedFieldMetaFromOptions(
-  optionsJson?: Record<string, unknown> | null,
-): ExtendedFieldMeta | null {
-  if (!optionsJson || typeof optionsJson !== "object") return null;
-  const meta: ExtendedFieldMeta = {};
-  const sem = optionsJson.semantic_type ?? optionsJson.kind;
-  if (typeof sem === "string" && (EXTENDED_FIELD_KINDS as readonly string[]).includes(sem)) {
-    meta.semanticType = sem as ExtendedFieldKind;
-  }
-  const selectItems = extractSelectOptions(optionsJson);
-  if (selectItems.length > 0) {
-    meta.optionItems = selectItems;
-    meta.options = selectItems.map((i) => i.label);
-    meta.optionColors = optionItemsToColorMap(selectItems);
-  } else if (optionsJson.option_colors && typeof optionsJson.option_colors === "object") {
-    const colors: Record<string, TagToneKey> = {};
-    for (const [k, v] of Object.entries(optionsJson.option_colors as Record<string, unknown>)) {
-      const tone = normalizeColorToTagTone(v);
-      if (tone) colors[k] = tone;
-    }
-    if (Object.keys(colors).length > 0) meta.optionColors = colors;
-  }
-  if (typeof optionsJson.target_table_id === "string" && optionsJson.target_table_id.trim()) {
-    meta.relationTarget = optionsJson.target_table_id.trim();
-  } else if (typeof optionsJson.relation_target === "string" && optionsJson.relation_target.trim()) {
-    meta.relationTarget = optionsJson.relation_target.trim();
-  }
-  if (typeof optionsJson.reminder_enabled === "boolean") meta.reminderEnabled = optionsJson.reminder_enabled;
-  if (typeof optionsJson.multiple === "boolean") meta.allowMultipleMembers = optionsJson.multiple;
-  else if (typeof optionsJson.allow_multiple_members === "boolean") meta.allowMultipleMembers = optionsJson.allow_multiple_members;
-
-  const relKey =
-    typeof optionsJson.relation_field === "string"
-      ? optionsJson.relation_field
-      : typeof optionsJson.rollup_relation_field === "string"
-        ? optionsJson.rollup_relation_field
-        : "";
-  const rollupOp = optionsJson.agg ?? optionsJson.rollup_op;
-  if (relKey && (rollupOp === "count" || rollupOp === "sum" || rollupOp === "avg" || rollupOp === "min" || rollupOp === "max")) {
-    const rawTarget =
-      typeof optionsJson.target_field === "string"
-        ? optionsJson.target_field
-        : typeof optionsJson.rollup_target_field === "string"
-          ? optionsJson.rollup_target_field
-          : "";
-    meta.rollup = { relationFieldKey: relKey, targetFieldKey: rawTarget || undefined, op: rollupOp };
-  }
-  const rawExpr =
-    typeof optionsJson.expression === "string"
-      ? optionsJson.expression
-      : typeof optionsJson.formula_expr === "string"
-        ? optionsJson.formula_expr
-        : "";
-  if (rawExpr.trim()) meta.formula = { expression: rawExpr.trim() };
-  return Object.keys(meta).length > 0 ? meta : null;
-}
-
-export function toServerCompatibleFieldType(kind: ExtendedFieldKind): TableFieldType {
-  switch (kind) {
-    case "date_range": return "date";
-    case "member": case "rollup": case "formula": return "text";
-    default: return kind;
-  }
-}
-
-export function buildFieldOptionsJson(
-  kind: ExtendedFieldKind,
-  meta: ExtendedFieldMeta,
-  existingOptionsJson?: Record<string, unknown> | null,
-): Record<string, unknown> | undefined {
-  const out: Record<string, unknown> = existingOptionsJson ? { ...existingOptionsJson } : {};
-  if (kind === "select" || kind === "multi_select") {
-    delete out.semantic_type;
-    delete out.choices;
-    delete out.option_colors;
-    const items: SelectOptionItem[] =
-      meta.optionItems && meta.optionItems.length > 0
-        ? meta.optionItems.map((it) => ({ label: it.label.trim(), color: tagToneToCanonicalColor(it.color) }))
-        : (meta.options ?? []).map((label) => label.trim()).filter(Boolean).map((label) => ({
-            label,
-            color: tagToneToCanonicalColor(meta.optionColors?.[label] ?? deterministicOptionTone(label).key),
-          }));
-    if (items.length > 0) out.options = items;
-    else delete out.options;
-  } else if (kind === "relation") {
-    out.semantic_type = "relation";
-    if (meta.relationTarget) {
-      out.target_table_id = meta.relationTarget;
-      out.relation_target = meta.relationTarget;
-    } else {
-      delete out.target_table_id;
-      delete out.relation_target;
-    }
-  } else if (kind === "date_range") {
-    out.semantic_type = "date_range";
-    out.reminder_enabled = Boolean(meta.reminderEnabled);
-  } else if (kind === "member") {
-    out.semantic_type = "member";
-    out.multiple = Boolean(meta.allowMultipleMembers);
-    out.allow_multiple_members = Boolean(meta.allowMultipleMembers);
-  } else if (kind === "rollup") {
-    out.semantic_type = "rollup";
-    if (meta.rollup) {
-      out.relation_field = meta.rollup.relationFieldKey;
-      out.rollup_relation_field = meta.rollup.relationFieldKey;
-      if (meta.rollup.targetFieldKey) {
-        out.target_field = meta.rollup.targetFieldKey;
-        out.rollup_target_field = meta.rollup.targetFieldKey;
-      } else {
-        delete out.target_field;
-        delete out.rollup_target_field;
-      }
-      out.agg = meta.rollup.op;
-      out.rollup_op = meta.rollup.op;
-    }
-  } else if (kind === "formula") {
-    out.semantic_type = "formula";
-    if (meta.formula?.expression) {
-      out.expression = meta.formula.expression;
-      out.formula_expr = meta.formula.expression;
-    }
-  } else {
-    delete out.semantic_type;
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
-}
+export {
+  buildFieldOptionsJson,
+  extractExtendedFieldMetaFromOptions,
+  toServerCompatibleFieldType,
+} from "./tableFieldOptionsJson";

@@ -21,6 +21,7 @@ import {
   type RollupAggregateOp,
   type SelectOptionItem,
 } from "./tableContract";
+import type { FeishuFieldDraftState } from "./TableFieldExtraConfig";
 import { TableFieldModal } from "./TableFieldModal";
 import { tablesGridCopy } from "./tableGridHelpers";
 
@@ -54,6 +55,7 @@ export interface TableModalsProps {
   newFieldRollupTargetKey: string;
   newFieldRollupOp: RollupAggregateOp;
   newFieldFormulaExpr: string;
+  feishuDraft: FeishuFieldDraftState;
   fieldError: string | null;
   savingField: boolean;
   onCloseFieldDialog: () => void;
@@ -69,6 +71,7 @@ export interface TableModalsProps {
   onFieldRollupTargetKeyChange: (v: string) => void;
   onFieldRollupOpChange: (v: RollupAggregateOp) => void;
   onFieldFormulaExprChange: (v: string) => void;
+  onPatchFeishuDraft: (patch: Partial<FeishuFieldDraftState>) => void;
   onConfirmSaveField: () => void;
   createRecOpen: boolean;
   createRecTitle: string;
@@ -205,6 +208,7 @@ export function TableModals(props: TableModalsProps): JSX.Element {
         newFieldRollupTargetKey={props.newFieldRollupTargetKey}
         newFieldRollupOp={props.newFieldRollupOp}
         newFieldFormulaExpr={props.newFieldFormulaExpr}
+        feishuDraft={props.feishuDraft}
         fieldError={props.fieldError}
         savingField={props.savingField}
         onClose={props.onCloseFieldDialog}
@@ -220,6 +224,7 @@ export function TableModals(props: TableModalsProps): JSX.Element {
         onFieldRollupTargetKeyChange={props.onFieldRollupTargetKeyChange}
         onFieldRollupOpChange={props.onFieldRollupOpChange}
         onFieldFormulaExprChange={props.onFieldFormulaExprChange}
+        onPatchFeishuDraft={props.onPatchFeishuDraft}
         onConfirmSaveField={props.onConfirmSaveField}
       />
 

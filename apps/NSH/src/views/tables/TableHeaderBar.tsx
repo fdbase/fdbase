@@ -29,13 +29,18 @@ function dashboardViewLabel(): string {
   return resolvedBcp47().toLowerCase().startsWith("zh") ? "仪表盘" : "Dashboard";
 }
 
-export const viewSegments = (): readonly ToneSegmentedItem<TableViewMode>[] => [
-  { value: "grid", label: t("tables.view.grid"), testID: "tables-view-tab-grid" },
-  { value: "kanban", label: t("tables.view.kanban"), testID: "tables-view-tab-kanban" },
-  { value: "gallery", label: t("tables.view.gallery"), testID: "tables-view-tab-gallery" },
-  { value: "calendar", label: t("tables.view.calendar"), testID: "tables-view-tab-calendar" },
-  { value: "dashboard", label: dashboardViewLabel(), testID: "tables-view-tab-dashboard" },
-];
+export const viewSegments = (): readonly ToneSegmentedItem<TableViewMode>[] => {
+  const zh = resolvedBcp47().toLowerCase().startsWith("zh");
+  return [
+    { value: "grid", label: t("tables.view.grid"), testID: "tables-view-tab-grid" },
+    { value: "kanban", label: t("tables.view.kanban"), testID: "tables-view-tab-kanban" },
+    { value: "gallery", label: t("tables.view.gallery"), testID: "tables-view-tab-gallery" },
+    { value: "calendar", label: t("tables.view.calendar"), testID: "tables-view-tab-calendar" },
+    { value: "gantt", label: zh ? "甘特图" : "Gantt", testID: "tables-view-tab-gantt" },
+    { value: "form", label: zh ? "表单" : "Form", testID: "tables-view-tab-form" },
+    { value: "dashboard", label: dashboardViewLabel(), testID: "tables-view-tab-dashboard" },
+  ];
+};
 
 export interface TableHeaderBarProps {
   activeTable: () => TableSchema | null;
@@ -45,6 +50,12 @@ export interface TableHeaderBarProps {
   filterBarOpen: () => boolean;
   fieldMetaByKey: () => Record<string, ExtendedFieldMeta>;
   hiddenColumnKeys: () => string[];
+  hierarchyEnabled?: () => boolean;
+  viewLocked?: () => boolean;
+  personalView?: () => boolean;
+  onToggleHierarchy?: () => void;
+  onToggleViewLock?: () => void;
+  onTogglePersonalView?: () => void;
   onViewModeChange: (mode: TableViewMode) => void;
   onResetToDefaultView: () => void;
   onApplySavedView: (view: ExtendedTableSavedView) => void;
@@ -186,6 +197,83 @@ export function TableHeaderBar(props: TableHeaderBarProps): JSX.Element {
           >
             <ToneIcon name="search" size={14} class="tint-ink-secondary" />
           </Button>
+
+          <If when={props.viewMode() === "grid" && Boolean(props.onToggleHierarchy)}>
+            <Button
+              testID="tables-hierarchy-toggle-btn"
+              accessibilityLabel={zh() ? "父子层级视图" : "Hierarchy tree"}
+              tooltip={<ToneTooltip label={zh() ? "父子层级视图" : "Hierarchy tree"} />}
+              style={MOTION.press}
+              class={`h-7 w-7 rounded-[6px] items-center justify-center active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring ${
+                props.hierarchyEnabled?.() ? "bg-cobalt/15" : "hover:bg-tint-field"
+              }`}
+              onPress={() => props.onToggleHierarchy?.()}
+            >
+              <ToneIcon
+                name="git-branch"
+                size={14}
+                class={props.hierarchyEnabled?.() ? "tint-cobalt" : "tint-ink-secondary"}
+              />
+            </Button>
+          </If>
+
+          <If when={Boolean(props.onToggleViewLock)}>
+            <Button
+              testID="tables-view-lock-btn"
+              accessibilityLabel={
+                props.viewLocked?.()
+                  ? zh() ? "解锁视图" : "Unlock view"
+                  : zh() ? "锁定视图" : "Lock view"
+              }
+              tooltip={
+                <ToneTooltip
+                  label={
+                    props.viewLocked?.()
+                      ? zh() ? "视图已锁定（点击解锁）" : "View locked (click to unlock)"
+                      : zh() ? "锁定当前视图" : "Lock view"
+                  }
+                />
+              }
+              style={MOTION.press}
+              class={`h-7 w-7 rounded-[6px] items-center justify-center active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring ${
+                props.viewLocked?.() ? "bg-warning/18" : "hover:bg-tint-field"
+              }`}
+              onPress={() => props.onToggleViewLock?.()}
+            >
+              <ToneIcon
+                name="lock"
+                size={13}
+                class={props.viewLocked?.() ? "tint-warning" : "tint-ink-secondary"}
+              />
+            </Button>
+          </If>
+
+          <If when={Boolean(props.onTogglePersonalView)}>
+            <Button
+              testID="tables-view-personal-btn"
+              accessibilityLabel={zh() ? "切换个人视图" : "Toggle personal view"}
+              tooltip={
+                <ToneTooltip
+                  label={
+                    props.personalView?.()
+                      ? zh() ? "个人视图（仅自己可见）" : "Personal view (only me)"
+                      : zh() ? "转为个人视图" : "Make personal view"
+                  }
+                />
+              }
+              style={MOTION.press}
+              class={`h-7 w-7 rounded-[6px] items-center justify-center active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring ${
+                props.personalView?.() ? "bg-cobalt/15" : "hover:bg-tint-field"
+              }`}
+              onPress={() => props.onTogglePersonalView?.()}
+            >
+              <ToneIcon
+                name="users"
+                size={13}
+                class={props.personalView?.() ? "tint-cobalt" : "tint-ink-secondary"}
+              />
+            </Button>
+          </If>
 
           <If when={props.viewMode() === "grid" && (props.activeTable()?.fields.length ?? 0) > 0}>
             <HiddenColumnsPopover

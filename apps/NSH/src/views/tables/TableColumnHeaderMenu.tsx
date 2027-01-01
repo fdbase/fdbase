@@ -42,6 +42,7 @@ export interface TableColumnHeaderCellProps {
   onToggleFreeze?: (key: string) => void;
   onHideColumn: (key: string) => void;
   onEditField: (field: TableField) => void;
+  onBatchAiFill?: (field: TableField) => void;
   onRequestDeleteField: (field: TableField) => void;
   /** Optional direct inline-confirmed delete handler (bypasses secondary dialog). */
   onConfirmedDeleteField?: (field: TableField) => void;
@@ -59,8 +60,8 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
   const confirmDelete = signal<boolean>(false);
 
   const copy = () => tablesGridCopy();
-  const fieldIcon = () =>
-    resolveExtendedFieldIcon(resolveExtendedFieldKind(props.field, props.fieldMeta));
+  const fieldKind = () => resolveExtendedFieldKind(props.field, props.fieldMeta);
+  const fieldIcon = () => resolveExtendedFieldIcon(fieldKind());
 
   const runAndClose = (fn: () => void) => {
     confirmDelete.set(false);
@@ -236,6 +237,17 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
                 <Text class="text-sm text-foreground flex-1">{copy().editField}</Text>
               </Button>
 
+              <If when={fieldKind() === "ai_field" && Boolean(props.onBatchAiFill)}>
+                <Button
+                  testID={`tables-col-batch-aifill-${props.field.key}`}
+                  class={MENU_ITEM_CLASS}
+                  onPress={() => runAndClose(() => props.onBatchAiFill?.(props.field))}
+                >
+                  <ToneIcon name="sparkles" size={13} class="tint-cobalt shrink-0" />
+                  <Text class="text-sm text-cobalt font-medium flex-1">批量 AI 填充</Text>
+                </Button>
+              </If>
+
               <If when={Boolean(props.onToggleFreeze)}>
                 <Button
                   testID={`tables-col-freeze-${props.field.key}`}
@@ -365,6 +377,19 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
           <Text class="text-sm text-foreground truncate">{copy().editField}</Text>
         </View>
       </MenuItem>
+
+      <If when={fieldKind() === "ai_field" && Boolean(props.onBatchAiFill)}>
+        <MenuItem
+          testID={`tables-col-ctx-batch-aifill-${props.field.key}`}
+          class={CTX_ITEM_CLASS}
+          onSelect={() => runAndClose(() => props.onBatchAiFill?.(props.field))}
+        >
+          <View class="flex-row items-center gap-2 flex-1 min-w-0">
+            <ToneIcon name="sparkles" size={13} class="tint-cobalt shrink-0" />
+            <Text class="text-sm text-cobalt font-medium truncate">批量 AI 填充</Text>
+          </View>
+        </MenuItem>
+      </If>
 
       <If when={Boolean(props.onToggleFreeze)}>
         <MenuItem

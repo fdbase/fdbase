@@ -2,7 +2,15 @@
  * tableViewContract.ts — Unified Saved View normalizer/serializer (first-class `dashboard`)
  * & RFC 4180 CSV / JSON bulk import/export helpers.
  */
-import type { TableField, TableRecord, TableSavedView, TableSchema, TableViewMode } from "../../lib/types";
+import type {
+  TableDashboardConfig,
+  TableField,
+  TableFormConfig,
+  TableRecord,
+  TableSavedView,
+  TableSchema,
+  TableViewMode,
+} from "../../lib/types";
 import type { TableFilterGroup, TableGroupByConfig, TableSortRule } from "../workspace/workspaceData";
 import {
   formatStrongCellValue,
@@ -22,13 +30,30 @@ export interface ExtendedTableSavedView extends TableSavedView {
   group_by?: TableGroupByConfig | null;
   frozen_columns?: string[];
   hidden_columns?: string[];
+  hidden_fields?: string[];
+  field_widths?: Record<string, number>;
   kanban_group_by?: string | null;
   calendar_date_field?: string | null;
+  end_date_field?: string | null;
+  cover_field?: string | null;
+  hierarchy_enabled?: boolean;
+  locked?: boolean;
+  owner_user_id?: string | null;
+  form_config?: TableFormConfig | null;
+  dashboard_config?: TableDashboardConfig | null;
   dashboard?: Record<string, unknown>;
 }
 
 export function normalizeTableViewMode(raw: unknown): TableViewMode {
-  if (raw === "grid" || raw === "kanban" || raw === "gallery" || raw === "calendar" || raw === "dashboard") {
+  if (
+    raw === "grid" ||
+    raw === "kanban" ||
+    raw === "gallery" ||
+    raw === "calendar" ||
+    raw === "gantt" ||
+    raw === "form" ||
+    raw === "dashboard"
+  ) {
     return raw;
   }
   return "grid";
@@ -113,7 +138,7 @@ export function normalizeSavedView(raw: unknown, fallbackIndex = 0): ExtendedTab
   const sorts = normalizeSavedSorts(obj.sorts) ?? [];
   const group_by = normalizeSavedGroupBy(obj.group_by ?? obj.groupBy ?? obj.group_by_field) ?? null;
   const frozen_columns = normalizeStringArray(obj.frozen_columns ?? obj.frozenColumns);
-  const hidden_columns = normalizeStringArray(obj.hidden_columns ?? obj.hiddenColumns);
+  const hidden_columns = normalizeStringArray(obj.hidden_fields ?? obj.hidden_columns ?? obj.hiddenColumns);
   const kanban_group_by =
     typeof obj.kanban_group_by === "string"
       ? obj.kanban_group_by
@@ -126,6 +151,33 @@ export function normalizeSavedView(raw: unknown, fallbackIndex = 0): ExtendedTab
       : typeof obj.date_field === "string"
         ? obj.date_field
         : undefined;
+  const end_date_field =
+    typeof obj.end_date_field === "string" && obj.end_date_field.trim()
+      ? obj.end_date_field.trim()
+      : undefined;
+  const cover_field =
+    typeof obj.cover_field === "string" && obj.cover_field.trim()
+      ? obj.cover_field.trim()
+      : undefined;
+  const hierarchy_enabled =
+    typeof obj.hierarchy_enabled === "boolean" ? obj.hierarchy_enabled : undefined;
+  const locked = typeof obj.locked === "boolean" ? obj.locked : undefined;
+  const owner_user_id =
+    typeof obj.owner_user_id === "string" && obj.owner_user_id.trim()
+      ? obj.owner_user_id.trim()
+      : undefined;
+  const field_widths =
+    obj.field_widths && typeof obj.field_widths === "object" && !Array.isArray(obj.field_widths)
+      ? (obj.field_widths as Record<string, number>)
+      : undefined;
+  const form_config =
+    obj.form_config && typeof obj.form_config === "object"
+      ? (obj.form_config as TableFormConfig)
+      : undefined;
+  const dashboard_config =
+    obj.dashboard_config && typeof obj.dashboard_config === "object"
+      ? (obj.dashboard_config as TableDashboardConfig)
+      : undefined;
   const dashboard =
     obj.dashboard && typeof obj.dashboard === "object"
       ? (obj.dashboard as Record<string, unknown>)
@@ -145,9 +197,17 @@ export function normalizeSavedView(raw: unknown, fallbackIndex = 0): ExtendedTab
     sorts,
     group_by,
     ...(frozen_columns !== undefined ? { frozen_columns } : {}),
-    ...(hidden_columns !== undefined ? { hidden_columns } : {}),
+    ...(hidden_columns !== undefined ? { hidden_columns, hidden_fields: hidden_columns } : {}),
+    ...(field_widths !== undefined ? { field_widths } : {}),
     ...(kanban_group_by !== undefined ? { kanban_group_by } : {}),
     ...(calendar_date_field !== undefined ? { calendar_date_field } : {}),
+    ...(end_date_field !== undefined ? { end_date_field } : {}),
+    ...(cover_field !== undefined ? { cover_field } : {}),
+    ...(hierarchy_enabled !== undefined ? { hierarchy_enabled } : {}),
+    ...(locked !== undefined ? { locked } : {}),
+    ...(owner_user_id !== undefined ? { owner_user_id } : {}),
+    ...(form_config !== undefined ? { form_config } : {}),
+    ...(dashboard_config !== undefined ? { dashboard_config } : {}),
     ...(dashboard !== undefined ? { dashboard } : {}),
   };
 }
@@ -162,7 +222,7 @@ export function serializeSavedViewForServer(raw: unknown): unknown {
   const sorts = normalizeSavedSorts(obj.sorts);
   const group_by = normalizeSavedGroupBy(obj.group_by ?? obj.groupBy ?? obj.group_by_field);
   const frozen_columns = normalizeStringArray(obj.frozen_columns ?? obj.frozenColumns);
-  const hidden_columns = normalizeStringArray(obj.hidden_columns ?? obj.hiddenColumns);
+  const hidden_columns = normalizeStringArray(obj.hidden_fields ?? obj.hidden_columns ?? obj.hiddenColumns);
 
   const out: Record<string, unknown> = { ...obj, viewMode, kind: viewMode };
   if (filter_group !== undefined) out.filter_group = filter_group;
@@ -173,7 +233,23 @@ export function serializeSavedViewForServer(raw: unknown): unknown {
   else if (group_by === null) delete out.group_by;
   delete out.groupBy;
   if (frozen_columns !== undefined) out.frozen_columns = frozen_columns;
-  if (hidden_columns !== undefined) out.hidden_columns = hidden_columns;
+  if (hidden_columns !== undefined) {
+    out.hidden_columns = hidden_columns;
+    out.hidden_fields = hidden_columns;
+  }
+  if (typeof obj.calendar_date_field === "string" && obj.calendar_date_field.trim()) {
+    out.date_field = obj.calendar_date_field.trim();
+  }
+  if (typeof obj.end_date_field === "string" && obj.end_date_field.trim()) {
+    out.end_date_field = obj.end_date_field.trim();
+  }
+  if (typeof obj.hierarchy_enabled === "boolean") out.hierarchy_enabled = obj.hierarchy_enabled;
+  if (typeof obj.locked === "boolean") out.locked = obj.locked;
+  if (typeof obj.owner_user_id === "string" && obj.owner_user_id.trim()) {
+    out.owner_user_id = obj.owner_user_id.trim();
+  } else if (obj.owner_user_id === null) {
+    delete out.owner_user_id;
+  }
   return out;
 }
 

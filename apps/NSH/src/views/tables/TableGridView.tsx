@@ -40,6 +40,7 @@ import {
   type ColumnAggMode,
   TableInlineEditBar,
 } from "./TableGridSubbars";
+import { TableHierarchyGridView } from "./TableHierarchyGridView";
 import { TableInlineNewRowFooter } from "./TableInlineCell";
 
 export interface TableGridViewProps {
@@ -77,6 +78,7 @@ export interface TableGridViewProps {
   inlineBoolValue: boolean;
   inlineSaving: boolean;
   inlineCreatingRow: boolean;
+  hierarchyEnabled?: boolean;
   onBindDataTableRef: (ref: DataTableRef | null) => void;
   onGridKeyDown: (e: KeyEvent) => void;
   onGroupByChange: (next: TableGroupByConfig | null) => void;
@@ -85,6 +87,7 @@ export interface TableGridViewProps {
   onToggleFreeze: (key: string) => void;
   onHideColumn: (key: string) => void;
   onEditField: (field: TableField) => void;
+  onBatchAiFill?: (field: TableField) => void;
   onRequestDeleteField: (field: TableField) => void;
   onConfirmedDeleteField: (field: TableField) => void;
   onFocusCell: (row: number, col: number) => void;
@@ -97,6 +100,10 @@ export interface TableGridViewProps {
   ) => void;
   onCancelEdit: (row: number, col: number) => void;
   onToggleBoolean: (rec: TableRecord, field: TableField, next: boolean) => void;
+  onTriggerButton?: (rec: TableRecord, field: TableField) => Promise<void> | void;
+  onAiFillCell?: (rec: TableRecord, field: TableField) => Promise<void> | void;
+  onAddChildRecord?: (parentRec: TableRecord) => Promise<void> | void;
+  onClearParent?: (rec: TableRecord) => Promise<void> | void;
   onEnsureRelatedRecords: (tableId: string) => void;
   onEnsureFieldOption: (field: TableField, optionLabel: string) => Promise<boolean>;
   onOpenRowPage: (rec: TableRecord) => void;
@@ -279,8 +286,41 @@ export function TableGridView(props: TableGridViewProps): JSX.Element {
         </Scroll>
       </If>
 
+      {/* Parent-Child Hierarchy Tree Grid Mode */}
+      <If when={!props.groupByConfig?.field && Boolean(props.hierarchyEnabled)}>
+        <TableHierarchyGridView
+          spaceId={props.spaceId}
+          table={props.table}
+          siblingTables={props.siblingTables}
+          visibleFields={props.visibleFields}
+          visibleRecords={props.visibleRecords}
+          fieldMetaByKey={props.fieldMetaByKey}
+          relatedRecordsByTable={props.relatedRecordsByTable}
+          spaceMembers={props.spaceMembers}
+          computedCellMap={props.computedCellMap}
+          focusedCell={props.focusedCell}
+          selectionRange={props.selectionRange}
+          editingCell={props.editingCell}
+          editSeedText={props.editSeedText}
+          onFocusCell={props.onFocusCell}
+          onStartEdit={props.onStartEdit}
+          onCommitEdit={props.onCommitEdit}
+          onCancelEdit={props.onCancelEdit}
+          onToggleBoolean={props.onToggleBoolean}
+          onTriggerButton={props.onTriggerButton}
+          onAiFillCell={props.onAiFillCell}
+          onAddChildRecord={(parent) => props.onAddChildRecord?.(parent)}
+          onClearParent={(rec) => props.onClearParent?.(rec)}
+          onEnsureRelatedRecords={props.onEnsureRelatedRecords}
+          onEnsureFieldOption={props.onEnsureFieldOption}
+          onOpenRowPage={props.onOpenRowPage}
+          onOpenRelation={props.onOpenRelation}
+          onImeChange={props.onImeChange}
+        />
+      </If>
+
       {/* Primary Virtualized DataTable */}
-      <If when={!props.groupByConfig?.field}>
+      <If when={!props.groupByConfig?.field && !props.hierarchyEnabled}>
         <DataTable
           ref={props.onBindDataTableRef}
           class="flex-1 w-full"
@@ -342,6 +382,7 @@ export function TableGridView(props: TableGridViewProps): JSX.Element {
                 onToggleFreeze={props.onToggleFreeze}
                 onHideColumn={props.onHideColumn}
                 onEditField={props.onEditField}
+                onBatchAiFill={props.onBatchAiFill}
                 onRequestDeleteField={props.onRequestDeleteField}
                 onConfirmedDeleteField={props.onConfirmedDeleteField}
               />
@@ -380,6 +421,8 @@ export function TableGridView(props: TableGridViewProps): JSX.Element {
                 onCommitEdit={props.onCommitEdit}
                 onCancelEdit={props.onCancelEdit}
                 onToggleBoolean={props.onToggleBoolean}
+                onTriggerButton={props.onTriggerButton}
+                onAiFillCell={props.onAiFillCell}
                 onEnsureRelatedRecords={props.onEnsureRelatedRecords}
                 onEnsureFieldOption={props.onEnsureFieldOption}
                 onOpenRowPage={props.onOpenRowPage}

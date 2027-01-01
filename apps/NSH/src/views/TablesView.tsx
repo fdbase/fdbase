@@ -18,11 +18,12 @@ import {
   StarterKit,
   TaskList,
 } from "nsh/base";
-import { ApiError, apiClient } from "../lib/api";
 import { resolvedLocale, t } from "../lib/i18n";
-import { activeSpaceId, dataRefreshTick, newItemRequest, pushToast } from "../lib/store";
+import { activeSpaceId, dataRefreshTick, newItemRequest } from "../lib/store";
 import type {
+  TableDashboardConfig,
   TableField,
+  TableFormConfig,
   TableRecord,
   TableSchema,
   TableViewMode,
@@ -41,32 +42,36 @@ import {
   type TableStarterPreset,
 } from "./workspace/workspaceData";
 import { RowAsPageModal } from "./tables/RowAsPageModal";
-import { TableCalendarView } from "./tables/TableCalendarView";
 import {
   type ExtendedFieldKind,
   type ExtendedFieldMeta,
   type ExtendedTableSavedView,
   formatStrongCellValue,
   type RollupAggregateOp,
-  sanitizePartialRecordPatch,
   type SelectOptionItem,
   type SpaceMemberOption,
 } from "./tables/tableContract";
 import { createTableCrudActions } from "./tables/tableCrudActions";
-import { TableDashboardView } from "./tables/TableDashboardView";
 import {
   createTableDataLoader,
   deleteTableSessionCache,
   writeTableSessionCache,
 } from "./tables/tableDataLoader";
 import { createTableExportActions } from "./tables/tableExportActions";
+import {
+  createTableFeishuActions,
+  createTableRecordPatcher,
+} from "./tables/tableFeishuActions";
 import { createTableFieldActions } from "./tables/tableFieldActions";
+import {
+  createDefaultFeishuFieldDraft,
+  type FeishuFieldDraftState,
+} from "./tables/TableFieldExtraConfig";
 import { groupRecordsByConfig, TableFilterSortBar } from "./tables/TableFilterSortBar";
 import {
   computeTableDerivedBatch,
   type TableDerivedBatchResult,
 } from "./tables/tableFormulaEngine";
-import { TableGalleryView } from "./tables/TableGalleryView";
 import type { GridCellRange } from "./tables/TableGridCellEditor";
 import {
   applyFrozenColumnOrder,
@@ -80,8 +85,8 @@ import {
 import { createTableGridInteraction } from "./tables/tableGridInteraction";
 import { TableGridView } from "./tables/TableGridView";
 import { TableHeaderBar } from "./tables/TableHeaderBar";
-import { TableKanbanView } from "./tables/TableKanbanView";
 import { TableModals } from "./tables/TableModals";
+import { TableSecondaryViews } from "./tables/TableSecondaryViews";
 import { createRelationLinkOpener } from "./tables/tableRelationLink";
 import { createTableRowDrawerActions } from "./tables/tableRowDrawerActions";
 import { createTableSavedViewActions } from "./tables/tableSavedViewActions";
@@ -147,6 +152,12 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
   const columnWidths = signal<Record<string, number>>({});
   const kanbanGroupByField = signal<string | null>(null);
   const calendarDateField = signal<string | null>(null);
+  const ganttEndDateField = signal<string | null>(null);
+  const hierarchyEnabled = signal<boolean>(false);
+  const viewLocked = signal<boolean>(false);
+  const viewOwnerUserId = signal<string | null>(null);
+  const activeFormConfig = signal<TableFormConfig | null>(null);
+  const activeDashboardConfig = signal<TableDashboardConfig | null>(null);
 
   // Saved Views (unified with first-class `dashboard`)
   const savedViews = signal<ExtendedTableSavedView[]>([]);
@@ -224,6 +235,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
   const newFieldRollupTargetKey = signal<string>("");
   const newFieldRollupOp = signal<RollupAggregateOp>("count");
   const newFieldFormulaExpr = signal<string>("");
+  const feishuFieldDraft = signal<FeishuFieldDraftState>(createDefaultFeishuFieldDraft());
   const insertFieldPosition = signal<number | null>(null);
   const fieldError = signal<string | null>(null);
   const savingField = signal<boolean>(false);
@@ -239,7 +251,6 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
 
   const rowEditorSession = createRowBodySession("");
   let dataTableRef: DataTableRef | null = null;
-  const recordPatchSeq = new Map<string, number>();
 
   cleanup(() => {
     rowEditorSession.dispose();
@@ -357,6 +368,12 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     getPropTableId: () => props.tableId ?? null,
     getOnSelectTableId: () => props.onSelectTableId,
     onTableLoadStartPrefs: (spaceId, tableId) => {
+      ganttEndDateField.set(null);
+      hierarchyEnabled.set(false);
+      viewLocked.set(false);
+      viewOwnerUserId.set(null);
+      activeFormConfig.set(null);
+      activeDashboardConfig.set(null);
       void storagePrefs.loadFrozenColumnsForTable(spaceId, tableId);
       void storagePrefs.loadPropertyOrderForTable(spaceId, tableId);
       void storagePrefs.loadLocalTableChrome(tableId);
@@ -560,69 +577,18 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
 
   /* ── Record Patching with Sequence Tracking & Optimistic Locking ───── */
 
-  const patchRecordSafely = async (
-    tableId: string,
-    recordId: string,
-    payload: {
-      cells?: TableRecord["cells"];
-      body_markdown?: string;
-      expected_version?: number;
-    },
-    rollbackSnapshot?: TableRecord,
-  ): Promise<TableRecord | null> => {
-    const seq = (recordPatchSeq.get(recordId) ?? 0) + 1;
-    recordPatchSeq.set(recordId, seq);
-
-    // Defensively strip read-only computed (`formula`/`rollup`) keys from every PATCH payload.
-    const targetTable = tables().find((tb) => tb.id === tableId) ?? activeTable();
-    const sanitizedPayload = {
-      ...payload,
-      cells: sanitizePartialRecordPatch(
-        payload.cells,
-        targetTable?.fields ?? [],
-        tableId === activeTableId() ? fieldMetaByKey() : undefined,
-      ),
-    };
-
-    try {
-      const updated = await apiClient.updateTableRecord(tableId, recordId, sanitizedPayload);
-      // Ignore stale responses if a newer mutation for this record was dispatched
-      if (recordPatchSeq.get(recordId) !== seq) return updated;
-      if (activeTableId() === tableId) {
-        records.update((list) => list.map((r) => (r.id === updated.id ? updated : r)));
-        writeTableSessionCache(activeSpaceId(), tableId, { records: records() });
-      }
-      if (drawerRecord()?.id === updated.id) {
-        drawerRecord.set(updated);
-      }
-      return updated;
-    } catch (err) {
-      if (recordPatchSeq.get(recordId) === seq && rollbackSnapshot && activeTableId() === tableId) {
-        records.update((list) =>
-          list.map((r) => (r.id === rollbackSnapshot.id ? rollbackSnapshot : r)),
-        );
-        if (drawerRecord()?.id === rollbackSnapshot.id) {
-          drawerRecord.set(rollbackSnapshot);
-          drawerDraftCells.set({ ...rollbackSnapshot.cells });
-        }
-      }
-      const isConflict = err instanceof ApiError && err.status === 409;
-      pushToast({
-        title: isConflict
-          ? zh()
-            ? "记录已被其他人更新（版本冲突），已刷新最新数据"
-            : "Record was modified elsewhere (version conflict); refreshed latest"
-          : err instanceof Error
-            ? err.message
-            : t("common.updateFailed"),
-        severity: "danger",
-      });
-      if (isConflict && activeTableId() === tableId) {
-        void loadRecordsForTable(tableId);
-      }
-      return null;
-    }
-  };
+  const patchRecordSafely = createTableRecordPatcher({
+    tables,
+    activeTable,
+    activeTableId,
+    fieldMetaByKey,
+    records,
+    drawerRecord,
+    drawerDraftCells,
+    onRecordsCached: (spaceId, tableId, nextRecords) =>
+      writeTableSessionCache(spaceId, tableId, { records: nextRecords }),
+    reloadTable: (tableId) => loadRecordsForTable(tableId),
+  });
 
   /* ── Field Management & Dynamic Option Creation ────────────────────── */
 
@@ -653,6 +619,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     newFieldRollupTargetKey,
     newFieldRollupOp,
     newFieldFormulaExpr,
+    feishuFieldDraft,
     fieldError,
     savingField,
     deleteFieldTarget,
@@ -777,7 +744,25 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     handleDeleteTable,
   } = crudActions;
 
-  /* ── Saved Views (First-Class Dashboard Support) ───────────────────── */
+  /* ── Feishu Bitable Actions (Button, AI Fill, Hierarchy) ───────────── */
+
+  const {
+    handleTriggerTableButton,
+    handleAiFillCell,
+    handleBatchAiFill,
+    handleAddChildRecord,
+    handleClearParent,
+  } = createTableFeishuActions({
+    activeTable,
+    visibleRecords,
+    records,
+    recordsTotal,
+    drawerRecord,
+    onRecordsCached: (spaceId, tableId, nextRecords, total) =>
+      writeTableSessionCache(spaceId, tableId, { records: nextRecords, total }),
+  });
+
+  /* ── Saved Views (All 7 Views + Protection + Form/BI Config) ───────── */
 
   const {
     handleApplySavedView,
@@ -785,6 +770,11 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     handlePersistCurrentAdvancedView,
     handleConfirmSaveView,
     handleDeleteSavedView,
+    handleToggleViewLock,
+    handleTogglePersonalView,
+    handleToggleHierarchy,
+    handleSaveFormConfig,
+    handleSaveDashboardConfig,
   } = createTableSavedViewActions({
     activeTable,
     effectiveSorts,
@@ -802,6 +792,12 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     groupByConfig,
     kanbanGroupByField,
     calendarDateField,
+    ganttEndDateField,
+    hierarchyEnabled,
+    viewLocked,
+    viewOwnerUserId,
+    activeFormConfig,
+    activeDashboardConfig,
     frozenColumnKeys,
     hiddenColumnKeys,
     tableSort,
@@ -830,6 +826,18 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
   });
 
   const openRelationLink = createRelationLinkOpener({ tables, selectTable });
+
+  const openFieldManager = () => {
+    resetFieldDialogDraft();
+    fieldDialogOpen.set(true);
+  };
+  const openRenameTable = () => {
+    const tbl = activeTable();
+    if (!tbl) return;
+    renameTableName.set(tbl.name);
+    renameTableError.set(null);
+    renameTableOpen.set(true);
+  };
 
   return (
     <View class="flex-1 flex-row bg-background overflow-hidden" testID="tables-view">
@@ -896,40 +904,11 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
               if (tbl) deleteTableTarget.set(tbl);
             }}
             extraMoreActions={[
-              {
-                id: "fields",
-                label: t("tables.fields"),
-                onPress: () => {
-                  resetFieldDialogDraft();
-                  fieldDialogOpen.set(true);
-                },
-              },
-              {
-                id: "import-csv",
-                label: zh() ? "导入 CSV / JSON" : "Import CSV / JSON",
-                onPress: () => importDialogOpen.set(true),
-              },
-              {
-                id: "export-csv",
-                label: zh() ? "导出 CSV" : "Export CSV",
-                onPress: () => void handleExportTableCsv(),
-              },
-              {
-                id: "rename",
-                label: t("common.rename"),
-                onPress: () => {
-                  const tbl = activeTable();
-                  if (!tbl) return;
-                  renameTableName.set(tbl.name);
-                  renameTableError.set(null);
-                  renameTableOpen.set(true);
-                },
-              },
-              {
-                id: "export",
-                label: t("tables.exportObsidian"),
-                onPress: () => void handleExportTableObsidian(),
-              },
+              { id: "fields", label: t("tables.fields"), onPress: openFieldManager },
+              { id: "import-csv", label: zh() ? "导入 CSV / JSON" : "Import CSV / JSON", onPress: () => importDialogOpen.set(true) },
+              { id: "export-csv", label: zh() ? "导出 CSV" : "Export CSV", onPress: () => void handleExportTableCsv() },
+              { id: "rename", label: t("common.rename"), onPress: openRenameTable },
+              { id: "export", label: t("tables.exportObsidian"), onPress: () => void handleExportTableObsidian() },
             ]}
             headerSlot={
               <TableHeaderBar
@@ -940,6 +919,12 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
                 filterBarOpen={filterBarOpen}
                 fieldMetaByKey={fieldMetaByKey}
                 hiddenColumnKeys={hiddenColumnKeys}
+                hierarchyEnabled={hierarchyEnabled}
+                viewLocked={viewLocked}
+                personalView={() => Boolean(viewOwnerUserId())}
+                onToggleHierarchy={handleToggleHierarchy}
+                onToggleViewLock={handleToggleViewLock}
+                onTogglePersonalView={handleTogglePersonalView}
                 onViewModeChange={(mode) => viewMode.set(mode)}
                 onResetToDefaultView={handleResetToDefaultView}
                 onApplySavedView={handleApplySavedView}
@@ -956,20 +941,11 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
                   persistHiddenColumns(toggleColumnVisibility(tbl.fields, hiddenColumnKeys(), key));
                 }}
                 onRestoreAllColumns={() => persistHiddenColumns(restoreAllHiddenColumns())}
-                onOpenFieldManager={() => {
-                  resetFieldDialogDraft();
-                  fieldDialogOpen.set(true);
-                }}
+                onOpenFieldManager={openFieldManager}
                 onOpenImport={() => importDialogOpen.set(true)}
                 onExportCsv={handleExportTableCsv}
                 onExportObsidian={handleExportTableObsidian}
-                onRequestRename={() => {
-                  const tbl = activeTable();
-                  if (!tbl) return;
-                  renameTableName.set(tbl.name);
-                  renameTableError.set(null);
-                  renameTableOpen.set(true);
-                }}
+                onRequestRename={openRenameTable}
                 onRequestDelete={() => {
                   const tbl = activeTable();
                   if (tbl) deleteTableTarget.set(tbl);
@@ -1065,6 +1041,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
                 inlineBoolValue={inlineBoolValue()}
                 inlineSaving={inlineSaving()}
                 inlineCreatingRow={inlineCreatingRow()}
+                hierarchyEnabled={hierarchyEnabled()}
                 onBindDataTableRef={(node) => {
                   dataTableRef = node;
                 }}
@@ -1090,6 +1067,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
                   );
                 }}
                 onEditField={handleOpenEditField}
+                onBatchAiFill={(f) => void handleBatchAiFill(f)}
                 onRequestDeleteField={(f) => deleteFieldTarget.set(f)}
                 onConfirmedDeleteField={(f) => void handleDeleteField(f)}
                 onFocusCell={(r, c) => focusGridCell(r, c, false)}
@@ -1097,6 +1075,10 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
                 onCommitEdit={handleCommitInlineCell}
                 onCancelEdit={handleCancelInlineCell}
                 onToggleBoolean={(r, f, next) => void handleGridSaveCell(r, f, next)}
+                onTriggerButton={handleTriggerTableButton}
+                onAiFillCell={handleAiFillCell}
+                onAddChildRecord={handleAddChildRecord}
+                onClearParent={handleClearParent}
                 onEnsureRelatedRecords={ensureRelatedRecords}
                 onEnsureFieldOption={handleEnsureFieldOption}
                 onOpenRowPage={openRowDrawer}
@@ -1150,71 +1132,65 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
               />
             </If>
 
-            {/* View 2: Upgraded Kanban Board */}
-            <If when={viewMode() === "kanban" && Boolean(activeTable())}>
-              <TableKanbanView
-                table={activeTable()!}
-                records={visibleRecords()}
-                fieldMetaByKey={fieldMetaByKey()}
-                groupByFieldKey={kanbanGroupByField()}
-                hasMoreRecords={hasMoreRecords()}
-                totalRecords={recordsTotal()}
-                loadedRecordCount={records().length}
-                loadingMore={loadingMore()}
-                onGroupByFieldChange={(k) => kanbanGroupByField.set(k)}
-                onOpenRow={openRowDrawer}
-                onMoveCard={(rec, fieldKey, val) => void handleKanbanMoveCard(rec, fieldKey, val)}
-                onQuickAddCard={handleCreateQuickRecordWithCells}
-                onLoadMoreRecords={() => void handleLoadMoreRecords()}
-              />
-            </If>
-
-            {/* View 3: Modular Gallery View */}
-            <If when={viewMode() === "gallery" && Boolean(activeTable())}>
-              <TableGalleryView
-                table={activeTable()!}
-                records={visibleRecords()}
-                fieldMetaByKey={fieldMetaByKey()}
-                relatedRecordsByTable={relatedRecordsByTable()}
-                spaceMembers={spaceMembers()}
-                computedCellMap={derivedBatch().computedCellMap}
-                hasMoreRecords={hasMoreRecords()}
-                totalRecords={recordsTotal()}
-                loadedRecordCount={records().length}
-                loadingMore={loadingMore()}
-                onOpenRow={openRowDrawer}
-                onLoadMoreRecords={() => void handleLoadMoreRecords()}
-              />
-            </If>
-
-            {/* View 4: Upgraded Interactive Month Grid Calendar */}
-            <If when={viewMode() === "calendar" && Boolean(activeTable())}>
-              <TableCalendarView
-                table={activeTable()!}
-                records={visibleRecords()}
-                dateFieldKey={calendarDateField()}
-                hasMoreRecords={hasMoreRecords()}
-                totalRecords={recordsTotal()}
-                loadedRecordCount={records().length}
-                loadingMore={loadingMore()}
-                onDateFieldChange={(k) => calendarDateField.set(k)}
-                onOpenRow={openRowDrawer}
-                onQuickAddForDate={(_iso, cells) => handleCreateQuickRecordWithCells(cells)}
-                onLoadMoreRecords={() => void handleLoadMoreRecords()}
-              />
-            </If>
-
-            {/* View 5: Table-Scoped Composable Bento Dashboard */}
-            <If when={viewMode() === "dashboard" && Boolean(activeTable())}>
-              <TableDashboardView
-                spaceId={activeSpaceId()}
-                table={activeTable()!}
-                tables={tables()}
-                records={derivedBatch().enrichedRecords}
-                fieldMetaByKey={fieldMetaByKey()}
-                relatedRecordsByTable={relatedRecordsByTable()}
-              />
-            </If>
+            {/* Views 2–7: Kanban, Gallery, Calendar, Gantt, Form, BI Dashboard */}
+            <TableSecondaryViews
+              spaceId={activeSpaceId()}
+              viewMode={viewMode}
+              activeTable={activeTable}
+              tables={tables}
+              siblingTables={siblingTables}
+              visibleRecords={visibleRecords}
+              enrichedRecords={() => derivedBatch().enrichedRecords}
+              fieldMetaByKey={fieldMetaByKey}
+              relatedRecordsByTable={relatedRecordsByTable}
+              spaceMembers={spaceMembers}
+              computedCellMap={() => derivedBatch().computedCellMap}
+              savedViews={savedViews}
+              kanbanGroupByField={kanbanGroupByField}
+              calendarDateField={calendarDateField}
+              ganttEndDateField={ganttEndDateField}
+              formConfig={activeFormConfig}
+              dashboardConfig={activeDashboardConfig}
+              viewLocked={viewLocked}
+              hasMoreRecords={hasMoreRecords}
+              totalRecords={recordsTotal}
+              loadedRecordCount={() => records().length}
+              loadingMore={loadingMore}
+              onKanbanGroupByChange={(k) => kanbanGroupByField.set(k)}
+              onCalendarDateFieldChange={(k) => calendarDateField.set(k)}
+              onGanttEndDateFieldChange={(k) => ganttEndDateField.set(k)}
+              onOpenRow={openRowDrawer}
+              onMoveKanbanCard={(rec, fieldKey, val) => void handleKanbanMoveCard(rec, fieldKey, val)}
+              onQuickCreateRecord={handleCreateQuickRecordWithCells}
+              onPatchRecordCells={async (rec, cells) => {
+                const tbl = activeTable();
+                if (!tbl) return;
+                await patchRecordSafely(
+                  tbl.id,
+                  rec.id,
+                  {
+                    cells: cells as TableRecord["cells"],
+                    ...(typeof rec.version === "number" ? { expected_version: rec.version } : {}),
+                  },
+                  rec,
+                );
+              }}
+              onSaveFormConfig={handleSaveFormConfig}
+              onSaveDashboardConfig={handleSaveDashboardConfig}
+              onJumpToView={(targetViewId, targetMode) => {
+                if (targetViewId) {
+                  const hit = savedViews().find((v) => v.id === targetViewId);
+                  if (hit) {
+                    handleApplySavedView(hit);
+                    return;
+                  }
+                }
+                viewMode.set(targetMode ?? "grid");
+              }}
+              onEnsureRelatedRecords={ensureRelatedRecords}
+              onEnsureFieldOption={handleEnsureFieldOption}
+              onLoadMoreRecords={() => void handleLoadMoreRecords()}
+            />
           </WorkspacePageChrome>
         </If>
 
@@ -1245,6 +1221,8 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
           onDelete={handleDeleteDrawerRecord}
           onCopyMarkdown={() => void handleCopyObsidianProjection()}
           onOpenRelation={openRelationLink}
+          onTriggerButton={handleTriggerTableButton}
+          onAiFillCell={handleAiFillCell}
           onComposingChange={(comp) => drawerComposing.set(comp)}
         />
       </View>
@@ -1283,6 +1261,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
         newFieldRollupTargetKey={newFieldRollupTargetKey()}
         newFieldRollupOp={newFieldRollupOp()}
         newFieldFormulaExpr={newFieldFormulaExpr()}
+        feishuDraft={feishuFieldDraft()}
         fieldError={fieldError()}
         savingField={savingField()}
         onCloseFieldDialog={() => {
@@ -1304,6 +1283,9 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
         onFieldRollupTargetKeyChange={(v) => newFieldRollupTargetKey.set(v)}
         onFieldRollupOpChange={(v) => newFieldRollupOp.set(v)}
         onFieldFormulaExprChange={(v) => newFieldFormulaExpr.set(v)}
+        onPatchFeishuDraft={(patch) =>
+          feishuFieldDraft.update((prev) => ({ ...prev, ...patch }))
+        }
         onConfirmSaveField={() => void handleSaveField()}
         createRecOpen={createRecOpen()}
         createRecTitle={createRecTitle()}
