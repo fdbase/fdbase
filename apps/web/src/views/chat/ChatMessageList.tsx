@@ -129,15 +129,36 @@ export function ChatMessageList({
       : null;
 
   const messageIdSet = new Set(messages.map((m) => m.id));
+  const serverCompactionsByMsgId = new Map<MessageId, CompactionDividerEntry>();
+  const renderedServerSummaries = new Set<string>();
+  for (const msg of messages) {
+    const serverCompaction = extractCompactionFromMetadata(
+      msg.metadata_json,
+      msg.id,
+      msg.created_at,
+    );
+    if (serverCompaction) {
+      serverCompactionsByMsgId.set(msg.id, serverCompaction);
+      renderedServerSummaries.add(serverCompaction.summary.trim());
+    }
+  }
+  for (const entry of compactionDividers) {
+    if (entry.source === 'server' && entry.afterMessageId && messageIdSet.has(entry.afterMessageId)) {
+      renderedServerSummaries.add(entry.summary.trim());
+    }
+  }
   const seenTrailingServerKeys = new Set<string>();
   const trailingDividers = compactionDividers.filter((entry) => {
     if (entry.afterMessageId && messageIdSet.has(entry.afterMessageId)) {
       return false;
     }
     if (entry.source === 'server') {
+      if (!entry.afterMessageId && renderedServerSummaries.has(entry.summary.trim())) {
+        return false;
+      }
       const dedupKey = entry.afterMessageId
         ? `anchor:${entry.afterMessageId}`
-        : `summary:${entry.createdAt}:${entry.summary}`;
+        : `summary:${entry.createdAt}:${entry.summary.trim()}`;
       if (seenTrailingServerKeys.has(dedupKey)) return false;
       seenTrailingServerKeys.add(dedupKey);
     }
@@ -230,11 +251,7 @@ export function ChatMessageList({
           ) : null}
 
           {messages.map((msg, index) => {
-            const serverCompaction = extractCompactionFromMetadata(
-              msg.metadata_json,
-              msg.id,
-              msg.created_at,
-            );
+            const serverCompaction = serverCompactionsByMsgId.get(msg.id) ?? null;
             const serverDividerFromList = serverCompaction
               ? null
               : (compactionDividers.find(

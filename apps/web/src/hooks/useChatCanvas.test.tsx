@@ -602,7 +602,7 @@ describe('useChatCanvas P1-W1 regression: conversation object-identity refresh d
 
     expect(mockState.listMessages).toHaveBeenNthCalledWith(2, 'conv-1', {
       limit: 100,
-      before: 'msg-100',
+      before: '2026-01-01T00:00:00Z',
     });
     expect(latestHook!.messages).toHaveLength(101);
     expect(latestHook!.messages[0].id).toBe('msg-98');

@@ -184,6 +184,14 @@ describe('Streaming Markdown & Syntax Highlighting', () => {
             summary: '历史摘要内容',
             source: 'server',
           },
+          {
+            id: 'dup-unanchored-live-div',
+            afterMessageId: null,
+            createdAt: '2026-01-01T00:05:01Z',
+            compactedCount: 14,
+            summary: '历史摘要内容',
+            source: 'server',
+          },
         ]}
         localTurns={[]}
         unattachedApprovals={[]}

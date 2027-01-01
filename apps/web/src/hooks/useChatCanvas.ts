@@ -404,14 +404,14 @@ export function useChatCanvas(
     if (!conversationId || olderHistoryPhase.kind === 'loading' || messages.length === 0) {
       return;
     }
-    const oldestId = messages[0]?.id;
-    if (!oldestId || oldestId.startsWith('local-')) return;
+    const oldest = messages[0];
+    if (!oldest || oldest.id.startsWith('local-') || !oldest.created_at) return;
     captureHistoryAnchor();
     setOlderHistoryPhase({ kind: 'loading' });
     try {
       const older = await listMessages(conversationId, {
         limit: HISTORY_PAGE_SIZE,
-        before: oldestId,
+        before: oldest.created_at,
       });
       if (conversationIdRef.current !== conversationId) return;
       if (older.length > 0) {
