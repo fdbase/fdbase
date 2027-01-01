@@ -33,7 +33,7 @@ import type {
 } from '../../plugins/types';
 import { useAppSession, useAppWorkspace } from '../../state/app-store';
 import {
-  buildMatrixExtractorCardSpec,
+  buildStarterDemoCardSpec,
   FALLBACK_UNIFIED_CATALOG,
   SANDBOX_BRIDGE_DEMO_SRCDOC,
 } from './sandboxDemos';
@@ -141,8 +141,8 @@ export function UnifiedCatalogTab({
     [driverFilter, gradeFilter, roleVisibleEntries],
   );
 
-  const matrixCardSpec = useMemo(
-    () => buildMatrixExtractorCardSpec(effectiveSpaceId),
+  const demoCardSpec = useMemo(
+    () => buildStarterDemoCardSpec(effectiveSpaceId),
     [effectiveSpaceId],
   );
 
@@ -402,7 +402,7 @@ export function UnifiedCatalogTab({
                 <span className="ext-mono-badge">DeclarativeCardRenderer</span>
               </div>
               <DeclarativeCardRenderer
-                spec={matrixCardSpec}
+                spec={demoCardSpec}
                 onAction={handleCardAction}
               />
               {cardFeedback ? (

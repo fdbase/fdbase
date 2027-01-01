@@ -202,22 +202,22 @@ test.describe('Stage 4 UI Interactions: IME Guard, Cmd+K Palette, All-View Smoke
     await page.keyboard.press('Escape');
     await expect(paletteDialog).toHaveCount(0);
 
-    // Re-open with Meta+k, search for 知识库, and activate via Enter
+    // Re-open with Meta+k, search for 知识工作区, and activate via Enter
     await page.keyboard.press('Meta+k');
     await expect(paletteDialog).toBeVisible();
     await expect(paletteInput).toBeFocused();
-    await paletteInput.fill('知识库');
+    await paletteInput.fill('知识工作区');
 
     const kbOption = page
       .locator('[role="listbox"][aria-label="搜索结果"]')
-      .getByRole('option', { name: /打开知识库/ });
+      .getByRole('option', { name: /打开知识工作区/ });
     await expect(kbOption).toBeVisible();
     await expect(kbOption).toHaveAttribute('aria-selected', 'true');
     await page.keyboard.press('Enter');
 
     await expect(paletteDialog).toHaveCount(0);
     await expect(page.locator('.kb-roster')).toBeVisible();
-    await expect(navRail.locator('button[aria-label="知识库"]')).toHaveAttribute(
+    await expect(navRail.locator('button[aria-label="知识工作区"]')).toHaveAttribute(
       'aria-current',
       'page',
     );
@@ -245,7 +245,7 @@ test.describe('Stage 4 UI Interactions: IME Guard, Cmd+K Palette, All-View Smoke
     await expect(saveDocBtn).toBeDisabled({ timeout: 10_000 });
 
     // 3.2 Tables (TablesView + useTables): create table & verify grid + record count
-    await navRail.getByRole('button', { name: '数据表' }).click();
+    await navRail.getByRole('button', { name: '多维表格' }).click();
     await page.locator('button[aria-label="新建数据表"]').click();
     await page.getByRole('button', { name: /客户跟进 CRM/ }).click();
     await expect(page.locator('#tbl-create-name')).toHaveValue('客户跟进表');
@@ -254,8 +254,8 @@ test.describe('Stage 4 UI Interactions: IME Guard, Cmd+K Palette, All-View Smoke
     await expect(page.locator('.tables-grid')).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('.tables-footer')).toContainText('共 0 条记录');
 
-    // Re-enter Knowledge Base to verify folder + doc persistence from backend
-    await navRail.getByRole('button', { name: '知识库' }).click();
+    // Re-enter Knowledge Workspace to verify folder + doc persistence from backend
+    await navRail.getByRole('button', { name: '知识工作区' }).click();
     await expect(page.locator('.kb-roster')).toContainText(folderName);
     await expect(page.locator('.kb-roster')).toContainText(docTitle);
     await expect(page.locator('.kb-editor-textarea')).toHaveValue(docContent);

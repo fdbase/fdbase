@@ -10,9 +10,6 @@ import {
   FilePlus2,
   FileText,
   Folder,
-  GitBranch,
-  Layers,
-  MessageSquareText,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -24,17 +21,13 @@ import {
   X,
 } from 'lucide-react';
 import { createTable } from '../api/endpoints';
-import { submitRefineryText } from '../api/refinery';
 import type {
   DocumentId,
   DocumentSummary,
   FolderId,
   TableId,
 } from '../api/types';
-import { CollabDrawer } from '../components/CollabDrawer';
-import { GitKbSyncDrawer } from '../components/GitKbSyncDrawer';
 import { WorkspaceTablesTreeSection } from '../components/kb/WorkspaceTablesTreeSection';
-import { SourcePreviewSheet } from '../components/SourcePreviewSheet';
 import { BlockWorkspaceEditor } from '../components/workspace/BlockWorkspaceEditor';
 import { formatDateShort, formatFileSize, useKb } from '../hooks/useKb';
 import { guardFormImeEnter } from '../lib/ime';
@@ -61,14 +54,7 @@ export function KbView({
 }: KbViewProps) {
   const { isPluginEnabled } = useAppWorkspace();
   const kb = useKb({ selectedDocumentId, onSelectDocument });
-  const [activeDrawer, setActiveDrawer] = useState<
-    'none' | 'collab' | 'source' | 'gitkb'
-  >('none');
   const [creatingTable, setCreatingTable] = useState(false);
-
-  const docTargetUri = kb.docDetail
-    ? `fdb://${kb.docDetail.space_id}/kb/doc/${kb.docDetail.id}`
-    : '';
 
   const handleCreateQuickTable = useCallback(async () => {
     if (!kb.effectiveSpaceId || !onSelectTable || creatingTable) return;
@@ -84,20 +70,6 @@ export function KbView({
       setCreatingTable(false);
     }
   }, [creatingTable, kb, onSelectTable]);
-
-  const handleRefineCurrentDoc = useCallback(async () => {
-    if (!kb.docDetail) return;
-    await submitRefineryText(
-      {
-        space_id: kb.docDetail.space_id,
-        source_uri: `fdb://${kb.docDetail.space_id}/kb/doc/${kb.docDetail.id}`,
-        title: kb.editTitle.trim() || kb.docDetail.title,
-        mime_type: kb.docDetail.mime_type,
-        content: kb.editContent || kb.docDetail.content_md,
-      },
-      { sync: true },
-    );
-  }, [kb.docDetail, kb.editContent, kb.editTitle]);
 
   const renderDocRow = (doc: DocumentSummary, depth: number): ReactNode => {
     const isSelected = doc.id === selectedDocumentId;
@@ -310,39 +282,20 @@ export function KbView({
       />
 
       {!rosterCollapsed ? (
-        <aside className="kb-roster" aria-label="知识库目录">
+        <aside className="kb-roster" aria-label="知识工作区目录">
           <div className="kb-roster-header">
-            <h1 className="kb-roster-title">知识库</h1>
+            <h1 className="kb-roster-title">知识工作区</h1>
             <div className="kb-roster-actions">
               <button
                 type="button"
                 className={`roster-circle-btn${kb.searchOpen ? ' is-active' : ''}`}
                 onClick={kb.toggleSearch}
-                aria-label="搜索知识库"
+                aria-label="搜索知识工作区"
                 aria-pressed={kb.searchOpen}
-                title="搜索知识库"
+                title="搜索知识工作区"
               >
                 <Search size={15} strokeWidth={1.75} />
               </button>
-
-              {isPluginEnabled('core.gitkb') ? (
-                <button
-                  type="button"
-                  className={`roster-circle-btn${activeDrawer === 'gitkb' ? ' is-active' : ''}`}
-                  onClick={() =>
-                    setActiveDrawer((prev) =>
-                      prev === 'gitkb' ? 'none' : 'gitkb',
-                    )
-                  }
-                  aria-label="打开 Git 同步抽屉"
-                  aria-pressed={activeDrawer === 'gitkb'}
-                  title="Git 同步"
-                  data-testid="kb-gitkb-sync-btn"
-                  disabled={!kb.effectiveSpaceId}
-                >
-                  <GitBranch size={15} strokeWidth={1.75} />
-                </button>
-              ) : null}
 
               <Popover.Root
                 open={kb.addMenuOpen}
@@ -501,7 +454,7 @@ export function KbView({
                 {kb.loadingTree &&
                 kb.folders.length === 0 &&
                 kb.documents.length === 0 ? (
-                  <div className="kb-roster-empty">正在加载知识库…</div>
+                  <div className="kb-roster-empty">正在加载知识工作区…</div>
                 ) : kb.folders.length === 0 && kb.documents.length === 0 ? (
                   <div className="kb-roster-empty">暂无文档</div>
                 ) : (
@@ -526,7 +479,7 @@ export function KbView({
             <div className="kb-empty-icon" aria-hidden="true">
               <BookOpen size={22} strokeWidth={1.6} />
             </div>
-            <h2 className="kb-empty-title">知识库</h2>
+            <h2 className="kb-empty-title">知识工作区</h2>
             <p className="kb-empty-desc">
               选择文档开始编辑，或在对话中输入 @ 引用。
             </p>
@@ -630,28 +583,6 @@ export function KbView({
                     预览
                   </button>
                 </div>
-              ) : null}
-
-              {isPluginEnabled('core.collab') ? (
-                <button
-                  type="button"
-                  className="kb-topbar-btn"
-                  onClick={() => setActiveDrawer('collab')}
-                >
-                  <MessageSquareText size={13} strokeWidth={1.85} />
-                  <span>协同批注</span>
-                </button>
-              ) : null}
-
-              {isPluginEnabled('core.refinery') ? (
-                <button
-                  type="button"
-                  className="kb-topbar-btn"
-                  onClick={() => setActiveDrawer('source')}
-                >
-                  <Layers size={13} strokeWidth={1.85} />
-                  <span>溯源切片</span>
-                </button>
               ) : null}
 
               <button
@@ -1109,37 +1040,6 @@ export function KbView({
           </Dialog.Popup>
         </Dialog.Portal>
       </Dialog.Root>
-
-      {kb.docDetail && isPluginEnabled('core.collab') ? (
-        <CollabDrawer
-          open={activeDrawer === 'collab'}
-          onOpenChange={(open) => setActiveDrawer(open ? 'collab' : 'none')}
-          spaceId={kb.docDetail.space_id}
-          targetUri={docTargetUri}
-          resourceTitle={kb.editTitle || kb.docDetail.title}
-        />
-      ) : null}
-
-      {kb.docDetail && isPluginEnabled('core.refinery') ? (
-        <SourcePreviewSheet
-          open={activeDrawer === 'source'}
-          onOpenChange={(open) => setActiveDrawer(open ? 'source' : 'none')}
-          spaceId={kb.docDetail.space_id}
-          sourceUri={docTargetUri}
-          title={kb.editTitle || kb.docDetail.title}
-          fallbackContent={kb.editContent || kb.docDetail.content_md}
-          onTriggerRefine={handleRefineCurrentDoc}
-        />
-      ) : null}
-
-      {isPluginEnabled('core.gitkb') ? (
-        <GitKbSyncDrawer
-          open={activeDrawer === 'gitkb'}
-          spaceId={kb.effectiveSpaceId || null}
-          onClose={() => setActiveDrawer('none')}
-          onSynced={() => void kb.reloadWorkspace()}
-        />
-      ) : null}
     </div>
   );
 }

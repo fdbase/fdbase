@@ -1,10 +1,11 @@
 import type { ReasoningEffort, SpaceId } from './types';
 
 export type BotPluginTarget =
-  | 'core.kb'
+  | 'core.workspace'
   | 'core.tables'
-  | 'core.projects'
-  | 'core.gitkb'
+  | 'core.meetings'
+  | 'core.workflows'
+  | 'core.calendar'
   | 'mcp'
   | 'skill'
   | 'sidecar'
@@ -304,10 +305,11 @@ export interface BotPluginCatalogEntry {
 }
 
 export const BOT_PLUGIN_CATALOG: readonly BotPluginCatalogEntry[] = [
-  { id: 'core.kb', label: '知识库', category: 'core' },
-  { id: 'core.tables', label: '数据表', category: 'core' },
-  { id: 'core.projects', label: '项目管理', category: 'core' },
-  { id: 'core.gitkb', label: 'Git 知识库', category: 'core' },
+  { id: 'core.workspace', label: '知识工作区', category: 'core' },
+  { id: 'core.tables', label: '多维表格', category: 'core' },
+  { id: 'core.meetings', label: '会议录音与纪要', category: 'core' },
+  { id: 'core.workflows', label: '工作流引擎', category: 'core' },
+  { id: 'core.calendar', label: '日程日历', category: 'core' },
   { id: 'mcp', label: '外部 MCP', category: 'extension' },
   { id: 'skill', label: 'SKILL.md', category: 'extension' },
   { id: 'sidecar', label: 'Wire v2 Sidecar', category: 'extension' },

@@ -17,7 +17,6 @@ import {
   CalendarDays,
   FileText,
   Folder,
-  FolderKanban,
   GitBranch,
   Laptop,
   LayoutPanelLeft,
@@ -30,7 +29,6 @@ import {
   ShieldCheck,
   Sun,
   Table2,
-  Terminal,
   Users,
   Workflow,
 } from 'lucide-react';
@@ -99,8 +97,8 @@ const GROUP_LABELS: Record<PaletteEntry['group'], string> = {
   actions: '快捷操作',
   plugins: '插件动作',
   conversations: '对话',
-  documents: '知识库',
-  tables: '数据表',
+  documents: '知识工作区',
+  tables: '多维表格',
   spaces: '空间',
 };
 
@@ -260,17 +258,21 @@ export function CommandPalette({
       icon: ReactNode;
       run: () => void;
     }> = [
-      {
-        id: 'action-new-chat',
-        title: '新建对话',
-        subtitle: '在当前空间发起新会话',
-        keywords: 'new chat conversation 新建 对话 会话',
-        icon: <Plus size={15} strokeWidth={1.75} />,
-        run: () => {
-          onCreateConversation?.();
-          onNavigate?.('chat');
-        },
-      },
+      ...(isPluginEnabled('core.chat')
+        ? [
+            {
+              id: 'action-new-chat',
+              title: '新建对话',
+              subtitle: '在当前空间发起新会话',
+              keywords: 'new chat conversation 新建 对话 会话',
+              icon: <Plus size={15} strokeWidth={1.75} />,
+              run: () => {
+                onCreateConversation?.();
+                onNavigate?.('chat');
+              },
+            },
+          ]
+        : []),
       {
         id: 'action-approvals',
         title: '前往审批记录',
@@ -284,26 +286,36 @@ export function CommandPalette({
           onNavigate?.('approvals');
         },
       },
-      {
-        id: 'action-kb',
-        title: '打开知识库',
-        subtitle: '文档、文件与全文检索',
-        keywords: 'kb knowledge base docs files 知识库 文档 文件',
-        icon: <BookOpen size={15} strokeWidth={1.75} />,
-        run: () => {
-          onNavigate?.('kb');
-        },
-      },
-      {
-        id: 'action-tables',
-        title: '打开数据表',
-        subtitle: '结构化数据表与记录',
-        keywords: 'tables spreadsheet database grid crm 数据表 多维表 表格',
-        icon: <Table2 size={15} strokeWidth={1.75} />,
-        run: () => {
-          onNavigate?.('tables');
-        },
-      },
+      ...(isPluginEnabled('core.workspace')
+        ? [
+            {
+              id: 'action-kb',
+              title: '打开知识工作区',
+              subtitle: '目录树、Markdown 文档与基础文件',
+              keywords:
+                'workspace kb knowledge base docs files 知识工作区 知识库 文档 文件',
+              icon: <BookOpen size={15} strokeWidth={1.75} />,
+              run: () => {
+                onNavigate?.('kb');
+              },
+            },
+          ]
+        : []),
+      ...(isPluginEnabled('core.tables')
+        ? [
+            {
+              id: 'action-tables',
+              title: '打开多维表格',
+              subtitle: '结构化数据表与记录',
+              keywords:
+                'tables spreadsheet database grid crm 多维表格 数据表 多维表 表格',
+              icon: <Table2 size={15} strokeWidth={1.75} />,
+              run: () => {
+                onNavigate?.('tables');
+              },
+            },
+          ]
+        : []),
       ...(isPluginEnabled('core.calendar')
         ? [
             {
@@ -322,7 +334,7 @@ export function CommandPalette({
         ? [
             {
               id: 'action-meetings',
-              title: '打开会议纪要',
+              title: '打开会议录音与纪要',
               subtitle: '录音转写、会议总结与待办提取',
               keywords: 'meetings notes minutes 会议 纪要 录音',
               icon: <Mic size={15} strokeWidth={1.75} />,
@@ -332,46 +344,16 @@ export function CommandPalette({
             },
           ]
         : []),
-      ...(isPluginEnabled('core.projects')
-        ? [
-            {
-              id: 'action-projects',
-              title: '打开项目管理',
-              subtitle: '追踪项目里程碑、任务与看板进度',
-              keywords: 'projects tasks kanban 项目 管理 任务 看板',
-              icon: <FolderKanban size={15} strokeWidth={1.75} />,
-              run: () => {
-                onNavigate?.('projects');
-              },
-            },
-          ]
-        : []),
-      ...(isPluginEnabled('core.workflows') || isPluginEnabled('core.ontology')
+      ...(isPluginEnabled('core.workflows')
         ? [
             {
               id: 'action-workflows',
-              title: '打开工作流',
-              subtitle: '编排自动化流程与业务规则',
-              keywords: 'workflows automation ontology 工作流 自动化 流程',
+              title: '打开工作流引擎',
+              subtitle: '编排自动化流程与审批检查点',
+              keywords: 'workflows automation 工作流 工作流引擎 自动化 流程',
               icon: <Workflow size={15} strokeWidth={1.75} />,
               run: () => {
                 onNavigate?.('workflows');
-              },
-            },
-          ]
-        : []),
-      ...(isPluginEnabled('core.devstudio') ||
-      isPluginEnabled('core.connectors') ||
-      isPluginEnabled('core.channels')
-        ? [
-            {
-              id: 'action-devstudio',
-              title: '打开开发台',
-              subtitle: '管理连接器、外部通道与脚本调试',
-              keywords: 'devstudio connectors channels 开发台 连接器 通道 调试',
-              icon: <Terminal size={15} strokeWidth={1.75} />,
-              run: () => {
-                onNavigate?.('devstudio');
               },
             },
           ]
@@ -794,7 +776,7 @@ export function CommandPalette({
               type="text"
               className="cmd-palette-input"
               value={query}
-              placeholder="全局搜索对话、知识库、数据表或快捷操作…"
+              placeholder="全局搜索对话、知识工作区、多维表格或快捷操作…"
               onChange={(e) => {
                 setQuery(e.target.value);
                 setActiveIndex(0);
@@ -823,8 +805,8 @@ export function CommandPalette({
             {groupedSections.length === 0 ? (
               <div className="cmd-palette-empty">
                 {searching
-                  ? '正在全局检索对话、知识库与数据表…'
-                  : '未找到匹配的对话、知识库、数据表或操作'}
+                  ? '正在全局检索对话、知识工作区与多维表格…'
+                  : '未找到匹配的对话、知识工作区、多维表格或操作'}
               </div>
             ) : (
               groupedSections.map((section) => (

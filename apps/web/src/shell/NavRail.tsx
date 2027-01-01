@@ -6,7 +6,6 @@ import {
   Brain,
   CalendarDays,
   Check,
-  FolderKanban,
   LayoutGrid,
   LogOut,
   MessageSquare,
@@ -16,7 +15,6 @@ import {
   Settings,
   Sun,
   Table2,
-  Terminal,
   Workflow,
 } from 'lucide-react';
 import type {
@@ -37,9 +35,7 @@ export type NavSection =
   | 'tables'
   | 'calendar'
   | 'meetings'
-  | 'projects'
   | 'workflows'
-  | 'devstudio'
   | 'extensions'
   | 'settings';
 
@@ -67,9 +63,7 @@ type NavPopoverKind = 'none' | 'more' | 'user';
 const SECONDARY_SECTIONS = new Set<NavSection>([
   'calendar',
   'meetings',
-  'projects',
   'workflows',
-  'devstudio',
   'extensions',
 ]);
 
@@ -130,33 +124,15 @@ export function NavRail({
     if (isEnabled('core.meetings')) {
       items.push({
         section: 'meetings',
-        label: '会议纪要',
+        label: '会议录音与纪要',
         icon: <Mic size={15} strokeWidth={1.75} />,
       });
     }
-    if (isEnabled('core.projects')) {
-      items.push({
-        section: 'projects',
-        label: '项目管理',
-        icon: <FolderKanban size={15} strokeWidth={1.75} />,
-      });
-    }
-    if (isEnabled('core.workflows') || isEnabled('core.ontology')) {
+    if (isEnabled('core.workflows')) {
       items.push({
         section: 'workflows',
-        label: '工作流',
+        label: '工作流引擎',
         icon: <Workflow size={15} strokeWidth={1.75} />,
-      });
-    }
-    if (
-      isEnabled('core.devstudio') ||
-      isEnabled('core.connectors') ||
-      isEnabled('core.channels')
-    ) {
-      items.push({
-        section: 'devstudio',
-        label: '开发台',
-        icon: <Terminal size={15} strokeWidth={1.75} />,
       });
     }
     items.push({
@@ -206,13 +182,13 @@ export function NavRail({
           </ActionTooltip>
         ) : null}
 
-        {isEnabled('core.kb') ? (
-          <ActionTooltip label="知识库">
+        {isEnabled('core.workspace') ? (
+          <ActionTooltip label="知识工作区">
             <button
               type="button"
               className={`nav-rail-btn${activeSection === 'kb' ? ' is-active' : ''}`}
               onClick={() => onSelectSection('kb')}
-              aria-label="知识库"
+              aria-label="知识工作区"
               aria-current={activeSection === 'kb' ? 'page' : undefined}
             >
               <BookOpen size={19} strokeWidth={1.75} />
@@ -221,12 +197,12 @@ export function NavRail({
         ) : null}
 
         {isEnabled('core.tables') ? (
-          <ActionTooltip label="数据表">
+          <ActionTooltip label="多维表格">
             <button
               type="button"
               className={`nav-rail-btn${activeSection === 'tables' ? ' is-active' : ''}`}
               onClick={() => onSelectSection('tables')}
-              aria-label="数据表"
+              aria-label="多维表格"
               aria-current={activeSection === 'tables' ? 'page' : undefined}
             >
               <Table2 size={19} strokeWidth={1.75} />

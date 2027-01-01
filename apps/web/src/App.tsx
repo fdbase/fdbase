@@ -43,14 +43,8 @@ const CalendarView = lazy(() =>
 const MeetingsView = lazy(() =>
   import('./views/MeetingsView').then((m) => ({ default: m.MeetingsView })),
 );
-const ProjectsView = lazy(() =>
-  import('./views/ProjectsView').then((m) => ({ default: m.ProjectsView })),
-);
 const WorkflowsView = lazy(() =>
   import('./views/WorkflowsView').then((m) => ({ default: m.WorkflowsView })),
-);
-const DevStudioView = lazy(() =>
-  import('./views/DevStudioView').then((m) => ({ default: m.DevStudioView })),
 );
 const ExtensionsView = lazy(() =>
   import('./views/ExtensionsView').then((m) => ({ default: m.ExtensionsView })),
@@ -100,13 +94,11 @@ function matchPublicShareToken(pathname: string): string | null {
 const SECTION_PLUGIN_MAP: Partial<Record<NavSection, string>> = {
   chat: 'core.chat',
   bots: 'core.bots',
-  kb: 'core.kb',
+  kb: 'core.workspace',
   tables: 'core.tables',
-  calendar: 'core.calendar',
   meetings: 'core.meetings',
-  projects: 'core.projects',
   workflows: 'core.workflows',
-  devstudio: 'core.devstudio',
+  calendar: 'core.calendar',
 };
 
 const CORE_PLUGIN_SECTIONS: NavSection[] = [
@@ -114,11 +106,9 @@ const CORE_PLUGIN_SECTIONS: NavSection[] = [
   'bots',
   'kb',
   'tables',
-  'calendar',
   'meetings',
-  'projects',
   'workflows',
-  'devstudio',
+  'calendar',
 ];
 
 const MAX_NAV_HISTORY = 50;
@@ -170,6 +160,7 @@ function resolveFdbUriNavigation(rawUri: string): FdbUriNavigationTarget | null 
   if (provider === 'manual' || kind === 'manual') return null;
 
   if (
+    provider === 'workspace' ||
     provider === 'kb' ||
     provider === 'doc' ||
     provider === 'docs' ||
@@ -177,6 +168,7 @@ function resolveFdbUriNavigation(rawUri: string): FdbUriNavigationTarget | null 
     provider === 'pages' ||
     provider === 'file' ||
     provider === 'files' ||
+    kind === 'workspace' ||
     kind === 'kb' ||
     kind === 'doc' ||
     kind === 'page' ||
@@ -217,9 +209,6 @@ function resolveFdbUriNavigation(rawUri: string): FdbUriNavigationTarget | null 
   }
   if (provider === 'meeting' || provider === 'meetings' || kind === 'meeting') {
     return { spaceSegment, section: 'meetings' };
-  }
-  if (provider === 'project' || provider === 'projects' || kind === 'project') {
-    return { spaceSegment, section: 'projects' };
   }
   if (provider === 'calendar' || kind === 'calendar') {
     return { spaceSegment, section: 'calendar' };
@@ -354,18 +343,6 @@ function WorkspaceApp() {
 
   const isSectionEnabled = useCallback(
     (section: NavSection): boolean => {
-      if (section === 'workflows') {
-        return (
-          isPluginEnabled('core.workflows') || isPluginEnabled('core.ontology')
-        );
-      }
-      if (section === 'devstudio') {
-        return (
-          isPluginEnabled('core.devstudio') ||
-          isPluginEnabled('core.connectors') ||
-          isPluginEnabled('core.channels')
-        );
-      }
       const pluginId = SECTION_PLUGIN_MAP[section];
       return !pluginId || isPluginEnabled(pluginId);
     },
@@ -527,8 +504,7 @@ function WorkspaceApp() {
     effectiveSection === 'chat' ||
     effectiveSection === 'kb' ||
     effectiveSection === 'tables' ||
-    effectiveSection === 'workflows' ||
-    effectiveSection === 'devstudio';
+    effectiveSection === 'workflows';
 
   const handleToggleRoster = useCallback(() => {
     setRosterLayout((prev) =>
@@ -902,22 +878,18 @@ function WorkspaceApp() {
         : effectiveSection === 'bots'
           ? '多 Bot 协作'
           : effectiveSection === 'kb'
-            ? '知识库'
+            ? '知识工作区'
             : effectiveSection === 'tables'
-              ? '数据表'
+              ? '多维表格'
               : effectiveSection === 'calendar'
                 ? '日程日历'
                 : effectiveSection === 'meetings'
-                  ? '会议纪要'
-                  : effectiveSection === 'projects'
-                    ? '项目管理'
-                    : effectiveSection === 'workflows'
-                      ? '工作流'
-                      : effectiveSection === 'devstudio'
-                        ? '开发台'
-                        : effectiveSection === 'extensions'
-                          ? '扩展中心'
-                          : '系统设置';
+                  ? '会议录音与纪要'
+                  : effectiveSection === 'workflows'
+                    ? '工作流引擎'
+                    : effectiveSection === 'extensions'
+                      ? '扩展中心'
+                      : '系统设置';
 
   const contextAvatarSeed =
     effectiveSection === 'chat' && selectedConversation
@@ -1091,12 +1063,8 @@ function WorkspaceApp() {
                     <CalendarView />
                   ) : effectiveSection === 'meetings' ? (
                     <MeetingsView />
-                  ) : effectiveSection === 'projects' ? (
-                    <ProjectsView />
                   ) : effectiveSection === 'workflows' ? (
                     <WorkflowsView rosterCollapsed={rosterCollapsed} />
-                  ) : effectiveSection === 'devstudio' ? (
-                    <DevStudioView rosterCollapsed={rosterCollapsed} />
                   ) : effectiveSection === 'extensions' ? (
                     <ExtensionsView
                       onOpenApprovals={() => handleNavigateSection('approvals')}

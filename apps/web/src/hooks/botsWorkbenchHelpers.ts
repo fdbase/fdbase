@@ -37,10 +37,20 @@ export const PLUGIN_COPY: Record<
   BotPluginTarget,
   { readonly label: string; readonly summary: string }
 > = {
-  'core.kb': { label: '知识库', summary: '阅读、检索并引用空间文档' },
-  'core.tables': { label: '数据表', summary: '查询与更新结构化业务数据' },
-  'core.projects': { label: '项目管理', summary: '跟进任务状态与里程碑' },
-  'core.gitkb': { label: 'Git 知识库', summary: '同步并检视代码仓文档' },
+  'core.workspace': {
+    label: '知识工作区',
+    summary: '阅读、检索并引用空间目录树、Markdown 文档与基础文件',
+  },
+  'core.tables': { label: '多维表格', summary: '查询与更新结构化业务数据' },
+  'core.meetings': {
+    label: '会议录音与纪要',
+    summary: '检索会议转写、摘要与行动项',
+  },
+  'core.workflows': {
+    label: '工作流引擎',
+    summary: '触发与监控自动化审批工作流',
+  },
+  'core.calendar': { label: '日程日历', summary: '查询与排期空间日程安排' },
   mcp: { label: '外部工具连接', summary: '调用已授权的外部服务工具' },
   skill: { label: '空间技能', summary: '按空间技能指令执行专项任务' },
   sidecar: { label: '扩展服务', summary: '访问工作区已启用的扩展能力' },

@@ -104,10 +104,11 @@ const ROLE_TEXT: Record<string, string> = {
 };
 
 const PLUGIN_LABELS: Record<BotPluginTarget, string> = {
-  'core.kb': '知识库',
-  'core.tables': '数据表',
-  'core.projects': '项目管理',
-  'core.gitkb': 'Git 知识库',
+  'core.workspace': '知识工作区',
+  'core.tables': '多维表格',
+  'core.meetings': '会议录音与纪要',
+  'core.workflows': '工作流引擎',
+  'core.calendar': '日程日历',
   mcp: '外部工具',
   skill: '空间技能',
   sidecar: '扩展服务',

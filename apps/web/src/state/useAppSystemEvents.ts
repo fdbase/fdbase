@@ -8,7 +8,6 @@ import { apiClient, subscribeSystemEvents } from '../api/client';
 import type {
   ApprovalSummary,
   AttentionDot,
-  CollabActivityEvent,
   ConversationSummary,
   PluginSummary,
   SpaceId,
@@ -44,8 +43,6 @@ export interface UseAppSystemEventsParams {
   setApprovals: Dispatch<SetStateAction<ApprovalSummary[]>>;
   setConversations: Dispatch<SetStateAction<ConversationSummary[]>>;
   setAttentionDots: Dispatch<SetStateAction<Record<string, AttentionDot>>>;
-  setLastCollabEvent: Dispatch<SetStateAction<CollabActivityEvent | null>>;
-  setCollabEventSeq: Dispatch<SetStateAction<number>>;
   setResyncEpoch: Dispatch<SetStateAction<number>>;
   setPlugins: Dispatch<SetStateAction<PluginSummary[]>>;
   setUpdateCheck: Dispatch<SetStateAction<UpdateCheckResponse | null>>;
@@ -67,8 +64,6 @@ export function useAppSystemEvents({
   setApprovals,
   setConversations,
   setAttentionDots,
-  setLastCollabEvent,
-  setCollabEventSeq,
   setResyncEpoch,
   setPlugins,
   setUpdateCheck,
@@ -117,10 +112,6 @@ export function useAppSystemEvents({
             sortConversationsByUpdated(upsertById(prev, ev.conversation)),
           );
           updateAttentionDot(ev.conversation.id, ev.attention_dot);
-          break;
-        case 'collab_activity':
-          setLastCollabEvent(ev);
-          setCollabEventSeq((prev) => prev + 1);
           break;
         case 'removed':
           clearAttentionDot(ev.resource_id);
@@ -181,9 +172,7 @@ export function useAppSystemEvents({
     refreshUpdates,
     setApprovals,
     setAttentionDots,
-    setCollabEventSeq,
     setConversations,
-    setLastCollabEvent,
     setPlugins,
     setResyncEpoch,
     setUpdateCheck,

@@ -196,8 +196,8 @@ test.describe('Stage 3 Auth, Sessions, Scoped API Tokens, OIDC Settings & Public
       const kbDocTitle = '对外公开设计稿';
       const kbDocBody = 'FDBASE_PUBLIC_SHARE_BODY_OK';
 
-      // Create a KB document via real KbView UI
-      await navRail.getByRole('button', { name: '知识库' }).click();
+      // Create a Knowledge Workspace document via real KbView UI
+      await navRail.getByRole('button', { name: '知识工作区' }).click();
       await page.getByRole('button', { name: '新建文档', exact: true }).click();
       await page.locator('#kb-new-doc-title').fill(kbDocTitle);
 

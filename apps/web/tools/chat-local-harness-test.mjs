@@ -144,11 +144,11 @@ test('approval copy cleans English debug strings and strips raw space UUIDs', ()
   assert.equal(copy.summary, '助手请求执行「创建日程」操作，确认后将继续执行。');
 
   const withDetail = formatApprovalCopy({
-    title: '新增需求评审任务 in space 0195f2c0-7a12-7b3c-8d4e-1234567890ab',
-    summary: '请确认是否创建需求评审任务 in space 0195f2c0-7a12-7b3c-8d4e-1234567890ab',
-    actionKind: 'projects_create_task',
+    title: '新增需求评审工作流 in space 0195f2c0-7a12-7b3c-8d4e-1234567890ab',
+    summary: '请确认是否运行需求评审工作流 in space 0195f2c0-7a12-7b3c-8d4e-1234567890ab',
+    actionKind: 'workflow_run',
   });
-  assert.equal(withDetail.title, '新增需求评审任务');
-  assert.equal(withDetail.toolName, 'projects_create_task');
-  assert.equal(withDetail.summary, '请确认是否创建需求评审任务');
+  assert.equal(withDetail.title, '新增需求评审工作流');
+  assert.equal(withDetail.toolName, 'workflow_run');
+  assert.equal(withDetail.summary, '请确认是否运行需求评审工作流');
 });
