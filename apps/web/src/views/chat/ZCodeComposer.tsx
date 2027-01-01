@@ -2,6 +2,7 @@ import {
   useLayoutEffect,
   useRef,
   type ChangeEvent,
+  type ClipboardEvent,
   type CompositionEvent,
   type KeyboardEvent,
   type ReactNode,
@@ -42,12 +43,14 @@ export interface ZCodeComposerProps {
   readonly onRemoveQueued?: (id: string) => void;
   readonly onClearQueued?: () => void;
   readonly onChange: (e: ChangeEvent<HTMLTextAreaElement>) => void;
+  readonly onPaste?: (e: ClipboardEvent<HTMLTextAreaElement>) => void;
   readonly onCompositionStart?: (e: CompositionEvent<HTMLTextAreaElement>) => void;
   readonly onCompositionEnd?: (e: CompositionEvent<HTMLTextAreaElement>) => void;
   readonly onKeyDown?: (e: KeyboardEvent<HTMLTextAreaElement>) => void;
   readonly onSubmit: () => void;
   readonly onQueueSubmit?: () => void;
   readonly onStop?: () => void;
+  readonly canSubmit?: boolean;
   readonly className?: string;
 }
 
@@ -84,12 +87,14 @@ export function ZCodeComposer({
   onRemoveQueued,
   onClearQueued,
   onChange,
+  onPaste,
   onCompositionStart,
   onCompositionEnd,
   onKeyDown,
   onSubmit,
   onQueueSubmit,
   onStop,
+  canSubmit,
   className,
 }: ZCodeComposerProps) {
   const internalRef = useRef<HTMLTextAreaElement | null>(null);
@@ -104,8 +109,8 @@ export function ZCodeComposer({
   }, [value, textareaRef]);
 
   const contextUsage = computeContextUsage(usedTokens, contextWindow);
-  const hasDraft = value.trim().length > 0;
-  const canQueue = isStreaming && hasDraft && Boolean(onQueueSubmit);
+  const hasDraft = canSubmit ?? value.trim().length > 0;
+  const canQueue = isStreaming && value.trim().length > 0 && Boolean(onQueueSubmit);
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) {
@@ -176,6 +181,7 @@ export function ZCodeComposer({
           aria-label={ariaLabel}
           disabled={disabled}
           onChange={onChange}
+          onPaste={onPaste}
           onCompositionStart={onCompositionStart}
           onCompositionEnd={onCompositionEnd}
           onKeyDown={handleKeyDown}

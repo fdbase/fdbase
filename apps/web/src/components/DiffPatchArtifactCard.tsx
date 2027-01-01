@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, Copy, FileCode2 } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Copy, FileCode2, PanelRightOpen } from 'lucide-react';
 import './diff-patch-artifact-card.css';
 
 export interface DiffPatchArtifactCardProps {
@@ -11,6 +11,8 @@ export interface DiffPatchArtifactCardProps {
   deletions?: number;
   defaultCollapsed?: boolean;
   collapseThreshold?: number;
+  decisionStatus?: 'pending' | 'accepted' | 'rejected';
+  onOpenPreview?: () => void;
 }
 
 type DiffLineKind = 'add' | 'del' | 'hunk' | 'meta' | 'context';
@@ -100,6 +102,8 @@ export function DiffPatchArtifactCard({
   deletions: explicitDeletions,
   defaultCollapsed,
   collapseThreshold = 24,
+  decisionStatus,
+  onOpenPreview,
 }: DiffPatchArtifactCardProps) {
   const parsed = useMemo(() => parseUnifiedDiff(diff), [diff]);
   const isLong = parsed.lines.length > collapseThreshold;
@@ -145,6 +149,11 @@ export function DiffPatchArtifactCard({
           {language ? (
             <span className="diff-card-meta">{language}</span>
           ) : null}
+          {decisionStatus === 'accepted' ? (
+            <span className="diff-card-meta">已接受</span>
+          ) : decisionStatus === 'rejected' ? (
+            <span className="diff-card-meta">已拒绝</span>
+          ) : null}
         </div>
 
         <div className="diff-card-actions">
@@ -154,6 +163,18 @@ export function DiffPatchArtifactCard({
           <span className="diff-card-stat is-del tabular-nums">
             -{deletions}
           </span>
+
+          {onOpenPreview ? (
+            <button
+              type="button"
+              className="diff-card-icon-btn"
+              onClick={onOpenPreview}
+              aria-label="在右侧分屏预览并审批变更"
+              title="在右侧分屏预览"
+            >
+              <PanelRightOpen size={13} strokeWidth={1.75} />
+            </button>
+          ) : null}
 
           <button
             type="button"
