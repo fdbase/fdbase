@@ -23,6 +23,7 @@
   align-items: center;
   gap: var(--space-8);
   flex-shrink: 0;
+  flex-wrap: wrap;
 }
 
 .meet-space-select {
@@ -192,9 +193,97 @@
   transition: background-color var(--hover), color var(--hover);
 }
 
-.meet-icon-btn:hover {
+.meet-icon-btn:hover:not(:disabled) {
   background-color: var(--field-strong);
   color: var(--text);
+}
+
+/* Browser WebAudio Recorder Controls */
+.meet-recorder-live {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  padding: var(--space-4) var(--space-10);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  flex-wrap: wrap;
+}
+
+.meet-recorder-pipl {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.meet-recorder-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background-color: var(--danger-fill);
+  flex-shrink: 0;
+}
+
+.meet-recorder-dot.is-paused {
+  background-color: var(--warning);
+}
+
+.meet-recorder-pipl-text {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  max-width: 280px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.meet-recorder-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.meet-recorder-meter {
+  --bar-scale: 0.12;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 18px;
+}
+
+.meet-recorder-bar {
+  width: 2px;
+  height: 16px;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-fill);
+  transform: scaleY(var(--bar-scale));
+  transition: transform var(--press);
+}
+
+.meet-recorder-clock {
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--text);
+  min-width: 40px;
+  text-align: center;
+}
+
+.meet-recorder-error-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-4) var(--space-10);
+  border-radius: var(--radius-pill);
+  background-color: var(--danger-tint);
+  color: var(--danger);
+  font-size: var(--text-caption);
+}
+
+.meet-recorder-error-text {
+  max-width: 240px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Main Content & Meeting List */
@@ -216,6 +305,14 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-12);
+}
+
+.meet-inline-error {
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--danger-tint);
+  color: var(--danger);
+  font-size: var(--text-caption);
 }
 
 .meet-list {
@@ -351,7 +448,7 @@
 
 /* Detail Drawer (Sheet) */
 .meet-sheet {
-  width: min(640px, calc(100vw - var(--space-32)));
+  width: min(680px, calc(100vw - var(--space-32)));
 }
 
 .meet-detail {
@@ -402,6 +499,113 @@
   gap: var(--space-8);
 }
 
+.meet-subtoolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+}
+
+.meet-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-2);
+  border-radius: var(--radius-pill);
+  background-color: var(--group);
+}
+
+.meet-mode-btn {
+  height: 24px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-pill);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.meet-mode-btn:hover {
+  color: var(--text);
+}
+
+.meet-mode-btn.is-active {
+  background-color: var(--chip-on);
+  color: var(--text);
+  box-shadow: var(--chip-shadow);
+}
+
+/* AI Minutes Generation Bar & Result Banner */
+.meet-ai-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-10);
+  flex-wrap: wrap;
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+}
+
+.meet-ai-bar-left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+}
+
+.meet-template-select {
+  width: 124px;
+}
+
+.meet-ai-result-banner {
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--field);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-10);
+}
+
+.meet-ai-result-main {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.meet-gen-badge {
+  height: 22px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-pill);
+  font-size: var(--badge-text);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.meet-gen-badge.is-llm {
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.meet-gen-badge.is-fallback {
+  background-color: var(--attention-tint);
+  color: var(--attention);
+}
+
+.meet-ai-result-stats {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+/* Form & Markdown Preview */
 .meet-form {
   display: flex;
   flex-direction: column;
@@ -456,11 +660,36 @@
   font-size: var(--text-caption);
 }
 
-/* Audio Attachment Section */
+.meet-md-preview {
+  min-height: 80px;
+  padding: var(--space-12) var(--space-14);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+  color: var(--text);
+  font-size: var(--text-callout);
+  line-height: var(--leading-body);
+}
+
+.meet-md-preview-lg {
+  min-height: 180px;
+}
+
+.meet-md-empty {
+  color: var(--tertiary);
+  font-size: var(--text-caption);
+}
+
+/* Audio Attachment & Player Section */
 .meet-audio-panel {
   padding: var(--space-12) var(--space-14);
   border-radius: var(--radius-m);
   background-color: var(--group);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+}
+
+.meet-audio-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -472,6 +701,11 @@
   display: flex;
   align-items: center;
   gap: var(--space-10);
+  min-width: 0;
+  flex: 1;
+}
+
+.meet-audio-meta-col {
   min-width: 0;
 }
 
@@ -491,10 +725,204 @@
   display: flex;
   align-items: center;
   gap: var(--space-8);
+  flex-shrink: 0;
 }
 
 .meet-hidden-input {
   display: none;
+}
+
+.meet-player-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+}
+
+.meet-play-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color var(--hover), transform var(--press);
+}
+
+.meet-play-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.meet-play-btn:disabled {
+  background-color: var(--field-strong);
+  color: var(--tertiary);
+}
+
+.meet-player-progress {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.meet-player-slider {
+  --progress-pct: 0%;
+  width: 100%;
+  height: 4px;
+  accent-color: var(--accent-fill);
+  cursor: pointer;
+}
+
+.meet-player-time {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+}
+
+.meet-rate-select {
+  width: 74px;
+  flex-shrink: 0;
+}
+
+.meet-player-error {
+  font-size: var(--text-caption);
+  color: var(--danger);
+}
+
+/* Structured Transcript Segments */
+.meet-transcript-pane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+.meet-segments-container {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+}
+
+.meet-pipl-hint {
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.meet-speaker-rename-bar {
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--field);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.meet-speaker-rename-info {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.meet-speaker-rename-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.meet-segment-add-card {
+  padding: var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+}
+
+.meet-segment-add-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-8);
+}
+
+.meet-segment-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.meet-segment-row {
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  transition: background-color var(--hover);
+}
+
+.meet-segment-row.is-playing {
+  background-color: var(--field-strong);
+}
+
+.meet-segment-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+}
+
+.meet-segment-ts {
+  padding: var(--space-2) var(--space-6);
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-family: var(--mono);
+  font-size: var(--badge-text);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.meet-segment-ts:hover {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.meet-channel-badge {
+  padding: var(--space-2) var(--space-6);
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  color: var(--tertiary);
+  font-size: var(--badge-text);
+}
+
+.meet-speaker-chip {
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  transition: background-color var(--hover);
+}
+
+.meet-speaker-chip:hover {
+  background-color: var(--field-strong);
+}
+
+.meet-segment-text {
+  font-size: var(--text-callout);
+  color: var(--text);
+  line-height: var(--leading-body);
+  word-break: break-word;
 }
 
 /* Action Items Section */

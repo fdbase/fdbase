@@ -3,6 +3,7 @@ import type {
   ApprovalId,
   ConversationId,
   DocumentId,
+  MeetingId,
   SpaceId,
   TableId,
 } from './api/types';
@@ -25,6 +26,7 @@ import {
 } from './state/app-store';
 import { ChatCanvas } from './views/ChatCanvas';
 import { LoginView } from './views/LoginView';
+import { matchRouteMeetingLink } from './views/meetings/formatters';
 import { SetupView } from './views/SetupView';
 import './styles/app.css';
 
@@ -120,6 +122,7 @@ interface FdbUriNavigationTarget {
   tableId?: TableId;
   conversationId?: ConversationId;
   approvalId?: ApprovalId;
+  meetingId?: MeetingId;
 }
 
 function hasUnsafeUriChars(value: string): boolean {
@@ -207,8 +210,17 @@ function resolveFdbUriNavigation(rawUri: string): FdbUriNavigationTarget | null 
       conversationId: cleanId as ConversationId,
     };
   }
-  if (provider === 'meeting' || provider === 'meetings' || kind === 'meeting') {
-    return { spaceSegment, section: 'meetings' };
+  if (
+    provider === 'meeting' ||
+    provider === 'meetings' ||
+    kind === 'meeting' ||
+    kind === 'meetings'
+  ) {
+    return {
+      spaceSegment,
+      section: 'meetings',
+      meetingId: cleanId.split('/')[0] as MeetingId,
+    };
   }
   if (provider === 'calendar' || kind === 'calendar') {
     return { spaceSegment, section: 'calendar' };
@@ -315,20 +327,55 @@ function WorkspaceApp() {
     signOut,
   } = useAppActions();
 
-  const [activeSection, setActiveSection] = useState<NavSection>('chat');
+  const initialRouteMeeting = useMemo(
+    () =>
+      typeof window !== 'undefined'
+        ? matchRouteMeetingLink(window.location.pathname)
+        : null,
+    [],
+  );
+
+  const [activeSection, setActiveSection] = useState<NavSection>(() =>
+    initialRouteMeeting ? 'meetings' : 'chat',
+  );
   const [activeSettingsSection, setActiveSettingsSection] =
     useState<LiveSettingsSection>('spaces');
   const [selectedConversationId, setSelectedConversationId] =
     useState<ConversationId | null>(null);
-  const [navHistory, setNavHistory] = useState<NavHistoryState>({
-    entries: [{ section: 'chat', conversationId: null }],
+  const [navHistory, setNavHistory] = useState<NavHistoryState>(() => ({
+    entries: [
+      {
+        section: initialRouteMeeting ? 'meetings' : 'chat',
+        conversationId: null,
+      },
+    ],
     index: 0,
-  });
+  }));
   const [selectedApprovalId, setSelectedApprovalId] =
     useState<ApprovalId | null>(null);
   const [selectedDocumentId, setSelectedDocumentId] =
     useState<DocumentId | null>(null);
   const [selectedTableId, setSelectedTableId] = useState<TableId | null>(null);
+  const [selectedMeetingId, setSelectedMeetingId] = useState<MeetingId | null>(
+    () => initialRouteMeeting?.meetingId ?? null,
+  );
+  const [syncedMeetingSpaceId, setSyncedMeetingSpaceId] =
+    useState<SpaceId | null>(null);
+
+  useEffect(() => {
+    if (!initialRouteMeeting || syncedMeetingSpaceId || spaces.length === 0) {
+      return;
+    }
+    const matched = spaces.find(
+      (s) =>
+        s.id === initialRouteMeeting.spaceSegment ||
+        s.slug === initialRouteMeeting.spaceSegment,
+    );
+    if (matched) {
+      setSyncedMeetingSpaceId(matched.id);
+      setActiveSpaceId(matched.id);
+    }
+  }, [initialRouteMeeting, setActiveSpaceId, spaces, syncedMeetingSpaceId]);
   const [rosterLayout, setRosterLayout] = useState<RosterLayout>('expanded');
   const [overlay, setOverlay] = useState<OverlayState>({ kind: 'none' });
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<
@@ -653,11 +700,18 @@ function WorkspaceApp() {
     if (effectiveSection === 'chat' && selectedConversation?.space_id) {
       return selectedConversation.space_id;
     }
-    if (routeSpaceId) {
+    if (routeSpaceId && !(initialRouteMeeting && syncedMeetingSpaceId)) {
       return routeSpaceId;
     }
     return activeSpaceId;
-  }, [activeSpaceId, effectiveSection, routeSpaceId, selectedConversation]);
+  }, [
+    activeSpaceId,
+    effectiveSection,
+    initialRouteMeeting,
+    routeSpaceId,
+    selectedConversation,
+    syncedMeetingSpaceId,
+  ]);
 
   useEffect(() => {
     if (resolvedSpaceId && resolvedSpaceId !== activeSpaceId) {
@@ -755,6 +809,18 @@ function WorkspaceApp() {
     [fallbackSection, handleNavigateSection, isSectionEnabled],
   );
 
+  const handleOpenMeeting = useCallback(
+    (meetingId: MeetingId) => {
+      if (!isSectionEnabled('meetings')) {
+        setActiveSection(fallbackSection);
+        return;
+      }
+      setSelectedMeetingId(meetingId);
+      handleNavigateSection('meetings');
+    },
+    [fallbackSection, handleNavigateSection, isSectionEnabled],
+  );
+
   const handleNavigateFdbUri = useCallback(
     (sourceUri: string) => {
       const target = resolveFdbUriNavigation(sourceUri);
@@ -771,6 +837,8 @@ function WorkspaceApp() {
         handleOpenDocument(target.documentId);
       } else if (target.section === 'tables' && target.tableId) {
         handleOpenTable(target.tableId);
+      } else if (target.section === 'meetings' && target.meetingId) {
+        handleOpenMeeting(target.meetingId);
       } else if (target.section === 'chat' && target.conversationId) {
         handleSelectConversationWithHistory(
           target.conversationId,
@@ -787,6 +855,7 @@ function WorkspaceApp() {
     [
       handleNavigateSection,
       handleOpenDocument,
+      handleOpenMeeting,
       handleOpenTable,
       handleSelectConversationWithHistory,
       setActiveSpaceId,
@@ -1035,6 +1104,7 @@ function WorkspaceApp() {
                   }}
                   onOpenDocument={handleOpenDocument}
                   onNavigateSection={handleNavigateSection}
+                  onNavigateFdbUri={handleNavigateFdbUri}
                 />
               ) : (
                 <Suspense
@@ -1062,7 +1132,11 @@ function WorkspaceApp() {
                   ) : effectiveSection === 'calendar' ? (
                     <CalendarView />
                   ) : effectiveSection === 'meetings' ? (
-                    <MeetingsView />
+                    <MeetingsView
+                      selectedMeetingId={selectedMeetingId}
+                      onSelectMeeting={setSelectedMeetingId}
+                      onNavigateFdbUri={handleNavigateFdbUri}
+                    />
                   ) : effectiveSection === 'workflows' ? (
                     <WorkflowsView rosterCollapsed={rosterCollapsed} />
                   ) : effectiveSection === 'extensions' ? (

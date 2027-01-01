@@ -6,15 +6,23 @@ import {
   deleteMeeting,
   deleteMeetingActionItem,
   downloadMeetingAudio,
+  extractMeetingActions,
+  generateMeetingMinutes,
   getMeeting,
   listMeetings,
+  renameMeetingSpeaker,
   updateMeeting,
   updateMeetingActionItem,
   uploadMeetingAudio,
+  upsertMeetingSegments,
 } from '../api/meetings';
 import type {
   CreateMeetingActionItemRequest,
   CreateMeetingRequest,
+  ExtractMeetingActionsRequest,
+  ExtractMeetingActionsResponse,
+  GenerateMeetingMinutesRequest,
+  GenerateMeetingMinutesResponse,
   MeetingActionItemId,
   MeetingActionItemSummary,
   MeetingDetail,
@@ -24,6 +32,7 @@ import type {
   SpaceId,
   UpdateMeetingActionItemRequest,
   UpdateMeetingRequest,
+  UpsertMeetingSegmentsRequest,
 } from '../api/types';
 import { useAppRealtime } from '../state/app-store';
 
@@ -33,25 +42,75 @@ export type MeetingsPhase =
   | 'loading'
   | 'loading_detail'
   | 'saving'
-  | 'uploading';
+  | 'uploading'
+  | 'updating_segments'
+  | 'generating_minutes'
+  | 'extracting_actions';
 
-export function useMeetings(spaceId: SpaceId | null) {
+export interface UseMeetingsOptions {
+  initialMeetingId?: MeetingId | null;
+  onSelectedMeetingChange?: (id: MeetingId | null) => void;
+}
+
+function mergeMeetingIntoList(
+  prev: MeetingSummary[],
+  summary: MeetingSummary,
+): MeetingSummary[] {
+  const exists = prev.some((m) => m.id === summary.id);
+  if (!exists) {
+    return [summary, ...prev];
+  }
+  return prev.map((m) => (m.id === summary.id ? summary : m));
+}
+
+export function useMeetings(
+  spaceId: SpaceId | null,
+  options?: UseMeetingsOptions,
+) {
   const { resyncEpoch } = useAppRealtime();
+  const externalMeetingId = options?.initialMeetingId ?? null;
+  const onSelectedMeetingChange = options?.onSelectedMeetingChange;
+
   const [statusFilter, setStatusFilter] = useState<MeetingStatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [appliedQuery, setAppliedQuery] = useState('');
 
   const [meetings, setMeetings] = useState<MeetingSummary[]>([]);
-  const [selectedMeetingId, setSelectedMeetingId] =
-    useState<MeetingId | null>(null);
+  const [selectedMeetingId, setSelectedMeetingIdState] =
+    useState<MeetingId | null>(externalMeetingId);
   const [detail, setDetail] = useState<MeetingDetail | null>(null);
+  const [lastMinutesResult, setLastMinutesResult] =
+    useState<GenerateMeetingMinutesResponse | null>(null);
+  const [lastExtractResult, setLastExtractResult] =
+    useState<ExtractMeetingActionsResponse | null>(null);
   const [phase, setPhase] = useState<MeetingsPhase>('idle');
   const [error, setError] = useState<string | null>(null);
 
+  const setSelectedMeetingId = useCallback(
+    (id: MeetingId | null) => {
+      setSelectedMeetingIdState(id);
+      onSelectedMeetingChange?.(id);
+    },
+    [onSelectedMeetingChange],
+  );
+
   useEffect(() => {
-    setSelectedMeetingId(null);
-    setDetail(null);
-  }, [spaceId]);
+    if (externalMeetingId && externalMeetingId !== selectedMeetingId) {
+      setSelectedMeetingIdState(externalMeetingId);
+    }
+  }, [externalMeetingId, selectedMeetingId]);
+
+  const prevSpaceIdRef = useRef<SpaceId | null>(spaceId);
+  useEffect(() => {
+    const prevSpaceId = prevSpaceIdRef.current;
+    prevSpaceIdRef.current = spaceId;
+    if (prevSpaceId !== null && prevSpaceId !== spaceId) {
+      if (!externalMeetingId) {
+        setSelectedMeetingId(null);
+        setDetail(null);
+      }
+    }
+  }, [externalMeetingId, setSelectedMeetingId, spaceId]);
 
   const loadList = useCallback(
     async (signal?: AbortSignal) => {
@@ -111,6 +170,8 @@ export function useMeetings(spaceId: SpaceId | null) {
   );
 
   useEffect(() => {
+    setLastMinutesResult(null);
+    setLastExtractResult(null);
     if (!selectedMeetingId) {
       setDetail(null);
       return;
@@ -149,7 +210,7 @@ export function useMeetings(spaceId: SpaceId | null) {
       setError(null);
       try {
         const created = await createMeeting(req);
-        setMeetings((prev) => [created.meeting, ...prev]);
+        setMeetings((prev) => mergeMeetingIntoList(prev, created.meeting));
         setSelectedMeetingId(created.meeting.id);
         setDetail(created);
         return created;
@@ -160,7 +221,7 @@ export function useMeetings(spaceId: SpaceId | null) {
         setPhase('idle');
       }
     },
-    [],
+    [setSelectedMeetingId],
   );
 
   const handleUpdateMeeting = useCallback(
@@ -173,9 +234,7 @@ export function useMeetings(spaceId: SpaceId | null) {
       try {
         const updated = await updateMeeting(id, req);
         setDetail(updated);
-        setMeetings((prev) =>
-          prev.map((m) => (m.id === id ? updated.meeting : m)),
-        );
+        setMeetings((prev) => mergeMeetingIntoList(prev, updated.meeting));
         return updated;
       } catch (err) {
         setError(humanizeApiError(err));
@@ -205,24 +264,18 @@ export function useMeetings(spaceId: SpaceId | null) {
         setPhase('idle');
       }
     },
-    [selectedMeetingId],
+    [selectedMeetingId, setSelectedMeetingId],
   );
 
   const handleUploadAudio = useCallback(
-    async (meetingId: MeetingId, file: File): Promise<MeetingSummary> => {
+    async (meetingId: MeetingId, file: File): Promise<MeetingDetail> => {
       setPhase('uploading');
       setError(null);
       try {
-        const updatedSummary = await uploadMeetingAudio(meetingId, file);
-        setMeetings((prev) =>
-          prev.map((m) => (m.id === meetingId ? updatedSummary : m)),
-        );
-        setDetail((prev) =>
-          prev && prev.meeting.id === meetingId
-            ? { ...prev, meeting: updatedSummary }
-            : prev,
-        );
-        return updatedSummary;
+        const updated = await uploadMeetingAudio(meetingId, file);
+        setMeetings((prev) => mergeMeetingIntoList(prev, updated.meeting));
+        setDetail(updated);
+        return updated;
       } catch (err) {
         setError(humanizeApiError(err));
         throw err;
@@ -243,6 +296,101 @@ export function useMeetings(spaceId: SpaceId | null) {
       }
     },
     [],
+  );
+
+  const handleUpsertSegments = useCallback(
+    async (
+      meetingId: MeetingId,
+      req: UpsertMeetingSegmentsRequest,
+    ): Promise<MeetingDetail> => {
+      setPhase('updating_segments');
+      setError(null);
+      try {
+        const updated = await upsertMeetingSegments(meetingId, req);
+        setDetail(updated);
+        setMeetings((prev) => mergeMeetingIntoList(prev, updated.meeting));
+        return updated;
+      } catch (err) {
+        setError(humanizeApiError(err));
+        throw err;
+      } finally {
+        setPhase('idle');
+      }
+    },
+    [],
+  );
+
+  const handleRenameSpeaker = useCallback(
+    async (
+      meetingId: MeetingId,
+      fromLabel: string,
+      toLabel: string,
+    ): Promise<MeetingDetail> => {
+      setPhase('updating_segments');
+      setError(null);
+      try {
+        const updated = await renameMeetingSpeaker(meetingId, {
+          from_label: fromLabel,
+          to_label: toLabel,
+        });
+        setDetail(updated);
+        setMeetings((prev) => mergeMeetingIntoList(prev, updated.meeting));
+        return updated;
+      } catch (err) {
+        setError(humanizeApiError(err));
+        throw err;
+      } finally {
+        setPhase('idle');
+      }
+    },
+    [],
+  );
+
+  const handleGenerateMinutes = useCallback(
+    async (
+      meetingId: MeetingId,
+      req: GenerateMeetingMinutesRequest = {},
+    ): Promise<GenerateMeetingMinutesResponse> => {
+      setPhase('generating_minutes');
+      setError(null);
+      try {
+        const res = await generateMeetingMinutes(meetingId, req);
+        setDetail(res.detail);
+        setMeetings((prev) => mergeMeetingIntoList(prev, res.detail.meeting));
+        setLastMinutesResult(res);
+        return res;
+      } catch (err) {
+        setError(humanizeApiError(err));
+        throw err;
+      } finally {
+        setPhase('idle');
+      }
+    },
+    [],
+  );
+
+  const handleExtractActions = useCallback(
+    async (
+      meetingId: MeetingId,
+      req: ExtractMeetingActionsRequest = { create: true },
+    ): Promise<ExtractMeetingActionsResponse> => {
+      setPhase('extracting_actions');
+      setError(null);
+      try {
+        const res = await extractMeetingActions(meetingId, req);
+        setLastExtractResult(res);
+        if (res.created.length > 0) {
+          await Promise.all([loadDetail(meetingId), loadList()]);
+        }
+        return res;
+      } catch (err) {
+        setError(humanizeApiError(err));
+        throw err;
+      } finally {
+        setPhase('idle');
+      }
+    },
+    [loadDetail, loadList],
   );
 
   const handleCreateActionItem = useCallback(
@@ -316,6 +464,10 @@ export function useMeetings(spaceId: SpaceId | null) {
     selectedMeetingId,
     setSelectedMeetingId,
     detail,
+    lastMinutesResult,
+    clearLastMinutesResult: () => setLastMinutesResult(null),
+    lastExtractResult,
+    clearLastExtractResult: () => setLastExtractResult(null),
     phase,
     error,
     clearError: () => setError(null),
@@ -325,6 +477,10 @@ export function useMeetings(spaceId: SpaceId | null) {
     deleteMeeting: handleDeleteMeeting,
     uploadAudio: handleUploadAudio,
     downloadAudio: handleDownloadAudio,
+    upsertSegments: handleUpsertSegments,
+    renameSpeaker: handleRenameSpeaker,
+    generateMinutes: handleGenerateMinutes,
+    extractActions: handleExtractActions,
     createActionItem: handleCreateActionItem,
     updateActionItem: handleUpdateActionItem,
     deleteActionItem: handleDeleteActionItem,
