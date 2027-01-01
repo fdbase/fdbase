@@ -11,7 +11,138 @@ use crate::{
     ProviderId, SpaceId, UserId,
 };
 
-/// Conversation summary displayed in the Codync-style Roster, including live approval indicators.
+/// Structural role of a conversation inside the unified `core.agent` hub (ADR-0008).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationKind {
+    /// Regular user-initiated chat conversation.
+    #[default]
+    Standard,
+    /// Single pinned Super Agent conversation per Space (`★ 总管`).
+    Supervisor,
+    /// Isomorphic background worker sub-conversation spawned by the Space supervisor.
+    Worker,
+    /// Background automation / workflow-triggered conversation.
+    Automation,
+}
+
+impl ConversationKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Supervisor => "supervisor",
+            Self::Worker => "worker",
+            Self::Automation => "automation",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, crate::AppError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "standard" | "" => Ok(Self::Standard),
+            "supervisor" => Ok(Self::Supervisor),
+            "worker" => Ok(Self::Worker),
+            "automation" => Ok(Self::Automation),
+            other => Err(crate::AppError::BadRequest(format!(
+                "invalid conversation_kind '{other}'"
+            ))),
+        }
+    }
+
+    /// Returns whether users may directly rewind this conversation.
+    #[must_use]
+    pub const fn is_user_writable(self) -> bool {
+        matches!(self, Self::Standard | Self::Supervisor | Self::Worker)
+    }
+}
+
+/// Lifecycle state of an isomorphic worker conversation (ADR-0008 §3.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerConversationStatus {
+    Running,
+    Completed,
+    Blocked,
+}
+
+impl WorkerConversationStatus {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Blocked => "blocked",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "running" => Some(Self::Running),
+            "completed" => Some(Self::Completed),
+            "blocked" => Some(Self::Blocked),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` once the worker has settled into `completed` or `blocked`.
+    #[must_use]
+    pub const fn is_settled(self) -> bool {
+        matches!(self, Self::Completed | Self::Blocked)
+    }
+}
+
+/// Canonical single-dot priority order (`needs_you` > `failed` > `unread`, ADR-0008 §5.2).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentDotPriority {
+    Unread,
+    Failed,
+    NeedsYou,
+}
+
+impl AgentDotPriority {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unread => "unread",
+            Self::Failed => "failed",
+            Self::NeedsYou => "needs_you",
+        }
+    }
+
+    /// Picks the highest-priority dot from an iterator (`NeedsYou > Failed > Unread > None`).
+    #[must_use]
+    pub fn highest<I>(dots: I) -> Option<Self>
+    where
+        I: IntoIterator<Item = Option<Self>>,
+    {
+        dots.into_iter().flatten().max()
+    }
+}
+
+/// Hot-swappable execution target for a conversation (cloud ZeroClaw/ReAct or local compute node).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ExecutorTargetDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<ProviderId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compute_node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_mode: Option<String>,
+}
+
+/// Conversation summary displayed in the unified Agent Hub sidebar, including live approval
+/// indicators, supervisor/worker hierarchy, active executor, and single-dot attention priority.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ConversationSummary {
     pub id: ConversationId,
@@ -28,6 +159,20 @@ pub struct ConversationSummary {
     pub pending_approval_title: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub conversation_kind: ConversationKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_conversation_id: Option<ConversationId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_status: Option<WorkerConversationStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_id: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_executor: Option<Box<ExecutorTargetDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention_dot: Option<AgentDotPriority>,
 }
 
 /// Request payload to create a new conversation in a space.

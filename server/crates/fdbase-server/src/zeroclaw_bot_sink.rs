@@ -350,6 +350,7 @@ mod tests {
             model_override: None,
             attachments: Vec::new(),
             cancel_token: CancellationToken::new(),
+            trust_ceiling: None,
         }
     }
 

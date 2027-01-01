@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use fdbase_proto::dto::approvals::TrustCeiling;
 use fdbase_proto::dto::bots::{
     BotMessageAttachmentDto, BotPluginBindingDto, BotSummary, BotThreadMessageDto,
 };
@@ -47,6 +48,49 @@ pub async fn execute_group_turn_dispatch(
     cancel_token: CancellationToken,
     reply_timeout: Duration,
 ) -> Result<GroupTurnDispatchResult, AppError> {
+    execute_group_turn_dispatch_with_ceiling(
+        executor,
+        plan,
+        org_id,
+        space_id,
+        thread_id,
+        user_prompt,
+        recent_history,
+        allowed_plugins_by_bot,
+        reasoning_effort,
+        sop_graph_json,
+        acting_user_id,
+        model_override,
+        attachments,
+        cancel_token,
+        reply_timeout,
+        None,
+    )
+    .await
+}
+
+/// Variant of [`execute_group_turn_dispatch`] that propagates an explicit cross-trust-domain
+/// [`TrustCeiling`] (e.g. from external triggers, webhooks, or low-role callers).
+#[allow(clippy::too_many_arguments)]
+// reason: pure orchestration boundary decoupled from PG17 repository for deterministic unit testing
+pub async fn execute_group_turn_dispatch_with_ceiling(
+    executor: Arc<dyn BotReplyExecutor>,
+    plan: &MentionPlan,
+    org_id: OrgId,
+    space_id: SpaceId,
+    thread_id: Uuid,
+    user_prompt: &str,
+    recent_history: &[BotThreadMessageDto],
+    allowed_plugins_by_bot: &HashMap<Uuid, Vec<BotPluginBindingDto>>,
+    reasoning_effort: Option<String>,
+    sop_graph_json: Option<Value>,
+    acting_user_id: Option<UserId>,
+    model_override: Option<String>,
+    attachments: Vec<BotMessageAttachmentDto>,
+    cancel_token: CancellationToken,
+    reply_timeout: Duration,
+    trust_ceiling: Option<TrustCeiling>,
+) -> Result<GroupTurnDispatchResult, AppError> {
     let empty = GroupTurnDispatchResult {
         parallel_replies: Vec::new(),
         summary_reply: None,
@@ -71,6 +115,7 @@ pub async fn execute_group_turn_dispatch(
         model_override: model_override.clone(),
         attachments: attachments.clone(),
         cancel_token: cancel_token.clone(),
+        trust_ceiling,
     };
     match plan.routing_mode {
         GroupRoutingMode::None => Ok(empty),

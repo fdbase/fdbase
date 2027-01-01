@@ -10,6 +10,7 @@ use std::sync::Arc;
 use fdbase_core::CoreServices;
 use fdbase_mod_kb::KbService;
 use fdbase_mod_tables::TablesService;
+use fdbase_proto::dto::approvals::TrustCeiling;
 use fdbase_proto::dto::bots::{BotPluginBindingDto, BotSummary};
 use fdbase_proto::dto::plugins::{CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKSPACE};
 use fdbase_proto::{
@@ -89,6 +90,55 @@ pub enum WritePolicyDecision {
     Denied,
     RequireHitl,
     DirectWrite,
+}
+
+/// Applies an optional cross-trust-domain [`TrustCeiling`] to a bot's [`WritePolicyDecision`].
+///
+/// Returns `(effective_decision, allow_always_stripped)`:
+/// - `Deny | Read` blocks all writes (`Denied`, `allow_always_stripped = true`).
+/// - `Ask` caps even `DirectWrite` bindings down to `RequireHitl` and sets `allow_always_stripped = true`.
+/// - `Auto | Allow` preserves the bot's configured write policy without stripping `allow_always`.
+#[must_use]
+pub fn apply_trust_ceiling_to_write_policy(
+    policy: WritePolicyDecision,
+    ceiling: Option<TrustCeiling>,
+) -> (WritePolicyDecision, bool) {
+    let Some(c) = ceiling else {
+        return (policy, false);
+    };
+    if !c.allows_write_requests() {
+        return (WritePolicyDecision::Denied, true);
+    }
+    if !c.allows_direct_write() {
+        let effective = match policy {
+            WritePolicyDecision::Denied => WritePolicyDecision::Denied,
+            WritePolicyDecision::RequireHitl | WritePolicyDecision::DirectWrite => {
+                WritePolicyDecision::RequireHitl
+            }
+        };
+        return (effective, true);
+    }
+    (policy, false)
+}
+
+/// Stamps cross-trust-domain ceiling metadata onto a HITL approval card's `payload_json`.
+///
+/// Whenever `ceiling` is `Some(c)` with `c <= TrustCeiling::Ask`, sets
+/// `"allow_always_stripped": true`, `"trust_ceiling_held": true`, and `"held_ceiling": c.as_str()`.
+pub fn stamp_trust_ceiling_on_approval_payload(payload: &mut Value, ceiling: Option<TrustCeiling>) {
+    let Some(c) = ceiling else {
+        return;
+    };
+    let Some(obj) = payload.as_object_mut() else {
+        return;
+    };
+    let stripped = c.strips_allow_always();
+    obj.insert("trust_ceiling".to_string(), json!(c.as_str()));
+    obj.insert("held_ceiling".to_string(), json!(c.as_str()));
+    obj.insert("allow_always_stripped".to_string(), json!(stripped));
+    if stripped {
+        obj.insert("trust_ceiling_held".to_string(), json!(true));
+    }
 }
 
 fn capability_verb(raw: &str) -> String {
@@ -432,6 +482,50 @@ pub async fn execute_bot_tool(
     tool_name: &str,
     args: &Value,
 ) -> BotToolOutcome {
+    execute_bot_tool_with_ceiling(
+        core,
+        services,
+        principal,
+        space_id,
+        thread_id,
+        bot,
+        allowed_plugins,
+        tool_name,
+        args,
+        None,
+    )
+    .await
+}
+
+/// Variant of [`execute_bot_tool`] that enforces a cross-trust-domain [`TrustCeiling`]
+/// (capping held turns to `Ask` and setting `allow_always_stripped: true` on approval cards).
+#[allow(clippy::too_many_arguments)]
+// reason: carries core services, L3 tool services, bot identity, thread context, RBAC bindings, tool arguments, and trust ceiling
+pub async fn execute_bot_tool_with_ceiling(
+    core: &CoreServices,
+    services: &BotToolServices,
+    principal: &Principal,
+    space_id: SpaceId,
+    thread_id: Uuid,
+    bot: &BotSummary,
+    allowed_plugins: &[BotPluginBindingDto],
+    tool_name: &str,
+    args: &Value,
+    trust_ceiling: Option<TrustCeiling>,
+) -> BotToolOutcome {
+    if trust_ceiling == Some(TrustCeiling::Deny) {
+        return BotToolOutcome {
+            status: "failed",
+            summary: format!("受跨信任域权限天花板（deny）限制，禁止执行工具 `{tool_name}`"),
+            approval_id: None,
+            result_json: json!({
+                "status": "failed",
+                "error": "trust_ceiling_denied",
+                "trust_ceiling": "deny",
+            }),
+        };
+    }
+
     let result = match tool_name {
         TOOL_KB_SEARCH_DOCUMENTS => {
             exec_kb_search(services, principal, space_id, allowed_plugins, args).await
@@ -461,6 +555,7 @@ pub async fn execute_bot_tool(
                 bot,
                 allowed_plugins,
                 args,
+                trust_ceiling,
             )
             .await
         }
@@ -474,6 +569,7 @@ pub async fn execute_bot_tool(
                 bot,
                 allowed_plugins,
                 args,
+                trust_ceiling,
             )
             .await
         }
@@ -487,6 +583,7 @@ pub async fn execute_bot_tool(
                 bot,
                 allowed_plugins,
                 args,
+                trust_ceiling,
             )
             .await
         }
@@ -500,11 +597,21 @@ pub async fn execute_bot_tool(
                 bot,
                 allowed_plugins,
                 args,
+                trust_ceiling,
             )
             .await
         }
         TOOL_NODE_RUN_TASK => {
-            exec_node_run_task_hitl(core, principal, space_id, thread_id, bot, args).await
+            exec_node_run_task_hitl(
+                core,
+                principal,
+                space_id,
+                thread_id,
+                bot,
+                args,
+                trust_ceiling,
+            )
+            .await
         }
         other => Err(AppError::BadRequest(format!(
             "unsupported or unauthorized bot tool '{other}'"

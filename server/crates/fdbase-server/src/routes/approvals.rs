@@ -2,6 +2,7 @@
 
 #[path = "approvals_bots.rs"]
 mod approvals_bots;
+pub(crate) use approvals_bots::{approval_strips_allow_always, extract_approval_held_ceiling};
 #[path = "approvals_plan.rs"]
 mod approvals_plan;
 #[path = "approvals_tables.rs"]

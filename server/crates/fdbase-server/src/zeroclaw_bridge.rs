@@ -15,6 +15,7 @@ use fdbase_agent_zeroclaw::{
 use fdbase_core::CoreServices;
 use fdbase_ext::ToolRegistry;
 use fdbase_mod_bots::{BotReplyContext, validate_sop_graph_json};
+use fdbase_proto::dto::approvals::TrustCeiling;
 use fdbase_proto::dto::bots::{BotPluginBindingDto, LocalHarnessBinding};
 use fdbase_proto::dto::events::SystemEvent;
 use fdbase_proto::dto::plugins::{CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKSPACE, plugin_id_for_module};
@@ -612,8 +613,9 @@ pub async fn run_bot_zeroclaw_completion(
     provider_id: ProviderId,
     model_override: Option<String>,
     cancel: CancellationToken,
-    initial_messages: Vec<AgentMessage>,
+    mut initial_messages: Vec<AgentMessage>,
     skills_prompt: Option<String>,
+    trust_ceiling: Option<TrustCeiling>,
 ) -> Option<String> {
     let descriptors = assemble_bot_tool_descriptors_for_bot(
         &ctx.allowed_plugins,
@@ -649,7 +651,8 @@ pub async fn run_bot_zeroclaw_completion(
             ctx.allowed_plugins.clone(),
             descriptors.clone(),
         )
-        .with_compat(compat.clone()),
+        .with_compat(compat.clone())
+        .with_trust_ceiling(trust_ceiling),
     );
     let approval_handler = Arc::new(
         BotHitlApprovalHandler::new(
@@ -662,24 +665,39 @@ pub async fn run_bot_zeroclaw_completion(
             ctx.allowed_plugins.clone(),
             &descriptors,
         )
-        .with_compat(compat),
+        .with_compat(compat)
+        .with_trust_ceiling(trust_ceiling),
     );
     let event_sink = Arc::new(BotStreamEventSink::new(Arc::clone(core), ctx.clone()));
 
     let engine =
         FdbZeroClawEngine::new(model_provider, scoped_tools).with_approvals(approval_handler);
 
-    // ADR-0006: `initial_messages[0]` is already the nonce-fenced `<system>` prompt with recalled
-    // `<memory>`, so `system_prompt: None` keeps index 0 byte-frozen across all tool steps and
-    // Space `SKILL.md` summaries ride in `<warm_patch kind="skills">` outside `<system>`.
-    let warm_patch = skills_prompt
+    // ADR-0006 & ADR-0008 §4.1: `initial_messages[0]` is strictly the frozen `<system>` prefix.
+    // Leave BOTH `system_prompt` and `skills_prompt` as `None` so dynamic Space `SKILL.md`
+    // matches can NEVER leak into `<system>`; prepend `<warm_patch kind="skills">` onto the
+    // latest user turn instead (preserving both byte-identical prefix cache AND role alternation).
+    if let Some(skills) = skills_prompt
         .as_deref()
-        .map(|s| format!("<warm_patch kind=\"skills\">\n{s}\n</warm_patch>"));
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let warm_block = format!("<warm_patch kind=\"skills\">\n{skills}\n</warm_patch>");
+        if let Some(last_user) = initial_messages
+            .iter_mut()
+            .rev()
+            .find(|m| m.role == fdbase_agent_zeroclaw::AgentRole::User)
+        {
+            last_user.content = format!("{warm_block}\n\n{}", last_user.content);
+        } else {
+            initial_messages.push(AgentMessage::user(warm_block));
+        }
+    }
     let run_config = AgentRunConfig {
         session_id: Some(format!("bot-thread:{}:{}", ctx.thread_id, ctx.bot.id)),
         system_prompt: None,
-        skills_prompt,
-        warm_patch,
+        skills_prompt: None,
+        warm_patch: None,
         initial_messages,
         max_steps: BOT_ZEROCLAW_MAX_STEPS,
         parallel_tool_calls: true,

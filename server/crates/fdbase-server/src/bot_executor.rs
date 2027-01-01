@@ -16,6 +16,7 @@ use fdbase_mod_bots::{
 };
 use fdbase_mod_kb::KbService;
 use fdbase_mod_tables::TablesService;
+use fdbase_proto::dto::approvals::TrustCeiling;
 use fdbase_proto::dto::bots::{BotMessageAttachmentDto, BotPluginBindingDto};
 use fdbase_proto::dto::events::SystemEvent;
 use fdbase_proto::dto::memory::{MemoryRecallHit, MemoryRecallRequest};
@@ -28,7 +29,7 @@ use uuid::Uuid;
 
 use crate::bot_tools::{
     BotToolServices, BotToolTraceEntry, TOOL_NODE_RUN_TASK, build_bot_tool_descriptors_for_bot,
-    execute_bot_tool, running_summary_for_tool,
+    execute_bot_tool_with_ceiling, running_summary_for_tool,
 };
 use crate::bot_tools_node::apply_local_harness_defaults_with_compat;
 use crate::chat_bridge::format_space_skills_prompt;
@@ -49,10 +50,11 @@ pub use crate::bot_executor_harness::{
     format_reply_with_tool_trace, is_explicit_local_cli_engine, resolve_local_harness_routing,
 };
 use crate::bot_executor_harness::{
-    attach_message_attachments_to_user_prompt_xml, build_bot_system_prompt_xml,
-    build_react_initial_messages, build_recalled_memory_user_prefix_xml,
-    build_zeroclaw_initial_messages, execute_direct_local_node_turn,
-    publish_local_harness_unavailable,
+    attach_message_attachments_to_user_prompt_xml, bot_permits_memory_recall_check,
+    build_bot_system_prompt_xml, build_react_initial_messages,
+    build_recalled_memory_user_prefix_xml, build_zeroclaw_initial_messages,
+    execute_direct_local_node_turn, publish_local_harness_unavailable,
+    resolve_effective_bot_turn_ceiling,
 };
 
 #[derive(Debug, Clone)]
@@ -129,32 +131,9 @@ impl GatewayBotReplyExecutor {
         }
     }
 
-    /// Returns `true` when the bot's authorized plugin bindings permit read-only memory recall.
-    ///
-    /// Bots with no explicit plugin allowlist inherit default Space-scoped read-only recall
-    /// (still gated by Space RBAC). Bots with explicit plugin bindings must include a memory
-    /// plugin or a read/memory capability.
     #[must_use]
     pub fn bot_permits_memory_recall(allowed_plugins: &[BotPluginBindingDto]) -> bool {
-        if allowed_plugins.is_empty() {
-            return true;
-        }
-        allowed_plugins.iter().any(|binding| {
-            if !binding.enabled {
-                return false;
-            }
-            let plugin_lower = binding.plugin_id.trim().to_ascii_lowercase();
-            let plugin_is_memory = plugin_lower == "memory"
-                || plugin_lower == "core.memory"
-                || plugin_lower.contains("memory");
-            let capability_permits_read = binding.allowed_capabilities.iter().any(|cap| {
-                matches!(
-                    cap.trim().to_ascii_lowercase().as_str(),
-                    "memory" | "memory.read" | "memory:read" | "memory_recall" | "read" | "*"
-                )
-            });
-            plugin_is_memory || capability_permits_read
-        })
+        bot_permits_memory_recall_check(allowed_plugins)
     }
 
     /// Builds a session-frozen XML `<system>` prompt for a named bot (ADR-0006).
@@ -433,6 +412,7 @@ impl GatewayBotReplyExecutor {
         model_override: Option<&str>,
         cancel: CancellationToken,
         mut messages: Vec<GatewayChatMessage>,
+        trust_ceiling: Option<TrustCeiling>,
     ) -> Option<String> {
         let tool_descriptors = build_bot_tool_descriptors_for_bot(
             &ctx.allowed_plugins,
@@ -532,7 +512,7 @@ impl GatewayBotReplyExecutor {
                     approval_id: None,
                 });
 
-                let outcome = execute_bot_tool(
+                let outcome = execute_bot_tool_with_ceiling(
                     core,
                     tool_services,
                     principal,
@@ -542,6 +522,7 @@ impl GatewayBotReplyExecutor {
                     &ctx.allowed_plugins,
                     &tc.name,
                     &effective_args,
+                    trust_ceiling,
                 )
                 .await;
 
@@ -626,6 +607,13 @@ impl BotReplyExecutor for GatewayBotReplyExecutor {
             let actor_user_id = ctx.acting_user_id.unwrap_or(ctx.bot.created_by);
             let principal = Self::resolve_service_principal(&core, ctx.org_id, actor_user_id).await;
             let cloud_provider_id = Self::resolve_enabled_provider(&core, &principal).await;
+            let effective_trust_ceiling = resolve_effective_bot_turn_ceiling(
+                &core,
+                &principal,
+                ctx.space_id,
+                ctx.trust_ceiling,
+            )
+            .await;
 
             // ADR-0006: Freeze the `<system>` prompt nonce per `(org_id, space_id, thread_id, bot.id)`
             // and keep dynamic recalled memories + message attachments out of `<system>` (attached to
@@ -646,12 +634,13 @@ impl BotReplyExecutor for GatewayBotReplyExecutor {
                 &nonce,
             );
 
-            if let LocalHarnessRoutingStatus::LocalReady {
-                harness,
-                node_slug: Some(slug),
-                workspace_dir,
-                fallback_to_cloud,
-            } = &routing_status
+            if effective_trust_ceiling.allows_direct_write()
+                && let LocalHarnessRoutingStatus::LocalReady {
+                    harness,
+                    node_slug: Some(slug),
+                    workspace_dir,
+                    fallback_to_cloud,
+                } = &routing_status
                 && (is_explicit_local_cli_engine(&ctx.bot.harness_engine)
                     || cloud_provider_id.is_none())
                 && let Some(compat_ref) = compat.as_deref()
@@ -756,6 +745,7 @@ impl BotReplyExecutor for GatewayBotReplyExecutor {
                             cancel.clone(),
                             initial_messages,
                             skills_prompt,
+                            Some(effective_trust_ceiling),
                         )
                         .await
                     } else {
@@ -778,6 +768,7 @@ impl BotReplyExecutor for GatewayBotReplyExecutor {
                             effective_model.as_deref(),
                             cancel.clone(),
                             messages,
+                            Some(effective_trust_ceiling),
                         )
                         .await
                     } else {
@@ -977,6 +968,7 @@ mod tests {
             model_override: None,
             attachments: Vec::new(),
             cancel_token: CancellationToken::new(),
+            trust_ceiling: None,
         };
         let turn2 = BotReplyContext {
             org_id,
@@ -992,6 +984,7 @@ mod tests {
             model_override: None,
             attachments: Vec::new(),
             cancel_token: CancellationToken::new(),
+            trust_ceiling: None,
         };
 
         let salt = [0x5Au8; 32];
@@ -1243,6 +1236,7 @@ mod tests {
             model_override: None,
             attachments: Vec::new(),
             cancel_token: CancellationToken::new(),
+            trust_ceiling: None,
         };
 
         let nonce = PromptNonce::from_fixed("0123456789abcdef0123456789abcdef");
@@ -1334,5 +1328,109 @@ mod tests {
                 "expected '{cloud}' to stay on cloud execution when provider is configured"
             );
         }
+    }
+
+    #[test]
+    fn bot_system_prefix_freezes_against_dynamic_timestamps_nodes_tasks_and_trust_ceiling_strips_allow_always()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::bot_tools::{
+            WritePolicyDecision, apply_trust_ceiling_to_write_policy,
+            stamp_trust_ceiling_on_approval_payload,
+        };
+
+        let org_id = OrgId::new();
+        let space_id = SpaceId::new();
+        let thread_id = Uuid::new_v4();
+        let bot_id = Uuid::new_v4();
+        let now = Utc::now();
+        let bot = BotSummary {
+            id: bot_id,
+            org_id,
+            space_id,
+            slug: "ops".to_string(),
+            name: "Ops Bot".to_string(),
+            description: String::new(),
+            avatar_emoji: None,
+            system_prompt: "Maintain production stability.".to_string(),
+            harness_engine: "zeroclaw".to_string(),
+            local_harness_binding: None,
+            model: Some("claude-sonnet-4-5".to_string()),
+            enabled: true,
+            created_by: UserId::new(),
+            created_at: now,
+            updated_at: now,
+        };
+
+        let salt = [0x99u8; 32];
+        let conv_key = format!("bot:{org_id}:{space_id}:{thread_id}:{bot_id}");
+        let nonce_t1 = PromptNonce::for_conversation(&conv_key, 0, &salt);
+        let nonce_t2 = PromptNonce::for_conversation(&conv_key, 0, &salt);
+
+        let ctx_t1 = BotReplyContext {
+            org_id,
+            space_id,
+            thread_id,
+            bot: bot.clone(),
+            user_prompt: "Turn 1: check status at 10:00".to_string(),
+            recent_history: Vec::new(),
+            allowed_plugins: Vec::new(),
+            reasoning_effort: None,
+            sop_graph_json: None,
+            acting_user_id: None,
+            model_override: Some("gpt-4o".to_string()),
+            attachments: Vec::new(),
+            cancel_token: CancellationToken::new(),
+            trust_ceiling: Some(TrustCeiling::Ask),
+        };
+        let ctx_t2 = BotReplyContext {
+            org_id,
+            space_id,
+            thread_id,
+            bot,
+            user_prompt: "Turn 2: node mac-studio came online at 10:05".to_string(),
+            recent_history: Vec::new(),
+            allowed_plugins: Vec::new(),
+            reasoning_effort: Some("high".to_string()),
+            sop_graph_json: None,
+            acting_user_id: None,
+            model_override: Some("claude-sonnet-4-5".to_string()),
+            attachments: vec![BotMessageAttachmentDto {
+                name: "trace.log".to_string(),
+                mime_type: "text/plain".to_string(),
+                size_bytes: 128,
+                excerpt: Some("line 42".to_string()),
+                blob_id: None,
+            }],
+            cancel_token: CancellationToken::new(),
+            trust_ceiling: Some(TrustCeiling::Allow),
+        };
+
+        let sys_t1 = GatewayBotReplyExecutor::build_bot_system_prompt(&ctx_t1, nonce_t1);
+        let sys_t2 = GatewayBotReplyExecutor::build_bot_system_prompt(&ctx_t2, nonce_t2);
+        assert_eq!(sys_t1.as_bytes(), sys_t2.as_bytes());
+        fdbase_mod_chat::audit_frozen_system_prefix(&sys_t1)?;
+
+        // TrustCeiling held turn (Ask) caps DirectWrite -> RequireHitl and stamps allow_always_stripped=true.
+        let (effective_policy, stripped) = apply_trust_ceiling_to_write_policy(
+            WritePolicyDecision::DirectWrite,
+            Some(TrustCeiling::Ask),
+        );
+        assert_eq!(effective_policy, WritePolicyDecision::RequireHitl);
+        assert!(stripped);
+
+        let mut approval_payload = serde_json::json!({ "tool_name": "tables_create_row" });
+        stamp_trust_ceiling_on_approval_payload(&mut approval_payload, Some(TrustCeiling::Ask));
+        assert_eq!(approval_payload["allow_always_stripped"], true);
+        assert_eq!(approval_payload["held_ceiling"], "ask");
+        assert_eq!(approval_payload["trust_ceiling_held"], true);
+
+        // Read/Deny ceiling blocks write completely.
+        let (ro_policy, ro_stripped) = apply_trust_ceiling_to_write_policy(
+            WritePolicyDecision::DirectWrite,
+            Some(TrustCeiling::Read),
+        );
+        assert_eq!(ro_policy, WritePolicyDecision::Denied);
+        assert!(ro_stripped);
+        Ok(())
     }
 }

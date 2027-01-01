@@ -9,11 +9,42 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fdbase_ext::ToolScopeCeiling;
-use fdbase_proto::dto::approvals::{ApprovalSummary, LOCAL_TOOL_TIMEOUT_SECS};
+use fdbase_proto::dto::approvals::{ApprovalSummary, LOCAL_TOOL_TIMEOUT_SECS, TrustCeiling};
 use fdbase_proto::dto::events::{AttentionDot, SystemEvent};
 use fdbase_proto::{Principal, ToolExecutionOutput};
 use serde_json::Value;
 use uuid::Uuid;
+
+/// Extracts an optional held [`TrustCeiling`] recorded on a HITL approval payload.
+#[must_use]
+pub fn extract_approval_held_ceiling(payload_json: &Value) -> Option<TrustCeiling> {
+    payload_json
+        .get("held_ceiling")
+        .or_else(|| payload_json.get("trust_ceiling"))
+        .and_then(Value::as_str)
+        .and_then(|raw| raw.parse::<TrustCeiling>().ok())
+}
+
+/// Returns `true` when the approval card was created under a held [`TrustCeiling`] and MUST
+/// strip `allow_always` from approval UX (`allow_always_stripped: true`, ADR-0008 §4.3).
+#[must_use]
+pub fn approval_strips_allow_always(payload_json: &Value) -> bool {
+    if payload_json
+        .get("allow_always_stripped")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return true;
+    }
+    if payload_json
+        .get("trust_ceiling_held")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return true;
+    }
+    extract_approval_held_ceiling(payload_json).is_some_and(TrustCeiling::strips_allow_always)
+}
 
 use crate::bot_tools::{
     format_bot_approval_rejection_notice, format_bot_node_task_approval_result,
@@ -231,6 +262,8 @@ pub(super) async fn spawn_bot_node_run_task_approval(
         };
 
         let approval_id_str = bg_approval.id.to_string();
+        let allow_always_stripped = approval_strips_allow_always(&bg_approval.payload_json);
+        let held_ceiling = extract_approval_held_ceiling(&bg_approval.payload_json);
         if let Err(err) = bg_services
             .core
             .audit
@@ -244,6 +277,8 @@ pub(super) async fn spawn_bot_node_run_task_approval(
                 serde_json::json!({
                     "approval_id": bg_approval.id,
                     "tool_name": tool_name,
+                    "allow_always_stripped": allow_always_stripped,
+                    "held_ceiling": held_ceiling.map(TrustCeiling::as_str),
                     "output": output,
                 }),
                 None,
@@ -400,4 +435,31 @@ pub(super) async fn append_bot_rejection_callback(
         summary: format!("审批已拒绝：{}", approval.title),
         attention_dot: AttentionDot::Unread,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn approval_strips_allow_always_respects_flag_and_held_ceiling() {
+        assert!(approval_strips_allow_always(&json!({
+            "allow_always_stripped": true
+        })));
+        assert!(approval_strips_allow_always(&json!({
+            "held_ceiling": "ask"
+        })));
+        assert!(approval_strips_allow_always(&json!({
+            "trust_ceiling": "read"
+        })));
+        assert!(!approval_strips_allow_always(&json!({
+            "held_ceiling": "auto"
+        })));
+        assert!(!approval_strips_allow_always(&json!({})));
+        assert_eq!(
+            extract_approval_held_ceiling(&json!({ "held_ceiling": "ask" })),
+            Some(TrustCeiling::Ask)
+        );
+    }
 }

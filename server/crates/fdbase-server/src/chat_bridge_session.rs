@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use fdbase_core::gateway::{GatewayChatMessage, ToolCallRequest};
 use fdbase_core::prompt::{PromptBuilder, PromptNonce, PromptTag, XmlElement};
-use fdbase_mod_chat::{ATTACHMENTS_CONTEXT_HEADER, LlmTurnMessage, WORKSPACE_REFS_CONTEXT_HEADER};
+use fdbase_mod_chat::{
+    ATTACHMENTS_CONTEXT_HEADER, HANDOFF_RECAP_HEADER, LlmTurnMessage, WORKSPACE_REFS_CONTEXT_HEADER,
+};
 use fdbase_platform::memory::opening::{WarmPatchItem, render_warm_patch};
 use fdbase_proto::{AppError, ConversationId, MessageRole, SpaceId};
 use rand::RngCore;
@@ -422,6 +424,12 @@ pub fn assemble_gateway_turn_messages(
                         XmlElement::untrusted_fenced(PromptTag::Document, nonce, &msg.content)
                             .attr("uri", &format!("fdb://{space_id}/workspace-refs"))
                             .attr("title", "Referenced Workspace Resources"),
+                    );
+                } else if msg.content.starts_with(HANDOFF_RECAP_HEADER) {
+                    transient_elements.push(
+                        XmlElement::untrusted_fenced(PromptTag::Document, nonce, &msg.content)
+                            .attr("uri", &format!("fdb://{space_id}/executor-handoff"))
+                            .attr("title", "Executor Handoff Recap"),
                     );
                 } else {
                     trailing_messages.push(GatewayChatMessage::text("system", msg.content));

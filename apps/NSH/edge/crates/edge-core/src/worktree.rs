@@ -22,6 +22,10 @@ use crate::error::{EdgeError, EdgeResult};
 use crate::task_executor::{
     assert_not_sensitive_path, is_sensitive_path_segment, validate_path_in_allowed_roots,
 };
+use crate::worktree_fill::ensure_info_exclude_entries;
+pub use crate::worktree_fill::{
+    WorktreeFillReport, fill_worktree_environment, link_shared_folders,
+};
 
 /// Filename inside a repository listing extra relative paths copied into new worktrees (`ZC-24`).
 pub const WORKTREE_INCLUDE_FILENAME: &str = ".worktreeinclude";
@@ -424,7 +428,7 @@ pub fn is_sensitive_credential_path(rel_path: &str) -> bool {
     false
 }
 
-fn validate_safe_relative_path(raw: &str) -> Option<PathBuf> {
+pub(crate) fn validate_safe_relative_path(raw: &str) -> Option<PathBuf> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.contains('\0')
@@ -539,6 +543,16 @@ fn copy_cap_file_checked(
     if let Some(parent) = rel.parent()
         && !parent.as_os_str().is_empty()
     {
+        let mut dst_cursor = PathBuf::new();
+        for comp in parent.components() {
+            dst_cursor.push(comp);
+            if let Ok(m) = dst_dir.symlink_metadata(&dst_cursor)
+                && m.file_type().is_symlink()
+            {
+                report.skipped_symlinks.push(rel_str);
+                return Ok(());
+            }
+        }
         dst_dir.create_dir_all(parent)?;
     }
     if let Ok(dst_meta) = dst_dir.symlink_metadata(rel)
@@ -1161,7 +1175,7 @@ async fn run_git(cwd: &Path, args: &[&str], timeout: Duration) -> EdgeResult<Git
     })
 }
 
-async fn run_git_checked(cwd: &Path, args: &[&str]) -> EdgeResult<Vec<u8>> {
+pub(crate) async fn run_git_checked(cwd: &Path, args: &[&str]) -> EdgeResult<Vec<u8>> {
     let out = run_git(cwd, args, DEFAULT_GIT_TIMEOUT).await?;
     if !out.success {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -1199,145 +1213,8 @@ async fn resolve_validated_repo_root(
     validate_path_in_allowed_roots(&toplevel_str, allowed_roots, true)
 }
 
-async fn ensure_info_exclude_entries(repo_root: &Path, entries: &[String]) -> EdgeResult<()> {
-    if entries.is_empty() {
-        return Ok(());
-    }
-    let git_common_bytes = run_git_checked(repo_root, &["rev-parse", "--git-common-dir"]).await?;
-    let git_common_raw = String::from_utf8_lossy(&git_common_bytes)
-        .trim()
-        .to_string();
-    let git_common_dir = {
-        let candidate = PathBuf::from(&git_common_raw);
-        if candidate.is_absolute() {
-            candidate
-        } else {
-            repo_root.join(candidate)
-        }
-    };
-
-    let info_dir = git_common_dir.join("info");
-    tokio::fs::create_dir_all(&info_dir).await?;
-    let exclude_path = info_dir.join("exclude");
-
-    let existing = match tokio::fs::read_to_string(&exclude_path).await {
-        Ok(content) => content,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(EdgeError::Io(err)),
-    };
-
-    let mut updated = existing.clone();
-    let mut changed = false;
-    for entry in entries {
-        let trimmed_entry = entry.trim().trim_start_matches("./").trim_end_matches('/');
-        if trimmed_entry.is_empty() {
-            continue;
-        }
-        let variants = [
-            trimmed_entry.to_string(),
-            format!("{trimmed_entry}/"),
-            format!("/{trimmed_entry}"),
-            format!("/{trimmed_entry}/"),
-        ];
-        let already = updated
-            .lines()
-            .any(|line| variants.iter().any(|v| line.trim() == v));
-        if !already {
-            if !updated.is_empty() && !updated.ends_with('\n') {
-                updated.push('\n');
-            }
-            updated.push_str(trimmed_entry);
-            updated.push('\n');
-            changed = true;
-        }
-    }
-
-    if changed {
-        tokio::fs::write(&exclude_path, updated).await?;
-    }
-
-    Ok(())
-}
-
 async fn ensure_worktrees_excluded(repo_root: &Path) -> EdgeResult<()> {
     ensure_info_exclude_entries(repo_root, &[format!("{WORKTREES_DIR_NAME}/")]).await
-}
-
-/// Symlinks `shared_folders` from `repo_root` into `worktree_path` and registers each path in
-/// `.git/info/exclude` so `git add -A` inside the worktree never stages the shared symlinks.
-pub async fn link_shared_folders(
-    repo_root: &Path,
-    worktree_path: &Path,
-    shared_folders: &[String],
-) -> EdgeResult<Vec<String>> {
-    let canonical_repo = tokio::fs::canonicalize(repo_root).await?;
-    let canonical_wt = tokio::fs::canonicalize(worktree_path).await?;
-    let mut linked = Vec::new();
-    let mut exclude_entries = Vec::new();
-
-    for raw in shared_folders {
-        let Some(rel) = validate_safe_relative_path(raw) else {
-            return Err(EdgeError::InvalidConfig(format!(
-                "invalid shared folder relative path: '{raw}'"
-            )));
-        };
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
-        if rel_str == ".git"
-            || rel_str.starts_with(".git/")
-            || rel_str == WORKTREES_DIR_NAME
-            || rel_str.starts_with(&format!("{WORKTREES_DIR_NAME}/"))
-        {
-            return Err(EdgeError::InvalidConfig(format!(
-                "forbidden shared folder path: '{rel_str}'"
-            )));
-        }
-
-        let src = canonical_repo.join(&rel);
-        let src_meta = match tokio::fs::symlink_metadata(&src).await {
-            Ok(m) => m,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(EdgeError::Io(err)),
-        };
-        if src_meta.file_type().is_symlink() || !src_meta.is_dir() {
-            continue;
-        }
-        let canonical_src = tokio::fs::canonicalize(&src).await?;
-        if !canonical_src.starts_with(&canonical_repo) {
-            return Err(EdgeError::Sandbox {
-                code: "SHARED_FOLDER_ESCAPE",
-                message: format!(
-                    "shared folder '{}' resolves outside repo root",
-                    rel.display()
-                ),
-            });
-        }
-
-        let dst = canonical_wt.join(&rel);
-        if let Some(parent) = dst.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        if tokio::fs::symlink_metadata(&dst).await.is_ok() {
-            continue;
-        }
-
-        #[cfg(unix)]
-        {
-            tokio::fs::symlink(&canonical_src, &dst).await?;
-        }
-        #[cfg(windows)]
-        {
-            std::os::windows::fs::symlink_dir(&canonical_src, &dst)?;
-        }
-
-        linked.push(rel_str.clone());
-        exclude_entries.push(format!("/{rel_str}"));
-    }
-
-    if !exclude_entries.is_empty() {
-        ensure_info_exclude_entries(&canonical_repo, &exclude_entries).await?;
-    }
-
-    Ok(linked)
 }
 
 /// Unlinks shared-folder symlinks inside `worktree_path` prior to `.trash/` rename/removal so

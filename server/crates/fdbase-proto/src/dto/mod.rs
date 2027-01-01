@@ -1,5 +1,6 @@
 //! API Data Transfer Objects (DTOs) organized by functional domain.
 
+pub mod agent;
 pub mod approvals;
 pub mod audit;
 pub mod auth;

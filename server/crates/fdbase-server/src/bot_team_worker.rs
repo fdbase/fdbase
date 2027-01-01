@@ -14,6 +14,7 @@ use fdbase_mod_bots::domain::{
     TEAM_TASK_STATUS_FAILED,
 };
 use fdbase_mod_bots::{BotReplyContext, BotTeamTaskDto};
+use fdbase_proto::dto::approvals::{TrustCeiling, TrustCeilingEvaluation};
 use fdbase_proto::dto::events::{AttentionDot, SystemEvent};
 use fdbase_proto::dto::plugins::CORE_PLUGIN_BOTS;
 use tokio::task::JoinHandle;
@@ -73,6 +74,34 @@ impl BotTeamWorkerConfig {
             task_timeout: Duration::from_secs(DEFAULT_BOT_REPLY_TIMEOUT_SECS),
         }
     }
+}
+
+/// Resolves the cross-trust-domain [`TrustCeiling`] propagated into a background team task turn.
+///
+/// External triggers, webhooks, or delegated team tasks are capped at `Ask` (or stricter if
+/// `payload.trust_ceiling` / `payload.held_ceiling` / `payload.trigger_source` specifies `read`
+/// or `deny`) so a delegated task can never escalate privileges on a higher-mode target bot.
+#[must_use]
+pub fn resolve_team_task_trust_ceiling(task: &BotTeamTaskDto) -> TrustCeiling {
+    let explicit = task
+        .payload
+        .get("trust_ceiling")
+        .or_else(|| task.payload.get("held_ceiling"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(|raw| raw.parse::<TrustCeiling>().ok());
+    let from_source = task
+        .payload
+        .get("trigger_source")
+        .and_then(serde_json::Value::as_str)
+        .map(TrustCeiling::from_trigger_source);
+    let base = TrustCeiling::from_trigger_source("team_task");
+    let combined = match (explicit, from_source) {
+        (Some(a), Some(b)) => a.min_ceiling(b).min_ceiling(base),
+        (Some(a), None) => a.min_ceiling(base),
+        (None, Some(b)) => b.min_ceiling(base),
+        (None, None) => base,
+    };
+    TrustCeilingEvaluation::evaluate(combined, TrustCeiling::Allow, explicit).effective_ceiling
 }
 
 /// Builds a bounded, structured prompt for executing a delegated `bot_team_tasks` item.
@@ -226,6 +255,7 @@ async fn execute_claimed_team_task(
         model_override: None,
         attachments: Vec::new(),
         cancel_token,
+        trust_ceiling: Some(resolve_team_task_trust_ceiling(&task)),
     };
 
     let executor = services.bots.executor();
@@ -429,5 +459,46 @@ mod tests {
         let bounded = format_team_task_thread_message(&task.title, false, &huge);
         assert!(bounded.chars().count() <= MAX_MESSAGE_CHARS);
         assert!(bounded.contains("已截断"));
+    }
+
+    #[test]
+    fn team_task_trust_ceiling_caps_delegated_and_external_tasks_at_ask_or_stricter() {
+        let now = Utc::now();
+        let make_task = |payload: serde_json::Value| BotTeamTaskDto {
+            id: Uuid::new_v4(),
+            org_id: OrgId::new(),
+            space_id: SpaceId::new(),
+            thread_id: None,
+            from_bot_id: Some(Uuid::new_v4()),
+            to_bot_id: Uuid::new_v4(),
+            title: "Delegated task".to_string(),
+            payload,
+            status: "pending".to_string(),
+            result_text: None,
+            created_by: UserId::new(),
+            created_at: now,
+            updated_at: now,
+        };
+
+        assert_eq!(
+            resolve_team_task_trust_ceiling(&make_task(json!({}))),
+            TrustCeiling::Ask
+        );
+        assert_eq!(
+            resolve_team_task_trust_ceiling(&make_task(json!({ "trust_ceiling": "allow" }))),
+            TrustCeiling::Ask
+        );
+        assert_eq!(
+            resolve_team_task_trust_ceiling(&make_task(json!({ "trust_ceiling": "read" }))),
+            TrustCeiling::Read
+        );
+        assert_eq!(
+            resolve_team_task_trust_ceiling(&make_task(json!({ "trigger_source": "untrusted" }))),
+            TrustCeiling::Read
+        );
+        assert_eq!(
+            resolve_team_task_trust_ceiling(&make_task(json!({ "held_ceiling": "deny" }))),
+            TrustCeiling::Deny
+        );
     }
 }

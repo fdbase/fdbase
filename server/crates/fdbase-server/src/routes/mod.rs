@@ -1,5 +1,6 @@
 //! HTTP and SSE route handler modules for `fdbase-server`.
 
+pub mod agent_hub;
 pub mod approvals;
 pub mod audit;
 pub mod auth;

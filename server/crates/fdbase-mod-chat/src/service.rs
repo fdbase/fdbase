@@ -45,6 +45,8 @@ pub mod plan_work;
 pub mod plan_work_repo;
 #[path = "plan_work_service.rs"]
 mod plan_work_service;
+#[path = "service_agent.rs"]
+mod service_agent;
 #[path = "service_finalize.rs"]
 mod service_finalize;
 #[path = "service_p02.rs"]
@@ -68,6 +70,7 @@ pub use plan_work::{
     summarize_work_capsule, topo_sort_proposed_tasks, validate_plan_content,
     validate_proposed_tasks,
 };
+pub use service_agent::WorkerSettlementReport;
 
 /// Fallback context window (tokens) used when the active model's window cannot be inferred.
 pub const DEFAULT_FALLBACK_CONTEXT_WINDOW_TOKENS: usize = 64_000;

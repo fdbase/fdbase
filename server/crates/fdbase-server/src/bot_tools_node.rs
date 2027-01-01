@@ -1,7 +1,7 @@
 //! Local compute-node (`node_run_task`) tool descriptor, default injection, and HITL execution.
 
 use fdbase_core::CoreServices;
-use fdbase_proto::dto::approvals::CreateApprovalRequest;
+use fdbase_proto::dto::approvals::{CreateApprovalRequest, TrustCeiling};
 use fdbase_proto::dto::bots::{BotPluginBindingDto, BotSummary, LocalHarnessBinding};
 use fdbase_proto::{
     AppError, ApprovalRiskLevel, OrgId, Principal, SpaceId, SpaceRole, ToolDescriptor,
@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::bot_tools::{
-    BotToolOutcome, TOOL_NODE_RUN_TASK, build_bot_tool_descriptors, truncate_chars,
+    BotToolOutcome, TOOL_NODE_RUN_TASK, build_bot_tool_descriptors,
+    stamp_trust_ceiling_on_approval_payload, truncate_chars,
 };
 use crate::compat_state::{
     CompatRuntimeState, MAX_NODE_DISPATCH_TIMEOUT_SECS, validate_compute_node_slug,
@@ -153,8 +154,9 @@ pub async fn apply_local_harness_defaults_with_compat(
     enriched
 }
 
-/// Strictly enforces Space RBAC (`role != Viewer`) + unconditional L1 HITL approval creation
-/// for `node_run_task` invocations from bots (cloud `fdbased` never runs host shell commands).
+/// Strictly enforces Space RBAC (`role != Viewer`), cross-trust-domain `TrustCeiling`,
+/// and unconditional L1 HITL approval creation for `node_run_task` invocations from bots
+/// (cloud `fdbased` never runs host shell commands).
 pub(crate) async fn exec_node_run_task_hitl(
     core: &CoreServices,
     principal: &Principal,
@@ -162,12 +164,25 @@ pub(crate) async fn exec_node_run_task_hitl(
     thread_id: Uuid,
     bot: &BotSummary,
     args: &Value,
+    trust_ceiling: Option<TrustCeiling>,
 ) -> Result<BotToolOutcome, AppError> {
-    exec_node_run_task_hitl_with_compat(core, principal, space_id, thread_id, bot, args, None).await
+    exec_node_run_task_hitl_with_compat(
+        core,
+        principal,
+        space_id,
+        thread_id,
+        bot,
+        args,
+        None,
+        trust_ceiling,
+    )
+    .await
 }
 
 /// Variant of [`exec_node_run_task_hitl`] that also auto-matches an online compute node via
 /// [`CompatRuntimeState`] when `node_slug` and `binding.compute_node_id` are omitted.
+#[allow(clippy::too_many_arguments)]
+// reason: carries core services, principal, space/thread/bot identity, args, compat, and trust ceiling
 pub(crate) async fn exec_node_run_task_hitl_with_compat(
     core: &CoreServices,
     principal: &Principal,
@@ -176,7 +191,16 @@ pub(crate) async fn exec_node_run_task_hitl_with_compat(
     bot: &BotSummary,
     args: &Value,
     compat: Option<&CompatRuntimeState>,
+    trust_ceiling: Option<TrustCeiling>,
 ) -> Result<BotToolOutcome, AppError> {
+    if let Some(c) = trust_ceiling
+        && !c.allows_write_requests()
+    {
+        return Err(AppError::Forbidden(format!(
+            "trust ceiling '{}' blocks local compute-node execution",
+            c.as_str()
+        )));
+    }
     let Some(binding) = bot.local_harness_binding.as_ref() else {
         return Err(AppError::Forbidden(
             "bot has no local_harness_binding configured for node_run_task".into(),
@@ -223,6 +247,19 @@ pub(crate) async fn exec_node_run_task_hitl_with_compat(
         .filter(|s| !s.is_empty())
         .unwrap_or(binding.harness.as_str());
 
+    let mut payload = json!({
+        "tool_name": TOOL_NODE_RUN_TASK,
+        "arguments": enriched,
+        "bot_id": bot.id,
+        "bot_slug": bot.slug,
+        "thread_id": thread_id,
+        "space_id": space_id,
+        "compute_node_id": node_slug,
+        "harness": harness,
+    });
+    stamp_trust_ceiling_on_approval_payload(&mut payload, trust_ceiling);
+    let allow_always_stripped = trust_ceiling.is_some_and(TrustCeiling::strips_allow_always);
+
     let approval = core
         .approvals
         .create_approval(
@@ -244,16 +281,7 @@ pub(crate) async fn exec_node_run_task_hitl_with_compat(
                     node_slug,
                     truncate_chars(task_prompt, 80)
                 ),
-                payload_json: Some(json!({
-                    "tool_name": TOOL_NODE_RUN_TASK,
-                    "arguments": enriched,
-                    "bot_id": bot.id,
-                    "bot_slug": bot.slug,
-                    "thread_id": thread_id,
-                    "space_id": space_id,
-                    "compute_node_id": node_slug,
-                    "harness": harness,
-                })),
+                payload_json: Some(payload),
                 risk_level: Some(ApprovalRiskLevel::High),
                 expires_at: None,
             },
@@ -274,6 +302,7 @@ pub(crate) async fn exec_node_run_task_hitl_with_compat(
             "approval_id": approval_uuid,
             "node_slug": node_slug,
             "harness": harness,
+            "allow_always_stripped": allow_always_stripped,
             "message": "本地算力节点任务已提交 L1 人工审批，等待用户确认后执行",
         }),
     })

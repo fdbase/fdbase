@@ -883,6 +883,13 @@ fn sse_wire_shape_matches_golden_contract() -> Result<(), Box<dyn std::error::Er
         pending_approval_title: Some("Create Runbook".to_string()),
         created_at: now,
         updated_at: now,
+        conversation_kind: Default::default(),
+        parent_conversation_id: None,
+        worker_status: None,
+        batch_id: None,
+        bot_id: None,
+        active_executor: None,
+        attention_dot: None,
     };
 
     let variants: [(&str, SequencedEvent); 8] = [
