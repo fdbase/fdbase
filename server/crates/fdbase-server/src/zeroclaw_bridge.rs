@@ -166,6 +166,88 @@ pub fn verify_server_tool_descriptors_safe(descriptors: &[ToolDescriptor]) -> Re
     Ok(())
 }
 
+/// Renders space-scoped attachments and `@` workspace resource references (`fdb://page/...`,
+/// `fdb://table/...`, `fdb://file/...`) into a nonce-fenced `<context_data>` block via
+/// [`fdbase_core::prompt::XmlElement`], strictly enforcing that every workspace ref belongs to
+/// `expected_space_id`.
+pub fn build_fenced_rich_context_block(
+    nonce: &fdbase_core::prompt::PromptNonce,
+    expected_space_id: fdbase_proto::SpaceId,
+    attachments: &[fdbase_mod_chat::ChatAttachment],
+    workspace_refs: &[fdbase_mod_chat::WorkspaceRefContext],
+) -> Result<Option<String>, AppError> {
+    for wref in workspace_refs {
+        if wref.space_id != expected_space_id {
+            return Err(AppError::Forbidden(format!(
+                "workspace resource '{}' is outside active space '{}'",
+                wref.uri, expected_space_id
+            )));
+        }
+    }
+
+    let mut elements = Vec::new();
+    if !workspace_refs.is_empty() {
+        let body = fdbase_mod_chat::build_workspace_refs_system_context(workspace_refs);
+        elements.push(
+            fdbase_core::prompt::XmlElement::untrusted_fenced(
+                fdbase_core::prompt::PromptTag::Document,
+                nonce,
+                &body,
+            )
+            .attr("uri", &format!("fdb://{expected_space_id}/workspace_refs"))
+            .attr("title", "Referenced Workspace Resources"),
+        );
+    }
+    if !attachments.is_empty() {
+        let body = fdbase_mod_chat::build_attachments_system_context(attachments);
+        elements.push(
+            fdbase_core::prompt::XmlElement::untrusted_fenced(
+                fdbase_core::prompt::PromptTag::Document,
+                nonce,
+                &body,
+            )
+            .attr("uri", &format!("fdb://{expected_space_id}/attachments"))
+            .attr("title", "User Message Attachments"),
+        );
+    }
+
+    if elements.is_empty() {
+        return Ok(None);
+    }
+
+    Ok(Some(
+        fdbase_core::prompt::XmlElement::new(fdbase_core::prompt::PromptTag::ContextData)
+            .children(elements)
+            .render(),
+    ))
+}
+
+/// Inserts a nonce-fenced `<context_data>` user message carrying attachments and `@` workspace
+/// refs right before the latest user message without mutating the frozen `<system>` prefix.
+pub fn inject_rich_context_into_agent_messages(
+    nonce: &fdbase_core::prompt::PromptNonce,
+    expected_space_id: fdbase_proto::SpaceId,
+    attachments: &[fdbase_mod_chat::ChatAttachment],
+    workspace_refs: &[fdbase_mod_chat::WorkspaceRefContext],
+    messages: &mut Vec<AgentMessage>,
+) -> Result<(), AppError> {
+    let Some(block) =
+        build_fenced_rich_context_block(nonce, expected_space_id, attachments, workspace_refs)?
+    else {
+        return Ok(());
+    };
+    let ctx_msg = AgentMessage::user(block);
+    if let Some(last_user_idx) = messages
+        .iter()
+        .rposition(|m| m.role == fdbase_agent_zeroclaw::AgentRole::User)
+    {
+        messages.insert(last_user_idx, ctx_msg);
+    } else {
+        messages.push(ctx_msg);
+    }
+    Ok(())
+}
+
 /// Structured outcome returned by [`run_sop_graph_with_engine`].
 #[derive(Debug, Clone)]
 pub struct SopExecutionOutcome {

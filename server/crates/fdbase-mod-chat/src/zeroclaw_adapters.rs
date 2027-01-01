@@ -21,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::bridge::{ChatLlmBridge, ChatToolBridge, LlmToolCall, LlmTurnMessage, StreamUsage};
 use crate::domain::ToolTraceStep;
+use crate::p02::CompactionRecord;
 
 /// Optional environment variable specifying a lightweight/cheaper model for
 /// context-compaction summarization (defaults to the active space model).
@@ -425,10 +426,12 @@ impl AgentToolRegistry for ChatToolBridgeRegistry {
 }
 
 /// Bridges ZeroClaw [`AgentEvent`]s onto `ChatStreamEvent` while accumulating partial streamed text
-/// so cancellation preserves partial output identically to `react.rs`.
+/// and structured context-compaction notices so cancellation and compaction metadata are preserved.
 pub(crate) struct ChatStreamEventSink {
     stream_tx: mpsc::Sender<ChatStreamEvent>,
     streamed_text: Arc<Mutex<String>>,
+    compaction_tx: Option<mpsc::Sender<CompactionRecord>>,
+    compactions: Arc<Mutex<Vec<CompactionRecord>>>,
 }
 
 impl ChatStreamEventSink {
@@ -436,11 +439,25 @@ impl ChatStreamEventSink {
         Self {
             stream_tx,
             streamed_text: Arc::new(Mutex::new(String::new())),
+            compaction_tx: None,
+            compactions: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    pub(crate) fn with_compaction_tx(
+        mut self,
+        compaction_tx: Option<mpsc::Sender<CompactionRecord>>,
+    ) -> Self {
+        self.compaction_tx = compaction_tx;
+        self
     }
 
     pub(crate) fn streamed_text(&self) -> String {
         self.streamed_text.locked().clone()
+    }
+
+    pub(crate) fn take_compactions(&self) -> Vec<CompactionRecord> {
+        std::mem::take(&mut *self.compactions.locked())
     }
 }
 
@@ -448,6 +465,8 @@ impl AgentEventSink for ChatStreamEventSink {
     fn emit<'a>(&'a self, event: AgentEvent) -> AgentBoxFuture<'a, ()> {
         let tx = self.stream_tx.clone();
         let streamed_text = Arc::clone(&self.streamed_text);
+        let compaction_tx = self.compaction_tx.clone();
+        let compactions = Arc::clone(&self.compactions);
         Box::pin(async move {
             match event {
                 AgentEvent::TextDelta { text } => {
@@ -490,6 +509,28 @@ impl AgentEventSink for ChatStreamEventSink {
                         summarized,
                         "zeroclaw chat compaction triggered"
                     );
+                    let summary = if summarized {
+                        format!(
+                            "已压缩 {dropped_messages} 条历史消息（{dropped_turns} 轮），上下文从 {tokens_before} tokens 精简至 {tokens_after} tokens"
+                        )
+                    } else {
+                        format!(
+                            "已按预算截断 {dropped_messages} 条早期消息（{dropped_turns} 轮），上下文从 {tokens_before} tokens 精简至 {tokens_after} tokens"
+                        )
+                    };
+                    let record = CompactionRecord {
+                        summary,
+                        compacted_count: dropped_messages,
+                        created_at: chrono::Utc::now(),
+                        tokens_before: Some(tokens_before),
+                        tokens_after: Some(tokens_after),
+                        redaction_count: None,
+                        anchor_message_id: None,
+                    };
+                    compactions.locked().push(record.clone());
+                    if let Some(c_tx) = compaction_tx {
+                        let _ = c_tx.send(record).await;
+                    }
                 }
                 AgentEvent::LoopGuardNotice { severity, message } => {
                     tracing::warn!(
