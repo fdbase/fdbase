@@ -43,6 +43,7 @@ export function useMeetingsController() {
   const recording = signal(false);
   const paused = signal(false);
   const busy = signal(false);
+  const importing = signal(false);
   const durationSec = signal(0);
   const levelDb = signal(-60);
   const sessionId = signal<string>(`cap-${Date.now()}`);
@@ -499,6 +500,7 @@ export function useMeetingsController() {
     isZh,
     recording,
     busy,
+    importing,
     durationSec,
     partialTranscript,
     currentElapsedMs,
@@ -541,6 +543,7 @@ export function useMeetingsController() {
     recording,
     paused,
     busy,
+    importing,
     durationSec,
     levelDb,
     devices,

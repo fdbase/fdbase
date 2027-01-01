@@ -1,15 +1,18 @@
 /**
- * MeetingsSidebar — Left 264px meeting roster sidebar (aligned with PagesSidebar / Tone UI).
- * Groups meetings cleanly by recency (Today / This Week / Earlier), supports on-demand IME-safe
- * search, and keeps offline / Local Spool status completely hidden unless actually needed.
+ * MeetingsSidebar — Left 264px meeting roster sidebar (aligned with Tone UI & LeapCore restraint).
+ * - When empty, displays the floating animated Nano Banana illustration + clean "还没有会议".
+ * - Top bar holds quick Import, on-demand Search, Refresh, New, and Collapse icons.
+ * - Offline / Local Spool footer tray stays completely hidden unless actually needed.
  */
 import { type JSX, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { resolvedLocale } from "../../lib/i18n";
 import type { AudioSpoolItem, MeetingStatus, MeetingSummary } from "../../lib/types";
 import {
+  animateLayout,
   G2,
   MOTION,
+  resolveMotionStyle,
   ToneBadge,
   ToneButton,
   ToneIcon,
@@ -19,6 +22,7 @@ import {
   ToneTooltip,
 } from "../../ui";
 import { formatDurationSec } from "./meetingsBridge";
+import { MeetingsEmptyIllustration } from "./MeetingsEmptyIllustration";
 
 export interface MeetingsSidebarProps {
   serverMeetings: () => MeetingSummary[];
@@ -26,10 +30,13 @@ export interface MeetingsSidebarProps {
   loadingMeetings: () => boolean;
   activeMeetingId: () => string | null;
   recording: () => boolean;
+  importing: () => boolean;
   spoolItems: () => AudioSpoolItem[];
   onSelectMeeting: (meetingId: string) => void;
   onNewMeeting: () => void;
+  onImportMeeting: () => void;
   onRefresh: () => void;
+  onCollapseSidebar: () => void;
   onRetrySpool: (id: string) => void;
   onDeleteSpool: (id: string) => void;
 }
@@ -66,9 +73,9 @@ function formatShortDate(iso: string | null | undefined, isZh: boolean): string 
     d.getFullYear() === now.getFullYear() &&
     d.getMonth() === now.getMonth() &&
     d.getDate() === now.getDate();
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  if (sameDay) return `${hh}:${mm}`;
+  if (sameDay) {
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  }
   const mon = d.getMonth() + 1;
   const day = d.getDate();
   return isZh ? `${mon}月${day}日` : `${mon}/${day}`;
@@ -99,23 +106,14 @@ function groupMeetingsByRecency(list: MeetingSummary[], isZh: boolean): GroupedM
   const now = new Date();
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const sevenDaysAgo = startOfToday - 6 * 86_400_000;
-
-  const buckets: Record<RecencyGroupKey, MeetingSummary[]> = {
-    today: [],
-    week: [],
-    earlier: [],
-  };
+  const buckets: Record<RecencyGroupKey, MeetingSummary[]> = { today: [], week: [], earlier: [] };
 
   for (const m of list) {
     const raw = m.started_at || m.updated_at || m.created_at;
     const ts = raw ? Date.parse(raw) : NaN;
-    if (!Number.isFinite(ts) || ts >= startOfToday) {
-      buckets.today.push(m);
-    } else if (ts >= sevenDaysAgo) {
-      buckets.week.push(m);
-    } else {
-      buckets.earlier.push(m);
-    }
+    if (!Number.isFinite(ts) || ts >= startOfToday) buckets.today.push(m);
+    else if (ts >= sevenDaysAgo) buckets.week.push(m);
+    else buckets.earlier.push(m);
   }
 
   const labels: Record<RecencyGroupKey, string> = {
@@ -123,14 +121,9 @@ function groupMeetingsByRecency(list: MeetingSummary[], isZh: boolean): GroupedM
     week: isZh ? "近 7 天" : "Past 7 days",
     earlier: isZh ? "更早" : "Earlier",
   };
-
-  const out: GroupedMeetings[] = [];
-  for (const key of ["today", "week", "earlier"] as const) {
-    if (buckets[key].length > 0) {
-      out.push({ key, label: labels[key], items: buckets[key] });
-    }
-  }
-  return out;
+  return (["today", "week", "earlier"] as const)
+    .filter((key) => buckets[key].length > 0)
+    .map((key) => ({ key, label: labels[key], items: buckets[key] }));
 }
 
 export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
@@ -157,10 +150,11 @@ export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
       testID="meetings-sidebar"
       class="w-[264px] shrink-0 bg-sidebar border-r border-border flex-col"
     >
-      {/* Top 46px Header (matches PagesSidebar rhythm) */}
-      <View class="h-[46px] px-4 border-b border-outline/40 flex-row items-center justify-between gap-2">
-        <View class="flex-row items-center gap-2 min-w-0">
-          <Text class="text-base font-semibold text-foreground">
+      {/* Top 46px Restrained Header */}
+      <View class="h-[46px] px-3.5 border-b border-outline/40 flex-row items-center justify-between gap-1.5">
+        <View class="flex-row items-center gap-1.5 min-w-0 pl-0.5">
+          <ToneIcon name="mic" size={14} class="tint-ink-secondary shrink-0" />
+          <Text class="text-sm font-semibold text-foreground truncate">
             {isZh() ? "会议" : "Meetings"}
           </Text>
           <If when={props.serverMeetings().length > 0}>
@@ -170,44 +164,66 @@ export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
           </If>
         </View>
 
-        <View class="flex-row items-center gap-1">
+        <View class="flex-row items-center gap-0.5 shrink-0">
+          <Button
+            testID="meetings-sidebar-import-btn"
+            accessibilityLabel={isZh() ? "导入会议" : "Import audio"}
+            tooltip={<ToneTooltip label={isZh() ? "导入会议" : "Import audio"} />}
+            disabled={props.recording() || props.importing()}
+            style={resolveMotionStyle(MOTION.press)}
+            class="h-7 w-7 rounded-md items-center justify-center hover:bg-tint-field active:scale-[0.95]"
+            onPress={() => props.onImportMeeting()}
+          >
+            <ToneIcon name="upload" size={13} class="tint-ink-secondary" />
+          </Button>
           <Button
             testID="meetings-search-toggle"
             accessibilityLabel={isZh() ? "搜索会议" : "Search meetings"}
-            tooltip={<ToneTooltip label={isZh() ? "搜索会议" : "Search meetings"} />}
-            style={MOTION.press}
-            class={`h-7 w-7 rounded-full items-center justify-center active:scale-[0.96] ${
+            tooltip={<ToneTooltip label={isZh() ? "搜索会议" : "Search"} />}
+            style={resolveMotionStyle(MOTION.press)}
+            class={`h-7 w-7 rounded-md items-center justify-center active:scale-[0.95] ${
               searchOpen() ? "bg-tint-strong" : "hover:bg-tint-field"
             }`}
             onPress={() => {
+              animateLayout(160);
               const next = !searchOpen();
               searchOpen.set(next);
               if (!next) searchQuery.set("");
             }}
           >
-            <ToneIcon name="search" size={14} />
+            <ToneIcon name="search" size={13} class="tint-ink-secondary" />
           </Button>
           <Button
             testID="meetings-refresh-btn"
             accessibilityLabel={isZh() ? "刷新列表" : "Refresh"}
             tooltip={<ToneTooltip label={isZh() ? "刷新列表" : "Refresh"} />}
             disabled={props.loadingMeetings()}
-            style={MOTION.press}
-            class="h-7 w-7 rounded-full items-center justify-center hover:bg-tint-field active:scale-[0.96]"
+            style={resolveMotionStyle(MOTION.press)}
+            class="h-7 w-7 rounded-md items-center justify-center hover:bg-tint-field active:scale-[0.95]"
             onPress={() => props.onRefresh()}
           >
-            <ToneIcon name="refresh-cw" size={13} />
+            <ToneIcon name="refresh-cw" size={13} class="tint-ink-secondary" />
           </Button>
           <Button
             testID="meetings-new-btn"
-            accessibilityLabel={isZh() ? "新建会议" : "New Meeting"}
-            tooltip={<ToneTooltip label={isZh() ? "新建会议" : "New Meeting"} />}
+            accessibilityLabel={isZh() ? "开一场会" : "New Meeting"}
+            tooltip={<ToneTooltip label={isZh() ? "开一场会" : "New Meeting"} />}
             disabled={props.recording()}
-            style={MOTION.press}
-            class="h-7 w-7 rounded-full items-center justify-center hover:bg-tint-field active:scale-[0.96]"
+            style={resolveMotionStyle(MOTION.press)}
+            class="h-7 w-7 rounded-md items-center justify-center hover:bg-tint-field active:scale-[0.95]"
             onPress={() => props.onNewMeeting()}
           >
-            <ToneIcon name="plus" size={14} />
+            <ToneIcon name="plus" size={14} class="tint-ink-secondary" />
+          </Button>
+          <Button
+            testID="meetings-sidebar-collapse-btn"
+            accessibilityLabel={isZh() ? "收起会议列表" : "Collapse sidebar"}
+            tooltip={<ToneTooltip label={isZh() ? "收起列表" : "Hide list"} />}
+            style={resolveMotionStyle(MOTION.press)}
+            class="h-7 w-7 rounded-md items-center justify-center hover:bg-tint-field active:scale-[0.95]"
+            onPress={() => props.onCollapseSidebar()}
+          >
+            <ToneIcon name="panel-left" size={13} class="tint-ink-secondary" />
           </Button>
         </View>
       </View>
@@ -226,53 +242,37 @@ export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
         </View>
       </If>
 
-      {/* Grouped Meeting List */}
-      <Scroll testID="meetings-server-list" class="flex-1" contentClass="px-2 py-2.5 gap-3">
-        {/* Draft / New Meeting Row when working on an unsaved session */}
-        <If when={props.activeMeetingId() === null}>
+      {/* Empty State vs Recency-Grouped Roster */}
+      <If
+        when={groups().length > 0}
+        else={
           <View
-            testID="meetings-draft-item"
-            style={G2}
-            class="rounded-[10px] bg-tint-strong px-3 py-2 flex-row items-center gap-2"
+            testID="meetings-server-list"
+            class="flex-1 items-center justify-center px-6 pb-10 gap-3"
           >
-            <View
-              class={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                props.recording() ? "bg-destructive" : "bg-cobalt"
-              }`}
-            />
-            <Text class="text-xs font-medium text-foreground flex-1 truncate">
-              {props.recording()
-                ? isZh()
-                  ? "正在录制当前会议…"
-                  : "Recording current meeting…"
-                : isZh()
-                  ? "新会议草稿"
-                  : "New meeting draft"}
-            </Text>
-          </View>
-        </If>
-
-        <If
-          when={groups().length > 0}
-          else={
-            <View class="px-3 py-8 items-center gap-1.5">
-              <ToneIcon name="mic" size={18} class="tint-ink-tertiary" />
-              <Text class="text-xs text-ink-tertiary text-center leading-relaxed">
-                {searchQuery().trim()
-                  ? isZh()
-                    ? "未找到匹配的会议"
-                    : "No matching meetings"
-                  : props.serverOnline()
-                    ? isZh()
-                      ? "暂无历史会议，点击底部「开始录音」即可自动创建。"
-                      : "No meetings yet. Start recording below to create one."
-                    : isZh()
-                      ? "当前离线，录音与听写将暂存本机。"
-                      : "Offline mode — recordings stay safely on device."}
+            <If
+              when={!searchQuery().trim()}
+              else={
+                <View class="items-center gap-2">
+                  <ToneIcon name="search" size={18} class="tint-ink-tertiary" />
+                  <Text class="text-xs text-ink-tertiary">
+                    {isZh() ? "未找到匹配的会议" : "No matching meetings"}
+                  </Text>
+                </View>
+              }
+            >
+              <MeetingsEmptyIllustration size={142} />
+              <Text
+                testID="meetings-empty-label"
+                class="text-sm font-medium text-ink-secondary"
+              >
+                {isZh() ? "还没有会议" : "No meetings yet"}
               </Text>
-            </View>
-          }
-        >
+            </If>
+          </View>
+        }
+      >
+        <Scroll testID="meetings-server-list" class="flex-1" contentClass="px-2 py-2.5 gap-3">
           <Each of={groups()} key={(g) => g.key}>
             {(group) => (
               <View class="gap-0.5">
@@ -293,7 +293,7 @@ export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
                     return (
                       <Button
                         testID={`meetings-history-item-${meeting().id}`}
-                        style={G2}
+                        style={resolveMotionStyle(MOTION.hover)}
                         onPress={() => props.onSelectMeeting(meeting().id)}
                         class={`rounded-[10px] px-2.5 py-2 gap-1 ${
                           isSelected() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
@@ -337,8 +337,8 @@ export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
               </View>
             )}
           </Each>
-        </If>
-      </Scroll>
+        </Scroll>
+      </If>
 
       {/* Conditional Footer Tray — Completely invisible when online & spool empty */}
       <If when={showFooterTray()}>
@@ -363,7 +363,7 @@ export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
               trigger={
                 <Button
                   testID="meetings-spool-trigger"
-                  style={MOTION.hover}
+                  style={resolveMotionStyle(MOTION.hover)}
                   class="rounded-md px-2 py-1 bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
                 >
                   <ToneIcon name="upload" size={12} class="tint-ink-secondary shrink-0" />
@@ -386,6 +386,7 @@ export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
                   {(item) => (
                     <View
                       testID={`meetings-spool-${item().id}`}
+                      style={G2}
                       class="rounded-[8px] bg-background border border-border px-2.5 py-2 flex-row items-center justify-between gap-2"
                     >
                       <View class="flex-1 min-w-0 gap-0.5">

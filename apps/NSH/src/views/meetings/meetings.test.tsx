@@ -335,12 +335,16 @@ describe("MeetingsView layered 3-pane headless end-to-end flows", () => {
 
     await app.waitFor("id:meetings-view");
     await app.waitFor("id:meetings-sidebar");
+    await app.waitFor("id:meetings-launcher-canvas");
     await app.waitFor("id:meetings-history-item-mtg-hist-001");
     expect(app.texts()).toContain("历史复盘会");
+    expect(app.texts()).toContain("开一场会");
+    expect(app.texts()).toContain("导入会议");
 
-    // Idle viewport stays clean: PIPL banner & settings clutter are NOT shown permanently
+    // Idle launcher stays ultra-clean: no detail chrome, no permanent PIPL/SSOT clutter
     expect(app.texts()).not.toContain("服务端 SSOT 已连接");
     expect(app.texts()).not.toContain("PIPL: 跨会议声纹已锁闭");
+    expect(app.texts()).not.toContain("生成纪要");
 
     // Opening the gear settings popover reveals PIPL lock & audio telemetry
     await app.press("id:meetings-settings-trigger");
@@ -446,7 +450,12 @@ describe("MeetingsView layered 3-pane headless end-to-end flows", () => {
     });
 
     await app.waitFor("id:meetings-view");
+    await app.waitFor("id:meetings-empty-illustration");
+    await app.waitFor("id:meetings-empty-label");
+    await app.waitFor("id:meetings-launcher-canvas");
     await app.waitFor("id:meetings-offline-indicator");
+    expect(app.texts()).toContain("还没有会议");
+    expect(app.texts()).toContain("开一场会");
 
     // Recording still works seamlessly offline (and opens transcript drawer)
     await app.press("id:meetings-start-btn");
@@ -464,5 +473,67 @@ describe("MeetingsView layered 3-pane headless end-to-end flows", () => {
     await app.press("id:meetings-generate-minutes-btn");
     await app.waitFor("id:meetings-minutes-content");
     await app.waitFor("text:本机离线抽取");
+  });
+
+  test("imports local audio file from empty launcher via Picker.pickFiles and transitions into meeting detail", async () => {
+    const app = await open("./MeetingsTestHarness.tsx", {
+      width: 1280,
+      height: 920,
+      locale: "zh-Hans-CN",
+      network: {
+        "GET */api/v1/meetings?*": jsonResp([]),
+        "POST */api/v1/meetings": jsonResp(
+          {
+            meeting: {
+              id: "mtg-import-001",
+              space_id: SPACE_UUID,
+              title: "产品周会录音",
+              status: "completed",
+              consent_mode: "explicit_banner",
+              updated_at: "2026-01-02T03:00:00Z",
+            },
+            transcript_md: "",
+            notes_md: "",
+            action_items: [],
+            segments: [],
+          },
+          201,
+        ),
+        "POST */api/v1/meetings/mtg-import-001/audio*": jsonResp({
+          meeting: {
+            id: "mtg-import-001",
+            space_id: SPACE_UUID,
+            title: "产品周会录音",
+            status: "completed",
+            has_audio_blob: true,
+            audio_filename: "产品周会录音.m4a",
+            audio_duration_ms: 95000,
+            consent_mode: "explicit_banner",
+            updated_at: "2026-01-02T03:01:00Z",
+          },
+          transcript_md: "",
+          notes_md: "",
+          action_items: [],
+          segments: [],
+        }),
+      },
+    });
+
+    await app.waitFor("id:meetings-empty-illustration");
+    await app.waitFor("id:meetings-launcher-canvas");
+    expect(app.texts()).toContain("还没有会议");
+
+    app.onPick(() => [
+      {
+        name: "产品周会录音.m4a",
+        type: "audio/mp4",
+        data: new Uint8Array([0x00, 0x01, 0x02, 0x03]),
+      },
+    ]);
+
+    await app.press("id:meetings-import-btn");
+    await app.waitFor("id:meetings-header-bar");
+    await app.waitFor("id:meetings-history-item-mtg-import-001");
+    await app.waitFor("text:已导入会议「产品周会录音」");
   });
 });
