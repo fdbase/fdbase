@@ -9,7 +9,14 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::capture::{CaptureMode, ChannelLayout};
-use crate::{AudioError, AudioResult, RecordingConsentMode};
+use crate::{AudioEngine, AudioError, AudioResult, RecordingConsentMode};
+
+impl AudioEngine {
+    /// Root directory where live recordings, chunks, spool, and transcript exports are stored.
+    pub fn recordings_dir(&self) -> &std::path::Path {
+        &self.recordings_dir
+    }
+}
 
 pub const DEFAULT_AUDIO_SPOOL_MAX_BYTES: u64 = 150 * 1024 * 1024; // 150 MiB per recording
 pub const DEFAULT_AUDIO_SPOOL_TOTAL_MAX_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB global cap

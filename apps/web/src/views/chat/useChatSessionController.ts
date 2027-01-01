@@ -42,7 +42,6 @@ import type {
 import type { NavSection } from '../../shell/NavRail';
 import { useAppActions, useAppWorkspace } from '../../state/app-store';
 import {
-  applyLocalRunEventToTurn,
   cancelLocalHarnessRun,
   extractFallbackNotice,
   loadEnabledLocalHarnesses,
@@ -54,8 +53,14 @@ import {
   type EnabledLocalHarness,
   type LocalRunPermissionItem,
   type LocalRunTurn,
-  type RawLocalRunEvent,
 } from '../chat-local-harness';
+import {
+  applyLocalRunEventToTurns,
+  DEFAULT_TITLES,
+  deriveAutoTitle,
+  VALID_NAV_SECTIONS,
+} from './chatSessionHelpers';
+export { applyLocalRunEventToTurns, deriveAutoTitle };
 import {
   parseFdbResourceUri,
   type CompactionDividerEntry,
@@ -65,31 +70,6 @@ import {
 } from './types';
 
 const pendingStarterPrompts = new Map<ConversationId, string>();
-
-const VALID_NAV_SECTIONS: ReadonlySet<NavSection> = new Set([
-  'chat',
-  'approvals',
-  'bots',
-  'kb',
-  'tables',
-  'calendar',
-  'meetings',
-  'workflows',
-  'extensions',
-  'settings',
-]);
-
-const DEFAULT_TITLES = new Set(['', '新对话', '未命名对话', 'New Conversation']);
-
-export function deriveAutoTitle(rawText: string): string {
-  const cleaned = rawText
-    .replace(/\[[^\]]+\]/g, ' ')
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!cleaned) return '';
-  return cleaned.length > 26 ? `${cleaned.slice(0, 26)}…` : cleaned;
-}
 
 export interface UseChatSessionControllerOptions {
   readonly conversation: ConversationSummary | null;
@@ -103,24 +83,6 @@ export interface UseChatSessionControllerOptions {
   readonly onOpenTable?: (tableId: TableId) => void;
   readonly onNavigateSection?: (section: NavSection) => void;
   readonly onNavigateFdbUri?: (sourceUri: string) => void;
-}
-
-/**
- * Pure state transition for applying a local harness run event to `localTurns`
- * without triggering side effects or nested `setState` calls inside updaters.
- */
-export function applyLocalRunEventToTurns(
-  prev: readonly LocalRunTurn[],
-  runId: string,
-  ev: RawLocalRunEvent,
-): LocalRunTurn[] {
-  let matched = false;
-  const next = prev.map((turn) => {
-    if (turn.runId !== runId) return turn;
-    matched = true;
-    return applyLocalRunEventToTurn(turn, ev);
-  });
-  return matched ? next : (prev as LocalRunTurn[]);
 }
 
 export function useChatSessionController({

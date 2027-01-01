@@ -285,7 +285,7 @@ struct ActiveCaptureSession {
 /// The two locks are strictly decoupled so active meeting capture never blocks background
 /// audio spooling or USB recorder sync jobs (and vice versa).
 pub struct AudioEngine {
-    recordings_dir: PathBuf,
+    pub(crate) recordings_dir: PathBuf,
     spool: Arc<MeetingAudioSpool>,
     excluded_root_pid: Option<u32>,
     recovered_on_startup: AtomicUsize,
@@ -340,11 +340,6 @@ impl AudioEngine {
     /// Number of unfinalized `.wav` files repaired during `AudioEngine::new` startup scan.
     pub fn recovered_on_startup_count(&self) -> usize {
         self.recovered_on_startup.load(Ordering::Relaxed)
-    }
-
-    /// Root directory where live recordings, chunks, spool, and transcript exports are stored.
-    pub fn recordings_dir(&self) -> &std::path::Path {
-        &self.recordings_dir
     }
 
     /// Optional root PID excluded from system loopback capture (prevents self-capture feedback).
