@@ -351,3 +351,113 @@
   background: var(--field);
   color: var(--secondary);
 }
+
+/* Smoothstep 10-step scroll-edge feathering (zero Mach bands, zero hard dividers) */
+.scroll-edges {
+  position: relative;
+  scroll-padding-block: var(--edge-size);
+  --scroll-edge-top-mask: linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 1) 0%,
+    rgba(0, 0, 0, 1) 20%,
+    rgba(0, 0, 0, 0.972) 28%,
+    rgba(0, 0, 0, 0.896) 36%,
+    rgba(0, 0, 0, 0.784) 44%,
+    rgba(0, 0, 0, 0.648) 52%,
+    rgba(0, 0, 0, 0.5) 60%,
+    rgba(0, 0, 0, 0.352) 68%,
+    rgba(0, 0, 0, 0.216) 76%,
+    rgba(0, 0, 0, 0.104) 84%,
+    rgba(0, 0, 0, 0.028) 92%,
+    rgba(0, 0, 0, 0) 100%
+  );
+  --scroll-edge-bottom-mask: linear-gradient(
+    to top,
+    rgba(0, 0, 0, 1) 0%,
+    rgba(0, 0, 0, 1) 20%,
+    rgba(0, 0, 0, 0.972) 28%,
+    rgba(0, 0, 0, 0.896) 36%,
+    rgba(0, 0, 0, 0.784) 44%,
+    rgba(0, 0, 0, 0.648) 52%,
+    rgba(0, 0, 0, 0.5) 60%,
+    rgba(0, 0, 0, 0.352) 68%,
+    rgba(0, 0, 0, 0.216) 76%,
+    rgba(0, 0, 0, 0.104) 84%,
+    rgba(0, 0, 0, 0.028) 92%,
+    rgba(0, 0, 0, 0) 100%
+  );
+}
+
+.scroll-edges .scroll-edges {
+  --edge-gap: 0px;
+  --edge-end: 0px;
+}
+
+.scroll-edge {
+  position: sticky;
+  left: 0;
+  right: 0;
+  height: var(--edge-size);
+  pointer-events: none;
+  z-index: 3;
+  flex: none;
+  background: var(--scroll-edge-bg, var(--background));
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  opacity: 0;
+}
+
+.scroll-edge--top {
+  top: var(--edge-gap, 0px);
+  margin-bottom: calc(-1 * var(--edge-size));
+  mask-image: var(--scroll-edge-top-mask);
+  -webkit-mask-image: var(--scroll-edge-top-mask);
+}
+
+.scroll-edge--bottom {
+  bottom: var(--edge-end, 0px);
+  margin-top: calc(-1 * var(--edge-size));
+  mask-image: var(--scroll-edge-bottom-mask);
+  -webkit-mask-image: var(--scroll-edge-bottom-mask);
+}
+
+@keyframes scroll-edge-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes scroll-edge-out {
+  from {
+    opacity: 1;
+  }
+
+  to {
+    opacity: 0;
+  }
+}
+
+@supports (animation-timeline: scroll()) {
+  .scroll-edge--top {
+    animation: scroll-edge-in linear both;
+    animation-timeline: scroll(nearest y);
+    animation-range: 0 24px;
+  }
+
+  .scroll-edge--bottom {
+    animation: scroll-edge-out linear both;
+    animation-timeline: scroll(nearest y);
+    animation-range: calc(100% - 24px) 100%;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .scroll-edge {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}

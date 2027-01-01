@@ -521,14 +521,25 @@ private final class SSETaskStreamDelegate: NSObject, URLSessionDataDelegate, @un
     }
 }
 
+/// Debounced SSE connection health state (`dropGrace = 5s`, `initialGrace = 1s`, `401` at `0ms`).
+public enum SSEConnectionState: String, Sendable, Equatable {
+    case connecting
+    case connected
+    case reconnecting
+    case offline
+    case unauthorized
+}
+
 /// Zero-dependency chunked `URLSession` SSE engine conforming to ``FDBSSEClientProtocol`` with:
 /// - WHATWG §9.2.6 strict framing (zero partial-frame emission on mid-stream disconnect)
 /// - Chunked `Data` scanning (`1 MiB` line guard, `\r\n`/`\n`/`\r`, UTF-8 BOM, split multi-byte UTF-8)
 /// - Single-flight 401 token refresh via ``UnauthorizedCoordinator``
 /// - `45s` heartbeat idle watchdog against half-open Wi-Fi/5G sockets
 /// - `NWPathMonitor` instant backoff wakeup on network switch
+/// - `5s` dropGrace / `1s` initialGrace connection-state debouncing (`401` surfaces at `0ms`)
 public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
     public typealias SleepClosure = @Sendable (UInt64) async throws -> Void
+    public typealias ConnectionStateHandler = @Sendable (SSEConnectionState) -> Void
 
     public static let eventAuthRevoked = "auth_revoked"
     public static let eventSessionRevoked = "session_revoked"
@@ -544,6 +555,8 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
 
     public static let defaultBackgroundGraceNanoseconds: UInt64 = 15_000_000_000
     public static let defaultHeartbeatTimeoutNanoseconds: UInt64 = 45_000_000_000
+    public static let defaultDropGraceNanoseconds: UInt64 = 5_000_000_000
+    public static let defaultInitialGraceNanoseconds: UInt64 = 1_000_000_000
     public static let defaultMaxBufferedFrames: Int = 2_048
 
     private let session: URLSession
@@ -558,6 +571,9 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
     private let sleep: SleepClosure
     private let backgroundGraceNanoseconds: UInt64
     private let heartbeatTimeoutNanoseconds: UInt64
+    private let dropGraceNanoseconds: UInt64
+    private let initialGraceNanoseconds: UInt64
+    private let onConnectionStateChange: ConnectionStateHandler?
     private let maxLineBytes: Int
     private let maxBufferedFrames: Int
     private let userAgent: String
@@ -575,6 +591,9 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
         sleep: @escaping SleepClosure = { try await Task.sleep(nanoseconds: $0) },
         backgroundGraceNanoseconds: UInt64 = URLSessionSSEClient.defaultBackgroundGraceNanoseconds,
         heartbeatTimeoutNanoseconds: UInt64 = URLSessionSSEClient.defaultHeartbeatTimeoutNanoseconds,
+        dropGraceNanoseconds: UInt64 = URLSessionSSEClient.defaultDropGraceNanoseconds,
+        initialGraceNanoseconds: UInt64 = URLSessionSSEClient.defaultInitialGraceNanoseconds,
+        onConnectionStateChange: ConnectionStateHandler? = nil,
         maxLineBytes: Int = SSEChunkScanner.defaultMaxLineBytes,
         maxBufferedFrames: Int = URLSessionSSEClient.defaultMaxBufferedFrames,
         userAgent: String = URLSessionFDBAPIClient.defaultUserAgent,
@@ -611,6 +630,9 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
         self.sleep = sleep
         self.backgroundGraceNanoseconds = backgroundGraceNanoseconds
         self.heartbeatTimeoutNanoseconds = heartbeatTimeoutNanoseconds
+        self.dropGraceNanoseconds = dropGraceNanoseconds
+        self.initialGraceNanoseconds = initialGraceNanoseconds
+        self.onConnectionStateChange = onConnectionStateChange
         self.maxLineBytes = max(64, maxLineBytes)
         self.maxBufferedFrames = max(16, maxBufferedFrames)
         if let clientVersion, userAgent == URLSessionFDBAPIClient.defaultUserAgent {
@@ -826,14 +848,90 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
         case forbidden(Int)
         case pluginUnavailable(String, Int)
         case unrecoverableError(FDBAppError)
-        case backgroundSuspended(lastEventID: String?, lastSeq: Int64?)
+        case backgroundSuspended(lastEventID: String?, lastSeq: Int64?, lastBootID: String?)
         case disconnected(
             lastEventID: String?,
             lastSeq: Int64?,
+            lastBootID: String?,
             serverRetryMs: Int64?,
             retryAfterNs: UInt64?,
             receivedFrame: Bool
         )
+    }
+
+    private actor DropGraceTracker {
+        private let dropGraceNs: UInt64
+        private let initialGraceNs: UInt64
+        private let sleep: SleepClosure
+        private let onChange: ConnectionStateHandler?
+        private var state: SSEConnectionState = .connecting
+        private var hasConnectedOnce = false
+        private var graceTask: Task<Void, Never>?
+
+        init(
+            dropGraceNs: UInt64,
+            initialGraceNs: UInt64,
+            sleep: @escaping SleepClosure,
+            onChange: ConnectionStateHandler?
+        ) {
+            self.dropGraceNs = dropGraceNs
+            self.initialGraceNs = initialGraceNs
+            self.sleep = sleep
+            self.onChange = onChange
+        }
+
+        func markConnected() {
+            graceTask?.cancel()
+            graceTask = nil
+            hasConnectedOnce = true
+            transition(to: .connected)
+        }
+
+        func markUnauthorizedImmediately() {
+            graceTask?.cancel()
+            graceTask = nil
+            transition(to: .unauthorized)
+        }
+
+        func markDisconnected() {
+            if state != .offline {
+                transition(to: .reconnecting)
+            }
+            guard graceTask == nil && state != .offline else { return }
+            let graceNs = hasConnectedOnce ? dropGraceNs : initialGraceNs
+            if graceNs == 0 {
+                transition(to: .offline)
+                return
+            }
+            let sleepFn = sleep
+            graceTask = Task { [weak self] in
+                do {
+                    try await sleepFn(graceNs)
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                await self?.promoteToOffline()
+            }
+        }
+
+        func cancelGrace() {
+            graceTask?.cancel()
+            graceTask = nil
+        }
+
+        private func promoteToOffline() {
+            graceTask = nil
+            if state == .reconnecting || state == .connecting {
+                transition(to: .offline)
+            }
+        }
+
+        private func transition(to next: SSEConnectionState) {
+            guard state != next else { return }
+            state = next
+            onChange?(next)
+        }
     }
 
     private func runStreamLoop(
@@ -851,11 +949,22 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
     ) async {
         var lastEventID = initialLastEventID
         var lastSeq = initialAfterSeq
+        var lastBootID: String? = nil
         var retryAttempt = 0
         var consecutive401AfterRefresh = false
+        let graceTracker = DropGraceTracker(
+            dropGraceNs: dropGraceNanoseconds,
+            initialGraceNs: initialGraceNanoseconds,
+            sleep: sleep,
+            onChange: onConnectionStateChange
+        )
+        defer {
+            Task { await graceTracker.cancelGrace() }
+        }
 
         while !Task.isCancelled {
             if await !lifecycleController.isForeground {
+                await graceTracker.cancelGrace()
                 await lifecycleController.waitUntilForeground()
                 if Task.isCancelled { break }
                 retryAttempt = 0
@@ -868,10 +977,12 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
                 extraQueryItems: extraQueryItems,
                 lastEventID: lastEventID,
                 lastSeq: lastSeq,
+                lastBootID: lastBootID,
                 extensionSlug: extensionSlug,
                 httpMethod: httpMethod,
                 bodyData: bodyData,
                 cursorQueryParam: cursorQueryParam,
+                graceTracker: graceTracker,
                 continuation: continuation
             )
 
@@ -881,6 +992,7 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
 
             switch outcome {
             case .terminalEvent:
+                await graceTracker.cancelGrace()
                 continuation.finish()
                 return
 
@@ -896,6 +1008,7 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
                         continue
                     }
                 }
+                await graceTracker.markUnauthorizedImmediately()
                 continuation.yield(
                     SSEFrame(
                         id: lastEventID,
@@ -908,6 +1021,7 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
                 return
 
             case let .forbidden(status):
+                await graceTracker.markUnauthorizedImmediately()
                 continuation.yield(
                     SSEFrame(
                         id: lastEventID,
@@ -920,18 +1034,22 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
                 return
 
             case let .pluginUnavailable(slug, status):
+                await graceTracker.cancelGrace()
                 continuation.finish(
                     throwing: FDBAppError.pluginUnavailable(slug: slug, detail: "HTTP \(status)")
                 )
                 return
 
             case let .unrecoverableError(appError):
+                await graceTracker.cancelGrace()
                 continuation.finish(throwing: appError)
                 return
 
-            case let .backgroundSuspended(updatedID, updatedSeq):
+            case let .backgroundSuspended(updatedID, updatedSeq, updatedBootID):
                 lastEventID = updatedID
                 lastSeq = updatedSeq
+                lastBootID = updatedBootID
+                await graceTracker.cancelGrace()
                 if !reconnectOnEOF {
                     continuation.finish()
                     return
@@ -940,10 +1058,12 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
                 consecutive401AfterRefresh = false
                 continue
 
-            case let .disconnected(updatedID, updatedSeq, serverRetryMs, retryAfterNs, receivedFrame):
+            case let .disconnected(updatedID, updatedSeq, updatedBootID, serverRetryMs, retryAfterNs, receivedFrame):
                 lastEventID = updatedID
                 lastSeq = updatedSeq
+                lastBootID = updatedBootID
                 if !reconnectOnEOF {
+                    await graceTracker.cancelGrace()
                     // Single-turn POST SSE (e.g. POST /api/v1/conversations/{id}/messages/stream)
                     // terminates cleanly on EOF without re-POSTing user prompts.
                     continuation.finish()
@@ -954,8 +1074,10 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
                     consecutive401AfterRefresh = false
                 }
                 if await !lifecycleController.isForeground {
+                    await graceTracker.cancelGrace()
                     continue
                 }
+                await graceTracker.markDisconnected()
                 let waitNs: UInt64
                 if let retryAfterNs {
                     waitNs = retryAfterNs
@@ -975,6 +1097,7 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
             }
         }
 
+        await graceTracker.cancelGrace()
         continuation.finish()
     }
 
@@ -1025,10 +1148,12 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
         extraQueryItems: [URLQueryItem],
         lastEventID: String?,
         lastSeq: Int64?,
+        lastBootID: String?,
         extensionSlug: String?,
         httpMethod: String,
         bodyData: Data?,
         cursorQueryParam: String?,
+        graceTracker: DropGraceTracker,
         continuation: AsyncThrowingStream<SSEFrame, any Error>.Continuation
     ) async -> AttemptOutcome {
         await withTaskGroup(of: LifecycleRaceResult.self) { group in
@@ -1039,10 +1164,12 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
                     extraQueryItems: extraQueryItems,
                     lastEventID: lastEventID,
                     lastSeq: lastSeq,
+                    lastBootID: lastBootID,
                     extensionSlug: extensionSlug,
                     httpMethod: httpMethod,
                     bodyData: bodyData,
                     cursorQueryParam: cursorQueryParam,
+                    graceTracker: graceTracker,
                     continuation: continuation
                 )
                 return .attempt(outcome)
@@ -1069,6 +1196,7 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
                 return .disconnected(
                     lastEventID: lastEventID,
                     lastSeq: lastSeq,
+                    lastBootID: lastBootID,
                     serverRetryMs: nil,
                     retryAfterNs: nil,
                     receivedFrame: false
@@ -1091,13 +1219,18 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
                 let resolved = attemptOutcome ?? .disconnected(
                     lastEventID: lastEventID,
                     lastSeq: lastSeq,
+                    lastBootID: lastBootID,
                     serverRetryMs: nil,
                     retryAfterNs: nil,
                     receivedFrame: false
                 )
                 if !Task.isCancelled,
-                   case let .disconnected(updatedID, updatedSeq, _, _, _) = resolved {
-                    return .backgroundSuspended(lastEventID: updatedID, lastSeq: updatedSeq)
+                   case let .disconnected(updatedID, updatedSeq, updatedBootID, _, _, _) = resolved {
+                    return .backgroundSuspended(
+                        lastEventID: updatedID,
+                        lastSeq: updatedSeq,
+                        lastBootID: updatedBootID
+                    )
                 }
                 return resolved
             }
@@ -1112,14 +1245,17 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
         extraQueryItems: [URLQueryItem],
         lastEventID: String?,
         lastSeq: Int64?,
+        lastBootID: String?,
         extensionSlug: String?,
         httpMethod: String,
         bodyData: Data?,
         cursorQueryParam: String?,
+        graceTracker: DropGraceTracker,
         continuation: AsyncThrowingStream<SSEFrame, any Error>.Continuation
     ) async -> AttemptOutcome {
         var currentID = lastEventID
         var currentSeq = lastSeq
+        var currentBootID = lastBootID
         var serverRetryMs: Int64?
         var receivedFrame = false
 
@@ -1127,6 +1263,7 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
             return .disconnected(
                 lastEventID: currentID,
                 lastSeq: currentSeq,
+                lastBootID: currentBootID,
                 serverRetryMs: serverRetryMs,
                 retryAfterNs: nil,
                 receivedFrame: false
@@ -1141,6 +1278,7 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
             extraQueryItems: extraQueryItems,
             lastEventID: currentID,
             lastSeq: currentSeq,
+            lastBootID: currentBootID,
             httpMethod: httpMethod,
             bodyData: bodyData,
             cursorQueryParam: cursorQueryParam
@@ -1152,6 +1290,7 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
             return .disconnected(
                 lastEventID: currentID,
                 lastSeq: currentSeq,
+                lastBootID: currentBootID,
                 serverRetryMs: serverRetryMs,
                 retryAfterNs: nil,
                 receivedFrame: false
@@ -1213,6 +1352,7 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
                     return .disconnected(
                         lastEventID: currentID,
                         lastSeq: currentSeq,
+                        lastBootID: currentBootID,
                         serverRetryMs: serverRetryMs,
                         retryAfterNs: nil,
                         receivedFrame: receivedFrame
@@ -1229,6 +1369,9 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
                     if status == 403 {
                         return .forbidden(status)
                     }
+                    if (200...299).contains(status) {
+                        await graceTracker.markConnected()
+                    }
 
                 case let .chunk(chunk):
                     if httpResponse == nil, let recovered = taskDelegate.latestHTTPResponse {
@@ -1239,6 +1382,9 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
                         }
                         if status == 403 {
                             return .forbidden(status)
+                        }
+                        if (200...299).contains(status) {
+                            await graceTracker.markConnected()
                         }
                     }
                     guard let resp = httpResponse else { continue }
@@ -1253,10 +1399,14 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
                                         from: frame,
                                         lastEventID: &currentID,
                                         lastSeq: &currentSeq,
+                                        lastBootID: &currentBootID,
                                         serverRetryMs: &serverRetryMs
                                     )
                                     continuation.yield(frame)
                                     if Self.terminalEvents.contains(frame.event) {
+                                        if frame.event == Self.eventAuthRevoked || frame.event == Self.eventSessionRevoked {
+                                            await graceTracker.markUnauthorizedImmediately()
+                                        }
                                         return .terminalEvent
                                     }
                                 }
@@ -1286,6 +1436,7 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
                             extensionSlug: extensionSlug,
                             lastEventID: currentID,
                             lastSeq: currentSeq,
+                            lastBootID: currentBootID,
                             serverRetryMs: serverRetryMs
                         )
                     }
@@ -1295,6 +1446,7 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
                         return .disconnected(
                             lastEventID: currentID,
                             lastSeq: currentSeq,
+                            lastBootID: currentBootID,
                             serverRetryMs: serverRetryMs,
                             retryAfterNs: nil,
                             receivedFrame: receivedFrame
@@ -1306,6 +1458,7 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
                             return .disconnected(
                                 lastEventID: currentID,
                                 lastSeq: currentSeq,
+                                lastBootID: currentBootID,
                                 serverRetryMs: serverRetryMs,
                                 retryAfterNs: nil,
                                 receivedFrame: receivedFrame
@@ -1325,6 +1478,7 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
                             return .disconnected(
                                 lastEventID: currentID,
                                 lastSeq: currentSeq,
+                                lastBootID: currentBootID,
                                 serverRetryMs: serverRetryMs,
                                 retryAfterNs: nil,
                                 receivedFrame: receivedFrame
@@ -1335,6 +1489,7 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
                     return .disconnected(
                         lastEventID: currentID,
                         lastSeq: currentSeq,
+                        lastBootID: currentBootID,
                         serverRetryMs: serverRetryMs,
                         retryAfterNs: nil,
                         receivedFrame: receivedFrame
@@ -1345,6 +1500,7 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
             return .disconnected(
                 lastEventID: currentID,
                 lastSeq: currentSeq,
+                lastBootID: currentBootID,
                 serverRetryMs: serverRetryMs,
                 retryAfterNs: nil,
                 receivedFrame: receivedFrame
@@ -1362,6 +1518,7 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
         extensionSlug: String?,
         lastEventID: String?,
         lastSeq: Int64?,
+        lastBootID: String?,
         serverRetryMs: Int64?
     ) -> AttemptOutcome {
         let status = response.statusCode
@@ -1403,6 +1560,7 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
             return .disconnected(
                 lastEventID: lastEventID,
                 lastSeq: lastSeq,
+                lastBootID: lastBootID,
                 serverRetryMs: serverRetryMs,
                 retryAfterNs: retryAfterNs,
                 receivedFrame: false
@@ -1414,6 +1572,7 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
             return .disconnected(
                 lastEventID: lastEventID,
                 lastSeq: lastSeq,
+                lastBootID: lastBootID,
                 serverRetryMs: serverRetryMs,
                 retryAfterNs: nil,
                 receivedFrame: false
@@ -1433,8 +1592,38 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
         from frame: SSEFrame,
         lastEventID: inout String?,
         lastSeq: inout Int64?,
+        lastBootID: inout String?,
         serverRetryMs: inout Int64?
     ) {
+        if let jsonData = frame.data.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+           let eventType = obj["type"] as? String {
+            if let bootID = obj["boot_id"] as? String,
+               !bootID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                lastBootID = bootID.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if eventType == "resync_required" {
+                let currentRev = (obj["current_rev"] as? NSNumber)?.int64Value ?? 0
+                lastSeq = currentRev
+                lastEventID = currentRev > 0 ? String(currentRev) : nil
+                if let retry = frame.retryMs, retry > 0 {
+                    serverRetryMs = retry
+                }
+                return
+            }
+            if eventType == "hello" {
+                let catchUp = (obj["catch_up_count"] as? NSNumber)?.int64Value ?? 0
+                if lastSeq == nil, catchUp == 0, let currentRev = (obj["current_rev"] as? NSNumber)?.int64Value {
+                    lastSeq = currentRev
+                    lastEventID = currentRev > 0 ? String(currentRev) : nil
+                }
+                if let retry = frame.retryMs, retry > 0 {
+                    serverRetryMs = retry
+                }
+                return
+            }
+        }
+
         var didExplicitlyResetID = false
         if let id = frame.id {
             if id.isEmpty {
@@ -1465,6 +1654,7 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
         extraQueryItems: [URLQueryItem],
         lastEventID: String?,
         lastSeq: Int64?,
+        lastBootID: String?,
         httpMethod: String,
         bodyData: Data?,
         cursorQueryParam: String?
@@ -1485,6 +1675,9 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
         var query = extraQueryItems
         if let lastSeq, let cursorQueryParam, !cursorQueryParam.isEmpty {
             query.append(URLQueryItem(name: cursorQueryParam, value: String(lastSeq)))
+        }
+        if cursorQueryParam == "since", let lastBootID, !lastBootID.isEmpty {
+            query.append(URLQueryItem(name: "boot_id", value: lastBootID))
         }
         if !query.isEmpty {
             components.queryItems = query

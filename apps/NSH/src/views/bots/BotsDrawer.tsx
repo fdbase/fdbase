@@ -54,26 +54,40 @@ import {
   accessLevelToCapabilities,
   BOT_CAPABILITY_MATRIX,
   type BotHarnessStatus,
+  type BotLocalProjectBinding,
   type BotSummaryWithHarness,
+  type BotTeamTaskWithWorkCapsule,
   buildCapabilityDraft,
   type CapabilityDraftRow,
+  clampMaxConcurrentTasks,
   CURATED_BOT_AVATARS,
   DEFAULT_BOT_AVATAR,
   formatHarnessEngineLabel,
   formatLocalHarnessBadge,
   formatLocalHarnessLabel,
   formatShortTime,
+  formatWorktreeModeLabel,
   type HarnessEngineOption,
   LOCAL_HARNESS_KINDS,
   type LocalHarnessBinding,
   localHarnessEngineIconId,
   type LocalHarnessKind,
+  type LocalProjectAccessMode,
   normalizeHarnessEngine,
   normalizeLocalHarnessBinding,
+  normalizeWorktreeMode,
+  parseBotLocalProjects,
   type RbacAccessLevel,
   serializeLocalHarnessBinding,
+  summarizeWorkCapsule,
+  taskPhaseLabel,
+  taskPhaseTone,
   taskStatusLabel,
   taskStatusTone,
+  type UpdateBotRequestWithHarness,
+  validateBotLocalProjectPath,
+  WORKTREE_MODE_OPTIONS,
+  type WorktreeModeOption,
 } from "./botsData";
 import {
   type BotMcpBindingDraftRow,
@@ -137,6 +151,9 @@ export interface BotsDrawerProps {
   runningTriggerId: string | null;
   triggerSaving: boolean;
   activeThreadId: string | null;
+  availableNodes?: readonly string[];
+  trustedFolders?: readonly string[] | null;
+  pendingApprovalCount?: number;
   threads?: BotThreadSummary[];
   gatewayModels?: GatewayModelItem[];
   providers?: ProviderSummary[];
@@ -212,6 +229,9 @@ export function BotsDrawer(props: BotsDrawerProps): JSX.Element {
         runningTriggerId={props.runningTriggerId}
         triggerSaving={props.triggerSaving}
         activeThreadId={props.activeThreadId}
+        availableNodes={props.availableNodes}
+        trustedFolders={props.trustedFolders}
+        pendingApprovalCount={props.pendingApprovalCount}
         threads={props.threads}
         gatewayModels={props.gatewayModels}
         providers={props.providers}
@@ -253,10 +273,11 @@ interface BotsDrawerInnerProps extends Omit<BotsDrawerProps, "mode"> {
 }
 
 function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
+  const initialBot = props.selectedBot as BotSummaryWithHarness | null;
   const initialBinding = normalizeLocalHarnessBinding(
-    props.harnessStatus?.local_harness_binding ?? props.selectedBot?.local_harness_binding,
+    props.harnessStatus?.local_harness_binding ?? initialBot?.local_harness_binding,
   );
-  // Tab 1: Identity, Prompt, Model, Engine, MemoryHub, PG17 MCP & RBAC drafts
+  // Tab 1: Identity, Prompt, Model, Engine, Local Harness, MemoryHub, PG17 MCP & RBAC drafts
   const avatarDraft = signal<string>(props.selectedBot?.avatar_emoji ?? DEFAULT_BOT_AVATAR);
   const nameDraft = signal<string>(props.selectedBot?.name ?? "");
   const descDraft = signal<string>(props.selectedBot?.description ?? "");
@@ -272,6 +293,19 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
   const computeNodeId = signal(initialBinding?.compute_node_id ?? "");
   const workspaceDir = signal(initialBinding?.workspace_dir ?? "");
   const fallbackToCloud = signal(initialBinding?.fallback_to_cloud ?? true);
+  const boundNodeDraft = signal(initialBot?.bound_node_slug ?? "");
+  const worktreeModeDraft = signal<WorktreeModeOption>(
+    normalizeWorktreeMode(initialBot?.worktree_mode),
+  );
+  const maxConcurrentDraft = signal<number>(
+    clampMaxConcurrentTasks(initialBot?.max_concurrent_tasks),
+  );
+  const projectsDraft = signal<BotLocalProjectBinding[]>(
+    parseBotLocalProjects(initialBot?.local_projects_json),
+  );
+  const newProjectPath = signal("");
+  const newProjectAccess = signal<LocalProjectAccessMode>("read_only");
+  const projectError = signal<string | null>(null);
   const capRows = signal<CapabilityDraftRow[]>(buildCapabilityDraft(props.bindings));
   const memoryHubDraft = signal<MemoryHubDraftState>(extractMemoryHubBinding(props.bindings));
   const mcpRows = signal<BotMcpBindingDraftRow[]>(
@@ -308,7 +342,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
   const expandedTaskResultId = signal<string | null>(null);
 
   effect(() => {
-    const bot = props.selectedBot;
+    const bot = props.selectedBot as BotSummaryWithHarness | null;
     const status = props.harnessStatus;
     if (bot) {
       const nextAvatar = bot.avatar_emoji || DEFAULT_BOT_AVATAR;
@@ -318,6 +352,10 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
       const nextModel = bot.model?.trim() ? bot.model.trim() : "";
       const nextEnabled = bot.enabled;
       const nextEngine = normalizeHarnessEngine(bot.harness_engine);
+      const nextNode = bot.bound_node_slug ?? "";
+      const nextWorktree = normalizeWorktreeMode(bot.worktree_mode);
+      const nextConcurrent = clampMaxConcurrentTasks(bot.max_concurrent_tasks);
+      const nextProjects = parseBotLocalProjects(bot.local_projects_json);
       const botId = bot.id;
       const nextBinding = normalizeLocalHarnessBinding(
         status?.bot_id === bot.id
@@ -337,6 +375,11 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
         computeNodeId.set(nextBinding?.compute_node_id ?? "");
         workspaceDir.set(nextBinding?.workspace_dir ?? "");
         fallbackToCloud.set(nextBinding?.fallback_to_cloud ?? true);
+        boundNodeDraft.set(nextNode);
+        worktreeModeDraft.set(nextWorktree);
+        maxConcurrentDraft.set(nextConcurrent);
+        projectsDraft.set(nextProjects);
+        projectError.set(null);
         evalResult.set(null);
         if (!taskTargetBotId()) {
           taskTargetBotId.set(botId);
@@ -344,6 +387,38 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
       });
     }
   });
+
+  const handleAddLocalProject = () => {
+    const check = validateBotLocalProjectPath(newProjectPath(), props.trustedFolders);
+    if (!check.valid) {
+      projectError.set(check.reason ?? "目录未通过 FolderTrustStore 校验");
+      return;
+    }
+    if (projectsDraft().some((p) => p.path === check.normalized)) {
+      projectError.set("该目录已在授权列表中");
+      return;
+    }
+    projectsDraft.update((prev) => [
+      ...prev,
+      { path: check.normalized, access: newProjectAccess() },
+    ]);
+    newProjectPath.set("");
+    projectError.set(null);
+  };
+
+  const handleToggleProjectAccess = (targetPath: string) => {
+    projectsDraft.update((rows) =>
+      rows.map((r) =>
+        r.path === targetPath
+          ? { ...r, access: r.access === "edit" ? "read_only" : "edit" }
+          : r,
+      ),
+    );
+  };
+
+  const handleRemoveLocalProject = (targetPath: string) => {
+    projectsDraft.update((rows) => rows.filter((r) => r.path !== targetPath));
+  };
 
   effect(() => {
     const nextDraft = buildCapabilityDraft(props.bindings);
@@ -458,6 +533,13 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
   const handleSaveSettings = async () => {
     const bot = props.selectedBot;
     if (!bot || saving()) return;
+    for (const proj of projectsDraft()) {
+      const check = validateBotLocalProjectPath(proj.path, props.trustedFolders);
+      if (!check.valid) {
+        projectError.set(check.reason ?? `未授权目录：${proj.path}`);
+        return;
+      }
+    }
     saving.set(true);
     try {
       const localBinding = serializeLocalHarnessBinding({
@@ -467,12 +549,13 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
         workspaceDir: workspaceDir(),
         fallbackToCloud: fallbackToCloud(),
       });
+      const trimmedNode = boundNodeDraft().trim();
       const mergedBindings = mergeAllBotBindingInputs(
         capRows(),
         memoryHubDraft(),
         mcpRows(),
       );
-      const fullPatch: UpdateBotFullRequest = {
+      const fullPatch: UpdateBotFullRequest & UpdateBotRequestWithHarness = {
         name: nameDraft().trim() || bot.name,
         description: descDraft().trim(),
         avatar_emoji: avatarDraft() || null,
@@ -480,6 +563,10 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
         harness_engine: engineDraft(),
         model: modelDraft().trim() || null,
         enabled: enabledDraft(),
+        bound_node_slug: trimmedNode || null,
+        local_projects_json: projectsDraft(),
+        worktree_mode: worktreeModeDraft(),
+        max_concurrent_tasks: clampMaxConcurrentTasks(maxConcurrentDraft()),
       };
       if (props.onUpdateBotFull) {
         await props.onUpdateBotFull(bot.id, fullPatch);
@@ -803,7 +890,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                   </View>
                 </View>
 
-                {/* Section 2: Harness Execution Engine + Local Compute-Node Binding */}
+                {/* Section 2: Harness Execution Engine & Local Compute-Node / Harness Binding */}
                 <View
                   testID="bots-section-harness"
                   class="gap-2.5 border-t border-border pt-4"
@@ -1023,6 +1110,155 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                         </If>
                       </View>
                     </If>
+                  </View>
+
+                  {/* Local Harness Node, Worktree & FolderTrustStore Binding (C9) */}
+                  <View testID="bots-local-harness-section" class="rounded-[12px] bg-tint-group p-3 gap-3 mt-1">
+                    <Text class="text-xs font-medium text-ink-secondary">
+                      本机节点与授权目录（Local Harness）
+                    </Text>
+
+                    <ToneInput
+                      label="绑定本机节点"
+                      value={boundNodeDraft()}
+                      placeholder="留空走云端 Space，或填本机节点标识"
+                      testID="bots-settings-node-input"
+                      onChange={(v) => boundNodeDraft.set(v)}
+                    />
+
+                    <If when={(props.availableNodes?.length ?? 0) > 0}>
+                      <View class="flex-row flex-wrap items-center gap-1.5">
+                        <Each of={props.availableNodes ?? []} key={(n) => n}>
+                          {(node) => (
+                            <ToneButton
+                              size="sm"
+                              variant="secondary"
+                              selected={boundNodeDraft() === node()}
+                              label={node()}
+                              testID={`bots-settings-node-pick-${node()}`}
+                              onPress={() => boundNodeDraft.set(node())}
+                            />
+                          )}
+                        </Each>
+                      </View>
+                    </If>
+
+                    <View class="flex-row items-center justify-between gap-2">
+                      <View class="gap-1 flex-1">
+                        <Text class="text-xs text-ink-secondary">Worktree 策略</Text>
+                        <View class="flex-row flex-wrap items-center gap-1">
+                          <Each of={WORKTREE_MODE_OPTIONS} key={(m) => m}>
+                            {(mode) => (
+                              <ToneButton
+                                size="sm"
+                                variant="secondary"
+                                selected={worktreeModeDraft() === mode()}
+                                label={formatWorktreeModeLabel(mode())}
+                                testID={`bots-settings-wt-${mode()}`}
+                                onPress={() => worktreeModeDraft.set(mode())}
+                              />
+                            )}
+                          </Each>
+                        </View>
+                      </View>
+
+                      <View class="gap-1 items-end">
+                        <Text class="text-xs text-ink-secondary">最大并发</Text>
+                        <View class="flex-row items-center gap-1">
+                          <ToneButton
+                            size="sm"
+                            variant="secondary"
+                            label="-"
+                            disabled={maxConcurrentDraft() <= 1}
+                            testID="bots-settings-concurrency-dec"
+                            onPress={() =>
+                              maxConcurrentDraft.update((n) => clampMaxConcurrentTasks(n - 1))
+                            }
+                          />
+                          <Text class="text-xs font-medium text-foreground tabular-nums w-[20px] text-center">
+                            {String(maxConcurrentDraft())}
+                          </Text>
+                          <ToneButton
+                            size="sm"
+                            variant="secondary"
+                            label="+"
+                            disabled={maxConcurrentDraft() >= 16}
+                            testID="bots-settings-concurrency-inc"
+                            onPress={() =>
+                              maxConcurrentDraft.update((n) => clampMaxConcurrentTasks(n + 1))
+                            }
+                          />
+                        </View>
+                      </View>
+                    </View>
+
+                    <View class="gap-1.5">
+                      <Text class="text-xs text-ink-secondary">
+                        FolderTrustStore 授权目录（projects[]）
+                      </Text>
+                      <View class="flex-row items-center gap-1.5">
+                        <View class="flex-1">
+                          <ToneInput
+                            value={newProjectPath()}
+                            placeholder="/Users/you/repo"
+                            testID="bots-settings-project-input"
+                            onChange={(v) => {
+                              newProjectPath.set(v);
+                              if (projectError()) projectError.set(null);
+                            }}
+                            onSubmit={handleAddLocalProject}
+                          />
+                        </View>
+                        <ToneButton
+                          size="sm"
+                          variant="secondary"
+                          label={newProjectAccess() === "edit" ? "可编辑" : "只读"}
+                          testID="bots-settings-project-access"
+                          onPress={() =>
+                            newProjectAccess.update((m) => (m === "edit" ? "read_only" : "edit"))
+                          }
+                        />
+                        <ToneButton
+                          size="sm"
+                          variant="secondary"
+                          label="添加"
+                          testID="bots-settings-project-add"
+                          onPress={handleAddLocalProject}
+                        />
+                      </View>
+
+                      <If when={Boolean(projectError())}>
+                        <Text testID="bots-settings-project-error" class="text-xs text-destructive">
+                          {projectError() ?? ""}
+                        </Text>
+                      </If>
+
+                      <If when={projectsDraft().length > 0}>
+                        <View class="gap-1.5">
+                          <Each of={projectsDraft()} key={(p) => p.path}>
+                            {(proj) => (
+                              <View class="flex-row items-center justify-between gap-2 rounded-[8px] bg-tint-field px-2.5 py-1.5">
+                                <Text class="text-xs text-foreground truncate flex-1">
+                                  {proj().path}
+                                </Text>
+                                <ToneButton
+                                  size="sm"
+                                  variant="ghost"
+                                  label={proj().access === "edit" ? "可编辑" : "只读"}
+                                  onPress={() => handleToggleProjectAccess(proj().path)}
+                                />
+                                <ToneButton
+                                  size="sm"
+                                  variant="ghost"
+                                  label="移除"
+                                  onPress={() => handleRemoveLocalProject(proj().path)}
+                                />
+                              </View>
+                            )}
+                          </Each>
+                        </View>
+                      </If>
+                    </View>
                   </View>
                 </View>
 
@@ -1532,6 +1768,22 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
         {/* ── TAB 3: Team Tasks Board ──────────────────────────────────── */}
         <If when={props.mode === "tasks"}>
           <View testID="bots-tasks-drawer" class="gap-4">
+            {/* Work Capsule Live Headline (C9) */}
+            <View
+              testID="bots-work-capsule-bar"
+              class="flex-row items-center justify-between rounded-[10px] bg-tint-group px-3 py-2 gap-2"
+            >
+              <Text class="text-xs font-medium text-foreground truncate flex-1">
+                {summarizeWorkCapsule(
+                  props.tasks as BotTeamTaskWithWorkCapsule[],
+                  props.pendingApprovalCount ?? 0,
+                ).headline}
+              </Text>
+              <Text class="text-[11px] text-ink-tertiary tabular-nums shrink-0">
+                {`运行 ${summarizeWorkCapsule(props.tasks as BotTeamTaskWithWorkCapsule[], props.pendingApprovalCount ?? 0).runningCount} · 排队 ${summarizeWorkCapsule(props.tasks as BotTeamTaskWithWorkCapsule[], props.pendingApprovalCount ?? 0).queuedCount}`}
+              </Text>
+            </View>
+
             {/* Status filter pills + Room-only toggle */}
             <View class="gap-2">
               <View class="flex-row flex-wrap gap-1.5">
@@ -1566,7 +1818,6 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
             {/* Full Delegation Form */}
             <View class="rounded-lg border border-border bg-tint-group p-3 gap-2.5">
               <Text class="text-xs font-medium text-ink-secondary">协作派活</Text>
-
               <If when={props.bots.length > 0}>
                 <View class="gap-2">
                   <View class="gap-1">
@@ -1680,7 +1931,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                 }
               >
                 <View class="gap-2">
-                  <Each of={filteredTasks()} key={(task) => task.id}>
+                  <Each of={filteredTasks() as BotTeamTaskWithWorkCapsule[]} key={(task) => task.id}>
                     {(task) => {
                       const isExpanded = () => expandedTaskResultId() === task().id;
                       const isUpdating = () => updatingTaskId() === task().id;
@@ -1693,10 +1944,18 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                             <Text class="text-sm font-medium text-foreground flex-1">
                               {task().title}
                             </Text>
-                            <ToneBadge
-                              label={taskStatusLabel(task().status)}
-                              tone={taskStatusTone(task().status)}
-                            />
+                            <View class="flex-row items-center gap-1 shrink-0">
+                              <If when={Boolean(task().phase)}>
+                                <ToneBadge
+                                  label={taskPhaseLabel(task().phase)}
+                                  tone={taskPhaseTone(task().phase)}
+                                />
+                              </If>
+                              <ToneBadge
+                                label={taskStatusLabel(task().status)}
+                                tone={taskStatusTone(task().status)}
+                              />
+                            </View>
                           </View>
 
                           <View class="flex-row items-center justify-between gap-2">
@@ -1707,6 +1966,26 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                               {formatShortTime(task().updated_at)}
                             </Text>
                           </View>
+
+                          <If
+                            when={Boolean(
+                              task().worktree_branch ||
+                                task().stopped_by ||
+                                task().report_delivered_at,
+                            )}
+                          >
+                            <View class="flex-row flex-wrap items-center gap-1.5">
+                              <If when={Boolean(task().worktree_branch)}>
+                                <ToneBadge label={task().worktree_branch ?? ""} tone="neutral" />
+                              </If>
+                              <If when={task().stopped_by === "user"}>
+                                <ToneBadge label="用户已停" tone="warning" />
+                              </If>
+                              <If when={Boolean(task().report_delivered_at)}>
+                                <ToneBadge label="简报已送达" tone="success" />
+                              </If>
+                            </View>
+                          </If>
 
                           <If when={Boolean(task().result_text)}>
                             <Button

@@ -49,6 +49,7 @@ use crate::app_state::AppStateStore;
 use crate::audio::ActiveCaptureMeta;
 use crate::local_server::LocalServerSupervisor;
 use crate::oidc::OidcLoopbackManager;
+use crate::speech::SpeechSupervisor;
 use crate::updater::DesktopUpdaterManager;
 use crate::workspace_cap::WorkspaceCapabilityPool;
 
@@ -237,6 +238,7 @@ pub struct LiveEdgeContext {
     pub router: Router,
     pub audio: Arc<AudioEngine>,
     pub audio_capture_meta: Mutex<Option<ActiveCaptureMeta>>,
+    pub speech: Arc<SpeechSupervisor>,
     pub local_server: Arc<LocalServerSupervisor>,
     pub updater: Arc<DesktopUpdaterManager>,
     pub workspace_caps: Arc<WorkspaceCapabilityPool>,
@@ -464,6 +466,11 @@ impl LiveEdgeContext {
             });
         }
 
+        let speech = Arc::new(SpeechSupervisor::new(
+            resources_dir.clone(),
+            events_tx.clone(),
+            event_replay.clone(),
+        ));
         let local_server = Arc::new(LocalServerSupervisor::new(
             data_dir.join("local-data"),
             resources_dir,
@@ -520,6 +527,7 @@ impl LiveEdgeContext {
             router,
             audio,
             audio_capture_meta: Mutex::new(None),
+            speech,
             local_server,
             updater,
             workspace_caps: Arc::new(WorkspaceCapabilityPool::new()),
@@ -671,6 +679,10 @@ impl LiveEdgeContext {
                 let _ = audio.stop_capture_for_shutdown().await;
             }
         };
+        let speech = self.speech.clone();
+        let stop_speech = async move {
+            speech.shutdown().await;
+        };
         let stop_watch = state.watch_manager.stop_all();
         let stop_local = local_server.stop();
         let pty_mgr = state.pty_manager.clone();
@@ -680,8 +692,14 @@ impl LiveEdgeContext {
             }
         });
 
-        let (_, _, _, _, _) =
-            tokio::join!(cancel_runs, stop_audio, stop_watch, stop_local, stop_ptys);
+        let (_, _, _, _, _, _) = tokio::join!(
+            cancel_runs,
+            stop_audio,
+            stop_speech,
+            stop_watch,
+            stop_local,
+            stop_ptys
+        );
     }
 }
 

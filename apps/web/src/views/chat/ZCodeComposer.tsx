@@ -1,5 +1,5 @@
 import {
-  useLayoutEffect,
+  useCallback,
   useRef,
   type ChangeEvent,
   type ClipboardEvent,
@@ -8,21 +8,30 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
-import { ArrowUp, ListPlus, Square, X } from 'lucide-react';
+import { ArrowUp, CornerDownLeft, ListPlus, Square, X } from 'lucide-react';
 import type { GatewayModelEntry, ReasoningEffort } from '../../api/types';
 import type { QueuedComposerMessage } from '../../hooks/streamCoalescer';
 import { computeContextUsage } from './modelCatalog';
 import { ThoughtLevelControl } from './ThoughtLevelControl';
+import {
+  extractPastedImageFile,
+  resolveComposerPlaceholder,
+  useComposerDoubleEscStop,
+  useComposerDraftSync,
+  useTextareaAutoHeight,
+} from './zcodeComposerHelpers';
 import { ZCodeModelSelector } from './ZCodeModelSelector';
 import './zcode-chat.css';
 
 export interface ZCodeComposerProps {
   readonly textareaRef?: RefObject<HTMLTextAreaElement | null>;
+  readonly draftKey?: string;
   readonly value: string;
   readonly placeholder: string;
   readonly ariaLabel?: string;
   readonly disabled?: boolean;
   readonly isStreaming: boolean;
+  readonly hasOpenOverlay?: boolean;
   readonly popoverSlot?: ReactNode;
   readonly bannerSlot?: ReactNode;
   readonly topSlot?: ReactNode;
@@ -42,6 +51,8 @@ export interface ZCodeComposerProps {
   readonly queuedMessages?: readonly QueuedComposerMessage[];
   readonly onRemoveQueued?: (id: string) => void;
   readonly onClearQueued?: () => void;
+  readonly onSteerQueued?: (item: QueuedComposerMessage) => void;
+  readonly onPasteImage?: (file: File) => void;
   readonly onChange: (e: ChangeEvent<HTMLTextAreaElement>) => void;
   readonly onPaste?: (e: ClipboardEvent<HTMLTextAreaElement>) => void;
   readonly onCompositionStart?: (e: CompositionEvent<HTMLTextAreaElement>) => void;
@@ -54,19 +65,19 @@ export interface ZCodeComposerProps {
   readonly className?: string;
 }
 
-const MAX_TEXTAREA_HEIGHT_PX = 180;
-
 /**
  * Unified ZCode-style single-box rounded composer shared across
  * core.chat (ChatCanvas) and core.bots (BotsMatrixView).
  */
 export function ZCodeComposer({
   textareaRef: externalRef,
+  draftKey,
   value,
   placeholder,
   ariaLabel = '消息输入框',
   disabled = false,
   isStreaming,
+  hasOpenOverlay = false,
   popoverSlot,
   bannerSlot,
   topSlot,
@@ -86,6 +97,8 @@ export function ZCodeComposer({
   queuedMessages = [],
   onRemoveQueued,
   onClearQueued,
+  onSteerQueued,
+  onPasteImage,
   onChange,
   onPaste,
   onCompositionStart,
@@ -99,28 +112,72 @@ export function ZCodeComposer({
 }: ZCodeComposerProps) {
   const internalRef = useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = externalRef ?? internalRef;
+  const isComposingRef = useRef(false);
 
-  useLayoutEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    const nextHeight = Math.min(Math.max(el.scrollHeight, 24), MAX_TEXTAREA_HEIGHT_PX);
-    el.style.height = `${nextHeight}px`;
-  }, [value, textareaRef]);
+  const { escArmedHint, resetDoubleEsc } = useComposerDoubleEscStop({
+    isStreaming,
+    hasOpenOverlay,
+    onStop,
+    isComposingRef,
+  });
+
+  const handleDraftKeyReset = useCallback(() => {
+    isComposingRef.current = false;
+    resetDoubleEsc();
+  }, [resetDoubleEsc]);
+
+  useComposerDraftSync({
+    draftKey,
+    value,
+    onChange,
+    onDraftKeyReset: handleDraftKeyReset,
+  });
+
+  useTextareaAutoHeight(textareaRef, value);
 
   const contextUsage = computeContextUsage(usedTokens, contextWindow);
-  const hasDraft = canSubmit ?? value.trim().length > 0;
-  const canQueue = isStreaming && value.trim().length > 0 && Boolean(onQueueSubmit);
+  const hasTextDraft = value.trim().length > 0;
+  const hasDraft = canSubmit ?? hasTextDraft;
+  const canQueue = isStreaming && hasTextDraft && Boolean(onQueueSubmit);
+  const effectivePlaceholder = resolveComposerPlaceholder(
+    isStreaming,
+    Boolean(onQueueSubmit),
+    placeholder,
+  );
+
+  const handleCompositionStart = (e: CompositionEvent<HTMLTextAreaElement>) => {
+    isComposingRef.current = true;
+    onCompositionStart?.(e);
+  };
+
+  const handleCompositionEnd = (e: CompositionEvent<HTMLTextAreaElement>) => {
+    isComposingRef.current = false;
+    onCompositionEnd?.(e);
+  };
+
+  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    onPaste?.(e);
+    if (e.defaultPrevented || !onPasteImage) return;
+    const imageFile = extractPastedImageFile(e.clipboardData);
+    if (imageFile) {
+      e.preventDefault();
+      onPasteImage(imageFile);
+    }
+  };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing || e.keyCode === 229) {
+    if (isComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
+      return;
+    }
+    if (e.repeat && (e.key === 'Enter' || e.key === 'Escape')) {
+      e.preventDefault();
       return;
     }
     onKeyDown?.(e);
     if (e.defaultPrevented) {
       return;
     }
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       if (disabled || !hasDraft) return;
       if (isStreaming) {
@@ -156,6 +213,16 @@ export function ZCodeComposer({
               {queuedMessages.map((item) => (
                 <div key={item.id} className="zcode-queue-item">
                   <span className="zcode-queue-item-text">{item.text}</span>
+                  {isStreaming && onSteerQueued ? (
+                    <button
+                      type="button"
+                      className="zcode-queue-clear-btn tone-focus"
+                      onClick={() => onSteerQueued(item)}
+                    >
+                      <CornerDownLeft size={11} strokeWidth={2} aria-hidden="true" />
+                      <span>立即插队</span>
+                    </button>
+                  ) : null}
                   {onRemoveQueued ? (
                     <button
                       type="button"
@@ -174,16 +241,17 @@ export function ZCodeComposer({
 
         <textarea
           ref={textareaRef}
+          key={draftKey ?? 'default'}
           className="zcode-composer-textarea"
           rows={1}
           value={value}
-          placeholder={placeholder}
+          placeholder={effectivePlaceholder}
           aria-label={ariaLabel}
           disabled={disabled}
           onChange={onChange}
-          onPaste={onPaste}
-          onCompositionStart={onCompositionStart}
-          onCompositionEnd={onCompositionEnd}
+          onCompositionStart={handleCompositionStart}
+          onCompositionEnd={handleCompositionEnd}
+          onPaste={handlePaste}
           onKeyDown={handleKeyDown}
         />
 
@@ -215,6 +283,12 @@ export function ZCodeComposer({
           </div>
 
           <div className="zcode-composer-toolbar-right">
+            {escArmedHint ? (
+              <span className="zcode-context-pill" role="status">
+                再按一次 Esc 停止
+              </span>
+            ) : null}
+
             {contextUsage ? (
               <span
                 className={`zcode-context-pill tabular-nums${contextUsage.percent >= 85 ? ' is-high' : ''}`}
@@ -244,7 +318,7 @@ export function ZCodeComposer({
                 type="button"
                 className="composer-stop-circle-btn tone-focus"
                 aria-label="停止生成"
-                title="停止生成"
+                title="停止生成（或双击 Esc）"
                 onClick={onStop}
               >
                 <Square size={11} strokeWidth={2.2} fill="currentColor" />

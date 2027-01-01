@@ -16,20 +16,52 @@ public enum PairURIRejectionReason: String, Sendable, Equatable, Hashable {
     case invalidSPKIPin
 }
 
+public enum PairRouteKind: String, Sendable, Equatable, Hashable, CaseIterable {
+    case tailscale
+    case lan
+    case publicEndpoint
+}
+
 public struct ParsedPairURI: Sendable, Equatable, Hashable, CustomStringConvertible {
     public let origin: String
     public let code: String
     public let spkiPin: String?
+    public let lanOrigin: String?
+    public let tailscaleOrigin: String?
 
-    public init(origin: String, code: String, spkiPin: String? = nil) {
+    public init(
+        origin: String,
+        code: String,
+        spkiPin: String? = nil,
+        lanOrigin: String? = nil,
+        tailscaleOrigin: String? = nil
+    ) {
         self.origin = origin
         self.code = code
         self.spkiPin = spkiPin
+        self.lanOrigin = lanOrigin
+        self.tailscaleOrigin = tailscaleOrigin
     }
 
     public var description: String {
         let spkiSummary = spkiPin == nil ? "nil" : "[PRESENT]"
-        return "ParsedPairURI(origin=\(origin), code=[REDACTED], spkiPin=\(spkiSummary))"
+        return "ParsedPairURI(origin=\(origin), code=[REDACTED], spkiPin=\(spkiSummary), lan=\(lanOrigin ?? "nil"), tailscale=\(tailscaleOrigin ?? "nil"))"
+    }
+
+    /// Returns all validated candidate origins ordered by direct preference (Tailscale -> LAN -> Public).
+    public var candidateOrigins: [(origin: String, kind: PairRouteKind)] {
+        var result: [(String, PairRouteKind)] = []
+        var seen: Set<String> = []
+        if let ts = tailscaleOrigin, seen.insert(ts).inserted {
+            result.append((ts, .tailscale))
+        }
+        if let lan = lanOrigin, seen.insert(lan).inserted {
+            result.append((lan, .lan))
+        }
+        if seen.insert(origin).inserted {
+            result.append((origin, PairCodeURIValidator.classifyRouteKind(origin: origin)))
+        }
+        return result
     }
 }
 
@@ -141,10 +173,148 @@ public enum PairCodeURIValidator: Sendable {
 
         switch validateOrigin(rawOrigin, allowDebugLoopbackHTTP: allowDebugLoopbackHTTP) {
         case let .valid(normalizedOrigin):
-            return .valid(ParsedPairURI(origin: normalizedOrigin, code: rawCode, spkiPin: validatedSPKI))
+            let validatedLAN = validateOptionalCandidateOrigin(
+                params["lan"] ?? params["lan_origin"],
+                allowDebugLoopbackHTTP: allowDebugLoopbackHTTP
+            )
+            let validatedTailscale = validateOptionalCandidateOrigin(
+                params["tailscale"] ?? params["ts_origin"],
+                allowDebugLoopbackHTTP: allowDebugLoopbackHTTP
+            )
+            return .valid(
+                ParsedPairURI(
+                    origin: normalizedOrigin,
+                    code: rawCode,
+                    spkiPin: validatedSPKI,
+                    lanOrigin: validatedLAN,
+                    tailscaleOrigin: validatedTailscale
+                )
+            )
         case let .invalid(reason):
             return .invalid(reason)
         }
+    }
+
+    /// Returns true if `host` is a container/VM virtual bridge IPv4 address (Docker/Podman/Colima/Lima/
+    /// VirtualBox/link-local) that should be excluded from direct LAN candidate racing.
+    public static func isContainerBridgeHost(_ rawHost: String) -> Bool {
+        let host = canonicalHost(rawHost)
+        guard let octets = parseIPv4Octets(host) else {
+            return false
+        }
+        let a = octets.0
+        let b = octets.1
+        let c = octets.2
+        if a == 127 || a == 0 || (a == 169 && b == 254) {
+            return true
+        }
+        // Docker/Podman default 172.17-31.0.0/16, macOS VM 192.168.64-65.0/24, VirtualBox 10.0.2.0/24, benchmark 198.18.0.0/15
+        if a == 172 && (17...31).contains(b) {
+            return true
+        }
+        if a == 192 && b == 168 && (c == 64 || c == 65) {
+            return true
+        }
+        if a == 10 && b == 0 && c == 2 {
+            return true
+        }
+        if a == 198 && (b == 18 || b == 19) {
+            return true
+        }
+        return false
+    }
+
+    /// Returns true if `host` belongs to Tailscale CGNAT (`100.64.0.0/10`), Tailscale IPv6 (`fd7a:115c:a1e0::/48`),
+    /// or MagicDNS (`.ts.net`).
+    public static func isTailscaleHost(_ rawHost: String) -> Bool {
+        let host = canonicalHost(rawHost)
+        if host.hasSuffix(".ts.net") || host.hasPrefix("fd7a:115c:a1e0:") {
+            return true
+        }
+        guard let octets = parseIPv4Octets(host) else {
+            return false
+        }
+        return octets.0 == 100 && (64...127).contains(octets.1)
+    }
+
+    /// Returns true if `host` is a non-bridge private LAN host (RFC 1918, `.local`, or ULA IPv6).
+    public static func isPrivateLANHost(_ rawHost: String) -> Bool {
+        let host = canonicalHost(rawHost)
+        if isContainerBridgeHost(host) || isTailscaleHost(host) {
+            return false
+        }
+        if host.hasSuffix(".local") {
+            return true
+        }
+        if host.contains(":") && (host.hasPrefix("fd") || host.hasPrefix("fc")) {
+            return true
+        }
+        guard let octets = parseIPv4Octets(host) else {
+            return false
+        }
+        return octets.0 == 10
+            || (octets.0 == 192 && octets.1 == 168)
+            || (octets.0 == 172 && octets.1 == 16)
+    }
+
+    /// Classifies a validated origin string into `.tailscale`, `.lan`, or `.publicEndpoint`.
+    public static func classifyRouteKind(origin: String) -> PairRouteKind {
+        guard let components = URLComponents(string: origin),
+              let rawHost = components.host else {
+            return .publicEndpoint
+        }
+        if isTailscaleHost(rawHost) {
+            return .tailscale
+        }
+        if isPrivateLANHost(rawHost) {
+            return .lan
+        }
+        return .publicEndpoint
+    }
+
+    /// Validates an optional direct-route candidate origin, dropping container-bridge hosts fail-closed.
+    public static func validateDirectRouteOrigin(
+        _ rawOrigin: String,
+        allowDebugLoopbackHTTP: Bool = false
+    ) -> OriginValidationResult {
+        switch validateOrigin(rawOrigin, allowDebugLoopbackHTTP: allowDebugLoopbackHTTP) {
+        case let .valid(normalized):
+            if let host = URLComponents(string: normalized)?.host,
+               isContainerBridgeHost(host) {
+                return .invalid(.invalidOriginHost)
+            }
+            return .valid(normalized)
+        case let .invalid(reason):
+            return .invalid(reason)
+        }
+    }
+
+    private static func validateOptionalCandidateOrigin(
+        _ raw: String?,
+        allowDebugLoopbackHTTP: Bool
+    ) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        switch validateDirectRouteOrigin(trimmed, allowDebugLoopbackHTTP: allowDebugLoopbackHTTP) {
+        case let .valid(normalized):
+            return normalized
+        case .invalid:
+            return nil
+        }
+    }
+
+    private static func parseIPv4Octets(_ host: String) -> (UInt8, UInt8, UInt8, UInt8)? {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4,
+              let a = UInt8(parts[0]),
+              let b = UInt8(parts[1]),
+              let c = UInt8(parts[2]),
+              let d = UInt8(parts[3]) else {
+            return nil
+        }
+        return (a, b, c, d)
     }
 
     public static func validateOrigin(

@@ -279,27 +279,30 @@ pub async fn run_bot_trigger(
         }
     };
 
-    let has_pending_approval = resp
-        .posted_messages
-        .iter()
-        .any(|m| m.content.contains("\"status\":\"pending_approval\""));
-    let is_failed = resp.run.status == "failed";
-    let (action, attention_dot) = if is_failed {
-        ("trigger_failed", AttentionDot::Failed)
-    } else if has_pending_approval {
-        ("trigger_completed", AttentionDot::PendingApproval)
-    } else {
-        ("trigger_completed", AttentionDot::Unread)
-    };
-    services.core.events.publish(SystemEvent::BotActivity {
-        org_id: principal.org_id,
-        space_id,
-        thread_id: resp.run.thread_id,
-        bot_id: Some(resp.run.bot_id),
-        action: action.to_string(),
-        summary: format!("值班触发器「{}」执行完成", resp.trigger.name),
-        attention_dot,
-    });
+    let is_passed = resp.run.status == "passed";
+    if !is_passed {
+        let has_pending_approval = resp
+            .posted_messages
+            .iter()
+            .any(|m| m.content.contains("\"status\":\"pending_approval\""));
+        let is_failed = resp.run.status == "failed" || resp.run.status == "setup_wait";
+        let (action, attention_dot) = if is_failed {
+            ("trigger_failed", AttentionDot::Failed)
+        } else if has_pending_approval {
+            ("trigger_completed", AttentionDot::PendingApproval)
+        } else {
+            ("trigger_completed", AttentionDot::Unread)
+        };
+        services.core.events.publish(SystemEvent::BotActivity {
+            org_id: principal.org_id,
+            space_id,
+            thread_id: resp.run.thread_id,
+            bot_id: Some(resp.run.bot_id),
+            action: action.to_string(),
+            summary: format!("值班触发器「{}」执行完成", resp.trigger.name),
+            attention_dot,
+        });
+    }
 
     let target_id = trigger_id.to_string();
     let _ = services

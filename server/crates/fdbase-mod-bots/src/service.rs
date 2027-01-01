@@ -2,10 +2,11 @@
 //! RBAC matrix, persistent threads with `?since_rev=` incremental sync, `@mention`/`@all`
 //! concurrent fanout + deterministic final summarizer, and built-in `team` collaborative tasks.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::bots::{
@@ -16,13 +17,14 @@ use fdbase_proto::dto::bots::{
 };
 use fdbase_proto::{AppError, OrgId, Principal, SpaceId};
 use serde_json::{Value, json};
-use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::domain::{
-    LOCAL_HARNESS_BINDING_PLUGIN_ID, MAX_BINDINGS_PER_BOT, MAX_DESCRIPTION_CHARS,
-    MAX_MESSAGE_CHARS, MAX_NAME_CHARS, MAX_RESULT_CHARS, MAX_SYSTEM_PROMPT_CHARS, MAX_TITLE_CHARS,
-    evaluate_bot_plugin_access, extract_mentions, sanitize_capabilities, validate_bot_slug,
+    DEFAULT_BOT_REPLY_TIMEOUT_SECS, GroupRoutingMode, LOCAL_HARNESS_BINDING_PLUGIN_ID,
+    MAX_BINDINGS_PER_BOT, MAX_DESCRIPTION_CHARS, MAX_MESSAGE_CHARS, MAX_NAME_CHARS,
+    MAX_RESULT_CHARS, MAX_SYSTEM_PROMPT_CHARS, MAX_TITLE_CHARS, evaluate_bot_plugin_access,
+    find_last_speaker_bot_id, find_pending_approval_bot_id, plan_group_routing,
+    sanitize_capabilities, synthesize_bot_reply, synthesize_summary, validate_bot_slug,
     validate_harness_engine, validate_local_harness_binding, validate_non_empty_text,
     validate_optional_text, validate_plugin_driver, validate_required_role,
     validate_team_task_transition,
@@ -31,6 +33,10 @@ use crate::repo::{
     BindingSpec, BotsRepo, InsertBotParams, InsertMessageParams, InsertTeamTaskParams,
     UpdateBotParams,
 };
+
+#[path = "service_dispatch.rs"]
+mod service_dispatch;
+pub use service_dispatch::execute_group_turn_dispatch;
 
 const MAX_RECENT_HISTORY_MESSAGES: usize = 20;
 
@@ -61,6 +67,19 @@ pub struct BotSummaryContext {
     pub user_prompt: String,
     pub bot_replies: Vec<(BotSummary, String)>,
     pub reasoning_effort: Option<String>,
+}
+
+/// Outcome of orchestrating a single group-chat user turn across targeted bots.
+#[derive(Debug, Clone)]
+pub struct GroupTurnDispatchResult {
+    /// Parallel (or single-bot) replies in deterministic order.
+    pub parallel_replies: Vec<(BotSummary, String)>,
+    /// Optional final fusion summary reply from `summarizer_bot`.
+    pub summary_reply: Option<(BotSummary, String)>,
+    /// Slugs of parallel bots that timed out or failed without blocking summary.
+    pub failed_bot_slugs: Vec<String>,
+    /// True when an unmentioned turn cascaded `(pass)` across all candidate bots.
+    pub all_passed: bool,
 }
 
 /// Decoupled execution boundary for generating named bot replies and multi-bot summaries.
@@ -98,12 +117,14 @@ impl BotReplyExecutor for SyntheticBotReplyExecutor {
 pub struct BotsService {
     repo: BotsRepo,
     executor: Arc<dyn BotReplyExecutor>,
+    bot_reply_timeout: Duration,
 }
 
 impl std::fmt::Debug for BotsService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BotsService")
             .field("repo", &self.repo)
+            .field("bot_reply_timeout", &self.bot_reply_timeout)
             .finish_non_exhaustive()
     }
 }
@@ -119,6 +140,7 @@ impl BotsService {
         Self {
             repo: BotsRepo::new(db),
             executor,
+            bot_reply_timeout: Duration::from_secs(DEFAULT_BOT_REPLY_TIMEOUT_SECS),
         }
     }
 
@@ -128,7 +150,15 @@ impl BotsService {
         Self {
             repo: self.repo.clone(),
             executor,
+            bot_reply_timeout: self.bot_reply_timeout,
         }
+    }
+
+    /// Overrides the per-bot reply timeout used during concurrent group fanout (default: 90s).
+    #[must_use]
+    pub const fn with_reply_timeout(mut self, timeout: Duration) -> Self {
+        self.bot_reply_timeout = timeout;
+        self
     }
 
     #[must_use]
@@ -529,19 +559,19 @@ impl BotsService {
             .repo
             .list_bots(principal.org_id, space_id, true)
             .await?;
-        // If the thread defines explicit participants, scope @all / mentions to those participants
-        // (while still allowing any enabled bot in the space if participant_bot_ids is empty).
         let candidate_bots: Vec<BotSummary> = if thread.participant_bot_ids.is_empty() {
-            enabled_bots
+            let mut sorted = enabled_bots;
+            sorted.sort_by(|a, b| a.slug.cmp(&b.slug).then_with(|| a.id.cmp(&b.id)));
+            sorted
         } else {
-            let allowed: HashSet<Uuid> = thread.participant_bot_ids.iter().copied().collect();
-            enabled_bots
-                .into_iter()
-                .filter(|b| allowed.contains(&b.id))
+            let by_id: HashMap<Uuid, BotSummary> =
+                enabled_bots.into_iter().map(|b| (b.id, b)).collect();
+            thread
+                .participant_bot_ids
+                .iter()
+                .filter_map(|id| by_id.get(id).cloned())
                 .collect()
         };
-
-        let plan = extract_mentions(&content, &candidate_bots, thread.summarizer_bot_id);
 
         let mut recent_history = self
             .repo
@@ -554,106 +584,78 @@ impl BotsService {
             recent_history.drain(..drain_count);
         }
 
-        // Concurrent reply generation across all targeted bots, preserving deterministic order.
-        let mut join_set: JoinSet<Result<(usize, BotSummary, String), AppError>> = JoinSet::new();
-        for (idx, bot) in plan.target_bots.iter().cloned().enumerate() {
-            let repo = self.repo.clone();
-            let executor = Arc::clone(&self.executor);
-            let org_id = principal.org_id;
-            let prompt_content = content.clone();
-            let history_snapshot = recent_history.clone();
-            let effort_snapshot = reasoning_effort.clone();
-            let sop_snapshot = sop_graph_json.clone();
-            join_set.spawn(async move {
-                let allowed_plugins = repo
-                    .list_plugin_bindings(org_id, bot.id)
-                    .await?
-                    .into_iter()
-                    .filter(|b| b.enabled)
-                    .collect();
-                let reply = executor
-                    .generate_bot_reply(BotReplyContext {
-                        org_id,
-                        space_id,
-                        thread_id,
-                        bot: bot.clone(),
-                        user_prompt: prompt_content,
-                        recent_history: history_snapshot,
-                        allowed_plugins,
-                        reasoning_effort: effort_snapshot,
-                        sop_graph_json: sop_snapshot,
-                    })
-                    .await?;
-                Ok((idx, bot, reply))
-            });
+        let pending_approval_bot_id =
+            find_pending_approval_bot_id(&recent_history, &candidate_bots);
+        let last_speaker_bot_id = find_last_speaker_bot_id(&recent_history, &candidate_bots);
+        let plan = plan_group_routing(
+            &content,
+            &candidate_bots,
+            thread.summarizer_bot_id,
+            pending_approval_bot_id,
+            last_speaker_bot_id,
+        );
+
+        let mut plugins_by_bot: HashMap<Uuid, Vec<BotPluginBindingDto>> = HashMap::new();
+        let bots_to_load = if plan.routing_mode == GroupRoutingMode::UnmentionedFallback {
+            &plan.fallback_chain
+        } else {
+            &plan.target_bots
+        };
+        for bot in bots_to_load {
+            let allowed_plugins = self
+                .repo
+                .list_plugin_bindings(principal.org_id, bot.id)
+                .await?
+                .into_iter()
+                .filter(|b| b.enabled)
+                .collect();
+            plugins_by_bot.insert(bot.id, allowed_plugins);
         }
 
-        let mut ordered_replies: Vec<(usize, BotSummary, String)> =
-            Vec::with_capacity(plan.target_bots.len());
-        while let Some(res) = join_set.join_next().await {
-            let item = res.map_err(|err| {
-                AppError::Internal(format!("concurrent bot dispatch task failed: {err}"))
-            })??;
-            ordered_replies.push(item);
-        }
-        ordered_replies.sort_by_key(|(idx, _, _)| *idx);
+        let dispatch = execute_group_turn_dispatch(
+            Arc::clone(&self.executor),
+            &plan,
+            principal.org_id,
+            space_id,
+            thread_id,
+            &content,
+            &recent_history,
+            &plugins_by_bot,
+            reasoning_effort,
+            sop_graph_json,
+            self.bot_reply_timeout,
+        )
+        .await?;
 
-        let mut batch = Vec::with_capacity(1 + ordered_replies.len() + 1);
+        // Bot replies are NEVER re-scanned for `@slug` mentions (zero secondary fanout).
+        let mut batch = Vec::with_capacity(1 + dispatch.parallel_replies.len() + 1);
         batch.push(InsertMessageParams {
             org_id: principal.org_id,
             thread_id,
             sender_type: "user",
             sender_user_id: Some(principal.user_id),
             sender_bot_id: None,
-            content: content.clone(),
-            mentioned_bot_slugs: plan.mentioned_slugs.clone(),
+            content,
+            mentioned_bot_slugs: plan.mentioned_slugs,
             is_summary: false,
         });
-
-        for (_, bot, reply_text) in &ordered_replies {
-            batch.push(InsertMessageParams {
-                org_id: principal.org_id,
-                thread_id,
-                sender_type: "bot",
-                sender_user_id: None,
-                sender_bot_id: Some(bot.id),
-                content: reply_text.clone(),
-                mentioned_bot_slugs: Vec::new(),
-                is_summary: false,
-            });
-        }
-
-        let has_summary = if let Some(summarizer) = plan.summarizer_bot.as_ref() {
-            let bot_replies: Vec<(BotSummary, String)> = ordered_replies
-                .iter()
-                .map(|(_, bot, reply)| (bot.clone(), reply.clone()))
-                .collect();
-            let summary_text = self
-                .executor
-                .generate_summary(BotSummaryContext {
-                    org_id: principal.org_id,
-                    space_id,
-                    thread_id,
-                    summarizer: summarizer.clone(),
-                    user_prompt: content.clone(),
-                    bot_replies,
-                    reasoning_effort: reasoning_effort.clone(),
-                })
-                .await?;
-            batch.push(InsertMessageParams {
-                org_id: principal.org_id,
-                thread_id,
-                sender_type: "bot",
-                sender_user_id: None,
-                sender_bot_id: Some(summarizer.id),
-                content: summary_text,
-                mentioned_bot_slugs: Vec::new(),
-                is_summary: true,
-            });
-            true
-        } else {
-            false
+        let bot_msg = |bot_id, text, is_summary| InsertMessageParams {
+            org_id: principal.org_id,
+            thread_id,
+            sender_type: "bot",
+            sender_user_id: None,
+            sender_bot_id: Some(bot_id),
+            content: text,
+            mentioned_bot_slugs: Vec::new(),
+            is_summary,
         };
+        for (bot, reply_text) in dispatch.parallel_replies {
+            batch.push(bot_msg(bot.id, reply_text, false));
+        }
+        let has_summary = dispatch.summary_reply.is_some();
+        if let Some((summarizer, summary_text)) = dispatch.summary_reply {
+            batch.push(bot_msg(summarizer.id, summary_text, true));
+        }
 
         let (mut inserted, final_rev) = self
             .repo
@@ -782,42 +784,6 @@ impl BotsService {
     }
 }
 
-fn synthesize_bot_reply(bot: &BotSummary, user_content: &str) -> String {
-    let model_label = bot.model.as_deref().unwrap_or("default");
-    let preview: String = user_content.chars().take(160).collect();
-    if bot.system_prompt.is_empty() {
-        format!(
-            "[@{} · {} / {}] Acknowledged request: \"{}\"",
-            bot.slug, bot.harness_engine, model_label, preview
-        )
-    } else {
-        let role_hint: String = bot.system_prompt.chars().take(80).collect();
-        format!(
-            "[@{} · {} / {}] ({}) Acknowledged request: \"{}\"",
-            bot.slug, bot.harness_engine, model_label, role_hint, preview
-        )
-    }
-}
-
-fn synthesize_summary(
-    summarizer: &BotSummary,
-    user_content: &str,
-    replies: &[(BotSummary, String)],
-) -> String {
-    let responders: Vec<String> = replies
-        .iter()
-        .map(|(bot, _)| format!("@{}", bot.slug))
-        .collect();
-    let preview: String = user_content.chars().take(120).collect();
-    format!(
-        "[Summary by @{}] Consolidated {} bot response(s) ({}) for: \"{}\"",
-        summarizer.slug,
-        replies.len(),
-        responders.join(", "),
-        preview
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use chrono::Utc;
@@ -886,5 +852,209 @@ mod tests {
         let summary_text = summary.unwrap_or_default();
         assert!(summary_text.contains("[Summary by @reviewer]"));
         assert!(summary_text.contains("@architect, @reviewer"));
+    }
+
+    struct ScriptedGroupExecutor {
+        replies: HashMap<String, (Duration, String)>,
+        summary_reply: String,
+        reply_calls: std::sync::Mutex<Vec<(String, String)>>,
+        summary_calls: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl BotReplyExecutor for ScriptedGroupExecutor {
+        fn generate_bot_reply<'a>(&'a self, ctx: BotReplyContext) -> BotReplyFuture<'a> {
+            use fdbase_proto::sync::LockExt;
+            let entry = self.replies.get(&ctx.bot.slug).cloned();
+            self.reply_calls
+                .locked()
+                .push((ctx.bot.slug.clone(), ctx.user_prompt.clone()));
+            Box::pin(async move {
+                if let Some((delay, text)) = entry {
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                    return Ok(text);
+                }
+                Ok(format!("reply from @{}", ctx.bot.slug))
+            })
+        }
+
+        fn generate_summary<'a>(&'a self, ctx: BotSummaryContext) -> BotReplyFuture<'a> {
+            use fdbase_proto::sync::LockExt;
+            self.summary_calls
+                .locked()
+                .push(ctx.summarizer.slug.clone());
+            let out = self.summary_reply.clone();
+            Box::pin(async move { Ok(out) })
+        }
+    }
+
+    #[tokio::test]
+    async fn three_bot_group_chat_emits_three_messages_and_timeout_does_not_block_summary() {
+        let a = sample_bot("alpha", "Alpha", "");
+        let b = sample_bot("beta", "Beta", "");
+        let c = sample_bot("gamma", "Gamma", "");
+        let bots = vec![a.clone(), b.clone(), c.clone()];
+
+        let plan = plan_group_routing("@alpha @beta @gamma 请评审方案", &bots, None, None, None);
+        assert_eq!(plan.target_bots.len(), 2);
+        assert_eq!(
+            plan.summarizer_bot.as_ref().map(|x| x.slug.as_str()),
+            Some("gamma")
+        );
+
+        let mut replies = HashMap::new();
+        replies.insert(
+            "alpha".to_string(),
+            (Duration::from_millis(5), "Alpha view".to_string()),
+        );
+        replies.insert(
+            "beta".to_string(),
+            (Duration::from_secs(5), "Too late".to_string()),
+        );
+
+        let exec = Arc::new(ScriptedGroupExecutor {
+            replies,
+            summary_reply: "Gamma fused conclusion".to_string(),
+            reply_calls: std::sync::Mutex::new(Vec::new()),
+            summary_calls: std::sync::Mutex::new(Vec::new()),
+        });
+
+        let res = execute_group_turn_dispatch(
+            Arc::clone(&exec) as Arc<dyn BotReplyExecutor>,
+            &plan,
+            a.org_id,
+            a.space_id,
+            Uuid::new_v4(),
+            "@alpha @beta @gamma 请评审方案",
+            &[],
+            &HashMap::new(),
+            None,
+            None,
+            Duration::from_millis(40),
+        )
+        .await;
+        assert!(res.is_ok());
+        let Ok(out) = res else {
+            return;
+        };
+
+        // Total bot messages = 2 parallel + 1 summary = 3 (not 4)
+        assert_eq!(out.parallel_replies.len(), 2);
+        assert!(out.summary_reply.is_some());
+        assert_eq!(out.failed_bot_slugs, vec!["beta"]);
+        assert!(out.parallel_replies[1].1.contains("响应超时"));
+        assert_eq!(
+            out.summary_reply.as_ref().map(|(bot, _)| bot.slug.as_str()),
+            Some("gamma")
+        );
+
+        use fdbase_proto::sync::LockExt;
+        let reply_calls = exec.reply_calls.locked().clone();
+        assert_eq!(reply_calls.len(), 2);
+        assert!(reply_calls.iter().all(|(slug, _)| slug != "gamma"));
+        assert!(
+            reply_calls
+                .iter()
+                .all(|(_, prompt)| prompt.contains("Lead with unique facts"))
+        );
+        let sum_calls = exec.summary_calls.locked().clone();
+        assert_eq!(sum_calls, vec!["gamma"]);
+    }
+
+    #[tokio::test]
+    async fn bot_reply_containing_at_other_never_triggers_secondary_fanout() {
+        let a = sample_bot("alpha", "Alpha", "");
+        let b = sample_bot("beta", "Beta", "");
+        let bots = vec![a.clone(), b.clone()];
+
+        let plan = plan_group_routing("@alpha check this", &bots, None, None, None);
+        let mut replies = HashMap::new();
+        replies.insert(
+            "alpha".to_string(),
+            (
+                Duration::ZERO,
+                "I think @beta and @all should look at this later.".to_string(),
+            ),
+        );
+        let exec = Arc::new(ScriptedGroupExecutor {
+            replies,
+            summary_reply: String::new(),
+            reply_calls: std::sync::Mutex::new(Vec::new()),
+            summary_calls: std::sync::Mutex::new(Vec::new()),
+        });
+
+        let res = execute_group_turn_dispatch(
+            Arc::clone(&exec) as Arc<dyn BotReplyExecutor>,
+            &plan,
+            a.org_id,
+            a.space_id,
+            Uuid::new_v4(),
+            "@alpha check this",
+            &[],
+            &HashMap::new(),
+            None,
+            None,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(res.is_ok());
+        let Ok(out) = res else {
+            return;
+        };
+        assert_eq!(out.parallel_replies.len(), 1);
+        assert!(out.summary_reply.is_none());
+        use fdbase_proto::sync::LockExt;
+        let calls = exec.reply_calls.locked().clone();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "alpha");
+    }
+
+    #[tokio::test]
+    async fn unmentioned_turn_cascades_pass_to_next_bot_with_pleasantry_rule() {
+        let a = sample_bot("alpha", "Alpha", "");
+        let b = sample_bot("beta", "Beta", "");
+        let bots = vec![a.clone(), b.clone()];
+
+        let plan = plan_group_routing("帮我看看数据库锁", &bots, None, None, None);
+        let mut replies = HashMap::new();
+        replies.insert("alpha".to_string(), (Duration::ZERO, "(pass)".to_string()));
+        replies.insert(
+            "beta".to_string(),
+            (Duration::ZERO, "Beta handling DB lock.".to_string()),
+        );
+        let exec = Arc::new(ScriptedGroupExecutor {
+            replies,
+            summary_reply: String::new(),
+            reply_calls: std::sync::Mutex::new(Vec::new()),
+            summary_calls: std::sync::Mutex::new(Vec::new()),
+        });
+
+        let res = execute_group_turn_dispatch(
+            Arc::clone(&exec) as Arc<dyn BotReplyExecutor>,
+            &plan,
+            a.org_id,
+            a.space_id,
+            Uuid::new_v4(),
+            "帮我看看数据库锁",
+            &[],
+            &HashMap::new(),
+            None,
+            None,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(res.is_ok());
+        let Ok(out) = res else {
+            return;
+        };
+        assert!(!out.all_passed);
+        assert_eq!(out.parallel_replies.len(), 1);
+        assert_eq!(out.parallel_replies[0].0.slug, "beta");
+        assert_eq!(out.parallel_replies[0].1, "Beta handling DB lock.");
+        use fdbase_proto::sync::LockExt;
+        let calls = exec.reply_calls.locked().clone();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].1.contains("NEVER output `(pass)`"));
     }
 }

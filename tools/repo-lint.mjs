@@ -15,6 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { lintFileSizeRatchet } from './file-size-ratchet.mjs';
+import { runIosDesignLint } from './ios-design-lint.mjs';
 import { lintMigrationsDir } from './migrate-lint.mjs';
 import { lintSqlOwnership } from './sql-ownership-lint.mjs';
 
@@ -25,8 +26,28 @@ const TRANSITION_ALL_RE = /\btransition(?:-property)?\s*:\s*all\b/i;
 const NATIVE_DIALOG_RE = /\bwindow\.(alert|confirm|prompt)\s*\(/;
 const ALLOW_ATTR_RE = /#!?\[allow\(([^)]+)\)\]/;
 const REASON_COMMENT_RE = /\/\/.*(?:\breason\s*:|--)/i;
+const DISABLE_DIRECTIVE_RE =
+  /(?:eslint-disable(?:-next-line|-line)?|stylelint-disable(?:-next-line|-line)?|@ts-expect-error|@ts-ignore)\b(.*)$/;
+const EMPTY_CATCH_OPEN_RE = /\bcatch\s*(?:\([^)]*\))?\s*\{/g;
+const WAIT_FOR_TIMEOUT_RE = /\.waitForTimeout\s*\(/;
+const PROMISE_SETTIMEOUT_RE = /\bnew\s+Promise\s*\(.*\bsetTimeout\s*\(/;
+const LOCATOR_SCREENSHOT_RE =
+  /\.(?:locator|getBy(?:Role|Text|Label|Placeholder|AltText|Title|TestId))\s*\([^)]*\)(?:\.[A-Za-z0-9_]+\([^)]*\))*\.screenshot\s*\(/;
+const CLIP_SCREENSHOT_RE = /\.screenshot\s*\(\s*\{[^}]*\bclip\s*:/;
 const TODO_MARKER_RE = /\b(TODO|FIXME)\b/;
 const SERVER_ROUTE_RE = /^server\/crates\/fdbase-server\/src\/routes\/.*\.rs$/;
+const MAX_WHATS_NEW_BYTES = 300 * 1024;
+
+// Shrink-only legacy caps for pre-existing violations outside C18 owned_paths.
+// Any new violation in any file (or exceeding the cap in a legacy file) fails immediately.
+const LEGACY_DISABLE_REASON_CAPS = Object.freeze({
+  'apps/web/src/state/app-store.tsx': 1,
+});
+const LEGACY_FIXED_SLEEP_CAPS = Object.freeze({
+  'apps/web/e2e/stage4-ui-interactions.spec.ts': 2,
+  'apps/web/e2e/stage5-gitkb-workbench.spec.ts': 1,
+  'apps/web/e2e/helpers.ts': 1,
+});
 
 /**
  * Vendored third-party upstream Rust sources (ADR-0007 §2) are isolated from
@@ -1392,6 +1413,235 @@ export function checkOfficialPluginBoundary(rootDir = process.cwd()) {
   return findings;
 }
 
+function isFrontendOrE2eCodePath(p) {
+  return (
+    (p.startsWith('apps/web/src/') ||
+      p.startsWith('apps/web/e2e/') ||
+      p.startsWith('apps/NSH/src/')) &&
+    /\.(?:[cm]?[jt]sx?|css)$/.test(p)
+  );
+}
+
+function isE2eSpecPath(p) {
+  return (
+    (p.startsWith('apps/web/e2e/') ||
+      p.startsWith('apps/NSH/e2e/') ||
+      /\.spec\.[cm]?[jt]sx?$/.test(p)) &&
+    /\.[cm]?[jt]sx?$/.test(p)
+  );
+}
+
+export function checkDisableNeedsReason(relPath, content) {
+  const p = toPosix(relPath);
+  if (!isFrontendOrE2eCodePath(p)) return [];
+  const findings = [];
+  const lines = content.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const m = DISABLE_DIRECTIVE_RE.exec(line);
+    if (!m) continue;
+    // Strip trailing block-comment closer `*/` before inspecting `-- <reason>`.
+    const tail = m[1].replace(/\*\/\s*$/, '').trim();
+    if (/--\s+\S+/.test(tail)) continue;
+    findings.push({
+      rule: 'disable-reason',
+      file: p,
+      line: i + 1,
+      message: `Undocumented lint/type suppression directive. Fix: append " -- <reason>" explaining why the exception is required (e.g., "// eslint-disable-next-line rule -- reason").`,
+    });
+  }
+  return findings;
+}
+
+export function checkNoEmptyCatch(relPath, content) {
+  const p = toPosix(relPath);
+  if (
+    !(
+      p.startsWith('apps/web/src/') ||
+      p.startsWith('apps/web/e2e/') ||
+      p.startsWith('apps/NSH/src/')
+    ) ||
+    !/\.[cm]?[jt]sx?$/.test(p)
+  ) {
+    return [];
+  }
+  const findings = [];
+  EMPTY_CATCH_OPEN_RE.lastIndex = 0;
+  let m;
+  while ((m = EMPTY_CATCH_OPEN_RE.exec(content)) !== null) {
+    const bodyStart = m.index + m[0].length;
+    const closeIdx = content.indexOf('}', bodyStart);
+    if (closeIdx === -1) continue;
+    const body = content.slice(bodyStart, closeIdx);
+    if (body.trim().length === 0) {
+      const lineNum = content.slice(0, m.index).split(/\r?\n/).length;
+      findings.push({
+        rule: 'no-empty-catch',
+        file: p,
+        line: lineNum,
+        message:
+          'Silent empty catch block swallows errors without trace. Fix: handle/log the error or add an explicit comment explaining why ignoring it is safe.',
+      });
+    }
+  }
+  return findings;
+}
+
+export function checkNoFixedSleep(relPath, content) {
+  const p = toPosix(relPath);
+  if (!isE2eSpecPath(p)) return [];
+  const findings = [];
+  const lines = content.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*')) {
+      continue;
+    }
+    if (WAIT_FOR_TIMEOUT_RE.test(line)) {
+      findings.push({
+        rule: 'fixed-sleep',
+        file: p,
+        line: i + 1,
+        message:
+          'Fixed sleep `.waitForTimeout(...)` causes flaky and slow E2E tests. Fix: wait on an explicit condition (`expect(locator).toBeVisible()`, response event, or DOM state).',
+      });
+    }
+    if (PROMISE_SETTIMEOUT_RE.test(line)) {
+      findings.push({
+        rule: 'fixed-sleep',
+        file: p,
+        line: i + 1,
+        message:
+          'Fixed sleep `new Promise(... setTimeout ...)` is forbidden in E2E tests. Fix: await an explicit Playwright assertion or event.',
+      });
+    }
+  }
+  return findings;
+}
+
+export function checkNoLocatorScreenshot(relPath, content) {
+  const p = toPosix(relPath);
+  if (!isE2eSpecPath(p)) return [];
+  const findings = [];
+  const lines = content.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*')) {
+      continue;
+    }
+    if (LOCATOR_SCREENSHOT_RE.test(line)) {
+      findings.push({
+        rule: 'no-locator-screenshot',
+        file: p,
+        line: i + 1,
+        message:
+          'Forbidden `locator.screenshot(...)` triggers Playwright layout stability loops that hang CI. Fix: capture `page.screenshot({ fullPage: true })` and crop in memory via tools/ui-screenshots/.',
+      });
+    }
+    if (CLIP_SCREENSHOT_RE.test(line)) {
+      findings.push({
+        rule: 'no-locator-screenshot',
+        file: p,
+        line: i + 1,
+        message:
+          'Forbidden `screenshot({ clip: ... })` is prone to viewport reflow mismatches. Fix: capture `page.screenshot({ fullPage: true })` and crop in memory.',
+      });
+    }
+  }
+  return findings;
+}
+
+function parseSimpleSemver(raw) {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().replace(/^v/, '').split(/[+-]/)[0];
+  const parts = cleaned.split('.');
+  if (parts.length !== 3) return null;
+  const nums = parts.map((seg) => (/^\d+$/.test(seg) ? Number(seg) : Number.NaN));
+  if (nums.some((n) => !Number.isFinite(n))) return null;
+  return nums;
+}
+
+function compareSimpleSemver(a, b) {
+  const pa = parseSimpleSemver(a);
+  const pb = parseSimpleSemver(b);
+  if (!pa || !pb) return null;
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+  }
+  return 0;
+}
+
+function normalizeSseShapeDoc(doc) {
+  if (!doc || typeof doc !== 'object') return null;
+  if (typeof doc.min_client_version === 'string' && doc.events && typeof doc.events === 'object') {
+    return { min_client_version: doc.min_client_version, events: doc.events };
+  }
+  // Legacy unversioned flat map fallback.
+  return { min_client_version: '0.0.0', events: doc };
+}
+
+export function checkSseShapeContract(prevDoc, nextDoc, file = 'docs/contracts/sse-shape.json') {
+  const findings = [];
+  if (
+    !nextDoc ||
+    typeof nextDoc !== 'object' ||
+    typeof nextDoc.min_client_version !== 'string' ||
+    !parseSimpleSemver(nextDoc.min_client_version) ||
+    !nextDoc.events ||
+    typeof nextDoc.events !== 'object'
+  ) {
+    return [
+      {
+        rule: 'sse-shape-contract',
+        file,
+        line: 1,
+        message:
+          'docs/contracts/sse-shape.json must declare a valid SemVer `min_client_version` and an `events` object.',
+      },
+    ];
+  }
+
+  if (!prevDoc) return findings;
+  const prev = normalizeSseShapeDoc(prevDoc);
+  const next = normalizeSseShapeDoc(nextDoc);
+  if (!prev || !next) return findings;
+
+  const breakingDiffs = [];
+  for (const [eventName, prevFields] of Object.entries(prev.events)) {
+    if (!prevFields || typeof prevFields !== 'object') continue;
+    const nextFields = next.events[eventName];
+    if (!nextFields || typeof nextFields !== 'object') {
+      breakingDiffs.push(`removed event "${eventName}"`);
+      continue;
+    }
+    for (const [field, prevType] of Object.entries(prevFields)) {
+      if (!(field in nextFields)) {
+        breakingDiffs.push(`removed field "${eventName}.${field}"`);
+      } else if (nextFields[field] !== prevType) {
+        breakingDiffs.push(
+          `changed type of "${eventName}.${field}" (${prevType} -> ${nextFields[field]})`,
+        );
+      }
+    }
+  }
+
+  if (breakingDiffs.length > 0) {
+    const cmp = compareSimpleSemver(next.min_client_version, prev.min_client_version);
+    if (cmp === null || cmp <= 0) {
+      findings.push({
+        rule: 'sse-shape-contract',
+        file,
+        line: 1,
+        message: `Breaking SSE wire change (${breakingDiffs.slice(0, 3).join(', ')}) rejected without bumping min_client_version (previous: ${prev.min_client_version}, current: ${next.min_client_version}). Fix: bump min_client_version in docs/contracts/sse-shape.json or keep fields additive.`,
+      });
+    }
+  }
+
+  return findings;
+}
+
 function lineNumberAt(content, offset) {
   let line = 1;
   const end = Math.min(offset, content.length);
@@ -1766,6 +2016,40 @@ export function checkNshNoPopoverTriggerOnPress(relPath, content) {
   return findings;
 }
 
+export function checkWhatsNewBudget(relPath, content) {
+  const p = toPosix(relPath);
+  if (p !== 'apps/web/src/shell/announcements.json') return [];
+  const findings = [];
+  const byteLen = Buffer.byteLength(content, 'utf8');
+  if (byteLen > MAX_WHATS_NEW_BYTES) {
+    findings.push({
+      rule: 'whats-new-budget',
+      file: p,
+      line: 1,
+      message: `What's New payload "${p}" is ${byteLen} bytes (limit: <= ${MAX_WHATS_NEW_BYTES} bytes / 300 KiB). Fix: keep only the latest release announcement and trim inline media.`,
+    });
+  }
+  try {
+    const parsed = JSON.parse(content);
+    if (Array.isArray(parsed.announcements) && parsed.announcements.length > 1) {
+      findings.push({
+        rule: 'whats-new-budget',
+        file: p,
+        line: 1,
+        message: `What's New file "${p}" contains ${parsed.announcements.length} entries (limit: <= 1 latest announcement). Fix: keep only the newest announcement entry.`,
+      });
+    }
+  } catch (err) {
+    findings.push({
+      rule: 'whats-new-budget',
+      file: p,
+      line: 1,
+      message: `Invalid JSON in "${p}": ${err.message}`,
+    });
+  }
+  return findings;
+}
+
 export function checkNshNoEmojiInUi(relPath, content) {
   const p = toPosix(relPath);
   if (
@@ -1801,7 +2085,6 @@ export function checkNshNoEmojiInUi(relPath, content) {
       message: `Forbidden emoji or raw Unicode UI glyph ${formatted} in NSH UI source. Fix: Use monochrome <ToneIcon name='...' /> instead (see docs/design/visual-language.md and apps/NSH/AGENTS.md; opt out only if strictly needed with "// repo-lint-disable-next-line nsh-no-emoji-in-ui").`,
     });
   }
-
   return findings;
 }
 
@@ -1858,8 +2141,48 @@ export function lintRepo({
     findings.push(...checkNoArchiveBacklink(relPath, content));
     findings.push(...checkDecisionsLogIntegrity(relPath, content));
     findings.push(...checkActionsPinSha(relPath, content));
+    findings.push(...checkNoEmptyCatch(relPath, content));
+    findings.push(...checkNoLocatorScreenshot(relPath, content));
+    findings.push(...checkWhatsNewBudget(relPath, content));
     findings.push(...checkNshNoPopoverTriggerOnPress(relPath, content));
     findings.push(...checkNshNoEmojiInUi(relPath, content));
+
+    const disableHits = checkDisableNeedsReason(relPath, content);
+    const disableCap = LEGACY_DISABLE_REASON_CAPS[relPath] ?? 0;
+    if (disableHits.length > disableCap) {
+      findings.push(...disableHits.slice(disableCap));
+    }
+
+    const sleepHits = checkNoFixedSleep(relPath, content);
+    const sleepCap = LEGACY_FIXED_SLEEP_CAPS[relPath] ?? 0;
+    if (sleepHits.length > sleepCap) {
+      findings.push(...sleepHits.slice(sleepCap));
+    }
+
+    if (relPath === 'docs/contracts/sse-shape.json') {
+      try {
+        const nextDoc = JSON.parse(content);
+        let prevDoc = null;
+        try {
+          const prevRaw = execFileSync('git', ['show', 'HEAD:docs/contracts/sse-shape.json'], {
+            cwd: rootDir,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+          prevDoc = JSON.parse(prevRaw);
+        } catch {
+          // No git HEAD baseline (e.g. temp dir test or initial commit).
+        }
+        findings.push(...checkSseShapeContract(prevDoc, nextDoc, relPath));
+      } catch (err) {
+        findings.push({
+          rule: 'sse-shape-contract',
+          file: relPath,
+          line: 1,
+          message: `Invalid JSON in docs/contracts/sse-shape.json: ${err.message}`,
+        });
+      }
+    }
 
     if (isProdSourcePath(relPath)) {
       if (useGitDiffForTodo) {
@@ -1903,6 +2226,7 @@ export function lintRepo({
     findings.push(...lintMigrationsDir(path.join(rootDir, 'server', 'migrations'), { rootDir }));
     findings.push(...lintFileSizeRatchet({ rootDir }));
     findings.push(...checkOfficialPluginBoundary(rootDir));
+    findings.push(...runIosDesignLint({ rootDir, checkTokenLiterals: false }).findings);
   }
 
   if (diffBase) {

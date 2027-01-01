@@ -840,7 +840,13 @@ export type BotTriggerEventType =
   | "webhook.received"
   | "page.updated";
 
-export type BotTriggerStatus = "idle" | "running" | "succeeded" | "failed";
+export type BotTriggerStatus =
+  | "idle"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "passed"
+  | "setup_wait";
 
 export interface BotTriggerDto {
   id: string;
@@ -855,6 +861,13 @@ export interface BotTriggerDto {
   prompt_template: string;
   enabled: boolean;
   require_hitl: boolean;
+  time_zone?: string;
+  schedule_summary?: string;
+  quiet_pass_enabled?: boolean;
+  progress_note?: string;
+  setup_wait_reason?: string | null;
+  retry_attempt?: number;
+  retry_not_before?: string | null;
   last_run_at?: string | null;
   next_run_at?: string | null;
   last_status: BotTriggerStatus;
@@ -872,6 +885,9 @@ export interface CreateBotTriggerRequest {
   thread_id?: string | null;
   enabled?: boolean | null;
   require_hitl?: boolean | null;
+  time_zone?: string | null;
+  quiet_pass_enabled?: boolean | null;
+  progress_note?: string | null;
 }
 
 export interface UpdateBotTriggerRequest {
@@ -882,6 +898,9 @@ export interface UpdateBotTriggerRequest {
   thread_id?: string | null;
   enabled?: boolean | null;
   require_hitl?: boolean | null;
+  time_zone?: string | null;
+  quiet_pass_enabled?: boolean | null;
+  progress_note?: string | null;
 }
 
 export interface BotTriggerRunDto {
@@ -896,6 +915,7 @@ export interface BotTriggerRunDto {
   summary: string;
   error_message?: string | null;
   output_message_id?: string | null;
+  acted?: boolean;
   started_at: string;
   finished_at?: string | null;
 }

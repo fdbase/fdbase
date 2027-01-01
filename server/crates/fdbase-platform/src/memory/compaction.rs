@@ -38,6 +38,73 @@ pub enum CompactionDecision {
     },
 }
 
+/// Session prefix state tracked across hot-cache turns and compaction rebases.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RebaseSessionState {
+    pub compaction_epoch: u64,
+    pub system_prefix: String,
+    pub tools_fingerprint: String,
+    pub pending_warm_patches: Vec<String>,
+}
+
+impl RebaseSessionState {
+    /// Records an out-of-band `<warm_patch>` during the hot cache period without mutating
+    /// `system_prefix` or `tools_fingerprint`.
+    pub fn push_warm_patch(&mut self, patch: String) {
+        if !patch.trim().is_empty() {
+            self.pending_warm_patches.push(patch);
+        }
+    }
+}
+
+/// Output of a strict summarize-first rebase cycle via [`execute_rebase`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RebaseOutcome {
+    pub previous_epoch: u64,
+    pub new_epoch: u64,
+    pub summary_text: String,
+    pub folded_patch_count: usize,
+}
+
+/// Executes the strict "summarize on warm old prefix FIRST -> then bump `compaction_epoch` and
+/// rebuild new prefix" rebase sequence.
+///
+/// 1. Calls `summarize_on_warm_prefix(&old_prefix, old_epoch, keep_list)` while `state` still
+///    holds the warm pre-rebase `<system>` prefix and epoch (preserving 0.05x–0.1x cache reads).
+/// 2. Only if summarization succeeds: increments `compaction_epoch`, calls
+///    `rebuild_prefix(new_epoch, &summary)` to assemble the fresh prefix + tools fingerprint, and
+///    folds/clears accumulated `pending_warm_patches`.
+/// 3. If summarization fails, `state` remains completely unchanged.
+pub fn execute_rebase<F, G, E>(
+    state: &mut RebaseSessionState,
+    keep_list: &[String],
+    summarize_on_warm_prefix: F,
+    rebuild_prefix: G,
+) -> Result<RebaseOutcome, E>
+where
+    F: FnOnce(&str, u64, &[String]) -> Result<String, E>,
+    G: FnOnce(u64, &str) -> Result<(String, String), E>,
+{
+    let previous_epoch = state.compaction_epoch;
+    let summary_text = summarize_on_warm_prefix(&state.system_prefix, previous_epoch, keep_list)?;
+
+    let new_epoch = previous_epoch.saturating_add(1);
+    let (new_system_prefix, new_tools_fingerprint) = rebuild_prefix(new_epoch, &summary_text)?;
+
+    let folded_patch_count = state.pending_warm_patches.len();
+    state.compaction_epoch = new_epoch;
+    state.system_prefix = new_system_prefix;
+    state.tools_fingerprint = new_tools_fingerprint;
+    state.pending_warm_patches.clear();
+
+    Ok(RebaseOutcome {
+        previous_epoch,
+        new_epoch,
+        summary_text,
+        folded_patch_count,
+    })
+}
+
 /// Plans whether and how to compact conversation history into a structured summary.
 ///
 /// Pure logic only — performs no I/O, no model calls, and unconditionally runs [`redact_secrets`]
@@ -360,5 +427,105 @@ mod tests {
                 panic!("expected CompactPrefix when messages exceed budget");
             }
         }
+    }
+
+    #[test]
+    fn hot_period_mcp_and_node_changes_do_not_mutate_system_or_tools_bytes() {
+        use crate::memory::opening::{WarmPatchItem, WarmPatchKind, render_warm_patch_for_kind};
+
+        let mut state = RebaseSessionState {
+            compaction_epoch: 1,
+            system_prefix: "<system>frozen opening</system>".to_string(),
+            tools_fingerprint: "tools-sha256-v1".to_string(),
+            pending_warm_patches: Vec::new(),
+        };
+        let system_before = state.system_prefix.clone();
+        let tools_before = state.tools_fingerprint.clone();
+
+        if let Some(mcp_patch) = render_warm_patch_for_kind(
+            WarmPatchKind::Connectors,
+            &[WarmPatchItem {
+                id: "mcp-linear".to_string(),
+                topic_path: None,
+                summary: "Added Linear MCP connector".to_string(),
+            }],
+        ) {
+            state.push_warm_patch(mcp_patch);
+        }
+        if let Some(node_patch) = render_warm_patch_for_kind(
+            WarmPatchKind::ComputeNodes,
+            &[WarmPatchItem {
+                id: "macbook-pro".to_string(),
+                topic_path: None,
+                summary: "Compute node came online".to_string(),
+            }],
+        ) {
+            state.push_warm_patch(node_patch);
+        }
+
+        assert_eq!(state.system_prefix.as_bytes(), system_before.as_bytes());
+        assert_eq!(state.tools_fingerprint.as_bytes(), tools_before.as_bytes());
+        assert_eq!(state.pending_warm_patches.len(), 2);
+        assert!(state.pending_warm_patches[0].contains("kind=\"connectors\""));
+        assert!(state.pending_warm_patches[1].contains("kind=\"compute_nodes\""));
+    }
+
+    #[test]
+    fn rebase_runs_summarize_on_old_warm_prefix_strictly_before_rebuilding_new_prefix() {
+        let mut state = RebaseSessionState {
+            compaction_epoch: 3,
+            system_prefix: "<system>warm-prefix-v3</system>".to_string(),
+            tools_fingerprint: "tools-v3".to_string(),
+            pending_warm_patches: vec![
+                "<warm_patch kind=\"connectors\">Updated connectors: mcp-1</warm_patch>"
+                    .to_string(),
+            ],
+        };
+        let keep_list = vec!["<memory>".to_string(), "<replying_to>".to_string()];
+        let trace: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
+
+        let outcome = execute_rebase(
+            &mut state,
+            &keep_list,
+            |old_prefix, old_epoch, kept_tags| -> Result<String, &'static str> {
+                trace
+                    .borrow_mut()
+                    .push(format!("summarize:{old_epoch}:{old_prefix}"));
+                assert_eq!(old_epoch, 3);
+                assert_eq!(old_prefix, "<system>warm-prefix-v3</system>");
+                assert_eq!(kept_tags, &["<memory>", "<replying_to>"]);
+                Ok("compacted-summary-v3".to_string())
+            },
+            |new_epoch, summary| -> Result<(String, String), &'static str> {
+                trace
+                    .borrow_mut()
+                    .push(format!("rebuild:{new_epoch}:{summary}"));
+                assert_eq!(new_epoch, 4);
+                assert_eq!(summary, "compacted-summary-v3");
+                Ok((
+                    "<system>fresh-prefix-v4-with-mcp-1</system>".to_string(),
+                    "tools-v4".to_string(),
+                ))
+            },
+        );
+
+        let ok = outcome.unwrap_or_else(|e| panic!("unexpected rebase error: {e}"));
+        assert_eq!(
+            trace.into_inner(),
+            vec![
+                "summarize:3:<system>warm-prefix-v3</system>".to_string(),
+                "rebuild:4:compacted-summary-v3".to_string(),
+            ]
+        );
+        assert_eq!(ok.previous_epoch, 3);
+        assert_eq!(ok.new_epoch, 4);
+        assert_eq!(ok.folded_patch_count, 1);
+        assert_eq!(state.compaction_epoch, 4);
+        assert_eq!(
+            state.system_prefix,
+            "<system>fresh-prefix-v4-with-mcp-1</system>"
+        );
+        assert_eq!(state.tools_fingerprint, "tools-v4");
+        assert!(state.pending_warm_patches.is_empty());
     }
 }

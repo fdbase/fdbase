@@ -6,6 +6,7 @@
 
 pub mod agent_shim;
 pub mod backup_vault;
+pub mod browser_guard;
 pub mod compute_node;
 pub mod credentials;
 pub mod desktop_ops;
@@ -19,6 +20,7 @@ pub mod ipc;
 pub mod lifecycle;
 pub mod local_ai_import;
 pub mod memory_import;
+pub mod modes;
 pub mod pty;
 pub mod quick_ask;
 pub mod ssh_node;

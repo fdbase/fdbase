@@ -58,3 +58,23 @@
 .composer-dock.clear > * {
   pointer-events: auto;
 }
+
+.tone-page-frame-body.scroll-edges {
+  --scroll-edge-bg: var(--background);
+  --edge-gap: calc(-1 * var(--space-20));
+  --edge-end: calc(-1 * var(--space-20));
+  scroll-padding-block: var(--edge-size);
+}
+
+.tone-page-frame-sidebar.scroll-edges {
+  --scroll-edge-bg: var(--surface);
+  --edge-gap: 0px;
+  --edge-end: 0px;
+  scroll-padding-block: var(--edge-size);
+}
+
+.tone-page-frame-body.scroll-edges .scroll-edges,
+.tone-page-frame-sidebar.scroll-edges .scroll-edges {
+  --edge-gap: 0px;
+  --edge-end: 0px;
+}

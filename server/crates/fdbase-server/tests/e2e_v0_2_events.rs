@@ -872,7 +872,7 @@ fn sse_wire_shape_matches_golden_contract() -> Result<(), Box<dyn std::error::Er
         updated_at: now,
     };
 
-    let variants: [(&str, SequencedEvent); 7] = [
+    let variants: [(&str, SequencedEvent); 8] = [
         (
             "approval_created",
             SequencedEvent {
@@ -942,6 +942,18 @@ fn sse_wire_shape_matches_golden_contract() -> Result<(), Box<dyn std::error::Er
                 event: SystemEvent::Heartbeat { timestamp: now },
             },
         ),
+        (
+            "hello",
+            SequencedEvent {
+                rev: 8,
+                event: SystemEvent::Hello {
+                    boot_id: Uuid::new_v4(),
+                    current_rev: 8,
+                    oldest_available_rev: 1,
+                    catch_up_count: 0,
+                },
+            },
+        ),
     ];
 
     let mut actual_shapes: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
@@ -958,8 +970,17 @@ fn sse_wire_shape_matches_golden_contract() -> Result<(), Box<dyn std::error::Er
     let contract_path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../docs/contracts/sse-shape.json");
     let raw_contract = std::fs::read_to_string(&contract_path)?;
-    let expected_shapes: BTreeMap<String, BTreeMap<String, String>> =
-        serde_json::from_str(&raw_contract)?;
+    #[derive(serde::Deserialize)]
+    struct VersionedSseShapeContract {
+        min_client_version: String,
+        events: BTreeMap<String, BTreeMap<String, String>>,
+    }
+    let contract: VersionedSseShapeContract = serde_json::from_str(&raw_contract)?;
+    assert!(
+        !contract.min_client_version.trim().is_empty(),
+        "docs/contracts/sse-shape.json must declare a non-empty min_client_version"
+    );
+    let expected_shapes = contract.events;
 
     if actual_shapes != expected_shapes {
         let mut diffs = Vec::new();

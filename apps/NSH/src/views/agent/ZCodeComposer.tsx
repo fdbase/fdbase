@@ -2,13 +2,14 @@
  * ZCodeComposer — Unified ZCode-grade single-box native composer (`rounded-[22px]`)
  * shared by BOTH `ChatStreamPane` (`core.chat`) and `BotsStreamPane` (`core.bots`).
  *
- * Capabilities (ZC-06, ZC-07, ZC-12, ZC-15, ZC-16, ZC-25 + 100x desktop chat & P0-2):
+ * Capabilities (ZC-06, ZC-07, ZC-12, ZC-15, ZC-16, ZC-25 + C6/C9–C18 + 100x desktop chat & P0-2):
  * - Single-box Steer / Queue switching while streaming + fixed 28×28 Send ↔ Stop morph
+ * - Optional `dictationSlot` (C6), 500ms double-Esc emergency stop with armed hint,
+ *   and per-key draft isolation (`composerDraftStore` + `sharedNshDraftStore` + controlled `draftValue`)
  * - Restrained streaming stage strip, drag-and-drop banner, quote reply banner, rich attachment chips
  *   (`FileTypeIcon` + `tabular-nums` size + uploading/error/retry/remove) + ContextRefChips
- * - Per-conversation draft persistence (controlled `draftValue`/`onDraftChange` OR 250ms
- *   throttled `composerDraftStore`), 30-entry `↑/↓` history recall or empty-input `↑`
- *   edit-last-message, failed-send snapshot rollback, reactive Chinese IME guards
+ * - 30-entry `↑/↓` history recall or empty-input `↑` edit-last-message, failed-send snapshot rollback,
+ *   reactive Chinese IME guards
  * - 5-layer `EscapeDismissStack` integration (`POPOVER` -> `INLINE_EDIT` -> `STREAM_ABORT`)
  *   with strict 0-leak `keymap.bind` cleanup
  * - Popovers for Model, Mode, Slash (`/` + `、` + Space Skills or custom `slashCommands`),
@@ -115,6 +116,12 @@ import {
   SlashCommandPopover,
   WorkspaceRefsPopover,
 } from "./SlashCommandPopover";
+import {
+  createDoubleEscController,
+  DOUBLE_ESC_WINDOW_MS,
+  type QueuedMessageItem,
+  sharedNshDraftStore,
+} from "./zcodeChatModel";
 
 export type { ComposerQuoteRef, ComposerSlashCommand };
 
@@ -157,6 +164,7 @@ export interface ZCodeComposerProps {
   draftValue?: string;
   onDraftChange?: (text: string, draftKey?: string) => void;
   streaming: boolean;
+  hasOpenOverlay?: boolean;
   streamingStageLabel?: string | null;
   models: GatewayModelItem[];
   selectedModelId: string | null;
@@ -211,6 +219,7 @@ export interface ZCodeComposerProps {
     args: string,
   ) => void | Promise<void>;
   voiceDictationActive?: boolean;
+  dictationSlot?: JSX.Element | null;
   onToggleVoice?: () => void;
   onPickAttachment?: () => void;
   onAddAttachmentPaths?: (paths: string[]) => void | Promise<void>;
@@ -224,6 +233,7 @@ export interface ZCodeComposerProps {
   onCycleEffort: () => void;
   onClearQuote?: () => void;
   onRemoveQueued?: (id: string) => void;
+  onSteerQueued?: (item: QueuedMessageItem) => void;
   onSend: (text: string, meta?: ComposerSendPayloadMeta) => void | Promise<void>;
   onEnqueue?: (text: string) => void;
   onSteer?: (text: string) => void | Promise<void>;
@@ -386,6 +396,8 @@ const EFFORT_KEYS: Record<
 };
 
 export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
+  // Independent per-field signals per NSH v0.12; linkedSignal resets cleanly on `draftKey` change
+  // while preserving per-key draft isolation via `composerDraftStore` / `sharedNshDraftStore`.
   const composerText = linkedSignal<string>(() => {
     const key = props.draftKey;
     if (props.draftValue !== undefined) {
@@ -393,7 +405,9 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
       return untracked(() => props.draftValue ?? "");
     }
     if (key) {
-      return untracked(() => getCachedComposerDraft(key) || props.initialText || "");
+      return untracked(
+        () => getCachedComposerDraft(key) || sharedNshDraftStore.get(key) || props.initialText || "",
+      );
     }
     return untracked(() => props.initialText ?? "");
   });
@@ -441,6 +455,10 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
     void props.draftKey;
     return false;
   });
+  const escArmedHint = linkedSignal<boolean>(() => {
+    void props.draftKey;
+    return false;
+  });
   const streamSubmitMode = signal<"queue" | "steer">("queue");
   const pausedQueuePendingSend = signal<{ text: string; meta: ComposerSendPayloadMeta } | null>(null);
   const internalAttachments = signal<ComposerAttachment[]>([]);
@@ -456,9 +474,19 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
   let activeEditId: string | null = null;
   let pendingStripLargeText: string | null = null;
   let lastDraftKey = props.draftKey ?? "";
+  let lastSubmitAt = 0;
   let remoteFetchSeq = 0;
   let remoteFetchTimer: ReturnType<typeof setTimeout> | null = null;
+  let escHintTimer: ReturnType<typeof setTimeout> | null = null;
+  const doubleEsc = createDoubleEscController(DOUBLE_ESC_WINDOW_MS);
   const dragCounter = createFileDragCounter();
+
+  cleanup(() => {
+    if (escHintTimer !== null) {
+      clearTimeout(escHintTimer);
+      escHintTimer = null;
+    }
+  });
 
   const isZh = () => resolvedLocale() === "zh-CN";
   const hasCustomSlashCommands = () => Boolean(props.slashCommands && props.slashCommands.length > 0);
@@ -491,6 +519,7 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
     }
     props.onDraftChange?.(next, props.draftKey);
     if (props.draftKey && props.draftValue === undefined && activeEditId === null) {
+      sharedNshDraftStore.set(props.draftKey, next);
       scheduleSaveComposerDraft(props.draftKey, next);
     }
   };
@@ -900,6 +929,10 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
       }
     }
 
+    const now = Date.now();
+    if (now - lastSubmitAt < 120) return;
+    lastSubmitAt = now;
+
     const raw = composerText().trim();
 
 
@@ -1036,11 +1069,12 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
     lastSelection = { start: nextValue.length, end: nextValue.length };
     props.onDraftChange?.(nextValue, props.draftKey);
     if (props.draftKey && props.draftValue === undefined && activeEditId === null) {
+      sharedNshDraftStore.set(props.draftKey, nextValue);
       scheduleSaveComposerDraft(props.draftKey, nextValue);
     }
   };
 
-  /* ── 5-Layer EscapeDismissStack Registration ────────────────────────── */
+  /* ── 5-Layer EscapeDismissStack Registration (+ 500ms Double-Esc Stop) ─ */
 
   const unregEscapes = bindComposerEscapeLayers({
     register: registerEscapeLayer,
@@ -1093,8 +1127,26 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
     },
     abortStream: () => {
       if (props.streaming && props.onStop) {
-        props.onStop();
-        return true;
+        const action = doubleEsc.handleEscape({
+          nowMs: Date.now(),
+          isStreaming: props.streaming,
+          hasBlockingOverlay: Boolean(props.hasOpenOverlay),
+          isComposing: composerComposing(),
+        });
+        if (action === "armed") {
+          escArmedHint.set(true);
+          if (escHintTimer !== null) clearTimeout(escHintTimer);
+          escHintTimer = setTimeout(() => {
+            escHintTimer = null;
+            escArmedHint.set(false);
+          }, DOUBLE_ESC_WINDOW_MS + 40);
+          return true;
+        }
+        if (action === "stop") {
+          escArmedHint.set(false);
+          props.onStop();
+          return true;
+        }
       }
       return false;
     },
@@ -1244,6 +1296,18 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
       });
     }
 
+    const blockingOverlay =
+      showAnySlashPicker() ||
+      showGroupedMentionPicker() ||
+      showWorkspaceRefsPicker() ||
+      modelPickerOpen() ||
+      modePickerOpen() ||
+      Boolean(props.hasOpenOverlay);
+    if (blockingOverlay || !props.streaming) {
+      doubleEsc.reset();
+      if (untracked(escArmedHint)) escArmedHint.set(false);
+    }
+
     return () => {
       for (const unbind of unbinds) unbind();
     };
@@ -1252,6 +1316,17 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
   const canSubmit = computed<boolean>(() =>
     canSubmitComposerPayload(composerText(), activeAttachments(), activeContextRefs().length),
   );
+  const effectivePlaceholder = computed(() => {
+    if (props.streaming) {
+      return props.onSteerQueued || props.onSteer
+        ? "正在回复中，输入消息可排队或立即插队（双击 Esc 停止）…"
+        : "正在回复中，输入消息加入队列（双击 Esc 停止）…";
+    }
+    if (props.quotedMessage) {
+      return `回复 ${props.quotedMessage.senderLabel}…`;
+    }
+    return props.placeholder;
+  });
   const isNarrow620 = () => composerWidth() < 620;
   const isCompact520 = () => composerWidth() < 520;
   const isTight440 = () => composerWidth() < 440;
@@ -1389,7 +1464,7 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
         </View>
       </If>
 
-      {/* Unified Single-Box Floating Composer (22px outer / 10px pad -> 12px concentric inner) */}
+      {/* Unified Single-Box Floating Composer */}
       <View class="items-center px-5 pb-4 pt-1">
         <View
           testID={`${props.testIDPrefix}-composer-box`}
@@ -1406,6 +1481,9 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
                 : "border-border hover:border-outline"
           }`}
         >
+          {/* Optional Dictation Slot reserved for C6 */}
+          {props.dictationSlot ?? null}
+
           {/* Optional Restrained Streaming Stage Strip */}
           <If when={Boolean(props.streamingStageLabel?.trim())}>
             <View
@@ -1517,7 +1595,21 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
             items={props.queuedMessages ?? []}
             paused={props.queuePaused}
             onReorder={props.onQueueReorder}
-            onPromote={props.onQueuePromote}
+            onPromote={
+              props.onQueuePromote ??
+              (props.streaming && props.onSteerQueued
+                ? (id) => {
+                    const hit = props.queuedMessages?.find((q) => q.id === id);
+                    if (hit) {
+                      props.onSteerQueued?.({
+                        id: hit.id,
+                        text: hit.text,
+                        createdAt: hit.createdAt ?? Date.now(),
+                      });
+                    }
+                  }
+                : undefined)
+            }
             onEdit={props.onQueueEdit}
             onRemove={props.onQueueRemove ?? props.onRemoveQueued}
             onTogglePaused={props.onToggleQueuePaused}
@@ -1528,7 +1620,7 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
           <Input
             ref={(el) => { inputRef = el; }}
             value={composerText()}
-            placeholder={props.placeholder}
+            placeholder={effectivePlaceholder()}
             multiline={true}
             autoCorrect={false}
             spellCheck={false}
@@ -1729,6 +1821,17 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
             </View>
 
             <View class="flex-row items-center gap-1.5 shrink-0">
+              <If when={escArmedHint()}>
+                <View
+                  testID={`${props.testIDPrefix}-esc-hint`}
+                  class="px-2 py-0.5 rounded-full bg-tint-field"
+                >
+                  <Text class="text-xs font-medium text-ink-secondary">
+                    再按一次 Esc 停止
+                  </Text>
+                </View>
+              </If>
+
               <ContextUsagePopover
                 usedTokens={props.contextUsedTokens ?? 0}
                 contextWindow={props.contextWindow ?? 0}

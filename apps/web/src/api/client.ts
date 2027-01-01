@@ -557,6 +557,16 @@ export async function regenerateMessage(
 
 const SSE_RECONNECT_DELAYS_MS = [1000, 2000, 5000, 10000] as const;
 
+export const SSE_DROP_GRACE_MS = 5000;
+export const SSE_INITIAL_GRACE_MS = 1000;
+
+export type SseConnectionState =
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'offline'
+  | 'unauthorized';
+
 const activeEventStreams = new Set<() => void>();
 
 export function closeAllActiveEventStreams(): void {
@@ -570,7 +580,14 @@ export function closeAllActiveEventStreams(): void {
 export interface SubscribeSystemEventsOptions {
   spaceId?: string | null;
   initialRev?: number;
+  initialBootId?: string | null;
+  /** Grace window before surfacing a transient drop as offline/error (default 5000ms). */
+  dropGraceMs?: number;
+  /** Grace window on initial connect before surfacing offline/error (default 1000ms). */
+  initialGraceMs?: number;
   onRev?: (rev: number) => void;
+  onBootId?: (bootId: string) => void;
+  onConnectionStateChange?: (state: SseConnectionState) => void;
   onError?: () => void;
 }
 
@@ -623,11 +640,66 @@ export function subscribeSystemEvents(
     opts.initialRev > 0
       ? Math.floor(opts.initialRev)
       : 0;
+  let lastBootId: string | null =
+    typeof opts.initialBootId === 'string' && opts.initialBootId.trim().length > 0
+      ? opts.initialBootId.trim()
+      : null;
+  const dropGraceMs =
+    typeof opts.dropGraceMs === 'number' &&
+    Number.isFinite(opts.dropGraceMs) &&
+    opts.dropGraceMs >= 0
+      ? opts.dropGraceMs
+      : SSE_DROP_GRACE_MS;
+  const initialGraceMs =
+    typeof opts.initialGraceMs === 'number' &&
+    Number.isFinite(opts.initialGraceMs) &&
+    opts.initialGraceMs >= 0
+      ? opts.initialGraceMs
+      : SSE_INITIAL_GRACE_MS;
+
+  let hasConnectedOnce = false;
+  let connectionState: SseConnectionState = 'connecting';
+  let dropGraceTimer: ReturnType<typeof setTimeout> | null = null;
   let reconnectAttempt = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let currentController: AbortController | null = null;
   let pausedByPagehide = false;
   let disposed = false;
+
+  const setConnectionState = (next: SseConnectionState): void => {
+    if (connectionState === next) return;
+    connectionState = next;
+    opts.onConnectionStateChange?.(next);
+  };
+
+  const clearDropGraceTimer = (): void => {
+    if (dropGraceTimer !== null) {
+      clearTimeout(dropGraceTimer);
+      dropGraceTimer = null;
+    }
+  };
+
+  const scheduleDropGrace = (): void => {
+    if (disposed || pausedByPagehide) return;
+    if (connectionState !== 'offline') {
+      setConnectionState('reconnecting');
+    }
+    if (dropGraceTimer !== null || connectionState === 'offline') {
+      return;
+    }
+    const graceMs = hasConnectedOnce ? dropGraceMs : initialGraceMs;
+    if (graceMs === 0) {
+      setConnectionState('offline');
+      opts.onError?.();
+      return;
+    }
+    dropGraceTimer = setTimeout(() => {
+      dropGraceTimer = null;
+      if (disposed || pausedByPagehide) return;
+      setConnectionState('offline');
+      opts.onError?.();
+    }, graceMs);
+  };
 
   const advanceRev = (candidate: number): void => {
     if (
@@ -640,10 +712,34 @@ export function subscribeSystemEvents(
     }
   };
 
+  const resetRev = (target: number): void => {
+    if (
+      typeof target === 'number' &&
+      Number.isFinite(target) &&
+      target >= 0
+    ) {
+      lastRev = Math.floor(target);
+      opts.onRev?.(lastRev);
+    }
+  };
+
+  const updateBootId = (candidate: unknown): void => {
+    if (typeof candidate === 'string' && candidate.trim().length > 0) {
+      const normalized = candidate.trim();
+      if (normalized !== lastBootId) {
+        lastBootId = normalized;
+        opts.onBootId?.(lastBootId);
+      }
+    }
+  };
+
   const buildUrl = (): string => {
     const params = new URLSearchParams();
     if (lastRev > 0) {
       params.set('since', String(lastRev));
+    }
+    if (lastBootId) {
+      params.set('boot_id', lastBootId);
     }
     if (opts.spaceId && opts.spaceId.trim().length > 0) {
       params.set('space_id', opts.spaceId.trim());
@@ -676,27 +772,42 @@ export function subscribeSystemEvents(
       if (!rawParsed || typeof rawParsed !== 'object') {
         return;
       }
-      const parsed = (
-        typeof rawParsed.type === 'string'
-          ? rawParsed
-          : frame.eventName
-            ? { type: frame.eventName, ...rawParsed }
-            : null
-      ) as SystemEvent | null;
-      if (!parsed || typeof parsed.type !== 'string') {
+      const eventType =
+        typeof rawParsed.type === 'string' ? rawParsed.type : frame.eventName;
+      if (!eventType) {
         return;
       }
 
-      if (parsed.type === 'resync_required') {
-        if (typeof parsed.current_rev === 'number') {
-          advanceRev(parsed.current_rev);
+      if (eventType === 'hello') {
+        updateBootId(rawParsed.boot_id);
+        if (
+          lastRev === 0 &&
+          rawParsed.catch_up_count === 0 &&
+          typeof rawParsed.current_rev === 'number'
+        ) {
+          advanceRev(rawParsed.current_rev);
         }
-        if (typeof parsed.rev === 'number') {
-          advanceRev(parsed.rev);
+        return;
+      }
+
+      const parsed = (
+        typeof rawParsed.type === 'string'
+          ? rawParsed
+          : { type: eventType, ...rawParsed }
+      ) as SystemEvent;
+
+      if (eventType === 'resync_required') {
+        updateBootId(rawParsed.boot_id);
+        if (typeof rawParsed.current_rev === 'number') {
+          resetRev(rawParsed.current_rev);
+        } else if (typeof rawParsed.rev === 'number') {
+          resetRev(rawParsed.rev);
+        } else {
+          resetRev(0);
         }
-      } else if (parsed.type !== 'heartbeat') {
-        if (typeof parsed.rev === 'number') {
-          advanceRev(parsed.rev);
+      } else if (eventType !== 'heartbeat') {
+        if (typeof rawParsed.rev === 'number') {
+          advanceRev(rawParsed.rev);
         } else if (frame.lastEventId) {
           const parsedId = Number(frame.lastEventId);
           if (Number.isFinite(parsedId) && parsedId > 0) {
@@ -760,6 +871,8 @@ export function subscribeSystemEvents(
         }
 
         if (res.status === 401) {
+          clearDropGraceTimer();
+          setConnectionState('unauthorized');
           dispose();
           notifyUnauthorized();
           return;
@@ -769,7 +882,10 @@ export function subscribeSystemEvents(
           throw new Error(`SSE stream HTTP ${res.status}`);
         }
 
+        hasConnectedOnce = true;
         reconnectAttempt = 0;
+        clearDropGraceTimer();
+        setConnectionState('connected');
 
         const reader = res.body.getReader();
         const decoder = new TextDecoder('utf-8');
@@ -821,6 +937,7 @@ export function subscribeSystemEvents(
         if (currentController === controller) {
           currentController = null;
           if (!disposed && !pausedByPagehide) {
+            scheduleDropGrace();
             scheduleReconnect();
           }
         }
@@ -832,7 +949,7 @@ export function subscribeSystemEvents(
         if (disposed || pausedByPagehide || isAbortError(err)) {
           return;
         }
-        opts.onError?.();
+        scheduleDropGrace();
         scheduleReconnect();
       }
     })();
@@ -864,6 +981,7 @@ export function subscribeSystemEvents(
   const handlePageHide = (): void => {
     if (disposed) return;
     pausedByPagehide = true;
+    clearDropGraceTimer();
     clearReconnectTimer();
     abortCurrentConnection();
   };
@@ -887,6 +1005,7 @@ export function subscribeSystemEvents(
     if (disposed) return;
     disposed = true;
     pausedByPagehide = false;
+    clearDropGraceTimer();
     clearReconnectTimer();
     abortCurrentConnection();
     if (hasDocument) {

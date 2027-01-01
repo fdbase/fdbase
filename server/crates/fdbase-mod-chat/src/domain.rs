@@ -438,6 +438,41 @@ pub(crate) fn build_write_tool_approval_request(
     }
 }
 
+/// Builds an L1 HITL [`CreateApprovalRequest`] for `propose_start_work` inside a read-only
+/// `/plan` thread so only explicit human approval transitions the finalized plan into execution.
+#[must_use]
+pub(crate) fn build_plan_proposal_approval_request(
+    conv: &ConversationSummary,
+    plan_id: uuid::Uuid,
+    plan_version: i32,
+    proposal_id: uuid::Uuid,
+    topic: &str,
+    proposed_tasks_json: Value,
+) -> CreateApprovalRequest {
+    CreateApprovalRequest {
+        space_id: conv.space_id,
+        conversation_id: Some(conv.id),
+        action_kind: "plan.propose_start_work".to_string(),
+        title: format!(
+            "启动规划执行（v{plan_version}）：{}",
+            truncate_chars(topic, 80)
+        ),
+        summary: format!(
+            "Plan v{plan_version} for '{topic}' is ready. Approving spawns clean execution work tasks seeded strictly with the finalized plan text."
+        ),
+        payload_json: Some(json!({
+            "plan_id": plan_id,
+            "plan_version": plan_version,
+            "proposal_id": proposal_id,
+            "conversation_id": conv.id,
+            "space_id": conv.space_id,
+            "proposed_tasks": proposed_tasks_json,
+        })),
+        risk_level: Some(ApprovalRiskLevel::High),
+        expires_at: None,
+    }
+}
+
 /// Builds the `metadata_json` payload for a completed assistant message.
 #[must_use]
 pub(crate) fn build_completed_metadata(

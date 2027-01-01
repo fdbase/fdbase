@@ -230,12 +230,22 @@ pub fn fire_bot_event_triggers_async(
 }
 
 fn publish_trigger_activity(services: &RuntimeServices, resp: &RunBotTriggerResponse) {
+    if resp.run.status == "passed" {
+        return;
+    }
     let has_pending_approval = resp
         .posted_messages
         .iter()
         .any(|m| m.content.contains("\"status\":\"pending_approval\""));
+    let is_setup_wait = resp.run.status == "setup_wait";
     let is_failed = resp.run.status == "failed";
-    let (action, attention_dot, summary) = if is_failed {
+    let (action, attention_dot, summary) = if is_setup_wait {
+        (
+            "trigger_setup_wait",
+            AttentionDot::Failed,
+            format!("值班触发器「{}」已挂起等待鉴权修复", resp.trigger.name),
+        )
+    } else if is_failed {
         (
             "trigger_failed",
             AttentionDot::Failed,

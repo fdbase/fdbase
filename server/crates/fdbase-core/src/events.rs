@@ -19,12 +19,15 @@ pub const DEFAULT_REPLAY_RING_CAPACITY: usize = 512;
 pub enum ReplayDecision {
     /// Client can catch up cleanly by emitting `missed` in order before listening to `rx`.
     Replay {
+        boot_id: uuid::Uuid,
         missed: Vec<SequencedEvent>,
         rx: broadcast::Receiver<SequencedEvent>,
+        oldest_available_rev: u64,
         current_rev: u64,
     },
-    /// Client cursor is out of window or ahead of server state (e.g. after server restart).
+    /// Client cursor is out of window, ahead of server state, or mismatched `boot_id`.
     ResyncRequired {
+        boot_id: uuid::Uuid,
         requested_since: u64,
         oldest_available_rev: u64,
         current_rev: u64,
@@ -41,6 +44,7 @@ struct EventRingState {
 
 #[derive(Debug)]
 struct EventBusInner {
+    boot_id: uuid::Uuid,
     tx: broadcast::Sender<SequencedEvent>,
     /// Pure in-memory lock protecting monotonic `rev` assignment, replay ring push,
     /// and broadcast send. Never perform disk, database, or network I/O while holding it.
@@ -81,6 +85,7 @@ impl EventBus {
         let (tx, _rx) = broadcast::channel(chan_cap);
         Self {
             inner: Arc::new(EventBusInner {
+                boot_id: uuid::Uuid::new_v4(),
                 tx,
                 emit_lock: Mutex::new(EventRingState {
                     current_rev: 0,
@@ -89,6 +94,12 @@ impl EventBus {
                 }),
             }),
         }
+    }
+
+    /// Returns the unique process boot ID generated when this `EventBus` started.
+    #[must_use]
+    pub fn boot_id(&self) -> uuid::Uuid {
+        self.inner.boot_id
     }
 
     /// Atomically assigns the next monotonic `rev`, pushes the sequenced event into the
@@ -141,29 +152,61 @@ impl EventBus {
     /// `emit_lock`, eliminating any race between reading the ring and registering `rx`.
     #[must_use]
     pub fn subscribe_since(&self, since: Option<u64>) -> ReplayDecision {
+        self.subscribe_since_with_boot(since, None)
+    }
+
+    /// Atomically subscribes to live events with optional `boot_id` verification.
+    ///
+    /// If `client_boot_id` is supplied and differs from [`Self::boot_id`], immediately returns
+    /// [`ReplayDecision::ResyncRequired`] even when `since <= current_rev`, preventing silent
+    /// event loss across server restarts.
+    #[must_use]
+    pub fn subscribe_since_with_boot(
+        &self,
+        since: Option<u64>,
+        client_boot_id: Option<uuid::Uuid>,
+    ) -> ReplayDecision {
         let state = self.inner.emit_lock.locked();
         let rx = self.inner.tx.subscribe();
+        let boot_id = self.inner.boot_id;
         let current_rev = state.current_rev;
         let oldest_available_rev = state.ring.front().map_or(0, |ev| ev.rev);
 
+        if let Some(expected_boot_id) = client_boot_id
+            && expected_boot_id != boot_id
+        {
+            return ReplayDecision::ResyncRequired {
+                boot_id,
+                requested_since: since.unwrap_or(0),
+                oldest_available_rev,
+                current_rev,
+                rx,
+            };
+        }
+
         let Some(requested_since) = since else {
             return ReplayDecision::Replay {
+                boot_id,
                 missed: Vec::new(),
                 rx,
+                oldest_available_rev,
                 current_rev,
             };
         };
 
         if requested_since == current_rev {
             return ReplayDecision::Replay {
+                boot_id,
                 missed: Vec::new(),
                 rx,
+                oldest_available_rev,
                 current_rev,
             };
         }
 
         if requested_since > current_rev {
             return ReplayDecision::ResyncRequired {
+                boot_id,
                 requested_since,
                 oldest_available_rev,
                 current_rev,
@@ -173,6 +216,7 @@ impl EventBus {
 
         if state.ring.is_empty() || requested_since.saturating_add(1) < oldest_available_rev {
             return ReplayDecision::ResyncRequired {
+                boot_id,
                 requested_since,
                 oldest_available_rev,
                 current_rev,
@@ -188,8 +232,10 @@ impl EventBus {
             .collect();
 
         ReplayDecision::Replay {
+            boot_id,
             missed,
             rx,
+            oldest_available_rev,
             current_rev,
         }
     }
@@ -393,6 +439,57 @@ mod tests {
             }
             ReplayDecision::Replay { .. } => {
                 return Err("expected ResyncRequired when client rev exceeds server rev".into());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn boot_id_mismatch_triggers_resync_even_when_since_below_current_rev()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let old_bus = EventBus::new();
+        let new_bus = EventBus::new();
+        assert_ne!(old_bus.boot_id(), new_bus.boot_id());
+
+        // Server restarted and already emitted 80 new events while client still holds rev=50 from old boot.
+        for i in 1..=80u64 {
+            new_bus.publish(SystemEvent::UpdateAvailable {
+                version: format!("post-restart-{i}"),
+            });
+        }
+
+        match new_bus.subscribe_since_with_boot(Some(50), Some(old_bus.boot_id())) {
+            ReplayDecision::ResyncRequired {
+                boot_id,
+                requested_since,
+                oldest_available_rev,
+                current_rev,
+                ..
+            } => {
+                assert_eq!(boot_id, new_bus.boot_id());
+                assert_eq!(requested_since, 50);
+                assert_eq!(oldest_available_rev, 1);
+                assert_eq!(current_rev, 80);
+            }
+            ReplayDecision::Replay { .. } => {
+                return Err("expected ResyncRequired on boot_id mismatch".into());
+            }
+        }
+
+        // Reconnecting with the new boot_id and synced current_rev=80 must replay cleanly with zero resync.
+        match new_bus.subscribe_since_with_boot(Some(80), Some(new_bus.boot_id())) {
+            ReplayDecision::Replay {
+                boot_id,
+                missed,
+                current_rev,
+                ..
+            } => {
+                assert_eq!(boot_id, new_bus.boot_id());
+                assert_eq!(current_rev, 80);
+                assert!(missed.is_empty());
+            }
+            ReplayDecision::ResyncRequired { .. } => {
+                return Err("expected clean Replay after adopting new boot_id".into());
             }
         }
         Ok(())

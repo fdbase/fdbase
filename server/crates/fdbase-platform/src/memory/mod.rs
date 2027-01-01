@@ -11,6 +11,7 @@
 //! production writes.
 
 pub mod cache_economics;
+pub mod cache_ttl;
 pub mod check;
 pub mod compaction;
 pub mod compliance;
@@ -31,8 +32,19 @@ pub use cache_economics::{
     HandoffRolloverOutput, IdleRebaseDecision, IdleRebaseInput, IdleRebaseWindow, LoopGuard,
     LoopGuardDecision, LoopGuardTripReason, ProviderCacheTtl, render_handoff_rollover,
 };
+pub use cache_ttl::{
+    CacheBucketKind, CacheObservationVerdict, CachePauseSample, CachePricingRates, CacheTtlInputs,
+    CacheTtlResolution, CacheTtlSource, EPHEMERAL_1H_TTL_SECS, EPHEMERAL_5M_TTL_SECS,
+    IDLE_REBASE_LEAD_SECS, KEEP_WARM_PING_ENABLED, MIN_OBSERVED_KEPT_BEFORE_TOKENS,
+    MIN_REBASE_PREFIX_TOKENS, ObservedCacheTtl, ReportedCacheSignal, StatedCacheFact,
+    classify_pause_sample, lookup_stated_cache_fact, resolve_cache_ttl,
+    should_rebase_before_expiry,
+};
 pub use check::{ContentCheckScope, ContentViolation, validate_memory_content};
-pub use compaction::{CompactionDecision, CompactionMessage, TokenBudget, plan_compaction};
+pub use compaction::{
+    CompactionDecision, CompactionMessage, RebaseOutcome, RebaseSessionState, TokenBudget,
+    execute_rebase, plan_compaction,
+};
 pub use compliance::{RightToBeForgottenInput, RightToBeForgottenProof};
 pub use eval_bench::{
     DEFAULT_RRF_K, EvalCase, EvalCategory, EvalDoc, EvalMetrics, RrfCandidate, builtin_eval_cases,
@@ -51,7 +63,7 @@ pub use metrics::{
 };
 pub use opening::{
     FrozenOpening, MAX_WARM_PATCH_ITEMS, OpeningColdEntry, OpeningHotEntry, WarmPatchItem,
-    render_frozen_opening, render_warm_patch,
+    WarmPatchKind, render_frozen_opening, render_warm_patch, render_warm_patch_for_kind,
 };
 pub use policy::{
     DEFAULT_HOT_TOKEN_CAP, DEFAULT_RETENTION_DAYS, MAX_HOT_TOKEN_CAP, MAX_RETENTION_DAYS,

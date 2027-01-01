@@ -229,6 +229,7 @@ pub fn publish_local_harness_unavailable(
 pub fn build_zeroclaw_initial_messages(
     system_prompt: String,
     ctx: &fdbase_mod_bots::BotReplyContext,
+    user_turn_prompt: String,
 ) -> Vec<fdbase_agent_zeroclaw::AgentMessage> {
     let mut messages = Vec::with_capacity(ctx.recent_history.len() + 2);
     messages.push(fdbase_agent_zeroclaw::AgentMessage::system(system_prompt));
@@ -243,9 +244,7 @@ pub fn build_zeroclaw_initial_messages(
             ));
         }
     }
-    messages.push(fdbase_agent_zeroclaw::AgentMessage::user(
-        ctx.user_prompt.clone(),
-    ));
+    messages.push(fdbase_agent_zeroclaw::AgentMessage::user(user_turn_prompt));
     messages
 }
 
@@ -254,6 +253,7 @@ pub fn build_zeroclaw_initial_messages(
 pub fn build_react_initial_messages(
     system_prompt: String,
     ctx: &fdbase_mod_bots::BotReplyContext,
+    user_turn_prompt: String,
 ) -> Vec<fdbase_core::gateway::GatewayChatMessage> {
     let mut messages = Vec::with_capacity(ctx.recent_history.len() + 2);
     messages.push(fdbase_core::gateway::GatewayChatMessage::text(
@@ -273,29 +273,53 @@ pub fn build_react_initial_messages(
     }
     messages.push(fdbase_core::gateway::GatewayChatMessage::text(
         "user",
-        ctx.user_prompt.clone(),
+        user_turn_prompt,
     ));
     messages
 }
 
-/// Builds the system and user messages for a multi-bot summary turn.
+/// Builds the system and user messages for a multi-bot summary turn with nonce sanitization
+/// and `SUMMARIZER_FUSION_GUIDANCE`.
 #[must_use]
 pub fn build_bot_summary_messages(
     ctx: &fdbase_mod_bots::BotSummaryContext,
+    nonce_salt: &[u8; 32],
 ) -> Vec<fdbase_core::gateway::GatewayChatMessage> {
+    use fdbase_core::prompt::{PromptNonce, sanitize_untrusted_data};
+
+    let nonce = PromptNonce::for_conversation(
+        &format!(
+            "bot:{}:{}:{}:{}",
+            ctx.org_id, ctx.space_id, ctx.thread_id, ctx.summarizer.id
+        ),
+        0,
+        nonce_salt,
+    );
     let mut system_prompt = format!(
-        "You are @{} ({}), acting as the final summarizer for a multi-bot thread. Consolidate the responses concisely without inventing facts.",
-        ctx.summarizer.slug, ctx.summarizer.name
+        "You are @{} ({}), acting as the final summarizer for a multi-bot thread. {}",
+        sanitize_untrusted_data(&ctx.summarizer.slug, None),
+        sanitize_untrusted_data(&ctx.summarizer.name, None),
+        fdbase_mod_bots::domain::SUMMARIZER_FUSION_GUIDANCE,
     );
     let custom = ctx.summarizer.system_prompt.trim();
     if !custom.is_empty() {
         system_prompt.push_str("\n\nAdditional instructions:\n");
-        system_prompt.push_str(custom);
+        system_prompt.push_str(&sanitize_untrusted_data(custom, None));
     }
-    let mut body = format!("User request:\n{}\n\nBot responses:\n", ctx.user_prompt);
+
+    let mut body = format!(
+        "User request:\n{}\n\nParallel bot responses:\n",
+        sanitize_untrusted_data(&ctx.user_prompt, Some(nonce.as_str()))
+    );
     for (bot, reply) in &ctx.bot_replies {
-        body.push_str(&format!("- @{} ({}): {}\n", bot.slug, bot.name, reply));
+        body.push_str(&format!(
+            "- @{} ({}): {}\n",
+            sanitize_untrusted_data(&bot.slug, None),
+            sanitize_untrusted_data(&bot.name, None),
+            sanitize_untrusted_data(reply, Some(nonce.as_str())),
+        ));
     }
+
     vec![
         fdbase_core::gateway::GatewayChatMessage::text("system", system_prompt),
         fdbase_core::gateway::GatewayChatMessage::text("user", body),

@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "seed": 20260101,
+  "fixedClockIso": "2026-01-01T12:00:00.000Z",
+  "description": "Deterministic single-source UI story stream for Web, NSH, and iOS visual regression and zero-tolerance screenshot comparisons.",
+  "workspace": {
+    "id": "ws_golden_001",
+    "name": "FDBase Core Engineering",
+    "activeSpaceId": "sp_golden_001"
+  },
+  "spaces": [
+    { "id": "sp_golden_001", "name": "Release Engineering", "dot": "needs_you" },
+    { "id": "sp_golden_002", "name": "Incident Triage", "dot": "failed" },
+    { "id": "sp_golden_003", "name": "Design System", "dot": "unread" },
+    { "id": "sp_golden_004", "name": "Archive", "dot": "none" }
+  ],
+  "workCapsule": {
+    "pendingApprovals": 1,
+    "activeTaskTitle": "Run C18 quality gates",
+    "elapsedSeconds": 84
+  },
+  "messages": [
+    {
+      "id": "msg_001",
+      "role": "user",
+      "createdAt": "2026-01-01T11:57:00.000Z",
+      "text": "Run the release readiness check and verify docs/contracts/sse-shape.json."
+    },
+    {
+      "id": "msg_002",
+      "role": "assistant",
+      "createdAt": "2026-01-01T11:57:18.000Z",
+      "text": "Checked the SSE wire contract and ran unit tests across tools and updater.",
+      "settledApprovals": [
+        { "id": "apr_001", "title": "node tools/repo-lint.mjs", "outcome": "allow_once", "ok": true },
+        { "id": "apr_002", "title": "cargo test -p fdbase-updater", "outcome": "allow_once", "ok": true }
+      ]
+    },
+    {
+      "id": "msg_003",
+      "role": "assistant",
+      "createdAt": "2026-01-01T11:59:10.000Z",
+      "text": "Ready to apply the signed release binary after pre-upgrade cut_off check.",
+      "pendingApproval": {
+        "id": "apr_003",
+        "riskLevel": "high",
+        "title": "Apply release v1.0.1 binary swap",
+        "command": "fdbase-updater apply --channel stable --verify-sig",
+        "agentNote": "Waits until recordings and unshimmed tasks complete."
+      }
+    }
+  ]
+}

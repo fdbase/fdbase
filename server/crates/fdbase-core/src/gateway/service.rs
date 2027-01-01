@@ -16,27 +16,26 @@ use fdbase_proto::{
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::audit::AuditService;
 
 use super::catalog::{build_model_catalog, context_window_for_model};
 use super::client::{
-    build_gateway_http_client, stream_mock_turn_with_events, stream_remote_provider_with_events,
+    FallbackCandidate, StreamFailure, build_gateway_http_client, stream_mock_turn_with_events,
+    stream_remote_provider_with_fallback_chain,
 };
 use super::domain::{
     ChatMessage, CompletionUsage, GatewayChatMessage, ReasoningEffort, StreamDelta,
-    StreamTurnOutput, estimate_rich_prompt_tokens, is_mock_url,
-    validate_provider_url_with_local_loopback,
+    StreamTurnOutput, is_mock_url, validate_provider_url_with_local_loopback,
 };
+use super::fallback::{ModelFallbackNotice, OrgCooldownStore};
 use super::probe::{
     fetch_upstream_models, mock_fetch_models_response, mock_probe_response, probe_provider,
 };
 use super::protocol::{validate_custom_headers, validate_extra_body, validate_model_overrides};
-use super::repo::{
-    self, InsertProviderParams, ProviderRow, UpdateProviderParams, UsageLedgerEntry,
-};
+use super::repo::{self, InsertProviderParams, ProviderRow, UpdateProviderParams};
 
 /// LLM provider management, connectivity probing, streaming gateway, and token ledger service.
 #[derive(Debug, Clone)]
@@ -47,10 +46,13 @@ pub struct GatewayService {
     public_http: reqwest::Client,
     private_http: reqwest::Client,
     allow_local_openai_loopback: bool,
+    cooldowns: OrgCooldownStore,
+    fallback_notices: broadcast::Sender<ModelFallbackNotice>,
 }
 
 impl GatewayService {
     pub fn new(db: DbPool, secrets: SecretStore, audit: AuditService) -> Result<Self, AppError> {
+        let (fallback_notices, _) = broadcast::channel(64);
         Ok(Self {
             db,
             secrets,
@@ -58,7 +60,21 @@ impl GatewayService {
             public_http: build_gateway_http_client(false)?,
             private_http: build_gateway_http_client(true)?,
             allow_local_openai_loopback: false,
+            cooldowns: OrgCooldownStore::new(),
+            fallback_notices,
         })
+    }
+
+    /// Subscribes to live [`ModelFallbackNotice`] events emitted on pre-first-byte failovers.
+    #[must_use]
+    pub fn subscribe_fallback_notices(&self) -> broadcast::Receiver<ModelFallbackNotice> {
+        self.fallback_notices.subscribe()
+    }
+
+    /// Exposes the org-shared cooldown mirror for inspection or pre-flight diagnostics.
+    #[must_use]
+    pub const fn cooldown_store(&self) -> &OrgCooldownStore {
+        &self.cooldowns
     }
 
     /// Enables loopback `OpenaiCompatible`/`OpenaiResponses` endpoints in local desktop mode
@@ -109,18 +125,8 @@ impl GatewayService {
     ) -> Result<ProviderSummary, AppError> {
         require_org_admin(principal)?;
 
-        let name = req.name.trim();
-        if name.is_empty() {
-            return Err(AppError::BadRequest(
-                "provider name must not be empty".into(),
-            ));
-        }
-        let default_model = req.default_model.trim();
-        if default_model.is_empty() {
-            return Err(AppError::BadRequest(
-                "default_model must not be empty".into(),
-            ));
-        }
+        let name = require_non_empty(&req.name, "provider name")?;
+        let default_model = require_non_empty(&req.default_model, "default_model")?;
 
         let base_url = validate_provider_url_with_local_loopback(
             &req.base_url,
@@ -145,26 +151,14 @@ impl GatewayService {
         let extra_headers_json = to_json_value(&extra_headers, "extra_headers")?;
         let model_overrides_json = to_json_value(&model_overrides, "model_overrides")?;
 
-        let secret_id = if let Some(api_key) = req
-            .api_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
-        {
-            let sid = self
-                .secrets
-                .upsert_secret(
-                    principal.org_id,
-                    SecretScopeType::Provider,
-                    Some(provider_id.as_uuid()),
-                    "api_key",
-                    api_key.as_bytes(),
-                    Some(principal.user_id),
-                )
-                .await?;
-            Some(sid)
+        let secret_id = if let Some(api_key) = trim_non_empty(req.api_key.as_deref()) {
+            Some(
+                self.upsert_provider_secret(principal, provider_id, api_key.as_bytes())
+                    .await?,
+            )
         } else if let Some(source_pid) = req.clone_secret_from_provider_id {
-            self.reseal_provider_secret(principal, source_pid, provider_id)
+            let source = repo::load_provider(&self.db, principal.org_id, source_pid).await?;
+            self.reseal_provider_secret_from_row(principal, source.secret_id, provider_id)
                 .await?
         } else {
             None
@@ -224,15 +218,7 @@ impl GatewayService {
         let target_id = ProviderId::new();
 
         let new_name = match req.name {
-            Some(ref n) => {
-                let trimmed = n.trim();
-                if trimmed.is_empty() {
-                    return Err(AppError::BadRequest(
-                        "cloned provider name must not be empty".into(),
-                    ));
-                }
-                trimmed.to_string()
-            }
+            Some(ref n) => require_non_empty(n, "cloned provider name")?.to_string(),
             None => format!("{} (Copy)", source.summary.name),
         };
         let new_enabled = req.enabled.unwrap_or(source.summary.enabled);
@@ -293,23 +279,13 @@ impl GatewayService {
         require_org_admin(principal)?;
         let existing = repo::load_provider(&self.db, principal.org_id, provider_id).await?;
 
-        let new_name = match req.name {
-            Some(ref n) => {
-                let trimmed = n.trim();
-                if trimmed.is_empty() {
-                    return Err(AppError::BadRequest(
-                        "provider name must not be empty".into(),
-                    ));
-                }
-                trimmed.to_string()
-            }
+        let new_name = match req.name.as_deref() {
+            Some(n) => require_non_empty(n, "provider name")?.to_string(),
             None => existing.summary.name.clone(),
         };
-
         let new_kind = req.kind.unwrap_or(existing.summary.kind);
-
-        let new_base_url = match req.base_url {
-            Some(ref u) => validate_provider_url_with_local_loopback(
+        let new_base_url = match req.base_url.as_deref() {
+            Some(u) => validate_provider_url_with_local_loopback(
                 u,
                 new_kind,
                 self.allow_local_openai_loopback,
@@ -320,17 +296,8 @@ impl GatewayService {
                 self.allow_local_openai_loopback,
             )?,
         };
-
-        let new_default_model = match req.default_model {
-            Some(ref m) => {
-                let trimmed = m.trim();
-                if trimmed.is_empty() {
-                    return Err(AppError::BadRequest(
-                        "default_model must not be empty".into(),
-                    ));
-                }
-                trimmed.to_string()
-            }
+        let new_default_model = match req.default_model.as_deref() {
+            Some(m) => require_non_empty(m, "default_model")?.to_string(),
             None => existing.summary.default_model.clone(),
         };
 
@@ -372,18 +339,10 @@ impl GatewayService {
                     }
                     None
                 } else {
-                    let sid = self
-                        .secrets
-                        .upsert_secret(
-                            principal.org_id,
-                            SecretScopeType::Provider,
-                            Some(provider_id.as_uuid()),
-                            "api_key",
-                            trimmed.as_bytes(),
-                            Some(principal.user_id),
-                        )
-                        .await?;
-                    Some(sid)
+                    Some(
+                        self.upsert_provider_secret(principal, provider_id, trimmed.as_bytes())
+                            .await?,
+                    )
                 }
             }
             None => existing.secret_id,
@@ -541,11 +500,7 @@ impl GatewayService {
             return Ok(mock_fetch_models_response(base_url, Vec::new()));
         }
 
-        let api_key = req
-            .api_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|k| !k.is_empty());
+        let api_key = trim_non_empty(req.api_key.as_deref());
         let http = self.http_for_provider(req.kind);
         Ok(fetch_upstream_models(http, req.kind, &base_url, api_key, &extra_headers).await)
     }
@@ -642,89 +597,93 @@ impl GatewayService {
             .resolve_provider_for_chat(principal.org_id, provider_id)
             .await?;
 
-        let (resolved_provider_id, model, override_ctx_window, outcome) = match resolved {
-            None => {
-                let model = model_override
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("fdbase-local-mock")
-                    .to_string();
-                let res = stream_mock_turn_with_events(messages, cancel.clone(), event_tx)
-                    .await
-                    .map_err(|error| super::client::StreamFailure {
-                        error_code: error.error_code().to_string(),
-                        error,
-                        attempts: 1,
-                    });
-                (None, model, None, res)
-            }
-            Some(provider) => {
-                let model = model_override
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&provider.summary.default_model)
-                    .to_string();
-                let pid = Some(provider.summary.id);
-                let ov_ctx = provider
-                    .summary
-                    .model_overrides
-                    .get(&model)
-                    .and_then(|o| o.context_window);
-                if is_mock_url(&provider.summary.base_url) {
+        let (resolved_provider_id, model, override_ctx_window, fallback_notice, outcome) =
+            match resolved {
+                None => {
+                    let model = trim_non_empty(model_override)
+                        .unwrap_or("fdbase-local-mock")
+                        .to_string();
                     let res = stream_mock_turn_with_events(messages, cancel.clone(), event_tx)
                         .await
-                        .map_err(|error| super::client::StreamFailure {
-                            error_code: error.error_code().to_string(),
-                            error,
-                            attempts: 1,
-                        });
-                    (pid, model, ov_ctx, res)
-                } else {
-                    let api_key = self
-                        .resolve_api_key(principal.org_id, provider.secret_id)
-                        .await?;
-                    let res = stream_remote_provider_with_events(
-                        self.http_for_provider(provider.summary.kind),
-                        &provider.summary,
-                        &model,
-                        api_key.as_deref(),
-                        messages,
-                        tools,
-                        parsed_effort,
-                        cancel.clone(),
-                        event_tx,
-                    )
-                    .await;
-                    (pid, model, ov_ctx, res)
+                        .map_err(StreamFailure::from_app_error);
+                    (None, model, None, None, res)
                 }
-            }
-        };
+                Some(provider) => {
+                    let model = trim_non_empty(model_override)
+                        .unwrap_or(&provider.summary.default_model)
+                        .to_string();
+                    let pid = Some(provider.summary.id);
+                    let ov_ctx = provider
+                        .summary
+                        .model_overrides
+                        .get(&model)
+                        .and_then(|o| o.context_window);
+                    if is_mock_url(&provider.summary.base_url) {
+                        let res = stream_mock_turn_with_events(messages, cancel.clone(), event_tx)
+                            .await
+                            .map_err(StreamFailure::from_app_error);
+                        (pid, model, ov_ctx, None, res)
+                    } else {
+                        for cd in repo::list_active_org_cooldowns(&self.db, principal.org_id)
+                            .await
+                            .unwrap_or_default()
+                        {
+                            self.cooldowns.upsert_from_db(cd);
+                        }
+                        let candidates = self
+                            .build_fallback_candidates(principal.org_id, space_id, provider, &model)
+                            .await?;
+                        match stream_remote_provider_with_fallback_chain(
+                            |kind| self.http_for_provider(kind),
+                            &candidates,
+                            &self.cooldowns,
+                            messages,
+                            tools,
+                            parsed_effort,
+                            cancel.clone(),
+                            event_tx,
+                        )
+                        .await
+                        {
+                            Ok(done) => {
+                                repo::persist_cooldowns(&self.db, &done.new_cooldowns).await;
+                                if let Some(ref notice) = done.notice {
+                                    let _ = self.fallback_notices.send(notice.clone());
+                                }
+                                (
+                                    Some(done.provider_id),
+                                    done.model,
+                                    done.context_window_override,
+                                    done.notice,
+                                    Ok(done.outcome),
+                                )
+                            }
+                            Err(fail) => {
+                                repo::persist_cooldowns(&self.db, &fail.new_cooldowns).await;
+                                (pid, model, ov_ctx, None, Err(fail.call_err))
+                            }
+                        }
+                    }
+                }
+            };
 
         let latency_ms = i32::try_from(start.elapsed().as_millis()).unwrap_or(i32::MAX);
+        repo::record_stream_usage(
+            &self.db,
+            principal.org_id,
+            space_id,
+            principal.user_id,
+            resolved_provider_id,
+            &model,
+            latency_ms,
+            fallback_notice.as_ref().map(|n| n.from_provider_id),
+            messages,
+            &outcome,
+        )
+        .await?;
         match outcome {
             Ok(raw) => {
-                let status = if raw.cancelled {
-                    "cancelled"
-                } else {
-                    "completed"
-                };
-                repo::record_usage(
-                    &self.db,
-                    UsageLedgerEntry {
-                        org_id: principal.org_id,
-                        space_id,
-                        user_id: Some(principal.user_id),
-                        provider_id: resolved_provider_id,
-                        model: &model,
-                        prompt_tokens: raw.prompt_tokens,
-                        completion_tokens: raw.completion_tokens,
-                        latency_ms,
-                        status,
-                        error_code: None,
-                        attempts: raw.attempts,
-                    },
-                )
-                .await?;
+                let cache_usage = raw.cache_usage.has_any().then_some(raw.cache_usage);
                 Ok(StreamTurnOutput {
                     content: raw.content,
                     thinking: raw.thinking,
@@ -738,29 +697,12 @@ impl GatewayService {
                     finish_reason: raw.finish_reason,
                     context_window: override_ctx_window
                         .or_else(|| context_window_for_model(&model)),
+                    cache_usage,
+                    fallback_notice,
                     thought_signatures: raw.thought_signatures,
                 })
             }
-            Err(failure) => {
-                let _ = repo::record_usage(
-                    &self.db,
-                    UsageLedgerEntry {
-                        org_id: principal.org_id,
-                        space_id,
-                        user_id: Some(principal.user_id),
-                        provider_id: resolved_provider_id,
-                        model: &model,
-                        prompt_tokens: estimate_rich_prompt_tokens(messages),
-                        completion_tokens: 0,
-                        latency_ms,
-                        status: "failed",
-                        error_code: Some(&failure.error_code),
-                        attempts: failure.attempts,
-                    },
-                )
-                .await;
-                Err(failure.error)
-            }
+            Err(failure) => Err(failure.error),
         }
     }
 
@@ -771,18 +713,6 @@ impl GatewayService {
         days: i32,
     ) -> Result<UsageSummary, AppError> {
         repo::query_usage_summary(&self.db, principal.org_id, days).await
-    }
-
-    async fn reseal_provider_secret(
-        &self,
-        principal: &Principal,
-        source_provider_id: ProviderId,
-        target_provider_id: ProviderId,
-    ) -> Result<Option<SecretId>, AppError> {
-        // Strictly scoped to `principal.org_id` — cross-org IDs always fail with NotFound.
-        let source = repo::load_provider(&self.db, principal.org_id, source_provider_id).await?;
-        self.reseal_provider_secret_from_row(principal, source.secret_id, target_provider_id)
-            .await
     }
 
     async fn reseal_provider_secret_from_row(
@@ -798,18 +728,10 @@ impl GatewayService {
             .secrets
             .get_secret_plaintext(principal.org_id, src_sid)
             .await?;
-        let new_sid = self
-            .secrets
-            .upsert_secret(
-                principal.org_id,
-                SecretScopeType::Provider,
-                Some(target_provider_id.as_uuid()),
-                "api_key",
-                &plaintext,
-                Some(principal.user_id),
-            )
-            .await?;
-        Ok(Some(new_sid))
+        Ok(Some(
+            self.upsert_provider_secret(principal, target_provider_id, &plaintext)
+                .await?,
+        ))
     }
 
     async fn resolve_provider_for_chat(
@@ -828,6 +750,50 @@ impl GatewayService {
             return Ok(Some(provider));
         }
         repo::find_default_enabled_provider(&self.db, org_id).await
+    }
+
+    async fn build_fallback_candidates(
+        &self,
+        org_id: OrgId,
+        space_id: Option<SpaceId>,
+        primary: ProviderRow,
+        primary_model: &str,
+    ) -> Result<Vec<FallbackCandidate>, AppError> {
+        let primary_key = self.resolve_api_key(org_id, primary.secret_id).await?;
+        let mut candidates = vec![FallbackCandidate {
+            provider: primary.summary.clone(),
+            model: primary_model.to_string(),
+            api_key: primary_key,
+        }];
+        for (row, model) in
+            repo::load_fallback_candidate_rows(&self.db, org_id, space_id, primary.summary.id).await
+        {
+            let api_key = self.resolve_api_key(org_id, row.secret_id).await?;
+            candidates.push(FallbackCandidate {
+                provider: row.summary,
+                model,
+                api_key,
+            });
+        }
+        Ok(candidates)
+    }
+
+    async fn upsert_provider_secret(
+        &self,
+        principal: &Principal,
+        provider_id: ProviderId,
+        plaintext: &[u8],
+    ) -> Result<SecretId, AppError> {
+        self.secrets
+            .upsert_secret(
+                principal.org_id,
+                SecretScopeType::Provider,
+                Some(provider_id.as_uuid()),
+                "api_key",
+                plaintext,
+                Some(principal.user_id),
+            )
+            .await
     }
 
     async fn record_provider_audit(
@@ -866,6 +832,18 @@ impl GatewayService {
         })?;
         Ok(Some(key))
     }
+}
+
+fn trim_non_empty(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn require_non_empty<'a>(raw: &'a str, label: &str) -> Result<&'a str, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::BadRequest(format!("{label} must not be empty")));
+    }
+    Ok(trimmed)
 }
 
 fn to_json_value<T: Serialize>(value: &T, field: &str) -> Result<Value, AppError> {

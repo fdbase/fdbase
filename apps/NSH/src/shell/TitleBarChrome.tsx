@@ -356,7 +356,7 @@ export function TitleBarChrome(): JSX.Element {
           testID="title-pill-command"
           onPress={() => commandPaletteOpen.set(true)}
           style={MOTION.press}
-          class="h-7 flex-row items-center gap-1.5 rounded-full bg-background border border-border hover:bg-surface active:scale-[0.98] px-3"
+          class="h-7 flex-row items-center gap-1.5 rounded-full bg-background hover:bg-surface active:scale-[0.98] px-3"
         >
           <ToneIcon name="search" size={13} class="tint-ink-secondary" />
           <Text class="text-xs font-medium text-foreground max-w-[180px] truncate">

@@ -1,0 +1,104 @@
+{
+  "version": 1,
+  "models": [
+    {
+      "provider": "anthropic",
+      "model_prefix": "claude-opus-4",
+      "default_ttl_secs": 300,
+      "extended_ttl_secs": 3600,
+      "read_cost_multiplier": 0.1,
+      "write_cost_multiplier": 1.25,
+      "output_cost_multiplier": 5.0
+    },
+    {
+      "provider": "anthropic",
+      "model_prefix": "claude-sonnet-4",
+      "default_ttl_secs": 300,
+      "extended_ttl_secs": 3600,
+      "read_cost_multiplier": 0.1,
+      "write_cost_multiplier": 1.25,
+      "output_cost_multiplier": 5.0
+    },
+    {
+      "provider": "anthropic",
+      "model_prefix": "claude-haiku-4",
+      "default_ttl_secs": 300,
+      "extended_ttl_secs": 3600,
+      "read_cost_multiplier": 0.1,
+      "write_cost_multiplier": 1.25,
+      "output_cost_multiplier": 5.0
+    },
+    {
+      "provider": "anthropic",
+      "model_prefix": "claude-3-7-",
+      "default_ttl_secs": 300,
+      "extended_ttl_secs": 3600,
+      "read_cost_multiplier": 0.1,
+      "write_cost_multiplier": 1.25,
+      "output_cost_multiplier": 5.0
+    },
+    {
+      "provider": "anthropic",
+      "model_prefix": "claude-3-5-",
+      "default_ttl_secs": 300,
+      "extended_ttl_secs": 3600,
+      "read_cost_multiplier": 0.1,
+      "write_cost_multiplier": 1.25,
+      "output_cost_multiplier": 5.0
+    },
+    {
+      "provider": "openai",
+      "model_prefix": "gpt-5",
+      "default_ttl_secs": 300,
+      "extended_ttl_secs": 3600,
+      "read_cost_multiplier": 0.1,
+      "write_cost_multiplier": 1.0,
+      "output_cost_multiplier": 8.0
+    },
+    {
+      "provider": "openai",
+      "model_prefix": "gpt-4o",
+      "default_ttl_secs": 300,
+      "extended_ttl_secs": null,
+      "read_cost_multiplier": 0.5,
+      "write_cost_multiplier": 1.0,
+      "output_cost_multiplier": 4.0
+    },
+    {
+      "provider": "openai",
+      "model_prefix": "o3",
+      "default_ttl_secs": 300,
+      "extended_ttl_secs": null,
+      "read_cost_multiplier": 0.25,
+      "write_cost_multiplier": 1.0,
+      "output_cost_multiplier": 4.0
+    },
+    {
+      "provider": "openai",
+      "model_prefix": "o4",
+      "default_ttl_secs": 300,
+      "extended_ttl_secs": null,
+      "read_cost_multiplier": 0.25,
+      "write_cost_multiplier": 1.0,
+      "output_cost_multiplier": 4.0
+    },
+    {
+      "provider": "gemini",
+      "model_prefix": "gemini-2.5-",
+      "default_ttl_secs": 300,
+      "extended_ttl_secs": 3600,
+      "read_cost_multiplier": 0.25,
+      "write_cost_multiplier": 1.0,
+      "output_cost_multiplier": 8.0
+    },
+    {
+      "provider": "deepseek",
+      "model_prefix": "deepseek-",
+      "default_ttl_secs": 300,
+      "extended_ttl_secs": null,
+      "read_cost_multiplier": 0.1,
+      "write_cost_multiplier": 1.0,
+      "output_cost_multiplier": 4.0
+    }
+  ]
+}

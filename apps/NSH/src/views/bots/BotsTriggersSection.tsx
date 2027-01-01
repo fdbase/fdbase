@@ -173,6 +173,65 @@ async function copyTextSafe(text: string): Promise<void> {
   }
 }
 
+const TIMEZONE_OPTIONS: readonly string[] = [
+  "Asia/Shanghai",
+  "UTC",
+  "America/Los_Angeles",
+  "America/New_York",
+  "Asia/Tokyo",
+];
+
+interface DisplayRunRow {
+  key: string;
+  status: string;
+  text: string;
+  startedAt: string;
+  run?: BotTriggerRunDto;
+}
+
+function foldRunsForDisplay(
+  triggerName: string,
+  runs: readonly BotTriggerRunDto[],
+): DisplayRunRow[] {
+  const out: DisplayRunRow[] = [];
+  let i = 0;
+  while (i < runs.length) {
+    if (runs[i].status === "passed") {
+      const start = i;
+      while (i < runs.length && runs[i].status === "passed") i += 1;
+      const count = i - start;
+      if (count >= 2) {
+        out.push({
+          key: `pass-${runs[start].id}-${count}`,
+          status: "succeeded",
+          text: `值班巡检 · ${triggerName}（${count} 次无异常）`,
+          startedAt: runs[start].started_at,
+        });
+      } else {
+        const r = runs[start];
+        out.push({
+          key: r.id,
+          status: "succeeded",
+          text: r.summary || "无异常静默跳过",
+          startedAt: r.started_at,
+          run: r,
+        });
+      }
+    } else {
+      const r = runs[i];
+      out.push({
+        key: r.id,
+        status: r.status === "setup_wait" ? "failed" : r.status,
+        text: `${r.error_message || r.summary || triggerSourceLabel(r.trigger_source)}${r.acted ? " · 已执行操作" : ""}`,
+        startedAt: r.started_at,
+        run: r,
+      });
+      i += 1;
+    }
+  }
+  return out;
+}
+
 export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Element {
   const formOpen = signal(false);
   const editingTriggerId = signal<string | null>(null);
@@ -196,10 +255,12 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
   const cronMinute = signal(0);
   const cronWeekday = signal(1);
   const cronInput = signal("0 9 * * *");
+  const timeZoneInput = signal("Asia/Shanghai");
   const eventInput = signal<BotTriggerEventType>("file.ingested");
   const threadIdInput = signal<string>("");
   const promptInput = signal("");
   const requireHitlInput = signal(false);
+  const quietPassInput = signal(true);
   const sopExpanded = signal(false);
   const sopJsonInput = signal("");
   const sopSubmitError = signal<string | null>(null);
@@ -268,10 +329,12 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
     cronMinute.set(0);
     cronWeekday.set(1);
     cronInput.set("0 9 * * *");
+    timeZoneInput.set("Asia/Shanghai");
     eventInput.set("file.ingested");
     threadIdInput.set("");
     promptInput.set("");
     requireHitlInput.set(false);
+    quietPassInput.set(true);
     sopExpanded.set(false);
     sopJsonInput.set("");
     sopSubmitError.set(null);
@@ -333,10 +396,12 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
     kindInput.set(trig.kind);
     cronMode.set("advanced");
     cronInput.set(trig.cron_expr || "0 9 * * *");
+    timeZoneInput.set(trig.time_zone || "Asia/Shanghai");
     eventInput.set(trig.event_type ?? "file.ingested");
     threadIdInput.set(trig.thread_id ?? "");
     promptInput.set(trig.prompt_template);
     requireHitlInput.set(Boolean(trig.require_hitl));
+    quietPassInput.set(trig.quiet_pass_enabled ?? true);
     sopSubmitError.set(null);
 
     if (withSop.sop_graph_json) {
@@ -425,6 +490,8 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
         thread_id: targetThreadId,
         prompt_template: promptInput().trim(),
         require_hitl: requireHitlInput(),
+        time_zone: timeZoneInput(),
+        quiet_pass_enabled: quietPassInput(),
         ...(sopCheck.sopPayload !== undefined
           ? { sop_graph_json: sopCheck.sopPayload }
           : { sop_graph_json: null }),
@@ -443,6 +510,8 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
       prompt_template: promptInput().trim(),
       enabled: true,
       require_hitl: requireHitlInput(),
+      time_zone: timeZoneInput(),
+      quiet_pass_enabled: quietPassInput(),
       ...(sopCheck.sopPayload !== undefined
         ? { sop_graph_json: sopCheck.sopPayload }
         : {}),
@@ -480,11 +549,13 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
     const res = await props.onRunTrigger(triggerId);
     if (!res) return;
     const msg =
-      res.posted_messages.length > 0
-        ? "已试跑并同步至对话流"
-        : res.run.status === "failed"
-          ? "试跑失败，请展开查看原因"
-          : "已试跑完成";
+      res.run.status === "passed"
+        ? "巡检无异常，已静默完成"
+        : res.posted_messages.length > 0
+          ? "已试跑并同步至对话流"
+          : res.run.status === "failed" || res.run.status === "setup_wait"
+            ? "试跑失败，请展开查看原因"
+            : "已试跑完成";
     feedbackById.update((prev) => ({ ...prev, [triggerId]: msg }));
     expandedRunsId.set(triggerId);
   };
@@ -521,9 +592,10 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
   };
 
   const scheduleSummary = (trig: BotTriggerDto): string => {
-    if (trig.kind === "cron") {
-      return trig.cron_expr || "未设置 Cron";
+    if (trig.schedule_summary && trig.schedule_summary.trim().length > 0) {
+      return trig.schedule_summary;
     }
+    if (trig.kind === "cron") return trig.cron_expr || "未设置 Cron";
     if (trig.kind === "event" && trig.event_type) {
       return BOT_TRIGGER_EVENT_LABELS[trig.event_type] ?? trig.event_type;
     }
@@ -645,7 +717,6 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
         }
       >
         <View class="gap-3">
-          {/* Toolbar */}
           <View class="flex-row items-center justify-between">
             <Text class="text-xs font-medium text-ink-secondary">值班触发器</Text>
             <ToneButton
@@ -726,7 +797,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                 </View>
               </View>
 
-              {/* Dual-mode Cron Builder + Humanized Preview + Next 3 Runs */}
+              {/* Dual-mode Cron Builder + IANA Timezone + Humanized Preview + Next 3 Runs */}
               <If when={kindInput() === "cron"}>
                 <View testID="bots-trigger-cron-builder" class="gap-2">
                   <ToneSegmented
@@ -870,7 +941,25 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                     />
                   </If>
 
-                  {/* Humanized preview + next 3 local runs + UTC hint */}
+                  <View class="gap-1.5">
+                    <Text class="text-xs font-medium text-ink-secondary">执行时区（IANA）</Text>
+                    <View class="flex-row flex-wrap gap-1.5">
+                      <Each of={[...TIMEZONE_OPTIONS]} key={(tz) => tz}>
+                        {(tz) => (
+                          <ToneButton
+                            size="sm"
+                            variant="secondary"
+                            selected={timeZoneInput() === tz()}
+                            label={tz()}
+                            testID={`bots-trigger-tz-${tz()}`}
+                            onPress={() => timeZoneInput.set(tz())}
+                          />
+                        )}
+                      </Each>
+                    </View>
+                  </View>
+
+                  {/* Humanized preview + next 3 local runs */}
                   <If when={cronValidation().valid && cronHumanized().length > 0}>
                     <View
                       testID="bots-trigger-cron-preview"
@@ -897,7 +986,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                         </View>
                       </If>
                       <Text class="text-xs text-ink-tertiary">
-                        服务端按 UTC 时区调度，以上预览已换算为您本机时区。
+                        {`调度时区：${timeZoneInput()}（预览已换算为本机时区）`}
                       </Text>
                     </View>
                   </If>
@@ -1065,6 +1154,17 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                 />
               </View>
 
+              <View class="flex-row items-center justify-between pt-0.5">
+                <Text class="text-xs font-medium text-ink-secondary">无异常 (pass) 静默完成</Text>
+                <ToneSwitch
+                  size="sm"
+                  checked={quietPassInput()}
+                  accessibilityLabel="无异常 (pass) 静默完成"
+                  testID="bots-trigger-quiet-pass-switch"
+                  onChange={(next) => quietPassInput.set(next)}
+                />
+              </View>
+
               <View class="flex-row items-center justify-end gap-2 pt-1">
                 <ToneButton
                   size="sm"
@@ -1089,7 +1189,6 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
             </View>
           </If>
 
-          {/* Triggers List */}
           <If
             when={botTriggers().length > 0}
             else={
@@ -1106,23 +1205,33 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                   const isExpanded = () => expandedRunsId() === trig().id;
                   const isSandboxOpen = () => sandboxTriggerId() === trig().id;
                   const isConfirmingDelete = () => confirmDeleteId() === trig().id;
-                  const runs = () => props.runsByTriggerId[trig().id] ?? [];
+                  const displayRuns = () =>
+                    foldRunsForDisplay(trig().name, props.runsByTriggerId[trig().id] ?? []);
                   const isLoadingRuns = () => props.loadingRunsId === trig().id;
                   const feedback = () => feedbackById()[trig().id] ?? "";
                   const sopSummary = () =>
                     summarizeTriggerSopGraph((trig() as BotTriggerWithSop).sop_graph_json);
+                  const isSetupWait = () =>
+                    trig().last_status === "setup_wait" || Boolean(trig().setup_wait_reason);
+                  const needsManualRetry = () =>
+                    trig().last_status === "failed" && !trig().retry_not_before;
+                  const dotStatus = () =>
+                    trig().last_status === "setup_wait"
+                      ? "failed"
+                      : trig().last_status === "passed"
+                        ? "succeeded"
+                        : trig().last_status;
                   return (
                     <View
                       testID={`bots-trigger-card-${trig().id}`}
                       class="rounded-lg border border-border bg-background p-3 gap-2"
                     >
-                      {/* Top row: Three Dots status dot + Name + Switch */}
                       <View class="flex-row items-center justify-between gap-2">
                         <View class="flex-row items-center gap-2 min-w-0 flex-1">
                           <View
                             testID={`bots-trigger-dot-${trig().id}`}
-                            accessibilityLabel={triggerStatusLabel(trig().last_status)}
-                            class={`h-2 w-2 rounded-full shrink-0 ${triggerStatusDotClass(trig().last_status)}`}
+                            accessibilityLabel={triggerStatusLabel(dotStatus())}
+                            class={`h-2 w-2 rounded-full shrink-0 ${triggerStatusDotClass(dotStatus())}`}
                           />
                           <Text class="text-sm font-medium text-foreground truncate flex-1">
                             {trig().name}
@@ -1152,6 +1261,13 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                         </Text>
                       </View>
 
+                      <If when={isSetupWait()}>
+                        <Text class="text-xs text-destructive">
+                          {trig().setup_wait_reason ||
+                            "触发器已因鉴权失效暂停，修复凭据后可点击人工重试恢复。"}
+                        </Text>
+                      </If>
+
                       {/* Target delivery room indicator */}
                       <If when={Boolean(trig().thread_id) || (props.threads?.length ?? 0) > 0}>
                         <Text class="text-xs text-ink-tertiary truncate">
@@ -1174,12 +1290,22 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                         </View>
                       </If>
 
-                      {/* Last / Next run timestamps */}
                       <View class="flex-row items-center gap-3">
                         <Text class="text-xs text-ink-tertiary tabular-nums">
                           {`上次：${formatTriggerDateTime(trig().last_run_at)}`}
                         </Text>
-                        <If when={trig().kind === "cron" && Boolean(trig().next_run_at)}>
+                        <If when={Boolean(trig().retry_not_before)}>
+                          <Text class="text-xs text-ink-tertiary tabular-nums">
+                            {`自动重试：${formatTriggerDateTime(trig().retry_not_before)}`}
+                          </Text>
+                        </If>
+                        <If
+                          when={
+                            !trig().retry_not_before &&
+                            trig().kind === "cron" &&
+                            Boolean(trig().next_run_at)
+                          }
+                        >
                           <Text class="text-xs text-ink-tertiary tabular-nums">
                             {`下次：${formatTriggerDateTime(trig().next_run_at)}`}
                           </Text>
@@ -1196,7 +1322,13 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                           <ToneButton
                             size="sm"
                             variant="secondary"
-                            label={isRunning() ? "试跑中…" : "立即试跑"}
+                            label={
+                              isRunning()
+                                ? "试跑中…"
+                                : isSetupWait() || needsManualRetry()
+                                  ? "人工重试"
+                                  : "立即试跑"
+                            }
                             busy={isRunning()}
                             disabled={isRunning() || props.saving || preflight().blocked}
                             testID={`bots-trigger-run-${trig().id}`}
@@ -1316,7 +1448,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                         </View>
                       </If>
 
-                      {/* Collapsible Structured Run History */}
+                      {/* Collapsible Structured Run History (with consecutive passed folding) */}
                       <If when={isExpanded()}>
                         <View
                           testID={`bots-trigger-runs-${trig().id}`}
@@ -1329,111 +1461,135 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                             }
                           >
                             <If
-                              when={runs().length > 0}
+                              when={displayRuns().length > 0}
                               else={<Text class="text-xs text-ink-tertiary">暂无运行记录</Text>}
                             >
-                              <Each of={runs()} key={(r) => r.id}>
-                                {(run) => {
+                              <Each of={displayRuns()} key={(r) => r.key}>
+                                {(row) => {
+                                  const run = () => row().run;
                                   const duration = () =>
-                                    formatRunDuration(run().started_at, run().finished_at);
-                                  const isDetailOpen = () => expandedRunDetailId() === run().id;
+                                    run()
+                                      ? formatRunDuration(run()!.started_at, run()!.finished_at)
+                                      : "";
+                                  const isDetailOpen = () =>
+                                    Boolean(run()) && expandedRunDetailId() === run()!.id;
                                   const targetThreadId = () =>
-                                    run().thread_id || trig().thread_id || "";
+                                    run()?.thread_id || trig().thread_id || "";
                                   return (
                                     <View
-                                      testID={`bots-trigger-run-row-${run().id}`}
+                                      testID={`bots-trigger-run-row-${row().key}`}
                                       class="gap-1 py-1 border-b border-border last:border-b-0"
                                     >
-                                      <Button
-                                        testID={`bots-trigger-run-toggle-${run().id}`}
-                                        style={resolveMotionStyle(MOTION.hover)}
-                                        onPress={() =>
-                                          expandedRunDetailId.set(isDetailOpen() ? null : run().id)
-                                        }
-                                        class="w-full flex-row items-center justify-between gap-2 rounded-sm px-1 py-0.5 hover:bg-tint-field"
-                                      >
-                                        <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
-                                          <View
-                                            accessibilityLabel={triggerStatusLabel(run().status)}
-                                            class={`h-1.5 w-1.5 rounded-full shrink-0 ${triggerStatusDotClass(run().status)}`}
-                                          />
-                                          <Text class="text-xs font-medium text-ink-secondary shrink-0">
-                                            {triggerSourceLabel(run().trigger_source)}
-                                          </Text>
-                                          <Text class="text-xs text-foreground truncate flex-1">
-                                            {run().error_message || run().summary || "执行完成"}
-                                          </Text>
-                                        </View>
-                                        <View class="flex-row items-center gap-2 shrink-0">
-                                          <If when={duration().length > 0}>
-                                            <Text class="text-xs text-ink-secondary tabular-nums">
-                                              {duration()}
-                                            </Text>
-                                          </If>
-                                          <Text class="text-xs text-ink-tertiary tabular-nums">
-                                            {formatTriggerDateTime(run().started_at)}
-                                          </Text>
-                                        </View>
-                                      </Button>
-
-                                      <If when={isDetailOpen()}>
-                                        <View
-                                          testID={`bots-trigger-run-detail-${run().id}`}
-                                          class="pl-3 pt-1 gap-1.5"
-                                        >
-                                          <If when={Boolean(run().summary)}>
-                                            <Text class="text-xs text-ink-secondary">
-                                              {run().summary}
-                                            </Text>
-                                          </If>
-                                          <If when={Boolean(run().error_message)}>
-                                            <View class="rounded-sm bg-destructive/12 p-2 gap-1.5">
-                                              <Text class="text-xs font-mono text-destructive">
-                                                {run().error_message ?? ""}
+                                      <If
+                                        when={Boolean(run())}
+                                        else={
+                                          <View class="flex-row items-center justify-between gap-2 py-0.5">
+                                            <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
+                                              <View
+                                                accessibilityLabel={triggerStatusLabel(row().status)}
+                                                class={`h-1.5 w-1.5 rounded-full shrink-0 ${triggerStatusDotClass(row().status)}`}
+                                              />
+                                              <Text class="text-xs text-foreground truncate flex-1">
+                                                {row().text}
                                               </Text>
-                                              <View class="flex-row justify-end">
+                                            </View>
+                                            <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
+                                              {formatTriggerDateTime(row().startedAt)}
+                                            </Text>
+                                          </View>
+                                        }
+                                      >
+                                        <Button
+                                          testID={`bots-trigger-run-toggle-${run()!.id}`}
+                                          style={resolveMotionStyle(MOTION.hover)}
+                                          onPress={() =>
+                                            expandedRunDetailId.set(isDetailOpen() ? null : run()!.id)
+                                          }
+                                          class="w-full flex-row items-center justify-between gap-2 rounded-sm px-1 py-0.5 hover:bg-tint-field"
+                                        >
+                                          <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
+                                            <View
+                                              accessibilityLabel={triggerStatusLabel(row().status)}
+                                              class={`h-1.5 w-1.5 rounded-full shrink-0 ${triggerStatusDotClass(row().status)}`}
+                                            />
+                                            <Text class="text-xs font-medium text-ink-secondary shrink-0">
+                                              {triggerSourceLabel(run()!.trigger_source)}
+                                            </Text>
+                                            <Text class="text-xs text-foreground truncate flex-1">
+                                              {row().text}
+                                            </Text>
+                                          </View>
+                                          <View class="flex-row items-center gap-2 shrink-0">
+                                            <If when={duration().length > 0}>
+                                              <Text class="text-xs text-ink-secondary tabular-nums">
+                                                {duration()}
+                                              </Text>
+                                            </If>
+                                            <Text class="text-xs text-ink-tertiary tabular-nums">
+                                              {formatTriggerDateTime(row().startedAt)}
+                                            </Text>
+                                          </View>
+                                        </Button>
+
+                                        <If when={isDetailOpen()}>
+                                          <View
+                                            testID={`bots-trigger-run-detail-${run()!.id}`}
+                                            class="pl-3 pt-1 gap-1.5"
+                                          >
+                                            <If when={Boolean(run()!.summary)}>
+                                              <Text class="text-xs text-ink-secondary">
+                                                {run()!.summary}
+                                              </Text>
+                                            </If>
+                                            <If when={Boolean(run()!.error_message)}>
+                                              <View class="rounded-sm bg-destructive/12 p-2 gap-1.5">
+                                                <Text class="text-xs font-mono text-destructive">
+                                                  {run()!.error_message ?? ""}
+                                                </Text>
+                                                <View class="flex-row justify-end">
+                                                  <ToneButton
+                                                    size="sm"
+                                                    variant="ghost"
+                                                    label={
+                                                      copiedErrorRunId() === run()!.id
+                                                        ? "已复制错误栈"
+                                                        : "复制错误栈"
+                                                    }
+                                                    testID={`bots-trigger-run-copy-err-${run()!.id}`}
+                                                    onPress={() =>
+                                                      void handleCopyError(
+                                                        run()!.id,
+                                                        run()!.error_message ?? "",
+                                                      )
+                                                    }
+                                                  />
+                                                </View>
+                                              </View>
+                                            </If>
+                                            <If
+                                              when={
+                                                Boolean(run()!.output_message_id) &&
+                                                Boolean(targetThreadId()) &&
+                                                Boolean(props.onJumpToMessage)
+                                              }
+                                            >
+                                              <View class="flex-row justify-start">
                                                 <ToneButton
                                                   size="sm"
                                                   variant="ghost"
-                                                  label={
-                                                    copiedErrorRunId() === run().id
-                                                      ? "已复制错误栈"
-                                                      : "复制错误栈"
-                                                  }
-                                                  testID={`bots-trigger-run-copy-err-${run().id}`}
+                                                  label="跳转到对话消息 →"
+                                                  testID={`bots-trigger-run-jump-${run()!.id}`}
                                                   onPress={() =>
-                                                    void handleCopyError(
-                                                      run().id,
-                                                      run().error_message ?? "",
+                                                    props.onJumpToMessage?.(
+                                                      targetThreadId(),
+                                                      run()!.output_message_id!,
                                                     )
                                                   }
                                                 />
                                               </View>
-                                            </View>
-                                          </If>
-                                          <If
-                                            when={
-                                              Boolean(run().output_message_id) &&
-                                              Boolean(targetThreadId()) &&
-                                              Boolean(props.onJumpToMessage)
-                                            }
-                                          >
-                                            <View class="flex-row justify-start">
-                                              <ToneButton
-                                                size="sm"
-                                                variant="ghost"
-                                                label="跳转到对话消息 →"
-                                                testID={`bots-trigger-run-jump-${run().id}`}
-                                                onPress={() =>
-                                                  props.onJumpToMessage?.(
-                                                    targetThreadId(),
-                                                    run().output_message_id!,
-                                                  )
-                                                }
-                                              />
-                                            </View>
-                                          </If>
-                                        </View>
+                                            </If>
+                                          </View>
+                                        </If>
                                       </If>
                                     </View>
                                   );

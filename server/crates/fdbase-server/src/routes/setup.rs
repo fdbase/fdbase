@@ -1,9 +1,5 @@
-//! Public first-run setup wizard routes & P2-1 60-second onboarding handlers.
-//!
-//! Pending Wave 2 route mounts (do not modify `lib.rs` / `openapi.rs` in Wave 1):
-//! - `GET  /api/v1/setup/templates`              -> `routes::setup::list_setup_templates`
-//! - `POST /api/v1/setup/templates/bootstrap`    -> `routes::setup::bootstrap_setup_templates`
-//! - `POST /api/v1/setup/import-local-providers` -> `routes::setup::import_local_providers`
+//! Public first-run setup wizard routes, P2-1 60-second onboarding handlers, and C17 SAS device
+//! authorization re-exports.
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -24,7 +20,18 @@ use crate::auth::{AuthPrincipal, extract_client_metadata};
 use crate::error::ApiResult;
 use crate::state::AppState;
 
-/// Sub-router mounting public setup wizard and P2-1 60-second onboarding endpoints.
+#[path = "setup_sas.rs"]
+mod setup_sas;
+pub use setup_sas::{
+    AuthorizedDeviceRecord, DeviceExitMode, DeviceExitRequest, DeviceExitResponse,
+    OnboardingDutyBotPreset, OnboardingPresetsResponse, SAS_CHALLENGE_TTL_SECS, SasApproveRequest,
+    SasApproveResponse, SasCommitRequest, SasCommitResponse, SasGrantState, SasGrantStore,
+    SasRevealRequest, SasRevealResponse, builtin_onboarding_presets, compute_sas_commitment,
+    derive_sas_code, device_exit, global_sas_store, sas_approve, sas_commit, sas_reveal,
+    setup_onboarding_presets, setup_sas_router,
+};
+
+/// Sub-router mounting public setup wizard, P2-1 60-second onboarding, and C17 SAS endpoints.
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/setup/status", get(setup_status))
@@ -38,6 +45,7 @@ pub fn router() -> Router<AppState> {
             "/api/v1/setup/import-local-providers",
             post(import_local_providers),
         )
+        .merge(setup_sas::setup_sas_router_with_state(global_sas_store()))
 }
 
 /// Default Cron trigger definition bundled inside a preset duty bot template.
@@ -282,8 +290,7 @@ pub fn preset_bot_templates() -> Vec<PresetBotTemplate> {
 )]
 pub async fn setup_status(State(state): State<AppState>) -> ApiResult<Json<SetupStatusResponse>> {
     let services = state.require_services()?;
-    let status = services.core.setup.status().await?;
-    Ok(Json(status))
+    Ok(Json(services.core.setup.status().await?))
 }
 
 /// Atomically initializes the instance with the first organization, owner account, and default space.
@@ -430,6 +437,9 @@ pub async fn bootstrap_setup_templates(
                     sop_graph_json: None,
                     enabled: Some(tpl.default_trigger.enabled),
                     require_hitl: Some(tpl.default_trigger.require_hitl),
+                    time_zone: None,
+                    quiet_pass_enabled: None,
+                    progress_note: None,
                 },
             )
             .await?;

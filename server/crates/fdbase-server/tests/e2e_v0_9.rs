@@ -272,7 +272,7 @@ async fn e2e_v0_9_multi_client_compat_bootstrap_pair_ticket_and_compute_ws()
     assert_eq!(bootstrap.capabilities.api_version, "v1");
     assert!(!bootstrap.enabled_plugins.is_empty());
 
-    // 4. Pair-code create -> redeem -> verify Bearer JWT -> immediate 401 replay rejection.
+    // 4. Pair-code create -> preview twice (200, non-consuming) -> redeem (200) -> replay (401).
     let pair_created: PairCodeCreateResponse = send_json::<(), _>(
         &app,
         Method::POST,
@@ -283,6 +283,34 @@ async fn e2e_v0_9_multi_client_compat_bootstrap_pair_ticket_and_compute_ws()
     )
     .await?;
     assert_eq!(pair_created.ttl_seconds, 120);
+
+    let preview_req = fdbase_proto::dto::compat::PairCodePreviewRequest {
+        code: pair_created.code.clone(),
+    };
+    let preview_1: fdbase_proto::dto::compat::PairCodePreviewResponse = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/pair-codes/preview",
+        None,
+        Some(&preview_req),
+        StatusCode::OK,
+    )
+    .await?;
+    let preview_2: fdbase_proto::dto::compat::PairCodePreviewResponse = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/pair-codes/preview",
+        None,
+        Some(&preview_req),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(
+        preview_1.verification_fingerprint,
+        preview_2.verification_fingerprint
+    );
+    assert_eq!(preview_1.verification_fingerprint.len(), 6);
+    assert!(preview_1.ttl_seconds <= 120);
 
     let pair_redeemed: PairCodeRedeemResponse = send_json(
         &app,

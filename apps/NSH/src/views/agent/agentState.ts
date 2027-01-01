@@ -13,6 +13,7 @@ import {
 } from "../../lib/aiSettingsPrefs";
 import { apiClient, getApiOrigin } from "../../lib/api";
 import { resolvedLocale, t } from "../../lib/i18n";
+import { nativeBridge } from "../../lib/native";
 import {
   activeRouteParams,
   activeServerId,
@@ -383,6 +384,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
   const streamStartedAt = signal<number | null>(null);
 
   let activeRunConversationId: string | null = null;
+  let activeSpeechGeneration = 0;
   let pendingModelChangeLabel: string | null = null;
   let disposed = false;
   let previewSeq = 0;
@@ -1165,6 +1167,55 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     return markdown;
   };
 
+  const emitVoiceTranscript = (text: string) => {
+    workspaceOps.handleVoiceDispatchedEvent(text);
+  };
+
+  const toggleVoiceDictation = async () => {
+    // Decoupled from `edge-audio` meeting recording: uses native `speechDictation*` exclusively
+    // so dictation never writes `.wav` files into the meeting spool or toggles `activeRecording`.
+    if (voiceDictationActive()) {
+      try {
+        const stopped = await nativeBridge.speechDictationStop();
+        const finalText = typeof stopped?.transcript === "string" ? stopped.transcript.trim() : "";
+        if (finalText) {
+          emitVoiceTranscript(finalText);
+        }
+      } catch {
+        await nativeBridge.speechDictationCancel().catch(() => undefined);
+      } finally {
+        activeSpeechGeneration += 1;
+        voiceDictationActive.set(false);
+      }
+      return;
+    }
+
+    let nativeSpeechReady = false;
+    try {
+      const speechStatus = await nativeBridge.speechDictationStatus();
+      nativeSpeechReady = Boolean(speechStatus?.available);
+    } catch {
+      nativeSpeechReady = false;
+    }
+
+    if (!nativeSpeechReady) {
+      pushToast({
+        title: t("agent.voiceStartA11y"),
+        description: t("agent.voice.unavailable"),
+        severity: "warning",
+      });
+      return;
+    }
+
+    try {
+      const started = await nativeBridge.speechDictationStart();
+      activeSpeechGeneration = started.generation || activeSpeechGeneration + 1;
+      voiceDictationActive.set(true);
+    } catch (err) {
+      voiceDictationActive.set(false);
+      failToast(t("agent.err.micFailed"), err);
+    }
+  };
   const acceptCurrentDiff = async () => {
     await workspaceOps.loadDiff();
     pushToast({
@@ -1194,6 +1245,29 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
   };
 
   const handleEdgeEvent = (ev: EdgeEventEnvelope) => {
+    if (ev.event_type === "speech_dictation_partial" || ev.event_type === "speech_dictation_final") {
+      const evGen = typeof ev.payload?.generation === "number" ? ev.payload.generation : -1;
+      if (!voiceDictationActive() || (activeSpeechGeneration > 0 && evGen !== activeSpeechGeneration)) {
+        return;
+      }
+      const text = String(ev.payload?.text ?? "").trim();
+      if (text && ev.event_type === "speech_dictation_final") {
+        emitVoiceTranscript(text);
+      }
+      return;
+    }
+    if (ev.event_type === "speech_dictation_stopped" || ev.event_type === "speech_dictation_error") {
+      const evGen = typeof ev.payload?.generation === "number" ? ev.payload.generation : -1;
+      if (activeSpeechGeneration > 0 && evGen >= 0 && evGen !== activeSpeechGeneration) {
+        return;
+      }
+      voiceDictationActive.set(false);
+      if (ev.event_type === "speech_dictation_error") {
+        const msg = String(ev.payload?.message ?? t("agent.voice.unavailable"));
+        pushToast({ title: t("agent.voiceStartA11y"), description: msg, severity: "warning" });
+      }
+      return;
+    }
     if (ev.event_type === "voice_dictation_transcript" || ev.event_type === "asr_transcript") {
       const raw = String(ev.payload?.transcript ?? ev.payload?.text ?? "").trim();
       if (raw) void workspaceOps.dispatchVoiceDictation(raw);
@@ -1385,6 +1459,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     ...threadOps,
     ...workspaceOps,
     ...streamOps,
+    toggleVoiceDictation,
     loadGatewayModels,
     loadWorkspaceMentions,
     selectConversation,

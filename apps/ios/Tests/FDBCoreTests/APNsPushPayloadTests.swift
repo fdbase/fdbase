@@ -208,4 +208,115 @@ struct APNsPushPayloadTests {
             }
         }
     }
+
+    @Test("Decrypts sealed APNs payload locally offline, preserves .passive tier, counts only Needs you in badge, and rejects plaintext fail-closed")
+    func decryptsSealedOfflinePreservesPassiveAndRejectsPlaintext() throws {
+        struct InMemoryKeyProvider: APNsSealedKeyProvider {
+            let keys: [String: Data]
+            func notificationKeyData(for serverID: String) throws -> Data? {
+                keys[serverID]
+            }
+        }
+
+        let keyData = Data((0..<32).map { UInt8($0 + 7) })
+        let keyProvider = InMemoryKeyProvider(keys: ["srv_prod_01": keyData])
+        let fakeAvatar = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A])
+
+        // 1. Sealed passive notification: decrypted locally offline, .passive preserved, badge = 0
+        let passiveContent = APNsSealedNotificationContent(
+            title: "文档研读助手",
+            body: "已完成 3 份合同对比",
+            senderID: "bot-research",
+            senderName: "文档研读助手",
+            groupName: "法务协同群",
+            threadID: "thread-legal-9",
+            avatarPNGDataBase64: fakeAvatar.base64EncodedString(),
+            tier: .completed,
+            needsYouBadgeCount: 0
+        )
+        let sealedPassive = try APNsSealedCipher.seal(passiveContent, keyData: keyData)
+        let passiveUserInfo: [AnyHashable: Any] = [
+            "aps": [
+                "mutable-content": 1,
+                "interruption-level": "passive",
+            ],
+            "server_id": "srv_prod_01",
+            "event_type": "bot.message",
+            "resource_id": "thread-legal-9",
+            "sealed": sealedPassive,
+        ]
+        let resolvedPassive = try APNsNotificationDecryptor.resolve(
+            userInfo: passiveUserInfo,
+            keyProvider: keyProvider
+        )
+        #expect(resolvedPassive.decryptedLocally == true)
+        #expect(resolvedPassive.title == "文档研读助手")
+        #expect(resolvedPassive.body == "已完成 3 份合同对比")
+        #expect(resolvedPassive.senderName == "文档研读助手")
+        #expect(resolvedPassive.groupName == "法务协同群")
+        #expect(resolvedPassive.avatarPNGData == fakeAvatar)
+        #expect(resolvedPassive.tier == .passive)
+        #expect(resolvedPassive.badgeCount == 0)
+
+        // 2. Sealed Needs you notification: badge reflects Needs you count only
+        let urgentContent = APNsSealedNotificationContent(
+            title: "发布助手",
+            body: "需要你批准生产灰度发布",
+            senderID: "bot-release",
+            senderName: "发布助手",
+            threadID: "thread-rel-1",
+            tier: .needsYou,
+            needsYouBadgeCount: 2
+        )
+        let sealedUrgent = try APNsSealedCipher.seal(urgentContent, keyData: keyData)
+        let urgentUserInfo: [AnyHashable: Any] = [
+            "aps": [
+                "mutable-content": 1,
+                "interruption-level": "time-sensitive",
+            ],
+            "server_id": "srv_prod_01",
+            "event_type": "approval.created",
+            "resource_id": "apr_rel_1",
+            "sealed": sealedUrgent,
+        ]
+        let resolvedUrgent = try APNsNotificationDecryptor.resolve(
+            userInfo: urgentUserInfo,
+            keyProvider: keyProvider
+        )
+        #expect(resolvedUrgent.decryptedLocally == true)
+        #expect(resolvedUrgent.tier == .needsYou)
+        #expect(resolvedUrgent.badgeCount == 2)
+
+        // 3. Unencrypted plaintext payload MUST still fail-closed reject
+        let plaintextLeakingUserInfo: [AnyHashable: Any] = [
+            "aps": ["alert": ["title": "明文标题", "body": "未加密敏感正文"]],
+            "server_id": "srv_prod_01",
+            "event_type": "bot.message",
+            "resource_id": "thread-1",
+        ]
+        #expect(throws: APNsPayloadParseError.contentLeakDetected(keys: ["aps.alert.body", "aps.alert.title"])) {
+            _ = try APNsNotificationDecryptor.resolve(
+                userInfo: plaintextLeakingUserInfo,
+                keyProvider: keyProvider
+            )
+        }
+
+        // 4. Wrong decryption key fails closed with APNsSealedDecryptError.decryptionFailed
+        let wrongKeyProvider = InMemoryKeyProvider(keys: ["srv_prod_01": Data(repeating: 0xAA, count: 32)])
+        #expect(throws: APNsSealedDecryptError.decryptionFailed) {
+            _ = try APNsNotificationDecryptor.resolve(
+                userInfo: urgentUserInfo,
+                keyProvider: wrongKeyProvider
+            )
+        }
+
+        // 5. Missing key falls back to generic zero-leak localized copy
+        let emptyKeyProvider = InMemoryKeyProvider(keys: [:])
+        let fallbackResolved = try APNsNotificationDecryptor.resolve(
+            userInfo: urgentUserInfo,
+            keyProvider: emptyKeyProvider
+        )
+        #expect(fallbackResolved.decryptedLocally == false)
+        #expect(!fallbackResolved.body.contains("灰度发布"))
+    }
 }

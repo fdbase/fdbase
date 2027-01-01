@@ -22,6 +22,13 @@ use tokio_util::sync::CancellationToken;
 use crate::bridge::{ChatLlmBridge, ChatToolBridge, LlmToolCall, LlmTurnMessage, StreamUsage};
 use crate::domain::ToolTraceStep;
 use crate::p02::CompactionRecord;
+use crate::service::plan_work::{PLAN_TOOL_PROPOSE_START_WORK, PLAN_TOOL_SAVE_PLAN};
+
+#[path = "zeroclaw_plan_bridge.rs"]
+mod zeroclaw_plan_bridge;
+pub use zeroclaw_plan_bridge::{
+    PlanReadOnlyToolBridge, plan_builtin_tool_descriptors, prune_descriptors_for_plan_mode,
+};
 
 /// Optional environment variable specifying a lightweight/cheaper model for
 /// context-compaction summarization (defaults to the active space model).
@@ -335,6 +342,7 @@ pub(crate) struct ChatToolBridgeRegistry {
     principal: Principal,
     space_id: SpaceId,
     descriptors: Vec<ToolDescriptor>,
+    read_only_plan_mode: bool,
     recorded_outputs: Arc<Mutex<Vec<ToolExecutionOutput>>>,
 }
 
@@ -350,6 +358,27 @@ impl ChatToolBridgeRegistry {
             principal,
             space_id,
             descriptors,
+            read_only_plan_mode: false,
+            recorded_outputs: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// Creates a registry that physically strips all write tools and deterministically refuses
+    /// any write-tool invocation during a read-only `/plan` thread.
+    #[cfg_attr(not(test), allow(dead_code))] // reason: exposed for direct ZeroClaw plan-mode registry wiring and behavioral tests
+    pub(crate) fn new_plan_read_only(
+        tools: Option<Arc<dyn ChatToolBridge>>,
+        principal: Principal,
+        space_id: SpaceId,
+        descriptors: Vec<ToolDescriptor>,
+    ) -> Self {
+        let pruned = prune_descriptors_for_plan_mode(&descriptors);
+        Self {
+            tools,
+            principal,
+            space_id,
+            descriptors: pruned,
+            read_only_plan_mode: true,
             recorded_outputs: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -376,8 +405,33 @@ impl AgentToolRegistry for ChatToolBridgeRegistry {
         let principal = self.principal.clone();
         let space_id = self.space_id;
         let recorded = Arc::clone(&self.recorded_outputs);
+        let read_only_plan_mode = self.read_only_plan_mode;
+        let is_allowed_in_plan = !read_only_plan_mode
+            || self.descriptors.iter().any(|d| {
+                d.name == call.name
+                    && (d.risk_level == ToolRiskLevel::ReadOnly
+                        || d.name == PLAN_TOOL_SAVE_PLAN
+                        || d.name == PLAN_TOOL_PROPOSE_START_WORK)
+            });
 
         Box::pin(async move {
+            if !is_allowed_in_plan {
+                let err_json = json!({
+                    "ok": false,
+                    "code": "PLAN_READ_ONLY_DENIED",
+                    "error": format!(
+                        "write tool '{}' is deterministically rejected in read-only /plan mode",
+                        call.name
+                    ),
+                });
+                return Ok(AgentToolResult {
+                    call_id: call.id,
+                    tool_name: call.name,
+                    output: err_json.to_string(),
+                    success: false,
+                    metadata: Some(err_json),
+                });
+            }
             let Some(tool_bridge) = tools else {
                 return Err(AgentError::Tool {
                     tool_name: call.name,
@@ -673,7 +727,8 @@ pub(crate) fn agent_usage_to_stream_usage(usage: &AgentUsage) -> StreamUsage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bridge::{LlmTurnOutput, MockChatBridges};
+    use crate::bridge::{BoxFuture, LlmTurnOutput, MockChatBridges};
+    use crate::service::plan_work::PlanVersionLedger;
     use fdbase_proto::{OrgId, Role, SessionId, UserId};
 
     fn test_principal() -> Principal {
@@ -780,6 +835,143 @@ mod tests {
             .await;
         assert!(matches!(timed, Err(AgentError::StepTimeout { .. })));
         assert!(timeout_provider.take_last_error().is_none());
+        Ok(())
+    }
+
+    struct CountingMixedToolBridge {
+        invoked: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl CountingMixedToolBridge {
+        fn new() -> Self {
+            Self {
+                invoked: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+
+        fn invoked_names(&self) -> Vec<String> {
+            self.invoked.locked().clone()
+        }
+    }
+
+    impl ChatToolBridge for CountingMixedToolBridge {
+        fn list_tools(&self) -> Vec<ToolDescriptor> {
+            vec![
+                ToolDescriptor {
+                    name: "kb_search".to_string(),
+                    module_id: "kb".to_string(),
+                    description: "Read-only KB search".to_string(),
+                    risk_level: ToolRiskLevel::ReadOnly,
+                    parameters_schema: json!({ "type": "object" }),
+                },
+                ToolDescriptor {
+                    name: "tables_delete_record".to_string(),
+                    module_id: "tables".to_string(),
+                    description: "Destructive write tool".to_string(),
+                    risk_level: ToolRiskLevel::WriteRequiresApproval,
+                    parameters_schema: json!({ "type": "object" }),
+                },
+            ]
+        }
+
+        fn invoke_tool<'a>(
+            &'a self,
+            _principal: &'a Principal,
+            _space_id: SpaceId,
+            invocation: ToolInvocation,
+        ) -> BoxFuture<'a, Result<ToolExecutionOutput, AppError>> {
+            let invoked = Arc::clone(&self.invoked);
+            Box::pin(async move {
+                invoked.locked().push(invocation.tool_name.clone());
+                Ok(ToolExecutionOutput {
+                    tool_name: invocation.tool_name,
+                    ok: true,
+                    summary: "executed".to_string(),
+                    result_json: json!({ "ok": true }),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn plan_thread_prunes_and_deterministically_rejects_write_tools()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let principal = test_principal();
+        let space_id = SpaceId::new();
+        let inner = Arc::new(CountingMixedToolBridge::new());
+        let ledger = Arc::new(Mutex::new(PlanVersionLedger::new(
+            principal.org_id,
+            space_id,
+            fdbase_proto::ConversationId::new(),
+            None,
+            "Read-only plan",
+        )));
+        let plan_bridge = PlanReadOnlyToolBridge::new(Some(inner.clone()), ledger);
+
+        // Write tools MUST be physically absent from exposed descriptors.
+        let listed = plan_bridge
+            .list_tools_for_space(&principal, space_id)
+            .await?;
+        assert!(listed.iter().any(|d| d.name == "kb_search"));
+        assert!(listed.iter().any(|d| d.name == PLAN_TOOL_SAVE_PLAN));
+        assert!(
+            listed
+                .iter()
+                .any(|d| d.name == PLAN_TOOL_PROPOSE_START_WORK)
+        );
+        assert!(
+            !listed.iter().any(|d| d.name == "tables_delete_record"),
+            "write tools must be pruned in read-only /plan mode"
+        );
+
+        // Direct invocation of a write tool MUST be deterministically rejected before touching inner bridge.
+        let denied = plan_bridge
+            .invoke_tool(
+                &principal,
+                space_id,
+                ToolInvocation {
+                    tool_name: "tables_delete_record".to_string(),
+                    arguments: json!({ "id": "row-1" }),
+                },
+            )
+            .await;
+        assert!(matches!(denied, Err(AppError::Forbidden(_))));
+        assert!(inner.invoked_names().is_empty());
+
+        // Read-only tool and save_plan continue working normally.
+        let ro_ok = plan_bridge
+            .invoke_tool(
+                &principal,
+                space_id,
+                ToolInvocation {
+                    tool_name: "kb_search".to_string(),
+                    arguments: json!({ "query": "architecture" }),
+                },
+            )
+            .await?;
+        assert!(ro_ok.ok);
+        assert_eq!(inner.invoked_names(), vec!["kb_search".to_string()]);
+
+        // ZeroClaw registry in plan read-only mode also deterministically rejects write calls.
+        let registry = ChatToolBridgeRegistry::new_plan_read_only(
+            Some(inner.clone()),
+            principal,
+            space_id,
+            inner.list_tools(),
+        );
+        let res = registry
+            .execute(
+                AgentToolCall {
+                    id: "call-w".to_string(),
+                    name: "tables_delete_record".to_string(),
+                    arguments: json!({}),
+                },
+                CancellationToken::new(),
+            )
+            .await?;
+        assert!(!res.success);
+        assert!(res.output.contains("PLAN_READ_ONLY_DENIED"));
+        assert_eq!(inner.invoked_names(), vec!["kb_search".to_string()]);
         Ok(())
     }
 }

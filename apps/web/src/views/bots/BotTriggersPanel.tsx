@@ -1,15 +1,15 @@
 import { useMemo, useState } from 'react';
-import { ChevronDown, ChevronUp, Clock, Loader2, Play, Plus, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle, ChevronDown, ChevronUp, Clock, Loader2, Play, Plus, RotateCw, Trash2,
+} from 'lucide-react';
 import type {
   BotSummary,
   BotTrigger,
-  BotTriggerKind,
   BotTriggerRun,
   CreateBotTriggerRequest,
   RunBotTriggerResponse,
 } from '../../api/bots';
 import {
-  BOT_TRIGGER_EVENT_LABELS,
   BOT_TRIGGER_PRESETS,
   extractSopGraphPreview,
   formatTriggerDateTime,
@@ -17,6 +17,14 @@ import {
 } from '../../hooks/botsWorkbenchHelpers';
 import { ActionTooltip, BaseSwitch, Select, type SelectOption } from '../../primitives';
 import { BotTriggerCreateForm } from './BotTriggerCreateForm';
+import {
+  foldConsecutivePassRuns,
+  formatRunFeedback,
+  resolveTriggerScheduleText,
+  statusDotClass,
+  statusLabel,
+  triggerKindLabel,
+} from './botTriggerPanelHelpers';
 
 export interface BotTriggersPanelProps {
   readonly bots: readonly BotSummary[];
@@ -34,26 +42,6 @@ export interface BotTriggersPanelProps {
   readonly onDeleteTrigger: (triggerId: string) => Promise<void>;
   readonly onRunTrigger: (triggerId: string) => Promise<RunBotTriggerResponse | null>;
   readonly onLoadRuns: (triggerId: string) => Promise<void>;
-}
-
-function triggerKindLabel(kind: BotTriggerKind): string {
-  if (kind === 'cron') return '定时';
-  if (kind === 'event') return '事件';
-  return '手动';
-}
-
-function statusDotClass(status: string): string {
-  if (status === 'failed') return 'is-failed';
-  if (status === 'running') return 'is-waiting';
-  if (status === 'succeeded' || status === 'completed') return 'is-done';
-  return 'is-idle';
-}
-
-function statusLabel(status: string): string {
-  if (status === 'running') return '运行中';
-  if (status === 'succeeded' || status === 'completed') return '上次成功';
-  if (status === 'failed') return '上次失败';
-  return '尚未运行';
 }
 
 export function BotTriggersPanel({
@@ -100,13 +88,7 @@ export function BotTriggersPanel({
   const handleRun = async (triggerId: string) => {
     const res = await onRunTrigger(triggerId);
     if (!res) return;
-    const msg =
-      res.posted_messages.length > 0
-        ? '已试跑并同步至对话流'
-        : res.run.status === 'failed'
-          ? '试跑失败，请展开查看原因'
-          : '已试跑完成';
-    setFeedbackById((prev) => ({ ...prev, [triggerId]: msg }));
+    setFeedbackById((prev) => ({ ...prev, [triggerId]: formatRunFeedback(res) }));
   };
 
   if (!inspectedBot) {
@@ -191,15 +173,13 @@ export function BotTriggersPanel({
             const running = runningTriggerId === trig.id;
             const expanded = expandedRunsId === trig.id;
             const runs = runsByTriggerId[trig.id] ?? [];
+            const foldedRuns = foldConsecutivePassRuns(trig.name, runs);
             const loadingRuns = loadingRunsId === trig.id;
             const feedback = feedbackById[trig.id];
             const sopPreview = extractSopGraphPreview(trig.sop_graph_json);
-            const scheduleText =
-              trig.kind === 'cron'
-                ? trig.cron_expr || '未设置 Cron'
-                : trig.kind === 'event' && trig.event_type
-                  ? (BOT_TRIGGER_EVENT_LABELS[trig.event_type] ?? trig.event_type)
-                  : '手动点击试跑';
+            const isSetupWait = trig.last_status === 'setup_wait' || Boolean(trig.setup_wait_reason);
+            const needsManualRetry = trig.last_status === 'failed' && !trig.retry_not_before;
+            const scheduleText = resolveTriggerScheduleText(trig);
 
             return (
               <article key={trig.id} className="bots-trigger-card">
@@ -221,10 +201,19 @@ export function BotTriggersPanel({
 
                 <div className="bots-trigger-meta">
                   <span className="bots-trigger-kind">{triggerKindLabel(trig.kind)}</span>
-                  <span className={trig.kind === 'cron' ? 'bots-trigger-code truncate' : 'truncate'}>
+                  <span className="truncate" title={trig.cron_expr ?? scheduleText}>
                     {scheduleText}
                   </span>
                 </div>
+
+                {isSetupWait ? (
+                  <div className="bots-field-error" role="status">
+                    <AlertTriangle size={12} strokeWidth={1.75} aria-hidden="true" />
+                    <span>
+                      {trig.setup_wait_reason || '触发器已因鉴权失效暂停，修复凭据后可点击人工重试恢复。'}
+                    </span>
+                  </div>
+                ) : null}
 
                 {sopPreview ? (
                   <div className="bots-trigger-sop" title={sopPreview.stepTitles.join(' → ')}>
@@ -239,7 +228,9 @@ export function BotTriggersPanel({
 
                 <div className="bots-trigger-times tabular-nums">
                   <span>上次：{formatTriggerDateTime(trig.last_run_at)}</span>
-                  {trig.kind === 'cron' && trig.next_run_at ? (
+                  {trig.retry_not_before ? (
+                    <span>自动重试：{formatTriggerDateTime(trig.retry_not_before)}</span>
+                  ) : trig.kind === 'cron' && trig.next_run_at ? (
                     <span>下次：{formatTriggerDateTime(trig.next_run_at)}</span>
                   ) : null}
                 </div>
@@ -255,10 +246,18 @@ export function BotTriggersPanel({
                   >
                     {running ? (
                       <Loader2 size={12} strokeWidth={2} className="bots-spin" />
+                    ) : isSetupWait || needsManualRetry ? (
+                      <RotateCw size={12} strokeWidth={1.75} />
                     ) : (
                       <Play size={12} strokeWidth={1.75} />
                     )}
-                    <span>{running ? '试跑中…' : '立即试跑'}</span>
+                    <span>
+                      {running
+                        ? '试跑中…'
+                        : isSetupWait || needsManualRetry
+                          ? '人工重试'
+                          : '立即试跑'}
+                    </span>
                   </button>
 
                   <button
@@ -289,26 +288,45 @@ export function BotTriggersPanel({
                   <div className="bots-trigger-runs" aria-label="最近运行记录">
                     {loadingRuns ? (
                       <div className="bots-trigger-run-empty">正在加载运行记录…</div>
-                    ) : runs.length === 0 ? (
+                    ) : foldedRuns.length === 0 ? (
                       <div className="bots-trigger-run-empty">暂无运行记录</div>
                     ) : (
-                      runs.map((run) => (
-                        <div key={run.id} className="bots-trigger-run-row">
-                          <span
-                            className={`bots-status-dot ${statusDotClass(run.status)}`}
-                            title={statusLabel(run.status)}
-                            aria-label={statusLabel(run.status)}
-                          />
-                          <div className="bots-trigger-run-body">
-                            <span className="bots-trigger-run-summary truncate">
-                              {run.error_message || run.summary || run.trigger_source}
-                            </span>
-                            <span className="bots-trigger-run-time tabular-nums">
-                              {formatTriggerDateTime(run.started_at)}
-                            </span>
+                      foldedRuns.map((entry) =>
+                        entry.kind === 'collapsed_pass' ? (
+                          <div key={entry.key} className="bots-trigger-run-row">
+                            <span
+                              className="bots-status-dot is-done"
+                              title="连续无异常静默折叠"
+                              aria-label="连续无异常静默折叠"
+                            />
+                            <div className="bots-trigger-run-body">
+                              <span className="bots-trigger-run-summary truncate">
+                                {entry.label}
+                              </span>
+                              <span className="bots-trigger-run-time tabular-nums">
+                                {formatTriggerDateTime(entry.latestStartedAt)}
+                              </span>
+                            </div>
                           </div>
-                        </div>
-                      ))
+                        ) : (
+                          <div key={entry.run.id} className="bots-trigger-run-row">
+                            <span
+                              className={`bots-status-dot ${statusDotClass(entry.run.status)}`}
+                              title={statusLabel(entry.run.status)}
+                              aria-label={statusLabel(entry.run.status)}
+                            />
+                            <div className="bots-trigger-run-body">
+                              <span className="bots-trigger-run-summary truncate">
+                                {entry.run.error_message || entry.run.summary || entry.run.trigger_source}
+                                {entry.run.acted ? ' · 已执行操作' : ''}
+                              </span>
+                              <span className="bots-trigger-run-time tabular-nums">
+                                {formatTriggerDateTime(entry.run.started_at)}
+                              </span>
+                            </div>
+                          </div>
+                        ),
+                      )
                     )}
                   </div>
                 ) : null}

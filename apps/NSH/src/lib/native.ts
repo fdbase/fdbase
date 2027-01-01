@@ -119,6 +119,16 @@ export interface SessionExchangeResult {
   org?: Record<string, unknown> | null;
 }
 
+export interface NativeSpeechDictationStatus {
+  available: boolean;
+  active: boolean;
+  generation: number;
+  backend: string;
+  locale?: string | null;
+  transcript: string;
+  helperPath?: string | null;
+}
+
 export interface NativeBridge {
   // Lifecycle
   shutdown(): Promise<void>;
@@ -231,6 +241,10 @@ export interface NativeBridge {
   fallbackSetProfiles(profiles: FallbackProfile[]): Promise<{ profiles: FallbackProfile[] }>;
   fallbackClearHealth(profileId: string): Promise<boolean>;
   usageLimits(): Promise<UsageLimitSnapshot[]>;
+  speechDictationStatus(): Promise<NativeSpeechDictationStatus>;
+  speechDictationStart(opts?: { locale?: string }): Promise<NativeSpeechDictationStatus>;
+  speechDictationStop(): Promise<NativeSpeechDictationStatus>;
+  speechDictationCancel(): Promise<NativeSpeechDictationStatus>;
   voiceDictationStatus(): Promise<VoiceDictationStatus>;
   voiceDictationDispatch(req: VoiceDictationDispatchRequest): Promise<VoiceDictationDispatchResult>;
 
@@ -719,6 +733,13 @@ const defaultBridge: NativeBridge = {
   fallbackClearHealth: (profileId) =>
     invokeRaw<boolean>("fallbackClearHealth", [profileId]),
   usageLimits: () => invokeRaw<UsageLimitSnapshot[]>("usageLimits", []),
+  speechDictationStatus: () => invokeRaw<NativeSpeechDictationStatus>("speechDictationStatus", []),
+  speechDictationStart: (opts) =>
+    invokeRaw<NativeSpeechDictationStatus>("speechDictationStart", [
+      opts ? JSON.stringify(opts) : null,
+    ]),
+  speechDictationStop: () => invokeRaw<NativeSpeechDictationStatus>("speechDictationStop", []),
+  speechDictationCancel: () => invokeRaw<NativeSpeechDictationStatus>("speechDictationCancel", []),
   voiceDictationStatus: () => invokeRaw<VoiceDictationStatus>("voiceDictationStatus", []),
   voiceDictationDispatch: (req) =>
     invokeRaw<VoiceDictationDispatchResult>("voiceDictationDispatch", [JSON.stringify(req)]),

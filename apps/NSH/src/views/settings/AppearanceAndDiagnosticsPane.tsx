@@ -7,7 +7,7 @@
  *   telemetry & crash toggles), `installId` reset, pending redacted crash report review
  *   (submit with optional note / dismiss), and redacted desktop snapshot view & copy
  */
-import { cleanup, Clipboard, type JSX, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, type JSX, platform, signal, Storage, Text, View } from "nsh";
 import type { SelectItem } from "nsh/base";
 import {
   isValidLocalePreference,
@@ -69,6 +69,29 @@ import { animateAgentLayout, G2 } from "../agent/motionPresets";
 import { StyledSelect } from "../workspace/StyledSelect";
 import { UpdaterSection } from "./UpdaterSection";
 import { settingsHighlightAnchor } from "./settingsSearchIndex";
+
+const PREF_SHOW_MENU_BAR_ICON = "fdbase.nsh.showMenuBarIcon";
+
+/**
+ * macOS-only menu bar tray icon visibility preference (defaults to `true`).
+ * Exposed strictly inside Settings — NEVER placed inside the tray menu itself.
+ */
+export const showMenuBarIcon = signal<boolean>(true);
+
+export function setShowMenuBarIcon(visible: boolean): void {
+  showMenuBarIcon.set(visible);
+  void Storage.setItem(PREF_SHOW_MENU_BAR_ICON, visible ? "1" : "0").catch(() => undefined);
+}
+
+export async function hydrateShowMenuBarIcon(): Promise<void> {
+  try {
+    const saved = await Storage.getItem(PREF_SHOW_MENU_BAR_ICON);
+    if (saved === "0") showMenuBarIcon.set(false);
+    else if (saved === "1") showMenuBarIcon.set(true);
+  } catch {
+    // keep default true when storage is unavailable
+  }
+}
 
 function weightLabel(weight: number): string {
   const key = `settings.typography.weight.${weight}` as MessageKey;
@@ -140,7 +163,9 @@ export function AppearanceSettingsPane(): JSX.Element {
             onChange={(mode) => setAppearanceMode(mode)}
           />
         </View>
-        <View class="min-h-[52px] px-4 py-3 flex-row items-center justify-between gap-4">
+        <View
+          class={`min-h-[52px] px-4 py-3 ${platform.os === "macos" ? "border-b border-border " : ""}flex-row items-center justify-between gap-4`}
+        >
           <Text class="text-sm font-medium text-foreground">{t("settings.language.label")}</Text>
           <StyledSelect
             items={languageItems()}
@@ -155,6 +180,28 @@ export function AppearanceSettingsPane(): JSX.Element {
             }}
           />
         </View>
+        <If when={platform.os === "macos"}>
+          <View class="min-h-[52px] px-4 py-3 flex-row items-center justify-between gap-4">
+            <View class="gap-0.5 flex-1 min-w-0">
+              <Text class="text-sm font-medium text-foreground">
+                {resolvedLocale() === "en" ? "Show menu bar icon" : "显示菜单栏图标"}
+              </Text>
+              <Text class="text-xs text-ink-tertiary">
+                {resolvedLocale() === "en"
+                  ? "Keep FDBase status and pending approvals accessible from the macOS menu bar"
+                  : "在 macOS 菜单栏显示待审批、录音与本地算力状态（隐藏后可点程序坞图标拉起主窗）"}
+              </Text>
+            </View>
+            <ToneSwitch
+              checked={showMenuBarIcon()}
+              accessibilityLabel={
+                resolvedLocale() === "en" ? "Show menu bar icon" : "显示菜单栏图标"
+              }
+              testID="appearance-show-menubar-switch"
+              onChange={(next) => setShowMenuBarIcon(next)}
+            />
+          </View>
+        </If>
       </View>
 
       {/* Typography Section */}

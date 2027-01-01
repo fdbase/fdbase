@@ -80,7 +80,7 @@ public enum BotMentionParser: Sendable {
     /// Returns ranked autocomplete candidates (`@all` + matching enabled bots) for the active query.
     public static func autocompleteCandidates(
         for text: String,
-        bots: [BotSummary]
+        bots: [FDBCore.BotSummary]
     ) -> [BotMentionCandidate] {
         guard let active = detectActiveMentionQuery(in: text) else {
             return []
@@ -91,7 +91,7 @@ public enum BotMentionParser: Sendable {
     /// Filters `@all` and enabled bots against a raw query string (without leading `@`).
     public static func filterCandidates(
         query: String,
-        bots: [BotSummary]
+        bots: [FDBCore.BotSummary]
     ) -> [BotMentionCandidate] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var results: [BotMentionCandidate] = []

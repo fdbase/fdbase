@@ -6,18 +6,25 @@
 pub mod catalog;
 mod client;
 mod domain;
+pub mod fallback;
 mod probe;
 pub mod protocol;
 mod repo;
 mod request_builders;
 pub mod retry;
 mod service;
+mod sse;
 
 pub use catalog::{build_model_catalog, context_window_for_model, infer_model_metadata};
 pub use client::stream_mock_chunks;
 pub use domain::{
-    ChatCompletionRequest, ChatMessage, CompletionUsage, GatewayChatMessage, ReasoningEffort,
-    StreamChunk, StreamDelta, StreamTurnOutput, ToolCallRequest, validate_provider_url,
+    CacheTokenUsage, ChatCompletionRequest, ChatMessage, CompletionUsage, GatewayChatMessage,
+    ReasoningEffort, StreamChunk, StreamDelta, StreamTurnOutput, ToolCallRequest,
+    validate_provider_url,
+};
+pub use fallback::{
+    CooldownReason, FallbackChainEntry, ModelFallbackNotice, OrgCooldownStore,
+    ProviderCooldownState,
 };
 pub use protocol::{
     EndpointAction, is_forbidden_custom_header, merge_extra_body, parse_upstream_models_payload,

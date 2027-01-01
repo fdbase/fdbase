@@ -652,7 +652,9 @@ struct URLSessionSSEClientTests {
                 }
                 try await Task.sleep(nanoseconds: ns)
             },
-            heartbeatTimeoutNanoseconds: 400_000_000
+            heartbeatTimeoutNanoseconds: 400_000_000,
+            dropGraceNanoseconds: 0,
+            initialGraceNanoseconds: 0
         )
 
         let startedAt = ContinuousClock.now
