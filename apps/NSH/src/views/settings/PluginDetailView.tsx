@@ -12,7 +12,7 @@ import {
   type StorePluginItem,
 } from "../../lib/pluginCatalog";
 import { pushToast } from "../../lib/store";
-import { PluginIcon, ToneBadge, ToneButton, ToneIcon } from "../../ui";
+import { PluginIcon, ToneBadge, ToneButton, ToneDialog, ToneIcon } from "../../ui";
 import { AGENT_MOTION, G2 } from "../agent/motionPresets";
 
 export interface PluginDetailViewProps {
@@ -22,14 +22,40 @@ export interface PluginDetailViewProps {
   onSelectPlugin: (item: StorePluginItem) => void;
   onToggle?: (item: StorePluginItem, enabled: boolean) => void;
   onOpenRoute?: (item: StorePluginItem) => void;
+  onHotReload?: () => void;
+  hotReloading?: boolean;
+  hotReloadStatus?: string;
 }
 
 function marketGroupLabel(group: PluginMarketGroup): string {
   return t(PLUGIN_MARKET_GROUP_LABEL_KEY[group]);
 }
 
+function inferNetworkPolicyLabel(item: StorePluginItem): string {
+  if (item.publicRoutes && item.publicRoutes.length > 0) {
+    return `受控白名单外联 (${item.publicRoutes.join(", ")})`;
+  }
+  const sec = `${item.securityLabel} ${item.securityNote ?? ""}`.toLowerCase();
+  if (sec.includes("allowlist") || sec.includes("outbound") || sec.includes("外联")) {
+    return "受控白名单外联 (allowlist)";
+  }
+  return "禁止外网出站 (none · 本地沙箱)";
+}
+
+function inferRiskLevel(item: StorePluginItem): { label: string; tone: "neutral" | "warning" | "danger" } {
+  const hasWriteTool = (item.tools ?? []).some((tool) => tool.risk === "write_requires_approval");
+  if (hasWriteTool) {
+    return { label: "中风险 · 含写操作（需审批）", tone: "warning" };
+  }
+  if (item.kind === "harness") {
+    return { label: "本机受控进程 · 需 HITL", tone: "warning" };
+  }
+  return { label: "低风险 · 只读 / 声明式", tone: "neutral" };
+}
+
 export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
   const copied = signal(false);
+  const permDialogOpen = signal(false);
 
   const copyCommand = async (cmd: string) => {
     try {
@@ -64,7 +90,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
   return (
     <View testID="plugin-detail-view" class="gap-6 pb-8">
       {/* Top Breadcrumb Bar */}
-      <View class="flex-row items-center justify-between">
+      <View class="flex-row items-center justify-between gap-3">
         <View class="flex-row items-center gap-2">
           <Button
             testID="plugin-detail-back"
@@ -82,6 +108,27 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
           <Text testID="plugin-detail-breadcrumb-group" class="text-xs text-ink-secondary">
             {marketGroupLabel(props.item.marketGroup)}
           </Text>
+        </View>
+
+        <View class="flex-row items-center gap-2">
+          <If when={Boolean(props.hotReloadStatus)}>
+            <Text
+              testID="plugin-detail-hot-reload-status"
+              class="text-xs font-mono text-ink-tertiary"
+            >
+              {props.hotReloadStatus}
+            </Text>
+          </If>
+          <If when={Boolean(props.onHotReload)}>
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              testID="plugin-detail-hot-reload-btn"
+              disabled={Boolean(props.hotReloading)}
+              label={props.hotReloading ? "重载中…" : "热重载"}
+              onPress={() => props.onHotReload?.()}
+            />
+          </If>
         </View>
       </View>
 
@@ -124,6 +171,13 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
 
         {/* Right Action CTAs */}
         <View class="shrink-0 flex-row items-center gap-2 pt-1">
+          <ToneButton
+            variant="secondary"
+            testID="plugin-detail-permissions-btn"
+            label="权限审查"
+            onPress={() => permDialogOpen.set(true)}
+          />
+
           <If when={canOpenWorkspace()}>
             <ToneButton
               variant="primary"
@@ -162,6 +216,101 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
           </If>
         </View>
       </View>
+
+      {/* ManifestV2 Sandbox Permission Review Modal */}
+      <ToneDialog
+        open={permDialogOpen()}
+        testID="plugin-permission-dialog"
+        title={`ManifestV2 权限审查 · ${props.item.title}`}
+        description="核对插件声明的网络出站策略、空间文件范围、工具写权限与声明式 UI 插槽。禁止执行任意第三方 JS。"
+        onClose={() => permDialogOpen.set(false)}
+        footer={
+          <View class="flex-row items-center justify-end gap-2">
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              testID="plugin-permission-cancel-btn"
+              label="关闭"
+              onPress={() => permDialogOpen.set(false)}
+            />
+            <If when={props.item.toggleable}>
+              <ToneButton
+                variant="primary"
+                size="sm"
+                testID="plugin-permission-confirm-btn"
+                label={props.item.enabled ? "确认停用插件" : "确认授权并启用"}
+                onPress={() => {
+                  permDialogOpen.set(false);
+                  props.onToggle?.(props.item, !props.item.enabled);
+                }}
+              />
+            </If>
+          </View>
+        }
+      >
+        <View class="gap-3">
+          <View class="flex-row items-center justify-between rounded-[10px] bg-tint-field px-3 py-2.5">
+            <View class="gap-0.5">
+              <Text class="text-xs text-ink-tertiary">风险分级</Text>
+              <Text class="text-sm font-medium text-foreground">{props.item.securityLabel}</Text>
+            </View>
+            <ToneBadge
+              label={inferRiskLevel(props.item).label}
+              tone={inferRiskLevel(props.item).tone}
+            />
+          </View>
+
+          <View class="rounded-[10px] border border-border bg-surface p-3 gap-2">
+            <View class="flex-row items-center justify-between gap-3">
+              <Text class="text-xs text-ink-tertiary">网络策略</Text>
+              <Text testID="plugin-perm-network" class="text-xs font-mono text-foreground">
+                {inferNetworkPolicyLabel(props.item)}
+              </Text>
+            </View>
+            <View class="flex-row items-center justify-between gap-3">
+              <Text class="text-xs text-ink-tertiary">文件与空间范围</Text>
+              <Text testID="plugin-perm-scopes" class="text-xs font-mono text-foreground">
+                {props.item.scopes && props.item.scopes.length > 0
+                  ? props.item.scopes.join(", ")
+                  : "当前 Space 隔离沙箱"}
+              </Text>
+            </View>
+            <View class="flex-row items-center justify-between gap-3">
+              <Text class="text-xs text-ink-tertiary">UI 声明式插槽</Text>
+              <Text testID="plugin-perm-slots" class="text-xs font-mono text-foreground">
+                {props.item.uiSlots && props.item.uiSlots.length > 0
+                  ? props.item.uiSlots.join(", ")
+                  : "无 UI 插槽声明"}
+              </Text>
+            </View>
+          </View>
+
+          <If when={Boolean(props.item.tools && props.item.tools.length > 0)}>
+            <View class="gap-1.5">
+              <Text class="text-xs font-medium text-ink-secondary">声明工具列表</Text>
+              <View class="rounded-[10px] border border-border bg-surface overflow-hidden">
+                <Each of={props.item.tools ?? []} key={(tool) => tool.name}>
+                  {(tool, idx) => (
+                    <View
+                      class={`px-3 py-2 flex-row items-center justify-between gap-2 ${
+                        idx() < (props.item.tools?.length ?? 0) - 1 ? "border-b border-border" : ""
+                      }`}
+                    >
+                      <Text class="text-xs font-mono text-foreground truncate">{tool().name}</Text>
+                      <ToneBadge
+                        label={
+                          tool().risk === "write_requires_approval" ? "写操作 · 需审批" : "只读"
+                        }
+                        tone={tool().risk === "write_requires_approval" ? "warning" : "neutral"}
+                      />
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </View>
+          </If>
+        </View>
+      </ToneDialog>
 
       {/* 4-Column Specs Strip: Developer / Version / Runtime / Security */}
       <View
