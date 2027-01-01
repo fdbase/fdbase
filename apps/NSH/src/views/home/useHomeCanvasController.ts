@@ -13,7 +13,6 @@ import {
   navigate,
   newItemRequest,
   pushToast,
-  quickCaptureOpen,
 } from "../../lib/store";
 import type {
   ApprovalItem,
@@ -1260,8 +1259,6 @@ export function useHomeCanvasController(options: UseHomeCanvasControllerOptions)
         navigate("agent");
       } else if (cmd === "new_bot") {
         navigate("bots", { openCreateBot: true });
-      } else if (cmd === "quick_capture") {
-        quickCaptureOpen.set(true);
       } else {
         pushToast({
           title: isZhLocale() ? `未识别的快捷动作：${cmd}` : `Unknown quick action: ${cmd}`,

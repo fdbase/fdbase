@@ -306,16 +306,6 @@ export function getBuiltinWidgetSources(
       default_config: { allow_add: true, items: [] },
     },
     {
-      source_id: "builtin.quick_capture",
-      category: "builtin",
-      title: t("widget.action.quickCapture"),
-      icon: "plus",
-      default_size: "2x1",
-      supported_sizes: ["1x1", "2x1", "4x1"],
-      default_appearance: { surface: "default" },
-      default_config: { submit_command: "quick_capture" },
-    },
-    {
       source_id: "builtin.countdown",
       category: "builtin",
       title: t("widget.default.countdown"),
@@ -587,26 +577,6 @@ export function resolveWidgetsLocally(
           items,
         },
       };
-    } else if (w.source_id === "builtin.quick_capture") {
-      const cfg = (w.config ?? {}) as {
-        placeholder?: string;
-        submit_label?: string;
-        submit_command?: string;
-        hint?: string;
-      };
-      out[w.id] = {
-        widget_id: w.id,
-        status: "ok",
-        title: w.title || t("widget.action.quickCapture"),
-        icon: w.icon || "plus",
-        spec: {
-          kind: "quick_input",
-          placeholder: cfg.placeholder || t("widget.action.quickCapture"),
-          submit_label: cfg.submit_label,
-          submit_command: cfg.submit_command || "quick_capture",
-          hint: cfg.hint,
-        },
-      };
     } else if (w.source_id === "builtin.quick_actions") {
       out[w.id] = {
         widget_id: w.id,
@@ -619,7 +589,7 @@ export function resolveWidgetsLocally(
           items: [
             { label: t("widget.action.newDoc"), icon: "file-text", command: "new_doc" },
             { label: t("widget.action.newChat"), icon: "message-square", command: "new_chat" },
-            { label: t("widget.action.quickCapture"), icon: "plus", command: "quick_capture" },
+            { label: t("nav.memory"), icon: "brain", uri: "fdb://space/memory" },
             { label: t("widget.action.openTables"), icon: "table-2", uri: "fdb://space/tables" },
           ],
         },

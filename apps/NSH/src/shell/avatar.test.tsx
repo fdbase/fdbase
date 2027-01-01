@@ -67,7 +67,7 @@ describe("ToneAvatar pure helpers", () => {
 });
 
 describe("UserAccountPopover & ProfileEditorDialog headless UI", () => {
-  test("UserAccountPopover opens upward from a single bottom-left entry with clickable-only actions (profile, quick capture, settings, remote server) and omits version/diagnostics/inline bloat", async () => {
+  test("UserAccountPopover opens upward from a single bottom-left entry with clickable-only actions (profile, settings, remote server) and omits quick capture/version/diagnostics/inline bloat", async () => {
     const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
 
     // Settings is folded inside the bottom-left account menu (not duplicated as a separate rail button)
@@ -77,11 +77,11 @@ describe("UserAccountPopover & ProfileEditorDialog headless UI", () => {
     await app.press("id:nav-user-menu");
     await app.waitFor("id:nav-settings");
 
-    // Shows clean clickable items only — no version string, diagnostics, email copy, or inline theme/lang widgets
+    // Shows clean clickable items only — no quick capture, version string, diagnostics, email copy, or inline theme/lang widgets
     expect(app.texts()).toContain("我的本机");
-    expect(app.texts()).toContain("快速捕获");
     expect(app.texts()).toContain("设置");
     expect(app.texts()).toContain("连接远程服务器…");
+    expect(app.texts()).not.toContain("快速捕获");
     expect(app.texts()).not.toContain("FDBase v1.0.0");
     expect(app.texts()).not.toContain("诊断");
     expect(app.texts()).not.toContain("local@fdbase.local");
@@ -93,13 +93,9 @@ describe("UserAccountPopover & ProfileEditorDialog headless UI", () => {
     await app.waitFor("text:route:settings");
     await app.waitFor("id:nav-settings", { state: "gone" });
 
-    // Exit dedicated Settings shell to return to workspace Sidebar, then open quick capture via popover
+    // Exit dedicated Settings shell to restore workspace Sidebar
     await app.press("id:test-exit-settings");
     await app.waitFor("id:nav-user-menu");
-    await app.press("id:nav-user-menu");
-    await app.waitFor("id:open-quick-capture");
-    await app.press("id:open-quick-capture");
-    await app.waitFor("text:随手记");
   });
 
   test("UserAccountPopover supports remote instance sign-out and rail-mode trigger", async () => {

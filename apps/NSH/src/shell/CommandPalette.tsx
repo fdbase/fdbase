@@ -19,7 +19,6 @@ import {
   extensionSlotContributions,
   handleExtensionSlotAction,
   navigate,
-  quickCaptureOpen,
   requestNewItem,
   selectSpace,
   servers,
@@ -127,13 +126,6 @@ function buildActionItems(): CommandItem[] {
       label: t("cmd.act.newBot"),
       group: t("cmd.group.actions"),
       keywords: ["bot", "new", "colleague", "新建 AI 同事", "同事"],
-    },
-    {
-      id: "act:quick-capture",
-      label: stripTrailingShortcutHint(t("cmd.act.quickCapture")),
-      group: t("cmd.group.actions"),
-      shortcut: getWorkbenchShortcutCombo("quick_capture.toggle"),
-      keywords: ["capture", "note", "捕获"],
     },
     {
       id: "act:sidebar",
@@ -416,9 +408,6 @@ function CommandPaletteInner(): JSX.Element {
         break;
       case "act:new-bot":
         navigate("bots", { openCreateBot: true });
-        break;
-      case "act:quick-capture":
-        quickCaptureOpen.set(true);
         break;
       case "act:sidebar":
         toggleSidebarCollapsed();

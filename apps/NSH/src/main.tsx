@@ -5,14 +5,13 @@
  * dynamic System Tray (`onMenuOpen` lazy build + native SF Symbols + direct top-3
  * pending-approval jump items & recording state + macOS `showMenuBarIcon` preference),
  * `Application.on("reopen")` Dock focus restore, OS Notifications & Dock badge/progress,
- * `Alt+Space` GlobalShortcut, `fdb://` deep links, active-recording + active-run quit guard,
+ * `fdb://` deep links, active-recording + active-run quit guard,
  * and clean shutdown (`localServerStop` + `shutdown`).
  */
 import { cleanup, effect, mount, platform, UrlScheme } from "nsh";
 import { Scrollbar } from "nsh/base";
 import {
   Application,
-  GlobalShortcut,
   Menu,
   type MenuItem,
   Tray,
@@ -44,7 +43,6 @@ import {
   pendingApprovalNotifications,
   pendingApprovalsCount,
   prepareAppShutdown,
-  quickCaptureOpen,
   quitConfirmOpen,
   recordingSeconds,
   requestNewItem,
@@ -216,14 +214,6 @@ function buildTrayMenuItems(): MenuItem[] {
         navigate("home");
       },
     },
-    {
-      label: t("tray.quickCapture"),
-      symbol: "bolt",
-      onSelect: () => {
-        focusMainWindow();
-        quickCaptureOpen.set(true);
-      },
-    },
     { type: "separator" },
     {
       label: isRec
@@ -343,11 +333,6 @@ function setupDesktopIntegration(): () => void {
             shortcut: getWorkbenchShortcutCombo("command_palette.toggle"),
             onSelect: () => commandPaletteOpen.set(true),
           },
-          {
-            label: t("menu.quickCapture"),
-            shortcut: getWorkbenchShortcutCombo("quick_capture.toggle"),
-            onSelect: () => quickCaptureOpen.set(true),
-          },
           { type: "separator" },
           {
             label: t("nav.home"),
@@ -454,12 +439,6 @@ function setupDesktopIntegration(): () => void {
     applyTrayState(false);
   });
 
-  // Global Hotkey: Alt+Space opens Quick Capture
-  void GlobalShortcut.register(getWorkbenchShortcutCombo("quick_capture.toggle"), () => {
-    focusMainWindow();
-    quickCaptureOpen.update((v) => !v);
-  });
-
   // Deep Links (`fdb://` -> resource IDs, pair params, OIDC auth-callback)
   const stopUrl = UrlScheme.on("open", ({ url }) => handleDeepLink(url));
 
@@ -479,7 +458,6 @@ function setupDesktopIntegration(): () => void {
     stopUrl();
     stopReopen();
     stopQuit();
-    GlobalShortcut.unregister(getWorkbenchShortcutCombo("quick_capture.toggle"));
     Tray.set(null);
   };
 }

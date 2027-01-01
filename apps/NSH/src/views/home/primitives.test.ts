@@ -210,7 +210,7 @@ describe("ChecklistPrimitive & ExtraPrimitives Helpers & Exports", () => {
       spec: {
         kind: "quick_input",
         placeholder: "Quick note",
-        submit_command: "quick_capture",
+        submit_command: "new_doc",
       },
       widgetId: "w-quick-1",
       handlers,

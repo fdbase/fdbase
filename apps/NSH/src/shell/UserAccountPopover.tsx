@@ -3,7 +3,7 @@
  * - Expanded mode (164px): single-line `h-9` row matching NavRail rhythm (avatar + display name).
  * - Rail mode (60px): `40x40` rounded-[10px] avatar button with tooltip.
  * - Popover (`224px`, `placement="top" align="start"`): opens directly above the bottom-left
- *   trigger with clickable-only entries (Profile, Quick Capture, Settings, Remote connection).
+ *   trigger with clickable-only entries (Profile, Settings, Remote connection).
  */
 import { cleanup, type JSX, type Placement, signal, Text, View } from "nsh";
 import { Button, Popover } from "nsh/base";
@@ -21,7 +21,6 @@ import {
   disconnectRemoteServer,
   effectiveSidebarMode,
   navigate,
-  quickCaptureOpen,
   settingsNotificationDot,
 } from "../lib/store";
 import type { NotificationDot } from "../lib/types";
@@ -163,24 +162,6 @@ export function UserAccountPopover(): JSX.Element {
 
       {/* Core Actions */}
       <View class="gap-0.5">
-        <Button
-          testID="open-quick-capture"
-          style={MOTION.hover}
-          onPress={() => {
-            userMenuOpen.set(false);
-            quickCaptureOpen.set(true);
-          }}
-          class="w-full flex-row items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring"
-        >
-          <View class="flex-row items-center gap-2 min-w-0 flex-1">
-            <ToneIcon name="plus" size={15} class="tint-ink-secondary shrink-0" />
-            <Text class="text-sm text-foreground truncate">{t("nav.quickCapture")}</Text>
-          </View>
-          <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
-            {getWorkbenchShortcutLabel("quick_capture.toggle")}
-          </Text>
-        </Button>
-
         <Button
           testID="nav-settings"
           selected={isSettingsActive()}

@@ -6,7 +6,7 @@ Native desktop client and local compute hub for **FDBase**, built on **Longbridg
 
 - **Zero-IPC Native Runtime**: NSH TSX UI calls directly into in-process Rust (`crates/fdbase-nshm`) for local coding agent harnesses (L1 `claude`/`codex`/`pi`, L2 30+ ACP agents, L3 PTY), Git worktrees, `cap-std` capability-hardened workspace I/O, CoreAudio Process Tap meeting capture, watch folders, and OS Keychain vault.
 - **Zero-Config Local Mode**: Bundles `fdbase local` and a trimmed portable PostgreSQL 17 runtime alongside multi-instance remote team workspaces in one window.
-- **Native Tone UI Workbench**: Native `RichEditor`, virtualized `DataTable` (4 views + Row-as-Page), `DiffView`, `Terminal`, `CommandPalette` (`⌘K`), floating `QuickCapture` (`Alt+Space`), system tray, and `fdb://` deep links.
+- **Native Tone UI Workbench**: Native `RichEditor`, virtualized `DataTable` (4 views + Row-as-Page), `DiffView`, `Terminal`, `CommandPalette` (`⌘K`), system tray, and `fdb://` deep links.
 
 ## Quick Commands
 

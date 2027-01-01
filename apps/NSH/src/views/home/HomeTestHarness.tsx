@@ -159,7 +159,7 @@ const SHOWCASE_SPECS: ShowcaseItem[] = [
       title: "Actions",
       spec: {
         kind: "actions",
-        items: [{ label: "Quick Note", icon: "plus", command: "quick_capture" }],
+        items: [{ label: "New Chat", icon: "plus", command: "new_chat" }],
       },
     },
   },

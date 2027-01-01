@@ -1,7 +1,7 @@
 /**
  * Widget action & `fdb://` URI dispatcher shared across Home Bento primitives.
  */
-import { navigate, quickCaptureOpen } from "../../lib/store";
+import { navigate } from "../../lib/store";
 
 export interface WidgetInteractionHandlers {
   onUri?: (uri: string) => void;
@@ -28,10 +28,6 @@ export function dispatchWidgetAction(
     }
     if (command === "new_bot") {
       navigate("bots", { openCreateBot: true });
-      return;
-    }
-    if (command === "quick_capture") {
-      quickCaptureOpen.set(true);
       return;
     }
   }

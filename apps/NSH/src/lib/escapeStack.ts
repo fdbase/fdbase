@@ -3,7 +3,7 @@
  *
  * Strict priority order (5 highest → 1 lowest, LIFO tie-breaker within equal priority):
  *   5: Popover / Floating Menu / Notification Sheet
- *   4: Modal Dialog (CommandPalette / QuickCapture / ProfileEditor / QuitConfirm)
+ *   4: Modal Dialog (CommandPalette / ProfileEditor / QuitConfirm)
  *   3: Inline Edit / Active Selection / Mention / Slash / Thread Search
  *   2: Zen Mode / Right Preview / Inspector Full View
  *   1: Abort Active Streaming Generation
@@ -21,7 +21,7 @@ export const ESCAPE_PRIORITY = {
   ZEN_OR_PREVIEW: 2,
   /** Priority 3: Exit inline edit mode, cancel rename/find, or clear selection. */
   INLINE_EDIT: 3,
-  /** Priority 4: Close modal dialogs (ToneDialog, CommandPalette, QuickCapture). */
+  /** Priority 4: Close modal dialogs (ToneDialog, CommandPalette). */
   DIALOG: 4,
   /** Priority 5: Close floating Popover, ContextMenu, or Notification drawer. */
   POPOVER: 5,
