@@ -1,4 +1,5 @@
 .app-shell {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -11,11 +12,70 @@
   display: flex;
   flex: 1;
   min-height: 0;
-  padding: 0 var(--space-8) var(--space-8) 0;
+  padding: var(--space-8) var(--space-8) var(--space-8) 0;
 }
 
 .app-body.is-settings-mode {
-  padding: 0 var(--space-8) var(--space-8) var(--space-8);
+  padding: var(--space-8);
+}
+
+/* Fixed-Anchor Left [◫左] & Right [◫右] Toggles — 0px jump across all layout states */
+.shell-fixed-anchor-left,
+.shell-fixed-anchor-right {
+  position: absolute;
+  top: 17px;
+  z-index: 45;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.shell-fixed-anchor-left {
+  left: 17px;
+}
+
+.shell-fixed-anchor-right {
+  right: 17px;
+}
+
+.shell-anchor-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-s);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--secondary);
+  background-color: transparent;
+  transition: background-color var(--hover), color var(--hover), opacity var(--hover), transform var(--press);
+}
+
+.shell-anchor-btn:hover:not(:disabled) {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.shell-anchor-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.shell-anchor-btn:disabled {
+  opacity: 0.35;
+}
+
+.shell-anchor-btn.is-active {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+/* Reserve top-right clearance on main stage headers when Side Pane is collapsed */
+.app-workspace-panels:not(.is-sidepane-open) .tone-page-frame-header,
+.app-workspace-panels:not(.is-sidepane-open) .tables-topbar,
+.app-workspace-panels:not(.is-sidepane-open) .kb-doc-topbar,
+.app-workspace-panels:not(.is-sidepane-open) .ext-header,
+.app-workspace-panels:not(.is-sidepane-open) .bots-main-header,
+.app-workspace-panels:not(.is-sidepane-open) .agent-hub-pane-header {
+  padding-right: calc(var(--space-40) + var(--space-12));
 }
 
 /* Quiet Boot Loading Screen */

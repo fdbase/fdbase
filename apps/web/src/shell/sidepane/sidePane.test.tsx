@@ -86,20 +86,25 @@ vi.mock('../../state/app-store', () => ({
   }),
   useAppWorkspace: () => mockWorkspaceState,
   useAppConversations: () => ({ conversations: [] }),
+  useAppApprovals: () => ({ approvals: [], pendingApprovalCount: 1 }),
   useAppActions: () => ({
     refreshConversations: vi.fn(async () => {}),
+    refreshApprovals: vi.fn(async () => {}),
     refreshWorkspaces: vi.fn(async () => {}),
     switchToWorkspace: vi.fn(async () => true),
     openTeamServerLauncher: vi.fn(async () => true),
   }),
 }));
 
+import { NavRail } from '../NavRail';
 import { createConversation, globalSearch, listMessages } from '../../api/endpoints';
 import { streamChatMessage } from '../../api/client';
 import { SidePaneAgentChatTab } from './SidePaneAgentChatTab';
 import { SidePaneGitDiffTab } from './SidePaneGitDiffTab';
 import { SidePaneHost } from './SidePaneHost';
 import { SidePaneNewTabLauncher } from './SidePaneNewTabLauncher';
+import { SidePaneTabBar } from './SidePaneTabBar';
+import { SidePaneAppFrame } from './SidePaneWorkspaceShell';
 import {
   getOverflowLauncherItems,
   getPrimaryLauncherCards,
@@ -1005,5 +1010,159 @@ describe('Global Companion Side Pane — Component Behavior (IME, Auto-Suspend, 
     });
 
     expect(removedClasses).toContain('col-resizing');
+  });
+
+  it('renders frameless 3-column shell with fixed-anchor [◫左]/[◫右] toggles, zero duplicate SidePane collapse button, and NavRail bottom-left utility zone', async () => {
+    const onOpenCommandPalette = vi.fn();
+    const onSelectSection = vi.fn();
+    const onToggleRoster = vi.fn();
+    let ctx: SidePaneContextValue | null = null;
+
+    function FrameProbe() {
+      ctx = useSidePane();
+      return (
+        <SidePaneAppFrame
+          showRosterToggle
+          rosterCollapsed={false}
+          onToggleRoster={onToggleRoster}
+          navRail={
+            <NavRail
+              activeSection="chat"
+              onSelectSection={onSelectSection}
+              updateCheck={null}
+              versionLabel="v1.0.0"
+              resolvedTheme="light"
+              onToggleTheme={vi.fn()}
+              onOpenCommandPalette={onOpenCommandPalette}
+              onOpenApprovalLog={vi.fn()}
+              spaces={[
+                {
+                  id: 'sp-1',
+                  org_id: 'org-1',
+                  name: '默认空间',
+                  slug: 'default',
+                  description: '',
+                  accent_color: 'neutral',
+                  is_default: true,
+                  created_at: '2027-01-01T00:00:00Z',
+                  updated_at: '2027-01-01T00:00:00Z',
+                },
+              ]}
+              activeSpaceId="sp-1"
+              onSelectSpace={vi.fn()}
+              onOpenWhatsNew={vi.fn()}
+              onCheckUpdates={vi.fn()}
+              user={{
+                id: 'u-1',
+                org_id: 'org-1',
+                email: 'a@b.c',
+                display_name: 'Owner',
+                avatar_color: 'neutral',
+                role: 'owner',
+                status: 'active',
+                created_at: '2027-01-01T00:00:00Z',
+              }}
+              org={null}
+              onSignOut={vi.fn()}
+            />
+          }
+          mainStage={<div>主舞台</div>}
+        />
+      );
+    }
+
+    await act(async () => {
+      root!.render(
+        <SidePaneProvider
+          activeSpaceId="space-frameless-test"
+          activeSection="chat"
+          activeConversationId="conv-1"
+          isLocalRuntime={false}
+          navigation={{}}
+        >
+          <FrameProbe />
+        </SidePaneProvider>,
+      );
+    });
+
+    // Zero top WindowBar header; fixed-anchor left & right toggles present
+    const banners = findNodes(
+      container,
+      (n) => (n.attributes as Map<string, string> | undefined)?.get('role') === 'banner',
+    );
+    expect(banners).toHaveLength(0);
+
+    const leftToggle = findNodes(
+      container,
+      (n) =>
+        (n.attributes as Map<string, string> | undefined)?.get('data-testid') ===
+        'shell-fixed-left-toggle',
+    );
+    const rightToggle = findNodes(
+      container,
+      (n) =>
+        (n.attributes as Map<string, string> | undefined)?.get('data-testid') ===
+        'shell-fixed-right-toggle',
+    );
+    expect(leftToggle).toHaveLength(1);
+    expect(rightToggle).toHaveLength(1);
+
+    // Bottom-left NavRail has Search (⌘K), Notifications bell, Account menu with Settings — NO standalone Settings icon button
+    const searchBtn = findNodes(
+      container,
+      (n) =>
+        (n.attributes as Map<string, string> | undefined)?.get('data-testid') ===
+        'nav-rail-search-btn',
+    );
+    expect(searchBtn).toHaveLength(1);
+    const settingsRailButtons = findNodes(
+      container,
+      (n) =>
+        n.tagName === 'BUTTON' &&
+        (n.attributes as Map<string, string> | undefined)?.get('aria-label') === '系统设置',
+    );
+    expect(settingsRailButtons).toHaveLength(0);
+    const settingsMenuItem = findNodes(
+      container,
+      (n) =>
+        (n.attributes as Map<string, string> | undefined)?.get('data-testid') ===
+        'nav-user-settings-item',
+    );
+    expect(settingsMenuItem).toHaveLength(1);
+
+    // Open Side Pane -> single right toggle only, zero duplicate collapse button inside SidePaneTabBar
+    await act(async () => {
+      ctx!.openNewTab();
+    });
+
+    const duplicateCollapse = findNodes(
+      container,
+      (n) =>
+        (n.attributes as Map<string, string> | undefined)?.get('data-testid') ===
+        'sidepane-collapse-btn',
+    );
+    expect(duplicateCollapse).toHaveLength(0);
+
+    // Fullscreen + new tab bar render cleanly
+    await act(async () => {
+      root!.render(
+        <SidePaneProvider
+          activeSpaceId="space-frameless-test"
+          activeSection="chat"
+          activeConversationId="conv-1"
+          isLocalRuntime={false}
+          navigation={{}}
+        >
+          <SidePaneTabBar />
+        </SidePaneProvider>,
+      );
+    });
+    const fullscreenBtn = findNodes(
+      container,
+      (n) =>
+        (n.attributes as Map<string, string> | undefined)?.get('data-testid') ===
+        'sidepane-fullscreen-btn',
+    );
+    expect(fullscreenBtn).toHaveLength(1);
   });
 });

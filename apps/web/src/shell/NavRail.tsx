@@ -1,23 +1,23 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import {
   Blocks,
-  Brain,
   CalendarDays,
   Check,
   LayoutGrid,
-  LogOut,
   Mic,
-  Moon,
-  RefreshCw,
-  Settings,
-  Sun,
+  Search,
 } from 'lucide-react';
 import type {
+  ConversationId,
+  SpaceId,
+  SpaceSummary,
   UpdateCheckResponse,
   UserSummary,
 } from '../api/types';
 import { ActionTooltip, Popover } from '../primitives';
+import { ApprovalInboxPopover } from './ApprovalInboxPopover';
 import { NavPrimaryItems } from './NavPrimaryItems';
+import { NavUserPopover } from './NavUserPopover';
 import type { PrimaryWebNavKey } from './navOrder';
 import { UpdateButton } from './UpdateButton';
 import './nav-rail.css';
@@ -44,6 +44,12 @@ export interface NavRailProps {
   updateCheck: UpdateCheckResponse | null;
   resolvedTheme: 'light' | 'dark';
   onToggleTheme: () => void;
+  onOpenCommandPalette?: () => void;
+  onOpenApprovalLog?: () => void;
+  onJumpToConversation?: (conversationId: ConversationId) => void;
+  spaces?: readonly SpaceSummary[];
+  activeSpaceId?: SpaceId | null;
+  onSelectSpace?: (spaceId: SpaceId) => void;
   onOpenMemoryInspector?: () => void;
   onOpenWhatsNew: () => void;
   onCheckUpdates: () => void;
@@ -59,16 +65,6 @@ const SECONDARY_SECTIONS = new Set<NavSection>([
   'extensions',
 ]);
 
-function getInitials(displayName: string | undefined): string {
-  const trimmed = displayName?.trim();
-  if (!trimmed) return 'FD';
-  const parts = trimmed.split(/\s+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-  }
-  return trimmed.slice(0, 2).toUpperCase();
-}
-
 interface SecondaryNavItem {
   section: NavSection;
   label: string;
@@ -83,6 +79,12 @@ export function NavRail({
   updateCheck,
   resolvedTheme,
   onToggleTheme,
+  onOpenCommandPalette,
+  onOpenApprovalLog,
+  onJumpToConversation,
+  spaces = [],
+  activeSpaceId = null,
+  onSelectSpace,
   onOpenMemoryInspector,
   onOpenWhatsNew,
   onCheckUpdates,
@@ -95,7 +97,6 @@ export function NavRail({
     y: number;
   } | null>(null);
 
-  const initials = getInitials(user?.display_name);
   const isEnabled = (pluginId: string): boolean =>
     enabledPlugins?.[pluginId] ?? true;
   const agentHubEnabled = isEnabled('core.agent') || isEnabled('core.chat');
@@ -215,121 +216,51 @@ export function NavRail({
         </Popover.Root>
       </div>
 
-      <div className="nav-rail-bottom">
+      {/* Bottom-left utility zone: Search (⌘K), Notifications (Three Dots), Account Menu (Settings + Workspace/Space Switcher) */}
+      <div className="nav-rail-bottom" aria-label="快捷工具与账号">
         <UpdateButton
           updateCheck={updateCheck}
           onOpenWhatsNew={onOpenWhatsNew}
         />
 
-        <Popover.Root
+        {onOpenCommandPalette ? (
+          <ActionTooltip label="查找 (⌘K)" side="right">
+            <button
+              type="button"
+              className="nav-rail-btn"
+              onClick={onOpenCommandPalette}
+              aria-label="全局查找"
+              data-testid="nav-rail-search-btn"
+            >
+              <Search size={18} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </ActionTooltip>
+        ) : null}
+
+        {onOpenApprovalLog ? (
+          <ApprovalInboxPopover
+            placement="nav-rail"
+            onOpenApprovalLog={onOpenApprovalLog}
+            onJumpToConversation={onJumpToConversation}
+          />
+        ) : null}
+
+        <NavUserPopover
           open={openPopover === 'user'}
           onOpenChange={(open) => setOpenPopover(open ? 'user' : 'none')}
-        >
-          <Popover.Trigger
-            className={`nav-rail-btn${isUserMenuActive ? ' is-active' : ''}`}
-            aria-label={
-              user ? `${user.display_name} 账号菜单` : '当前账号菜单'
-            }
-          >
-            <span className="nav-user-avatar" aria-hidden="true">
-              {initials}
-            </span>
-          </Popover.Trigger>
-          <Popover.Portal>
-            <Popover.Positioner side="top" align="start" sideOffset={8}>
-              <Popover.Popup className="nav-user-popover">
-                <div className="nav-user-popover-header">
-                  <span className="nav-user-popover-name">
-                    {user?.display_name ?? '已登录用户'}
-                  </span>
-                </div>
-
-                <div className="nav-user-popover-divider" />
-
-                <div className="nav-user-popover-actions">
-                  <button
-                    type="button"
-                    className={`nav-user-popover-item${isSettingsActive ? ' is-selected' : ''}`}
-                    aria-current={isSettingsActive ? 'page' : undefined}
-                    onClick={() => {
-                      setOpenPopover('none');
-                      onSelectSection('settings');
-                    }}
-                  >
-                    <Settings size={14} strokeWidth={1.75} />
-                    <span className="nav-user-popover-item-label">系统设置</span>
-                    <span className="nav-user-popover-item-shortcut tabular-nums">
-                      ⌘,
-                    </span>
-                  </button>
-
-                  {onOpenMemoryInspector ? (
-                    <button
-                      type="button"
-                      className="nav-user-popover-item"
-                      onClick={() => {
-                        setOpenPopover('none');
-                        onOpenMemoryInspector();
-                      }}
-                    >
-                      <Brain size={14} strokeWidth={1.75} />
-                      <span className="nav-user-popover-item-label">
-                        空间记忆
-                      </span>
-                    </button>
-                  ) : null}
-
-                  <button
-                    type="button"
-                    className="nav-user-popover-item"
-                    onClick={() => {
-                      onToggleTheme();
-                    }}
-                  >
-                    {resolvedTheme === 'dark' ? (
-                      <Sun size={14} strokeWidth={1.75} />
-                    ) : (
-                      <Moon size={14} strokeWidth={1.75} />
-                    )}
-                    <span className="nav-user-popover-item-label">
-                      {resolvedTheme === 'dark'
-                        ? '切换浅色模式'
-                        : '切换深色模式'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    className="nav-user-popover-item"
-                    onClick={() => {
-                      setOpenPopover('none');
-                      onCheckUpdates();
-                    }}
-                  >
-                    <RefreshCw size={14} strokeWidth={1.75} />
-                    <span className="nav-user-popover-item-label">检查更新</span>
-                  </button>
-                </div>
-
-                <div className="nav-user-popover-divider" />
-
-                <div className="nav-user-popover-actions">
-                  <button
-                    type="button"
-                    className="nav-user-popover-item is-danger"
-                    onClick={() => {
-                      setOpenPopover('none');
-                      onSignOut();
-                    }}
-                  >
-                    <LogOut size={14} strokeWidth={1.75} />
-                    <span className="nav-user-popover-item-label">退出登录</span>
-                  </button>
-                </div>
-              </Popover.Popup>
-            </Popover.Positioner>
-          </Popover.Portal>
-        </Popover.Root>
+          user={user}
+          isSettingsActive={isSettingsActive}
+          isTriggerActive={isUserMenuActive}
+          resolvedTheme={resolvedTheme}
+          spaces={spaces}
+          activeSpaceId={activeSpaceId}
+          onSelectSpace={onSelectSpace}
+          onOpenSettings={() => onSelectSection('settings')}
+          onToggleTheme={onToggleTheme}
+          onOpenMemoryInspector={onOpenMemoryInspector}
+          onCheckUpdates={onCheckUpdates}
+          onSignOut={onSignOut}
+        />
       </div>
     </nav>
   );

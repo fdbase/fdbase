@@ -10,7 +10,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: var(--space-10) 0 var(--space-12);
+  padding: calc(var(--space-40) + var(--space-16)) 0 var(--space-8);
   gap: var(--space-4);
   background-color: var(--window-chrome);
   user-select: none;
@@ -236,6 +236,14 @@
   gap: var(--space-2);
 }
 
+.nav-user-popover-spaces {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 160px;
+  overflow-y: auto;
+}
+
 .nav-user-popover-item {
   width: 100%;
   display: flex;
@@ -267,9 +275,11 @@
   white-space: nowrap;
 }
 
-.nav-user-popover-item-shortcut {
+.nav-user-popover-item-shortcut,
+.nav-user-popover-kbd {
   flex-shrink: 0;
-  font-size: var(--text-caption);
+  font-family: var(--mono);
+  font-size: var(--badge-text);
   color: var(--tertiary);
 }
 

@@ -38,7 +38,6 @@ import {
   CORE_PLUGIN_SECTIONS,
   matchRouteSpaceSegment,
   MAX_NAV_HISTORY,
-  resolveSectionContextTitle,
   SECTION_PLUGIN_MAP,
 } from './lib/appSectionConfig';
 import { resolvePublicShareGate } from './components/PublicShareGate';
@@ -120,7 +119,7 @@ function WorkspaceApp() {
   const { spaces, activeSpaceId, enabledPlugins, isPluginEnabled } =
     useAppWorkspace();
   const { conversations, attentionDots } = useAppConversations();
-  const { approvals, pendingApprovalCount } = useAppApprovals();
+  const { approvals } = useAppApprovals();
   const {
     setActiveSpaceId,
     toggleTheme,
@@ -358,9 +357,6 @@ function WorkspaceApp() {
     pushNavHistory(resolved, resolved === 'chat' ? selectedConversationId : null);
   }, [fallbackSection, isSectionEnabled, pushNavHistory, selectedConversationId]);
 
-  const canGoBack = navHistory.index > 0;
-  const canGoForward = navHistory.index < navHistory.entries.length - 1;
-
   const stepNavHistory = useCallback(
     (delta: -1 | 1) => {
       const nextIndex = navHistory.index + delta;
@@ -521,8 +517,6 @@ function WorkspaceApp() {
     const raw = versionInfo?.version ?? updateCheck?.current_version ?? '0.1.0';
     return raw.startsWith('v') ? raw : `v${raw}`;
   }, [updateCheck?.current_version, versionInfo?.version]);
-
-  const siteName = setupStatus?.site_name?.trim() || org?.name || 'FDBase';
 
   const handleOpenNewConversation = useCallback(
     (spaceId?: SpaceId) => {
@@ -687,26 +681,6 @@ function WorkspaceApp() {
     );
   }
 
-  const contextTitle = resolveSectionContextTitle(
-    effectiveSection,
-    selectedConversation?.title,
-  );
-
-  const contextAvatarSeed =
-    effectiveSection === 'chat' && selectedConversation
-      ? selectedConversation.agent_name ||
-        selectedConversation.title ||
-        selectedConversation.id
-      : null;
-
-  const hasAttention =
-    effectiveSection === 'chat'
-      ? Boolean(
-          selectedConversation &&
-            selectedConversation.pending_approval_count > 0,
-        )
-      : effectiveSection === 'approvals' && pendingApprovalCount > 0;
-
   const updateDismissed = Boolean(
     updateCheck?.latest_version &&
       dismissedUpdateVersion === updateCheck.latest_version,
@@ -724,23 +698,9 @@ function WorkspaceApp() {
         <div className="app-shell">
           <SidePaneAppFrame
             isSettingsMode={isSettingsMode}
-            windowBarProps={{
-              siteName,
-              contextTitle,
-              contextAvatarSeed,
-              hasAttention,
-              canGoBack,
-              canGoForward,
-              onGoBack: handleGoBack,
-              onGoForward: handleGoForward,
-              onOpenCommandPalette: () =>
-                setOverlay({ kind: 'command_palette' }),
-              onOpenApprovalLog: () => handleNavigateSection('approvals'),
-              onJumpToConversation: handleSelectConversationWithHistory,
-              showRosterToggle,
-              rosterCollapsed,
-              onToggleRoster: handleToggleRoster,
-            }}
+            showRosterToggle={showRosterToggle}
+            rosterCollapsed={rosterCollapsed}
+            onToggleRoster={handleToggleRoster}
             navRail={
               !isSettingsMode ? (
                 <NavRail
@@ -751,6 +711,14 @@ function WorkspaceApp() {
                   updateCheck={updateCheck}
                   resolvedTheme={resolvedTheme}
                   onToggleTheme={toggleTheme}
+                  onOpenCommandPalette={() =>
+                    setOverlay({ kind: 'command_palette' })
+                  }
+                  onOpenApprovalLog={() => handleNavigateSection('approvals')}
+                  onJumpToConversation={handleSelectConversationWithHistory}
+                  spaces={spaces}
+                  activeSpaceId={resolvedSpaceId}
+                  onSelectSpace={setActiveSpaceId}
                   onOpenMemoryInspector={() =>
                     setOverlay((prev) =>
                       prev.kind === 'memory_inspector'

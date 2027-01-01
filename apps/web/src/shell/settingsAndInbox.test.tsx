@@ -187,6 +187,10 @@ describe('U7 regression: ApprovalInboxPopover, window-bar.css & NavRail contract
       new URL('./NavRail.tsx', import.meta.url),
       'utf8',
     );
+    const navUserPopoverSrc = readFileSync(
+      new URL('./NavUserPopover.tsx', import.meta.url),
+      'utf8',
+    );
 
     // No primary --accent-fill CTA inside repeated approval cards
     const approvalInboxCss = windowBarCss.slice(
@@ -216,9 +220,9 @@ describe('U7 regression: ApprovalInboxPopover, window-bar.css & NavRail contract
     expect(navRailSrc).not.toContain('pendingApprovalCount');
 
     // Bottom-left mental model: Settings is folded into the upward user menu (no separate rail button or version clutter)
-    expect(navRailSrc).toContain('side="top" align="start"');
+    expect(navUserPopoverSrc).toContain('side="top" align="start"');
     expect(navRailSrc).not.toContain('aria-label="系统设置"');
-    expect(navRailSrc).not.toContain('nav-user-popover-version');
-    expect(navRailSrc).not.toContain('nav-user-popover-role');
+    expect(navUserPopoverSrc).not.toContain('nav-user-popover-version');
+    expect(navUserPopoverSrc).not.toContain('nav-user-popover-role');
   });
 });

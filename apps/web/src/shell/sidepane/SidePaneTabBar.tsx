@@ -8,7 +8,6 @@ import {
 import {
   Maximize2,
   Minimize2,
-  PanelRightClose,
   Pin,
   PinOff,
   Plus,
@@ -39,7 +38,6 @@ export function SidePaneTabBar() {
     reopenClosedTab,
     togglePinTab,
     toggleFullscreen,
-    collapseSidePane,
   } = useSidePane();
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
@@ -223,18 +221,6 @@ export function SidePaneTabBar() {
             ) : (
               <Maximize2 size={14} strokeWidth={1.75} />
             )}
-          </button>
-        </ActionTooltip>
-
-        <ActionTooltip label="收起副屏 (⌘J)" side="bottom">
-          <button
-            type="button"
-            className="side-pane-bar-btn"
-            aria-label="收起副屏"
-            data-testid="sidepane-collapse-btn"
-            onClick={collapseSidePane}
-          >
-            <PanelRightClose size={14} strokeWidth={1.75} />
           </button>
         </ActionTooltip>
       </div>
