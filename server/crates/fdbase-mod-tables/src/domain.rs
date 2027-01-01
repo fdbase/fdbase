@@ -11,6 +11,9 @@ use fdbase_proto::{AppError, FieldType};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+use crate::fields::{StrongFieldType, validate_field_options, validate_strong_cell_value};
+use crate::query_eval::{MAX_VIEWS_PER_TABLE, validate_views_json as validate_views_json_impl};
+
 /// Maximum rows allowed in a single atomic bulk import request.
 pub const MAX_BULK_IMPORT_ROWS: usize = 500;
 pub(crate) const DEFAULT_QUERY_LIMIT: i64 = 50;
@@ -18,7 +21,6 @@ pub(crate) const MAX_QUERY_LIMIT: i64 = 500;
 pub(crate) const DEFAULT_WIDTH_PX: i32 = 180;
 const MIN_WIDTH_PX: i32 = 60;
 const MAX_WIDTH_PX: i32 = 1200;
-const MAX_VIEWS_PER_TABLE: usize = 50;
 
 /// Validated parameters for inserting a new field row into `table_fields`.
 #[derive(Debug, Clone)]
@@ -142,17 +144,10 @@ pub(crate) fn validate_views(
 
 /// Validates raw JSON saved view configurations persisted to `data_tables.views_json`.
 ///
-/// Must be a JSON array with at most [`MAX_VIEWS_PER_TABLE`] entries.
+/// Must be a JSON array with at most [`MAX_VIEWS_PER_TABLE`] entries; validates W21
+/// `filter_group`, `sorts`, and `group_by` structures while keeping legacy `filters` compatible.
 pub(crate) fn validate_views_json(views: Value) -> Result<Value, AppError> {
-    let Some(arr) = views.as_array() else {
-        return Err(AppError::BadRequest("views must be a JSON array".into()));
-    };
-    if arr.len() > MAX_VIEWS_PER_TABLE {
-        return Err(AppError::BadRequest(format!(
-            "table cannot define more than {MAX_VIEWS_PER_TABLE} views"
-        )));
-    }
-    Ok(views)
+    validate_views_json_impl(views)
 }
 
 fn clean_opt_str(raw: Option<String>) -> Option<String> {
@@ -202,6 +197,7 @@ pub(crate) fn prepare_new_field(
 
     let key = resolve_field_key(req.key.as_deref(), field_name, used_keys)?;
     let options_json = normalize_options_json(req.options_json)?;
+    validate_field_options(req.field_type, &options_json)?;
     let position = req.position.unwrap_or(default_position);
     let width_px = validate_width_px(req.width_px.unwrap_or(DEFAULT_WIDTH_PX))?;
     let required = req.required.unwrap_or(false);
@@ -239,6 +235,7 @@ pub(crate) fn prepare_updated_field(
         Some(val) => normalize_options_json(Some(val))?,
         None => existing.options_json,
     };
+    validate_field_options(field_type, &options_json)?;
     let position = req.position.unwrap_or(existing.position);
     let width_px = validate_width_px(req.width_px.unwrap_or(existing.width_px))?;
 
@@ -402,12 +399,12 @@ pub fn validate_record_data(
             continue;
         }
 
-        validate_cell_value(field, value)?;
+        validate_strong_cell_value(field, value)?;
     }
 
     if check_required {
         for field in fields {
-            if !field.required {
+            if !field.required || StrongFieldType::from_field(field).is_computed() {
                 continue;
             }
             let Some(val) = map.get(&field.key) else {
@@ -420,6 +417,7 @@ pub fn validate_record_data(
                 Value::Null => true,
                 Value::String(s) => s.trim().is_empty(),
                 Value::Array(arr) => arr.is_empty(),
+                Value::Object(obj) => obj.is_empty(),
                 _ => false,
             };
             if is_empty {
@@ -432,123 +430,6 @@ pub fn validate_record_data(
     }
 
     Ok(map.clone())
-}
-
-fn validate_cell_value(field: &TableFieldView, value: &Value) -> Result<(), AppError> {
-    let key = &field.key;
-    match field.field_type {
-        FieldType::Text | FieldType::Date => {
-            if !value.is_string() {
-                return Err(AppError::BadRequest(format!(
-                    "field '{key}' expects a string ({})",
-                    field.field_type
-                )));
-            }
-        }
-        FieldType::Number => {
-            if !value.is_number() {
-                return Err(AppError::BadRequest(format!(
-                    "field '{key}' expects a number"
-                )));
-            }
-        }
-        FieldType::Boolean => {
-            if !value.is_boolean() {
-                return Err(AppError::BadRequest(format!(
-                    "field '{key}' expects a boolean"
-                )));
-            }
-        }
-        FieldType::Url => {
-            let s = value.as_str().ok_or_else(|| {
-                AppError::BadRequest(format!("field '{key}' expects a URL string"))
-            })?;
-            let trimmed = s.trim();
-            if !trimmed.is_empty() {
-                let parsed = url::Url::parse(trimmed).map_err(|_| {
-                    AppError::BadRequest(format!("field '{key}' has invalid URL '{trimmed}'"))
-                })?;
-                if !matches!(parsed.scheme(), "http" | "https") {
-                    return Err(AppError::BadRequest(format!(
-                        "field '{key}' URL must use http or https scheme"
-                    )));
-                }
-            }
-        }
-        FieldType::Email => {
-            let s = value.as_str().ok_or_else(|| {
-                AppError::BadRequest(format!("field '{key}' expects an email string"))
-            })?;
-            let trimmed = s.trim();
-            if !trimmed.is_empty() && !is_valid_email(trimmed) {
-                return Err(AppError::BadRequest(format!(
-                    "field '{key}' has invalid email '{trimmed}'"
-                )));
-            }
-        }
-        FieldType::Select => {
-            let s = value.as_str().ok_or_else(|| {
-                AppError::BadRequest(format!("field '{key}' expects a string choice"))
-            })?;
-            if !s.is_empty() {
-                let choices = extract_choices(&field.options_json);
-                if !choices.is_empty() && !choices.iter().any(|c| c == s) {
-                    return Err(AppError::BadRequest(format!(
-                        "field '{key}' value '{s}' is not in allowed choices"
-                    )));
-                }
-            }
-        }
-        FieldType::MultiSelect => {
-            let arr = value.as_array().ok_or_else(|| {
-                AppError::BadRequest(format!("field '{key}' expects an array of strings"))
-            })?;
-            let choices = extract_choices(&field.options_json);
-            for item in arr {
-                let s = item.as_str().ok_or_else(|| {
-                    AppError::BadRequest(format!(
-                        "field '{key}' multi_select items must be strings"
-                    ))
-                })?;
-                if !choices.is_empty() && !choices.iter().any(|c| c == s) {
-                    return Err(AppError::BadRequest(format!(
-                        "field '{key}' choice '{s}' is not in allowed choices"
-                    )));
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn extract_choices(options_json: &Value) -> Vec<String> {
-    options_json
-        .get("choices")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn is_valid_email(email: &str) -> bool {
-    if email.chars().any(char::is_whitespace) {
-        return false;
-    }
-    let mut parts = email.split('@');
-    let Some(local) = parts.next() else {
-        return false;
-    };
-    let Some(domain) = parts.next() else {
-        return false;
-    };
-    if parts.next().is_some() || local.is_empty() || domain.is_empty() {
-        return false;
-    }
-    domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.')
 }
 
 // ============================================================================

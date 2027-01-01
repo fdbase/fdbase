@@ -7,6 +7,7 @@ pub mod manifest;
 pub mod manifest_constitution;
 pub mod mcp;
 mod mcp_stdio;
+pub mod media_plugins;
 pub mod memory;
 mod memory_helpers;
 mod memory_versions;
@@ -36,6 +37,13 @@ pub use manifest::{
 pub use mcp::{
     MCP_CIRCUIT_FAILURE_THRESHOLD, MCP_CIRCUIT_OPEN_DURATION_SECS, MCP_PROTOCOL_VERSION,
     MCP_RPC_TIMEOUT_SECS, McpService, is_circuit_open,
+};
+pub use media_plugins::{
+    EditorEmbedSlotDecl, MEDIA_FALLBACK_EMBED_MODE, MEDIA_FALLBACK_ICON, MEDIA_FALLBACK_NODE_KIND,
+    MEDIA_FALLBACK_PLUGIN, MEDIA_PLUGIN_AUDIO, MEDIA_PLUGIN_PHOTOS, MEDIA_PLUGIN_VIDEOS,
+    MEDIA_PLUGIN_WHITEBOARD, MediaDegradationReason, MediaNodePresentation, MediaPluginDescriptor,
+    MediaPluginKind, MediaPresentationStatus, WorkspaceNodeSlotDecl, descriptor_for_kind,
+    flagship_media_plugin_descriptors, media_plugin_descriptor, resolve_media_node_presentation,
 };
 pub use memory::{
     DEFAULT_MEMORY_LIST_LIMIT, DEFAULT_MEMORY_RECALL_LIMIT, MAX_MEMORY_CONTENT_CHARS,

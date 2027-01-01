@@ -1,29 +1,74 @@
 //! Knowledge Base folder tree, markdown document CRUD, binary upload/download, and hybrid
 //! full-text search HTTP routes.
 
-use axum::Json;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::IntoResponse;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use fdbase_mod_kb::{DEFAULT_VERSION_LIST_LIMIT, PageVersionDetail, PageVersionListResponse};
 use fdbase_proto::dto::events::SystemEvent;
 use fdbase_proto::dto::kb::{
     CreateDocumentRequest, CreateFolderRequest, DocumentDetail, DocumentSummary, FolderSummary,
     KbSearchHit, UpdateDocumentRequest, UpdateFolderRequest,
 };
 use fdbase_proto::dto::plugins::CORE_PLUGIN_KB;
-use fdbase_proto::{AppError, DocumentId, ErrorBody, FolderId, SpaceId, SpaceRole};
+use fdbase_proto::{AppError, DocumentId, ErrorBody, FolderId, Principal, SpaceId, SpaceRole};
 use serde::Deserialize;
 use serde_json::json;
 use utoipa::{IntoParams, ToSchema};
+use uuid::Uuid;
 
 use std::sync::Arc;
 
 use crate::auth::AuthPrincipal;
 use crate::bot_trigger_scheduler::fire_bot_event_triggers_async;
 use crate::error::ApiResult;
-use crate::state::AppState;
+use crate::state::{AppState, RuntimeServices};
 
 const DEFAULT_SEARCH_LIMIT: i64 = 20;
+
+/// Query parameters for `GET /api/v1/spaces/{space_id}/kb/pages/{page_id}/versions`.
+#[derive(Debug, Default, Deserialize, IntoParams)]
+pub struct ListPageVersionsQuery {
+    /// Maximum number of snapshots to return (1..=200, default 50).
+    pub limit: Option<i64>,
+}
+
+/// Mounts all W18 KB page version history routes.
+pub fn version_router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v1/spaces/{space_id}/kb/pages/{page_id}/versions",
+            get(list_page_versions),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/kb/pages/{page_id}/versions/{version_id}",
+            get(get_page_version),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/kb/pages/{page_id}/versions/{version_id}/restore",
+            post(restore_page_version),
+        )
+}
+
+async fn require_kb_space_access(
+    services: &RuntimeServices,
+    principal: &Principal,
+    space_id: SpaceId,
+    role: SpaceRole,
+) -> Result<(), AppError> {
+    services
+        .core
+        .plugins
+        .require_plugin_enabled(principal.org_id, Some(space_id), CORE_PLUGIN_KB)
+        .await?;
+    services
+        .core
+        .spaces
+        .require_space_access(principal, space_id, role)
+        .await
+}
 
 /// Query parameters for `GET /api/v1/kb/folders`.
 #[derive(Debug, Deserialize, IntoParams)]
@@ -83,16 +128,7 @@ pub async fn list_folders(
     Query(query): Query<ListFoldersQuery>,
 ) -> ApiResult<Json<Vec<FolderSummary>>> {
     let services = state.require_services()?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, Some(query.space_id), CORE_PLUGIN_KB)
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, query.space_id, SpaceRole::Viewer)
-        .await?;
+    require_kb_space_access(services, &principal, query.space_id, SpaceRole::Viewer).await?;
     let folders = services.kb.list_folders(&principal, query.space_id).await?;
     Ok(Json(folders))
 }
@@ -117,16 +153,7 @@ pub async fn create_folder(
     Json(req): Json<CreateFolderRequest>,
 ) -> ApiResult<(StatusCode, Json<FolderSummary>)> {
     let services = state.require_services()?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, Some(req.space_id), CORE_PLUGIN_KB)
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, req.space_id, SpaceRole::Editor)
-        .await?;
+    require_kb_space_access(services, &principal, req.space_id, SpaceRole::Editor).await?;
     let folder = services.kb.create_folder(&principal, req).await?;
 
     let target_id = folder.id.to_string();
@@ -179,16 +206,7 @@ pub async fn update_folder(
         .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_KB)
         .await?;
     let existing = services.kb.get_folder(&principal, id).await?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, Some(existing.space_id), CORE_PLUGIN_KB)
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, existing.space_id, SpaceRole::Editor)
-        .await?;
+    require_kb_space_access(services, &principal, existing.space_id, SpaceRole::Editor).await?;
     let updated = services.kb.update_folder(&principal, id, req).await?;
     Ok(Json(updated))
 }
@@ -218,16 +236,7 @@ pub async fn delete_folder(
         .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_KB)
         .await?;
     let existing = services.kb.get_folder(&principal, id).await?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, Some(existing.space_id), CORE_PLUGIN_KB)
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, existing.space_id, SpaceRole::Editor)
-        .await?;
+    require_kb_space_access(services, &principal, existing.space_id, SpaceRole::Editor).await?;
     services.kb.delete_folder(&principal, id).await?;
 
     let target_id = id.to_string();
@@ -329,16 +338,7 @@ pub async fn create_document(
     Json(req): Json<CreateDocumentRequest>,
 ) -> ApiResult<(StatusCode, Json<DocumentDetail>)> {
     let services = state.require_services()?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, Some(req.space_id), CORE_PLUGIN_KB)
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, req.space_id, SpaceRole::Editor)
-        .await?;
+    require_kb_space_access(services, &principal, req.space_id, SpaceRole::Editor).await?;
     let doc = services.kb.create_document(&principal, req).await?;
 
     let target_id = doc.id.to_string();
@@ -389,16 +389,7 @@ pub async fn get_document(
         .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_KB)
         .await?;
     let doc = services.kb.get_document(&principal, id).await?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, Some(doc.space_id), CORE_PLUGIN_KB)
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, doc.space_id, SpaceRole::Viewer)
-        .await?;
+    require_kb_space_access(services, &principal, doc.space_id, SpaceRole::Viewer).await?;
     Ok(Json(doc))
 }
 
@@ -430,16 +421,7 @@ pub async fn update_document(
         .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_KB)
         .await?;
     let existing = services.kb.get_document(&principal, id).await?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, Some(existing.space_id), CORE_PLUGIN_KB)
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, existing.space_id, SpaceRole::Editor)
-        .await?;
+    require_kb_space_access(services, &principal, existing.space_id, SpaceRole::Editor).await?;
     let updated = services.kb.update_document(&principal, id, req).await?;
     fire_bot_event_triggers_async(
         Arc::clone(services),
@@ -479,16 +461,7 @@ pub async fn delete_document(
         .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_KB)
         .await?;
     let existing = services.kb.get_document(&principal, id).await?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, Some(existing.space_id), CORE_PLUGIN_KB)
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, existing.space_id, SpaceRole::Editor)
-        .await?;
+    require_kb_space_access(services, &principal, existing.space_id, SpaceRole::Editor).await?;
     services.kb.delete_document(&principal, id).await?;
     services.core.events.publish(SystemEvent::Removed {
         org_id: principal.org_id,
@@ -678,16 +651,7 @@ pub async fn download_document(
         .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_KB)
         .await?;
     let existing = services.kb.get_document(&principal, id).await?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, Some(existing.space_id), CORE_PLUGIN_KB)
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, existing.space_id, SpaceRole::Viewer)
-        .await?;
+    require_kb_space_access(services, &principal, existing.space_id, SpaceRole::Viewer).await?;
 
     let (filename, mime_type, bytes) = services.kb.download_file(&principal, id).await?;
 
@@ -775,4 +739,132 @@ pub async fn search_kb(
         }
     }
     Ok(Json(hits))
+}
+
+/// Lists historical snapshots for a KB page ordered newest first.
+#[utoipa::path(
+    get,
+    path = "/api/v1/spaces/{space_id}/kb/pages/{page_id}/versions",
+    tag = "Knowledge Base",
+    security(("bearer_auth" = [])),
+    params(
+        ("space_id" = SpaceId, Path, description = "Space ID"),
+        ("page_id" = DocumentId, Path, description = "KB page (document) ID"),
+        ListPageVersionsQuery
+    ),
+    responses(
+        (status = 200, description = "Page version snapshots ordered newest first", body = PageVersionListResponse),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Page not found", body = ErrorBody)
+    )
+)]
+pub async fn list_page_versions(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path((space_id, page_id)): Path<(SpaceId, DocumentId)>,
+    Query(query): Query<ListPageVersionsQuery>,
+) -> ApiResult<Json<PageVersionListResponse>> {
+    let services = state.require_services()?;
+    require_kb_space_access(services, &principal, space_id, SpaceRole::Viewer).await?;
+    let limit = query.limit.unwrap_or(DEFAULT_VERSION_LIST_LIMIT);
+    let versions = services
+        .kb
+        .list_page_versions(&principal, space_id, page_id, limit)
+        .await?;
+    Ok(Json(PageVersionListResponse { versions }))
+}
+
+/// Fetches a full KB page version snapshot (`title` + `content_md`).
+#[utoipa::path(
+    get,
+    path = "/api/v1/spaces/{space_id}/kb/pages/{page_id}/versions/{version_id}",
+    tag = "Knowledge Base",
+    security(("bearer_auth" = [])),
+    params(
+        ("space_id" = SpaceId, Path, description = "Space ID"),
+        ("page_id" = DocumentId, Path, description = "KB page (document) ID"),
+        ("version_id" = Uuid, Path, description = "Version snapshot ID")
+    ),
+    responses(
+        (status = 200, description = "Full page version snapshot", body = PageVersionDetail),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Page or version snapshot not found", body = ErrorBody)
+    )
+)]
+pub async fn get_page_version(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path((space_id, page_id, version_id)): Path<(SpaceId, DocumentId, Uuid)>,
+) -> ApiResult<Json<PageVersionDetail>> {
+    let services = state.require_services()?;
+    require_kb_space_access(services, &principal, space_id, SpaceRole::Viewer).await?;
+    let detail = services
+        .kb
+        .get_page_version(&principal, space_id, page_id, version_id)
+        .await?;
+    Ok(Json(detail))
+}
+
+/// Restores a KB page to a historical snapshot (saving current state as a snapshot first so
+/// restore is always reversible) and asynchronously dispatches `page.updated` bot triggers.
+#[utoipa::path(
+    post,
+    path = "/api/v1/spaces/{space_id}/kb/pages/{page_id}/versions/{version_id}/restore",
+    tag = "Knowledge Base",
+    security(("bearer_auth" = [])),
+    params(
+        ("space_id" = SpaceId, Path, description = "Space ID"),
+        ("page_id" = DocumentId, Path, description = "KB page (document) ID"),
+        ("version_id" = Uuid, Path, description = "Version snapshot ID to restore")
+    ),
+    responses(
+        (status = 200, description = "Page restored to historical snapshot", body = DocumentDetail),
+        (status = 400, description = "Restore unsupported for non-markdown documents", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Page or version snapshot not found", body = ErrorBody)
+    )
+)]
+pub async fn restore_page_version(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path((space_id, page_id, version_id)): Path<(SpaceId, DocumentId, Uuid)>,
+) -> ApiResult<Json<DocumentDetail>> {
+    let services = state.require_services()?;
+    require_kb_space_access(services, &principal, space_id, SpaceRole::Editor).await?;
+    let restored = services
+        .kb
+        .restore_page_version(&principal, space_id, page_id, version_id)
+        .await?;
+
+    let target_id = restored.id.to_string();
+    let _ = services
+        .core
+        .audit
+        .record(
+            principal.org_id,
+            Some(space_id),
+            Some(principal.user_id),
+            "kb.page.version.restore",
+            "kb_document",
+            Some(&target_id),
+            json!({
+                "restored_version_id": version_id,
+                "new_document_version": restored.version,
+                "title": restored.title,
+            }),
+            None,
+        )
+        .await;
+
+    fire_bot_event_triggers_async(
+        Arc::clone(services),
+        principal,
+        restored.space_id,
+        "page.updated",
+        format!(
+            "Knowledge Base page restored: {} (v{})",
+            restored.title, restored.version
+        ),
+    );
+    Ok(Json(restored))
 }

@@ -228,6 +228,8 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/workspace/nodes/{id}/duplicate",
             post(routes::workspace::duplicate_workspace_node),
         )
+        .merge(routes::workspace::trash_router())
+        .merge(routes::workspace_flow::router())
         // Core Plugin `core.bots` (Named Bots, RBAC Plugin Matrix, Threads, Team MCP & Triggers)
         .merge(routes::bots::router())
         // LLM gateway & usage
@@ -319,6 +321,7 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::kb::upload_file).layer(DefaultBodyLimit::max(26 * 1024 * 1024)),
         )
         .route("/api/v1/kb/search", get(routes::kb::search_kb))
+        .merge(routes::kb::version_router())
         // Structured multi-dimensional tables
         .route(
             "/api/v1/spaces/{space_id}/tables",

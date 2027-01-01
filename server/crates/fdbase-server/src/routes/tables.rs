@@ -14,6 +14,7 @@ use fdbase_proto::dto::tables::{
 };
 use std::sync::Arc;
 
+use fdbase_mod_tables::{FilterGroup, SortRule};
 use fdbase_proto::{
     AppError, ErrorBody, FieldId, Principal, RecordId, SpaceId, SpaceRole, TableId,
 };
@@ -43,6 +44,12 @@ pub struct QueryRecordsParams {
     pub filter_field: Option<String>,
     /// Optional exact field value to match when `filter_field` is provided.
     pub filter_value: Option<String>,
+    /// Optional JSON-encoded W21 recursive AND/OR `filter_group`.
+    pub filter_group: Option<String>,
+    /// Optional JSON-encoded W21 multi-level `sorts` array (`[{ field, dir }]`).
+    pub sorts: Option<String>,
+    /// Optional saved view ID inside `views_json` to apply its filters/sorts.
+    pub view_id: Option<String>,
     /// Optional sort field (`created_at`, `updated_at`, or a schema field key).
     pub sort_field: Option<String>,
     /// Optional sort direction (`asc` or `desc`, default `desc`).
@@ -593,26 +600,28 @@ pub async fn query_records(
     Query(params): Query<QueryRecordsParams>,
 ) -> ApiResult<Json<QueryRecordsResponse>> {
     let services = state.require_services()?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_TABLES)
-        .await?;
-    let existing = services.tables.get_table_summary(&principal, id).await?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(
-            principal.org_id,
-            Some(existing.space_id),
-            CORE_PLUGIN_TABLES,
-        )
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, existing.space_id, SpaceRole::Viewer)
-        .await?;
+    authorize_table_access(services, &principal, id, SpaceRole::Viewer).await?;
+
+    let filter_group = params
+        .filter_group
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw| {
+            serde_json::from_str::<FilterGroup>(raw)
+                .map_err(|err| AppError::BadRequest(format!("invalid filter_group JSON: {err}")))
+        })
+        .transpose()?;
+    let sorts = params
+        .sorts
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw| {
+            serde_json::from_str::<Vec<SortRule>>(raw)
+                .map_err(|err| AppError::BadRequest(format!("invalid sorts JSON: {err}")))
+        })
+        .transpose()?;
 
     let req = QueryRecordsRequest {
         q: params.q,
@@ -623,7 +632,17 @@ pub async fn query_records(
         limit: params.limit,
         offset: params.offset,
     };
-    let res = services.tables.query_records(&principal, id, req).await?;
+    let res = services
+        .tables
+        .query_records_with_view(
+            &principal,
+            id,
+            req,
+            filter_group,
+            sorts,
+            params.view_id.as_deref(),
+        )
+        .await?;
     Ok(Json(res))
 }
 

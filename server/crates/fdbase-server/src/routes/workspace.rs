@@ -1,5 +1,13 @@
 //! Unified Knowledge Workspace (`core.workspace`) HTTP routes (ADR-0005 Phase 1).
 
+#[path = "workspace_trash.rs"]
+pub mod trash;
+
+pub use trash::{
+    PermanentDeleteWorkspaceNodeResponse, list_trash_workspace_nodes,
+    permanent_delete_workspace_node, restore_workspace_node, trash_router,
+};
+
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
