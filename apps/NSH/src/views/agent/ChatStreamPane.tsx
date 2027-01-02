@@ -574,6 +574,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
     <View class="flex-1 bg-background flex-col min-w-[360px]">
       <ChatStreamHeader
         title={props.store.activeConversation()?.title ?? t("common.newConversation")}
+        spaceKind={(props.store.activeConversation() as { space_kind?: "direct" | "group" | "topic" } | null)?.space_kind}
         streamExit={streamExit()}
         inspectorOpen={props.store.inspectorOpen()}
         staleConfigEpoch={props.store.staleConfigEpoch()}
@@ -581,6 +582,10 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
         findQuery={findQuery()}
         findCurrentIndex={effectiveFindCursor()}
         findTotalMatches={findSnapshot().matches.length}
+        onOpenParticipants={() => {
+          const cid = props.store.activeConversationId();
+          if (cid) void props.store.comm.openParticipants(cid);
+        }}
         onOpenRuntime={() => void props.store.openRuntimeInspector()}
         onOpenDiagnostics={() => props.store.openDiagnosticsInspector()}
         onExportMarkdown={() => void props.store.exportActiveConversationMarkdown()}
@@ -714,6 +719,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
                         }}
                         onQuote={(q) => quotedMessage.set(q)}
                         onQuoteFollowUp={(ref) => props.store.addSelectionReference(ref)}
+                        onOpenThread={(msg) => void props.store.comm.openThread(msg)}
                         onDistillMemory={(msg) =>
                           distillSuggestion.set(
                             suggestMemoryFromMessage({

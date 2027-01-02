@@ -35,6 +35,9 @@ import { createAgentWorkbenchStore } from "./agent/agentState";
 import { AssetPreviewPane } from "./agent/AssetPreviewPane";
 import { BackgroundTaskOutputPane } from "./agent/BackgroundTaskOutputPane";
 import { ChatStreamPane } from "./agent/ChatStreamPane";
+import { CommContactDetailPane } from "./agent/CommContactsPane";
+import { CommThreadDrawer } from "./agent/CommThreadDrawer";
+import { CommParticipantsDialog } from "./agent/CommTopicsPane";
 import { DiffInspectorPane } from "./agent/DiffInspectorPane";
 import { EffectiveRuntimePane } from "./agent/EffectiveRuntimePane";
 import { NeedsYouPanel } from "./agent/NeedsYouPanel";
@@ -431,13 +434,16 @@ export function AgentWorkbenchView(): JSX.Element {
           <ThreadSidebarPane store={store} searchFocusSeq={searchFocusSeq()} />
         </ResizablePanel>
 
-        {/* Center: Unified AI Hub Main Surface (Chat / Needs You / Role Presets / Workflows) */}
+        {/* Center: Unified AI Hub Main Surface (Contacts / Chat + Thread Drawer / Needs You / Roles / Workflows) */}
         <ResizablePanel
           testID="agent-chat-panel"
           minSize={AGENT_MAIN_MIN_WIDTH}
           class="flex-1 min-w-0 flex-col bg-background overflow-hidden"
         >
-          <If when={store.hub.hubSubMode() === "needs_you"}>
+          <If when={store.comm.subTab() === "contacts"}>
+            <CommContactDetailPane comm={store.comm} />
+          </If>
+          <If when={store.comm.subTab() !== "contacts" && store.hub.hubSubMode() === "needs_you"}>
             <NeedsYouPanel
               data={store.hub.needsYou()}
               fallbackApprovals={store.serverApprovals()}
@@ -455,7 +461,7 @@ export function AgentWorkbenchView(): JSX.Element {
               }}
             />
           </If>
-          <If when={store.hub.hubSubMode() === "bots" && isSpacePluginEnabled("core.bots")}>
+          <If when={store.comm.subTab() !== "contacts" && store.hub.hubSubMode() === "bots" && isSpacePluginEnabled("core.bots")}>
             <RolePresetsDrawerPane
               bots={store.bots()}
               onStartChatWithBot={(bot) => void store.hub.startConversationWithBot(bot)}
@@ -465,6 +471,7 @@ export function AgentWorkbenchView(): JSX.Element {
           </If>
           <If
             when={
+              store.comm.subTab() !== "contacts" &&
               store.hub.hubSubMode() === "workflows" && isSpacePluginEnabled("core.workflows")
             }
           >
@@ -472,18 +479,26 @@ export function AgentWorkbenchView(): JSX.Element {
           </If>
           <If
             when={
-              store.hub.hubSubMode() === "chat" ||
-              (store.hub.hubSubMode() === "bots" && !isSpacePluginEnabled("core.bots")) ||
-              (store.hub.hubSubMode() === "workflows" && !isSpacePluginEnabled("core.workflows"))
+              store.comm.subTab() !== "contacts" && (
+                store.hub.hubSubMode() === "chat" ||
+                (store.hub.hubSubMode() === "bots" && !isSpacePluginEnabled("core.bots")) ||
+                (store.hub.hubSubMode() === "workflows" && !isSpacePluginEnabled("core.workflows"))
+              )
             }
           >
-            <ChatStreamPane
-              store={store}
-              onRequestSearchFocus={() => searchFocusSeq.update((n) => n + 1)}
-            />
+            <View class="flex-1 min-h-0 flex-row overflow-hidden">
+              <ChatStreamPane
+                store={store}
+                onRequestSearchFocus={() => searchFocusSeq.update((n) => n + 1)}
+              />
+              <If when={Boolean(store.comm.activeThreadRoot())}>
+                <CommThreadDrawer comm={store.comm} />
+              </If>
+            </View>
           </If>
         </ResizablePanel>
       </ResizablePanelGroup>
+      <CommParticipantsDialog comm={store.comm} />
     </View>
   );
 }

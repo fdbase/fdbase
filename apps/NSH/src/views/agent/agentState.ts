@@ -71,6 +71,7 @@ import {
   writePersistedTranscript,
 } from "./agentEdgeReducer";
 import { createAgentHubOps, type AgentHubOps } from "./agentHubOps";
+import { createCommHubStore, type CommHubStore } from "./commHubStore";
 import { createAgentStreamOps } from "./agentStreamOps";
 import { createAgentThreadOps } from "./agentThreadOps";
 import type {
@@ -166,6 +167,7 @@ export type {
 
 export interface AgentWorkbenchStore extends BaseAgentWorkbenchStore {
   hub: AgentHubOps;
+  comm: CommHubStore;
   attachments: Signal<AgentAttachmentItem[]>;
   workspaceMentions: Signal<MentionCandidate[]>;
   previewAsset: Signal<PreviewAssetItem | null>;
@@ -905,6 +907,10 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     runningConversationIds, selectedModel, selectConversation, createNewThread,
     persistLocalMessages, setActiveDraft,
   });
+  const comm = createCommHubStore({
+    conversations, activeConversationId, pinnedConversationIds,
+    selectConversation, createNewThread, onSwitchToChatMode: () => hub.setHubSubMode("chat"),
+  });
 
   const selectGatewayModelWithHandoff = (model: GatewayModelItem) => {
     threadOps.selectGatewayModel(model);
@@ -960,6 +966,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
 
   return {
     hub,
+    comm,
     conversations, activeConversationId, pinnedConversationIds,
     pinnedThreadIds: pinnedConversationIds, runningConversationIds,
     bots, selectedEngineId, harnesses, gatewayModels, selectedModelId,

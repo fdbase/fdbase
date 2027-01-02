@@ -5,8 +5,8 @@
  * 3. Conditional "后台进行中" worker conversations (click to enter & chat directly)
  * 4. Optional sub-mode links (专职岗位 / 自动化工作流) gated by child plugins
  */
-import { type JSX, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { type JSX, signal, Text, View } from "nsh";
+import { Button, ContextMenu, MenuItem } from "nsh/base";
 import {
   type AgentHubSubMode,
   resolveSingleDotState,
@@ -14,20 +14,24 @@ import {
   singleDotColorClass,
   type WorkerConversationSummary,
 } from "../../lib/agentHubTypes";
-import { resolvedLocale } from "../../lib/i18n";
+import { resolvedLocale, t } from "../../lib/i18n";
 import { isSpacePluginEnabled } from "../../lib/store";
 import { ToneIcon } from "../../ui";
+import { CommAvatar } from "./CommAvatar";
 import { AGENT_MOTION, resolveMotionStyle } from "./motionPresets";
 
 export interface AgentHubSidebarSectionsProps {
   subMode: AgentHubSubMode;
   activeConversationId: string;
   supervisorConversationId: string | null;
+  supervisorPinned?: boolean;
+  supervisorRunning?: boolean;
   supervisorDot: SingleDotState;
   needsYouCount: number;
   needsYouDot: SingleDotState;
   workers: WorkerConversationSummary[];
   onOpenSupervisor: () => void;
+  onUnpinSupervisor?: () => void;
   onOpenNeedsYou: () => void;
   onOpenWorker: (convId: string) => void;
   onSelectSubMode: (mode: AgentHubSubMode) => void;
@@ -45,7 +49,9 @@ function SingleSemanticDot(props: { dot: SingleDotState; testID?: string }): JSX
 }
 
 export function AgentHubSidebarSections(props: AgentHubSidebarSectionsProps): JSX.Element {
+  const supCtxOpen = signal(false);
   const isZh = () => resolvedLocale() === "zh-CN";
+  const showPinnedSupervisor = () => props.supervisorPinned !== false;
   const supervisorSelected = () =>
     props.subMode === "chat" &&
     Boolean(props.supervisorConversationId) &&
@@ -55,25 +61,54 @@ export function AgentHubSidebarSections(props: AgentHubSidebarSectionsProps): JS
 
   return (
     <View testID="agent-hub-sidebar-sections" class="px-2 pb-1.5 gap-1 shrink-0">
-      {/* 1. Pinned Super Agent (总管) */}
-      <Button
-        testID="agent-hub-supervisor-row"
-        selected={supervisorSelected()}
-        accessibilityLabel={isZh() ? "总管（Super Agent）" : "Super Agent"}
-        style={resolveMotionStyle(AGENT_MOTION.hover)}
-        onPress={props.onOpenSupervisor}
-        class={`w-full px-3 py-2 rounded-sm flex-row items-center justify-between gap-2 ${
-          supervisorSelected() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
-        }`}
-      >
-        <View class="flex-row items-center gap-2 min-w-0 flex-1">
-          <ToneIcon name="star" size={13} class="tint-warning shrink-0" />
-          <Text class="text-base truncate text-foreground">
-            {isZh() ? "总管" : "Super Agent"}
-          </Text>
-        </View>
-        <SingleSemanticDot dot={props.supervisorDot} testID="agent-hub-supervisor-dot" />
-      </Button>
+      {/* 1. AI Contact (default pinned out-of-the-box, freely unpinnable via context menu) */}
+      <If when={showPinnedSupervisor()}>
+        <ContextMenu
+          open={supCtxOpen()}
+          closeOnPressOutside={false}
+          offset={4}
+          popupStyle={resolveMotionStyle(AGENT_MOTION.popover)}
+          popupClass="w-[168px] rounded-md bg-panel border border-outline shadow-tone-m p-1"
+          onOpenChange={({ open }) => supCtxOpen.set(open)}
+          onCancel={() => supCtxOpen.set(false)}
+          trigger={
+            <Button
+              testID="agent-hub-supervisor-row"
+              selected={supervisorSelected()}
+              accessibilityLabel={isZh() ? "总管（Super Agent）" : "Super Agent"}
+              style={resolveMotionStyle(AGENT_MOTION.hover)}
+              onPress={props.onOpenSupervisor}
+              class={`w-full px-2.5 py-2 rounded-sm flex-row items-center justify-between gap-2 ${
+                supervisorSelected() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
+              }`}
+            >
+              <View class="flex-row items-center gap-2 min-w-0 flex-1">
+                <CommAvatar
+                  variant="agent"
+                  label={isZh() ? "总管" : "Super Agent"}
+                  size="sm"
+                  breathing={props.supervisorRunning}
+                  testID="agent-hub-supervisor-avatar"
+                />
+                <Text class="text-base truncate text-foreground">
+                  {isZh() ? "总管" : "Super Agent"}
+                </Text>
+              </View>
+              <SingleSemanticDot dot={props.supervisorDot} testID="agent-hub-supervisor-dot" />
+            </Button>
+          }
+        >
+          <MenuItem
+            testID="comm-supervisor-unpin-item"
+            onSelect={() => {
+              supCtxOpen.set(false);
+              props.onUnpinSupervisor?.();
+            }}
+          >
+            <Text class="text-base text-foreground">{t("agent.threads.unpin")}</Text>
+          </MenuItem>
+        </ContextMenu>
+      </If>
 
       {/* 2. Conditional "需要我处理 (Needs You)" — strictly hidden when count === 0 */}
       <If when={props.needsYouCount > 0}>

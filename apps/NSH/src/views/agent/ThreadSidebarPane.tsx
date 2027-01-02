@@ -21,6 +21,7 @@ import {
   View,
 } from "nsh";
 import { Button } from "nsh/base";
+import type { CommConversationItem, CommSubTab } from "../../lib/api/commApi";
 import { resolvedLocale, t } from "../../lib/i18n";
 import {
   ESCAPE_PRIORITY,
@@ -30,20 +31,13 @@ import {
 import { pushToast } from "../../lib/store";
 import type { ConversationItem } from "../../lib/types";
 import {
-  ToneButton,
-  ToneDialog,
-  ToneEmpty,
-  ToneIcon,
-  ToneInput,
-  ToneTooltip,
+  ToneButton, ToneDialog, ToneEmpty, ToneIcon, ToneInput, ToneSegmented, ToneTooltip,
 } from "../../ui";
 import { AgentHubSidebarSections } from "./AgentHubSidebarSections";
 import type { AgentWorkbenchStore } from "./agentState";
-import {
-  formatRelativeThreadTime,
-  groupConversationsByTime,
-  type ThreadTimeBucket,
-} from "./chatWorkspaceRefs";
+import { formatRelativeThreadTime, groupConversationsByTime, type ThreadTimeBucket } from "./chatWorkspaceRefs";
+import { CommContactsSidebar } from "./CommContactsPane";
+import { CommFoldedSection, CommTopicsList } from "./CommTopicsPane";
 import { AGENT_MOTION, animateAgentLayout, G2, resolveMotionStyle } from "./motionPresets";
 import { ThreadRosterRow } from "./ThreadRosterRow";
 import { type ThreadSearchHit, ThreadSearchHitList } from "./ThreadSearchHitList";
@@ -111,9 +105,15 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
     const filter = filterMode();
     const pins = pinnedSet();
     const runs = runningSet();
-    let list = props.store.hub.regularConversations();
+    const supId = props.store.hub.supervisorConversationId();
+    const supPinned = props.store.comm.isSupervisorPinned(supId);
+    const base = props.store.hub.regularConversations() as CommConversationItem[];
+    const supConv = !supPinned && supId
+      ? (props.store.conversations() as CommConversationItem[]).find((c) => c.id === supId)
+      : undefined;
+    let list = (supConv ? [supConv, ...base] : base).filter((c) => !c.muted_folded);
     if (filter === "pinned") {
-      list = list.filter((c) => pins.has(c.id));
+      list = list.filter((c) => pins.has(c.id) || Boolean(c.pinned));
     } else if (filter === "running") {
       list = list.filter((c) => runs.has(c.id));
     }
@@ -121,10 +121,9 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
       list = list.filter((c) => c.title.toLowerCase().includes(q));
     }
     return [...list].sort((a, b) => {
-      const aPin = pins.has(a.id) ? 1 : 0;
-      const bPin = pins.has(b.id) ? 1 : 0;
-      if (aPin !== bPin) return bPin - aPin;
-      return 0;
+      const aPin = pins.has(a.id) || Boolean(a.pinned) ? 1 : 0;
+      const bPin = pins.has(b.id) || Boolean(b.pinned) ? 1 : 0;
+      return bPin - aPin;
     });
   });
 
@@ -267,7 +266,7 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
       {/* 52px single-row roster header */}
       <View class="h-[52px] px-4 flex-row items-center justify-between gap-2 shrink-0">
         <Text class="text-lg font-medium text-foreground truncate">
-          {t("agent.threads.title")}
+          {t("nav.agent")}
         </Text>
         <View class="flex-row items-center gap-1.5 shrink-0">
           <Button
@@ -331,7 +330,26 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
         </View>
       </View>
 
-      {/* Collapsible IME-safe full-text search bar & compact filter pills */}
+      {/* WeChat-style minimal sub-navigation: 消息 | 话题 | 联系人 */}
+      <View class="px-3 pb-2 shrink-0">
+        <ToneSegmented<CommSubTab>
+          size="sm" testID="comm-sub-tabs" accessibilityLabel={t("nav.agent")}
+          value={() => props.store.comm.subTab()} onChange={(tab) => props.store.comm.setSubTab(tab)}
+          items={[
+            { value: "messages", label: t("comm.tab.messages"), testID: "comm-tab-messages" },
+            { value: "topics", label: t("comm.tab.topics"), testID: "comm-tab-topics" },
+            { value: "contacts", label: t("comm.tab.contacts"), testID: "comm-tab-contacts" },
+          ]}
+        />
+      </View>
+      <If when={props.store.comm.subTab() === "topics"}>
+        <CommTopicsList comm={props.store.comm} activeConversationId={props.store.activeConversationId()} onSelectTopic={(conv) => handleRowPress(conv)} />
+      </If>
+      <If when={props.store.comm.subTab() === "contacts"}>
+        <CommContactsSidebar comm={props.store.comm} />
+      </If>
+      <If when={props.store.comm.subTab() === "messages"}>
+        {/* Collapsible IME-safe full-text search bar & compact filter pills */}
       <If when={searchOpen()}>
         <View class="px-3 pb-2 gap-1.5 shrink-0">
           <ToneInput
@@ -399,16 +417,22 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
         </View>
       </If>
 
-      {/* ADR-0008 §5 Unified AI Hub Top Sections: Super Agent, Needs You, Background Workers, Sub-Modes */}
+      {/* ADR-0008 §5 + ADR-0012: AI Contact (pinnable by default, freely unpinnable) & Hub sections */}
       <AgentHubSidebarSections
         subMode={props.store.hub.hubSubMode()}
         activeConversationId={props.store.activeConversationId()}
         supervisorConversationId={props.store.hub.supervisorConversationId()}
+        supervisorPinned={props.store.comm.isSupervisorPinned(props.store.hub.supervisorConversationId())}
+        supervisorRunning={Boolean(props.store.hub.supervisorConversationId() && runningSet().has(props.store.hub.supervisorConversationId()!))}
         supervisorDot={props.store.hub.supervisorDot()}
         needsYouCount={props.store.hub.needsYouCount()}
         needsYouDot={props.store.hub.needsYouDot()}
         workers={props.store.hub.activeWorkers()}
         onOpenSupervisor={() => void props.store.hub.openSupervisor()}
+        onUnpinSupervisor={() => {
+          const supId = props.store.hub.supervisorConversationId();
+          if (supId) void props.store.comm.unpinSupervisor(supId);
+        }}
         onOpenNeedsYou={() => void props.store.hub.openNeedsYou()}
         onOpenWorker={(convId) => void props.store.hub.openWorkerConversation(convId)}
         onSelectSubMode={(mode) => props.store.hub.setHubSubMode(mode)}
@@ -455,7 +479,8 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
                           active={props.store.activeConversationId() === item().id}
                           renaming={renamingId() === item().id}
                           renameDraft={renameDraft()}
-                          pinned={pinnedSet().has(item().id)}
+                          pinned={pinnedSet().has(item().id) || Boolean((item() as CommConversationItem).pinned)}
+                          folded={Boolean((item() as CommConversationItem).muted_folded)}
                           running={runningSet().has(item().id)}
                           batchMode={batchMode()}
                           selected={selectedSet().has(item().id)}
@@ -476,7 +501,8 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
                             renameDraft.set(item().title);
                             renamingId.set(item().id);
                           }}
-                          onTogglePin={() => props.store.togglePinThread(item().id)}
+                          onTogglePin={() => void props.store.comm.togglePinConversation(item().id)}
+                          onToggleFold={() => void props.store.comm.toggleFoldConversation(item().id)}
                           onDelete={() => props.store.deleteThread(item().id)}
                         />
                       )}
@@ -484,6 +510,11 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
                   </View>
                 )}
               </Each>
+              <CommFoldedSection
+                comm={props.store.comm}
+                activeConversationId={props.store.activeConversationId()}
+                onSelectConversation={(conv) => handleRowPress(conv)}
+              />
             </If>
           }
         >
@@ -499,81 +530,34 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
           />
         </If>
       </Scroll>
+      </If>
 
       {/* Multi-Select Batch Action Bar (ZC-33) */}
       <If when={batchMode()}>
-        <View
-          testID="agent-thread-batch-bar"
-          style={G2}
-          class="mx-2 mb-2 px-2.5 py-2 rounded-md bg-panel border border-outline gap-2 shrink-0"
-        >
+        <View testID="agent-thread-batch-bar" style={G2} class="mx-2 mb-2 px-2.5 py-2 rounded-md bg-panel border border-outline gap-2 shrink-0">
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-sm text-foreground tabular-nums">
-              {t("agent.threads.selectedCount", { count: selectedIds().length })}
-            </Text>
+            <Text class="text-sm text-foreground tabular-nums">{t("agent.threads.selectedCount", { count: selectedIds().length })}</Text>
             <View class="flex-row items-center gap-1">
-              <Button
-                testID="agent-thread-select-all-btn"
-                onPress={() =>
-                  selectedIds.set(filteredConversations().map((c) => c.id))
-                }
-                class="px-2 py-1 rounded-sm hover:bg-tint-field"
-              >
+              <Button testID="agent-thread-select-all-btn" onPress={() => selectedIds.set(filteredConversations().map((c) => c.id))} class="px-2 py-1 rounded-sm hover:bg-tint-field">
                 <Text class="text-base text-ink-secondary">{t("agent.threads.selectAll")}</Text>
               </Button>
-              <Button
-                testID="agent-thread-clear-sel-btn"
-                onPress={clearSelection}
-                class="px-2 py-1 rounded-sm hover:bg-tint-field"
-              >
-                <Text class="text-base text-ink-secondary">
-                  {t("agent.threads.clearSelection")}
-                </Text>
+              <Button testID="agent-thread-clear-sel-btn" onPress={clearSelection} class="px-2 py-1 rounded-sm hover:bg-tint-field">
+                <Text class="text-base text-ink-secondary">{t("agent.threads.clearSelection")}</Text>
               </Button>
             </View>
           </View>
           <View class="flex-row items-center justify-end gap-1.5">
-            <ToneButton
-              variant="secondary"
-              size="sm"
-              label={t("agent.code.copy")}
-              disabled={selectedIds().length === 0}
-              onPress={() => void exportSelectedMarkdown()}
-            />
-            <ToneButton
-              variant="danger"
-              size="sm"
-              label={t("agent.threads.batchDelete")}
-              disabled={selectedIds().length === 0}
-              testID="agent-thread-batch-delete-btn"
-              onPress={requestBatchDelete}
-            />
+            <ToneButton variant="secondary" size="sm" label={t("agent.code.copy")} disabled={selectedIds().length === 0} onPress={() => void exportSelectedMarkdown()} />
+            <ToneButton variant="danger" size="sm" label={t("agent.threads.batchDelete")} disabled={selectedIds().length === 0} testID="agent-thread-batch-delete-btn" onPress={requestBatchDelete} />
           </View>
         </View>
       </If>
-
-      <ToneDialog
-        open={confirmBatchDeleteOpen()}
-        role="alertdialog"
-        title={t("agent.threads.batchDeleteTitle")}
-        description={t("agent.threads.batchDeleteDesc", { count: selectedIds().length })}
-        onClose={() => confirmBatchDeleteOpen.set(false)}
-        footer={
-          <>
-            <ToneButton
-              variant="ghost"
-              label={t("common.cancel")}
-              onPress={() => confirmBatchDeleteOpen.set(false)}
-            />
-            <ToneButton
-              variant="danger"
-              label={t("agent.threads.batchDelete")}
-              testID="agent-thread-batch-delete-confirm"
-              onPress={executeBatchDelete}
-            />
-          </>
-        }
-      />
+      <ToneDialog open={confirmBatchDeleteOpen()} role="alertdialog" title={t("agent.threads.batchDeleteTitle")} description={t("agent.threads.batchDeleteDesc", { count: selectedIds().length })} onClose={() => confirmBatchDeleteOpen.set(false)} footer={
+        <>
+          <ToneButton variant="ghost" label={t("common.cancel")} onPress={() => confirmBatchDeleteOpen.set(false)} />
+          <ToneButton variant="danger" label={t("agent.threads.batchDelete")} testID="agent-thread-batch-delete-confirm" onPress={executeBatchDelete} />
+        </>
+      } />
     </View>
   );
 }

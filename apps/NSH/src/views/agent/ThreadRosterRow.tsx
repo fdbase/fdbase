@@ -9,17 +9,19 @@ import {
   resolveSingleDotState,
   singleDotColorClass,
 } from "../../lib/agentHubTypes";
+import type { CommConversationItem } from "../../lib/api/commApi";
 import { t } from "../../lib/i18n";
-import type { ConversationItem } from "../../lib/types";
 import { ToneIcon, ToneInput, ToneTooltip } from "../../ui";
+import { CommAvatar, resolveConversationAvatarVariant } from "./CommAvatar";
 import { AGENT_MOTION, resolveMotionStyle } from "./motionPresets";
 
 export interface ThreadRosterRowProps {
-  item: ConversationItem;
+  item: CommConversationItem;
   active: boolean;
   renaming: boolean;
   renameDraft: string;
   pinned: boolean;
+  folded?: boolean;
   running: boolean;
   batchMode: boolean;
   selected: boolean;
@@ -31,6 +33,7 @@ export interface ThreadRosterRowProps {
   onCommitRename: () => void;
   onStartRename: () => void;
   onTogglePin: () => void;
+  onToggleFold?: () => void;
   onDelete: () => void;
 }
 
@@ -73,6 +76,7 @@ export function ThreadRosterRow(props: ThreadRosterRowProps): JSX.Element {
             }
           >
             <Button
+              testID={`agent-thread-select-${props.item.id}`}
               selected={props.active}
               accessibilityLabel={props.item.title}
               style={resolveMotionStyle(AGENT_MOTION.hover)}
@@ -93,9 +97,13 @@ export function ThreadRosterRow(props: ThreadRosterRowProps): JSX.Element {
                     </If>
                   </View>
                 </If>
-                <If when={props.pinned}>
-                  <ToneIcon name="star" size={11} class="tint-warning shrink-0" />
-                </If>
+                <CommAvatar
+                  variant={resolveConversationAvatarVariant(props.item)}
+                  label={props.item.title}
+                  size="sm"
+                  breathing={props.running}
+                  testID={`comm-row-avatar-${props.item.id}`}
+                />
                 <Text
                   class="text-base truncate flex-1 min-w-0 text-foreground"
                 >
@@ -180,6 +188,7 @@ export function ThreadRosterRow(props: ThreadRosterRowProps): JSX.Element {
       }
     >
       <MenuItem
+        testID={`comm-ctx-pin-${props.item.id}`}
         onSelect={() => {
           props.onContextOpenChange(false);
           props.onTogglePin();
@@ -189,6 +198,19 @@ export function ThreadRosterRow(props: ThreadRosterRowProps): JSX.Element {
           {props.pinned ? t("agent.threads.unpin") : t("agent.threads.pin")}
         </Text>
       </MenuItem>
+      <If when={Boolean(props.onToggleFold)}>
+        <MenuItem
+          testID={`comm-ctx-fold-${props.item.id}`}
+          onSelect={() => {
+            props.onContextOpenChange(false);
+            props.onToggleFold?.();
+          }}
+        >
+          <Text class="text-base text-foreground">
+            {props.folded ? t("comm.folded.unfold") : t("comm.folded.fold")}
+          </Text>
+        </MenuItem>
+      </If>
       <MenuItem
         onSelect={() => {
           props.onContextOpenChange(false);

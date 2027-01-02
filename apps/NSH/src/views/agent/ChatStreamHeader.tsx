@@ -4,14 +4,17 @@
  */
 import { type JSX, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import type { CommSpaceKind } from "../../lib/api/commApi";
 import { t } from "../../lib/i18n";
 import { ToneButton, ToneIcon, ToneTooltip } from "../../ui";
+import { CommAvatar } from "./CommAvatar";
 import { ConversationFindBar } from "./ConversationFindBar";
 import { AGENT_MOTION, G2, resolveMotionStyle } from "./motionPresets";
 import type { StreamingExitState } from "./zcodeChatModel";
 
 export interface ChatStreamHeaderProps {
   title: string;
+  spaceKind?: CommSpaceKind;
   streamExit: StreamingExitState;
   /** @deprecated Global side pane toggle lives exclusively in `WorkbenchShell` (`docs/design/side-pane.md` §1). */
   inspectorOpen?: boolean;
@@ -20,6 +23,7 @@ export interface ChatStreamHeaderProps {
   findQuery: string;
   findCurrentIndex: number;
   findTotalMatches: number;
+  onOpenParticipants?: () => void;
   onOpenRuntime: () => void;
   onOpenDiagnostics: () => void;
   onExportMarkdown: () => void;
@@ -37,6 +41,13 @@ export function ChatStreamHeader(props: ChatStreamHeaderProps): JSX.Element {
     <>
       <View class="h-[52px] px-5 flex-row items-center justify-between gap-3 shrink-0">
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
+          <If when={props.spaceKind === "topic" || props.spaceKind === "group"}>
+            <CommAvatar
+              variant={props.spaceKind === "topic" ? "topic" : "group"}
+              label={props.title}
+              size="sm"
+            />
+          </If>
           <Text testID="agent-chat-title" class="text-lg font-medium text-foreground truncate">
             {props.title}
           </Text>
@@ -52,6 +63,18 @@ export function ChatStreamHeader(props: ChatStreamHeaderProps): JSX.Element {
         </View>
 
         <View class="flex-row items-center gap-1 shrink-0">
+          <If when={Boolean(props.onOpenParticipants)}>
+            <Button
+              testID="comm-header-participants-btn"
+              accessibilityLabel={t("comm.participants.title")}
+              tooltip={<ToneTooltip label={t("comm.participants.title")} placement="bottom" />}
+              style={resolveMotionStyle(AGENT_MOTION.press)}
+              onPress={() => props.onOpenParticipants?.()}
+              class="w-7 h-7 rounded-sm hover:bg-tint-field active:scale-[0.97] items-center justify-center"
+            >
+              <ToneIcon name="users" size={13} class="tint-ink-secondary" />
+            </Button>
+          </If>
           <Button
             testID="agent-open-runtime-btn"
             accessibilityLabel={t("settings.runtime.inspect")}

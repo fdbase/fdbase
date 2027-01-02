@@ -13,6 +13,7 @@ import {
   extractDreamBatchFromApproval,
   splitBookkeepingToolCalls,
 } from "../../components/chat/memoryInlineHelpers";
+import type { CommChatMessage } from "../../lib/api/commApi";
 import { resolvedLocale, t } from "../../lib/i18n";
 import { currentUser, windowActive } from "../../lib/store";
 import type { ApprovalItem, ChatMessage } from "../../lib/types";
@@ -26,6 +27,7 @@ import { formatChatMessageTime } from "./agentConvIsolation";
 import { type CompactionRecord, isCompactionMessage } from "./agentState";
 import type { SelectionReferenceItem } from "./agentTypes";
 import { extractFileLinksFromText } from "./chatFileLinks";
+import { CommChannelGlyph, isInternalOnlyVisibility } from "./CommAvatar";
 import { CompactionDivider } from "./CompactionDivider";
 import { HitlApprovalCard } from "./HitlApprovalCard";
 import { MessageEditCard } from "./MessageEditCard";
@@ -114,6 +116,7 @@ export interface ChatMessageRowProps {
   getSelectedText?: (messageId: string) => string | null | undefined;
   onQuote: (quote: ComposerQuoteRef) => void;
   onQuoteFollowUp?: (ref: SelectionReferenceItem) => void;
+  onOpenThread?: (msg: ChatMessage) => void;
   onDistillMemory: (msg: ChatMessage) => void;
   onOpenFdbUri: (ref: FdbUriRef) => void;
   onStartEdit: (messageId: string) => void;
@@ -195,11 +198,14 @@ export function ChatMessageRow(props: ChatMessageRowProps): JSX.Element {
             when={isUser() && props.editing}
             else={
               <View
+                testID={`agent-msg-bubble-${props.message.id}`}
                 style={G2}
                 class={`gap-2 ${
-                  isUser()
-                    ? "max-w-[85%] rounded-lg px-3.5 py-2.5 bg-chat-user"
-                    : "max-w-full w-full px-1 py-1.5 bg-chat-agent"
+                  isInternalOnlyVisibility((props.message as CommChatMessage).visibility)
+                    ? "max-w-[85%] rounded-lg px-3.5 py-2.5 bg-transparent border border-dashed border-outline"
+                    : isUser()
+                      ? "max-w-[85%] rounded-lg px-3.5 py-2.5 bg-chat-user"
+                      : "max-w-full w-full px-1 py-1.5 bg-chat-agent"
                 }`}
               >
                 <If when={waitingForFirstToken()}>
@@ -373,6 +379,11 @@ export function ChatMessageRow(props: ChatMessageRowProps): JSX.Element {
 
           <If when={!props.editing && !props.message.streaming && Boolean(props.message.content.trim())}>
             <View class={`flex-row flex-wrap items-center gap-1 ${isUser() ? "justify-end" : "justify-start"}`}>
+              <CommChannelGlyph
+                protocol={(props.message as CommChatMessage).protocol}
+                adapterId={(props.message as CommChatMessage).adapter_id}
+                testID={`agent-msg-channel-${props.message.id}`}
+              />
               <MessageActionBar
                 content={props.message.content}
                 timestamp={formatChatMessageTime(props.message.created_at)}
@@ -395,6 +406,19 @@ export function ChatMessageRow(props: ChatMessageRowProps): JSX.Element {
                     : undefined
                 }
               />
+              <If when={Boolean(props.onOpenThread)}>
+                <Button
+                  testID={`agent-msg-${props.message.id}-thread`}
+                  accessibilityLabel={t("comm.thread.open")}
+                  disabled={props.busy}
+                  style={resolveMotionStyle(AGENT_MOTION.press)}
+                  onPress={() => props.onOpenThread?.(props.message)}
+                  class="min-h-7 px-2 py-0.5 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                >
+                  <ToneIcon name="message-square" size={12} class="tint-ink-secondary shrink-0" />
+                  <Text class="text-sm text-ink-secondary">{t("comm.thread.open")}</Text>
+                </Button>
+              </If>
               <If when={isUser() && Boolean(props.onRewind)}>
                 <Button
                   testID={`agent-msg-${props.message.id}-rewind`}

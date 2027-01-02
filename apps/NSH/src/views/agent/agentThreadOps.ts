@@ -5,6 +5,7 @@
  */
 import { type Accessor, batch, type Signal } from "nsh";
 import { apiClient } from "../../lib/api";
+import { listCommConversations, listCommMessages, patchConversationComm } from "../../lib/api/commApi";
 import { t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
 import {
@@ -224,7 +225,7 @@ export function createAgentThreadOps(ctx: AgentThreadOpsContext) {
     }
     const cachedLocal = ctx.localTranscripts.get(id);
     const [serverRes, persistedLocal] = await Promise.all([
-      apiClient.listMessages(id).catch(() => ({ messages: [] as ChatMessage[] })),
+      listCommMessages(id).catch(() => ({ messages: [] as ChatMessage[] })),
       cachedLocal !== undefined ? Promise.resolve(cachedLocal) : readPersistedTranscript(id),
     ]);
     if (cachedLocal === undefined && persistedLocal.length > 0) {
@@ -291,7 +292,7 @@ export function createAgentThreadOps(ctx: AgentThreadOpsContext) {
         savedPinned,
         savedScrolls,
       ] = await Promise.all([
-        apiClient.listConversations(spaceId).catch(() => ({ conversations: [] as ConversationItem[] })),
+        listCommConversations(spaceId).catch(() => ({ conversations: [] as ConversationItem[] })),
         apiClient.listBots(spaceId).catch(() => ({ bots: [] as BotItem[] })),
         nativeBridge.harnessRegistry().catch(() => [] as HarnessAgentInfo[]),
         apiClient.listApprovals(spaceId).catch(() => ({ approvals: [] as ApprovalItem[] })),
@@ -315,9 +316,10 @@ export function createAgentThreadOps(ctx: AgentThreadOpsContext) {
         userTouched: engineTouched,
       });
 
+      const mergedPins = Array.from(new Set([...savedPinned, ...convRes.conversations.filter((c) => Boolean((c as { pinned?: boolean }).pinned)).map((c) => c.id)]));
       batch(() => {
         ctx.conversations.set(convRes.conversations);
-        ctx.pinnedConversationIds.set(savedPinned);
+        ctx.pinnedConversationIds.set(mergedPins);
         ctx.bots.set(botRes.bots);
         ctx.harnesses.set(harnessList);
         ctx.serverApprovals.set(approvalsRes.approvals.filter((a) => a.status === "pending"));
@@ -400,11 +402,14 @@ export function createAgentThreadOps(ctx: AgentThreadOpsContext) {
   };
 
   const togglePinThread = (id: string) => {
+    const nextPinned = !ctx.pinnedConversationIds().includes(id);
     ctx.pinnedConversationIds.update((prev) => {
-      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [id, ...prev];
+      const next = nextPinned ? [id, ...prev.filter((x) => x !== id)] : prev.filter((x) => x !== id);
       writePinnedThreadIds(next);
       return next;
     });
+    ctx.conversations.update((list) => list.map((c) => (c.id === id ? { ...c, pinned: nextPinned } : c)));
+    void patchConversationComm(id, { pinned: nextPinned }).catch(() => undefined);
   };
 
   const deleteThread = (id: string) => {
