@@ -149,3 +149,22 @@ fn tuf_lite_snapshot_and_signed_fdbpkg_verify_extract_and_confine_cleanup()
     let _ = fs::remove_dir_all(&root);
     Ok(())
 }
+
+#[tokio::test]
+async fn download_remote_fdbpkg_blocks_ssrf_loopback_rfc1918_and_imds() {
+    for blocked in [
+        "http://127.0.0.1:8080/evil.fdbpkg",
+        "https://localhost/evil.fdbpkg",
+        "http://169.254.169.254/latest/meta-data",
+        "https://10.0.0.1/internal.fdbpkg",
+        "https://192.168.1.5/lan.fdbpkg",
+    ] {
+        let err = download_remote_fdbpkg(blocked)
+            .await
+            .expect_err("expected SSRF target to be blocked fail-closed");
+        assert!(
+            matches!(err, AppError::Forbidden(_) | AppError::BadRequest(_)),
+            "unexpected error variant for {blocked}: {err:?}"
+        );
+    }
+}

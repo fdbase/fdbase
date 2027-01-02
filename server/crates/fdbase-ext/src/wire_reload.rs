@@ -47,19 +47,33 @@ impl WireHub {
             .manifest
             .as_ref()
             .is_some_and(|prev| prev.permissions != manifest.permissions);
-        if !manifest.tools.is_empty() {
-            for prev_tool in plugin.registered_tools.iter().rev() {
-                let _ = self.tools.unregister(prev_tool);
+        let mut seen_names = std::collections::HashSet::with_capacity(manifest.tools.len());
+        for desc in &manifest.tools {
+            let name = desc.name.trim();
+            if name.is_empty() || !seen_names.insert(name) {
+                return Err(AppError::Conflict(format!(
+                    "invalid or duplicate tool name '{name}' in reload manifest"
+                )));
             }
-            let next_tools = self.register_plugin_tools(
-                &plugin.module_id,
-                manifest.tools.clone(),
-                &plugin.outbound_tx,
-                &plugin.pending,
-            )?;
-            plugin.info.tools = next_tools.clone();
-            plugin.registered_tools = next_tools;
+            if let Some(existing) = self.tools.get(name)
+                && existing.descriptor().module_id != plugin.module_id
+            {
+                return Err(AppError::Conflict(format!(
+                    "tool '{name}' collides with another module"
+                )));
+            }
         }
+        for prev_tool in plugin.registered_tools.iter().rev() {
+            let _ = self.tools.unregister(prev_tool);
+        }
+        let next_tools = self.register_plugin_tools(
+            &plugin.module_id,
+            manifest.tools.clone(),
+            &plugin.outbound_tx,
+            &plugin.pending,
+        )?;
+        plugin.info.tools = next_tools.clone();
+        plugin.registered_tools = next_tools;
         if let Some(v) = version.filter(|s| !s.trim().is_empty()) {
             plugin.info.version = v;
         }

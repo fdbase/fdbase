@@ -16,6 +16,7 @@ use fdbase_ext::{
     verify_and_validate_fdbpkg,
 };
 use fdbase_platform::db::DbPool;
+use fdbase_platform::netsec::{build_safe_http_client, validate_outbound_url_with_dns};
 use fdbase_proto::{AppError, Principal, Role, UserId};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -142,6 +143,7 @@ impl ExtensionInstallerService {
         let limits = FdbpkgLimits::default();
         let prep = if req.package_base64.is_some()
             || (req.registry_index_url.is_some() && req.registry_sig_url.is_some())
+            || (req.registry_snapshot_base64.is_some() && req.registry_snapshot_sig_b64.is_some())
         {
             self.prepare_package_or_registry(&req, &limits).await?
         } else if let Some(manifest) = req.manifest {
@@ -540,11 +542,8 @@ fn build_trust_store(keys: &HashMap<String, String>) -> Result<RegistryTrustStor
 }
 
 async fn download_remote_fdbpkg(url: &str) -> Result<Vec<u8>, AppError> {
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(REMOTE_DOWNLOAD_TIMEOUT_SECS))
-        .build()
-        .map_err(|err| AppError::Internal(format!("build HTTP client: {err}")))?;
+    validate_outbound_url_with_dns(url, false)?;
+    let client = build_safe_http_client(false, Duration::from_secs(REMOTE_DOWNLOAD_TIMEOUT_SECS))?;
     let mut resp = client
         .get(url)
         .send()
@@ -555,6 +554,14 @@ async fn download_remote_fdbpkg(url: &str) -> Result<Vec<u8>, AppError> {
             "remote fdbpkg download returned HTTP {}",
             resp.status()
         )));
+    }
+    if resp
+        .content_length()
+        .is_some_and(|len| len > MAX_REMOTE_FDBPKG_BYTES as u64)
+    {
+        return Err(AppError::BadRequest(
+            "remote fdbpkg exceeds maximum allowed size".into(),
+        ));
     }
     let mut buf = Vec::new();
     while let Some(chunk) = resp

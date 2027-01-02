@@ -100,18 +100,49 @@ async fn wire_hub_handles_dev_reload_and_refreshes_manifest_and_tools()
     assert!(tools.get("reload_demo_v2").is_some());
 
     let hub_clone = Arc::clone(&hub);
+    let resp_tx = out_tx.clone();
     let responder = tokio::spawn(async move {
         if let Some(req) = out_rx.recv().await {
             assert_eq!(req.method.as_deref(), Some("plugin.dev_reload"));
             let resp = WireFrame::ok_result(req.id, json!({ "accepted": true }));
             let mut sid = Some("reload-demo".to_string());
             let _ = hub_clone
-                .handle_incoming_frame(&mut sid, &out_tx, resp)
+                .handle_incoming_frame(&mut sid, &resp_tx, resp)
                 .await;
         }
     });
     let notify_res = hub.notify_dev_reload("reload-demo", None).await?;
     assert_eq!(notify_res["accepted"], json!(true));
     responder.await?;
+
+    // Colliding/duplicate tool in reload manifest must fail BEFORE unregistering existing tools.
+    let mut dup_m = m2.clone();
+    dup_m.tools.push(dup_m.tools[0].clone());
+    let dup_frame = WireFrame::request(
+        "dev-reload-dup",
+        "plugin.dev_reload",
+        json!({ "plugin_id": "reload-demo", "version": "1.1.1", "revision": 3, "manifest": dup_m }),
+    );
+    let dup_ack = hub
+        .handle_incoming_frame(&mut session_id, &out_tx, dup_frame)
+        .await
+        .ok_or("expected dup ack")?;
+    assert!(dup_ack.error.is_some());
+    assert!(tools.get("reload_demo_v2").is_some());
+
+    // Explicit manifest reload with empty tools removes stale tools cleanly.
+    let mut empty_m = m2;
+    empty_m.tools.clear();
+    let empty_frame = WireFrame::request(
+        "dev-reload-empty",
+        "plugin.dev_reload",
+        json!({ "plugin_id": "reload-demo", "version": "1.2.0", "revision": 4, "manifest": empty_m }),
+    );
+    let empty_ack = hub
+        .handle_incoming_frame(&mut session_id, &out_tx, empty_frame)
+        .await
+        .ok_or("expected empty ack")?;
+    assert!(empty_ack.error.is_none());
+    assert!(tools.get("reload_demo_v2").is_none());
     Ok(())
 }
