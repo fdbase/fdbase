@@ -264,31 +264,37 @@ describe("HomeView Composable Bento Flow", () => {
     expect(initialTexts).toContain("需求看板");
     expect(initialTexts).toContain("Bento 方案评审");
 
-    // Resting header stays minimal: only the edit icon button (no toolbar clutter or AI bar)
+    // Resting header stays minimal: only the single dropdown menu icon (zero inline toolbar clutter)
     expect(app.count("id:home-ai-bar")).toBe(0);
-    expect(app.count("id:home-open-command-palette-btn")).toBe(0);
-    expect(app.count("id:home-open-sidepane-btn")).toBe(0);
-    expect(app.count("id:home-create-page-btn")).toBe(0);
-    expect(app.count("id:home-add-widget-btn")).toBe(0);
-    expect(app.count("id:home-edit-layout-btn")).toBe(1);
+    expect(app.count("id:home-actions-menu-btn")).toBe(1);
+    expect(app.count("id:home-actions-popover")).toBe(0);
+    expect(app.count("id:home-done-edit-btn")).toBe(0);
 
-    // Enter Edit mode, resize & remove a card, and open Widget Gallery from edit controls
+    // Open dropdown menu -> enter Edit mode, resize & remove a card
+    await app.press("id:home-actions-menu-btn");
+    await app.waitFor("id:home-actions-popover");
     await app.press("id:home-edit-layout-btn");
     await app.waitFor("id:home-done-edit-btn");
+    // Entering edit mode must NOT push a "+ New page" row when only 1 canvas exists
+    expect(app.count("id:home-canvas-tabs")).toBe(0);
     await app.press("id:widget-edit-size-w-recent-chats-2x1");
     await app.press("id:widget-remove-w-countdown");
 
+    // Open Widget Gallery via the dropdown menu
+    await app.press("id:home-actions-menu-btn");
+    await app.waitFor("id:home-add-widget-btn");
     await app.press("id:home-add-widget-btn");
     await app.waitFor("id:widget-gallery-sheet");
     await app.press("id:gallery-add-builtin.workspace_stats");
     await app.waitFor("text:空间指标");
 
-    // Reset default layout via Edit mode stays on home
+    // Reset default layout via dropdown menu stays on home
+    await app.press("id:home-actions-menu-btn");
     await app.waitFor("id:home-reset-default-btn");
     await app.press("id:home-reset-default-btn");
     await app.waitFor("id:widget-card-w-countdown");
     await app.press("id:home-done-edit-btn");
-    await app.waitFor("id:home-edit-layout-btn");
+    expect(app.count("id:home-done-edit-btn")).toBe(0);
     expect(app.texts().join(" | ")).toContain("route:home|");
   });
 });
@@ -406,8 +412,8 @@ describe("Core Plugin Widgets (ADR-0004)", () => {
     await app.waitFor("id:primitive-split");
     await app.waitFor("id:primitive-calendar");
 
-    // Open Gallery from edit mode -> Plugin tab
-    await app.press("id:home-edit-layout-btn");
+    // Open Gallery directly from dropdown menu -> Plugin tab
+    await app.press("id:home-actions-menu-btn");
     await app.waitFor("id:home-add-widget-btn");
     await app.press("id:home-add-widget-btn");
     await app.waitFor("id:widget-gallery-sheet");
@@ -421,7 +427,9 @@ describe("Core Plugin Widgets (ADR-0004)", () => {
     await app.press("id:gallery-add-core.usage.team_usage");
     await app.waitFor("text:仅空间管理员可查看团队用量与配额统计");
 
-    // Re-open gallery (still in edit mode) and jump to Plugins Center from disabled plugin card
+    // Re-open gallery via dropdown menu and jump to Plugins Center from disabled plugin card
+    await app.press("id:home-actions-menu-btn");
+    await app.waitFor("id:home-add-widget-btn");
     await app.press("id:home-add-widget-btn");
     await app.waitFor("id:widget-gallery-sheet");
     await app.press("text:插件小组件");
@@ -657,6 +665,8 @@ describe("HomeView Polish, Deep Links, Undo & Silent Refresh (T6/T7/T9)", () => 
     expect(app.count("id:widget-loading-w-chart-populated")).toBe(0);
 
     // Removing countdown in edit mode shows Undo toast
+    await app.press("id:home-actions-menu-btn");
+    await app.waitFor("id:home-edit-layout-btn");
     await app.press("id:home-edit-layout-btn");
     await app.waitFor("id:widget-remove-w-countdown");
     await app.press("id:widget-remove-w-countdown");
@@ -697,7 +707,7 @@ describe("Wave 2 Controller & View Integration", () => {
     clearHomeSwrCache();
   });
 
-  test("HomeHeaderBar stays minimal at rest and reveals edit-mode compact layout controls", async () => {
+  test("HomeHeaderBar opens a popover dropdown without inline toolbar expansion", async () => {
     clearHomeSwrCache();
     const app = await open("./HomeTestHarness.tsx", {
       width: 1360,
@@ -709,20 +719,33 @@ describe("Wave 2 Controller & View Integration", () => {
     await app.waitFor("id:home-view");
     await app.waitFor("id:widget-card-w-countdown");
     expect(app.count("id:home-ai-bar")).toBe(0);
-    expect(app.count("id:home-add-widget-btn")).toBe(0);
-    expect(app.count("id:home-edit-layout-btn")).toBe(1);
+    expect(app.count("id:home-actions-menu-btn")).toBe(1);
+    expect(app.count("id:home-actions-popover")).toBe(0);
 
-    // Edit mode exposes Add Widget and Compact layout controls and toggles cleanly
-    await app.press("id:home-edit-layout-btn");
-    await app.waitFor("id:home-done-edit-btn");
-    await app.waitFor("id:home-add-widget-btn");
-    await app.waitFor("id:home-compact-layout-btn");
+    // Clicking the icon opens the popover with all customization actions
+    await app.press("id:home-actions-menu-btn");
+    await app.waitFor("id:home-actions-popover");
+    expect(app.count("id:home-add-widget-btn")).toBe(1);
+    expect(app.count("id:home-edit-layout-btn")).toBe(1);
+    expect(app.count("id:home-compact-layout-btn")).toBe(1);
+    expect(app.count("id:home-new-canvas-btn")).toBe(1);
+    expect(app.count("id:home-reset-default-btn")).toBe(1);
+
+    // Triggering Compact layout works directly from the dropdown and closes popover
     await app.press("id:home-compact-layout-btn");
     await app.waitFor("text:已自动紧致整理桌面布局");
+    expect(app.count("id:home-actions-popover")).toBe(0);
+
+    // Entering edit mode only adds the compact Done button — no inline button strip
+    await app.press("id:home-actions-menu-btn");
+    await app.waitFor("id:home-edit-layout-btn");
+    await app.press("id:home-edit-layout-btn");
+    await app.waitFor("id:home-done-edit-btn");
+    expect(app.count("id:home-actions-popover")).toBe(0);
+    expect(app.count("id:home-canvas-tabs")).toBe(0);
 
     await app.press("id:home-done-edit-btn");
-    await app.waitFor("id:home-edit-layout-btn");
-    expect(app.count("id:home-add-widget-btn")).toBe(0);
+    expect(app.count("id:home-done-edit-btn")).toBe(0);
     clearHomeSwrCache();
   });
 
@@ -950,8 +973,8 @@ describe("Wave 2 Controller & View Integration", () => {
     await app.waitFor("id:home-view");
     await app.waitFor("id:bento-grid");
 
-    // Trigger new canvas dialog via edit mode "+ 新建桌面页" button
-    await app.press("id:home-edit-layout-btn");
+    // Trigger new canvas dialog directly from header dropdown menu
+    await app.press("id:home-actions-menu-btn");
     await app.waitFor("id:home-new-canvas-btn");
     await app.press("id:home-new-canvas-btn");
     await app.waitFor("id:home-create-canvas-dialog");
@@ -969,7 +992,8 @@ describe("Wave 2 Controller & View Integration", () => {
     await app.press("text:主页");
     await app.waitFor("id:widget-card-w-calendar-schedule");
 
-    // Open Gallery (still in edit mode) -> Scene Templates tab and apply Knowledge Cockpit template
+    // Open Gallery via dropdown menu -> Scene Templates tab and apply Knowledge Cockpit template
+    await app.press("id:home-actions-menu-btn");
     await app.waitFor("id:home-add-widget-btn");
     await app.press("id:home-add-widget-btn");
     await app.waitFor("id:widget-gallery-sheet");

@@ -1,9 +1,9 @@
 /**
- * HomeHeaderBar — Space title, soft date/greeting subtitle, single understated edit trigger,
- * edit-mode toolbar, and multi-canvas page tabs with lightweight management popover (Tone UI 90/9/1).
+ * HomeHeaderBar — Space title, soft date/greeting subtitle, single understated dropdown menu
+ * (`Popover`) for all home customization actions, and multi-canvas page tabs (Tone UI 90/9/1).
  *
- * Resting state exposes only a single quiet icon button (`home-edit-layout-btn`);
- * edit mode reveals compact/undo/reset/add-widget/done controls.
+ * Clicking the single top-right icon (`home-actions-menu-btn`) opens a clean popover dropdown
+ * without layout shift; entering layout-edit mode only reveals a compact `Done` button beside it.
  */
 import { type JSX, signal, Text, View } from "nsh";
 import { Button, Input, Popover } from "nsh/base";
@@ -30,6 +30,7 @@ export interface HomeHeaderBarProps {
 }
 
 export function HomeHeaderBar(props: HomeHeaderBarProps): JSX.Element {
+  const actionsOpen = signal<boolean>(false);
   const manageOpen = signal<boolean>(false);
   const renameDraft = signal<string>("");
   const composing = signal<boolean>(false);
@@ -37,6 +38,11 @@ export function HomeHeaderBar(props: HomeHeaderBarProps): JSX.Element {
   const isZh = () => resolvedLocale() === "zh-CN";
   const activeCanvas = () =>
     props.canvases.find((c) => c.id === props.activeCanvasId) ?? props.canvases[0] ?? null;
+
+  const runAction = (fn: () => void) => {
+    actionsOpen.set(false);
+    fn();
+  };
 
   const setManageOpen = (next: boolean) => {
     if (next) {
@@ -68,51 +74,8 @@ export function HomeHeaderBar(props: HomeHeaderBarProps): JSX.Element {
           </Text>
         </View>
 
-        <View class="flex-row items-center gap-2 flex-wrap">
-          <If when={!props.editMode}>
-            <Button
-              testID="home-edit-layout-btn"
-              accessibilityLabel={t("home.editLayout")}
-              tooltip={<ToneTooltip label={t("home.editLayout")} placement="bottom" />}
-              style={MOTION.press}
-              class="w-7 h-7 rounded-[8px] items-center justify-center hover:bg-tint-field active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring"
-              onPress={() => props.onToggleEdit(true)}
-            >
-              <ToneIcon name="sliders-horizontal" size={15} class="tint-ink-secondary" />
-            </Button>
-          </If>
-
+        <View class="flex-row items-center gap-2">
           <If when={props.editMode}>
-            <ToneButton
-              label={isZh() ? "自动整理" : "Compact"}
-              variant="ghost"
-              size="sm"
-              testID="home-compact-layout-btn"
-              onPress={() => props.onCompactLayout()}
-            />
-            <If when={props.canUndo}>
-              <ToneButton
-                label={t("common.undo")}
-                variant="ghost"
-                size="sm"
-                testID="home-undo-layout-btn"
-                onPress={() => props.onUndo()}
-              />
-            </If>
-            <ToneButton
-              label={t("home.resetDefault")}
-              variant="ghost"
-              size="sm"
-              testID="home-reset-default-btn"
-              onPress={() => props.onResetDefault()}
-            />
-            <ToneButton
-              label={t("home.addWidget")}
-              variant="secondary"
-              size="sm"
-              testID="home-add-widget-btn"
-              onPress={() => props.onOpenGallery()}
-            />
             <ToneButton
               label={t("home.doneEditing")}
               variant="primary"
@@ -121,36 +84,143 @@ export function HomeHeaderBar(props: HomeHeaderBarProps): JSX.Element {
               onPress={() => props.onToggleEdit(false)}
             />
           </If>
+
+          <Popover
+            open={actionsOpen()}
+            onOpenChange={(e) => actionsOpen.set(e.open)}
+            placement="bottom"
+            align="end"
+            offset={6}
+            popupStyle={MOTION.popover}
+            popupStartingClass="opacity-0 scale-[0.97] -translate-y-1"
+            trigger={
+              <Button
+                testID="home-actions-menu-btn"
+                accessibilityLabel={isZh() ? "自定义主页" : "Customize home"}
+                tooltip={
+                  actionsOpen() ? undefined : (
+                    <ToneTooltip
+                      label={isZh() ? "自定义主页" : "Customize home"}
+                      placement="bottom"
+                    />
+                  )
+                }
+                style={MOTION.press}
+                class={`w-7 h-7 rounded-[8px] items-center justify-center hover:bg-tint-field active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring ${
+                  actionsOpen() ? "bg-tint-field" : ""
+                }`}
+              >
+                <ToneIcon
+                  name="sliders-horizontal"
+                  size={15}
+                  class={actionsOpen() ? "tint-foreground" : "tint-ink-secondary"}
+                />
+              </Button>
+            }
+          >
+            <View
+              testID="home-actions-popover"
+              style={G2}
+              class="w-[192px] rounded-[14px] bg-popover border border-outline p-1.5 gap-0.5 shadow-tone-m"
+            >
+              <Button
+                testID="home-add-widget-btn"
+                style={MOTION.press}
+                class="flex-row items-center gap-2.5 px-2.5 py-1.5 rounded-[8px] hover:bg-tint-field active:bg-tint-strong"
+                onPress={() => runAction(() => props.onOpenGallery())}
+              >
+                <ToneIcon name="plus" size={14} class="tint-ink-secondary" />
+                <Text class="text-sm text-foreground">{t("home.addWidget")}</Text>
+              </Button>
+
+              <Button
+                testID="home-edit-layout-btn"
+                style={MOTION.press}
+                class="flex-row items-center gap-2.5 px-2.5 py-1.5 rounded-[8px] hover:bg-tint-field active:bg-tint-strong"
+                onPress={() => runAction(() => props.onToggleEdit(!props.editMode))}
+              >
+                <ToneIcon
+                  name={props.editMode ? "check" : "sliders-horizontal"}
+                  size={14}
+                  class="tint-ink-secondary"
+                />
+                <Text class="text-sm text-foreground">
+                  {props.editMode ? t("home.doneEditing") : t("home.editLayout")}
+                </Text>
+              </Button>
+
+              <Button
+                testID="home-compact-layout-btn"
+                style={MOTION.press}
+                class="flex-row items-center gap-2.5 px-2.5 py-1.5 rounded-[8px] hover:bg-tint-field active:bg-tint-strong"
+                onPress={() => runAction(() => props.onCompactLayout())}
+              >
+                <ToneIcon name="minimize-2" size={14} class="tint-ink-secondary" />
+                <Text class="text-sm text-foreground">
+                  {isZh() ? "自动整理" : "Compact layout"}
+                </Text>
+              </Button>
+
+              <Button
+                testID="home-new-canvas-btn"
+                style={MOTION.press}
+                class="flex-row items-center gap-2.5 px-2.5 py-1.5 rounded-[8px] hover:bg-tint-field active:bg-tint-strong"
+                onPress={() => runAction(() => props.onOpenCreateCanvas())}
+              >
+                <ToneIcon name="layout-dashboard" size={14} class="tint-ink-secondary" />
+                <Text class="text-sm text-foreground">
+                  {isZh() ? "新建桌面页" : "New home page"}
+                </Text>
+              </Button>
+
+              <View class="h-[1px] bg-border/60 my-1" />
+
+              <If when={props.canUndo}>
+                <Button
+                  testID="home-undo-layout-btn"
+                  style={MOTION.press}
+                  class="flex-row items-center gap-2.5 px-2.5 py-1.5 rounded-[8px] hover:bg-tint-field active:bg-tint-strong"
+                  onPress={() => runAction(() => props.onUndo())}
+                >
+                  <ToneIcon name="undo-2" size={14} class="tint-ink-secondary" />
+                  <Text class="text-sm text-foreground">{t("common.undo")}</Text>
+                </Button>
+              </If>
+
+              <Button
+                testID="home-reset-default-btn"
+                style={MOTION.press}
+                class="flex-row items-center gap-2.5 px-2.5 py-1.5 rounded-[8px] hover:bg-tint-field active:bg-tint-strong"
+                onPress={() => runAction(() => props.onResetDefault())}
+              >
+                <ToneIcon name="rotate-ccw" size={14} class="tint-ink-secondary" />
+                <Text class="text-sm text-foreground">{t("home.resetDefault")}</Text>
+              </Button>
+            </View>
+          </Popover>
         </View>
       </View>
 
-      {/* Multi-Canvas Page Tabs + Restrained `+` New Page & Manage Popover */}
-      <If when={props.canvases.length > 1 || props.editMode}>
+      {/* Multi-Canvas Page Tabs (only shown when >1 home page exists; zero edit-mode shift) */}
+      <If when={props.canvases.length > 1}>
         <View class="flex-row items-center gap-2 flex-wrap" testID="home-canvas-tabs">
-          <If when={props.canvases.length > 1}>
-            <ToneSegmented
-              value={() => props.activeCanvasId}
-              items={props.canvases.map((c) => ({ value: c.id, label: c.title }))}
-              onChange={(id) => props.onSwitchCanvas(id)}
-            />
-          </If>
+          <ToneSegmented
+            value={() => props.activeCanvasId}
+            items={props.canvases.map((c) => ({ value: c.id, label: c.title }))}
+            onChange={(id) => props.onSwitchCanvas(id)}
+          />
 
           <Button
-            testID="home-new-canvas-btn"
+            testID="home-tabs-new-canvas-btn"
             accessibilityLabel={isZh() ? "新建桌面页" : "New home page"}
             style={{ ...G2, ...MOTION.press }}
-            class="h-8 px-2.5 rounded-[9px] bg-tint-group hover:bg-tint-field active:bg-tint-strong flex-row items-center gap-1"
+            class="w-7 h-7 rounded-[9px] bg-tint-group hover:bg-tint-field active:bg-tint-strong items-center justify-center"
             onPress={() => props.onOpenCreateCanvas()}
           >
             <ToneIcon name="plus" size={13} class="tint-ink-secondary" />
-            <If when={props.canvases.length <= 1}>
-              <Text class="text-sm text-ink-secondary">
-                {isZh() ? "新建桌面页" : "New page"}
-              </Text>
-            </If>
           </Button>
 
-          <If when={props.canvases.length > 1 && Boolean(activeCanvas())}>
+          <If when={Boolean(activeCanvas())}>
             <Popover
               open={manageOpen()}
               onOpenChange={(e) => setManageOpen(e.open)}
