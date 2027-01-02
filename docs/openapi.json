@@ -4306,6 +4306,19 @@
               ],
               "format": "date-time"
             }
+          },
+          {
+            "name": "viewer_identity_id",
+            "in": "query",
+            "description": "Optional viewer contact identity ID (external identities never see `internal_only` rows).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
           }
         ],
         "responses": {
@@ -4334,6 +4347,70 @@
           },
           "404": {
             "description": "Conversation not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Communication"
+        ],
+        "operationId": "post_native_message",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Conversation ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConversationId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostCommMessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommMessageResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
             "content": {
               "application/json": {
                 "schema": {
@@ -4667,6 +4744,214 @@
         ]
       }
     },
+    "/api/v1/conversations/{id}/participants": {
+      "get": {
+        "tags": [
+          "Communication"
+        ],
+        "operationId": "list_participants",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Conversation ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConversationId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ConversationParticipantView"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Communication"
+        ],
+        "operationId": "add_participant",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Conversation ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConversationId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddParticipantRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationParticipantView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/conversations/{id}/participants/read": {
+      "post": {
+        "tags": [
+          "Communication"
+        ],
+        "operationId": "mark_conversation_read",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Conversation ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConversationId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarkConversationReadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationParticipantView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/conversations/{id}/participants/{identity_id}": {
+      "delete": {
+        "tags": [
+          "Communication"
+        ],
+        "operationId": "remove_participant",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Conversation ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConversationId"
+            }
+          },
+          {
+            "name": "identity_id",
+            "in": "path",
+            "description": "Identity ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/conversations/{id}/plan": {
       "get": {
         "tags": [
@@ -4907,6 +5192,158 @@
           },
           "404": {
             "description": "Conversation not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/conversations/{id}/threads/{root_message_id}": {
+      "get": {
+        "tags": [
+          "Communication"
+        ],
+        "operationId": "get_thread",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Conversation ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConversationId"
+            }
+          },
+          {
+            "name": "root_message_id",
+            "in": "path",
+            "description": "Root Message ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/MessageId"
+            }
+          },
+          {
+            "name": "viewer_identity_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadViewResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Communication"
+        ],
+        "operationId": "post_thread_message",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Conversation ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConversationId"
+            }
+          },
+          {
+            "name": "root_message_id",
+            "in": "path",
+            "description": "Root Message ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/MessageId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostCommMessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommMessageResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
             "content": {
               "application/json": {
                 "schema": {
@@ -13277,6 +13714,392 @@
         ]
       }
     },
+    "/api/v1/spaces/{space_id}/comm/identities": {
+      "get": {
+        "tags": [
+          "Communication"
+        ],
+        "operationId": "list_comm_identities",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/CommIdentityKind"
+                }
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CommIdentityView"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Communication"
+        ],
+        "operationId": "create_comm_identity",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCommIdentityRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommIdentityView"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/comm/identities/{identity_id}": {
+      "patch": {
+        "tags": [
+          "Communication"
+        ],
+        "operationId": "update_comm_identity",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "identity_id",
+            "in": "path",
+            "description": "Identity ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCommIdentityRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommIdentityView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/comm/identities/{identity_id}/bindings": {
+      "post": {
+        "tags": [
+          "Communication"
+        ],
+        "operationId": "add_channel_binding",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "identity_id",
+            "in": "path",
+            "description": "Identity ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertChannelBindingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommChannelBindingView"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/comm/identities/{identity_id}/bindings/{binding_id}": {
+      "delete": {
+        "tags": [
+          "Communication"
+        ],
+        "operationId": "delete_channel_binding",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "identity_id",
+            "in": "path",
+            "description": "Identity ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "binding_id",
+            "in": "path",
+            "description": "Binding ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/comm/identities/{identity_id}/merge": {
+      "post": {
+        "tags": [
+          "Communication"
+        ],
+        "operationId": "merge_comm_identities",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "identity_id",
+            "in": "path",
+            "description": "Target Identity ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MergeCommIdentitiesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommIdentityView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/spaces/{space_id}/kb/pages/{page_id}/versions": {
       "get": {
         "tags": [
@@ -19302,6 +20125,28 @@
           }
         }
       },
+      "AddParticipantRequest": {
+        "type": "object",
+        "required": [
+          "identity_id"
+        ],
+        "properties": {
+          "identity_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "member_role": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ParticipantRole"
+              }
+            ]
+          }
+        }
+      },
       "AdvertisedRouteView": {
         "type": "object",
         "required": [
@@ -22355,6 +23200,180 @@
           }
         }
       },
+      "CommChannelBindingView": {
+        "type": "object",
+        "required": [
+          "id",
+          "org_id",
+          "space_id",
+          "identity_id",
+          "protocol",
+          "adapter_id",
+          "external_handle",
+          "display_label",
+          "is_primary",
+          "metadata_json",
+          "created_at"
+        ],
+        "properties": {
+          "adapter_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "display_label": {
+            "type": "string"
+          },
+          "external_handle": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "identity_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_primary": {
+            "type": "boolean"
+          },
+          "metadata_json": {},
+          "org_id": {
+            "$ref": "#/components/schemas/OrgId"
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/CommProtocol"
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          }
+        }
+      },
+      "CommIdentityKind": {
+        "type": "string",
+        "enum": [
+          "internal",
+          "external",
+          "agent"
+        ]
+      },
+      "CommIdentityView": {
+        "type": "object",
+        "required": [
+          "id",
+          "org_id",
+          "space_id",
+          "kind",
+          "display_name",
+          "bio",
+          "ai_profile_json",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "ai_profile_json": {},
+          "avatar_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bio": {
+            "type": "string"
+          },
+          "bot_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "channel_bindings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommChannelBindingView"
+            }
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CommIdentityKind"
+          },
+          "org_id": {
+            "$ref": "#/components/schemas/OrgId"
+          },
+          "plugin_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "user_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UserId"
+              }
+            ]
+          }
+        }
+      },
+      "CommMessageResponse": {
+        "type": "object",
+        "required": [
+          "message",
+          "effective_ceiling",
+          "allow_always_stripped"
+        ],
+        "properties": {
+          "allow_always_stripped": {
+            "type": "boolean"
+          },
+          "effective_ceiling": {
+            "$ref": "#/components/schemas/TrustCeiling"
+          },
+          "message": {
+            "$ref": "#/components/schemas/MessageView"
+          }
+        }
+      },
+      "CommProtocol": {
+        "type": "string",
+        "enum": [
+          "native",
+          "email",
+          "plugin_channel"
+        ]
+      },
+      "CommSpaceKind": {
+        "type": "string",
+        "enum": [
+          "direct",
+          "group",
+          "topic"
+        ]
+      },
       "CompactionRecordDto": {
         "type": "object",
         "description": "Structured long-context compaction divider & summary review payload.",
@@ -22651,6 +23670,83 @@
           "automation"
         ]
       },
+      "ConversationParticipantView": {
+        "type": "object",
+        "required": [
+          "conversation_id",
+          "identity_id",
+          "org_id",
+          "space_id",
+          "member_role",
+          "joined_at",
+          "display_name",
+          "identity_kind"
+        ],
+        "properties": {
+          "avatar_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bot_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "conversation_id": {
+            "$ref": "#/components/schemas/ConversationId"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "identity_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "identity_kind": {
+            "$ref": "#/components/schemas/CommIdentityKind"
+          },
+          "joined_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_read_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "member_role": {
+            "$ref": "#/components/schemas/ParticipantRole"
+          },
+          "org_id": {
+            "$ref": "#/components/schemas/OrgId"
+          },
+          "plugin_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "user_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UserId"
+              }
+            ]
+          }
+        }
+      },
       "ConversationPlanResponse": {
         "type": "object",
         "description": "Response returned by `GET /api/v1/conversations/{id}/plan`.",
@@ -22755,6 +23851,9 @@
               "null"
             ]
           },
+          "muted_folded": {
+            "type": "boolean"
+          },
           "org_id": {
             "$ref": "#/components/schemas/OrgId"
           },
@@ -22778,6 +23877,9 @@
               "null"
             ]
           },
+          "pinned": {
+            "type": "boolean"
+          },
           "provider_id": {
             "oneOf": [
               {
@@ -22791,8 +23893,17 @@
           "space_id": {
             "$ref": "#/components/schemas/SpaceId"
           },
+          "space_kind": {
+            "$ref": "#/components/schemas/CommSpaceKind"
+          },
           "title": {
             "type": "string"
+          },
+          "topic_slug": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "updated_at": {
             "type": "string",
@@ -23211,6 +24322,71 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "CreateCommIdentityRequest": {
+        "type": "object",
+        "properties": {
+          "ai_profile_json": {},
+          "avatar_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "bio": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "bot_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "default": null
+          },
+          "channel_bindings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UpsertChannelBindingRequest"
+            },
+            "default": []
+          },
+          "display_name": {
+            "type": "string",
+            "default": ""
+          },
+          "kind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CommIdentityKind"
+              }
+            ],
+            "default": "external"
+          },
+          "plugin_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "user_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UserId"
+              }
+            ],
+            "default": null
           }
         }
       },
@@ -26655,6 +27831,27 @@
           }
         }
       },
+      "MarkConversationReadRequest": {
+        "type": "object",
+        "properties": {
+          "identity_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "default": null
+          },
+          "read_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "default": null
+          }
+        }
+      },
       "McpDiscoveredTool": {
         "type": "object",
         "description": "Tool descriptor discovered from a connected MCP server.",
@@ -28539,6 +29736,18 @@
           }
         }
       },
+      "MergeCommIdentitiesRequest": {
+        "type": "object",
+        "required": [
+          "source_identity_id"
+        ],
+        "properties": {
+          "source_identity_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "MessageId": {
         "type": "string",
         "format": "uuid",
@@ -28580,6 +29789,9 @@
           "created_at"
         ],
         "properties": {
+          "adapter_id": {
+            "type": "string"
+          },
           "approval_id": {
             "oneOf": [
               {
@@ -28613,12 +29825,21 @@
             "type": "string",
             "format": "date-time"
           },
+          "external_message_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "$ref": "#/components/schemas/MessageId"
           },
           "metadata_json": {},
           "org_id": {
             "$ref": "#/components/schemas/OrgId"
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/CommProtocol"
           },
           "reply_to_id": {
             "oneOf": [
@@ -28633,13 +29854,40 @@
           "role": {
             "$ref": "#/components/schemas/MessageRole"
           },
+          "sender_identity_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "space_id": {
             "$ref": "#/components/schemas/SpaceId"
           },
           "status": {
             "$ref": "#/components/schemas/MessageStatus"
+          },
+          "thread_root_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MessageId"
+              }
+            ]
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/MessageVisibility"
           }
         }
+      },
+      "MessageVisibility": {
+        "type": "string",
+        "enum": [
+          "public",
+          "internal_only"
+        ]
       },
       "MinClientVersion": {
         "type": "object",
@@ -29478,6 +30726,15 @@
           }
         }
       },
+      "ParticipantRole": {
+        "type": "string",
+        "enum": [
+          "owner",
+          "admin",
+          "member",
+          "agent"
+        ]
+      },
       "PermanentDeleteWorkspaceNodeResponse": {
         "type": "object",
         "description": "Response returned after permanently purging an archived workspace node from Trash.",
@@ -29886,6 +31143,71 @@
           },
           "user_message": {
             "$ref": "#/components/schemas/BotThreadMessageDto"
+          }
+        }
+      },
+      "PostCommMessageRequest": {
+        "type": "object",
+        "properties": {
+          "adapter_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "content": {
+            "type": "string",
+            "default": ""
+          },
+          "external_message_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "metadata_json": {},
+          "protocol": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CommProtocol"
+              }
+            ],
+            "default": null
+          },
+          "reply_to_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MessageId"
+              }
+            ],
+            "default": null
+          },
+          "sender_identity_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "default": null
+          },
+          "visibility": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MessageVisibility"
+              }
+            ],
+            "default": null
           }
         }
       },
@@ -33590,6 +34912,37 @@
           }
         }
       },
+      "ThreadViewResponse": {
+        "type": "object",
+        "required": [
+          "conversation_id",
+          "root_message",
+          "replies",
+          "reply_count",
+          "effective_ceiling"
+        ],
+        "properties": {
+          "conversation_id": {
+            "$ref": "#/components/schemas/ConversationId"
+          },
+          "effective_ceiling": {
+            "$ref": "#/components/schemas/TrustCeiling"
+          },
+          "replies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MessageView"
+            }
+          },
+          "reply_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "root_message": {
+            "$ref": "#/components/schemas/MessageView"
+          }
+        }
+      },
       "TokenUsage": {
         "type": "object",
         "description": "Token consumption metrics for a completed generation turn.",
@@ -34471,6 +35824,48 @@
           }
         }
       },
+      "UpdateCommIdentityRequest": {
+        "type": "object",
+        "properties": {
+          "ai_profile_json": {},
+          "avatar_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "bio": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "bot_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "default": null
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "plugin_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        }
+      },
       "UpdateConnectDriverRequest": {
         "type": "object",
         "properties": {
@@ -34493,11 +35888,23 @@
       },
       "UpdateConversationRequest": {
         "type": "object",
-        "description": "Request payload to update conversation metadata or model overrides.",
+        "description": "Request payload to update conversation metadata, pinning/folding, topic slug, or model overrides.",
         "properties": {
           "model_override": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "muted_folded": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "pinned": {
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -34511,7 +35918,23 @@
               }
             ]
           },
+          "space_kind": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CommSpaceKind"
+              }
+            ]
+          },
           "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "topic_slug": {
             "type": [
               "string",
               "null"
@@ -35652,6 +37075,45 @@
             "type": "string",
             "format": "binary",
             "description": "Audio or transcript file payload (max 250 MiB)."
+          }
+        }
+      },
+      "UpsertChannelBindingRequest": {
+        "type": "object",
+        "properties": {
+          "adapter_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "display_label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "external_handle": {
+            "type": "string",
+            "default": ""
+          },
+          "is_primary": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "metadata_json": {},
+          "protocol": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CommProtocol"
+              }
+            ],
+            "default": "native"
           }
         }
       },

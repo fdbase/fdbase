@@ -15,6 +15,7 @@ pub mod canvases;
 pub mod chat;
 pub mod chat_p02;
 pub mod chat_plan;
+pub mod comm;
 pub mod compat;
 pub mod connect;
 pub mod events;

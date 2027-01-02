@@ -37,6 +37,13 @@ use fdbase_proto::dto::canvases::{
 use fdbase_proto::dto::chat::{
     AgentDotPriority, ConversationKind, ExecutorTargetDto, WorkerConversationStatus,
 };
+use fdbase_proto::dto::comm::{
+    AddParticipantRequest, CommChannelBindingView, CommIdentityKind, CommIdentityView,
+    CommMessageResponse, CommProtocol, CommSpaceKind, ConversationParticipantView,
+    CreateCommIdentityRequest, MarkConversationReadRequest, MergeCommIdentitiesRequest,
+    MessageVisibility, ParticipantRole, PostCommMessageRequest, ThreadViewResponse,
+    UpdateCommIdentityRequest, UpsertChannelBindingRequest,
+};
 use fdbase_proto::dto::compat::{
     ClientCapabilitiesResponse, ComputeNodeHeartbeatRequest, ComputeNodeHeartbeatResponse,
     MinClientVersion, PairCodeCreateResponse, PairCodeRedeemRequest, PairCodeRedeemResponse,
@@ -394,7 +401,24 @@ use crate::routes::updater::{
     SkillSummary,
     CreateSkillRequest,
     UpdateSkillRequest,
-    // Chat extensions (Wave 2 + Slice 4 Plan & Work Capsule)
+    // Chat extensions (Wave 2 + Slice 4 Plan & Work Capsule + ADR-0012 Comm Hub)
+    CommIdentityKind,
+    CommProtocol,
+    CommSpaceKind,
+    ParticipantRole,
+    MessageVisibility,
+    CommChannelBindingView,
+    CommIdentityView,
+    UpsertChannelBindingRequest,
+    CreateCommIdentityRequest,
+    UpdateCommIdentityRequest,
+    MergeCommIdentitiesRequest,
+    ConversationParticipantView,
+    AddParticipantRequest,
+    MarkConversationReadRequest,
+    PostCommMessageRequest,
+    ThreadViewResponse,
+    CommMessageResponse,
     ChatAttachmentKindDto,
     ChatAttachmentInput,
     StreamMessageRequest,

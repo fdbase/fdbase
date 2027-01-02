@@ -5,11 +5,16 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::approvals::ApprovalSummary;
+use super::comm::{CommProtocol, CommSpaceKind, MessageVisibility};
 use super::ext::ToolExecutionOutput;
 use crate::{
     ApprovalId, ConversationId, DocumentId, MessageId, MessageRole, MessageStatus, OrgId,
     ProviderId, SpaceId, UserId,
 };
+
+fn default_native_adapter_id() -> String {
+    "native".to_string()
+}
 
 /// Structural role of a conversation inside the unified `core.agent` hub (ADR-0008).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize, ToSchema)]
@@ -173,6 +178,14 @@ pub struct ConversationSummary {
     pub active_executor: Option<Box<ExecutorTargetDto>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention_dot: Option<AgentDotPriority>,
+    #[serde(default)]
+    pub space_kind: CommSpaceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic_slug: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub muted_folded: bool,
 }
 
 /// Request payload to create a new conversation in a space.
@@ -186,12 +199,23 @@ pub struct CreateConversationRequest {
     pub model_override: Option<String>,
 }
 
-/// Request payload to update conversation metadata or model overrides.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+/// Request payload to update conversation metadata, pinning/folding, topic slug, or model overrides.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct UpdateConversationRequest {
+    #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
     pub provider_id: Option<ProviderId>,
+    #[serde(default)]
     pub model_override: Option<String>,
+    #[serde(default)]
+    pub space_kind: Option<CommSpaceKind>,
+    #[serde(default)]
+    pub topic_slug: Option<String>,
+    #[serde(default)]
+    pub pinned: Option<bool>,
+    #[serde(default)]
+    pub muted_folded: Option<bool>,
 }
 
 /// Persisted chat message view.
@@ -210,6 +234,18 @@ pub struct MessageView {
     pub status: MessageStatus,
     pub metadata_json: serde_json::Value,
     pub created_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_identity_id: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_root_id: Option<MessageId>,
+    #[serde(default)]
+    pub protocol: CommProtocol,
+    #[serde(default = "default_native_adapter_id")]
+    pub adapter_id: String,
+    #[serde(default)]
+    pub visibility: MessageVisibility,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_message_id: Option<String>,
 }
 
 /// Request payload to send a user message and stream the assistant response.

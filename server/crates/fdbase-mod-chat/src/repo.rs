@@ -79,7 +79,11 @@ impl ChatRepo {
                 c.updated_at,
                 c.conversation_kind,
                 c.parent_conversation_id,
-                c.metadata_json
+                c.metadata_json,
+                c.space_kind,
+                c.topic_slug,
+                c.pinned,
+                c.muted_folded
             FROM conversations c
             LEFT JOIN LATERAL (
                 SELECT
@@ -114,7 +118,7 @@ impl ChatRepo {
                   OR c.last_message_preview ILIKE $3 ESCAPE '\'
                   OR c.agent_name ILIKE $3 ESCAPE '\'
               )
-            ORDER BY COALESCE(c.last_message_at, c.created_at) DESC, c.created_at DESC
+            ORDER BY c.pinned DESC, c.muted_folded ASC, COALESCE(c.last_message_at, c.created_at) DESC, c.created_at DESC
             LIMIT 500
             ",
         )
@@ -155,7 +159,11 @@ impl ChatRepo {
                 c.updated_at,
                 c.conversation_kind,
                 c.parent_conversation_id,
-                c.metadata_json
+                c.metadata_json,
+                c.space_kind,
+                c.topic_slug,
+                c.pinned,
+                c.muted_folded
             FROM conversations c
             LEFT JOIN LATERAL (
                 SELECT
@@ -234,7 +242,11 @@ impl ChatRepo {
                 updated_at,
                 conversation_kind,
                 parent_conversation_id,
-                metadata_json
+                metadata_json,
+                space_kind,
+                topic_slug,
+                pinned,
+                muted_folded
             ",
         )
         .bind(org_id.as_uuid())
@@ -253,6 +265,8 @@ impl ChatRepo {
     }
 
     /// Updates mutable fields of a conversation scoped to `org_id`.
+    #[allow(clippy::too_many_arguments)]
+    // reason: updates all mutable conversation metadata columns atomically
     pub(crate) async fn update_conversation(
         &self,
         org_id: OrgId,
@@ -260,6 +274,10 @@ impl ChatRepo {
         title: &str,
         provider_id: Option<ProviderId>,
         model_override: Option<&str>,
+        space_kind: fdbase_proto::dto::comm::CommSpaceKind,
+        topic_slug: Option<&str>,
+        pinned: bool,
+        muted_folded: bool,
     ) -> Result<(), AppError> {
         let result = sqlx::query(
             r"
@@ -267,18 +285,28 @@ impl ChatRepo {
             SET title = $1,
                 provider_id = $2,
                 model_override = $3,
+                space_kind = $4,
+                topic_slug = $5,
+                pinned = $6,
+                muted_folded = $7,
                 updated_at = now()
-            WHERE id = $4 AND org_id = $5
+            WHERE id = $8 AND org_id = $9
             ",
         )
         .bind(title)
         .bind(provider_id.map(|id| id.as_uuid()))
         .bind(model_override)
+        .bind(space_kind.as_str())
+        .bind(topic_slug)
+        .bind(pinned)
+        .bind(muted_folded)
         .bind(conversation_id.as_uuid())
         .bind(org_id.as_uuid())
         .execute(self.db.pool())
         .await
-        .map_err(|err| AppError::Internal(format!("failed updating conversation: {err}")))?;
+        .map_err(|err| {
+            crate::service::comm_service::map_comm_pg_err("failed updating conversation", err)
+        })?;
 
         if result.rows_affected() == 0 {
             return Err(AppError::NotFound(format!(
@@ -318,6 +346,18 @@ impl ChatRepo {
         effective_limit: i64,
         before: Option<DateTime<Utc>>,
     ) -> Result<Vec<MessageView>, AppError> {
+        self.list_messages_filtered(org_id, conversation_id, effective_limit, before, true)
+            .await
+    }
+
+    pub(crate) async fn list_messages_filtered(
+        &self,
+        org_id: OrgId,
+        conversation_id: ConversationId,
+        effective_limit: i64,
+        before: Option<DateTime<Utc>>,
+        include_internal: bool,
+    ) -> Result<Vec<MessageView>, AppError> {
         let rows = sqlx::query(
             r"
             SELECT
@@ -334,6 +374,12 @@ impl ChatRepo {
                 m.status,
                 m.metadata_json,
                 m.created_at,
+                m.sender_identity_id,
+                m.thread_root_id,
+                m.protocol,
+                m.adapter_id,
+                m.visibility,
+                m.external_message_id,
                 r.author_name AS reply_author_name,
                 r.role AS reply_role,
                 r.content AS reply_content
@@ -342,10 +388,13 @@ impl ChatRepo {
               ON r.id = m.reply_to_id
              AND r.conversation_id = m.conversation_id
              AND r.rewound_at IS NULL
+             AND ($5::BOOLEAN OR r.visibility = 'public')
             WHERE m.conversation_id = $1
               AND m.org_id = $2
               AND m.rewound_at IS NULL
+              AND m.thread_root_id IS NULL
               AND ($3::TIMESTAMPTZ IS NULL OR m.created_at < $3)
+              AND ($5::BOOLEAN OR m.visibility = 'public')
             ORDER BY m.created_at DESC, m.id DESC
             LIMIT $4
             ",
@@ -354,6 +403,7 @@ impl ChatRepo {
         .bind(org_id.as_uuid())
         .bind(before)
         .bind(effective_limit)
+        .bind(include_internal)
         .fetch_all(self.db.pool())
         .await
         .map_err(|err| AppError::Internal(format!("failed listing messages: {err}")))?;
@@ -447,6 +497,8 @@ impl ChatRepo {
             SELECT
                 id, conversation_id, org_id, space_id, role, author_user_id, author_name,
                 content, reply_to_id, approval_id, status, metadata_json, created_at,
+                sender_identity_id, thread_root_id, protocol, adapter_id,
+                visibility, external_message_id,
                 NULL::TEXT AS reply_author_name,
                 NULL::TEXT AS reply_role,
                 NULL::TEXT AS reply_content
@@ -636,6 +688,7 @@ impl ChatRepo {
             WHERE conversation_id = $1
               AND org_id = $2
               AND rewound_at IS NULL
+              AND thread_root_id IS NULL
               AND ($3::UUID IS NULL OR id <> $3)
               AND status IN ('completed', 'cancelled')
               AND content <> ''

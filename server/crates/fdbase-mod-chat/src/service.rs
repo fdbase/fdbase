@@ -39,6 +39,8 @@ pub use crate::zeroclaw_adapters::{
     PlanReadOnlyToolBridge, plan_builtin_tool_descriptors, prune_descriptors_for_plan_mode,
 };
 
+#[path = "comm_service.rs"]
+pub(crate) mod comm_service;
 #[path = "plan_work.rs"]
 pub mod plan_work;
 #[path = "plan_work_repo.rs"]
@@ -317,7 +319,8 @@ impl ChatService {
             .await
     }
 
-    /// Updates mutable fields (`title`, `provider_id`, `model_override`) of a conversation.
+    /// Updates mutable fields (`title`, `provider_id`, `model_override`, `space_kind`,
+    /// `topic_slug`, `pinned`, `muted_folded`) of a conversation.
     pub async fn update_conversation(
         &self,
         principal: &Principal,
@@ -338,6 +341,15 @@ impl ChatService {
         };
         let new_model_override =
             resolve_updated_model_override(req.model_override, existing.model_override);
+        let new_space_kind = req.space_kind.unwrap_or(existing.space_kind);
+        let requested_slug = match req.topic_slug {
+            Some(raw) => Some(raw),
+            None => existing.topic_slug,
+        };
+        let new_topic_slug =
+            crate::comm::normalize_topic_slug(new_space_kind, requested_slug.as_deref())?;
+        let new_pinned = req.pinned.unwrap_or(existing.pinned);
+        let new_muted_folded = req.muted_folded.unwrap_or(existing.muted_folded);
 
         self.repo
             .update_conversation(
@@ -346,6 +358,10 @@ impl ChatService {
                 &new_title,
                 new_provider_id,
                 new_model_override.as_deref(),
+                new_space_kind,
+                new_topic_slug.as_deref(),
+                new_pinned,
+                new_muted_folded,
             )
             .await?;
 

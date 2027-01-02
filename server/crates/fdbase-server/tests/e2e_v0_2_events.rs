@@ -890,6 +890,10 @@ fn sse_wire_shape_matches_golden_contract() -> Result<(), Box<dyn std::error::Er
         bot_id: None,
         active_executor: None,
         attention_dot: None,
+        space_kind: Default::default(),
+        topic_slug: None,
+        pinned: false,
+        muted_folded: false,
     };
 
     let variants: [(&str, SequencedEvent); 8] = [

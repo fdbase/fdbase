@@ -53,6 +53,8 @@ pub struct ListMessagesQuery {
     pub limit: Option<i64>,
     /// Cursor timestamp: return messages strictly older than this instant.
     pub before: Option<DateTime<Utc>>,
+    /// Optional viewer contact identity ID (external identities never see `internal_only` rows).
+    pub viewer_identity_id: Option<uuid::Uuid>,
 }
 
 pub use crate::routes::chat_p02::*;
@@ -425,7 +427,13 @@ pub async fn list_messages(
     let limit = query.limit.unwrap_or(DEFAULT_MESSAGE_LIMIT);
     let messages = services
         .chat
-        .list_messages(&principal, id, limit, query.before)
+        .list_messages_for_viewer(
+            &principal,
+            id,
+            limit,
+            query.before,
+            query.viewer_identity_id,
+        )
         .await?;
     Ok(Json(messages))
 }
@@ -737,7 +745,10 @@ pub fn router() -> axum::Router<AppState> {
                 .patch(update_conversation)
                 .delete(delete_conversation),
         )
-        .route("/api/v1/conversations/{id}/messages", get(list_messages))
+        .route(
+            "/api/v1/conversations/{id}/messages",
+            get(list_messages).post(crate::routes::comm::post_native_message),
+        )
         .route(
             "/api/v1/conversations/{id}/messages/stream",
             post(stream_message),

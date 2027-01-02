@@ -110,11 +110,11 @@ use crate::routes::workspace_flow::{
 };
 use crate::routes::{
     agent_hub, approvals, audit, auth, bot_triggers, bots, calendar, calendar_density,
-    calendar_external_push, calendar_sync, canvases, chat, chat_plan, compat, connect, events, ext,
-    ext_catalog, fitout, gateway, kb, local, mcp, meetings, meetings_v2, memory, memory_evolution,
-    oidc, plugins, settings, setup, shares, shares_form, skills, spaces, system, tables,
-    tables_actions, tables_aggregate, tables_projection, tables_views, updater, wire, workflows,
-    workspace, workspace_create, workspace_flow,
+    calendar_external_push, calendar_sync, canvases, chat, chat_plan, comm, compat, connect,
+    events, ext, ext_catalog, fitout, gateway, kb, local, mcp, meetings, meetings_v2, memory,
+    memory_evolution, oidc, plugins, settings, setup, shares, shares_form, skills, spaces, system,
+    tables, tables_actions, tables_aggregate, tables_projection, tables_views, updater, wire,
+    workflows, workspace, workspace_create, workspace_flow,
 };
 use openapi_schemas::ExtraSchemasAddon;
 
@@ -309,6 +309,19 @@ impl Modify for BearerSecurityAddon {
         agent_hub::switch_conversation_executor,
         agent_hub::rewind_conversation,
         agent_hub::get_space_needs_you,
+        comm::list_comm_identities,
+        comm::create_comm_identity,
+        comm::update_comm_identity,
+        comm::merge_comm_identities,
+        comm::add_channel_binding,
+        comm::delete_channel_binding,
+        comm::list_participants,
+        comm::add_participant,
+        comm::remove_participant,
+        comm::mark_conversation_read,
+        comm::post_native_message,
+        comm::get_thread,
+        comm::post_thread_message,
         kb::list_folders,
         kb::create_folder,
         kb::update_folder,

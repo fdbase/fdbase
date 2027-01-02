@@ -9,6 +9,7 @@ pub mod calendar;
 pub mod calendar_external;
 pub mod canvases;
 pub mod chat;
+pub mod comm;
 pub mod compat;
 pub mod connect;
 pub mod events;
@@ -195,6 +196,12 @@ mod tests {
             status: MessageStatus::Completed,
             metadata_json: json!({}),
             created_at: now,
+            sender_identity_id: None,
+            thread_root_id: None,
+            protocol: comm::CommProtocol::Native,
+            adapter_id: "native".to_string(),
+            visibility: comm::MessageVisibility::Public,
+            external_message_id: None,
         };
         let completed = chat::ChatStreamEvent::Completed {
             message: msg,

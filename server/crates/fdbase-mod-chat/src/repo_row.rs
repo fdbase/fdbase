@@ -2,6 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use fdbase_proto::dto::chat::{ConversationKind, ConversationSummary, MessageView};
+use fdbase_proto::dto::comm::{CommProtocol, CommSpaceKind, MessageVisibility};
 use fdbase_proto::{
     AppError, ApprovalId, ConversationId, MessageId, MessageRole, MessageStatus, OrgId, ProviderId,
     SpaceId, UserId,
@@ -73,6 +74,11 @@ pub(crate) fn row_to_conversation_summary(row: &PgRow) -> Result<ConversationSum
         parsed_meta.worker_status,
         parsed_meta.has_unread,
     );
+    let space_kind = row
+        .try_get::<String, _>("space_kind")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(CommSpaceKind::Direct);
 
     Ok(ConversationSummary {
         id: ConversationId::from_uuid(id),
@@ -96,6 +102,10 @@ pub(crate) fn row_to_conversation_summary(row: &PgRow) -> Result<ConversationSum
         bot_id: parsed_meta.bot_id,
         active_executor: parsed_meta.active_executor.map(Box::new),
         attention_dot,
+        space_kind,
+        topic_slug: row.try_get("topic_slug").unwrap_or(None),
+        pinned: row.try_get("pinned").unwrap_or(false),
+        muted_folded: row.try_get("muted_folded").unwrap_or(false),
     })
 }
 
@@ -158,5 +168,24 @@ pub(crate) fn row_to_message_view(row: &PgRow) -> Result<MessageView, AppError> 
         status,
         metadata_json,
         created_at,
+        sender_identity_id: row.try_get("sender_identity_id").unwrap_or(None),
+        thread_root_id: row
+            .try_get::<Option<Uuid>, _>("thread_root_id")
+            .unwrap_or(None)
+            .map(MessageId::from_uuid),
+        protocol: row
+            .try_get::<String, _>("protocol")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(CommProtocol::Native),
+        adapter_id: row
+            .try_get("adapter_id")
+            .unwrap_or_else(|_| "native".to_string()),
+        visibility: row
+            .try_get::<String, _>("visibility")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(MessageVisibility::Public),
+        external_message_id: row.try_get("external_message_id").unwrap_or(None),
     })
 }

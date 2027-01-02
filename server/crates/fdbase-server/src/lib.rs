@@ -349,9 +349,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/plugins",
             get(routes::plugins::list_plugins).patch(routes::plugins::update_plugin_state),
         )
-        // Chat & streaming + Unified Agent Hub (ADR-0008)
+        // Chat & streaming + Unified Agent Hub (ADR-0008) + Communication Hub (ADR-0012)
         .merge(routes::chat::router())
         .merge(routes::agent_hub::router())
+        .merge(routes::comm::router())
         // Knowledge base & files
         .route(
             "/api/v1/kb/folders",

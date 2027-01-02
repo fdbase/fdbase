@@ -5,6 +5,7 @@
 
 pub mod agent_hub;
 pub mod bridge;
+pub mod comm;
 mod domain;
 pub mod guard;
 pub mod p02;
@@ -422,6 +423,7 @@ mod tests {
                     title: Some("Release Planning v0.1".to_string()),
                     provider_id: None,
                     model_override: Some("gpt-4o".to_string()),
+                    ..UpdateConversationRequest::default()
                 },
             )
             .await?;
@@ -1786,6 +1788,7 @@ mod tests {
                     title: Some("User Manual Title".to_string()),
                     provider_id: None,
                     model_override: None,
+                    ..UpdateConversationRequest::default()
                 },
             )
             .await?;
