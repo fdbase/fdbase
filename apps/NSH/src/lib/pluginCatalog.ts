@@ -202,8 +202,8 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
     defaultEnabled: true,
     title: { en: "AI Chat & Agent Hub", "zh-CN": "AI 助手与对话编排" },
     tagline: {
-      en: "Streaming AI conversations, tool invocation, and public #channel guardrails.",
-      "zh-CN": "原生 SSE 流式对话、工具调用编排与公开群聊防越权护栏。",
+      en: "AI conversation workbench with tool calls and approval checkpoints.",
+      "zh-CN": "AI 对话工作台，支持工具调用与审批协作。",
     },
     summary: {
       en: "Core conversational workbench supporting multi-turn SSE streaming, grounded tool execution, human-in-the-loop approval cards, and space-scoped context boundaries.",
@@ -231,8 +231,8 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
     defaultEnabled: true,
     title: { en: "Knowledge Workspace", "zh-CN": "统一知识库工作区" },
     tagline: {
-      en: "Unified workspace tree with Markdown pages, basic files, and embedded blocks.",
-      "zh-CN": "统一知识管理工作区：混排嵌套 Markdown 文档、文件与跨类型互嵌。",
+      en: "Unified docs and files workspace with bidirectional links and search.",
+      "zh-CN": "统一文档与文件知识库，支持双链与全文检索。",
     },
     summary: {
       en: "Unified Knowledge Workspace (ADR-0005) managing workspace_nodes hierarchy, rich Markdown pages with WikiLinks, file uploads, and workspace_node / editor_embed UI slots while keeping underlying data isolated in PG17.",
@@ -260,8 +260,8 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
     defaultEnabled: true,
     title: { en: "Multidimensional Tables", "zh-CN": "多维业务表" },
     tagline: {
-      en: "Strongly-typed business tables, 4 views, and role-level field masking.",
-      "zh-CN": "强类型结构化多维表、四视图切换与角色级字段剥敏。",
+      en: "Structured tables with Grid, Kanban, Gallery, and Calendar views.",
+      "zh-CN": "结构化多维业务表，支持表格、看板、画廊与日历视图。",
     },
     summary: {
       en: "Build structured operational trackers with Grid, Kanban, Gallery, and Calendar views, Row-as-Page Markdown notes, and role-aware OSP/PSP field masking.",
@@ -288,8 +288,8 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
     defaultEnabled: true,
     title: { en: "Calendar & Deadlines", "zh-CN": "日历与节点提醒" },
     tagline: {
-      en: "Unified team scheduling, statutory P0 deadlines, and milestone alerts.",
-      "zh-CN": "统一日程排期、P0 关键节点预警与跨空间里程碑联动。",
+      en: "Team scheduling, due date tracking, and milestone reminders.",
+      "zh-CN": "日程排期、截止日期追踪与关键节点提醒。",
     },
     summary: {
       en: "Coordinate personal and team schedules alongside table due dates, contract renewals, and statutory P0 deadlines with timely desktop notifications.",
@@ -316,8 +316,8 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
     defaultEnabled: true,
     title: { en: "AI Meetings", "zh-CN": "AI 会议纪要" },
     tagline: {
-      en: "Structured meeting transcripts, action items, and PIPL-compliant capture.",
-      "zh-CN": "会议纪要沉淀、待办自动抽取与遵循 PIPL 合规的本地录音采集。",
+      en: "Local meeting recording, transcription, and structured minutes.",
+      "zh-CN": "本地会议录音、语音转写与结构化纪要沉淀。",
     },
     summary: {
       en: "Capture local meetings with explicit consent banners, transcribe audio into structured minutes and action items, and sync outcomes into space knowledge.",
@@ -344,8 +344,8 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
     defaultEnabled: true,
     title: { en: "Automation Workflows", "zh-CN": "自动化工作流" },
     tagline: {
-      en: "Event-driven DAG workflows with deterministic HITL approval checkpoints.",
-      "zh-CN": "事件驱动自动化 DAG 编排与不可绕过的 HITL 人工审批节点。",
+      en: "Event-driven automation flows with human approval checkpoints.",
+      "zh-CN": "事件驱动自动化流程与人工审批门禁。",
     },
     summary: {
       en: "Orchestrate multi-step automations triggered by table changes, webhooks, or schedules, with auditable execution traces and mandatory human approval gates.",
@@ -373,8 +373,8 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
     defaultEnabled: true,
     title: { en: "Multi-Agent & Bots", "zh-CN": "多智能体与机器人" },
     tagline: {
-      en: "Role-specialized space bots, system prompts, and delegated agent runs.",
-      "zh-CN": "按角色定制的空间机器人、专属提示词与多智能体协同编排。",
+      en: "Role-specialized space bots and multi-agent delegation.",
+      "zh-CN": "按角色定制空间机器人与多智能体协同。",
     },
     summary: {
       en: "Configure dedicated domain bots per space with tailored instructions, allowed tool scopes, model fallback profiles, and @mention delegation.",
@@ -406,8 +406,8 @@ export const OFFICIAL_REGISTRY_ENTRIES: readonly OfficialRegistryEntry[] = [
     platforms: ["desktop", "web", "mobile"],
     title: { en: "Tone Paper Light", "zh-CN": "Tone 纸白浅色" },
     tagline: {
-      en: "Pure-JSON OKLCH Tone UI v1.3 light theme with warm paper surfaces.",
-      "zh-CN": "纯 JSON OKLCH Tone UI v1.3 浅色主题：实底纸白层次与高对比度墨阶。",
+      en: "Clean paper-white light appearance for everyday reading.",
+      "zh-CN": "纸白浅色外观，清晰克制的日常阅读体验。",
     },
     summary: {
       en: "Pure-JSON OKLCH Tone UI v1.3 light theme built on warm paper surfaces, high-contrast ink hierarchy, and zero CSS/JS injection. Applies instantaneously per workspace.",
@@ -442,8 +442,8 @@ export const OFFICIAL_REGISTRY_ENTRIES: readonly OfficialRegistryEntry[] = [
     platforms: ["desktop", "web", "mobile"],
     title: { en: "Tone Obsidian Dark", "zh-CN": "Tone 黑曜深色" },
     tagline: {
-      en: "Monotonic obsidian surface elevation, crisp AA contrast, and zero neon glare.",
-      "zh-CN": "单调递升黑曜表面层次、WCAG AA 对比度与零眩光夜间阅读体验。",
+      en: "Low-glare obsidian dark appearance for focused night work.",
+      "zh-CN": "黑曜深色外观，低眩光夜间专注体验。",
     },
     summary: {
       en: "Pure-JSON OKLCH Tone UI v1.3 dark theme with monotonic obsidian surface elevation, crisp WCAG AA contrast, and zero neon glare.",
@@ -478,8 +478,8 @@ export const OFFICIAL_REGISTRY_ENTRIES: readonly OfficialRegistryEntry[] = [
     platforms: ["desktop", "web", "mobile"],
     title: { en: "Tone Slate Pro", "zh-CN": "Tone 专业石板" },
     tagline: {
-      en: "Enterprise slate palette tuned for high-density tables and executive cockpits.",
-      "zh-CN": "专为高密度业务多维表、审批工作台与经营驾驶舱调校的专业石板主题。",
+      en: "High-density slate appearance tuned for tables and approvals.",
+      "zh-CN": "专业石板外观，适合高密度表格与审批工作台。",
     },
     summary: {
       en: "Pure-JSON OKLCH Tone UI v1.3 enterprise slate theme tuned for high-density operational tables, approvals, and executive cockpits.",

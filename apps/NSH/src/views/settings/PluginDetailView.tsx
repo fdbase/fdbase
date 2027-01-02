@@ -89,26 +89,6 @@ function inferRiskLevel(
   };
 }
 
-interface ChildCardRow {
-  key: string;
-  left: StorePluginItem;
-  right: StorePluginItem | null;
-}
-
-function pairChildRows(list: readonly StorePluginItem[]): ChildCardRow[] {
-  const rows: ChildCardRow[] = [];
-  for (let i = 0; i < list.length; i += 2) {
-    const left = list[i];
-    const right = list[i + 1] ?? null;
-    rows.push({
-      key: right ? `${left.id}::${right.id}` : `${left.id}::single`,
-      left,
-      right,
-    });
-  }
-  return rows;
-}
-
 export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
   const isZh = () => resolvedLocale() === "zh-CN";
   const permDialogOpen = signal(false);
@@ -446,27 +426,17 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             </View>
           </If>
 
-          <View class="gap-2.5">
-            <Each of={pairChildRows(childPlugins())} key={(row) => row.key}>
-              {(row) => (
-                <View class="flex-row gap-3 items-stretch">
-                  <PluginStoreCard
-                    item={row().left}
-                    busy={props.isBusy(row().left.id)}
-                    onSelect={props.onSelectPlugin}
-                    onInstall={props.onInstall}
-                    onUninstall={props.onUninstall}
-                  />
-                  <If when={row().right !== null} else={<View class="flex-1 min-w-0" />}>
-                    <PluginStoreCard
-                      item={row().right!}
-                      busy={props.isBusy(row().right!.id)}
-                      onSelect={props.onSelectPlugin}
-                      onInstall={props.onInstall}
-                      onUninstall={props.onUninstall}
-                    />
-                  </If>
-                </View>
+          <View style={G2} class="rounded-[12px] border border-border bg-surface overflow-hidden">
+            <Each of={childPlugins()} key={(child) => child.id}>
+              {(child, idx) => (
+                <PluginStoreCard
+                  item={child()}
+                  isLast={idx() === childPlugins().length - 1}
+                  busy={props.isBusy(child().id)}
+                  onSelect={props.onSelectPlugin}
+                  onInstall={props.onInstall}
+                  onUninstall={props.onUninstall}
+                />
               )}
             </Each>
           </View>

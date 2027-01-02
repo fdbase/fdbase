@@ -48,31 +48,11 @@ import {
 } from "../../lib/store";
 import type { PluginItem, UnifiedExtensionEntry } from "../../lib/types";
 import { ToneEmpty } from "../../ui";
-import { animateAgentLayout } from "../agent/motionPresets";
+import { animateAgentLayout, G2 } from "../agent/motionPresets";
 import { PluginDetailView } from "./PluginDetailView";
 import { PluginPermissionDialog } from "./PluginPermissionDialog";
 import { PluginStoreCard } from "./PluginStoreCard";
 import { PluginStoreHeader, type PluginStoreTab } from "./PluginStoreHeader";
-
-interface CardPairRow {
-  key: string;
-  left: StorePluginItem;
-  right: StorePluginItem | null;
-}
-
-function pairItemsIntoRows(list: readonly StorePluginItem[]): CardPairRow[] {
-  const rows: CardPairRow[] = [];
-  for (let i = 0; i < list.length; i += 2) {
-    const left = list[i];
-    const right = list[i + 1] ?? null;
-    rows.push({
-      key: right ? `${left.id}::${right.id}` : `${left.id}::single`,
-      left,
-      right,
-    });
-  }
-  return rows;
-}
 
 export function PluginsSettingsPane(): JSX.Element {
   const backendPlugins = signal<PluginItem[]>([]);
@@ -515,35 +495,25 @@ export function PluginsSettingsPane(): JSX.Element {
                   />
                 }
               >
-                <View testID="plugins-unified-grid" class="gap-2.5">
-                  <Each of={pairItemsIntoRows(visibleItems())} key={(row) => row.key}>
-                    {(row) => {
-                      const leftStats = () => childStatsFor(row().left);
-                      const rightStats = () =>
-                        row().right ? childStatsFor(row().right!) : { total: 0, installed: 0 };
+                <View
+                  testID="plugins-unified-grid"
+                  style={G2}
+                  class="rounded-[12px] border border-border bg-surface overflow-hidden"
+                >
+                  <Each of={visibleItems()} key={(item) => item.id}>
+                    {(item, idx) => {
+                      const stats = () => childStatsFor(item());
                       return (
-                        <View class="flex-row gap-3 items-stretch">
-                          <PluginStoreCard
-                            item={row().left}
-                            childCount={leftStats().total}
-                            installedChildCount={leftStats().installed}
-                            busy={isBusy(row().left.id)}
-                            onSelect={openDetail}
-                            onInstall={(item) => void handleInstall(item)}
-                            onUninstall={(item) => void handleUninstall(item)}
-                          />
-                          <If when={row().right !== null} else={<View class="flex-1 min-w-0" />}>
-                            <PluginStoreCard
-                              item={row().right!}
-                              childCount={rightStats().total}
-                              installedChildCount={rightStats().installed}
-                              busy={isBusy(row().right!.id)}
-                              onSelect={openDetail}
-                              onInstall={(item) => void handleInstall(item)}
-                              onUninstall={(item) => void handleUninstall(item)}
-                            />
-                          </If>
-                        </View>
+                        <PluginStoreCard
+                          item={item()}
+                          childCount={stats().total}
+                          installedChildCount={stats().installed}
+                          isLast={idx() === visibleItems().length - 1}
+                          busy={isBusy(item().id)}
+                          onSelect={openDetail}
+                          onInstall={(target) => void handleInstall(target)}
+                          onUninstall={(target) => void handleUninstall(target)}
+                        />
                       );
                     }}
                   </Each>

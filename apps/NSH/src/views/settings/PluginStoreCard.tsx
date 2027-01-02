@@ -1,13 +1,14 @@
 /**
- * PluginStoreCard — Single unified VS Code-inspired plugin card used everywhere across
- * the Plugin Marketplace (All, category tabs, Installed, Search results, and recursive
- * sub-plugin lists inside a parent plugin's detail page).
+ * PluginStoreCard — Single unified VS Code / Raycast-inspired full-width plugin row used
+ * everywhere across the Plugin Marketplace (All, category tabs, Installed, Search results,
+ * and recursive sub-plugin lists inside a parent plugin's detail page).
  *
  * Strict Plugin Contract:
+ * - Single-column unified list rows inside a clean grouped surface: zero ragged column widths,
+ *   zero orphan bottom cards, and full room for a crisp 1-line human-readable description.
  * - Identical facade for every plugin (Core parent, Core child, Extension, Theme, Language Pack):
- *   Icon + Title (+ subtle meta) + One-line description + Single Install / Uninstall button.
- * - Zero per-kind layout overrides, zero inline switches, zero bespoke action verbs.
- * - Clicking the card opens the unified `PluginDetailView` for inspection and configuration.
+ *   Icon + Title (+ subtle meta) + Concise description + Right-aligned Install / Uninstall button.
+ * - Clicking the row opens the unified `PluginDetailView` for inspection and configuration.
  *
  * Strictly obeys NSH fine-grained reactivity (never destructures `props`, zero nested Buttons).
  */
@@ -16,12 +17,13 @@ import { Button } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
 import type { StorePluginItem } from "../../lib/pluginCatalog";
 import { PluginIcon, ToneBadge, ToneButton } from "../../ui";
-import { AGENT_MOTION, G2 } from "../agent/motionPresets";
+import { AGENT_MOTION } from "../agent/motionPresets";
 
 export interface PluginStoreCardProps {
   item: StorePluginItem;
   childCount?: number;
   installedChildCount?: number;
+  isLast?: boolean;
   busy?: boolean;
   onSelect: (item: StorePluginItem) => void;
   onInstall: (item: StorePluginItem) => void;
@@ -49,18 +51,18 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
 
   return (
     <View
-      style={{ ...G2, ...AGENT_MOTION.hover }}
+      style={AGENT_MOTION.hover}
       testID={`plugin-card-${props.item.slug}`}
-      class={`flex-1 min-w-0 rounded-[12px] border border-border bg-surface/55 hover:bg-tint-field px-3.5 py-3 flex-row items-center gap-3 ${
-        isInheritedOff() ? "opacity-55" : ""
-      }`}
+      class={`w-full px-4 py-3.5 flex-row items-center gap-4 bg-transparent hover:bg-tint-field ${
+        props.isLast ? "" : "border-b border-border"
+      } ${isInheritedOff() ? "opacity-55" : ""}`}
     >
       {/* Clickable Plugin Facade -> Opens Unified Detail View */}
       <Button
         testID={`plugin-card-open-${props.item.slug}`}
         accessibilityLabel={props.item.title}
         onPress={() => props.onSelect(props.item)}
-        class="flex-1 min-w-0 flex-row items-center gap-3 bg-transparent"
+        class="flex-1 min-w-0 flex-row items-center gap-3.5 bg-transparent"
       >
         <PluginIcon
           id={props.item.id}
@@ -73,15 +75,12 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
           size="md"
         />
         <View class="flex-1 min-w-0 gap-0.5">
-          <View class="flex-row items-center gap-1.5 min-w-0">
+          <View class="flex-row items-center gap-2 min-w-0">
             <Text class="text-base font-medium text-foreground truncate">
               {props.item.title}
             </Text>
             <If when={isActivePack()}>
-              <ToneBadge
-                label={isZh() ? "使用中" : "Active"}
-                tone="accent"
-              />
+              <ToneBadge label={isZh() ? "使用中" : "Active"} tone="accent" />
             </If>
             <If when={hasChildren()}>
               <Text
@@ -89,8 +88,8 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
                 class="text-xs text-ink-tertiary shrink-0 tabular-nums"
               >
                 {isZh()
-                  ? `${props.installedChildCount ?? 0}/${props.childCount} 子插件`
-                  : `${props.installedChildCount ?? 0}/${props.childCount} sub-plugins`}
+                  ? `含 ${props.childCount} 个子插件`
+                  : `${props.childCount} sub-plugins`}
               </Text>
             </If>
             <If when={isInheritedOff()}>
@@ -99,13 +98,13 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
               </Text>
             </If>
           </View>
-          <Text class="text-xs text-ink-tertiary truncate">
+          <Text class="text-sm text-ink-secondary truncate">
             {props.item.tagline || props.item.runtimeLabel}
           </Text>
         </View>
       </Button>
 
-      {/* Single Uniform Lifecycle Button: Install / Uninstall */}
+      {/* Single Uniform Lifecycle Button aligned along a single vertical axis */}
       <View class="shrink-0">
         <If
           when={isInstalled()}
