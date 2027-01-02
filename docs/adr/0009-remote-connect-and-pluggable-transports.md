@@ -159,21 +159,22 @@ pub trait ConnectDriver: Send + Sync {
 参考 Home Assistant（开源本体与 `cloud` 客户端插件、闭源 Nabu Casa 后端）与 Tailscale（开源客户端与 `derper`、闭源中央控制面）的成熟范式：
 
 - **公开开源主仓（透明可审计、零支持债）**：`fdbased` 主程序（含 `core.connect` 及可卸载的 **`connect.cloud` 客户端插件源码**）、`fdbase-connect-proto` 公开双协议与三端黄金向量、极简零账号自建中继 **`server/bins/fdbase-relay`**；其中 **`fdbase-connect-proto` 与 `fdbase-relay` 显式采用 Apache-2.0 许可证**（与 SDK/`plugins/` 对齐），消除社区开发第三方 `ext.connect.*` 插件及企业自建中继的法务顾虑。
-- **官方闭源私有侧（专注托管体验与商业护城河）**：官方云端控制面（`connect.fdbase.com` 设备通讯录 API、异地 SAS 门铃中转、多区域调度、反薅羊毛风控限流、持有 Apple/FCM 证书私钥的推送代理、Logto/Discourse 运维编排与未来 Pro/Team 配额计费），不对社区承诺自托管支持。Phase 2 动工前须在 `docs/contracts/connect-hub-api.md` 固化开源 `connect.cloud` 与闭源控制面之间的 8–10 个 REST 交互契约（`claim`、`hosts`、`access-requests`、`relay/token`、`relays/regions` 等）。
+- **官方闭源私有侧（专注托管体验与商业护城河）**：官方一体化纯 Rust 单二进制云端控制面（`fdbase-cloud`：`auth` 邮箱 OTP/OAuth/Ed25519 JWT/RFC 8628、`connect.fdbase.com` 设备通讯录/异地 SAS 门铃/多区域调度/反薅羊毛风控限流、`community.fdbase.com` 极简 PG17 原生社区及可经 `--enable-relay` 拆离的嵌入式 `fdbase-relay`）、持有 Apple/FCM 证书私钥的极简边缘推送代理与未来 Pro/Team 配额计费，不对社区承诺自托管支持。Phase 2 动工前须在 `docs/contracts/connect-hub-api.md` 固化开源 `connect.cloud` 与闭源控制面之间的 8–10 个 REST 交互契约（`claim`、`hosts`、`access-requests`、`relay/token`、`relays/regions` 等）。
 
-### 5.2 统一邮箱 OIDC 与社区论坛衔接（账号统一、权限隔离）
+### 5.2 统一邮箱认证、极简社区与官方云轻量化架构（账号统一、权限隔离）
 
-复用既有 [oidc.rs](../../server/crates/fdbase-server/src/routes/oidc.rs) 生态，选型兼顾开源信任观感与轻量 PG17 运维栈：
+复用既有 [oidc.rs](../../server/crates/fdbase-server/src/routes/oidc.rs) 生态，官方云侧最终收敛为**一体化纯 Rust 单二进制 `fdbase-cloud`**（共用单一 PostgreSQL 17 引擎，常驻总内存 **`< 200 MB`**，**零 Node.js 后端、零 Ruby/Discourse、零 Redis**），在保持开源客户端插件与 Apache-2.0 `fdbase-connect-proto` / `fdbase-relay` 完全不受影响的前提下，将运维复杂度压至最低：
 
-- **身份源（`auth.fdbase.com`）首选 Logto**（Apache 2.0、原生 PostgreSQL、约 512 MB RAM，部署于自有 VPS 共用 PostgreSQL；轻于 Authentik 且避免闭源 Clerk 损伤开源信任）；客户端走 **Authorization Code + PKCE（RFC 7636）**，Headless 主机认主走 **Device Code（RFC 8628）**。
-- **社区论坛（`community.fdbase.com`）首选 Discourse**（内置官方 `discourse-openid-connect`）；低频 APNs/FCM 推送转发网关可独立部署于轻量边缘 Worker 免费层。
+- **身份源（`auth.fdbase.com` · 内置 `auth` 模块）**：纯 Rust 实现 Email 6 位 OTP、GitHub/Google OAuth（PKCE S256）、Ed25519 EdDSA JWT（`/.well-known/jwks.json` 与 `/.well-known/openid-configuration`）及 Headless 主机认主 **Device Code（RFC 8628）**，无需部署重型外部 IdP（替代原 Logto 方案）。
+- **连接控制面（`connect.fdbase.com` · 内置 `hub` 模块）与可拆离中继（`relay.fdbase.com`）**：完整实现 `connect-hub-api.md` 10 组 REST 端点；默认支持 `--enable-relay=true|false` 开关内嵌同源码 Apache-2.0 `fdbase-relay`，初期单机运行、扩容期零重构拆离至多区独立边缘 VPS；低频 APNs/FCM 盲推送代理仍独立部署于极简边缘 Worker（AES-256-GCM 密封票据 + `mutable-content: 1`，永不接触明文）。
+- **极简社区与问答（`community.fdbase.com` · 内置 `community` 模块）**：基于 PG17 原生 `tsvector` 全文检索与服务端 Markdown XSS 净化构建轻量讨论/问答与投票功能，内嵌静态编译前端资源（运行期零 Node.js），彻底替代 ~2.5 GB 的 Ruby/Discourse 与 Redis。
 - **隐私与隔离契约（化解账号关联顾虑）**：
-  1. **封禁爆炸半径隔离**：论坛禁言/封禁仅在 Discourse 本地生效，**绝不反向吊销** IdP 登录或 `connect.cloud` 中继权限；
-  2. **公开身份匿名化与双向可选**：论坛允许自由设定与邮箱无关的公开 Handle，并保留独立 GitHub 登录（不强迫社区用户开通 `connect.cloud`）；Consent 页明示论坛版主无法查看本机实例与中继元数据；
-  3. **强安全校验**：跨系统严格绑定不可变 OIDC `sub`（非可变 `email`），仅在真实邮箱验证后签发 `email_verified: true`（严禁无校验硬编码防账号接管）。
+  1. **封禁爆炸半径隔离**：`community` 模块的禁言/封禁仅作用于社区发帖、回复与投票权限，**绝不反向吊销** `auth` 登录或 `connect.cloud` 中继/通讯录权限；
+  2. **公开身份匿名化与双向可选**：社区公开接口仅暴露与邮箱无关的匿名 `handle`（严禁泄露用户 `email` 及任何主机/中继元数据），并保留独立 GitHub OAuth 登录（不强迫社区用户开通 `connect.cloud`）；首次授权页明示社区版主无法查看本机实例与中继元数据；
+  3. **强安全校验**：跨模块严格绑定不可变 `sub`（非可变 `email`），仅在真实邮箱 OTP 验证后签发 `email_verified: true`（严禁无校验硬编码防账号接管）。
 - **上线运营与平台合规前置清单**：
-  1. **OTP 邮件送达率**：Logto 邮箱验证码与 Discourse 通知严禁依赖 VPS 自建 SMTP，须接入专业发信服务（如 Resend / AWS SES / Postmark）并配齐域名 `SPF + DKIM + DMARC`；
-  2. **Apple App Store 合规**：iOS 端内置 `connect.cloud` 登录时，须严格满足 Guideline 5.1.1(v) 在 App 内提供「一键永久注销账号」入口（联动 Logto 删号与中继撤权），同时在登录页保留醒目「跳过登录 / 仅本地使用」入口；提前配置 App Group、APNs Auth Key（`.p8`）及 `NSLocalNetworkUsageDescription`；
+  1. **OTP 邮件送达率**：`auth` 邮箱验证码与社区通知严禁依赖 VPS 自建 SMTP，须接入专业发信服务（如 Resend / AWS SES / Postmark）并配齐域名 `SPF + DKIM + DMARC`；
+  2. **Apple App Store 合规**：iOS 端内置 `connect.cloud` 登录时，须严格满足 Guideline 5.1.1(v) 在 App 内提供「一键永久注销账号」入口（调用 `DELETE /v1/account` 原子注销账号并级联吊销全部主机、设备与中继票据），同时在登录页保留醒目「跳过登录 / 仅本地使用」入口；提前配置 App Group、APNs Auth Key（`.p8`）及 `NSLocalNetworkUsageDescription`；
   3. **网络与域名可达性**：所有对外域名（`auth`/`connect`/`relay`/`push`/`app`/`community`）均绑定独立自定义域名（避开 `*.workers.dev`/`*.pages.dev`），亚洲区 `fdbase-relay` 优先选用对大陆直连稳定的香港/新加坡/日本线路 VPS。
 
 ---
@@ -194,8 +195,8 @@ pub trait ConnectDriver: Send + Sync {
 | 阶段 | 核心交付切片 | 闭环效果 |
 | :--- | :--- | :--- |
 | **Phase 1 · 内核骨架、SAS 修复与直连/SSH** | ① 修复 `setup_sas.rs` 4 项安全漏洞并落库 PG17 `authorized_devices` + `host_identity_binding`；② `core.connect` 实例级父子注册、设置页总面板与 `FDBASE_OFFLINE_ONLY=1`；③ `connect.lan`（`_fdbase._tcp` mDNS + 容器网桥过滤）+ `connect.tailscale` + `RouteRacer.swift` 修复（Captive Portal 校验/蜂窝剪枝/5m 回切）；④ Headless CLI（`claim`/`pair`/`devices`）；⑤ NSH `connect.ssh`（`ControlMaster` + PID/`host_id` 校验） | 局域网/Tailscale 零配置安全直连；VPS 纯终端配对与桌面端零暴露端口管理 |
-| **Phase 2 · Noise E2EE、零知识中继与官方可卸载插件** | ① `fdbase-connect-proto` 实现 `Noise_IK_25519_AESGCM_SHA256` / `Noise_XX` / `Noise_IKpsk2` + 三端黄金向量 `remote-channel-vectors.json`；② 同仓独立轻量二进制 `server/bins/fdbase-relay`（零 PG17、WS Binary + per-link `drop-link` + 25s 心跳 + 多区 Home Relay + `drain`）；③ 官方 `connect.cloud`（安装即休眠、可卸载、接 Logto OIDC 与官方多区 VPS `relay.fdbase.com`、支持 `relay_url` 覆写）+ `connect.self_relay`；④ Native 4 档与 HTTPS Web 2 档路由及 `netcheck`/路径徽章 | 新用户邮箱登录 5 分钟外网直连本机；极客 30 秒单镜像自建 `fdbase-relay` 或一键卸载零外连 |
-| **Phase 3 · 离线闭环、社区连接插件与论坛打通** | ① 24h 加密离线信箱（每包临时 X25519 + 48h `client_nonce` 去重）+ APNs `sealed`（NSE 专属子密钥/BFU 兜底）+ Web Push 双层零知识；② Agent 远端审批连续性（`Ask Fallback` / TOCTOU 复核 / 跨端 CAS 取消 / 防休眠锁）；③ `ManifestV2` 正式开放 G3 Sidecar `ConnectTransport` 与 `ext.connect.cloudflare-tunnel` 参考示例；④ Discourse 接入 Logto OIDC SSO | 合盖不丢消息、锁屏私密预览、社区自由扩展穿透驱动、统一账号串联论坛 |
+| **Phase 2 · Noise E2EE、零知识中继与官方可卸载插件** | ① `fdbase-connect-proto` 实现 `Noise_IK_25519_AESGCM_SHA256` / `Noise_XX` / `Noise_IKpsk2` + 三端黄金向量 `remote-channel-vectors.json`；② 同仓独立轻量二进制 `server/bins/fdbase-relay`（零 PG17、WS Binary + per-link `drop-link` + 25s 心跳 + 多区 Home Relay + `drain`）；③ 官方 `connect.cloud`（安装即休眠、可卸载、接一体化纯 Rust `fdbase-cloud` 的 `auth`/`hub` 与官方 `relay.fdbase.com`、支持 `relay_url` 覆写）+ `connect.self_relay`；④ Native 4 档与 HTTPS Web 2 档路由及 `netcheck`/路径徽章 | 新用户邮箱登录 5 分钟外网直连本机；极客 30 秒单镜像自建 `fdbase-relay` 或一键卸载零外连 |
+| **Phase 3 · 离线闭环、社区连接插件与极简社区上线** | ① 24h 加密离线信箱（每包临时 X25519 + 48h `client_nonce` 去重）+ APNs `sealed`（极简边缘 Push Worker + NSE 专属子密钥/BFU 兜底）+ Web Push 双层零知识；② Agent 远端审批连续性（`Ask Fallback` / TOCTOU 复核 / 跨端 CAS 取消 / 防休眠锁）；③ `ManifestV2` 正式开放 G3 Sidecar `ConnectTransport` 与 `ext.connect.cloudflare-tunnel` 参考示例；④ 一体化纯 Rust `fdbase-cloud` 内置 PG17 `community` 模块上线（零 Ruby/Discourse/Redis，与 `auth`/`hub` 共享不可变 `sub` 且封禁严格隔离） | 合盖不丢消息、锁屏私密预览、社区自由扩展穿透驱动、统一账号串联轻量社区 |
 
 ### 6.3 验收红线（必须实证通过）
 
