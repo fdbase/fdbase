@@ -7,6 +7,7 @@ import {
   type ExtensionActionEmitEvent,
   type ExtensionApprovalRequest,
   handleExtensionSlotAction,
+  lastExtensionActionCopy,
   lastExtensionActionEmit,
   pendingExtensionApproval,
   registerExtensionApprovalHandler,
@@ -159,9 +160,47 @@ describe("ExtensionSlotHost declarative JSON validation & security", () => {
       expect(resolvePendingExtensionApproval(false)).toBe(true);
       expect(pendingExtensionApproval()).toBeNull();
       expect(emitted.length).toBe(2);
+
+      // 3. Copy action with requiresApproval is gated until approved, then executes clipboard copy
+      lastExtensionActionCopy.set(null);
+      handleExtensionSlotAction({
+        pluginId: "fdbase.grill",
+        slot: "detail_inspector",
+        action: {
+          id: "copy-redacted-export",
+          label: "Copy Redacted Summary",
+          actionType: "copy",
+          copyText: "Q3 Consensus Summary",
+          requiresApproval: true,
+        },
+      });
+      expect(lastExtensionActionCopy()).toBeNull();
+      expect(pendingExtensionApproval()?.status).toBe("pending");
+      expect(resolvePendingExtensionApproval(true)).toBe(true);
+      expect(pendingExtensionApproval()).toBeNull();
+      expect(lastExtensionActionCopy()?.actionId).toBe("copy-redacted-export");
+      expect(lastExtensionActionCopy()?.slot).toBe("inspector");
+      expect(lastExtensionActionCopy()?.copyText).toBe("Q3 Consensus Summary");
+      expect(lastExtensionActionCopy()?.approved).toBe(true);
+
+      // Rejecting a gated copy action does not overwrite lastExtensionActionCopy
+      handleExtensionSlotAction({
+        pluginId: "fdbase.grill",
+        slot: "inspector",
+        action: {
+          id: "copy-denied",
+          label: "Copy Denied",
+          actionType: "copy",
+          copyText: "Should not copy",
+          requiresApproval: true,
+        },
+      });
+      expect(resolvePendingExtensionApproval(false)).toBe(true);
+      expect(lastExtensionActionCopy()?.actionId).toBe("copy-redacted-export");
     } finally {
       unsubEmit();
       unsubApproval();
+      lastExtensionActionCopy.set(null);
       lastExtensionActionEmit.set(null);
       pendingExtensionApproval.set(null);
     }

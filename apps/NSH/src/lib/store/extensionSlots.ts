@@ -2,7 +2,7 @@
  * Declarative ManifestV2 / ADR-0013 extension UI slot contributions, typed `emit` action
  * bus, and HITL `requiresApproval` gating for NSH Desktop.
  */
-import { signal } from "nsh";
+import { Clipboard, signal } from "nsh";
 import {
   type ExtensionSlotActionEvent,
   type ExtensionSlotContribution,
@@ -10,7 +10,7 @@ import {
   normalizeExtensionSlotId,
 } from "../../ui/extensionSlotSchema";
 import { apiClient } from "../api";
-import { t } from "../i18n";
+import { resolvedLocale, t } from "../i18n";
 import type { UnifiedExtensionEntry, WorkbenchRoute } from "../types";
 import { activeSpaceId, authToken } from "./authServer";
 import {
@@ -52,6 +52,18 @@ export type ExtensionApprovalHandler = (request: ExtensionApprovalRequest) => vo
 
 /** Most recent emitted declarative extension action (for reactive consumers & diagnostics). */
 export const lastExtensionActionEmit = signal<ExtensionActionEmitEvent | null>(null);
+
+/** Most recent approved declarative `copy` action written to the clipboard via HITL flow. */
+export interface ExtensionActionCopyEvent {
+  pluginId: string;
+  slot: ExtensionSlotId;
+  actionId: string;
+  copyText: string;
+  approved: boolean;
+  copiedAt: string;
+}
+
+export const lastExtensionActionCopy = signal<ExtensionActionCopyEvent | null>(null);
 
 /** Active HITL confirmation request awaiting human approval before action execution. */
 export const pendingExtensionApproval = signal<ExtensionApprovalRequest | null>(null);
@@ -216,6 +228,31 @@ function executeExtensionSlotAction(event: ExtensionSlotActionEvent, approved: b
     lastExtensionActionEmit.set(emitted);
     for (const listener of emitListeners) {
       listener(emitted);
+    }
+    return;
+  }
+
+  if (action.actionType === "copy" && action.copyText) {
+    if (approved) {
+      void (async () => {
+        try {
+          await Clipboard.write({ text: action.copyText! });
+        } catch {
+          // headless fallback
+        }
+      })();
+      lastExtensionActionCopy.set({
+        pluginId: event.pluginId,
+        slot: canonicalSlot,
+        actionId: action.id,
+        copyText: action.copyText,
+        approved,
+        copiedAt: new Date().toISOString(),
+      });
+      pushToast({
+        title: resolvedLocale() === "zh-CN" ? "已复制到剪贴板" : "Copied to clipboard",
+        severity: "success",
+      });
     }
     return;
   }
