@@ -85,14 +85,14 @@ export function CalendarWeekView(props: CalendarWeekViewProps): JSX.Element {
               >
                 <Text
                   class={`text-sm font-medium ${
-                    day().isToday ? "text-dot-failed" : "text-ink-tertiary"
+                    day().isToday ? "text-primary" : "text-ink-tertiary"
                   }`}
                 >
                   {weekdays()[day().weekdayIndex]}
                 </Text>
                 <View
                   class={`h-7 min-w-[28px] px-1.5 rounded-full items-center justify-center ${
-                    day().isToday ? "bg-dot-failed" : ""
+                    day().isToday ? "bg-primary" : ""
                   }`}
                 >
                   <Text
@@ -191,7 +191,7 @@ export function CalendarWeekView(props: CalendarWeekViewProps): JSX.Element {
                   <View
                     style={{ height: TIMELINE_HEIGHT }}
                     class={`flex-1 relative rounded-md overflow-hidden ${
-                      day().isToday ? "bg-dot-failed/5" : "bg-surface/40"
+                      day().isToday ? "bg-primary/5" : "bg-surface/40"
                     }`}
                   >
                     {/* 24 clickable hour slots */}
@@ -204,12 +204,12 @@ export function CalendarWeekView(props: CalendarWeekViewProps): JSX.Element {
                       />
                     ))}
 
-                    {/* Live warm ember Now line */}
+                    {/* Live accent Now line */}
                     <If when={day().isToday}>
                       <View
                         testID="cal-week-now-line"
                         style={{ position: "absolute", left: 0, right: 0, top: nowTop(), height: 2 }}
-                        class="bg-dot-failed flex-row items-center"
+                        class="bg-primary flex-row items-center"
                       >
                         <View
                           style={{
@@ -220,7 +220,7 @@ export function CalendarWeekView(props: CalendarWeekViewProps): JSX.Element {
                             height: 8,
                             borderRadius: 4,
                           }}
-                          class="bg-dot-failed"
+                          class="bg-primary"
                         />
                       </View>
                     </If>

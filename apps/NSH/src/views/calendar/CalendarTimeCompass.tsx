@@ -194,7 +194,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
                                                 <View
                                                   style={{ width: 5.5, height: 5.5, borderRadius: 1.5 }}
                                                   class={`${heatmapCellBgClass(count())} ${
-                                                    cell().isToday ? "border border-dot-failed" : ""
+                                                    cell().isToday ? "border border-primary" : ""
                                                   }`}
                                                 />
                                               </If>
@@ -274,7 +274,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
                                         height: 3,
                                         borderRadius: 1.5,
                                       }}
-                                      class={count() >= 5 ? "bg-primary-foreground" : "bg-dot-failed"}
+                                      class={count() >= 5 ? "bg-primary-foreground" : "bg-primary"}
                                     />
                                   </If>
                                 </Button>
@@ -321,7 +321,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
                               <If when={day().isToday}>
                                 <View
                                   style={{ width: 3, height: 3, borderRadius: 1.5 }}
-                                  class="bg-dot-failed"
+                                  class="bg-primary"
                                 />
                               </If>
                             </Button>

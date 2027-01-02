@@ -118,7 +118,9 @@ export {
 export {
   DEEP_LINK_QUEUE_TTL_MS,
   NARROW_WINDOW_BREAKPOINT,
+  PREF_ACCENT_COLOR,
   PREF_NAV_ORDER,
+  PREF_THEME_PRESET,
   type ConnectionStatus,
   type ConversationActivityInput,
   type HighlightTarget,

@@ -303,6 +303,40 @@ describe("TypographySettingsPane typography controls", () => {
     expect(resetProbe.fontSize).toBe(14);
     expect(resetProbe.lineHeight).toBe(22);
   });
+
+  test("renders Accent Color swatches and Active Theme Pack summary, switches accent live without clobbering font size, and jumps to Plugins Themes tab", async () => {
+    const app = await open("../views/settings/AppearanceTestHarness.tsx", DESKTOP_VIEWPORT);
+
+    await app.waitFor("id:appearance-accent-row");
+    await app.waitFor("id:appearance-accent-swatches");
+    await app.waitFor("id:appearance-accent-preview");
+    await app.waitFor("id:appearance-theme-pack-row");
+    await app.waitFor("id:appearance-active-theme-pack-badge");
+    await app.waitFor("id:appearance-open-theme-plugins-btn");
+
+    for (const id of ["default", "monochrome", "cobalt", "indigo", "emerald", "terracotta", "rose"]) {
+      await app.waitFor(`id:accent-swatch-${id}`);
+    }
+
+    // Bump font size, then pick Emerald accent -> font size stays 15px
+    await app.press("id:typography-ui-size-slider-inc");
+    await app.waitFor("text:size:15|bw:400|hw:500|lh:normal|sans:misans|mono:bundled");
+
+    await app.press("id:accent-swatch-emerald");
+    await app.waitFor("text:pack:tone-paper-light|accent:emerald|route:home::");
+    expect(app.texts()).toContain("size:15|bw:400|hw:500|lh:normal|sans:misans|mono:bundled");
+
+    // Switch to Cobalt and back to Follow Theme
+    await app.press("id:accent-swatch-cobalt");
+    await app.waitFor("text:pack:tone-paper-light|accent:cobalt|route:home::");
+
+    await app.press("id:accent-swatch-default");
+    await app.waitFor("text:pack:tone-paper-light|accent:default|route:home::");
+
+    // Quick jump button routes to Settings -> Plugins (Themes tab)
+    await app.press("id:appearance-open-theme-plugins-btn");
+    await app.waitFor("text:pack:tone-paper-light|accent:default|route:settings:plugins:theme");
+  });
 });
 
 describe("Theme WCAG AA contrast and restrained shadows (ZC-01)", () => {

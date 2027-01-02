@@ -13,7 +13,7 @@
  *   - `harness`    : Local CLI agent harnesses with one-click re-detection
  *   - `installed`  : Quiet right-aligned management view of enabled/installed items
  */
-import { computed, effect, type JSX, signal, Text, View } from "nsh";
+import { computed, effect, type JSX, linkedSignal, signal, Text, View } from "nsh";
 import { apiClient } from "../../lib/api";
 import {
   canUninstallLocalePack,
@@ -45,6 +45,7 @@ import {
   pickPresetText,
 } from "../../lib/pluginPresets";
 import {
+  activeRouteParams,
   activeSpaceId,
   activeThemePreset,
   applyStoreTheme,
@@ -110,7 +111,9 @@ export function PluginsSettingsPane(): JSX.Element {
   const skills = signal<SkillSummary[]>([]);
   const fitoutInstalls = signal<FitoutInstallSummary[]>([]);
 
-  const activeTab = signal<PluginStoreTab>("discover");
+  const activeTab = linkedSignal<PluginStoreTab>(() =>
+    activeRouteParams().anchor === "theme" ? "theme" : "discover",
+  );
   const searchDraft = signal("");
   const searchQuery = signal("");
   const selectedPluginId = signal<string | null>(null);

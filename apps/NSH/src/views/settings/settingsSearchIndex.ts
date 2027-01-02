@@ -115,7 +115,23 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     titleKey: "settings.nav.appearance",
     sectionLabelKey: "settings.nav.appearance",
     anchor: "appearance-theme",
-    keywords: ["appearance", "theme", "dark", "light", "外观", "深色", "浅色", "主题"],
+    keywords: [
+      "appearance", "theme", "theme pack", "slate", "obsidian", "paper",
+      "dark", "light", "外观", "主题", "主题包", "深色", "浅色",
+    ],
+  },
+  {
+    id: "appearance-accent",
+    section: "appearance",
+    scope: "app",
+    titleKey: "settings.appearance.label",
+    sectionLabelKey: "settings.nav.appearance",
+    anchor: "appearance-accent",
+    keywords: [
+      "accent", "accent color", "color", "monochrome", "cobalt", "indigo",
+      "emerald", "terracotta", "rose", "强调色", "主题色", "配色",
+      "纯墨", "钴蓝", "靛紫", "翠绿", "陶红", "玫瑰",
+    ],
   },
   {
     id: "typography-main",

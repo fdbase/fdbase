@@ -188,31 +188,31 @@ export function buildHourlyDensityMap(
   return map;
 }
 
-/** Warm coral/ember 5-step heatmap fill for micro-dots (Year) and micro-bars (Week). */
+/** Accent-driven 5-step heatmap fill for micro-dots (Year) and micro-bars (Week). */
 export function heatmapCellBgClass(count: number): string {
   if (count <= 0) return "bg-tint-group";
-  if (count === 1) return "bg-dot-failed/25";
-  if (count === 2) return "bg-dot-failed/45";
-  if (count <= 4) return "bg-dot-failed/70";
-  return "bg-dot-failed";
+  if (count === 1) return "bg-primary/25";
+  if (count === 2) return "bg-primary/45";
+  if (count <= 4) return "bg-primary/70";
+  return "bg-primary";
 }
 
-/** Warm coral/ember tile fill + legible ink for Month mini-carpet and Year panorama tiles. */
+/** Accent-driven tile fill + legible ink for Month mini-carpet and Year panorama tiles. */
 export function heatmapTileClasses(count: number): { bg: string; text: string } {
   if (count <= 0) return { bg: "bg-transparent hover:bg-tint-field", text: "text-ink-secondary" };
-  if (count === 1) return { bg: "bg-dot-failed/15 hover:bg-dot-failed/25", text: "text-foreground" };
-  if (count === 2) return { bg: "bg-dot-failed/30 hover:bg-dot-failed/40", text: "text-foreground" };
-  if (count <= 4) return { bg: "bg-dot-failed/55 hover:bg-dot-failed/65", text: "text-foreground" };
-  return { bg: "bg-dot-failed hover:bg-dot-failed/90", text: "text-primary-foreground" };
+  if (count === 1) return { bg: "bg-primary/15 hover:bg-primary/25", text: "text-foreground" };
+  if (count === 2) return { bg: "bg-primary/30 hover:bg-primary/40", text: "text-foreground" };
+  if (count <= 4) return { bg: "bg-primary/55 hover:bg-primary/65", text: "text-foreground" };
+  return { bg: "bg-primary hover:bg-primary/90", text: "text-primary-foreground" };
 }
 
-/** Subtle warm density wash for full-size Month grid cells (keeps event pills crisp and readable). */
+/** Subtle accent density wash for full-size Month grid cells (keeps event pills crisp and readable). */
 export function monthCellDensityBgClass(count: number, inCurrentMonth: boolean): string {
   if (!inCurrentMonth) return "bg-background";
   if (count <= 0) return "bg-surface/65";
-  if (count === 1) return "bg-dot-failed/5";
-  if (count <= 3) return "bg-dot-failed/10";
-  return "bg-dot-failed/15";
+  if (count === 1) return "bg-primary/5";
+  if (count <= 3) return "bg-primary/10";
+  return "bg-primary/15";
 }
 
 /** Computes RFC 3339 UTC bounds covering the entire calendar year (with 7-day buffer). */

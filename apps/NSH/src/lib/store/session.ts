@@ -13,7 +13,8 @@ import {
 } from "../i18n";
 import { nativeBridge } from "../native";
 import { loadUserProfileOverrides } from "../profile";
-import { applyTypographyTheme, sanitizeTypographyPrefs } from "../typography";
+import { sanitizeAccentColor, sanitizeThemePack } from "../themeEngine";
+import { applyRuntimeTheme, sanitizeTypographyPrefs } from "../typography";
 import type { DesktopPrefs, WorkbenchRoute } from "../types";
 import {
   activeServer,
@@ -47,9 +48,10 @@ import {
   VALID_ROUTES,
 } from "./navigation";
 import { syncPendingApprovals } from "./notification";
-import { activeThemePreset, appearanceMode, typographyPrefs } from "./theme";
+import { accentColor, activeThemePreset, appearanceMode, typographyPrefs } from "./theme";
 import { cleanupToastTimer, pushToast } from "./toast";
 import {
+  PREF_ACCENT_COLOR,
   PREF_APPEARANCE,
   PREF_NAV_ORDER,
   PREF_ROUTE,
@@ -63,12 +65,13 @@ import {
 } from "./types";
 import { restorePrimaryNavOrder } from "./navOrder";
 
-async function restorePersistedPreferences(): Promise<DesktopPrefs> {
+export async function restorePersistedPreferences(): Promise<DesktopPrefs> {
   try {
     const [
       prefs,
       savedAppearance,
       savedThemePreset,
+      savedAccentColor,
       savedTypographyRaw,
       savedSidebarMode,
       savedSidebar,
@@ -82,6 +85,7 @@ async function restorePersistedPreferences(): Promise<DesktopPrefs> {
       nativeBridge.appStateGet().catch((): DesktopPrefs => ({})),
       Storage.getItem(PREF_APPEARANCE).catch(() => null),
       Storage.getItem(PREF_THEME_PRESET).catch(() => null),
+      Storage.getItem(PREF_ACCENT_COLOR).catch(() => null),
       Storage.getItem(PREF_TYPOGRAPHY).catch(() => null),
       Storage.getItem(PREF_SIDEBAR_MODE).catch(() => null),
       Storage.getItem(PREF_SIDEBAR).catch(() => null),
@@ -98,17 +102,21 @@ async function restorePersistedPreferences(): Promise<DesktopPrefs> {
       appearanceMode.set(mode);
       setColorScheme(mode);
     }
-    if (
-      savedThemePreset === "tone-paper-light" ||
-      savedThemePreset === "tone-obsidian-dark" ||
-      savedThemePreset === "tone-slate-pro"
-    ) {
-      activeThemePreset.set(savedThemePreset);
-    } else {
-      activeThemePreset.set(
-        appearanceMode() === "dark" ? "tone-obsidian-dark" : "tone-paper-light",
-      );
-    }
+    const rawThemePack = prefs.extra?.themePreset ?? prefs.themePreset ?? savedThemePreset;
+    const restoredThemePack =
+      rawThemePack === "tone-paper-light" ||
+      rawThemePack === "tone-obsidian-dark" ||
+      rawThemePack === "tone-slate-pro"
+        ? sanitizeThemePack(rawThemePack)
+        : appearanceMode() === "dark"
+          ? "tone-obsidian-dark"
+          : "tone-paper-light";
+    activeThemePreset.set(restoredThemePack);
+
+    const rawAccent = prefs.extra?.accentColor ?? prefs.accentColor ?? savedAccentColor;
+    const restoredAccent = sanitizeAccentColor(rawAccent);
+    accentColor.set(restoredAccent);
+
     let rawTypography: unknown = prefs.extra?.typography ?? prefs.typography ?? null;
     if (!rawTypography && savedTypographyRaw) {
       try {
@@ -120,7 +128,7 @@ async function restorePersistedPreferences(): Promise<DesktopPrefs> {
     const restoredTypography = sanitizeTypographyPrefs(rawTypography);
     typographyPrefs.set(restoredTypography);
     try {
-      applyTypographyTheme(restoredTypography);
+      applyRuntimeTheme(restoredTypography, restoredThemePack, restoredAccent);
     } catch {
       // ignore in headless environments without theme host
     }

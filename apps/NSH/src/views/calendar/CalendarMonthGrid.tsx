@@ -85,18 +85,18 @@ export function CalendarMonthGrid(props: CalendarMonthGridProps): JSX.Element {
                     }}
                     class={`flex-1 min-h-[112px] rounded-lg p-2 gap-1.5 ${
                       cell().isToday
-                        ? "bg-dot-failed/10"
+                        ? "bg-primary/10"
                         : monthCellDensityBgClass(activeCount(), cell().inCurrentMonth)
                     }`}
                   >
-                    {/* Date header row: clean Today ember pill + hover-only quick `+` */}
+                    {/* Date header row: Today accent pill + hover-only quick `+` */}
                     <View class="flex-row items-center justify-between">
                       <Button
                         testID={`cal-day-head-${cell().dateKey}`}
                         onPress={() => props.onOpenDay(cell().dateKey)}
                         class={`h-7 min-w-[28px] px-1.5 rounded-full items-center justify-center ${
                           cell().isToday
-                            ? "bg-dot-failed"
+                            ? "bg-primary"
                             : "hover:bg-tint-field"
                         }`}
                       >

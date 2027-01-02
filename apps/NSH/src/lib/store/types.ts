@@ -72,6 +72,7 @@ export interface ConnectionStatus {
 
 export const PREF_APPEARANCE = "fdbase.pref.appearance";
 export const PREF_THEME_PRESET = "fdbase.pref.themePreset";
+export const PREF_ACCENT_COLOR = "fdbase.pref.accentColor";
 export const PREF_TYPOGRAPHY = "fdbase.pref.typography";
 export const PREF_SIDEBAR = "fdbase.pref.sidebarCollapsed";
 export const PREF_SIDEBAR_MODE = "fdbase.pref.sidebarMode";

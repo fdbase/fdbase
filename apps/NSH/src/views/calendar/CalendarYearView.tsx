@@ -77,7 +77,7 @@ export function CalendarYearView(props: CalendarYearViewProps): JSX.Element {
                     >
                       <Text
                         class={`text-lg font-semibold ${
-                          isCurrentMonth() ? "text-dot-failed" : "text-foreground"
+                          isCurrentMonth() ? "text-primary" : "text-foreground"
                         }`}
                       >
                         {month().label}
@@ -123,7 +123,7 @@ export function CalendarYearView(props: CalendarYearViewProps): JSX.Element {
                                         if (cell().dateKey) props.onSelectDay(cell().dateKey!);
                                       }}
                                       class={`flex-1 h-6 rounded-xs items-center justify-center relative ${tile().bg} ${
-                                        cell().isToday ? "border border-dot-failed" : ""
+                                        cell().isToday ? "border border-primary" : ""
                                       }`}
                                     >
                                       <Text

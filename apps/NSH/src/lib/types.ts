@@ -84,6 +84,7 @@ export type SettingsSection =
 export type BootState = "booting" | "ready" | "onboarding" | "local_failed";
 
 export type AppearanceMode = "system" | "light" | "dark";
+export type AccentColor = "default" | "monochrome" | "cobalt" | "indigo" | "emerald" | "terracotta" | "rose";
 export type SidebarMode = "expanded" | "rail" | "hidden";
 
 export type NotificationDot = "none" | "unread" | "failed" | "needs-you";
@@ -188,6 +189,8 @@ export interface DesktopPrefs {
   activeServerId?: string | null;
   activeSpaceId?: string | null;
   appearanceMode?: AppearanceMode | null;
+  themePreset?: string | null;
+  accentColor?: AccentColor | null;
   sidebarCollapsed?: boolean | null;
   activeRoute?: WorkbenchRoute | null;
   lastRepoRoot?: string | null;

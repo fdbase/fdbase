@@ -135,7 +135,7 @@ export function CalendarDayView(props: CalendarDayViewProps): JSX.Element {
                 <View
                   testID="cal-day-now-line"
                   style={{ position: "absolute", left: 0, right: 0, top: nowTop(), height: 2 }}
-                  class="bg-dot-failed"
+                  class="bg-primary"
                 >
                   <View
                     style={{
@@ -146,7 +146,7 @@ export function CalendarDayView(props: CalendarDayViewProps): JSX.Element {
                       height: 8,
                       borderRadius: 4,
                     }}
-                    class="bg-dot-failed"
+                    class="bg-primary"
                   />
                 </View>
               </If>

@@ -267,7 +267,7 @@ export function CalendarClockDial(props: CalendarClockDialProps): JSX.Element {
                 }}
                 class={
                   isActive() || isHovered()
-                    ? "bg-dot-failed"
+                    ? "bg-primary"
                     : tk.isCardinal
                       ? "bg-foreground/80"
                       : "bg-foreground/38"
@@ -277,7 +277,7 @@ export function CalendarClockDial(props: CalendarClockDialProps): JSX.Element {
               <If when={isActive() && isHovered()}>
                 <View
                   style={{ position: "absolute", left: tk.gemX - 5, top: tk.gemY - 5, width: 10, height: 10, borderRadius: 5, ...hoverRingMotion.style }}
-                  class="border border-dot-failed"
+                  class="border border-primary"
                 />
               </If>
 
@@ -292,7 +292,7 @@ export function CalendarClockDial(props: CalendarClockDialProps): JSX.Element {
                     height: gemSize(),
                     borderRadius: gemSize() / 2,
                   }}
-                  class="bg-dot-failed items-center justify-center"
+                  class="bg-primary items-center justify-center"
                 >
                   <View style={{ width: 2.4, height: 2.4, borderRadius: 1.2 }} class="bg-primary-foreground" />
                 </View>
@@ -354,12 +354,12 @@ export function CalendarClockDial(props: CalendarClockDialProps): JSX.Element {
             <View style={{ ...pivotLayer, ...orbitMotion.style }}>
               <View
                 style={{ position: "absolute", left: CX - 5, top: CY - R_ORBIT - 5, width: 10, height: 10, borderRadius: 5, ...photonPulseMotion.style }}
-                class="bg-dot-failed/45"
+                class="bg-primary/45"
               />
               <View
                 testID="cal-clock-photon"
                 style={{ position: "absolute", left: CX - 3.6, top: CY - R_ORBIT - 3.6, width: 7.2, height: 7.2, borderRadius: 3.6 }}
-                class="bg-dot-failed items-center justify-center"
+                class="bg-primary items-center justify-center"
               >
                 <View style={{ width: 2.6, height: 2.6, borderRadius: 1.3 }} class="bg-primary-foreground" />
               </View>
@@ -373,7 +373,7 @@ export function CalendarClockDial(props: CalendarClockDialProps): JSX.Element {
             <View
               testID="cal-clock-photon"
               style={{ position: "absolute", left: CX - 3.1, top: CY - R_ORBIT - 3.1, width: 6.2, height: 6.2, borderRadius: 3.1 }}
-              class="bg-dot-failed items-center justify-center"
+              class="bg-primary items-center justify-center"
             >
               <View style={{ width: 2.2, height: 2.2, borderRadius: 1.1 }} class="bg-primary-foreground" />
             </View>

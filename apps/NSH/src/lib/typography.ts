@@ -7,6 +7,16 @@
  */
 import { setTheme, type Theme } from "nsh";
 import baseThemeJson from "../../theme.json";
+import type { StoreThemeSlug } from "./store/types";
+import {
+  applyThemePackAndAccentTokens,
+  DEFAULT_ACCENT_COLOR,
+  DEFAULT_THEME_PACK,
+  isDefaultAppearanceOverlay,
+  sanitizeAccentColor,
+  sanitizeThemePack,
+} from "./themeEngine";
+import type { AccentColor } from "./types";
 
 export type UiFontPreset = "misans" | "harmony" | "oppo" | "system" | "mono";
 export type MonoFontPreset = "bundled" | "system";
@@ -280,12 +290,27 @@ const BASE_DARK_VARS = flattenAppearanceVars(
   baseThemeJson.cssVars.dark as unknown as Record<string, unknown>,
 );
 
+let lastAppliedRuntimeTheme: Theme | null = null;
+
+/** Returns the most recently applied runtime `Theme` object (`null` when reset to `theme.json`). */
+export function getLastAppliedRuntimeTheme(): Theme | null {
+  return lastAppliedRuntimeTheme;
+}
+
 /**
- * Builds a complete runtime NSH `Theme` derived from `theme.json` with scaled type ramp,
- * line-height multipliers, font stacks, and variable-font weight tokens.
+ * Builds a complete runtime NSH `Theme` derived from `theme.json` by merging all 3 layers:
+ *   1. Scaled typography ramp, line-height multipliers, font stacks, and variable-font weights
+ *   2. Active Theme Pack plugin (`tone-paper-light` | `tone-obsidian-dark` | `tone-slate-pro`)
+ *   3. Accent Color interactive override (`default` or 6 curated WCAG AA hues)
  */
-export function buildRuntimeTheme(rawPrefs: TypographyPrefs): Theme {
+export function buildRuntimeTheme(
+  rawPrefs: TypographyPrefs,
+  themePack: StoreThemeSlug = DEFAULT_THEME_PACK,
+  accentColor: AccentColor = DEFAULT_ACCENT_COLOR,
+): Theme {
   const prefs = sanitizeTypographyPrefs(rawPrefs);
+  const cleanPack = sanitizeThemePack(themePack);
+  const cleanAccent = sanitizeAccentColor(accentColor);
   const lhScale = LINE_HEIGHT_MULTIPLIERS[prefs.lineHeight] ?? 1.0;
 
   const themeVars: Record<string, string | number> = {
@@ -306,21 +331,45 @@ export function buildRuntimeTheme(rawPrefs: TypographyPrefs): Theme {
     themeVars[`${entry.key}--line-height`] = `${scaledLh}px`;
   }
 
+  const { light, dark } = applyThemePackAndAccentTokens(
+    BASE_LIGHT_VARS,
+    BASE_DARK_VARS,
+    cleanPack,
+    cleanAccent,
+  );
+
   return {
     cssVars: {
       theme: themeVars,
-      light: { ...BASE_LIGHT_VARS },
-      dark: { ...BASE_DARK_VARS },
+      light,
+      dark,
     },
   };
 }
 
-/** Applies typography preferences to the live NSH runtime theme. */
-export function applyTypographyTheme(prefs: TypographyPrefs): void {
-  const sanitized = sanitizeTypographyPrefs(prefs);
-  if (isDefaultTypography(sanitized)) {
+/**
+ * Applies typography, active theme pack, and accent color atomically to the live NSH runtime.
+ * Never drops one layer when another changes.
+ */
+export function applyRuntimeTheme(
+  typography: TypographyPrefs,
+  themePack: StoreThemeSlug = DEFAULT_THEME_PACK,
+  accentColor: AccentColor = DEFAULT_ACCENT_COLOR,
+): void {
+  const sanitized = sanitizeTypographyPrefs(typography);
+  const cleanPack = sanitizeThemePack(themePack);
+  const cleanAccent = sanitizeAccentColor(accentColor);
+  if (isDefaultTypography(sanitized) && isDefaultAppearanceOverlay(cleanPack, cleanAccent)) {
+    lastAppliedRuntimeTheme = null;
     setTheme(null);
     return;
   }
-  setTheme(buildRuntimeTheme(sanitized));
+  const built = buildRuntimeTheme(sanitized, cleanPack, cleanAccent);
+  lastAppliedRuntimeTheme = built;
+  setTheme(built);
+}
+
+/** Backwards-compatible wrapper that applies typography onto base defaults. */
+export function applyTypographyTheme(prefs: TypographyPrefs): void {
+  applyRuntimeTheme(prefs, DEFAULT_THEME_PACK, DEFAULT_ACCENT_COLOR);
 }

@@ -13,17 +13,17 @@ import { Button } from "nsh/base";
 import { localePreference, resolvedLocale, t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
 import {
+  accentColor,
   activeServer,
   activeServerId,
+  activeThemePreset,
   appearanceMode,
   localServerStatus,
   navigate,
   pushToast,
-  setAppearanceMode,
   typographyPrefs,
 } from "../../lib/store";
 import type {
-  AppearanceMode,
   DesktopSnapshot,
   DiagnosticsPreferences,
   DiagnosticsPreferencesPatch,
@@ -32,19 +32,14 @@ import type {
 import { UI_FONT_PRESET_OPTIONS } from "../../lib/typography";
 import { ToneBadge, ToneButton, ToneIcon, ToneInput, ToneSwitch } from "../../ui";
 import { animateAgentLayout, G2 } from "../agent/motionPresets";
+import { AppearanceThemeSection } from "./AppearanceThemeSection";
 import {
   SettingsGroupCard,
   SettingsPageHeader,
-  SettingsRow,
   SettingsRowIconBadge,
   SettingsSectionHeading,
 } from "./SettingsPrimitives";
-import {
-  SETTINGS_THEME_ASSETS,
-  SettingsHiddenDetail,
-  type SettingsOptionCardItem,
-  SettingsOptionCards,
-} from "./SettingsVisualCards";
+import { SettingsHiddenDetail } from "./SettingsVisualCards";
 import { settingsHighlightAnchor } from "./settingsSearchIndex";
 
 const PREF_SHOW_MENU_BAR_ICON = "fdbase.nsh.showMenuBarIcon";
@@ -75,12 +70,6 @@ export interface AppearanceSettingsPaneProps {
 }
 
 export function AppearanceSettingsPane(props: AppearanceSettingsPaneProps): JSX.Element {
-  const appearanceOptions = (): readonly SettingsOptionCardItem<AppearanceMode>[] => [
-    { value: "system", title: t("settings.appearance.system"), image: SETTINGS_THEME_ASSETS.system, imageVariant: "preview", icon: "laptop", testID: "appearance-mode-system" },
-    { value: "light", title: t("settings.appearance.light"), image: SETTINGS_THEME_ASSETS.light, imageVariant: "preview", icon: "sun", testID: "appearance-mode-light" },
-    { value: "dark", title: t("settings.appearance.dark"), image: SETTINGS_THEME_ASSETS.dark, imageVariant: "preview", icon: "moon", testID: "appearance-mode-dark" },
-  ];
-
   const typographySummary = (): string => {
     const prefs = typographyPrefs();
     const labelKey =
@@ -93,16 +82,7 @@ export function AppearanceSettingsPane(props: AppearanceSettingsPaneProps): JSX.
     <View testID="appearance-settings-pane" class="gap-6">
       <SettingsPageHeader title={t("settings.nav.appearance")} />
 
-      <SettingsGroupCard highlighted={settingsHighlightAnchor() === "appearance-theme"}>
-        <SettingsRow icon="palette" title={t("settings.appearance.label")}>
-          <SettingsOptionCards
-            items={appearanceOptions()}
-            value={appearanceMode}
-            accessibilityLabel={t("settings.appearance.a11y")}
-            onChange={(mode) => setAppearanceMode(mode)}
-          />
-        </SettingsRow>
-      </SettingsGroupCard>
+      <AppearanceThemeSection />
 
       {/* Clean drill-down summary row to dedicated Typography settings page */}
       <SettingsGroupCard>
@@ -166,6 +146,8 @@ export function DiagnosticsSettingsPane(): JSX.Element {
         generatedAt: snap.generatedAt,
         latencyMs: snap.latencyMs,
         appearance: appearanceMode(),
+        themePreset: activeThemePreset(),
+        accentColor: accentColor(),
         typography: typographyPrefs(),
         localePreference: localePreference(),
         resolvedLocale: resolvedLocale(),

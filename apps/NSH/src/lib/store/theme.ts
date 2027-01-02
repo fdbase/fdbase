@@ -1,17 +1,24 @@
 /**
- * Appearance, theme presets, typography preferences, recording indicator,
+ * Appearance, theme packs, accent color, typography preferences, recording indicator,
  * and active local run tracking (quit guard).
  */
 import { computed, setColorScheme, signal, Storage } from "nsh";
 import { nativeBridge } from "../native";
 import {
-  applyTypographyTheme,
+  DEFAULT_ACCENT_COLOR,
+  DEFAULT_THEME_PACK,
+  sanitizeAccentColor,
+  sanitizeThemePack,
+} from "../themeEngine";
+import {
+  applyRuntimeTheme,
   DEFAULT_TYPOGRAPHY,
   sanitizeTypographyPrefs,
   type TypographyPrefs,
 } from "../typography";
-import type { AppearanceMode } from "../types";
+import type { AccentColor, AppearanceMode } from "../types";
 import {
+  PREF_ACCENT_COLOR,
   PREF_APPEARANCE,
   PREF_THEME_PRESET,
   PREF_TYPOGRAPHY,
@@ -20,6 +27,20 @@ import {
 
 export const appearanceMode = signal<AppearanceMode>("system");
 
+export const activeThemePreset = signal<StoreThemeSlug>(DEFAULT_THEME_PACK);
+
+export const accentColor = signal<AccentColor>(DEFAULT_ACCENT_COLOR);
+
+export const typographyPrefs = signal<TypographyPrefs>({ ...DEFAULT_TYPOGRAPHY });
+
+export function syncRuntimeTheme(): void {
+  try {
+    applyRuntimeTheme(typographyPrefs(), activeThemePreset(), accentColor());
+  } catch {
+    // ignore in headless environments without theme host
+  }
+}
+
 export function setAppearanceMode(mode: AppearanceMode): void {
   appearanceMode.set(mode);
   setColorScheme(mode);
@@ -27,24 +48,31 @@ export function setAppearanceMode(mode: AppearanceMode): void {
   void nativeBridge.appStatePatch({ appearanceMode: mode }).catch(() => undefined);
 }
 
-export const activeThemePreset = signal<StoreThemeSlug>("tone-paper-light");
-
 export function applyStoreTheme(slug: StoreThemeSlug): void {
-  activeThemePreset.set(slug);
-  setAppearanceMode(slug === "tone-obsidian-dark" ? "dark" : "light");
-  void Storage.setItem(PREF_THEME_PRESET, slug).catch(() => undefined);
+  const cleanSlug = sanitizeThemePack(slug);
+  activeThemePreset.set(cleanSlug);
+  setAppearanceMode(cleanSlug === "tone-obsidian-dark" ? "dark" : "light");
+  syncRuntimeTheme();
+  void Storage.setItem(PREF_THEME_PRESET, cleanSlug).catch(() => undefined);
+  void nativeBridge.appStatePatch({ themePreset: cleanSlug }).catch(() => undefined);
 }
 
-export const typographyPrefs = signal<TypographyPrefs>({ ...DEFAULT_TYPOGRAPHY });
+export function setAccentColor(next: AccentColor): void {
+  const cleanAccent = sanitizeAccentColor(next);
+  accentColor.set(cleanAccent);
+  syncRuntimeTheme();
+  void Storage.setItem(PREF_ACCENT_COLOR, cleanAccent).catch(() => undefined);
+  void nativeBridge.appStatePatch({ accentColor: cleanAccent }).catch(() => undefined);
+}
+
+export function resetAccentColor(): void {
+  setAccentColor(DEFAULT_ACCENT_COLOR);
+}
 
 export function setTypographyPrefs(patch: Partial<TypographyPrefs>): void {
   const next = sanitizeTypographyPrefs({ ...typographyPrefs(), ...patch });
   typographyPrefs.set(next);
-  try {
-    applyTypographyTheme(next);
-  } catch {
-    // ignore in headless environments without theme host
-  }
+  syncRuntimeTheme();
   void Storage.setItem(PREF_TYPOGRAPHY, JSON.stringify(next)).catch(() => undefined);
   void nativeBridge
     .appStatePatch({ typography: next as unknown as Record<string, unknown> })
