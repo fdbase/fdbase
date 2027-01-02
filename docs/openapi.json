@@ -2091,6 +2091,83 @@
         ]
       }
     },
+    "/api/v1/calendar/events/{event_id}/start-meeting": {
+      "post": {
+        "tags": [
+          "Calendar"
+        ],
+        "summary": "Starts a new meeting record from a calendar event and idempotently back-links\n`fdb://<space_id>/meetings/meeting/<meeting_id>` onto the event when its calendar is writable.",
+        "operationId": "start_meeting_from_event",
+        "parameters": [
+          {
+            "name": "event_id",
+            "in": "path",
+            "description": "Calendar event ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CalendarEventId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartMeetingFromEventRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Meeting created and linked to event",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartMeetingFromEventResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input or space mismatch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Event not found or calendar/meetings plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/calendar/events/{id}": {
       "get": {
         "tags": [
@@ -2785,6 +2862,83 @@
           },
           "409": {
             "description": "Subscription already exists in space",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/calendar/tables/{table_id}/project": {
+      "post": {
+        "tags": [
+          "Calendar"
+        ],
+        "summary": "Idempotently projects a structured table's dated rows into a read-only calendar\n(`source_kind = 'table_projection'`), or soft-deletes & hides the projection when `enabled = false`.",
+        "operationId": "project_table_to_calendar",
+        "parameters": [
+          {
+            "name": "table_id",
+            "in": "path",
+            "description": "Structured table ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TableId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectTableToCalendarRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Table rows projected to read-only calendar",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectTableToCalendarResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid projection config or missing field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Table not found or calendar/tables plugin disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -31350,6 +31504,59 @@
           }
         }
       },
+      "ProjectTableToCalendarRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/calendar/tables/{table_id}/project`.",
+        "required": [
+          "space_id",
+          "date_field_key"
+        ],
+        "properties": {
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "date_field_key": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "title_field_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ProjectTableToCalendarResponse": {
+        "type": "object",
+        "description": "Response payload for `POST /api/v1/calendar/tables/{table_id}/project`.",
+        "required": [
+          "calendar",
+          "projected_count",
+          "removed_count"
+        ],
+        "properties": {
+          "calendar": {
+            "$ref": "#/components/schemas/CalendarSummary"
+          },
+          "projected_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "removed_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
       "PromoteMeetingRequest": {
         "type": "object",
         "description": "Request payload for `POST /api/v1/meetings/{id}/promote`.",
@@ -33414,6 +33621,43 @@
             "items": {
               "$ref": "#/components/schemas/WorkerConversationSummary"
             }
+          }
+        }
+      },
+      "StartMeetingFromEventRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/calendar/events/{event_id}/start-meeting`.",
+        "properties": {
+          "space_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SpaceId",
+                "description": "Optional space ID cross-check (authoritative space is always resolved from the event)."
+              }
+            ]
+          }
+        }
+      },
+      "StartMeetingFromEventResponse": {
+        "type": "object",
+        "description": "Response payload for `POST /api/v1/calendar/events/{event_id}/start-meeting`.",
+        "required": [
+          "meeting_id",
+          "meeting_uri",
+          "event"
+        ],
+        "properties": {
+          "event": {
+            "$ref": "#/components/schemas/CalendarEventSummary"
+          },
+          "meeting_id": {
+            "type": "string"
+          },
+          "meeting_uri": {
+            "type": "string"
           }
         }
       },

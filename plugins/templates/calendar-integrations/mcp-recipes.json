@@ -1,0 +1,142 @@
+{
+  "pack_id": "fdbase.template.calendar-integrations",
+  "name": "Third-Party Calendar MCP Recipes & Native CalDAV Guides",
+  "version": "1.0.0",
+  "asset_kind": "template",
+  "requires_plugins": ["core.calendar"],
+  "theme_tokens": {},
+  "config_json": {
+    "locale_names": {
+      "en": "External Calendar Integrations (CalDAV & MCP)",
+      "zh-CN": "第三方日历接入配方（原生 CalDAV 与 MCP）"
+    },
+    "summary": "Pure declarative onboarding recipes for Feishu/DingTalk native CalDAV and Google/Outlook/Feishu/DingTalk MCP servers via fdbase-ext::McpService with Vault credentials and L1 HITL write guards.",
+    "caldav_native_guides": [
+      {
+        "id": "feishu-caldav",
+        "provider": "Feishu / Lark",
+        "name_zh": "飞书日历（官方原生 CalDAV）",
+        "recommended": true,
+        "server_url_hint": "https://caldav.feishu.cn",
+        "setup_steps": [
+          "Call Feishu Open API POST /open-apis/calendar/v4/settings/generate_caldav_conf or open Feishu Calendar Settings -> Third-party Sync -> Generate CalDAV Password.",
+          "Open FDBase Calendar Manager -> Connect CalDAV, enter the server URL, account, and generated app password.",
+          "FDBase stores credentials encrypted in SecretStore Vault and syncs incrementally via RFC 6578 / getctag."
+        ],
+        "egress_domains": ["caldav.feishu.cn", "caldav.larksuite.com"]
+      },
+      {
+        "id": "dingtalk-caldav",
+        "provider": "DingTalk",
+        "name_zh": "钉钉日历（官方原生 CalDAV）",
+        "recommended": true,
+        "server_url_hint": "https://calendar.dingtalk.com/dav/",
+        "setup_steps": [
+          "In DingTalk App, open Calendar Settings -> Sync -> Get CalDAV Account & App Password.",
+          "Open FDBase Calendar Manager -> Connect CalDAV, discover calendars, and select calendars to sync.",
+          "Keep read_only enabled initially; opt into writeback only after verifying initial sync."
+        ],
+        "egress_domains": ["calendar.dingtalk.com"]
+      }
+    ],
+    "mcp_recipes": [
+      {
+        "id": "google-calendar-mcp",
+        "provider": "Google Calendar",
+        "name_zh": "Google Calendar MCP",
+        "transport": "stdio",
+        "command_template": ["npx", "-y", "@cocal/google-calendar-mcp"],
+        "vault_secrets": [
+          {
+            "key": "GOOGLE_OAUTH_CREDENTIALS_JSON",
+            "label": "Google OAuth2 Desktop/Web Client Credentials JSON",
+            "required": true
+          },
+          {
+            "key": "GOOGLE_CALENDAR_REFRESH_TOKEN",
+            "label": "Google Calendar OAuth2 Refresh Token",
+            "required": true
+          }
+        ],
+        "egress_domains": ["www.googleapis.com", "oauth2.googleapis.com"],
+        "read_only_tools": ["list-calendars", "list-events", "search-events", "get-freebusy"],
+        "hitl_write_tools": ["create-event", "update-event", "delete-event"],
+        "circuit_breaker": { "max_consecutive_failures": 3, "require_hitl_for_writes": true }
+      },
+      {
+        "id": "outlook-graph-mcp",
+        "provider": "Microsoft Outlook / Microsoft 365",
+        "name_zh": "Outlook Graph MCP",
+        "transport": "stdio",
+        "command_template": ["npx", "-y", "@softeria/ms-365-mcp-server", "--org-mode"],
+        "vault_secrets": [
+          {
+            "key": "MS_GRAPH_CLIENT_ID",
+            "label": "Microsoft Entra ID Application (Client) ID",
+            "required": true
+          },
+          {
+            "key": "MS_GRAPH_TENANT_ID",
+            "label": "Microsoft Entra ID Tenant ID",
+            "required": true
+          },
+          {
+            "key": "MS_GRAPH_REFRESH_TOKEN",
+            "label": "Microsoft Graph Delegated Refresh Token",
+            "required": true
+          }
+        ],
+        "egress_domains": ["graph.microsoft.com", "login.microsoftonline.com"],
+        "read_only_tools": ["list-calendars", "list-calendar-events", "get-calendar-view"],
+        "hitl_write_tools": ["create-calendar-event", "update-calendar-event", "delete-calendar-event"],
+        "circuit_breaker": { "max_consecutive_failures": 3, "require_hitl_for_writes": true }
+      },
+      {
+        "id": "lark-openapi-mcp",
+        "provider": "Feishu / Lark Deep API",
+        "name_zh": "飞书 lark-openapi-mcp（会议室与深度协同）",
+        "transport": "stdio",
+        "command_template": ["npx", "-y", "@larksuiteoapi/lark-mcp", "mcp", "-t", "preset.calendar"],
+        "vault_secrets": [
+          {
+            "key": "LARK_APP_ID",
+            "label": "Feishu / Lark Open Platform App ID",
+            "required": true
+          },
+          {
+            "key": "LARK_APP_SECRET",
+            "label": "Feishu / Lark Open Platform App Secret",
+            "required": true
+          }
+        ],
+        "egress_domains": ["open.feishu.cn", "open.larksuite.com"],
+        "read_only_tools": ["calendar_v4_calendar_list", "calendar_v4_calendarEvent_list", "calendar_v4_freebusy_list"],
+        "hitl_write_tools": ["calendar_v4_calendarEvent_create", "calendar_v4_calendarEvent_patch", "calendar_v4_calendarEvent_delete"],
+        "circuit_breaker": { "max_consecutive_failures": 3, "require_hitl_for_writes": true }
+      },
+      {
+        "id": "dingtalk-mcp",
+        "provider": "DingTalk Deep API",
+        "name_zh": "钉钉 dingtalk-mcp（组织日程与会议室）",
+        "transport": "stdio",
+        "command_template": ["npx", "-y", "dingtalk-mcp"],
+        "vault_secrets": [
+          {
+            "key": "DINGTALK_APP_KEY",
+            "label": "DingTalk Open Platform AppKey",
+            "required": true
+          },
+          {
+            "key": "DINGTALK_APP_SECRET",
+            "label": "DingTalk Open Platform AppSecret",
+            "required": true
+          }
+        ],
+        "egress_domains": ["api.dingtalk.com", "oapi.dingtalk.com"],
+        "read_only_tools": ["list_calendar_events", "query_schedule_freebusy"],
+        "hitl_write_tools": ["create_calendar_event", "update_calendar_event", "cancel_calendar_event"],
+        "circuit_breaker": { "max_consecutive_failures": 3, "require_hitl_for_writes": true }
+      }
+    ]
+  }
+}

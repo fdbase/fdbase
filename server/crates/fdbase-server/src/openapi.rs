@@ -20,6 +20,10 @@ use fdbase_proto::dto::calendar::{
     FindFreeSlotsResponse, FreeBusyResponse, ImportIcsRequest, ImportIcsResponse,
     TriggerCalendarSyncResponse, UpdateCalendarEventRequest, UpdateCalendarRequest,
 };
+use fdbase_proto::dto::calendar_bridge::{
+    ProjectTableToCalendarRequest, ProjectTableToCalendarResponse, StartMeetingFromEventRequest,
+    StartMeetingFromEventResponse,
+};
 use fdbase_proto::dto::calendar_external::{
     ExternalCalendarPushCalendar, ExternalCalendarPushCalendarResult, ExternalCalendarPushEvent,
     ExternalCalendarPushRequest, ExternalCalendarPushResponse,
@@ -109,12 +113,12 @@ use crate::routes::workspace_flow::{
     WorkspaceKnowledgeFlowResponse,
 };
 use crate::routes::{
-    agent_hub, approvals, audit, auth, bot_triggers, bots, calendar, calendar_density,
-    calendar_external_push, calendar_sync, canvases, chat, chat_plan, comm, compat, connect,
-    events, ext, ext_catalog, fitout, gateway, kb, local, mcp, meetings, meetings_v2, memory,
-    memory_evolution, oidc, plugins, settings, setup, shares, shares_form, skills, spaces, system,
-    tables, tables_actions, tables_aggregate, tables_projection, tables_views, updater, wire,
-    workflows, workspace, workspace_create, workspace_flow,
+    agent_hub, approvals, audit, auth, bot_triggers, bots, calendar, calendar_bridge,
+    calendar_density, calendar_external_push, calendar_sync, canvases, chat, chat_plan, comm,
+    compat, connect, events, ext, ext_catalog, fitout, gateway, kb, local, mcp, meetings,
+    meetings_v2, memory, memory_evolution, oidc, plugins, settings, setup, shares, shares_form,
+    skills, spaces, system, tables, tables_actions, tables_aggregate, tables_projection,
+    tables_views, updater, wire, workflows, workspace, workspace_create, workspace_flow,
 };
 use openapi_schemas::ExtraSchemasAddon;
 
@@ -383,6 +387,8 @@ impl Modify for BearerSecurityAddon {
         calendar::get_event,
         calendar::update_event,
         calendar::delete_event,
+        calendar_bridge::start_meeting_from_event,
+        calendar_bridge::project_table_to_calendar,
         calendar::freebusy,
         calendar::find_free_slots,
         calendar_density::get_density,
@@ -668,6 +674,10 @@ impl Modify for BearerSecurityAddon {
         ExternalCalendarPushRequest,
         ExternalCalendarPushCalendarResult,
         ExternalCalendarPushResponse,
+        StartMeetingFromEventRequest,
+        StartMeetingFromEventResponse,
+        ProjectTableToCalendarRequest,
+        ProjectTableToCalendarResponse,
         EnsureDefaultCalendarRequest,
         CalendarEventTransparency,
         CalendarEventSummary,

@@ -520,6 +520,14 @@ pub fn build_router(state: AppState) -> Router {
                 .patch(routes::calendar::update_event)
                 .delete(routes::calendar::delete_event),
         )
+        .route(
+            "/api/v1/calendar/events/{event_id}/start-meeting",
+            post(routes::calendar_bridge::start_meeting_from_event),
+        )
+        .route(
+            "/api/v1/calendar/tables/{table_id}/project",
+            post(routes::calendar_bridge::project_table_to_calendar),
+        )
         .route("/api/v1/calendar/freebusy", get(routes::calendar::freebusy))
         .route(
             "/api/v1/calendar/free-slots",

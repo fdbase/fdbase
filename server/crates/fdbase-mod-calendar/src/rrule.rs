@@ -1,10 +1,10 @@
 //! RFC 5545 RRULE parser (backed by `rrule 0.14`), conflict detector,
 //! and working-hours free-slot finder.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
-use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc, Weekday};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, Utc, Weekday};
 use fdbase_proto::dto::calendar::{
     CalendarConflict, CalendarEventOccurrence, CalendarEventTransparency, CalendarFreeSlot,
 };
@@ -524,6 +524,8 @@ pub fn detect_conflicts(occurrences: &[CalendarEventOccurrence]) -> Vec<Calendar
 
 /// Computes available free time slots of `duration_minutes` within daily working hours
 /// `[work_start_hour, work_end_hour)` in `tz`, ignoring `Cancelled` and `Transparent` occurrences.
+///
+/// Delegates to [`compute_free_slots_with_overrides`] with an empty override map.
 #[allow(clippy::too_many_arguments)]
 // reason: pure scheduling algorithm taking occurrences, range bounds, timezone, slot duration, work hours, and result cap
 #[must_use]
@@ -536,6 +538,40 @@ pub fn compute_free_slots(
     work_start_hour: u8,
     work_end_hour: u8,
     max_results: usize,
+) -> Vec<CalendarFreeSlot> {
+    let empty = HashMap::new();
+    compute_free_slots_with_overrides(
+        occurrences,
+        range_start,
+        range_end,
+        tz,
+        duration_minutes,
+        work_start_hour,
+        work_end_hour,
+        max_results,
+        &empty,
+    )
+}
+
+/// Computes available free time slots of `duration_minutes` within daily working hours
+/// `[work_start_hour, work_end_hour)` in `tz`, respecting statutory holiday & makeup-workday
+/// overrides (`workday_overrides`):
+/// - `Some(&false)`: non-working day (e.g. statutory holiday on a weekday) — skipped.
+/// - `Some(&true)`: working day (e.g. weekend makeup workday / 调休补班) — included.
+/// - `None`: default weekday schedule (Monday–Friday included, Saturday/Sunday skipped).
+#[allow(clippy::too_many_arguments)]
+// reason: pure scheduling algorithm extending compute_free_slots with statutory workday/holiday overrides
+#[must_use]
+pub fn compute_free_slots_with_overrides(
+    occurrences: &[CalendarEventOccurrence],
+    range_start: DateTime<Utc>,
+    range_end: DateTime<Utc>,
+    tz: CalendarTimezone,
+    duration_minutes: u32,
+    work_start_hour: u8,
+    work_end_hour: u8,
+    max_results: usize,
+    workday_overrides: &HashMap<NaiveDate, bool>,
 ) -> Vec<CalendarFreeSlot> {
     if range_end <= range_start
         || duration_minutes == 0
@@ -582,6 +618,11 @@ pub fn compute_free_slots(
 
     while day <= end_day && slots.len() < max_results && days_checked < MAX_FREE_SLOT_DAYS {
         days_checked += 1;
+
+        if !is_workday(day, workday_overrides) {
+            day += Duration::days(1);
+            continue;
+        }
 
         let Some(win_start_naive) = day.and_hms_opt(u32::from(work_start_hour), 0, 0) else {
             day += Duration::days(1);
@@ -636,6 +677,13 @@ pub fn compute_free_slots(
     }
 
     slots
+}
+
+fn is_workday(day: NaiveDate, workday_overrides: &HashMap<NaiveDate, bool>) -> bool {
+    if let Some(&override_workday) = workday_overrides.get(&day) {
+        return override_workday;
+    }
+    !matches!(day.weekday(), Weekday::Sat | Weekday::Sun)
 }
 
 fn emit_slots_in_gap(
@@ -1293,6 +1341,58 @@ mod tests {
         assert_eq!(slots[2].ends_at, utc(2026, 5, 1, 11, 30)?);
         assert_eq!(slots[3].starts_at, utc(2026, 5, 1, 11, 30)?);
         assert_eq!(slots[3].ends_at, utc(2026, 5, 1, 12, 0)?);
+        Ok(())
+    }
+
+    #[test]
+    fn compute_free_slots_with_overrides_skips_statutory_holidays_and_includes_makeup_weekends()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // 2026-05-01 (Fri): statutory Labor Day holiday -> skipped
+        // 2026-05-02 (Sat): regular weekend -> skipped
+        // 2026-05-03 (Sun): makeup workday (调休补班) -> included
+        // 2026-05-04 (Mon): regular weekday -> included
+        let mut overrides = HashMap::new();
+        let fri_holiday = NaiveDate::from_ymd_opt(2026, 5, 1).ok_or("invalid date")?;
+        let sun_makeup = NaiveDate::from_ymd_opt(2026, 5, 3).ok_or("invalid date")?;
+        overrides.insert(fri_holiday, false);
+        overrides.insert(sun_makeup, true);
+
+        let slots = compute_free_slots_with_overrides(
+            &[],
+            utc(2026, 5, 1, 0, 0)?,
+            utc(2026, 5, 5, 0, 0)?,
+            CalendarTimezone::utc(),
+            60,
+            9,
+            11,
+            20,
+            &overrides,
+        );
+
+        assert_eq!(slots.len(), 4);
+        assert_eq!(slots[0].starts_at, utc(2026, 5, 3, 9, 0)?);
+        assert_eq!(slots[0].ends_at, utc(2026, 5, 3, 10, 0)?);
+        assert_eq!(slots[1].starts_at, utc(2026, 5, 3, 10, 0)?);
+        assert_eq!(slots[1].ends_at, utc(2026, 5, 3, 11, 0)?);
+        assert_eq!(slots[2].starts_at, utc(2026, 5, 4, 9, 0)?);
+        assert_eq!(slots[2].ends_at, utc(2026, 5, 4, 10, 0)?);
+        assert_eq!(slots[3].starts_at, utc(2026, 5, 4, 10, 0)?);
+        assert_eq!(slots[3].ends_at, utc(2026, 5, 4, 11, 0)?);
+
+        // Default compute_free_slots (empty overrides) includes Friday and Monday, skips Sat/Sun.
+        let default_slots = compute_free_slots(
+            &[],
+            utc(2026, 5, 1, 0, 0)?,
+            utc(2026, 5, 5, 0, 0)?,
+            CalendarTimezone::utc(),
+            120,
+            9,
+            11,
+            10,
+        );
+        assert_eq!(default_slots.len(), 2);
+        assert_eq!(default_slots[0].starts_at, utc(2026, 5, 1, 9, 0)?);
+        assert_eq!(default_slots[1].starts_at, utc(2026, 5, 4, 9, 0)?);
         Ok(())
     }
 }

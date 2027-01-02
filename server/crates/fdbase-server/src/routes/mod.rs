@@ -8,6 +8,7 @@ pub mod bot_triggers;
 pub mod bots;
 pub mod bots_harness;
 pub mod calendar;
+pub mod calendar_bridge;
 pub mod calendar_density;
 pub mod calendar_external_push;
 pub mod calendar_sync;

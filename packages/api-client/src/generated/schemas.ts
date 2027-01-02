@@ -324,6 +324,8 @@ export interface PresetBotPermissionBinding { allowed_capabilities: string[]; hi
 export interface PresetBotTemplate { avatar_emoji: string; default_trigger: PresetBotTriggerTemplate; description: string; harness_engine: string; name: string; permission_matrix: PresetBotPermissionBinding[]; slug: string; system_prompt: string; template_id: string }
 export interface PresetBotTriggerTemplate { cron_expr: string; enabled: boolean; kind: string; name: string; prompt_template: string; require_hitl: boolean }
 /** Authenticated identity envelope propagated across handlers and services. */ export interface Principal { display_name: string; email: string; org_id: OrgId; role: Role; session_id: SessionId; user_id: UserId }
+/** Request payload for `POST /api/v1/calendar/tables/{table_id}/project`. */ export interface ProjectTableToCalendarRequest { color?: string | null; date_field_key: string; enabled?: boolean; space_id: SpaceId; title_field_key?: string | null }
+/** Response payload for `POST /api/v1/calendar/tables/{table_id}/project`. */ export interface ProjectTableToCalendarResponse { calendar: CalendarSummary; projected_count: number; removed_count: number }
 /** Request payload for `POST /api/v1/meetings/{id}/promote`. */ export interface PromoteMeetingRequest { note?: string | null; redact_speakers?: boolean | null; strip_raw_audio?: boolean | null; target_space_id: SpaceId }
 /** Lifecycle status of the L1 HITL `propose_start_work` proposal on a plan version. */ export type ProposalStatusDto = 'none' | 'pending' | 'approved' | 'invalidated' | 'rejected';
 /** Request payload for `POST /api/v1/conversations/{id}/plan/propose`. */ export interface ProposePlanStartWorkRequest { tasks: ProposedWorkTaskDto[] }
@@ -401,6 +403,8 @@ export interface SourceExtractionSummary { chunk_count: number; excerpt: string;
 /** Role assigned to a member within a specific space. */ export type SpaceRole = 'admin' | 'editor' | 'viewer';
 /** Summary of an isolated workspace/space. */ export interface SpaceSummary { accent_color: string; created_at: string; description: string; id: SpaceId; is_default: boolean; name: string; org_id: OrgId; slug: string; updated_at: string }
 /** Response returned by `GET /api/v1/spaces/{space_id}/agent/supervisor`. */ export interface SpaceSupervisorResponse { active_worker_count: number; blocked_worker_count: number; conversation: ConversationSummary; dot_priority?: AgentDotPriority | null; space_id: SpaceId; work_capsule: AgentWorkCapsuleDto; workers: WorkerConversationSummary[] }
+/** Request payload for `POST /api/v1/calendar/events/{event_id}/start-meeting`. */ export interface StartMeetingFromEventRequest { space_id?: SpaceId | null }
+/** Response payload for `POST /api/v1/calendar/events/{event_id}/start-meeting`. */ export interface StartMeetingFromEventResponse { event: CalendarEventSummary; meeting_id: string; meeting_uri: string }
 /** Response returned by `POST /api/v1/conversations/{id}/stop`. */ export interface StopStreamResponse { stopped: boolean }
 /** Backward-compatible streaming send request supporting P0-2 `attachments` and `@` `workspace_refs`. */ export type StreamMessageRequest = SendMessageRequest & { attachments?: ChatAttachmentInput[]; workspace_refs?: string[] };
 export interface SummaryPageProposal { embed_block: string; outline_markdown: string; title: string }
