@@ -897,6 +897,7 @@ function WorkspaceApp() {
                       }
                       onSectionChange={handleSelectSettingsSection}
                       onBackToWorkspace={handleBackToWorkspace}
+                      onOpenExtensions={() => handleNavigateSection('extensions')}
                       selectedApprovalId={selectedApprovalId}
                       onSelectApproval={setSelectedApprovalId}
                       onJumpToConversation={(convId) => {

@@ -1,9 +1,14 @@
 import { ChevronRight, Monitor, Moon, Palette, Sun, Type } from 'lucide-react';
 import { useSettingsGeneral } from '../../hooks/useSettings';
+import {
+  DEFAULT_ACCENT_COLOR,
+  DEFAULT_THEME_PACK,
+} from '../../lib/appTheme';
 import { guardFormImeEnter } from '../../lib/ime';
 import type { ThemePreference } from '../../state/app-store';
 import { useUiFontPreset } from '../../state/useUiFontPreset';
 import { useUiFontSize } from '../../state/useUiFontSize';
+import { AccentColorCard, ThemePackCard } from './AppearanceThemeControls';
 import { SettingsPageHeader } from './SettingsPageHeader';
 import {
   SettingsOptionCards,
@@ -35,17 +40,33 @@ const THEME_CARD_OPTIONS: ReadonlyArray<SettingsOptionCardItem<ThemePreference>>
   },
 ];
 
+const NOOP = () => {};
+
 export interface AppearanceSectionProps {
   isAdmin: boolean;
   onOpenTypography?: () => void;
+  onOpenPlugins?: () => void;
 }
 
 export function AppearanceSection({
   isAdmin,
   onOpenTypography,
+  onOpenPlugins,
 }: AppearanceSectionProps) {
-  const { theme, setTheme, settings, form, phase, feedback, updateFormField, handleSaveSettings } =
-    useSettingsGeneral(isAdmin);
+  const {
+    theme,
+    setTheme,
+    themePack = DEFAULT_THEME_PACK,
+    setThemePack = NOOP,
+    accentColor = DEFAULT_ACCENT_COLOR,
+    setAccentColor = NOOP,
+    settings,
+    form,
+    phase,
+    feedback,
+    updateFormField,
+    handleSaveSettings,
+  } = useSettingsGeneral(isAdmin);
   const { uiFontPreset, options: fontPresetOptions } = useUiFontPreset();
   const { uiFontSize } = useUiFontSize();
   const activeFontPresetOption =
@@ -82,6 +103,17 @@ export function AppearanceSection({
           />
         </div>
       </div>
+
+      <ThemePackCard
+        themePack={themePack}
+        onChange={setThemePack}
+        onOpenPlugins={onOpenPlugins}
+      />
+
+      <AccentColorCard
+        accentColor={accentColor}
+        onChange={setAccentColor}
+      />
 
       <div className="settings-card" data-settings-anchor="appearance-typography-link">
         <button

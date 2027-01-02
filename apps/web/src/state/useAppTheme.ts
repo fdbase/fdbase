@@ -1,25 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ThemePreference } from './app-store-contexts';
-
-const THEME_STORAGE_KEY = 'fdbase_theme';
-
-function readStoredTheme(): ThemePreference {
-  try {
-    const raw = window.localStorage.getItem(THEME_STORAGE_KEY);
-    if (raw === 'light' || raw === 'dark' || raw === 'system') return raw;
-  } catch {
-    // Ignore storage errors.
-  }
-  return 'system';
-}
-
-function writeStoredTheme(theme: ThemePreference): void {
-  try {
-    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
-  } catch {
-    // Ignore storage errors.
-  }
-}
+import {
+  ACCENT_COLOR_STORAGE_KEY,
+  DEFAULT_ACCENT_COLOR,
+  DEFAULT_THEME_PACK,
+  DEFAULT_THEME_PREFERENCE,
+  THEME_PACK_STORAGE_KEY,
+  THEME_STORAGE_KEY,
+  applyAccentColorToDocument,
+  applyThemePackToDocument,
+  applyThemeToDocument,
+  readStoredAccentColor,
+  readStoredTheme,
+  readStoredThemePack,
+  sanitizeAccentColor,
+  sanitizeThemePack,
+  sanitizeThemePreference,
+  writeStoredAccentColor,
+  writeStoredTheme,
+  writeStoredThemePack,
+  type AccentColorId,
+  type ThemePackId,
+  type ThemePreference,
+} from '../lib/appTheme';
 
 function getSystemPrefersDark(): boolean {
   if (typeof window === 'undefined' || !window.matchMedia) return false;
@@ -27,7 +29,15 @@ function getSystemPrefersDark(): boolean {
 }
 
 export function useAppTheme() {
-  const [theme, setThemeState] = useState<ThemePreference>(readStoredTheme);
+  const [theme, setThemeState] = useState<ThemePreference>(() =>
+    readStoredTheme(),
+  );
+  const [themePack, setThemePackState] = useState<ThemePackId>(() =>
+    readStoredThemePack(),
+  );
+  const [accentColor, setAccentColorState] = useState<AccentColorId>(() =>
+    readStoredAccentColor(),
+  );
   const [systemDark, setSystemDark] = useState<boolean>(getSystemPrefersDark);
   const systemDarkRef = useRef<boolean>(systemDark);
 
@@ -46,21 +56,48 @@ export function useAppTheme() {
   }, []);
 
   useEffect(() => {
-    if (typeof document === 'undefined') return;
-    const root = document.documentElement;
-    if (theme === 'system') {
-      delete root.dataset.theme;
-    } else {
-      root.dataset.theme = theme;
-    }
+    applyThemeToDocument(theme);
     writeStoredTheme(theme);
   }, [theme]);
+
+  useEffect(() => {
+    applyThemePackToDocument(themePack);
+    writeStoredThemePack(themePack);
+  }, [themePack]);
+
+  useEffect(() => {
+    applyAccentColorToDocument(accentColor);
+    writeStoredAccentColor(accentColor);
+  }, [accentColor]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+      return;
+    }
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null) {
+        setThemeState(DEFAULT_THEME_PREFERENCE);
+        setThemePackState(DEFAULT_THEME_PACK);
+        setAccentColorState(DEFAULT_ACCENT_COLOR);
+        return;
+      }
+      if (event.key === THEME_STORAGE_KEY) {
+        setThemeState(sanitizeThemePreference(event.newValue));
+      } else if (event.key === THEME_PACK_STORAGE_KEY) {
+        setThemePackState(sanitizeThemePack(event.newValue));
+      } else if (event.key === ACCENT_COLOR_STORAGE_KEY) {
+        setAccentColorState(sanitizeAccentColor(event.newValue));
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   const resolvedTheme: 'light' | 'dark' =
     theme === 'system' ? (systemDark ? 'dark' : 'light') : theme;
 
   const setTheme = useCallback((next: ThemePreference) => {
-    setThemeState(next);
+    setThemeState(sanitizeThemePreference(next));
   }, []);
 
   const toggleTheme = useCallback(() => {
@@ -71,5 +108,27 @@ export function useAppTheme() {
     });
   }, []);
 
-  return { theme, resolvedTheme, setTheme, toggleTheme };
+  const setThemePack = useCallback((next: ThemePackId) => {
+    setThemePackState(sanitizeThemePack(next));
+  }, []);
+
+  const setAccentColor = useCallback((next: AccentColorId) => {
+    setAccentColorState(sanitizeAccentColor(next));
+  }, []);
+
+  const resetAccentColor = useCallback(() => {
+    setAccentColorState(DEFAULT_ACCENT_COLOR);
+  }, []);
+
+  return {
+    theme,
+    resolvedTheme,
+    themePack,
+    accentColor,
+    setTheme,
+    toggleTheme,
+    setThemePack,
+    setAccentColor,
+    resetAccentColor,
+  };
 }

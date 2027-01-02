@@ -2,7 +2,13 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { humanizeApiError } from '../../api/client';
 import { checkUpdates, fetchSettings, listUpdateJobs, updateSettings } from '../../api/endpoints';
 import type { SystemSettingsView, UpdateCheckResponse, UpdateJobSummary } from '../../api/types';
-import { useAppActions, useAppSession, type ThemePreference } from '../../state/app-store';
+import {
+  useAppActions,
+  useAppSession,
+  type AccentColorId,
+  type ThemePackId,
+  type ThemePreference,
+} from '../../state/app-store';
 import {
   formatVersionTag,
   localizeUpdaterMessage,
@@ -21,8 +27,8 @@ export interface GeneralFormState {
 }
 
 export function useSettingsGeneral(isAdmin: boolean) {
-  const { theme, versionInfo, updateCheck } = useAppSession();
-  const { setTheme, refreshUpdates } = useAppActions();
+  const { theme, themePack, accentColor, versionInfo, updateCheck } = useAppSession();
+  const { setTheme, setThemePack, setAccentColor, refreshUpdates } = useAppActions();
   const [settings, setSettings] = useState<SystemSettingsView | null>(null);
   const [form, setForm] = useState<GeneralFormState>({
     siteName: '',
@@ -151,8 +157,21 @@ export function useSettingsGeneral(isAdmin: boolean) {
     effectiveCheck?.current_version ?? versionInfo?.version ?? '0.1.0';
 
   return {
-    theme, setTheme: setTheme as (next: ThemePreference) => void, settings, form,
-    jobs, phase, feedback, effectiveCheck, currentVersion,
-    updateFormField, handleSaveSettings, handleCheckUpdates,
+    theme,
+    setTheme: setTheme as (next: ThemePreference) => void,
+    themePack: themePack as ThemePackId,
+    setThemePack: setThemePack as (next: ThemePackId) => void,
+    accentColor: accentColor as AccentColorId,
+    setAccentColor: setAccentColor as (next: AccentColorId) => void,
+    settings,
+    form,
+    jobs,
+    phase,
+    feedback,
+    effectiveCheck,
+    currentVersion,
+    updateFormField,
+    handleSaveSettings,
+    handleCheckUpdates,
   };
 }

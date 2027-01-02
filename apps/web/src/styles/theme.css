@@ -27,6 +27,24 @@ html[data-theme='light'] {
   --on-accent: #ffffff;
   --on-strong: var(--on-accent);
   --accent-dim: #d9d9d9;
+  /* Accent swatch preview tokens (Light) — consumed by Settings → Appearance */
+  --accent-swatch-default: #15171c;
+  --accent-swatch-monochrome: #15171c;
+  --accent-swatch-cobalt: #0066dd;
+  --accent-swatch-indigo: #4f46e5;
+  --accent-swatch-emerald: #157347;
+  --accent-swatch-terracotta: #b84a32;
+  --accent-swatch-rose: #be185d;
+  /* Theme pack mini-palette preview tokens */
+  --pack-preview-paper-bg: #ffffff;
+  --pack-preview-paper-surface: #f5f6f8;
+  --pack-preview-paper-accent: #15171c;
+  --pack-preview-obsidian-bg: #070708;
+  --pack-preview-obsidian-surface: #15151a;
+  --pack-preview-obsidian-accent: #f2f2f5;
+  --pack-preview-slate-bg: #f8f9fb;
+  --pack-preview-slate-surface: #eff2f6;
+  --pack-preview-slate-accent: #355c8c;
   --danger: #e02e2a;
   /* Destructive buttons: a deeper red that keeps white text readable in both schemes. */
   --danger-fill: #e02e2a;
@@ -234,6 +252,16 @@ html[data-theme='dark'] {
     --on-accent: #070708;
     --on-strong: var(--on-accent);
     --accent-dim: #15151a;
+    --accent-swatch-default: #f2f2f5;
+    --accent-swatch-monochrome: #f2f2f5;
+    --accent-swatch-cobalt: #4099ff;
+    --accent-swatch-indigo: #818cf8;
+    --accent-swatch-emerald: #34c77b;
+    --accent-swatch-terracotta: #e57a61;
+    --accent-swatch-rose: #f472b6;
+    --pack-preview-slate-bg: #0e1218;
+    --pack-preview-slate-surface: #161c26;
+    --pack-preview-slate-accent: #6b9ad4;
     --danger: #ff6764;
     --danger-fill: #e02e2a;
     --dot-failed: #e07a66;
@@ -303,6 +331,16 @@ html[data-theme='dark'] {
   --on-accent: #070708;
   --on-strong: var(--on-accent);
   --accent-dim: #15151a;
+  --accent-swatch-default: #f2f2f5;
+  --accent-swatch-monochrome: #f2f2f5;
+  --accent-swatch-cobalt: #4099ff;
+  --accent-swatch-indigo: #818cf8;
+  --accent-swatch-emerald: #34c77b;
+  --accent-swatch-terracotta: #e57a61;
+  --accent-swatch-rose: #f472b6;
+  --pack-preview-slate-bg: #0e1218;
+  --pack-preview-slate-surface: #161c26;
+  --pack-preview-slate-accent: #6b9ad4;
   --danger: #ff6764;
   --danger-fill: #e02e2a;
   --dot-failed: #e07a66;
@@ -349,6 +387,356 @@ html[data-theme='dark'] {
   --avatar-blue: #5a9cf2;
   --avatar-pink: #e668a0;
   --avatar-teal: #4ab8b8;
+}
+
+/* ==========================================================================
+   Layer 2: Active Theme Pack (Plugin) Overrides — data-theme-pack
+   Controls canvas, surface, chrome, ink ladder, borders, and pack default
+   accent. Never overrides semantic status colors (--danger, --warning, etc.).
+   ========================================================================== */
+
+html[data-theme-pack='tone-paper-light'] {
+  --background: #ffffff;
+  --surface: #f5f6f8;
+  --window-chrome: #f1f2f5;
+  --text: #15171c;
+  --text-rgb: 21, 23, 28;
+  --accent-fill: #15171c;
+  --accent: #15171c;
+  --on-accent: #ffffff;
+  --accent-swatch-default: #15171c;
+}
+
+@media (prefers-color-scheme: dark) {
+  html[data-theme-pack='tone-paper-light']:not([data-theme='light']) {
+    --background: #070708;
+    --surface: #15151a;
+    --window-chrome: #15151a;
+    --text: #f2f2f5;
+    --text-rgb: 242, 242, 245;
+    --accent-fill: #f2f2f5;
+    --accent: #f2f2f5;
+    --on-accent: #070708;
+    --accent-swatch-default: #f2f2f5;
+  }
+}
+
+html[data-theme='dark'][data-theme-pack='tone-paper-light'] {
+  --background: #070708;
+  --surface: #15151a;
+  --window-chrome: #15151a;
+  --text: #f2f2f5;
+  --text-rgb: 242, 242, 245;
+  --accent-fill: #f2f2f5;
+  --accent: #f2f2f5;
+  --on-accent: #070708;
+  --accent-swatch-default: #f2f2f5;
+}
+
+html[data-theme-pack='tone-obsidian-dark'] {
+  --background: #fafafa;
+  --surface: #f2f2f5;
+  --window-chrome: #ececef;
+  --panel: #ffffff;
+  --sheet: #ffffff;
+  --code-background: #f0f0f3;
+  --text: #15171c;
+  --text-rgb: 21, 23, 28;
+  --accent-fill: #15171c;
+  --accent: #15171c;
+  --on-accent: #ffffff;
+  --accent-swatch-default: #15171c;
+}
+
+@media (prefers-color-scheme: dark) {
+  html[data-theme-pack='tone-obsidian-dark']:not([data-theme='light']) {
+    --background: #070708;
+    --surface: #15151a;
+    --window-chrome: #15151a;
+    --panel: #15151a;
+    --sheet: #15151a;
+    --code-background: #0b0b0e;
+    --text: #f2f2f5;
+    --text-rgb: 242, 242, 245;
+    --accent-fill: #f2f2f5;
+    --accent: #f2f2f5;
+    --on-accent: #070708;
+    --accent-swatch-default: #f2f2f5;
+  }
+}
+
+html[data-theme='dark'][data-theme-pack='tone-obsidian-dark'] {
+  --background: #070708;
+  --surface: #15151a;
+  --window-chrome: #15151a;
+  --panel: #15151a;
+  --sheet: #15151a;
+  --code-background: #0b0b0e;
+  --text: #f2f2f5;
+  --text-rgb: 242, 242, 245;
+  --accent-fill: #f2f2f5;
+  --accent: #f2f2f5;
+  --on-accent: #070708;
+  --accent-swatch-default: #f2f2f5;
+}
+
+html[data-theme-pack='tone-slate-pro'] {
+  --background: #f8f9fb;
+  --surface: #eff2f6;
+  --window-chrome: #e9edf3;
+  --panel: #fcfdfe;
+  --sheet: #fcfdfe;
+  --bubble-agent: #eaeef4;
+  --bubble-user: #dfe5ee;
+  --chat-agent: #eaeef4;
+  --chat-user: #dfe5ee;
+  --chat-button: #eaeef4;
+  --chrome-fill: #edf0f5;
+  --code-background: #eef1f6;
+  --composer-fill: #ffffff;
+  --text: #1a2230;
+  --text-rgb: 26, 34, 48;
+  --secondary: #475569;
+  --tertiary: #64748b;
+  --border: rgba(26, 34, 48, 0.09);
+  --chrome-stroke: rgba(26, 34, 48, 0.09);
+  --outline: rgba(26, 34, 48, 0.14);
+  --stroke-strong: rgba(26, 34, 48, 0.14);
+  --roster-selected: rgba(53, 92, 140, 0.08);
+  --frosted: rgba(239, 242, 246, 0.84);
+  --glass: rgba(248, 249, 251, 0.92);
+  --accent-fill: #355c8c;
+  --accent: #355c8c;
+  --on-accent: #ffffff;
+  --accent-dim: #d5dfec;
+  --focus: rgba(53, 92, 140, 0.48);
+  --selection: rgba(53, 92, 140, 0.2);
+  --accent-swatch-default: #355c8c;
+}
+
+@media (prefers-color-scheme: dark) {
+  html[data-theme-pack='tone-slate-pro']:not([data-theme='light']) {
+    --background: #0e1218;
+    --surface: #161c26;
+    --window-chrome: #131922;
+    --panel: #161c26;
+    --sheet: #161c26;
+    --bubble-agent: #1a222e;
+    --bubble-user: #222c3c;
+    --chat-agent: #1a222e;
+    --chat-user: #222c3c;
+    --chat-button: #1a222e;
+    --chrome-fill: #131922;
+    --code-background: #0c1016;
+    --composer-fill: #161c26;
+    --text: #edf2f8;
+    --text-rgb: 237, 242, 248;
+    --secondary: #a8b5c8;
+    --tertiary: #7c8da5;
+    --border: rgba(215, 228, 245, 0.1);
+    --chrome-stroke: rgba(215, 228, 245, 0.1);
+    --outline: rgba(215, 228, 245, 0.16);
+    --stroke-strong: rgba(215, 228, 245, 0.16);
+    --roster-selected: rgba(107, 154, 212, 0.14);
+    --frosted: rgba(22, 28, 38, 0.86);
+    --glass: rgba(22, 28, 38, 0.94);
+    --accent-fill: #6b9ad4;
+    --accent: #6b9ad4;
+    --on-accent: #070708;
+    --accent-dim: #1c2636;
+    --focus: rgba(107, 154, 212, 0.52);
+    --selection: rgba(107, 154, 212, 0.24);
+    --accent-swatch-default: #6b9ad4;
+  }
+}
+
+html[data-theme='dark'][data-theme-pack='tone-slate-pro'] {
+  --background: #0e1218;
+  --surface: #161c26;
+  --window-chrome: #131922;
+  --panel: #161c26;
+  --sheet: #161c26;
+  --bubble-agent: #1a222e;
+  --bubble-user: #222c3c;
+  --chat-agent: #1a222e;
+  --chat-user: #222c3c;
+  --chat-button: #1a222e;
+  --chrome-fill: #131922;
+  --code-background: #0c1016;
+  --composer-fill: #161c26;
+  --text: #edf2f8;
+  --text-rgb: 237, 242, 248;
+  --secondary: #a8b5c8;
+  --tertiary: #7c8da5;
+  --border: rgba(215, 228, 245, 0.1);
+  --chrome-stroke: rgba(215, 228, 245, 0.1);
+  --outline: rgba(215, 228, 245, 0.16);
+  --stroke-strong: rgba(215, 228, 245, 0.16);
+  --roster-selected: rgba(107, 154, 212, 0.14);
+  --frosted: rgba(22, 28, 38, 0.86);
+  --glass: rgba(22, 28, 38, 0.94);
+  --accent-fill: #6b9ad4;
+  --accent: #6b9ad4;
+  --on-accent: #070708;
+  --accent-dim: #1c2636;
+  --focus: rgba(107, 154, 212, 0.52);
+  --selection: rgba(107, 154, 212, 0.24);
+  --accent-swatch-default: #6b9ad4;
+}
+
+/* ==========================================================================
+   Layer 3: Accent Color Setting Overrides — data-accent
+   Overrides ONLY interactive emphasis tokens (--accent-fill, --accent,
+   --on-accent, --focus, --selection). When data-accent='default' (or unset),
+   accent inherits from Layer 2 (Theme Pack) / Layer 1 (Base Scheme).
+   STRICT GUARDRAIL: Never overrides --danger, --danger-fill, --warning,
+   --attention, --added, --removed, or --dot-failed.
+   ========================================================================== */
+
+html[data-accent='monochrome'] {
+  --accent-fill: #15171c;
+  --accent: #15171c;
+  --on-accent: #ffffff;
+  --focus: rgba(21, 23, 28, 0.5);
+  --selection: rgba(21, 23, 28, 0.2);
+}
+
+html[data-accent='cobalt'] {
+  --accent-fill: #0066dd;
+  --accent: #0066dd;
+  --on-accent: #ffffff;
+  --focus: rgba(0, 102, 221, 0.48);
+  --selection: rgba(0, 102, 221, 0.2);
+}
+
+html[data-accent='indigo'] {
+  --accent-fill: #4f46e5;
+  --accent: #4f46e5;
+  --on-accent: #ffffff;
+  --focus: rgba(79, 70, 229, 0.48);
+  --selection: rgba(79, 70, 229, 0.2);
+}
+
+html[data-accent='emerald'] {
+  --accent-fill: #157347;
+  --accent: #157347;
+  --on-accent: #ffffff;
+  --focus: rgba(21, 115, 71, 0.48);
+  --selection: rgba(21, 115, 71, 0.2);
+}
+
+html[data-accent='terracotta'] {
+  --accent-fill: #b84a32;
+  --accent: #b84a32;
+  --on-accent: #ffffff;
+  --focus: rgba(184, 74, 50, 0.48);
+  --selection: rgba(184, 74, 50, 0.2);
+}
+
+html[data-accent='rose'] {
+  --accent-fill: #be185d;
+  --accent: #be185d;
+  --on-accent: #ffffff;
+  --focus: rgba(190, 24, 93, 0.48);
+  --selection: rgba(190, 24, 93, 0.2);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-accent='monochrome']:not([data-theme='light']) {
+    --accent-fill: #f2f2f5;
+    --accent: #f2f2f5;
+    --on-accent: #070708;
+    --focus: rgba(242, 242, 245, 0.5);
+    --selection: rgba(242, 242, 245, 0.2);
+  }
+
+  :root[data-accent='cobalt']:not([data-theme='light']) {
+    --accent-fill: #4099ff;
+    --accent: #4099ff;
+    --on-accent: #070708;
+    --focus: rgba(64, 153, 255, 0.52);
+    --selection: rgba(64, 153, 255, 0.24);
+  }
+
+  :root[data-accent='indigo']:not([data-theme='light']) {
+    --accent-fill: #818cf8;
+    --accent: #818cf8;
+    --on-accent: #070708;
+    --focus: rgba(129, 140, 248, 0.52);
+    --selection: rgba(129, 140, 248, 0.24);
+  }
+
+  :root[data-accent='emerald']:not([data-theme='light']) {
+    --accent-fill: #34c77b;
+    --accent: #34c77b;
+    --on-accent: #070708;
+    --focus: rgba(52, 199, 123, 0.52);
+    --selection: rgba(52, 199, 123, 0.24);
+  }
+
+  :root[data-accent='terracotta']:not([data-theme='light']) {
+    --accent-fill: #e57a61;
+    --accent: #e57a61;
+    --on-accent: #070708;
+    --focus: rgba(229, 122, 97, 0.52);
+    --selection: rgba(229, 122, 97, 0.24);
+  }
+
+  :root[data-accent='rose']:not([data-theme='light']) {
+    --accent-fill: #f472b6;
+    --accent: #f472b6;
+    --on-accent: #070708;
+    --focus: rgba(244, 114, 182, 0.52);
+    --selection: rgba(244, 114, 182, 0.24);
+  }
+}
+
+:root[data-theme='dark'][data-accent='monochrome'] {
+  --accent-fill: #f2f2f5;
+  --accent: #f2f2f5;
+  --on-accent: #070708;
+  --focus: rgba(242, 242, 245, 0.5);
+  --selection: rgba(242, 242, 245, 0.2);
+}
+
+:root[data-theme='dark'][data-accent='cobalt'] {
+  --accent-fill: #4099ff;
+  --accent: #4099ff;
+  --on-accent: #070708;
+  --focus: rgba(64, 153, 255, 0.52);
+  --selection: rgba(64, 153, 255, 0.24);
+}
+
+:root[data-theme='dark'][data-accent='indigo'] {
+  --accent-fill: #818cf8;
+  --accent: #818cf8;
+  --on-accent: #070708;
+  --focus: rgba(129, 140, 248, 0.52);
+  --selection: rgba(129, 140, 248, 0.24);
+}
+
+:root[data-theme='dark'][data-accent='emerald'] {
+  --accent-fill: #34c77b;
+  --accent: #34c77b;
+  --on-accent: #070708;
+  --focus: rgba(52, 199, 123, 0.52);
+  --selection: rgba(52, 199, 123, 0.24);
+}
+
+:root[data-theme='dark'][data-accent='terracotta'] {
+  --accent-fill: #e57a61;
+  --accent: #e57a61;
+  --on-accent: #070708;
+  --focus: rgba(229, 122, 97, 0.52);
+  --selection: rgba(229, 122, 97, 0.24);
+}
+
+:root[data-theme='dark'][data-accent='rose'] {
+  --accent-fill: #f472b6;
+  --accent: #f472b6;
+  --on-accent: #070708;
+  --focus: rgba(244, 114, 182, 0.52);
+  --selection: rgba(244, 114, 182, 0.24);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -431,7 +819,7 @@ button {
 
 button:focus-visible,
 [role='separator']:focus-visible {
-  outline: 2px solid var(--secondary);
+  outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
 

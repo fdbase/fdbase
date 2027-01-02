@@ -68,7 +68,7 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
     label: '基础设置',
     items: [
       nav('general', '常规', 'basics', '基础设置', 'SlidersHorizontal', '站点名称、更新通道与自动增量更新'),
-      nav('appearance', '外观', 'basics', '基础设置', 'Palette', '当前设备主题与组织默认主题'),
+      nav('appearance', '外观', 'basics', '基础设置', 'Palette', '当前设备主题、主题包、主题色与组织默认主题'),
       nav('typography', '字体与排版', 'basics', '基础设置', 'Type', '全局界面字号、字体方案与实时排版预览'),
       nav('providers', '模型与供应商', 'basics', '基础设置', 'Cpu', '模型供应商配置、角色路由与用量统计'),
     ],
@@ -112,6 +112,8 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   entry('sec-general-version', 'general', 'general-version', '运行版本与升级历史', '查看当前版本、检查更新与历史升级任务', '基础设置', ['版本', 'version', '升级', '更新', 'update', 'whatsnew', '发布']),
   entry('sec-general-updater', 'general', 'general-updater', '增量更新与 Ed25519 验签', '实时更新进度、清单签名校验与一键安全升级', '基础设置', ['增量更新', 'updater', 'ed25519', '验签', '回滚', 'rollback', 'sha256', 'binary', 'docker']),
   entry('sec-appearance-device', 'appearance', 'appearance-device-theme', '外观 · 当前设备主题', '切换浅色、深色或跟随系统外观', '基础设置', ['外观', 'appearance', '主题', 'theme', '浅色', '深色', '暗黑', 'light', 'dark', 'system', '配色']),
+  entry('sec-appearance-theme-pack', 'appearance', 'appearance-theme-pack', '外观 · 当前主题包', '切换主题包插件（Tone Paper Light / Tone Obsidian Dark / Tone Slate Pro）或前往插件市场管理', '基础设置', ['主题包', 'theme pack', '插件', 'plugin', 'tone-paper-light', 'tone-obsidian-dark', 'tone-slate-pro', 'slate', 'obsidian', 'paper', '外观', 'appearance']),
+  entry('sec-appearance-accent', 'appearance', 'appearance-accent-color', '外观 · 主题色', '选择跟随主题默认或 6 款 WCAG AA 校准主题色，仅覆写交互强调态', '基础设置', ['主题色', '强调色', 'accent', 'accent color', 'monochrome', 'cobalt', 'indigo', 'emerald', 'terracotta', 'rose', '钴蓝', '靛蓝', '翡翠绿', '陶土橙', '玫瑰红', '配色', '外观', 'appearance']),
   entry('sec-appearance-org', 'appearance', 'appearance-org-theme', '组织默认主题', '为组织成员设置默认浅色或深色主题', '基础设置', ['组织默认主题', 'default theme', 'org', '外观', '主题']),
   entry('sec-typography-font-size', 'typography', 'typography-font-size', '字体与排版 · 界面字号', '调节全局界面字号（12px–20px，默认 14px），实时生效并跨标签页同步', '基础设置', ['字号', '字体', '排版', '字体大小', 'font', 'fonts', 'font size', 'typography', '缩放', 'scale']),
   entry('sec-typography-font-preset', 'typography', 'typography-font-preset', '字体与排版 · 字体方案', '切换 MiSans VF、HarmonyOS Sans、OPPO Sans 4.0 或系统原生字体', '基础设置', ['字体', '字体方案', '排版', 'font', 'fonts', 'typography', 'misans', 'harmony', 'oppo', '系统原生']),

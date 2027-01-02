@@ -1,6 +1,11 @@
 import { createContext, useContext, useMemo } from 'react';
 import type { WorkspaceServerEntry } from '../api/desktopBridge';
 import type {
+  AccentColorId,
+  ThemePackId,
+  ThemePreference,
+} from '../lib/appTheme';
+import type {
   ApprovalSummary,
   AttentionDot,
   AuthResponse,
@@ -24,7 +29,7 @@ export type BootState =
   | 'setup'
   | 'unauthenticated'
   | 'ready';
-export type ThemePreference = 'system' | 'light' | 'dark';
+export type { AccentColorId, ThemePackId, ThemePreference };
 export type PluginScope = 'org' | 'space';
 
 /** Low-churn auth, boot lifecycle, desktop workspace list, theme & update status. */
@@ -42,6 +47,8 @@ export interface AppSessionContextValue {
   token: string | null;
   theme: ThemePreference;
   resolvedTheme: 'light' | 'dark';
+  themePack: ThemePackId;
+  accentColor: AccentColorId;
   updateCheck: UpdateCheckResponse | null;
 }
 
@@ -77,6 +84,8 @@ export interface AppActionsContextValue {
   setActiveSpaceId: (spaceId: SpaceId | null) => void;
   setTheme: (theme: ThemePreference) => void;
   toggleTheme: () => void;
+  setThemePack: (themePack: ThemePackId) => void;
+  setAccentColor: (accentColor: AccentColorId) => void;
   refreshPlugins: (spaceId?: SpaceId | null) => Promise<void>;
   setPluginEnabled: (
     pluginId: string,

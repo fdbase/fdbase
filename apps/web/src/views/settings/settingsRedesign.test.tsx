@@ -18,6 +18,8 @@ const { readFileSync } = (await import(NODE_FS_SPECIFIER)) as {
 
 const mockStore = vi.hoisted(() => ({
   setTheme: vi.fn(),
+  setThemePack: vi.fn(),
+  setAccentColor: vi.fn(),
   refreshUpdates: vi.fn(async () => {}),
   refreshSpaces: vi.fn(async () => {}),
   setPluginEnabled: vi.fn(async () => ({})),
@@ -43,11 +45,15 @@ vi.mock('../../state/app-store', () => ({
     },
     org: { id: 'org-1', name: 'Acme Studio', slug: 'acme' },
     theme: 'system',
+    themePack: 'tone-paper-light',
+    accentColor: 'default',
     versionInfo: { version: '1.2.3' },
     updateCheck: null,
   }),
   useAppActions: () => ({
     setTheme: mockStore.setTheme,
+    setThemePack: mockStore.setThemePack,
+    setAccentColor: mockStore.setAccentColor,
     refreshUpdates: mockStore.refreshUpdates,
     refreshSpaces: mockStore.refreshSpaces,
     setPluginEnabled: mockStore.setPluginEnabled,
@@ -202,6 +208,12 @@ describe('settingsSearch: grouped nav IA, fuzzy search & legacy alias normalizat
     const typographyHits = searchSettings('typography');
     expect(typographyHits.length).toBeGreaterThan(0);
     expect(typographyHits[0].section).toBe('typography');
+
+    const accentHits = searchSettings('accent');
+    expect(accentHits.some((r) => r.anchorId === 'appearance-accent-color')).toBe(true);
+
+    const packHits = searchSettings('主题包');
+    expect(packHits.some((r) => r.anchorId === 'appearance-theme-pack')).toBe(true);
 
     const englishModelHits = searchSettings('openai');
     expect(englishModelHits.length).toBeGreaterThan(0);

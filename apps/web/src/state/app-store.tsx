@@ -93,8 +93,10 @@ export {
   type AppSessionContextValue,
   type AppStateContextValue,
   type AppWorkspaceContextValue,
+  type AccentColorId,
   type BootState,
   type PluginScope,
+  type ThemePackId,
   type ThemePreference,
 } from './app-store-contexts';
 /* eslint-enable react-refresh/only-export-components */
@@ -139,7 +141,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const pluginsRef = useRef<PluginSummary[]>([]);
   const isLocalWorkspaceRef = useRef<boolean>(isEmbeddedDesktop);
 
-  const { theme, resolvedTheme, setTheme, toggleTheme } = useAppTheme();
+  const {
+    theme, resolvedTheme, themePack, accentColor,
+    setTheme, toggleTheme, setThemePack, setAccentColor,
+  } = useAppTheme();
 
   const activeSpaceId = useMemo<SpaceId | null>(() => {
     if (selectedSpaceId && spaces.some((s) => s.id === selectedSpaceId)) {
@@ -473,9 +478,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       token,
       theme,
       resolvedTheme,
+      themePack,
+      accentColor,
       updateCheck,
     }),
     [
+      accentColor,
       activeWorkspaceId,
       bootError,
       bootState,
@@ -485,6 +493,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       sessionExpired,
       setupStatus,
       theme,
+      themePack,
       token,
       updateCheck,
       user,
@@ -525,6 +534,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setActiveSpaceId,
       setTheme,
       toggleTheme,
+      setThemePack,
+      setAccentColor,
       refreshPlugins,
       setPluginEnabled,
       refreshAll,
@@ -554,9 +565,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshUpdates,
       refreshWorkspaces,
       retryLocalWorkspace,
+      setAccentColor,
       setActiveSpaceId,
       setPluginEnabled,
       setTheme,
+      setThemePack,
       signOut,
       switchToWorkspace,
       toggleTheme,

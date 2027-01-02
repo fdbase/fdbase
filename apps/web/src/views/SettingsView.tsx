@@ -31,6 +31,7 @@ export interface LiveSettingsViewProps {
   initialSection?: LiveSettingsSection | (string & {});
   onSectionChange?: (section: LiveSettingsSection) => void;
   onBackToWorkspace?: () => void;
+  onOpenExtensions?: () => void;
   onOpenWhatsNew?: () => void;
   selectedApprovalId?: ApprovalId | null;
   onSelectApproval?: (id: ApprovalId | null) => void;
@@ -105,6 +106,7 @@ export function LiveSettingsView({
   initialSection = 'general',
   onSectionChange,
   onBackToWorkspace,
+  onOpenExtensions,
   onOpenWhatsNew,
   selectedApprovalId,
   onSelectApproval,
@@ -174,6 +176,9 @@ export function LiveSettingsView({
             <AppearanceSection
               isAdmin={isAdmin}
               onOpenTypography={() => handleSelectSection('typography')}
+              onOpenPlugins={
+                onOpenExtensions ?? (() => handleSelectSection('plugins'))
+              }
             />
           ) : null}
           {activeSection === 'typography' ? <TypographySection /> : null}
