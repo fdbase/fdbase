@@ -63,13 +63,13 @@ struct ToneIRBlocksAndChartsSnapshotTests {
         let workbenchDoc = try Self.loadGoldenDocument(named: "all_14_blocks_trade_ops_workbench")
         let blocksByType = Self.collectRepresentativeBlocks(from: workbenchDoc)
 
-        // Guarantee 100% coverage of all 14 canonical L1 Tone IR block kinds
-        #expect(Set(blocksByType.keys) == Set(ToneIRBlockType.allCases))
+        // Guarantee 100% coverage of all 14 canonical v1 L1 Tone IR block kinds
+        #expect(Set(blocksByType.keys) == Set(ToneIRBlockType.v1CoreCases))
         #expect(blocksByType.count == 14)
 
         var allRecords: [ToneSnapshotRecord] = []
 
-        for blockType in ToneIRBlockType.allCases {
+        for blockType in ToneIRBlockType.v1CoreCases {
             let block = try #require(blocksByType[blockType])
             let fixtureName = "tone_ir_block_\(blockType.rawValue.lowercased())"
             var perTrait: [ToneSnapshotTrait: ToneSnapshotRecord] = [:]

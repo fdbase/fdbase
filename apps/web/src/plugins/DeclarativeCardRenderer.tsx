@@ -1,4 +1,6 @@
 import { ShieldAlert } from 'lucide-react';
+import { ToneIRRenderer } from './toneIr/ToneIRRenderer';
+import type { ToneIRActionDispatchEvent, ToneIRDocument } from './toneIr/types';
 import type {
   DeclarativeCardAction,
   DeclarativeCardSpec,
@@ -7,13 +9,44 @@ import './declarative-card.css';
 
 export interface DeclarativeCardRendererProps {
   spec: DeclarativeCardSpec;
+  toneIrDocument?: ToneIRDocument;
   onAction?: (action: DeclarativeCardAction, spec: DeclarativeCardSpec) => void;
+  onToneIRAction?: (event: ToneIRActionDispatchEvent, spec: DeclarativeCardSpec) => void;
 }
 
 export function DeclarativeCardRenderer({
   spec,
+  toneIrDocument,
   onAction,
+  onToneIRAction,
 }: DeclarativeCardRendererProps) {
+  if (toneIrDocument) {
+    return (
+      <div
+        className="dcard-toneir-host"
+        data-plugin-id={spec.pluginId}
+        data-ui-slot={spec.slot}
+      >
+        <ToneIRRenderer
+          document={toneIrDocument}
+          onDispatchAction={(ev) => {
+            onToneIRAction?.(ev, spec);
+            if (!onToneIRAction && onAction) {
+              onAction(
+                {
+                  id: ev.emitEvent ?? ev.blockId,
+                  label: ev.action?.submit_label ?? ev.blockId,
+                  intent: ev.requiresApproval ? 'hitl_write' : 'primary',
+                  payload: ev.payload,
+                },
+                spec,
+              );
+            }
+          }}
+        />
+      </div>
+    );
+  }
   return (
     <article
       className="dcard"

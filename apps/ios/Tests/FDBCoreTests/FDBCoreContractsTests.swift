@@ -716,7 +716,7 @@ struct FDBCoreContractsTests {
         let fixture = try decoder.decode(GoldenFixture.self, from: data)
 
         #expect(fixture.standardToneBlockTypes.count == 14)
-        #expect(Set(fixture.standardToneBlockTypes) == Set(ToneIRBlockType.allCases.map(\.rawValue)))
+        #expect(Set(fixture.standardToneBlockTypes) == Set(ToneIRBlockType.v1CoreCases.map(\.rawValue)))
         #expect(fixture.standardToneChartTypes.count == 9)
         #expect(Set(fixture.standardToneChartTypes) == Set(ToneIRChartType.allCases.map(\.rawValue)))
 
@@ -743,7 +743,7 @@ struct FDBCoreContractsTests {
             }
         }
 
-        #expect(seenBlocks == Set(ToneIRBlockType.allCases))
+        #expect(seenBlocks == Set(ToneIRBlockType.v1CoreCases))
         #expect(seenCharts == Set(ToneIRChartType.allCases))
         #expect(fixture.goldenDocuments.contains { $0.name == "pm.milestones.timeline" })
         #expect(fixture.uiManifestMobileDegradationCases.count >= 4)

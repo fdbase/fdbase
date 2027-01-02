@@ -21,6 +21,7 @@ export {
   type DeclarativeMetricNode,
   type DeclarativeTableColumn,
   type DeclarativeTableNode,
+  type DeclarativeToneIRNode,
   type DeclarativeUiAction,
   type DeclarativeUiNode,
   EXTENSION_UI_SLOTS,
@@ -98,6 +99,15 @@ export { ToneCopyButton, type ToneCopyButtonProps } from "./ToneCopyButton";
 export { ToneDialog, type ToneDialogProps } from "./ToneDialog";
 export { ToneEmpty, type ToneEmptyProps } from "./ToneEmpty";
 export { ToneIcon, type ToneIconName, type ToneIconProps } from "./ToneIcon";
+export {
+  type NshToneIRAction,
+  type NshToneIRBlock,
+  type NshToneIRDocument,
+  type NshToneIRValidationResult,
+  ToneIRRenderer,
+  type ToneIRRendererProps,
+  validateNshToneIRDocument,
+} from "./ToneIRRenderer";
 export { ToneInput, type ToneInputProps } from "./ToneInput";
 export {
   TonePopover,

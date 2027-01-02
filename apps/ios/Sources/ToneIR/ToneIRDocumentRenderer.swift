@@ -118,6 +118,14 @@ public struct ToneIRBlockView: View {
             ToneExportDocButtonBlockView(block: block, callbacks: callbacks)
         case .runAgentButton:
             ToneRunAgentButtonBlockView(block: block, callbacks: callbacks)
+        case .thinkingStreamBlock:
+            ToneThinkingStreamBlockView(block: block)
+        case .questionCardBlock:
+            ToneQuestionCardBlockView(block: block, callbacks: callbacks)
+        case .visualContextBlock:
+            ToneVisualContextBlockView(block: block)
+        case .branchNavigatorBlock:
+            ToneBranchNavigatorBlockView(block: block, callbacks: callbacks)
         case .none:
             ToneInlineBanner(
                 title: "暂不支持此内容块",

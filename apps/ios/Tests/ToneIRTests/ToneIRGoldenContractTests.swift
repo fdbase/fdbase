@@ -79,7 +79,7 @@ struct ToneIRGoldenContractTests {
             collectKinds(from: document, blocks: &observedBlocks, charts: &observedCharts)
         }
 
-        #expect(observedBlocks == Set(ToneIRBlockType.allCases))
+        #expect(observedBlocks == Set(ToneIRBlockType.v1CoreCases))
         #expect(observedCharts == Set(ToneIRChartType.allCases))
     }
 

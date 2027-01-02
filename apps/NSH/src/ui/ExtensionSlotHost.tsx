@@ -25,6 +25,7 @@ import { G2, MOTION } from "./motion";
 import { ToneBadge } from "./ToneBadge";
 import { ToneButton } from "./ToneButton";
 import { ToneIcon } from "./ToneIcon";
+import { ToneIRRenderer } from "./ToneIRRenderer";
 
 export {
   type DeclarativeActionBarNode,
@@ -36,6 +37,7 @@ export {
   type DeclarativeMetricNode,
   type DeclarativeTableColumn,
   type DeclarativeTableNode,
+  type DeclarativeToneIRNode,
   type DeclarativeUiAction,
   type DeclarativeUiNode,
   EXTENSION_UI_SLOTS,
@@ -306,6 +308,15 @@ export function ExtensionSlotHost(props: ExtensionSlotHostProps): JSX.Element {
           </View>
         );
       }
+      case "tone_ir":
+        return (
+          <ToneIRRenderer
+            pluginId={pluginId}
+            slot={props.slot}
+            document={node.document}
+            onAction={props.onAction}
+          />
+        );
     }
   };
 

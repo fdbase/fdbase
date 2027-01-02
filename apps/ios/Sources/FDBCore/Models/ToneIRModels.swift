@@ -1,6 +1,7 @@
 import Foundation
 
-/// All 14 canonical L1 Tone IR block types matching `contracts/tone-ir-golden.json`.
+/// All 18 canonical L1 Tone IR block types (14 v1 core blocks + 4 v2 InquiryBlocks matching
+/// `docs/contracts/tone-ir-v2.json`).
 public enum ToneIRBlockType: String, Sendable, Codable, Equatable, Hashable, CaseIterable {
     case appPage = "AppPage"
     case splitMasterDetail = "SplitMasterDetail"
@@ -16,6 +17,36 @@ public enum ToneIRBlockType: String, Sendable, Codable, Equatable, Hashable, Cas
     case approvalActionCard = "ApprovalActionCard"
     case exportDocButton = "ExportDocButton"
     case runAgentButton = "RunAgentButton"
+    case thinkingStreamBlock = "ThinkingStreamBlock"
+    case questionCardBlock = "QuestionCardBlock"
+    case visualContextBlock = "VisualContextBlock"
+    case branchNavigatorBlock = "BranchNavigatorBlock"
+
+    /// Original 14 `tone.blocks/v1` core block types.
+    public static let v1CoreCases: [ToneIRBlockType] = [
+        .appPage,
+        .splitMasterDetail,
+        .tabsContainer,
+        .propertyDrawer,
+        .metricStrip,
+        .chartBlock,
+        .dataGridBlock,
+        .kanbanBlock,
+        .filterBarBlock,
+        .formBlock,
+        .diffReviewBlock,
+        .approvalActionCard,
+        .exportDocButton,
+        .runAgentButton,
+    ]
+
+    /// Four `tone.blocks/v2` InquiryBlocks added by ADR-0013.
+    public static let inquiryCases: [ToneIRBlockType] = [
+        .thinkingStreamBlock,
+        .questionCardBlock,
+        .visualContextBlock,
+        .branchNavigatorBlock,
+    ]
 }
 
 /// All 9 canonical Tone UI L3 chart types matching `contracts/tone-ir-golden.json`.
@@ -453,6 +484,9 @@ public struct ToneIRChartSpec: Sendable, Codable, Equatable, Hashable {
 public struct ToneIRAction: Sendable, Codable, Equatable, Hashable {
     public let actionURI: String?
     public let target: String?
+    public let emitEvent: String?
+    public let requiresApproval: Bool?
+    public let approvalID: String?
     public let contextFields: [String]
     public let params: [String: AnyJSONValue]?
     public let submitLabel: String?
@@ -462,6 +496,9 @@ public struct ToneIRAction: Sendable, Codable, Equatable, Hashable {
     public init(
         actionURI: String? = nil,
         target: String? = nil,
+        emitEvent: String? = nil,
+        requiresApproval: Bool? = nil,
+        approvalID: String? = nil,
         contextFields: [String] = [],
         params: [String: AnyJSONValue]? = nil,
         submitLabel: String? = nil,
@@ -470,6 +507,9 @@ public struct ToneIRAction: Sendable, Codable, Equatable, Hashable {
     ) {
         self.actionURI = actionURI
         self.target = target
+        self.emitEvent = emitEvent
+        self.requiresApproval = requiresApproval
+        self.approvalID = approvalID
         self.contextFields = contextFields
         self.params = params
         self.submitLabel = submitLabel
@@ -480,6 +520,9 @@ public struct ToneIRAction: Sendable, Codable, Equatable, Hashable {
     enum CodingKeys: String, CodingKey {
         case actionURI = "action_uri"
         case target
+        case emitEvent = "emit_event"
+        case requiresApproval = "requires_approval"
+        case approvalID = "approval_id"
         case contextFields = "context_fields"
         case params
         case submitLabel = "submit_label"
@@ -491,6 +534,9 @@ public struct ToneIRAction: Sendable, Codable, Equatable, Hashable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         actionURI = try container.decodeIfPresent(String.self, forKey: .actionURI)
         target = try container.decodeIfPresent(String.self, forKey: .target)
+        emitEvent = try container.decodeIfPresent(String.self, forKey: .emitEvent)
+        requiresApproval = try container.decodeIfPresent(Bool.self, forKey: .requiresApproval)
+        approvalID = try container.decodeIfPresent(String.self, forKey: .approvalID)
         contextFields = try container.decodeIfPresent([String].self, forKey: .contextFields) ?? []
         params = try container.decodeIfPresent([String: AnyJSONValue].self, forKey: .params)
         submitLabel = try container.decodeIfPresent(String.self, forKey: .submitLabel)

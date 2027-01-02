@@ -607,30 +607,18 @@ public struct DefaultToneIRValidator: ToneIRValidator, Sendable {
         }
 
         if let action = block.action {
-            if let uri = action.actionURI {
-                validateActionURI(path: "\(path).action.action_uri", value: uri, issues: &issues)
-            }
+            if let uri = action.actionURI { validateActionURI(path: "\(path).action.action_uri", value: uri, issues: &issues) }
+            if let emitEvent = action.emitEvent { validateEmitEvent(path: "\(path).action.emit_event", value: emitEvent, issues: &issues) }
+            if let approvalID = action.approvalID { checkStringXSS(path: "\(path).action.approval_id", value: approvalID, issues: &issues) }
             if let target = action.target {
                 checkStringXSS(path: "\(path).action.target", value: target, issues: &issues)
-                if target.lowercased().hasPrefix("action://") {
-                    validateActionURI(path: "\(path).action.target", value: target, issues: &issues)
-                }
+                if target.lowercased().hasPrefix("action://") { validateActionURI(path: "\(path).action.target", value: target, issues: &issues) }
             }
-            for (idx, fk) in action.contextFields.enumerated() {
-                validateFieldKey(path: "\(path).action.context_fields[\(idx)]", value: fk, issues: &issues)
-            }
-            if let submitLabel = action.submitLabel {
-                checkStringXSS(path: "\(path).action.submit_label", value: submitLabel, issues: &issues)
-            }
-            if let format = action.format {
-                checkStringXSS(path: "\(path).action.format", value: format, issues: &issues)
-            }
-            if let paperSize = action.paperSize {
-                validatePaperSize(path: "\(path).action.paper_size", value: paperSize, issues: &issues)
-            }
-            if let params = action.params {
-                walkRawJSON(.object(params), path: "\(path).action.params", issues: &issues)
-            }
+            for (idx, fk) in action.contextFields.enumerated() { validateFieldKey(path: "\(path).action.context_fields[\(idx)]", value: fk, issues: &issues) }
+            if let submitLabel = action.submitLabel { checkStringXSS(path: "\(path).action.submit_label", value: submitLabel, issues: &issues) }
+            if let format = action.format { checkStringXSS(path: "\(path).action.format", value: format, issues: &issues) }
+            if let paperSize = action.paperSize { validatePaperSize(path: "\(path).action.paper_size", value: paperSize, issues: &issues) }
+            if let params = action.params { walkRawJSON(.object(params), path: "\(path).action.params", issues: &issues) }
         }
 
         for (idx, col) in block.columns.enumerated() {
@@ -652,6 +640,7 @@ public struct DefaultToneIRValidator: ToneIRValidator, Sendable {
         }
         if let props = block.props {
             walkRawJSON(.object(props), path: "\(path).props", issues: &issues)
+            validateInquiryBlockProps(blockType: block.blockType, props: props, path: "\(path).props", issues: &issues)
         }
         if !block.unknownFields.isEmpty {
             walkRawJSON(.object(block.unknownFields), path: path, issues: &issues)
@@ -731,6 +720,10 @@ public struct DefaultToneIRValidator: ToneIRValidator, Sendable {
         } else if key == "action_uri" {
             if let str = value.stringValue {
                 validateActionURI(path: path, value: str, issues: &issues)
+            }
+        } else if key == "emit_event" {
+            if let str = value.stringValue {
+                validateEmitEvent(path: path, value: str, issues: &issues)
             }
         } else if key == "paper_size" {
             if let str = value.stringValue {

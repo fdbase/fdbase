@@ -4,6 +4,7 @@
  */
 import type { ToneBadgeTone } from "./ToneBadge";
 import type { ToneButtonVariant } from "./ToneButton";
+import { type NshToneIRDocument, validateNshToneIRDocument } from "./toneIrValidator";
 
 /** Canonical 9 `snake_case` UI slots aligned with `fdbase-ext-schema` / Web / iOS. */
 export const EXTENSION_UI_SLOTS = [
@@ -152,13 +153,19 @@ export interface DeclarativeAlertNode {
   severity?: "info" | "success" | "warning" | "danger";
 }
 
+export interface DeclarativeToneIRNode {
+  type: "tone_ir";
+  document: NshToneIRDocument;
+}
+
 export type DeclarativeUiNode =
   | DeclarativeCardNode
   | DeclarativeMetricNode
   | DeclarativeListNode
   | DeclarativeTableNode
   | DeclarativeActionBarNode
-  | DeclarativeAlertNode;
+  | DeclarativeAlertNode
+  | DeclarativeToneIRNode;
 
 export interface ExtensionSlotContribution {
   pluginId: string;
@@ -181,6 +188,7 @@ const ALLOWED_NODE_TYPES = new Set<string>([
   "table",
   "action_bar",
   "alert",
+  "tone_ir",
 ]);
 
 const ALLOWED_ACTION_TYPES = new Set<string>(["command", "navigate", "copy", "emit"]);
@@ -384,6 +392,14 @@ export function validateDeclarativeUiNode(
         title,
         message: typeof obj.message === "string" ? obj.message : undefined,
         severity,
+      };
+    }
+    case "tone_ir": {
+      const check = validateNshToneIRDocument(obj.document);
+      if (!check.valid) return null;
+      return {
+        type: "tone_ir",
+        document: obj.document as NshToneIRDocument,
       };
     }
     default:

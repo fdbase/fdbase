@@ -5,6 +5,7 @@ import ToneUI
 /// Action callbacks dispatched by interactive L1 Tone IR blocks.
 public struct ToneIRCallbacks: Sendable {
     public let onAction: @Sendable (_ actionURI: String, _ params: [String: String]) -> Void
+    public let onEmit: @Sendable (_ blockID: String, _ emitEvent: String, _ payload: [String: String], _ requiresApproval: Bool, _ approvalID: String?) -> Void
     public let onApprove: @Sendable (_ blockID: String, _ actionURI: String?, _ note: String?) -> Void
     public let onReject: @Sendable (_ blockID: String, _ actionURI: String?, _ note: String?) -> Void
     public let onExport: @Sendable (_ blockID: String, _ format: String, _ paperSize: String) -> Void
@@ -15,6 +16,7 @@ public struct ToneIRCallbacks: Sendable {
     public let onOpenExternalURL: @Sendable (_ url: String) -> Void
 
     public let hasActionHandler: Bool
+    public let hasEmitHandler: Bool
     public let hasApproveHandler: Bool
     public let hasRejectHandler: Bool
     public let hasExportHandler: Bool
@@ -22,6 +24,7 @@ public struct ToneIRCallbacks: Sendable {
 
     public init(
         onAction: (@Sendable (_ actionURI: String, _ params: [String: String]) -> Void)? = nil,
+        onEmit: (@Sendable (_ blockID: String, _ emitEvent: String, _ payload: [String: String], _ requiresApproval: Bool, _ approvalID: String?) -> Void)? = nil,
         onApprove: (@Sendable (_ blockID: String, _ actionURI: String?, _ note: String?) -> Void)? = nil,
         onReject: (@Sendable (_ blockID: String, _ actionURI: String?, _ note: String?) -> Void)? = nil,
         onExport: (@Sendable (_ blockID: String, _ format: String, _ paperSize: String) -> Void)? = nil,
@@ -32,12 +35,14 @@ public struct ToneIRCallbacks: Sendable {
         onOpenExternalURL: (@Sendable (_ url: String) -> Void)? = nil
     ) {
         self.hasActionHandler = onAction != nil
+        self.hasEmitHandler = onEmit != nil
         self.hasApproveHandler = onApprove != nil
         self.hasRejectHandler = onReject != nil
         self.hasExportHandler = (onExportWithAction != nil) || (onExport != nil)
         self.hasFormSubmitHandler = onFormSubmit != nil
 
         self.onAction = onAction ?? { _, _ in }
+        self.onEmit = onEmit ?? { _, _, _, _, _ in }
         self.onApprove = onApprove ?? { _, _, _ in }
         self.onReject = onReject ?? { _, _, _ in }
         self.onExport = onExport ?? { blockID, format, paperSize in
