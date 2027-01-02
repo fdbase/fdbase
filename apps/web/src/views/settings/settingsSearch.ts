@@ -14,6 +14,7 @@ export type SettingsNavIconName =
   | 'Blocks'
   | 'Users'
   | 'KeyRound'
+  | 'Globe'
   | 'DatabaseBackup'
   | 'CheckSquare'
   | 'ScrollText';
@@ -81,6 +82,7 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
       nav('plugins', '插件', 'workspace', '工作区与团队', 'Blocks', '按空间或组织启停核心功能插件'),
       nav('members', '成员', 'workspace', '工作区与团队', 'Users', '管理组织成员、角色与账号启停'),
       nav('security', '安全与令牌', 'workspace', '工作区与团队', 'KeyRound', '活跃会话、API 令牌、外部分享链与 OIDC'),
+      nav('connect', '远程连接', 'workspace', '工作区与团队', 'Globe', 'core.connect 远程驱动、E2EE 中继、授权设备与 netcheck 诊断'),
     ],
   },
   {
@@ -127,6 +129,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   entry('sec-security-tokens', 'security', 'security-tokens', 'Scoped API 令牌', '创建、轮换或吊销 API 访问令牌', '工作区与团队', ['令牌', 'token', 'api', 'key', '轮换', 'rotate', 'scope']),
   entry('sec-security-shares', 'security', 'security-shares', '外部只读分享链', '管理知识库文档与数据表的只读分享链接', '工作区与团队', ['分享', 'share', '只读', '链接', '提取码', '外部分享']),
   entry('sec-security-oidc', 'security', 'security-oidc', '企业 OIDC SSO', '配置企业单点登录（OIDC / PKCE / 自动开通）', '工作区与团队', ['oidc', 'sso', '单点登录', '企业', 'pkce', 'issuer']),
+  entry('sec-connect-drivers', 'connect', 'connect-drivers', '远程连接 · 驱动与 E2EE 中继', '管理 core.connect、LAN、Tailscale、可卸载 connect.cloud 与自建中继', '工作区与团队', ['远程连接', 'connect', 'core.connect', 'relay', '中继', 'tailscale', 'lan', 'cloud', 'netcheck', '配对', 'sas', 'e2ee']),
   entry('sec-backup-create', 'backup', 'backup-create', '数据备份 · 生成加密备份', '打包 PG17 数据库快照与对象存储附件（AES-256-GCM）', '数据与治理', ['备份', '数据备份', 'backup', '快照', 'pg17', 'fdbak', '加密', '导出']),
   entry('sec-backup-restore', 'backup', 'backup-restore', '备份完整性校验与恢复', '验证加密备份摘要或解包恢复至演练目录', '数据与治理', ['恢复', 'restore', '校验', 'verify', '解包', '备份']),
   entry('sec-backup-sync', 'backup', 'backup-sync', '同步加密备份至远端实例', '将本地加密备份推送到远端 FDBase 服务器', '数据与治理', ['同步', 'sync', '远端', 'remote', '推送', '备份']),

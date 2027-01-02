@@ -1,7 +1,10 @@
+import { useState } from 'react';
 import type { AuthResponse, SetupInitResponse } from '../api/types';
 import { TooltipProvider } from '../primitives';
 import { LoginView } from '../views/LoginView';
 import { SetupView } from '../views/SetupView';
+import { isStaticRemoteShellOrigin } from '../api/connectApi';
+import { RemoteHostConnectShell } from './RemoteHostConnectShell';
 
 export interface AppBootGateProps {
   bootState: string;
@@ -30,6 +33,28 @@ export function AppBootGate({
   onRetryLocalWorkspace,
   onOpenTeamServerLauncher,
 }: AppBootGateProps) {
+  const [remoteShellMode, setRemoteShellMode] = useState<'auto' | 'dismissed'>('auto');
+  const initialPairUri =
+    typeof window !== 'undefined' && window.location?.search
+      ? new URLSearchParams(window.location.search).get('pair') ?? ''
+      : '';
+
+  if (
+    remoteShellMode === 'auto' &&
+    (bootState === 'unauthenticated' || bootState === 'setup') &&
+    isStaticRemoteShellOrigin()
+  ) {
+    return (
+      <TooltipProvider>
+        <RemoteHostConnectShell
+          initialPairUri={initialPairUri}
+          onConnected={() => setRemoteShellMode('dismissed')}
+          onCancel={() => setRemoteShellMode('dismissed')}
+        />
+      </TooltipProvider>
+    );
+  }
+
   if (bootState === 'loading' || bootState === 'local_starting') {
     return (
       <div className="app-boot-loading" role="status" aria-live="polite">

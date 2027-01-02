@@ -17,17 +17,17 @@ import type {
 
 export type LiveSettingsSection =
   | 'general' | 'appearance' | 'typography' | 'providers' | 'spaces' | 'plugins'
-  | 'members' | 'security' | 'backup' | 'approvals' | 'audit';
+  | 'members' | 'security' | 'connect' | 'backup' | 'approvals' | 'audit';
 
 const VALID_SETTINGS_SECTIONS = new Set<LiveSettingsSection>([
   'general', 'appearance', 'typography', 'providers', 'spaces', 'plugins',
-  'members', 'security', 'backup', 'approvals', 'audit',
+  'members', 'security', 'connect', 'backup', 'approvals', 'audit',
 ]);
 
 export const LEGACY_SETTINGS_SECTION_ALIASES: Readonly<Record<string, LiveSettingsSection>> = {
   models: 'providers', ai: 'providers', fallback: 'providers', gateway: 'providers', usage: 'providers',
   theme: 'appearance', display: 'appearance', font: 'typography', fonts: 'typography',
-  updates: 'general', system: 'general', network: 'general',
+  updates: 'general', system: 'general', network: 'connect', remote: 'connect', relay: 'connect', pairing: 'connect',
   backups: 'backup', sync: 'backup', restore: 'backup', tokens: 'security', sso: 'security',
   oidc: 'security', sessions: 'security', shares: 'security', 'core-plugins': 'plugins',
   extensions: 'plugins', users: 'members', team: 'members', 'audit-logs': 'audit', logs: 'audit',

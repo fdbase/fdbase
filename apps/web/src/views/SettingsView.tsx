@@ -15,6 +15,7 @@ import { GeneralUpdaterPanel } from './settings/GeneralUpdaterPanel';
 import { resolveUpdateCheckStatus } from './settings/updaterHelpers';
 import { MembersSection } from './settings/MembersSection';
 import { ProvidersSection } from './settings/ProvidersSection';
+import { RemoteConnectSection } from './settings/RemoteConnectSection';
 import { SecurityTokensSection } from './settings/SecuritySection';
 import { SettingsPageHeader } from './settings/SettingsPageHeader';
 import { SettingsSidebar } from './settings/SettingsSidebar';
@@ -155,6 +156,7 @@ export function LiveSettingsView({
             <MembersSection isAdmin={isAdmin} currentUserId={currentUserId} />
           ) : null}
           {activeSection === 'security' ? <SecurityTokensSection isAdmin={isAdmin} /> : null}
+          {activeSection === 'connect' ? <RemoteConnectSection isAdmin={isAdmin} /> : null}
           {activeSection === 'providers' ? <ProvidersSection isAdmin={isAdmin} /> : null}
           {activeSection === 'approvals' ? (
             <>

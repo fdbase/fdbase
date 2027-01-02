@@ -150,7 +150,7 @@ function getReactProps(node: MiniNode): Record<string, unknown> {
 }
 
 describe('settingsSearch: grouped nav IA, fuzzy search & legacy alias normalization', () => {
-  it('defines exactly 3 groups and 11 items with general first and typography right below appearance', () => {
+  it('defines exactly 3 groups and 12 items with general first and typography right below appearance', () => {
     expect(SETTINGS_NAV_GROUPS.map((g) => g.label)).toEqual([
       '基础设置',
       '工作区与团队',
@@ -165,6 +165,7 @@ describe('settingsSearch: grouped nav IA, fuzzy search & legacy alias normalizat
       'plugins',
       'members',
       'security',
+      'connect',
       'backup',
       'approvals',
       'audit',
@@ -178,6 +179,7 @@ describe('settingsSearch: grouped nav IA, fuzzy search & legacy alias normalizat
       'Blocks',
       'Users',
       'KeyRound',
+      'Globe',
       'DatabaseBackup',
       'CheckSquare',
       'ScrollText',
@@ -306,7 +308,7 @@ describe('SettingsView redesign: sidebar, split sections, search jump & back-to-
     const navBtns = findAllNodes(container!, (n) =>
       (n.getAttribute('class') ?? '').includes('live-settings-nav-btn'),
     );
-    expect(navBtns).toHaveLength(11);
+    expect(navBtns).toHaveLength(12);
     expect(navBtns[0].getAttribute('aria-current')).toBe('page');
 
     // Clicking back button invokes onBackToWorkspace
