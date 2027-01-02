@@ -9,6 +9,7 @@ pub mod events;
 pub mod gateway;
 pub mod oidc;
 mod oidc_verify;
+pub mod plugin_host;
 pub mod plugins;
 pub mod prompt;
 pub mod settings;
@@ -27,6 +28,7 @@ use fdbase_platform::vault::{MasterVault, SecretStore};
 use fdbase_proto::AppError;
 use gateway::GatewayService;
 use oidc::OidcService;
+use plugin_host::PluginHostService;
 use plugins::PluginService;
 use settings::SettingsService;
 use setup::SetupService;
@@ -47,6 +49,7 @@ pub struct CoreServices {
     pub setup: SetupService,
     pub spaces: SpaceService,
     pub plugins: PluginService,
+    pub plugin_host: PluginHostService,
     pub gateway: GatewayService,
     pub approvals: ApprovalService,
     pub oidc: OidcService,
@@ -66,6 +69,8 @@ impl CoreServices {
         let spaces = SpaceService::new(db.clone(), audit.clone());
         plugins::validate_builtin_plugin_hierarchy()?;
         let plugins = PluginService::new(db.clone(), spaces.clone(), audit.clone());
+        let plugin_host =
+            PluginHostService::new(db.clone(), secrets.clone(), spaces.clone(), audit.clone());
         let gateway = GatewayService::new(db.clone(), secrets.clone(), audit.clone())?;
         let approvals = ApprovalService::new(db.clone(), audit.clone(), events.clone());
         let oidc = OidcService::new(db.clone(), secrets.clone(), auth.clone(), audit.clone());
@@ -89,6 +94,7 @@ impl CoreServices {
             setup,
             spaces,
             plugins,
+            plugin_host,
             gateway,
             approvals,
             oidc,

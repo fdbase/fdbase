@@ -6,6 +6,7 @@ pub mod activation;
 pub mod connect_driver;
 pub mod dependency_graph;
 pub mod fitout;
+pub mod host_sql;
 pub mod manifest;
 pub mod manifest_constitution;
 pub mod mcp;
@@ -57,6 +58,12 @@ pub use fdbase_ext_schema::{
     normalize_core_plugin_id,
 };
 pub use fitout::{FitoutService, MAX_FITOUT_LIST_LIMIT};
+pub use host_sql::{
+    DEFAULT_SANDBOX_MAX_BYTES, DEFAULT_SANDBOX_MAX_ROWS, DEFAULT_SANDBOX_TIMEOUT_MS,
+    HARD_SANDBOX_MAX_BYTES, HARD_SANDBOX_MAX_ROWS, HARD_SANDBOX_TIMEOUT_MS, MAX_SANDBOX_SQL_CHARS,
+    ScopedReadOnlySql, SqlSandboxConfig, SqlSandboxResult, derive_extension_schema_name,
+    enforce_result_caps, execute_scoped_readonly_sql, rewrite_scoped_readonly_sql,
+};
 pub use manifest::{
     EventHooksSpec, MANIFEST_SCHEMA_VERSION_V2, MAX_DEPENDS_ON, MAX_PUBLIC_ROUTES, ManifestV2,
     NetworkPolicy, PermissionsSpec, PgIsolationMode, PluginCapabilitySlot, PluginDriver,
