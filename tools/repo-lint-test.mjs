@@ -35,6 +35,7 @@ import {
   checkWhatsNewBudget,
   lintRepo,
 } from './repo-lint.mjs';
+import { checkLocalePacksParity, syncLocalePacks } from './sync-locale-packs.mjs';
 
 function makeTempDir(prefix = 'fdbase-lint-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -1449,6 +1450,72 @@ test('lintRepo wires no-aws-lc-rs-dep and no-copyleft-calendar-crates across ser
       copyleftHits.map((h) => h.file).sort(),
       ['plugins/Cargo.toml', 'server/crates/fdbase-calendar-sync/Cargo.toml'],
     );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('locale-packs-parity detects missing/mismatched keys and checksum drift, and passes after syncLocalePacks', () => {
+  const dir = makeTempDir();
+  try {
+    writeFile(
+      dir,
+      'apps/NSH/src/lib/i18n/locales/extraZh.ts',
+      'export const extraZh = { "calendar.lunar": "显示农历与节气" } as const;\n',
+    );
+    writeFile(
+      dir,
+      'apps/NSH/src/lib/i18n/locales/zh-CN.ts',
+      'import { extraZh } from "./extraZh";\nexport const zhCN = { "nav.home": "主页", ...extraZh } as const;\n',
+    );
+    writeFile(
+      dir,
+      'apps/NSH/src/lib/i18n/locales/en.ts',
+      'export const en = { "nav.home": "Home", "calendar.lunar": "Show Lunar & Solar Terms" } as const;\n',
+    );
+    writeFile(
+      dir,
+      'plugins/locales/zh-CN.json',
+      JSON.stringify({ schema_version: 'fdbase.locale.pack/v1', locale: 'zh-CN', messages: { 'nav.home': '首页' } }, null, 2) + '\n',
+    );
+    writeFile(
+      dir,
+      'plugins/locales/en.json',
+      JSON.stringify({ schema_version: 'fdbase.locale.pack/v1', locale: 'en', messages: { 'nav.home': 'Home' } }, null, 2) + '\n',
+    );
+    writeFile(
+      dir,
+      'plugins/registry/entries/locales/locale-zh-cn.json',
+      JSON.stringify({ id: 'fdbase.locale.zh-cn', artifacts: { localeJson: { sha256: '0'.repeat(64), sizeBytes: 1 } } }, null, 2) + '\n',
+    );
+    writeFile(
+      dir,
+      'plugins/registry/entries/locales/locale-en.json',
+      JSON.stringify({ id: 'fdbase.locale.en', artifacts: { localeJson: { sha256: '0'.repeat(64), sizeBytes: 1 } } }, null, 2) + '\n',
+    );
+    writeFile(
+      dir,
+      'apps/NSH/src/lib/i18n/packs.ts',
+      `export const OFFICIAL_LOCALE_CATALOG = [
+  { id: "zh-CN", sha256: "${'0'.repeat(64)}", sizeBytes: 1 },
+  { id: "en", sha256: "${'0'.repeat(64)}", sizeBytes: 1 },
+];\n`,
+    );
+
+    const drifted = checkLocalePacksParity({ rootDir: dir });
+    assert.ok(drifted.length >= 6, `expected drift findings across json/registry/packs.ts, got: ${JSON.stringify(drifted)}`);
+    assert.ok(drifted.every((f) => f.rule === 'locale-packs-parity'));
+    assert.ok(drifted.some((f) => f.file === 'plugins/locales/zh-CN.json' && /missing key/.test(f.message) && /value mismatch/.test(f.message)));
+    assert.ok(drifted.some((f) => f.file === 'plugins/registry/entries/locales/locale-zh-cn.json'));
+    assert.ok(drifted.some((f) => f.file === 'apps/NSH/src/lib/i18n/packs.ts'));
+
+    // Also wired into lintRepo
+    const lintHits = lintRepo({ rootDir: dir, staged: false }).filter((f) => f.rule === 'locale-packs-parity');
+    assert.equal(lintHits.length, drifted.length);
+
+    // Syncing brings everything back to 0 findings
+    syncLocalePacks({ rootDir: dir });
+    assert.deepEqual(checkLocalePacksParity({ rootDir: dir }), []);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

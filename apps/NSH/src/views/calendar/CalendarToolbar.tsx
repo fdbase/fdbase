@@ -148,7 +148,7 @@ export function CalendarToolbar(props: CalendarToolbarProps): JSX.Element {
           placement="bottom"
           align="end"
           offset={6}
-          popupClass="w-[200px]"
+          popupClass="w-[224px]"
           trigger={
             <Button
               testID="cal-more-menu-btn"
@@ -211,7 +211,7 @@ export function CalendarToolbar(props: CalendarToolbarProps): JSX.Element {
               >
                 <View class="flex-row items-center gap-2 min-w-0 flex-1">
                   <ToneIcon name="moon" size={14} class="tint-ink-secondary shrink-0" />
-                  <Text class="text-base text-foreground truncate">
+                  <Text style={{ numberOfLines: 1 }} class="text-base text-foreground truncate flex-1">
                     {t("calendar.lunar.toggle")}
                   </Text>
                 </View>

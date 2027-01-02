@@ -145,7 +145,7 @@ export const calendarZhCN = {
   "calendar.sub.interval24h": "24 小时",
   "calendar.sub.addCta": "添加订阅",
   "calendar.sub.created": "已添加订阅日历",
-  "calendar.sub.presetsTitle": "一键订阅节假日 Preset",
+  "calendar.sub.presetsTitle": "一键订阅节假日预设",
   "calendar.sub.subscribePreset": "一键订阅",
   "calendar.sub.subscribed": "已订阅",
   "calendar.sub.invalidUrl": "请输入有效的 https:// 或 webcal:// 订阅链接",

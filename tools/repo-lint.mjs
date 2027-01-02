@@ -19,6 +19,7 @@ import { checkApiClientSync } from './generate-api-client.mjs';
 import { runIosDesignLint } from './ios-design-lint.mjs';
 import { lintMigrationsDir } from './migrate-lint.mjs';
 import { lintSqlOwnership } from './sql-ownership-lint.mjs';
+import { checkLocalePacksParity } from './sync-locale-packs.mjs';
 import { checkNoHardcodedFontSize, checkNshFontWeightGuardrails } from './typography-lint.mjs';
 
 const BIDI_RE = /[\u202A-\u202E\u2066-\u2069]/;
@@ -2218,6 +2219,7 @@ export function lintRepo({
   findings.push(...lintMigrationsDir(path.join(rootDir, 'server', 'migrations'), { rootDir }));
   findings.push(...lintFileSizeRatchet({ rootDir }).filter((f) => !staged || files.includes(f.file)));
   findings.push(...checkApiClientSync(rootDir));
+  findings.push(...checkLocalePacksParity({ rootDir }));
   findings.push(...checkOfficialPluginBoundary(rootDir));
   findings.push(...runIosDesignLint({ rootDir, checkTokenLiterals: false }).findings);
 

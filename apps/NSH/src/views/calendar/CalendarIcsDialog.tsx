@@ -205,7 +205,7 @@ function CalendarIcsDialogInner(props: InnerProps): JSX.Element {
                 testID="cal-ics-copy-btn"
                 text={() => exportedIcs()}
                 size="sm"
-                label="Copy"
+                label={t("settings.detail.copy")}
               />
             </If>
             <ToneButton
