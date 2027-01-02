@@ -15,7 +15,7 @@ describe("Settings visual cards & progressive-disclosure details", () => {
     await app.press("id:harness-tab-settings");
     await app.waitFor("id:settings-view");
 
-    // 1. General: compact single-row language entry drilling into the Language Gallery subpane
+    // 1. General: compact single-row language entry drilling into the minimal Language Gallery subpane
     await app.waitFor("id:language-entry-btn");
     await app.press("id:language-entry-btn");
     await app.waitFor("id:language-gallery-subpane");
@@ -23,6 +23,12 @@ describe("Settings visual cards & progressive-disclosure details", () => {
     await app.waitFor("id:language-opt-system");
     await app.waitFor("id:language-opt-zh-CN");
     await app.waitFor("id:language-opt-en");
+    expect(app.shows("id:language-opt-zh-TW")).toBe(false);
+    expect(app.shows("id:language-opt-ja")).toBe(false);
+    expect(app.shows("id:language-opt-ko")).toBe(false);
+    expect(app.texts().some((txt) => txt.includes("插件市场") || txt.includes("更多语言"))).toBe(
+      false,
+    );
     await app.press("id:language-gallery-back-btn");
     await app.waitFor("id:language-entry-btn");
 

@@ -124,7 +124,7 @@ describe("Plugin Marketplace icon coverage & catalog merge", () => {
   test("maps all 7 built-in core modules and 7 official Registry entries to dedicated SVG assets", () => {
     expect(CORE_PLUGIN_META.length).toBe(7);
     expect(OFFICIAL_REGISTRY_ENTRIES.length).toBe(7);
-    expect(PLUGIN_MARKET_GROUP_ORDER.length).toBe(9);
+    expect(PLUGIN_MARKET_GROUP_ORDER.length).toBe(10);
 
     for (const core of CORE_PLUGIN_META) {
       const byId = resolvePluginIconKey({ id: core.id, moduleId: core.moduleId });
@@ -147,7 +147,7 @@ describe("Plugin Marketplace icon coverage & catalog merge", () => {
     expect(Boolean(PLUGIN_ICON_ASSETS["core-harness"])).toBe(true);
   });
 
-  test("assigns every core module, registry entry, dynamic extension, and local harness to its exact 9-group taxonomy", () => {
+  test("assigns every core module, registry entry, locale pack, dynamic extension, and local harness to its exact 10-group taxonomy", () => {
     const items = mergePluginStoreCatalog({
       backendPlugins: [
         {
@@ -274,6 +274,35 @@ describe("Plugin Marketplace icon coverage & catalog merge", () => {
     expect(byKey("tone-paper-light")?.marketGroup).toBe("themes");
     expect(byKey("tone-obsidian-dark")?.marketGroup).toBe("themes");
     expect(byKey("tone-slate-pro")?.marketGroup).toBe("themes");
+
+    // 10. locales (all 5 equal G0 declarative language packs)
+    const zhPack = byKey("fdbase.locale.zh-cn");
+    const enPack = byKey("fdbase.locale.en");
+    const twPack = byKey("fdbase.locale.zh-tw");
+    const jaPack = byKey("fdbase.locale.ja");
+    const koPack = byKey("fdbase.locale.ko");
+    expect(zhPack?.marketGroup).toBe("locales");
+    expect(zhPack?.localePack?.installed).toBe(true);
+    expect(zhPack?.localePack?.canUninstall).toBe(true);
+    expect(enPack?.localePack?.installed).toBe(true);
+    expect(enPack?.localePack?.canUninstall).toBe(true);
+    expect(twPack?.localePack?.installed).toBe(false);
+    expect(jaPack?.localePack?.installed).toBe(false);
+    expect(koPack?.localePack?.installed).toBe(false);
+    expect(jaPack?.localePack?.coveragePercent).toBe(100);
+
+    // Last-locale guard when only 1 non-default pack remains installed
+    const soloJa = mergePluginStoreCatalog({
+      backendPlugins: [],
+      extensionCatalog: [],
+      harnesses: [],
+      locale: "ja",
+      installedLocales: ["ja"],
+      activeLocale: "ja",
+    }).find((i) => i.id === "fdbase.locale.ja");
+    expect(soloJa?.localePack?.installed).toBe(true);
+    expect(soloJa?.localePack?.isActive).toBe(true);
+    expect(soloJa?.localePack?.canUninstall).toBe(false);
   });
 });
 
@@ -302,6 +331,7 @@ describe("Plugin Marketplace App Store UI & Detail Page (headless)", () => {
     expect(app.texts()).toContain("扩展与技能");
     expect(app.texts()).toContain("场景模板");
     expect(app.texts()).toContain("外观主题");
+    expect(app.texts()).toContain("语言包");
     expect(app.texts()).toContain("本机引擎");
     expect(app.texts()).toContain("已安装");
     expect(app.texts()).not.toContain("全部");
@@ -679,6 +709,76 @@ describe("Plugin Marketplace App Store UI & Detail Page (headless)", () => {
     await app.press("id:plugins-more-btn");
     await app.waitFor("id:plugins-source-core-count");
     expect(app.texts().some((t) => t.endsWith("/ 7"))).toBe(true);
+  });
+
+  test("supports equal Language Pack install, live switch, uninstall of zh-CN/en, active fallback, and last-locale guard", async () => {
+    const app = await open("./PluginsStoreTestHarness.tsx", {
+      width: 1280,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildStoreNetwork(),
+    });
+
+    await app.waitFor("id:plugins-store-pane");
+    await app.press("id:plugins-tab-locale");
+    await app.waitFor("id:plugins-section-locales");
+
+    // Default installed: zh-CN (active) & en; zh-TW / ja / ko available for install
+    await app.waitFor("id:plugin-locale-active-locale-zh-cn");
+    await app.waitFor("id:plugin-uninstall-locale-locale-zh-cn");
+    await app.waitFor("id:plugin-apply-locale-locale-en");
+    await app.waitFor("id:plugin-uninstall-locale-locale-en");
+    await app.waitFor("id:plugin-install-locale-locale-zh-tw");
+    await app.waitFor("id:plugin-install-locale-locale-ja");
+    await app.waitFor("id:plugin-install-locale-locale-ko");
+
+    // Install zh-TW & switch live
+    await app.press("id:plugin-install-locale-locale-zh-tw");
+    await app.waitFor("id:plugin-apply-locale-locale-zh-tw");
+    await app.press("id:plugin-apply-locale-locale-zh-tw");
+    await app.waitFor("id:plugin-locale-active-locale-zh-tw");
+    await app.waitFor("text:語言包");
+
+    // Open zh-TW detail view and verify specimen, glyph, BCP 47, coverage
+    await app.press("id:plugin-card-open-locale-zh-tw");
+    await app.waitFor("id:plugin-detail-locale-section");
+    await app.waitFor("id:plugin-detail-locale-glyph");
+    await app.waitFor("id:plugin-detail-locale-bcp47");
+    await app.waitFor("id:plugin-detail-locale-coverage");
+    expect(app.texts()).toContain("繁");
+    expect(app.texts()).toContain("zh-TW");
+    expect(app.texts()).toContain("你好，世界");
+    expect(app.texts().some((txt) => txt.includes("100%"))).toBe(true);
+    await app.press("id:plugin-detail-back");
+    await app.waitFor("id:plugins-section-locales");
+
+    // Uninstall BOTH zh-CN and en freely (proving zero built-in privilege!)
+    await app.press("id:plugin-uninstall-locale-locale-zh-cn");
+    await app.waitFor("id:plugin-install-locale-locale-zh-cn");
+    await app.press("id:plugin-uninstall-locale-locale-en");
+    await app.waitFor("id:plugin-install-locale-locale-en");
+
+    // Only zh-TW remains -> uninstall is blocked by lastLocaleGuard
+    const guardA11y = app.accessibility("id:plugin-uninstall-locale-locale-zh-tw");
+    expect(guardA11y?.disabled).toBe(true);
+    expect(app.texts().some((txt) => txt.includes("至少需保留一種介面語言"))).toBe(true);
+
+    // Detail view also surfaces last-locale guard banner & disabled uninstall button
+    await app.press("id:plugin-card-open-locale-zh-tw");
+    await app.waitFor("id:plugin-detail-locale-guard");
+    expect(app.accessibility("id:plugin-detail-uninstall-locale-btn")?.disabled).toBe(true);
+    await app.press("id:plugin-detail-back");
+    await app.waitFor("id:plugins-section-locales");
+
+    // Install ja, activate ja, then uninstall active ja -> smoothly falls back to zh-TW
+    await app.press("id:plugin-install-locale-locale-ja");
+    await app.waitFor("id:plugin-apply-locale-locale-ja");
+    await app.press("id:plugin-apply-locale-locale-ja");
+    await app.waitFor("id:plugin-locale-active-locale-ja");
+    await app.waitFor("text:言語パック");
+    await app.press("id:plugin-uninstall-locale-locale-ja");
+    await app.waitFor("id:plugin-locale-active-locale-zh-tw");
+    await app.waitFor("text:語言包");
   });
 });
 

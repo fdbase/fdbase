@@ -4,7 +4,13 @@
  */
 import { batch, setColorScheme, Storage } from "nsh";
 import { apiClient, configureApiClient } from "../api";
-import { applyPersistedLocale, PREF_LOCALE, t } from "../i18n";
+import {
+  applyPersistedInstalledLocales,
+  applyPersistedLocale,
+  PREF_INSTALLED_LOCALES,
+  PREF_LOCALE,
+  t,
+} from "../i18n";
 import { nativeBridge } from "../native";
 import { loadUserProfileOverrides } from "../profile";
 import { applyTypographyTheme, sanitizeTypographyPrefs } from "../typography";
@@ -68,6 +74,7 @@ async function restorePersistedPreferences(): Promise<DesktopPrefs> {
       savedSidebar,
       savedRoute,
       savedLocale,
+      savedInstalledLocales,
       savedBoundsRaw,
       savedSpace,
       savedNavOrderRaw,
@@ -80,6 +87,7 @@ async function restorePersistedPreferences(): Promise<DesktopPrefs> {
       Storage.getItem(PREF_SIDEBAR).catch(() => null),
       Storage.getItem(PREF_ROUTE).catch(() => null),
       Storage.getItem(PREF_LOCALE).catch(() => null),
+      Storage.getItem(PREF_INSTALLED_LOCALES).catch(() => null),
       Storage.getItem(PREF_WINDOW_BOUNDS).catch(() => null),
       Storage.getItem(PREF_SPACE).catch(() => null),
       Storage.getItem(PREF_NAV_ORDER).catch(() => null),
@@ -116,6 +124,7 @@ async function restorePersistedPreferences(): Promise<DesktopPrefs> {
     } catch {
       // ignore in headless environments without theme host
     }
+    applyPersistedInstalledLocales(savedInstalledLocales);
     applyPersistedLocale(prefs.locale ?? savedLocale);
     if (
       savedSidebarMode === "expanded" ||

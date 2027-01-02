@@ -380,7 +380,7 @@ const en: BotMessageCatalog = {
   "confirm.deleteTriggerBody": "This scheduled or event trigger will stop running.",
 };
 
-const BOT_CATALOGS: Record<LocaleId, BotMessageCatalog> = {
+const BOT_CATALOGS: Partial<Record<LocaleId, BotMessageCatalog>> = {
   "zh-CN": zhCN,
   en,
 };
@@ -400,8 +400,8 @@ export function btForLocale(
 ): string {
   const template =
     BOT_CATALOGS[locale]?.[key] ??
-    BOT_CATALOGS.en[key] ??
-    BOT_CATALOGS["zh-CN"][key] ??
+    en[key] ??
+    zhCN[key] ??
     key;
   return interpolate(template, params);
 }

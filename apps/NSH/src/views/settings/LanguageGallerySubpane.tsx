@@ -13,11 +13,11 @@
 import { cleanup, type JSX, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import {
+  installedLocales,
   type LocaleMeta,
   localePreference,
   resolvedLocale,
   setLocalePreference,
-  SUPPORTED_LOCALES,
   systemResolvedLocaleMeta,
   t,
 } from "../../lib/i18n";
@@ -93,7 +93,7 @@ export function LanguageGallerySubpane(props: LanguageGallerySubpaneProps): JSX.
 
   const filteredLocales = (): readonly LocaleMeta[] => {
     const needle = query().trim().toLowerCase();
-    return SUPPORTED_LOCALES.filter((loc) => matchesLocaleQuery(loc, needle));
+    return installedLocales().filter((loc) => matchesLocaleQuery(loc, needle));
   };
 
   const galleryRows = () =>
@@ -193,7 +193,7 @@ export function LanguageGallerySubpane(props: LanguageGallerySubpaneProps): JSX.
             {t("settings.language.galleryTitle")}
           </Text>
           <ToneBadge
-            label={t("settings.language.countBadge", { count: SUPPORTED_LOCALES.length })}
+            label={t("settings.language.countBadge", { count: installedLocales().length })}
             tone="neutral"
           />
         </View>

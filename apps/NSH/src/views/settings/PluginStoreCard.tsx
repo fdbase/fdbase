@@ -27,6 +27,9 @@ export interface PluginStoreCardProps {
   onOpenRoute?: (item: StorePluginItem) => void;
   onDeployTemplate?: (item: StorePluginItem) => void;
   onApplyTheme?: (item: StorePluginItem) => void;
+  onInstallLocale?: (item: StorePluginItem) => void;
+  onUninstallLocale?: (item: StorePluginItem) => void;
+  onApplyLocale?: (item: StorePluginItem) => void;
 }
 
 export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
@@ -41,6 +44,13 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
     props.item.mcpServer?.circuit_open_until
       ? "w-1.5 h-1.5 rounded-full shrink-0 bg-warning"
       : "w-1.5 h-1.5 rounded-full shrink-0 bg-destructive";
+  const cardTagline = () => {
+    const pack = props.item.localePack;
+    if (pack && pack.installed && !pack.canUninstall) {
+      return `${props.item.tagline} · ${t("settings.plugins.locale.lastLocaleGuard")}`;
+    }
+    return props.item.tagline;
+  };
 
   const showSwitch = () => {
     if (!props.item.toggleable) return false;
@@ -69,6 +79,8 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
           moduleId={props.item.moduleId}
           iconKey={props.item.iconKey}
           category={props.item.kind}
+          glyph={props.item.localePack?.scriptGlyph}
+          active={props.item.localePack?.isActive}
           size="md"
         />
         <View class="flex-1 min-w-0 gap-0.5">
@@ -91,7 +103,7 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
             </If>
           </View>
           <Text class="text-sm text-ink-secondary truncate">
-            {props.item.tagline}
+            {cardTagline()}
           </Text>
         </View>
       </Button>
@@ -239,6 +251,72 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
             >
               {t("settings.plugins.action.activeTheme")}
             </Text>
+          </If>
+        </If>
+
+        {/* Declarative Language Pack: equal Install / Use Language / Active / Uninstall */}
+        <If when={!props.item.toggleable && props.item.kind === "locale" && Boolean(props.item.localePack)}>
+          <If
+            when={Boolean(props.item.localePack?.installed)}
+            else={
+              <Button
+                testID={`plugin-install-locale-${props.item.slug}`}
+                accessibilityLabel={`${t("settings.plugins.locale.install")} ${props.item.title}`}
+                style={AGENT_MOTION.hover}
+                onPress={() => props.onInstallLocale?.(props.item)}
+                class="min-h-7 px-3 py-0.5 rounded-full bg-tint-field hover:bg-tint-strong items-center justify-center"
+              >
+                <Text class="text-sm font-medium text-foreground">
+                  {t("settings.plugins.locale.install")}
+                </Text>
+              </Button>
+            }
+          >
+            <View class="flex-row items-center gap-1.5">
+              <If
+                when={Boolean(props.item.localePack?.isActive)}
+                else={
+                  <Button
+                    testID={`plugin-apply-locale-${props.item.slug}`}
+                    accessibilityLabel={`${t("settings.plugins.locale.useNow")} ${props.item.title}`}
+                    style={AGENT_MOTION.hover}
+                    onPress={() => props.onApplyLocale?.(props.item)}
+                    class="min-h-7 px-3 py-0.5 rounded-full bg-tint-field hover:bg-tint-strong items-center justify-center"
+                  >
+                    <Text class="text-sm font-medium text-foreground">
+                      {t("settings.plugins.locale.useNow")}
+                    </Text>
+                  </Button>
+                }
+              >
+                <Text
+                  testID={`plugin-locale-active-${props.item.slug}`}
+                  class="text-xs font-medium text-ink-secondary px-1.5"
+                >
+                  {t("settings.plugins.locale.active")}
+                </Text>
+              </If>
+              <Button
+                testID={`plugin-uninstall-locale-${props.item.slug}`}
+                accessibilityLabel={
+                  props.item.localePack?.canUninstall
+                    ? `${t("settings.plugins.locale.uninstall")} ${props.item.title}`
+                    : t("settings.plugins.locale.lastLocaleGuard")
+                }
+                disabled={!props.item.localePack?.canUninstall}
+                style={AGENT_MOTION.hover}
+                onPress={() => props.onUninstallLocale?.(props.item)}
+                class={`min-h-7 px-2.5 py-0.5 rounded-full items-center justify-center ${
+                  props.item.localePack?.canUninstall
+                    ? "bg-transparent hover:bg-tint-field"
+                    : "bg-transparent opacity-40"
+                }`}
+              >
+                <Text class="text-sm text-ink-secondary">
+                  {t("settings.plugins.locale.uninstall")}
+                </Text>
+              </Button>
+            </View>
           </If>
         </If>
 

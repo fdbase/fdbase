@@ -7,8 +7,9 @@
  * - Live merge with `/api/v1/plugins`, `/api/v1/extensions/catalog`, and local CLI Harnesses.
  */
 import type { PluginIconKey } from "../ui/PluginIcon";
-import type { LocaleId, MessageKey } from "./i18n";
+import { DEFAULT_INSTALLED_LOCALES, type LocaleId, type MessageKey } from "./i18n";
 import { isSamePluginId, resolveBackendPluginHierarchy } from "./pluginHierarchy";
+import { buildLocalePackStoreItems, type StoreLocalePackMeta } from "./pluginLocaleCatalog";
 import type {
   FitoutInstallSummary,
   HarnessAgentInfo,
@@ -18,6 +19,8 @@ import type {
   UnifiedExtensionEntry,
   WorkbenchRoute,
 } from "./types";
+
+export type { StoreLocalePackMeta };
 
 export interface LocalizedText {
   en: string;
@@ -29,26 +32,12 @@ export function pickLocalized(text: LocalizedText, locale: LocaleId): string {
 }
 
 export type PluginMarketGroup =
-  | "ai_agents"
-  | "knowledge_docs"
-  | "data_extraction"
-  | "team_collab"
-  | "integration_auto"
-  | "dev_tools"
-  | "local_engines"
-  | "templates"
-  | "themes";
+  | "ai_agents" | "knowledge_docs" | "data_extraction" | "team_collab"
+  | "integration_auto" | "dev_tools" | "local_engines" | "templates" | "themes" | "locales";
 
 export const PLUGIN_MARKET_GROUP_ORDER: readonly PluginMarketGroup[] = [
-  "ai_agents",
-  "knowledge_docs",
-  "data_extraction",
-  "team_collab",
-  "integration_auto",
-  "dev_tools",
-  "local_engines",
-  "templates",
-  "themes",
+  "ai_agents", "knowledge_docs", "data_extraction", "team_collab",
+  "integration_auto", "dev_tools", "local_engines", "templates", "themes", "locales",
 ] as const;
 
 export const PLUGIN_MARKET_GROUP_LABEL_KEY: Record<PluginMarketGroup, MessageKey> = {
@@ -61,6 +50,7 @@ export const PLUGIN_MARKET_GROUP_LABEL_KEY: Record<PluginMarketGroup, MessageKey
   local_engines: "settings.plugins.group.localEngines",
   templates: "settings.plugins.group.templates",
   themes: "settings.plugins.group.themes",
+  locales: "settings.plugins.tab.locale",
 };
 
 export interface CorePluginMeta {
@@ -137,22 +127,9 @@ export interface OfficialRegistryEntry {
 }
 
 export type StorePluginCategory =
-  | "all"
-  | "core"
-  | "mcp"
-  | "skill"
-  | "plugin"
-  | "template"
-  | "theme"
-  | "harness";
+  | "all" | "core" | "mcp" | "skill" | "plugin" | "template" | "theme" | "locale" | "harness";
 export type StorePluginKind =
-  | "core"
-  | "mcp"
-  | "skill"
-  | "plugin"
-  | "template"
-  | "theme"
-  | "harness";
+  | "core" | "mcp" | "skill" | "plugin" | "template" | "theme" | "locale" | "harness";
 export type StorePluginStatus = "enabled" | "disabled" | "connected" | "available" | "installed";
 
 export interface StorePluginItem {
@@ -201,6 +178,7 @@ export interface StorePluginItem {
   skillRecord?: SkillSummary;
   fitoutInstall?: FitoutInstallSummary;
   isActiveTheme?: boolean;
+  localePack?: StoreLocalePackMeta;
   healthWarning?: string | null;
   toolCount?: number;
   searchHaystack: string;
@@ -673,6 +651,8 @@ export interface MergePluginStoreInput {
   skills?: SkillSummary[];
   fitoutInstalls?: FitoutInstallSummary[];
   activeThemeSlug?: string | null;
+  installedLocales?: readonly LocaleId[];
+  activeLocale?: LocaleId;
 }
 
 function matchBackendPlugin(meta: CorePluginMeta, list: PluginItem[]): PluginItem | undefined {
@@ -747,14 +727,9 @@ function resolveDynamicMarketGroup(driver: string, id?: string): PluginMarketGro
 
 export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePluginItem[] {
   const {
-    backendPlugins,
-    extensionCatalog,
-    harnesses,
-    locale,
-    mcpServers,
-    skills,
-    fitoutInstalls,
-    activeThemeSlug,
+    backendPlugins, extensionCatalog, harnesses, locale,
+    mcpServers, skills, fitoutInstalls, activeThemeSlug,
+    installedLocales, activeLocale,
   } = input;
   const isZh = locale === "zh-CN";
   const items: StorePluginItem[] = [];
@@ -929,6 +904,15 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
       ]),
     });
   }
+
+  // 2.2. 5 Equal G0 Declarative Language Packs
+  items.push(
+    ...buildLocalePackStoreItems({
+      locale,
+      installedLocales: installedLocales ?? DEFAULT_INSTALLED_LOCALES,
+      activeLocale: activeLocale ?? locale,
+    }),
+  );
 
   // 2.5. Live MCP Servers (when provided)
   if (mcpServers?.length) {

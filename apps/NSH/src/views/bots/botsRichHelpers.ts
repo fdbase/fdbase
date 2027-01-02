@@ -392,7 +392,7 @@ function toLocalDateKey(d: Date): string {
 function formatDividerLabel(
   d: Date,
   now: Date,
-  locale: "zh-CN" | "en",
+  locale: string,
 ): string {
   const todayKey = toLocalDateKey(now);
   const yesterday = new Date(
@@ -404,9 +404,13 @@ function formatDividerLabel(
   const targetKey = toLocalDateKey(d);
 
   if (targetKey === todayKey) {
+    if (locale === "ja") return "今日";
+    if (locale === "ko") return "오늘";
     return locale === "en" ? "Today" : "今天";
   }
   if (targetKey === yesterdayKey) {
+    if (locale === "ja") return "昨日";
+    if (locale === "ko") return "어제";
     return locale === "en" ? "Yesterday" : "昨天";
   }
 
@@ -429,6 +433,10 @@ function formatDividerLabel(
     const base = `${months[d.getMonth()]} ${d.getDate()}`;
     return sameYear ? base : `${base}, ${d.getFullYear()}`;
   }
+  if (locale === "ko") {
+    const base = `${d.getMonth() + 1}월 ${d.getDate()}일`;
+    return sameYear ? base : `${d.getFullYear()}년 ${base}`;
+  }
   const base = `${d.getMonth() + 1}月${d.getDate()}日`;
   return sameYear ? base : `${d.getFullYear()}年${base}`;
 }
@@ -441,7 +449,7 @@ export function insertDateDividers<
   T extends { id: string; created_at: string },
 >(
   messages: readonly T[],
-  locale: "zh-CN" | "en" = "zh-CN",
+  locale: string = "zh-CN",
   now = new Date(),
 ): DateDividerTimelineItem<T>[] {
   const items: DateDividerTimelineItem<T>[] = [];

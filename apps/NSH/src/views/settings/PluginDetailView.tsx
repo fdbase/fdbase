@@ -15,6 +15,7 @@ import { navigate, pushToast } from "../../lib/store";
 import type { McpServerSummary, SkillSummary } from "../../lib/types";
 import { PluginIcon, ToneBadge, ToneButton, ToneCopyButton, ToneDialog, ToneIcon } from "../../ui";
 import { AGENT_MOTION, G2 } from "../agent/motionPresets";
+import { LocalePackDetailSection } from "./LocalePackDetailSection";
 import { McpInspectorSection } from "./McpInspectorSection";
 import { SkillInspectorSection } from "./SkillInspectorSection";
 
@@ -32,6 +33,9 @@ export interface PluginDetailViewProps {
   hotReloadStatus?: string;
   onDeployTemplate?: (item: StorePluginItem) => void;
   onApplyTheme?: (item: StorePluginItem) => void;
+  onInstallLocale?: (item: StorePluginItem) => void;
+  onUninstallLocale?: (item: StorePluginItem) => void;
+  onApplyLocale?: (item: StorePluginItem) => void;
   onRefreshHarnesses?: () => void;
   onEditMcp?: (server: McpServerSummary) => void;
   onMcpUpdated?: (server: McpServerSummary) => void;
@@ -140,10 +144,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
 
         <View class="flex-row items-center gap-2">
           <If when={Boolean(props.hotReloadStatus)}>
-            <Text
-              testID="plugin-detail-hot-reload-status"
-              class="text-xs font-mono text-ink-tertiary"
-            >
+            <Text testID="plugin-detail-hot-reload-status" class="text-xs font-mono text-ink-tertiary">
               {props.hotReloadStatus}
             </Text>
           </If>
@@ -153,15 +154,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
               size="sm"
               testID="plugin-detail-hot-reload-btn"
               disabled={Boolean(props.hotReloading)}
-              label={
-                props.hotReloading
-                  ? isZh()
-                    ? "重载中…"
-                    : "Reloading…"
-                  : isZh()
-                    ? "热重载"
-                    : "Hot Reload"
-              }
+              label={props.hotReloading ? (isZh() ? "重载中…" : "Reloading…") : (isZh() ? "热重载" : "Hot Reload")}
               onPress={() => props.onHotReload?.()}
             />
           </If>
@@ -177,6 +170,8 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             moduleId={props.item.moduleId}
             iconKey={props.item.iconKey}
             category={props.item.kind}
+            glyph={props.item.localePack?.scriptGlyph}
+            active={props.item.localePack?.isActive}
             size="lg"
           />
           <View class="flex-1 min-w-0 gap-1">
@@ -187,6 +182,12 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
               <If when={Boolean(props.item.isActiveTheme)}>
                 <ToneBadge label={t("settings.plugins.status.activeTheme")} tone="accent" />
               </If>
+              <If when={Boolean(props.item.localePack?.isActive)}>
+                <ToneBadge label={t("settings.plugins.locale.active")} tone="accent" />
+              </If>
+              <If when={Boolean(props.item.localePack?.installed && !props.item.localePack?.isActive)}>
+                <ToneBadge label={t("settings.plugins.locale.installed")} tone="success" />
+              </If>
               <If when={props.item.kind === "template" && props.item.status === "installed"}>
                 <ToneBadge label={t("settings.plugins.status.deployed")} tone="success" />
               </If>
@@ -195,11 +196,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
               </If>
               <If when={Boolean(props.item.healthWarning)}>
                 <ToneBadge
-                  label={
-                    props.item.mcpServer?.circuit_open_until
-                      ? t("settings.plugins.status.circuitOpen")
-                      : t("settings.plugins.status.degraded")
-                  }
+                  label={props.item.mcpServer?.circuit_open_until ? t("settings.plugins.status.circuitOpen") : t("settings.plugins.status.degraded")}
                   tone={props.item.mcpServer?.circuit_open_until ? "warning" : "danger"}
                 />
               </If>
@@ -209,11 +206,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
               {(() => {
                 const dev = props.item.developer;
                 const origin = props.item.originLabel ?? "";
-                const suffix = origin.startsWith(`${dev} · `)
-                  ? origin.slice(dev.length + 3)
-                  : origin === dev
-                    ? ""
-                    : origin;
+                const suffix = origin.startsWith(`${dev} · `) ? origin.slice(dev.length + 3) : origin === dev ? "" : origin;
                 const base = t("settings.plugins.detail.developerLine", { developer: dev });
                 return suffix ? `${base} · ${suffix}` : base;
               })()}
@@ -224,38 +217,15 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
         {/* Right Action CTAs (Single Primary Focus P0-05) */}
         <View class="shrink-0 flex-row items-center gap-2 pt-1">
           <If when={props.item.kind === "harness"}>
-            <ToneButton
-              variant="secondary"
-              testID="plugin-detail-open-harness"
-              label={t("settings.nav.harness")}
-              onPress={() => navigate("settings", { settingsSection: "harness" })}
-            />
+            <ToneButton variant="secondary" testID="plugin-detail-open-harness" label={t("settings.nav.harness")} onPress={() => navigate("settings", { settingsSection: "harness" })} />
           </If>
-
           <If when={props.item.id.startsWith("mcp.")}>
-            <ToneButton
-              variant="secondary"
-              testID="plugin-detail-open-mcp"
-              label={t("settings.nav.mcp")}
-              onPress={() => navigate("settings", { settingsSection: "mcp" })}
-            />
+            <ToneButton variant="secondary" testID="plugin-detail-open-mcp" label={t("settings.nav.mcp")} onPress={() => navigate("settings", { settingsSection: "mcp" })} />
           </If>
-
           <If when={props.item.id.startsWith("skill.")}>
-            <ToneButton
-              variant="secondary"
-              testID="plugin-detail-open-skills"
-              label={t("settings.nav.skills")}
-              onPress={() => navigate("settings", { settingsSection: "skills" })}
-            />
+            <ToneButton variant="secondary" testID="plugin-detail-open-skills" label={t("settings.nav.skills")} onPress={() => navigate("settings", { settingsSection: "skills" })} />
           </If>
-
-          <ToneButton
-            variant="secondary"
-            testID="plugin-detail-permissions-btn"
-            label={isZh() ? "权限审查" : "Permissions"}
-            onPress={() => permDialogOpen.set(true)}
-          />
+          <ToneButton variant="secondary" testID="plugin-detail-permissions-btn" label={isZh() ? "权限审查" : "Permissions"} onPress={() => permDialogOpen.set(true)} />
 
           {/* Template CTA */}
           <If when={props.item.kind === "template"}>
@@ -266,21 +236,12 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                   variant="primary"
                   testID="plugin-detail-deploy-btn"
                   busy={Boolean(props.busy)}
-                  label={
-                    props.busy
-                      ? t("settings.plugins.action.deploying")
-                      : t("settings.plugins.action.deploy")
-                  }
+                  label={props.busy ? t("settings.plugins.action.deploying") : t("settings.plugins.action.deploy")}
                   onPress={() => props.onDeployTemplate?.(props.item)}
                 />
               }
             >
-              <ToneButton
-                variant="primary"
-                testID="plugin-detail-open-btn"
-                label={t("common.open")}
-                onPress={() => props.onOpenRoute?.(props.item)}
-              />
+              <ToneButton variant="primary" testID="plugin-detail-open-btn" label={t("common.open")} onPress={() => props.onOpenRoute?.(props.item)} />
             </If>
           </If>
 
@@ -289,15 +250,49 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             <If
               when={Boolean(props.item.isActiveTheme)}
               else={
-                <ToneButton
-                  variant="primary"
-                  testID="plugin-detail-apply-theme-btn"
-                  label={t("settings.plugins.action.applyTheme")}
-                  onPress={() => props.onApplyTheme?.(props.item)}
-                />
+                <ToneButton variant="primary" testID="plugin-detail-apply-theme-btn" label={t("settings.plugins.action.applyTheme")} onPress={() => props.onApplyTheme?.(props.item)} />
               }
             >
               <ToneBadge label={t("settings.plugins.status.activeTheme")} tone="accent" />
+            </If>
+          </If>
+
+          {/* Language Pack CTA (all 5 packs equal) */}
+          <If when={props.item.kind === "locale" && Boolean(props.item.localePack)}>
+            <If
+              when={Boolean(props.item.localePack?.installed)}
+              else={
+                <ToneButton
+                  variant="primary"
+                  testID="plugin-detail-install-locale-btn"
+                  label={t("settings.plugins.locale.install")}
+                  onPress={() => props.onInstallLocale?.(props.item)}
+                />
+              }
+            >
+              <View class="flex-row items-center gap-2">
+                <If when={!props.item.localePack?.isActive}>
+                  <ToneButton
+                    variant="primary"
+                    testID="plugin-detail-apply-locale-btn"
+                    label={t("settings.plugins.locale.useNow")}
+                    onPress={() => props.onApplyLocale?.(props.item)}
+                  />
+                </If>
+                <ToneButton
+                  variant="secondary"
+                  testID="plugin-detail-uninstall-locale-btn"
+                  disabled={!props.item.localePack?.canUninstall}
+                  tooltip={!props.item.localePack?.canUninstall ? t("settings.plugins.locale.lastLocaleGuard") : undefined}
+                  accessibilityLabel={
+                    props.item.localePack?.canUninstall
+                      ? t("settings.plugins.locale.uninstall")
+                      : t("settings.plugins.locale.lastLocaleGuard")
+                  }
+                  label={t("settings.plugins.locale.uninstall")}
+                  onPress={() => props.onUninstallLocale?.(props.item)}
+                />
+              </View>
             </If>
           </If>
 
@@ -436,21 +431,13 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             <View class="flex-row items-center justify-between gap-3">
               <Text class="text-sm text-ink-tertiary">{isZh() ? "文件与空间范围" : "Space & File Scopes"}</Text>
               <Text testID="plugin-perm-scopes" class="text-base font-mono text-foreground">
-                {props.item.scopes && props.item.scopes.length > 0
-                  ? props.item.scopes.join(", ")
-                  : isZh()
-                    ? "当前 Space 隔离沙箱"
-                    : "Active Space sandbox only"}
+                {props.item.scopes?.length ? props.item.scopes.join(", ") : isZh() ? "当前 Space 隔离沙箱" : "Active Space sandbox only"}
               </Text>
             </View>
             <View class="flex-row items-center justify-between gap-3">
               <Text class="text-sm text-ink-tertiary">{isZh() ? "UI 声明式插槽" : "Declarative UI Slots"}</Text>
               <Text testID="plugin-perm-slots" class="text-base font-mono text-foreground">
-                {props.item.uiSlots && props.item.uiSlots.length > 0
-                  ? props.item.uiSlots.join(", ")
-                  : isZh()
-                    ? "无 UI 插槽声明"
-                    : "No UI slots declared"}
+                {props.item.uiSlots?.length ? props.item.uiSlots.join(", ") : isZh() ? "无 UI 插槽声明" : "No UI slots declared"}
               </Text>
             </View>
           </View>
@@ -470,15 +457,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                     >
                       <Text class="text-base font-mono text-foreground truncate">{tool().name}</Text>
                       <ToneBadge
-                        label={
-                          tool().risk === "write_requires_approval"
-                            ? isZh()
-                              ? "写操作 · 需审批"
-                              : "Write · HITL"
-                            : isZh()
-                              ? "只读"
-                              : "Read-only"
-                        }
+                        label={tool().risk === "write_requires_approval" ? (isZh() ? "写操作 · 需审批" : "Write · HITL") : (isZh() ? "只读" : "Read-only")}
                         tone={tool().risk === "write_requires_approval" ? "warning" : "neutral"}
                       />
                     </View>
@@ -528,6 +507,11 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
         </Text>
         <Text class="text-base text-ink-secondary leading-relaxed">{props.item.summary}</Text>
       </View>
+
+      {/* Declarative Language Pack Specimen & Coverage */}
+      <If when={props.item.kind === "locale" && Boolean(props.item.localePack)}>
+        <LocalePackDetailSection pack={props.item.localePack!} />
+      </If>
 
       {/* MCP Interactive Inspector & Tool Playground */}
       <If when={props.item.kind === "mcp" && Boolean(props.item.mcpServer)}>
@@ -893,6 +877,8 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                     moduleId={rel().moduleId}
                     iconKey={rel().iconKey}
                     category={rel().kind}
+                    glyph={rel().localePack?.scriptGlyph}
+                    active={rel().localePack?.isActive}
                     size="sm"
                   />
                   <View class="flex-1 min-w-0 gap-0.5">

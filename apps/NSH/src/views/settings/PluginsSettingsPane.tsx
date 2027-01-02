@@ -15,7 +15,16 @@
  */
 import { computed, effect, type JSX, signal, Text, View } from "nsh";
 import { apiClient } from "../../lib/api";
-import { type MessageKey, resolvedLocale, t } from "../../lib/i18n";
+import {
+  canUninstallLocalePack,
+  installedLocaleIds,
+  installLocalePack,
+  type MessageKey,
+  resolvedLocale,
+  setLocalePreference,
+  t,
+  uninstallLocalePack,
+} from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
 import {
   mergePluginStoreCatalog,
@@ -140,32 +149,24 @@ export function PluginsSettingsPane(): JSX.Element {
       skills: skills(),
       fitoutInstalls: fitoutInstalls(),
       activeThemeSlug: activeThemePreset(),
+      installedLocales: installedLocaleIds(),
+      activeLocale: resolvedLocale(),
     }),
   );
 
   const installedItems = computed<StorePluginItem[]>(() =>
-    allStoreItems().filter(
-      (i) => i.enabled || i.status === "connected" || i.status === "installed",
-    ),
+    allStoreItems().filter((i) => i.enabled || i.status === "connected" || i.status === "installed"),
   );
 
   const selectedPlugin = computed<StorePluginItem | null>(() => {
     const id = selectedPluginId();
-    if (!id) return null;
-    return allStoreItems().find((item) => item.id === id || item.slug === id) ?? null;
+    return id ? (allStoreItems().find((item) => item.id === id || item.slug === id) ?? null) : null;
   });
 
-  const totalCoreCount = computed(
-    () => allStoreItems().filter((i) => i.kind === "core").length,
-  );
-  const enabledCoreCount = computed(
-    () => allStoreItems().filter((i) => i.kind === "core" && i.enabled).length,
-  );
+  const totalCoreCount = computed(() => allStoreItems().filter((i) => i.kind === "core").length);
+  const enabledCoreCount = computed(() => allStoreItems().filter((i) => i.kind === "core" && i.enabled).length);
   const connectedCount = computed(
-    () =>
-      allStoreItems().filter(
-        (i) => i.kind !== "core" && (i.status === "connected" || i.status === "installed"),
-      ).length,
+    () => allStoreItems().filter((i) => i.kind !== "core" && (i.status === "connected" || i.status === "installed")).length,
   );
   const deployedTemplateCount = computed(
     () => allStoreItems().filter((i) => i.kind === "template" && i.status === "installed").length,
@@ -177,15 +178,14 @@ export function PluginsSettingsPane(): JSX.Element {
   const installedCorePartition = computed(() =>
     partitionParentChildCorePlugins(installedItems().filter((i) => i.kind === "core")),
   );
-  const installedNonCoreItems = computed(() =>
-    installedItems().filter((i) => i.kind !== "core"),
-  );
+  const installedNonCoreItems = computed(() => installedItems().filter((i) => i.kind !== "core"));
 
   const mcpItems = computed(() => allStoreItems().filter((i) => i.kind === "mcp"));
   const skillItems = computed(() => allStoreItems().filter((i) => i.kind === "skill"));
   const sidecarItems = computed(() => allStoreItems().filter((i) => i.kind === "plugin"));
   const templateItems = computed(() => allStoreItems().filter((i) => i.kind === "template"));
   const themeItems = computed(() => allStoreItems().filter((i) => i.kind === "theme"));
+  const localeItems = computed(() => allStoreItems().filter((i) => i.kind === "locale"));
   const harnessItems = computed(() => allStoreItems().filter((i) => i.kind === "harness"));
 
   const isSearching = computed(() => searchQuery().trim().length > 0);
@@ -469,10 +469,35 @@ export function PluginsSettingsPane(): JSX.Element {
 
   const handleApplyTheme = (item: StorePluginItem) => {
     applyStoreTheme(item.slug as StoreThemeSlug);
-    pushToast({
-      title: t("settings.plugins.toast.themeApplied", { name: item.title }),
-      severity: "success",
-    });
+    pushToast({ title: t("settings.plugins.toast.themeApplied", { name: item.title }), severity: "success" });
+  };
+
+  const handleInstallLocale = (item: StorePluginItem) => {
+    const loc = item.localePack?.locale;
+    if (!loc) return;
+    if (installLocalePack(loc)) {
+      pushToast({ title: t("settings.plugins.toast.localeInstalled", { name: item.title }), severity: "success" });
+    }
+  };
+
+  const handleUninstallLocale = (item: StorePluginItem) => {
+    const loc = item.localePack?.locale;
+    if (!loc) return;
+    if (!canUninstallLocalePack(loc)) {
+      pushToast({ title: t("settings.plugins.locale.lastLocaleGuard"), severity: "warning" });
+      return;
+    }
+    if (uninstallLocalePack(loc)) {
+      pushToast({ title: t("settings.plugins.toast.localeUninstalled", { name: item.title }), severity: "success" });
+    }
+  };
+
+  const handleApplyLocale = (item: StorePluginItem) => {
+    const loc = item.localePack?.locale;
+    if (!loc) return;
+    if (!item.localePack?.installed) installLocalePack(loc);
+    setLocalePreference(loc);
+    pushToast({ title: t("settings.plugins.toast.localeApplied", { name: item.title }), severity: "success" });
   };
 
   const handleApplyBundle = async (bundle: AiStarterBundle) => {
@@ -638,6 +663,9 @@ export function PluginsSettingsPane(): JSX.Element {
               onOpenRoute={handleOpenRoute}
               onDeployTemplate={(item) => void handleDeployTemplate(item)}
               onApplyTheme={handleApplyTheme}
+              onInstallLocale={handleInstallLocale}
+              onUninstallLocale={handleUninstallLocale}
+              onApplyLocale={handleApplyLocale}
             />
             <If when={row().right !== null} else={<View class="flex-1 min-w-0" />}>
               <PluginStoreCard
@@ -649,6 +677,9 @@ export function PluginsSettingsPane(): JSX.Element {
                 onOpenRoute={handleOpenRoute}
                 onDeployTemplate={(item) => void handleDeployTemplate(item)}
                 onApplyTheme={handleApplyTheme}
+                onInstallLocale={handleInstallLocale}
+                onUninstallLocale={handleUninstallLocale}
+                onApplyLocale={handleApplyLocale}
               />
             </If>
           </View>
@@ -967,6 +998,21 @@ export function PluginsSettingsPane(): JSX.Element {
                 </View>
               </If>
 
+              {/* 5.5. Language Packs Channel (Equal G0 Declarative Packs) */}
+              <If when={activeTab() === "locale"}>
+                <View testID="plugins-section-locales" class="gap-2">
+                  <View class="flex-row items-baseline gap-2 pb-2 border-b border-border mb-1">
+                    <Text class="text-lg font-semibold text-foreground">
+                      {t("settings.plugins.tab.locale")}
+                    </Text>
+                    <Text class="text-sm text-ink-tertiary tabular-nums">
+                      {localeItems().length}
+                    </Text>
+                  </View>
+                  {renderCardGrid(localeItems, "manage")}
+                </View>
+              </If>
+
               {/* 6. Local CLI Engines Channel */}
               <If when={activeTab() === "harness"}>
                 <View testID="plugins-section-local_engines" class="gap-3">
@@ -1080,6 +1126,9 @@ export function PluginsSettingsPane(): JSX.Element {
           hotReloadStatus={hotReloadStatus()}
           onDeployTemplate={(item) => void handleDeployTemplate(item)}
           onApplyTheme={handleApplyTheme}
+          onInstallLocale={handleInstallLocale}
+          onUninstallLocale={handleUninstallLocale}
+          onApplyLocale={handleApplyLocale}
           onRefreshHarnesses={() => void handleRefreshHarnesses()}
           onEditMcp={(server) => {
             editingMcp.set(server);

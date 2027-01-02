@@ -19,6 +19,7 @@ export type PluginStoreTab =
   | "extensions"
   | "template"
   | "theme"
+  | "locale"
   | "harness"
   | "installed";
 
@@ -65,6 +66,7 @@ export function PluginStoreHeader(props: PluginStoreHeaderProps): JSX.Element {
     { value: "extensions", label: t("settings.plugins.tab.extensions") },
     { value: "template", label: t("settings.plugins.tab.template") },
     { value: "theme", label: t("settings.plugins.tab.theme") },
+    { value: "locale", label: t("settings.plugins.tab.locale") },
     { value: "harness", label: t("settings.plugins.tab.harness") },
   ];
 

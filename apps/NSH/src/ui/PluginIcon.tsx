@@ -7,7 +7,7 @@
  * 2. Official brand mark via `<EngineIcon />` inside a matching G² App icon container for CLI Harnesses.
  * 3. Category-aware `<ToneIcon />` fallback inside a rounded App icon container (never bare text).
  */
-import { Image, type ImageAsset, type JSX, View, type ViewStyle } from "nsh";
+import { Image, type ImageAsset, type JSX, Text, View, type ViewStyle } from "nsh";
 import coreBotsSvg from "../../assets/icons/extensions/core-bots.svg";
 import coreCalendarSvg from "../../assets/icons/extensions/core-calendar.svg";
 import coreChatSvg from "../../assets/icons/extensions/core-chat.svg";
@@ -79,10 +79,13 @@ const CORE_MODULE_ICON_MAP: Record<string, PluginIconKey> = {
   "agent.harness": "core-harness",
 };
 
-const SIZE_SPECS: Record<PluginIconSize, { box: number; radiusClass: string; innerIcon: number }> = {
-  sm: { box: 32, radiusClass: "rounded-sm", innerIcon: 16 },
-  md: { box: 40, radiusClass: "rounded-md", innerIcon: 20 },
-  lg: { box: 64, radiusClass: "rounded-xl", innerIcon: 32 },
+const SIZE_SPECS: Record<
+  PluginIconSize,
+  { box: number; radiusClass: string; innerIcon: number; glyphClass: string }
+> = {
+  sm: { box: 32, radiusClass: "rounded-sm", innerIcon: 16, glyphClass: "text-sm" },
+  md: { box: 40, radiusClass: "rounded-md", innerIcon: 20, glyphClass: "text-base" },
+  lg: { box: 64, radiusClass: "rounded-xl", innerIcon: 32, glyphClass: "text-2xl" },
 };
 
 function normalizeCandidate(raw: string | null | undefined): PluginIconKey | null {
@@ -149,6 +152,8 @@ function fallbackToneIcon(category?: string | null): ToneIconName {
       return "table-2";
     case "theme":
       return "sun";
+    case "locale":
+      return "globe";
     case "mcp":
       return "blocks";
     case "skill":
@@ -168,6 +173,8 @@ export interface PluginIconProps {
   moduleId?: string | null;
   iconKey?: string | null;
   category?: string | null;
+  glyph?: string | null;
+  active?: boolean;
   size?: PluginIconSize;
   class?: string;
   style?: ViewStyle;
@@ -195,16 +202,38 @@ export function PluginIcon(props: PluginIconProps): JSX.Element {
         <If
           when={engineKey() !== null}
           else={
-            <View
-              style={{ ...G2, ...(props.style ?? {}), width: spec().box, height: spec().box }}
-              class={`${spec().radiusClass} bg-tint-field border border-border items-center justify-center shrink-0 ${props.class ?? ""}`}
+            <If
+              when={Boolean(props.glyph)}
+              else={
+                <View
+                  style={{ ...G2, ...(props.style ?? {}), width: spec().box, height: spec().box }}
+                  class={`${spec().radiusClass} bg-tint-field border border-border items-center justify-center shrink-0 ${props.class ?? ""}`}
+                >
+                  <ToneIcon
+                    name={fallbackToneIcon(props.category)}
+                    size={spec().innerIcon}
+                    class="tint-ink-secondary"
+                  />
+                </View>
+              }
             >
-              <ToneIcon
-                name={fallbackToneIcon(props.category)}
-                size={spec().innerIcon}
-                class="tint-ink-secondary"
-              />
-            </View>
+              <View
+                style={{ ...G2, ...(props.style ?? {}), width: spec().box, height: spec().box }}
+                class={`${spec().radiusClass} border items-center justify-center shrink-0 ${
+                  props.active
+                    ? "bg-foreground border-foreground"
+                    : "bg-tint-field border-border"
+                } ${props.class ?? ""}`}
+              >
+                <Text
+                  class={`${spec().glyphClass} font-semibold ${
+                    props.active ? "text-background" : "text-foreground"
+                  }`}
+                >
+                  {props.glyph}
+                </Text>
+              </View>
+            </If>
           }
         >
           <View
