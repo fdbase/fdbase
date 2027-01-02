@@ -31,7 +31,7 @@ How every FDBase screen looks: quiet, black and white, content first and chrome 
 | What must not follow the theme | `--white`, `--black`, `--shade`: paper under a QR code or preview, a knob, a dark stage, or a scrim/tag over an image |
 | Identity | A Space's own restrained swatch color, on its avatar/swatch only; external service/connector logos in their official brand colors only |
 
-No green or blue in UI chrome (diff `--added`/`--removed` and an explicit update dot excepted), no gradients, no status dots beside every row, and no tinted backgrounds for emphasis. Both themes are designed, not inverted: every token declares explicit Light and Dark values in `web/src/styles/theme.css`.
+No green or blue in UI chrome (diff `--added`/`--removed`, an explicit update dot, and user-selected interactive Accent Color overrides excepted), no gradients, no status dots beside every row, and no tinted backgrounds for emphasis. Both themes are designed, not inverted: every token declares explicit Light and Dark values in `apps/web/src/styles/theme.css`.
 
 ### Exact Light & Dark palette values
 
@@ -73,6 +73,45 @@ The desktop palette is a quiet neutral set:
 | `--white` / `--black` / `--shade` | `#ffffff` / `#000000` / `rgba(0, 0, 0, 0.6)` | `#ffffff` / `#000000` / `rgba(0, 0, 0, 0.6)` | Theme-invariant tokens |
 
 An assistant reply in a Conversation always sits in a bubble (`--chat-agent`), never directly on `--background`, regardless of whether it contains prose, code, a table, or a folded long message; an attached KB document or generated artifact renders as a card of its own.
+
+## Two-Layer Theme Architecture
+
+FDBase separates visual customization into two orthogonal layers (**Theme Pack** as a declarative plugin vs. **Accent Color** as a user appearance setting; see [DECISIONS.md](../DECISIONS.md) `#25`):
+
+1. **Theme Pack (Plugin)**: Declarative JSON OKLCH token packs (`asset_kind: "theme"`, stored in `plugins/themes/*.json` and signed in `plugins/registry/index.json`). A Theme Pack controls surface and canvas geometry (`--background`, `--surface`, `--window-chrome`, `--panel`, `--sheet`, `--chat-agent`, `--chat-user`, `--composer-fill`, `--code-background`), ink ladder (`--text`, `--secondary`, `--tertiary`), hairlines and borders (`--border`, `--chrome-stroke`, `--outline`, `--stroke-strong`), syntax/diff tokens, and the pack's default accent (`--accent`, `--accent-fill`, `--on-accent`). Packs contain **zero JS and zero arbitrary CSS injection** (validated by `fdbase-conformance fitout` `check_theme_tokens`, which rejects `url(`, `expression(`, `@import`, `javascript:`, and `<script>`), and are discovered, installed, and switched through **Settings → Plugins (Themes)** / Plugins Marketplace (official packs: `tone-paper-light`, `tone-obsidian-dark`, `tone-slate-pro`).
+2. **Accent Color (Appearance Setting)**: A lightweight user-level interactive emphasis override in **Settings → Appearance** (`default | monochrome | cobalt | indigo | emerald | terracotta | rose`). Users customize interactive accent color independently without installing or authoring a new Theme Pack.
+
+### 3-Layer Cascade
+
+Both NSH desktop (`applyRuntimeTheme`) and Web (`apps/web/src/styles/theme.css`) evaluate color tokens in a strict three-layer cascade:
+
+```text
+Layer 1: Base Color Scheme        (system | light | dark)
+    └─▶ Layer 2: Active Theme Pack (tone-paper-light | tone-obsidian-dark | tone-slate-pro)
+            └─▶ Layer 3: Accent Color override (applied only when accentColor != "default")
+```
+
+- **Web DOM bindings**: `html[data-theme]` (Layer 1, unset for `system` + `@media (prefers-color-scheme: dark)`), `html[data-theme-pack]` (Layer 2), and `html[data-accent]` (Layer 3).
+- **NSH runtime bindings**: `appearanceMode` (Layer 1), `activeThemePreset` (Layer 2), and `accentColor` (Layer 3), merged cleanly with typography scaling (`--ui-font-size` / `--scale`) so changing font size never clobbers the active Theme Pack or Accent Color, and vice versa.
+
+### Shared Accent Color Palette (WCAG AA `>= 4.5:1`)
+
+Every Accent Color preset is shared verbatim across NSH and Web. Every pair is mathematically verified to satisfy WCAG AA (`>= 4.5:1`) for both `--on-accent` on `--accent-fill` and `--accent` on `--background` / `--surface`:
+
+| `accentColor` | Light `--accent` / `--accent-fill` | Light `--on-accent` | Dark `--accent` / `--accent-fill` | Dark `--on-accent` | Notes |
+| --- | --- | --- | --- | --- | --- |
+| `default` | Follows active Theme Pack (`#15171C` paper/obsidian; `#355C8C` `tone-slate-pro`) | `#FFFFFF` | Follows active Theme Pack (`#F2F2F5` paper/obsidian; `#6B9AD4` `tone-slate-pro`) | `#070708` | No Layer 3 override; inherits pack default accent |
+| `monochrome` | `#15171C` | `#FFFFFF` | `#F2F2F5` | `#070708` | Canonical Tone UI ink emphasis (Light `17.93:1` / `16.58:1`; Dark `18.02:1` / `16.29:1`) |
+| `cobalt` | `#0066DD` | `#FFFFFF` | `#4099FF` | `#070708` | Calibrated interactive blue (Light `5.32:1` / `4.92:1`; Dark `6.92:1` / `6.25:1`) |
+| `indigo` | `#4F46E5` | `#FFFFFF` | `#818CF8` | `#070708` | Crisp indigo emphasis (Light `6.29:1` / `5.81:1`; Dark `6.75:1` / `6.10:1`) |
+| `emerald` | `#157347` | `#FFFFFF` | `#34C77B` | `#070708` | Deep emerald emphasis (Light `5.87:1` / `5.43:1`; Dark `9.21:1` / `8.32:1`) |
+| `terracotta` | `#B84A32` | `#FFFFFF` | `#E57A61` | `#070708` | Warm terracotta emphasis (Light `5.17:1` / `4.78:1`; Dark `6.99:1` / `6.32:1`) |
+| `rose` | `#BE185D` | `#FFFFFF` | `#F472B6` | `#070708` | Restrained rose emphasis (Light `6.04:1` / `5.58:1`; Dark `7.60:1` / `6.87:1`) |
+
+### Strict Guardrail: Interactive Emphasis Only
+
+- **Allowed scope**: Accent Color overrides **only** interactive emphasis tokens — primary button (`--accent-fill` / `--on-accent`; NSH `primary` / `primary-foreground`, `sidebar-primary` / `sidebar-primary-foreground`), active switches/toggles, keyboard focus ring (`--focus`; NSH `ring` / `sidebar-ring`), text selection (`--selection`), and active interactive highlights/links (`--accent`).
+- **Forbidden mutations**: Accent Color **MUST NEVER** mutate semantic status tokens — `--danger`, `--danger-fill`, `--on-danger`, `--danger-tint`, `--warning`, `--on-warning`, `--attention`, `--added`, `--removed`, `--dot-failed`, `--dot-update`, or `--find-match`. Semantic red, amber, coral, and diff green remain invariant regardless of the user's chosen Accent Color.
 
 ## Typography
 
