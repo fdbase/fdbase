@@ -16,6 +16,7 @@ import type {
   MeetingSummary,
 } from "../../lib/types";
 import type { DetectedMeetingAlert } from "./MeetingAlertsStrip";
+import { createMeetingsAudioPrefs, loadStoredAudioPrefs } from "./audioPrefs";
 import { createMeetingsActions } from "./meetingsActions";
 import {
   type CaptureMode,
@@ -37,9 +38,15 @@ export function useMeetingsController() {
   const activeMeetingId = signal<string | null>(null);
 
   const title = signal(isZh() ? "例会同步纪要" : "Team Sync Meeting");
-  const captureMode = signal<CaptureMode>("system_and_mic");
-  const consentMode = signal<ConsentMode>("explicit_banner");
-  const selectedDeviceId = signal<string>("");
+  const {
+    captureMode,
+    setCaptureMode,
+    consentMode,
+    setConsentMode,
+    selectedDeviceId,
+    setSelectedDeviceId,
+    applyStoredPrefs,
+  } = createMeetingsAudioPrefs();
   const recording = signal(false);
   const paused = signal(false);
   const busy = signal(false);
@@ -120,17 +127,15 @@ export function useMeetingsController() {
 
   const refreshAudioState = async () => {
     const sid = activeServerId() || "local";
-    const [devList, st, spool, speechSt] = await Promise.all([
+    const [prefs, devList, st, spool, speechSt] = await Promise.all([
+      loadStoredAudioPrefs().catch(() => null),
       meetingsBridge.listDevices().catch(() => [] as AudioDevice[]),
       meetingsBridge.status().catch(() => null),
       meetingsBridge.spoolList(sid).catch(() => [] as AudioSpoolItem[]),
       meetingsBridge.speechDictationStatus().catch(() => null),
     ]);
     devices.set(devList);
-    if (!selectedDeviceId() && devList.length > 0) {
-      const defaultMic = devList.find((d) => d.isDefault && d.kind === "mic") ?? devList.find((d) => d.isDefault);
-      if (defaultMic) selectedDeviceId.set(defaultMic.id);
-    }
+    applyStoredPrefs(prefs, devList);
     spoolItems.set(spool);
 
     if (speechSt) {
@@ -538,8 +543,11 @@ export function useMeetingsController() {
     activeMeetingId,
     title,
     captureMode,
+    setCaptureMode,
     consentMode,
+    setConsentMode,
     selectedDeviceId,
+    setSelectedDeviceId,
     recording,
     paused,
     busy,

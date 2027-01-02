@@ -1333,6 +1333,7 @@ export const zhCN = {
   "settings.audio.mode.system_and_mic": "系统 + 麦克风",
   "settings.audio.disclosure.explicit_banner": "显式横幅",
   "settings.audio.disclosure.announced": "口头告知",
+  "settings.audio.disclosure.local_private": "本机私有",
   "settings.audio.consentRequired": "录制前请确认已告知参会方",
   "settings.audio.startFailed": "启动录音失败",
   "settings.audio.stopFailed": "停止录音失败",

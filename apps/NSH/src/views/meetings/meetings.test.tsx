@@ -9,6 +9,11 @@
  * - Server `/api/v1/meetings` SSOT sync, LLM minutes generation, 3-way dispatch & offline fallback
  */
 import { describe, expect, open, type StubResponse, test } from "nsh/test";
+import {
+  formatAudioDeviceName,
+  resolveAudioDeviceIcon,
+  resolveSelectedDeviceSummary,
+} from "./audioPrefs";
 import { formatGenerationModeLabel } from "./MeetingCanvasBody";
 import { formatSpoolStatusLabel } from "./MeetingsSidebar";
 import { formatTranscriptChannelLabel } from "./MeetingTranscriptDrawer";
@@ -321,6 +326,19 @@ describe("meetingsBridge V2 contracts, PIPL redline & formatters", () => {
     expect(formatSpoolStatusLabel("pending", true)).toBe("待上传");
     expect(formatSpoolStatusLabel("failed", true)).toBe("上传失败");
     expect(formatSpoolStatusLabel("uploaded", false)).toBe("Uploaded");
+
+    expect(resolveAudioDeviceIcon({ name: "AirPods Pro", kind: "mic" })).toBe("headphones");
+    expect(resolveAudioDeviceIcon({ name: "MacBook Pro Microphone", kind: "mic" })).toBe("laptop");
+    expect(resolveAudioDeviceIcon({ name: "Studio USB Mic", kind: "mic" })).toBe("mic");
+    expect(resolveAudioDeviceIcon({ name: "System Loopback", kind: "system_loopback" })).toBe("volume-2");
+    expect(formatAudioDeviceName("  MacBook Pro   Microphone ")).toBe("MacBook Pro Microphone");
+    expect(
+      resolveSelectedDeviceSummary(
+        [{ id: "airpods", name: "AirPods Pro", kind: "mic", isDefault: true, channels: 1, sampleRate: 16000 }],
+        "airpods",
+        true,
+      ),
+    ).toEqual({ name: "AirPods Pro", icon: "headphones" });
   });
 });
 
@@ -346,9 +364,25 @@ describe("MeetingsView layered 3-pane headless end-to-end flows", () => {
     expect(app.texts()).not.toContain("PIPL: 跨会议声纹已锁闭");
     expect(app.texts()).not.toContain("生成纪要");
 
-    // Opening the gear settings popover reveals PIPL lock & audio telemetry
+    // Opening the focused audio popover shows icon-led capture tiles, direct device list,
+    // conditional dictation switch, and Settings -> Audio handoff — zero compliance/dB/FLAC clutter
     await app.press("id:meetings-settings-trigger");
-    await app.waitFor("text:PIPL: 跨会议声纹已锁闭");
+    await app.waitFor("id:meetings-settings-popover");
+    await app.waitFor("id:meetings-mode-dual");
+    await app.waitFor("id:meetings-mode-mic");
+    await app.waitFor("id:meetings-device-mic-1");
+    await app.waitFor("id:meetings-device-mic-usb");
+    await app.waitFor("id:meetings-speech-toggle");
+    await app.waitFor("id:meetings-open-audio-settings");
+    expect(app.texts()).not.toContain("录音与合规设置");
+    expect(app.texts()).not.toContain("PIPL: 跨会议声纹已锁闭");
+    expect(app.texts()).not.toContain("参会告知方式");
+    expect(app.texts()).not.toContain("FLAC");
+    expect(app.texts().some((line) => line.includes("-60 dB"))).toBe(false);
+    // Direct-pick device selection updates live without nested select dropdowns
+    await app.press("id:meetings-device-mic-usb");
+    await app.waitFor("text:Studio USB Mic");
+    await app.press("id:meetings-device-mic-1");
     await app.keyboard.press("Escape");
 
     // Non-intrusive Tencent Meeting detection prompt (MUST NOT auto-start recording)

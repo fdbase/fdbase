@@ -16,7 +16,8 @@ import {
   ToneIcon,
   ToneTooltip,
 } from "../../ui";
-import type { CaptureMode, ConsentMode } from "./meetingsBridge";
+import type { CaptureMode } from "./meetingsBridge";
+import { resolveSelectedDeviceSummary } from "./audioPrefs";
 import { MeetingSettingsPopover } from "./MeetingSettingsPopover";
 
 export interface MeetingsLauncherCanvasProps {
@@ -26,8 +27,6 @@ export interface MeetingsLauncherCanvasProps {
   importing: () => boolean;
   captureMode: () => CaptureMode;
   onCaptureModeChange: (mode: CaptureMode) => void;
-  consentMode: () => ConsentMode;
-  onConsentModeChange: (mode: ConsentMode) => void;
   levelDb: () => number;
   devices: () => AudioDevice[];
   selectedDeviceId: () => string;
@@ -35,8 +34,8 @@ export interface MeetingsLauncherCanvasProps {
   speechAvailable: () => boolean;
   speechEnabled: () => boolean;
   speechActive: () => boolean;
-  speechBackend: () => string;
   onToggleSpeech: (enabled: boolean) => void;
+  onOpenAudioSettings: () => void;
   onStartRecording: () => void;
   onImportMeeting: () => void;
 }
@@ -96,17 +95,16 @@ export function MeetingsLauncherCanvas(props: MeetingsLauncherCanvasProps): JSX.
     micPulseRing.stop();
   });
 
-  const modeSummary = (): string => {
-    const cap =
-      props.captureMode() === "system_and_mic"
-        ? (isZh() ? "双轨采集" : "Dual Track")
-        : (isZh() ? "仅麦克风" : "Mic Only");
-    const asr =
-      props.speechAvailable() && props.speechEnabled()
-        ? (isZh() ? "实时听写" : "Live ASR")
-        : (isZh() ? "本地录音" : "Local Audio");
-    return `${cap} · ${asr}`;
-  };
+  const modeLabel = (): string =>
+    props.captureMode() === "system_and_mic"
+      ? (isZh() ? "双轨" : "Dual")
+      : (isZh() ? "仅麦" : "Mic");
+
+  const modeIcon = () =>
+    props.captureMode() === "system_and_mic" ? "audio-lines" : "mic";
+
+  const deviceSummary = () =>
+    resolveSelectedDeviceSummary(props.devices(), props.selectedDeviceId(), isZh());
 
   return (
     <View testID="meetings-launcher-canvas" class="flex-1 bg-background relative">
@@ -196,12 +194,10 @@ export function MeetingsLauncherCanvas(props: MeetingsLauncherCanvasProps): JSX.
           </View>
         </View>
 
-        {/* Subtle Recording Settings Trigger beneath the two cards */}
+        {/* Icon-rich Recording Source Pill beneath the two action cards */}
         <MeetingSettingsPopover
           captureMode={props.captureMode}
           onCaptureModeChange={props.onCaptureModeChange}
-          consentMode={props.consentMode}
-          onConsentModeChange={props.onConsentModeChange}
           recording={() => false}
           levelDb={props.levelDb}
           devices={props.devices}
@@ -210,19 +206,37 @@ export function MeetingsLauncherCanvas(props: MeetingsLauncherCanvasProps): JSX.
           speechAvailable={props.speechAvailable}
           speechEnabled={props.speechEnabled}
           speechActive={props.speechActive}
-          speechBackend={props.speechBackend}
           onToggleSpeech={props.onToggleSpeech}
+          onOpenAudioSettings={props.onOpenAudioSettings}
           placement="top"
           align="center"
           trigger={
             <Button
               testID="meetings-settings-trigger"
-              style={resolveMotionStyle(MOTION.hover)}
-              class="rounded-full px-3 py-1.5 hover:bg-tint-field flex-row items-center gap-1.5"
+              accessibilityLabel={isZh() ? "音频设置" : "Audio settings"}
+              style={resolveMotionStyle({
+                ...G2,
+                transitionProperty: "background-color, border-color, transform",
+                transitionDuration: 130,
+                transitionTimingFunction: "cubic-bezier(0.22, 1, 0.36, 1)",
+              })}
+              class="rounded-full bg-surface/85 border border-border/80 px-3 py-1.5 hover:bg-tint-field hover:border-outline active:scale-[0.98] flex-row items-center gap-2"
             >
-              <ToneIcon name="sliders-horizontal" size={12} class="tint-ink-tertiary" />
-              <Text class="text-sm text-ink-tertiary">{modeSummary()}</Text>
-              <ToneIcon name="chevron-down" size={11} class="tint-ink-tertiary" />
+              <View class="flex-row items-center gap-1">
+                <ToneIcon name={modeIcon()} size={13} class="tint-cobalt shrink-0" />
+                <Text class="text-sm font-medium text-foreground">{modeLabel()}</Text>
+              </View>
+              <View class="h-1 w-1 rounded-full bg-outline shrink-0" />
+              <View class="flex-row items-center gap-1 min-w-0">
+                <ToneIcon name={deviceSummary().icon} size={13} class="tint-ink-secondary shrink-0" />
+                <Text style={{ numberOfLines: 1 }} class="max-w-[168px] text-sm text-ink-secondary truncate">
+                  {deviceSummary().name}
+                </Text>
+              </View>
+              <If when={props.speechAvailable() && props.speechEnabled()}>
+                <ToneIcon name="sparkles" size={12} class="tint-cobalt shrink-0" />
+              </If>
+              <ToneIcon name="chevron-down" size={11} class="tint-ink-tertiary shrink-0" />
             </Button>
           }
         />

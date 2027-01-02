@@ -1,29 +1,33 @@
 /**
- * MeetingSettingsPopover — Shared recording & compliance settings popover used by both
- * the idle Launcher canvas and the active detail MeetingDockBar.
- * Houses dual-track capture mode, input device, PIPL consent mode, macOS Speech dictation,
- * live dBFS readout, and FLAC / voiceprint-lock indicators cleanly out of sight until opened.
+ * MeetingSettingsPopover — Focused, icon-led pre-recording quick menu.
+ * Separation of concerns:
+ * - High-frequency controls live here: capture source (visual icon tiles), direct-pick input
+ *   device list (zero nested select menus), and conditional on-device live dictation toggle
+ *   (rendered only when available on this Mac).
+ * - Low-frequency compliance & default policies (PIPL consent disclosure, voiceprint lock
+ *   details, offline spool, watch folders) live cleanly in `Settings -> Audio`.
  */
-import { type JSX, Text, View } from "nsh";
-import type { SelectItem } from "nsh/base";
+import { type JSX, Scroll, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
 import { resolvedLocale } from "../../lib/i18n";
+import { navigate } from "../../lib/store";
 import type { AudioDevice } from "../../lib/types";
 import {
-  ToneBadge,
+  G2,
+  MOTION,
+  resolveMotionStyle,
   ToneIcon,
+  type ToneIconName,
   TonePopover,
   TonePopoverContent,
-  ToneSegmented,
   ToneSwitch,
 } from "../../ui";
-import { StyledSelect } from "../workspace/StyledSelect";
-import { type CaptureMode, type ConsentMode, levelDbToPercent } from "./meetingsBridge";
+import { formatAudioDeviceName, resolveAudioDeviceIcon } from "./audioPrefs";
+import { type CaptureMode, levelDbToPercent } from "./meetingsBridge";
 
 export interface MeetingSettingsPopoverProps {
   captureMode: () => CaptureMode;
   onCaptureModeChange: (mode: CaptureMode) => void;
-  consentMode: () => ConsentMode;
-  onConsentModeChange: (mode: ConsentMode) => void;
   recording: () => boolean;
   levelDb: () => number;
   devices: () => AudioDevice[];
@@ -32,125 +36,279 @@ export interface MeetingSettingsPopoverProps {
   speechAvailable: () => boolean;
   speechEnabled: () => boolean;
   speechActive: () => boolean;
-  speechBackend: () => string;
   onToggleSpeech: (enabled: boolean) => void;
+  onOpenAudioSettings?: () => void;
   placement?: "top" | "bottom";
   align?: "start" | "center" | "end";
   trigger: JSX.Element;
 }
 
+const MINI_METER_WEIGHTS = [0.55, 1.0, 0.7] as const;
+
+interface CaptureTileSpec {
+  value: CaptureMode;
+  icon: ToneIconName;
+  label: string;
+  testID: string;
+}
+
 export function MeetingSettingsPopover(props: MeetingSettingsPopoverProps): JSX.Element {
   const isZh = () => resolvedLocale() === "zh-CN";
+  const open = signal(false);
   const levelPct = () => levelDbToPercent(props.levelDb());
 
-  const captureOptions = () => [
-    { value: "system_and_mic" as CaptureMode, label: isZh() ? "双轨（系统+麦）" : "Dual Track", testID: "meetings-mode-dual" },
-    { value: "mic" as CaptureMode, label: isZh() ? "仅麦克风" : "Mic Only", testID: "meetings-mode-mic" },
+  const captureTiles = (): readonly CaptureTileSpec[] => [
+    {
+      value: "system_and_mic",
+      icon: "audio-lines",
+      label: isZh() ? "系统 + 麦" : "System + Mic",
+      testID: "meetings-mode-dual",
+    },
+    {
+      value: "mic",
+      icon: "mic",
+      label: isZh() ? "仅麦克风" : "Mic Only",
+      testID: "meetings-mode-mic",
+    },
   ];
 
-  const consentOptions = () => [
-    { value: "explicit_banner" as ConsentMode, label: isZh() ? "横幅告知" : "Banner", testID: "meetings-consent-banner" },
-    { value: "announced" as ConsentMode, label: isZh() ? "口头告知" : "Announced", testID: "meetings-consent-announced" },
-    { value: "local_private" as ConsentMode, label: isZh() ? "本机私有" : "Private", testID: "meetings-consent-private" },
-  ];
+  const effectiveDeviceId = (): string => {
+    const selected = props.selectedDeviceId();
+    if (selected) return selected;
+    const list = props.devices();
+    const def = list.find((d) => d.isDefault && d.kind === "mic") ?? list.find((d) => d.isDefault);
+    return def?.id ?? "";
+  };
 
-  const deviceItems = (): SelectItem[] => {
-    const items: SelectItem[] = [{ value: "__default__", title: isZh() ? "系统默认输入设备" : "System Default Input" }];
-    for (const dev of props.devices()) {
-      const tag =
-        dev.kind === "system_loopback" || dev.kind === "system"
-          ? (isZh() ? "系统回环" : "Loopback")
-          : (isZh() ? "麦克风" : "Mic");
-      items.push({
-        value: dev.id,
-        title: `${dev.name} (${tag}${dev.isDefault ? (isZh() ? " · 默认" : " · Default") : ""})`,
-      });
+  const handleOpenAudioSettings = () => {
+    open.set(false);
+    if (props.onOpenAudioSettings) {
+      props.onOpenAudioSettings();
+    } else {
+      navigate("settings", { settingsSection: "audio" });
     }
-    return items;
   };
 
   return (
     <TonePopover
+      open={open()}
+      onOpenChange={(e) => open.set(e.open)}
       placement={props.placement ?? "top"}
       align={props.align ?? "end"}
       offset={10}
-      popupClass="w-[336px] p-3.5"
+      popupClass="w-[272px] p-2"
       trigger={props.trigger}
     >
-      <TonePopoverContent class="gap-3">
-        <View class="flex-row items-center justify-between">
-          <Text class="text-lg font-semibold text-foreground">
-            {isZh() ? "录音与合规设置" : "Recording & Compliance"}
-          </Text>
-          <Text testID="meetings-level-readout" class="text-xs font-mono text-ink-tertiary tabular-nums">
-            {`${Math.round(props.levelDb())} dB (${levelPct()}%)`}
-          </Text>
-        </View>
-
-        <View class="gap-1.5">
-          <Text class="text-base font-medium text-ink-secondary">{isZh() ? "采集模式" : "Capture Mode"}</Text>
-          <ToneSegmented
-            testID="meetings-capture-mode"
-            items={captureOptions()}
-            value={props.captureMode}
-            onChange={(m) => { if (!props.recording()) props.onCaptureModeChange(m); }}
-          />
-        </View>
-
-        <View class="gap-1.5">
-          <Text class="text-base font-medium text-ink-secondary">{isZh() ? "输入设备" : "Audio Input"}</Text>
-          <StyledSelect
-            testID="meetings-device-select"
-            items={deviceItems()}
-            value={props.selectedDeviceId() || "__default__"}
-            placeholder={isZh() ? "选择音频输入设备" : "Select audio device"}
-            accessibilityLabel={isZh() ? "音频输入设备" : "Audio input device"}
-            onChange={(val) => {
-              if (!props.recording()) props.onSelectDevice(!val || val === "__default__" ? "" : val);
+      <TonePopoverContent testID="meetings-settings-popover" class="gap-1.5">
+        {/* 1. Tactile 2-tile capture mode switcher (icon-led, self-explanatory) */}
+        <View testID="meetings-capture-mode" class="flex-row gap-1.5">
+          <Each of={captureTiles()} key={(tile) => tile.value}>
+            {(tile) => {
+              const isSelected = () => props.captureMode() === tile().value;
+              const isDisabled = () => props.recording();
+              return (
+                <Button
+                  testID={tile().testID}
+                  selected={isSelected()}
+                  disabled={isDisabled()}
+                  accessibilityLabel={tile().label}
+                  style={resolveMotionStyle({
+                    ...G2,
+                    transitionProperty: "background-color, border-color, transform, opacity",
+                    transitionDuration: 140,
+                    transitionTimingFunction: "cubic-bezier(0.22, 1, 0.36, 1)",
+                  })}
+                  class={`flex-1 min-w-0 rounded-[10px] border px-2 py-2 items-center justify-center gap-1.5 ${
+                    isSelected()
+                      ? "bg-tint-strong border-cobalt/35"
+                      : "bg-surface/60 border-transparent hover:bg-tint-field"
+                  } ${isDisabled() ? "opacity-55" : "active:scale-[0.97]"}`}
+                  onPress={() => {
+                    if (!props.recording()) props.onCaptureModeChange(tile().value);
+                  }}
+                >
+                  <View
+                    style={G2}
+                    class={`h-7 w-7 rounded-[8px] items-center justify-center ${
+                      isSelected() ? "bg-cobalt/12" : "bg-tint-field"
+                    }`}
+                  >
+                    <ToneIcon
+                      name={tile().icon}
+                      size={15}
+                      class={isSelected() ? "tint-cobalt" : "tint-ink-secondary"}
+                    />
+                  </View>
+                  <Text
+                    style={{ numberOfLines: 1 }}
+                    class={`text-sm truncate ${
+                      isSelected() ? "font-medium text-foreground" : "text-ink-secondary"
+                    }`}
+                  >
+                    {tile().label}
+                  </Text>
+                </Button>
+              );
             }}
-          />
+          </Each>
         </View>
 
-        <View class="gap-1.5">
-          <Text class="text-base font-medium text-ink-secondary">{isZh() ? "参会告知方式" : "Consent Notice"}</Text>
-          <ToneSegmented
-            testID="meetings-consent-mode"
-            items={consentOptions()}
-            value={props.consentMode}
-            onChange={(m) => { if (!props.recording()) props.onConsentModeChange(m); }}
-          />
-        </View>
+        <View class="h-[1px] bg-border/60 mx-1" />
 
-        <View class="flex-row items-center justify-between gap-2 pt-1 border-t border-border/60">
-          <View class="flex-1 min-w-0 gap-0.5">
-            <Text class="text-base font-medium text-foreground">
-              {isZh() ? "实时本机听写 (macOS Speech)" : "Live On-Device Dictation"}
-            </Text>
-            <Text class="text-sm text-ink-tertiary truncate">
-              {props.speechAvailable()
-                ? (props.speechActive() ? (isZh() ? "实时听写中" : "Listening") : (props.speechBackend() || "macOS Speech"))
-                : (isZh() ? "本机听写不可用，可录后同步" : "Unavailable on this device")}
+        {/* 2. Direct-pick input device list (smart device icons, zero nested dropdowns) */}
+        <Scroll testID="meetings-device-list" class="max-h-[176px]" contentClass="gap-0.5">
+          <If
+            when={props.devices().length > 0}
+            else={
+              <View class="rounded-[8px] bg-tint-field/60 px-2 py-1.5 flex-row items-center gap-2">
+                <View style={G2} class="h-6 w-6 rounded-[6px] bg-cobalt/12 items-center justify-center shrink-0">
+                  <ToneIcon name="mic" size={13} class="tint-cobalt" />
+                </View>
+                <Text class="flex-1 text-sm font-medium text-foreground truncate">
+                  {isZh() ? "系统默认" : "System Default"}
+                </Text>
+                <ToneIcon name="check" size={13} class="tint-cobalt shrink-0" />
+              </View>
+            }
+          >
+            <Each of={props.devices()} key={(dev) => dev.id}>
+              {(dev) => {
+                const isSelected = () => effectiveDeviceId() === dev().id;
+                const isDisabled = () => props.recording();
+                const iconName = () => resolveAudioDeviceIcon(dev());
+                return (
+                  <Button
+                    testID={`meetings-device-${dev().id}`}
+                    selected={isSelected()}
+                    disabled={isDisabled()}
+                    accessibilityLabel={formatAudioDeviceName(dev().name)}
+                    style={resolveMotionStyle({
+                      ...G2,
+                      transitionProperty: "background-color, transform, opacity",
+                      transitionDuration: 120,
+                      transitionTimingFunction: "cubic-bezier(0.22, 1, 0.36, 1)",
+                    })}
+                    class={`w-full rounded-[8px] px-2 py-1.5 flex-row items-center gap-2 ${
+                      isSelected()
+                        ? "bg-tint-strong"
+                        : "bg-transparent hover:bg-tint-field"
+                    } ${isDisabled() ? "opacity-60" : "active:scale-[0.985]"}`}
+                    onPress={() => {
+                      if (!props.recording()) props.onSelectDevice(dev().id);
+                    }}
+                  >
+                    <View
+                      style={G2}
+                      class={`h-6 w-6 rounded-[6px] items-center justify-center shrink-0 ${
+                        isSelected() ? "bg-cobalt/12" : "bg-tint-field/70"
+                      }`}
+                    >
+                      <ToneIcon
+                        name={iconName()}
+                        size={13}
+                        class={isSelected() ? "tint-cobalt" : "tint-ink-secondary"}
+                      />
+                    </View>
+                    <Text
+                      style={{ numberOfLines: 1 }}
+                      class={`flex-1 min-w-0 text-sm truncate text-left ${
+                        isSelected() ? "font-medium text-foreground" : "text-ink-secondary"
+                      }`}
+                    >
+                      {formatAudioDeviceName(dev().name)}
+                    </Text>
+
+                    <If when={isSelected() && props.recording()}>
+                      <View testID="meetings-popover-live-meter" class="flex-row items-center gap-[2px] h-3 shrink-0">
+                        {MINI_METER_WEIGHTS.map((weight) => {
+                          const scaleY = () =>
+                            Math.max(0.25, Math.min(1, 0.25 + (levelPct() / 100) * 0.75 * weight));
+                          return (
+                            <View
+                              style={resolveMotionStyle({
+                                height: 12,
+                                transform: [{ scaleY: scaleY() }],
+                                transitionProperty: "transform",
+                                transitionDuration: 90,
+                                transitionTimingFunction: "cubic-bezier(0.22, 1, 0.36, 1)",
+                              })}
+                              class="w-[2.5px] rounded-full bg-cobalt"
+                            />
+                          );
+                        })}
+                      </View>
+                    </If>
+
+                    <If
+                      when={isSelected()}
+                      else={
+                        <If when={dev().isDefault}>
+                          <Text class="text-xs text-ink-tertiary shrink-0">
+                            {isZh() ? "默认" : "Default"}
+                          </Text>
+                        </If>
+                      }
+                    >
+                      <ToneIcon name="check" size={13} class="tint-cobalt shrink-0" />
+                    </If>
+                  </Button>
+                );
+              }}
+            </Each>
+          </If>
+        </Scroll>
+
+        {/* 3. On-device live dictation (rendered strictly when available on this Mac) */}
+        <If when={props.speechAvailable()}>
+          <View class="h-[1px] bg-border/60 mx-1" />
+          <View class="px-2 py-1 flex-row items-center justify-between gap-2">
+            <View class="flex-row items-center gap-2 flex-1 min-w-0">
+              <View
+                style={G2}
+                class={`h-6 w-6 rounded-[6px] items-center justify-center shrink-0 ${
+                  props.speechEnabled() ? "bg-cobalt/12" : "bg-tint-field/70"
+                }`}
+              >
+                <ToneIcon
+                  name="sparkles"
+                  size={13}
+                  class={props.speechEnabled() ? "tint-cobalt" : "tint-ink-secondary"}
+                />
+              </View>
+              <Text class="text-sm font-medium text-foreground truncate">
+                {isZh() ? "实时听写" : "Live Dictation"}
+              </Text>
+              <If when={props.speechActive()}>
+                <View class="h-1.5 w-1.5 rounded-full bg-added shrink-0" />
+              </If>
+            </View>
+            <ToneSwitch
+              testID="meetings-speech-toggle"
+              size="sm"
+              checked={props.speechEnabled()}
+              accessibilityLabel={isZh() ? "实时听写" : "Live Dictation"}
+              onChange={(checked) => props.onToggleSpeech(checked)}
+            />
+          </View>
+        </If>
+
+        {/* 4. Separation-of-concerns handoff to Settings -> Audio (compliance & defaults) */}
+        <View class="h-[1px] bg-border/60 mx-1" />
+        <Button
+          testID="meetings-open-audio-settings"
+          accessibilityLabel={isZh() ? "音频与合规设置" : "Audio & Privacy Settings"}
+          style={resolveMotionStyle({ ...G2, ...MOTION.hover })}
+          class="w-full rounded-[8px] px-2 py-1.5 flex-row items-center justify-between gap-2 hover:bg-tint-field active:scale-[0.985]"
+          onPress={handleOpenAudioSettings}
+        >
+          <View class="flex-row items-center gap-2 min-w-0">
+            <ToneIcon name="shield" size={13} class="tint-ink-tertiary shrink-0" />
+            <Text class="text-xs text-ink-secondary truncate">
+              {isZh() ? "音频与合规设置" : "Audio & Privacy"}
             </Text>
           </View>
-          <ToneSwitch
-            testID="meetings-speech-toggle"
-            size="sm"
-            checked={props.speechAvailable() && props.speechEnabled()}
-            disabled={!props.speechAvailable()}
-            accessibilityLabel={isZh() ? "实时本机听写" : "Live On-Device Dictation"}
-            onChange={(checked) => props.onToggleSpeech(checked)}
-          />
-        </View>
-
-        <View class="flex-row items-center justify-between gap-2 pt-2 border-t border-border/60">
-          <View class="flex-row items-center gap-1.5 min-w-0">
-            <ToneIcon name="shield" size={12} class="tint-cobalt shrink-0" />
-            <Text class="text-sm text-ink-secondary truncate">
-              {isZh() ? "PIPL: 跨会议声纹已锁闭" : "PIPL: Voiceprint locked off"}
-            </Text>
-          </View>
-          <ToneBadge label="FLAC" tone="neutral" />
-        </View>
+          <ToneIcon name="chevron-right" size={12} class="tint-ink-tertiary shrink-0" />
+        </Button>
       </TonePopoverContent>
     </TonePopover>
   );

@@ -1311,6 +1311,7 @@
     "settings.audio.mode.system_and_mic": "系統 + 麥克風",
     "settings.audio.disclosure.explicit_banner": "明顯橫幅",
     "settings.audio.disclosure.announced": "口頭告知",
+    "settings.audio.disclosure.local_private": "本機私有",
     "settings.audio.consentRequired": "錄製前請確認已告知與會者",
     "settings.audio.startFailed": "啟動錄音失敗",
     "settings.audio.stopFailed": "停止錄音失敗",

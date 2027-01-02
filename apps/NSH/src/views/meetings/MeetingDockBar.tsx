@@ -20,17 +20,15 @@ import {
 } from "../../ui";
 import {
   type CaptureMode,
-  type ConsentMode,
   formatDurationSec,
   levelDbToPercent,
 } from "./meetingsBridge";
+import { resolveSelectedDeviceSummary } from "./audioPrefs";
 import { MeetingSettingsPopover } from "./MeetingSettingsPopover";
 
 export interface MeetingDockBarProps {
   captureMode: () => CaptureMode;
   onCaptureModeChange: (mode: CaptureMode) => void;
-  consentMode: () => ConsentMode;
-  onConsentModeChange: (mode: ConsentMode) => void;
   recording: () => boolean;
   paused: () => boolean;
   busy: () => boolean;
@@ -42,8 +40,8 @@ export interface MeetingDockBarProps {
   speechAvailable: () => boolean;
   speechEnabled: () => boolean;
   speechActive: () => boolean;
-  speechBackend: () => string;
   onToggleSpeech: (enabled: boolean) => void;
+  onOpenAudioSettings: () => void;
   flacChunkCount: () => number;
   flacChunkBytes: () => number;
   onStart: () => void;
@@ -77,11 +75,11 @@ export function MeetingDockBar(props: MeetingDockBarProps): JSX.Element {
     recDotMotion.stop();
   });
 
-  const modeSummary = (): string => {
-    const cap = props.captureMode() === "system_and_mic" ? (isZh() ? "双轨" : "Dual") : (isZh() ? "单麦" : "Mic");
-    const speech = props.speechAvailable() && props.speechEnabled() ? (isZh() ? "实时听写" : "Live ASR") : (isZh() ? "本地录音" : "Audio");
-    return `${cap} · ${speech}`;
-  };
+  const modeIcon = () =>
+    props.captureMode() === "system_and_mic" ? "audio-lines" : "mic";
+
+  const deviceSummary = () =>
+    resolveSelectedDeviceSummary(props.devices(), props.selectedDeviceId(), isZh());
 
   return (
     <View
@@ -108,7 +106,16 @@ export function MeetingDockBar(props: MeetingDockBarProps): JSX.Element {
               >
                 <View class="h-2 w-2 rounded-full bg-destructive" />
               </ToneButton>
-              <Text class="text-sm text-ink-tertiary pr-1">{modeSummary()}</Text>
+              <View class="flex-row items-center gap-1.5 pr-1">
+                <ToneIcon name={modeIcon()} size={12} class="tint-cobalt shrink-0" />
+                <ToneIcon name={deviceSummary().icon} size={12} class="tint-ink-tertiary shrink-0" />
+                <Text style={{ numberOfLines: 1 }} class="max-w-[128px] text-sm text-ink-tertiary truncate">
+                  {deviceSummary().name}
+                </Text>
+                <If when={props.speechAvailable() && props.speechEnabled()}>
+                  <ToneIcon name="sparkles" size={11} class="tint-cobalt shrink-0" />
+                </If>
+              </View>
             </View>
           }
         >
@@ -169,8 +176,6 @@ export function MeetingDockBar(props: MeetingDockBarProps): JSX.Element {
         <MeetingSettingsPopover
           captureMode={props.captureMode}
           onCaptureModeChange={props.onCaptureModeChange}
-          consentMode={props.consentMode}
-          onConsentModeChange={props.onConsentModeChange}
           recording={props.recording}
           levelDb={props.levelDb}
           devices={props.devices}
@@ -179,15 +184,15 @@ export function MeetingDockBar(props: MeetingDockBarProps): JSX.Element {
           speechAvailable={props.speechAvailable}
           speechEnabled={props.speechEnabled}
           speechActive={props.speechActive}
-          speechBackend={props.speechBackend}
           onToggleSpeech={props.onToggleSpeech}
+          onOpenAudioSettings={props.onOpenAudioSettings}
           placement="top"
           align="end"
           trigger={
             <Button
               testID="meetings-settings-trigger"
-              accessibilityLabel={isZh() ? "录音与合规设置" : "Recording & compliance settings"}
-              tooltip={<ToneTooltip label={isZh() ? "录音与合规设置" : "Recording settings"} />}
+              accessibilityLabel={isZh() ? "音频设置" : "Audio settings"}
+              tooltip={<ToneTooltip label={isZh() ? "音频设置" : "Audio"} />}
               style={resolveMotionStyle({ ...G2, ...MOTION.press })}
               class="h-7 w-7 rounded-full items-center justify-center hover:bg-tint-field active:scale-[0.95]"
             >

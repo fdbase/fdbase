@@ -1307,6 +1307,7 @@
     "settings.audio.mode.system_and_mic": "システム + マイク",
     "settings.audio.disclosure.explicit_banner": "明示バナー",
     "settings.audio.disclosure.announced": "口頭通知",
+    "settings.audio.disclosure.local_private": "ローカル専用",
     "settings.audio.consentRequired": "録音前に参加者へ通知したことを確認してください",
     "settings.audio.startFailed": "録音の開始に失敗しました",
     "settings.audio.stopFailed": "録音の停止に失敗しました",

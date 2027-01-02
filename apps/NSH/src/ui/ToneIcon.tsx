@@ -11,6 +11,7 @@ import arrowDown from "../../assets/icons/arrow-down.svg";
 import arrowLeft from "../../assets/icons/arrow-left.svg";
 import arrowUp from "../../assets/icons/arrow-up.svg";
 import arrowUpDown from "../../assets/icons/arrow-up-down.svg";
+import audioLines from "../../assets/icons/audio-lines.svg";
 import barChart3 from "../../assets/icons/bar-chart-3.svg";
 import bell from "../../assets/icons/bell.svg";
 import blocks from "../../assets/icons/blocks.svg";
@@ -52,6 +53,7 @@ import hash from "../../assets/icons/hash.svg";
 import heading1 from "../../assets/icons/heading-1.svg";
 import heading2 from "../../assets/icons/heading-2.svg";
 import heading3 from "../../assets/icons/heading-3.svg";
+import headphones from "../../assets/icons/headphones.svg";
 import heart from "../../assets/icons/heart.svg";
 import history from "../../assets/icons/history.svg";
 import home from "../../assets/icons/home.svg";
@@ -108,6 +110,7 @@ import typeIcon from "../../assets/icons/type.svg";
 import undo2 from "../../assets/icons/undo-2.svg";
 import upload from "../../assets/icons/upload.svg";
 import users from "../../assets/icons/users.svg";
+import volume2 from "../../assets/icons/volume-2.svg";
 import wand2 from "../../assets/icons/wand-2.svg";
 import workflow from "../../assets/icons/workflow.svg";
 import x from "../../assets/icons/x.svg";
@@ -222,7 +225,10 @@ export type ToneIconName =
   | "cable"
   | "server"
   | "bar-chart-3"
-  | "activity";
+  | "activity"
+  | "audio-lines"
+  | "headphones"
+  | "volume-2";
 
 export const ICON_ASSETS: Record<ToneIconName, ImageAsset> = {
   home,
@@ -334,6 +340,9 @@ export const ICON_ASSETS: Record<ToneIconName, ImageAsset> = {
   server,
   "bar-chart-3": barChart3,
   activity,
+  "audio-lines": audioLines,
+  headphones,
+  "volume-2": volume2,
 };
 
 export const TONE_ICON_NAMES: readonly ToneIconName[] = Object.keys(

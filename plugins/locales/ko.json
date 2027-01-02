@@ -1307,6 +1307,7 @@
     "settings.audio.mode.system_and_mic": "시스템 + 마이크",
     "settings.audio.disclosure.explicit_banner": "명시적 배너",
     "settings.audio.disclosure.announced": "구두 안내",
+    "settings.audio.disclosure.local_private": "로컬 전용",
     "settings.audio.consentRequired": "녹음 전에 참석자에게 알렸는지 확인하세요",
     "settings.audio.startFailed": "녹음을 시작하지 못했습니다",
     "settings.audio.stopFailed": "녹음을 중지하지 못했습니다",

@@ -1307,6 +1307,7 @@
     "settings.audio.mode.system_and_mic": "System + Mic",
     "settings.audio.disclosure.explicit_banner": "Explicit Banner",
     "settings.audio.disclosure.announced": "Verbal Notice",
+    "settings.audio.disclosure.local_private": "Local Private",
     "settings.audio.consentRequired": "Confirm participants have been notified before recording",
     "settings.audio.startFailed": "Failed to start recording",
     "settings.audio.stopFailed": "Failed to stop recording",

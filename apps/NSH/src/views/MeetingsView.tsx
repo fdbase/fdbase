@@ -139,18 +139,16 @@ export function MeetingsView(): JSX.Element {
                 busy={ctrl.busy}
                 importing={ctrl.importing}
                 captureMode={ctrl.captureMode}
-                onCaptureModeChange={(mode) => ctrl.captureMode.set(mode)}
-                consentMode={ctrl.consentMode}
-                onConsentModeChange={(mode) => ctrl.consentMode.set(mode)}
+                onCaptureModeChange={(mode) => ctrl.setCaptureMode(mode)}
                 levelDb={ctrl.levelDb}
                 devices={ctrl.devices}
                 selectedDeviceId={ctrl.selectedDeviceId}
-                onSelectDevice={(id) => ctrl.selectedDeviceId.set(id)}
+                onSelectDevice={(id) => ctrl.setSelectedDeviceId(id)}
                 speechAvailable={ctrl.speechAvailable}
                 speechEnabled={ctrl.speechEnabled}
                 speechActive={ctrl.speechActive}
-                speechBackend={ctrl.speechBackend}
                 onToggleSpeech={(enabled) => ctrl.speechEnabled.set(enabled)}
+                onOpenAudioSettings={() => navigate("settings", { settingsSection: "audio" })}
                 onStartRecording={handleStartRecording}
                 onImportMeeting={handleImportMeeting}
               />
@@ -242,9 +240,7 @@ export function MeetingsView(): JSX.Element {
 
             <MeetingDockBar
               captureMode={ctrl.captureMode}
-              onCaptureModeChange={(mode) => ctrl.captureMode.set(mode)}
-              consentMode={ctrl.consentMode}
-              onConsentModeChange={(mode) => ctrl.consentMode.set(mode)}
+              onCaptureModeChange={(mode) => ctrl.setCaptureMode(mode)}
               recording={ctrl.recording}
               paused={ctrl.paused}
               busy={ctrl.busy}
@@ -252,12 +248,12 @@ export function MeetingsView(): JSX.Element {
               levelDb={ctrl.levelDb}
               devices={ctrl.devices}
               selectedDeviceId={ctrl.selectedDeviceId}
-              onSelectDevice={(id) => ctrl.selectedDeviceId.set(id)}
+              onSelectDevice={(id) => ctrl.setSelectedDeviceId(id)}
               speechAvailable={ctrl.speechAvailable}
               speechEnabled={ctrl.speechEnabled}
               speechActive={ctrl.speechActive}
-              speechBackend={ctrl.speechBackend}
               onToggleSpeech={(enabled) => ctrl.speechEnabled.set(enabled)}
+              onOpenAudioSettings={() => navigate("settings", { settingsSection: "audio" })}
               flacChunkCount={ctrl.flacChunkCount}
               flacChunkBytes={ctrl.flacChunkBytes}
               onStart={handleStartRecording}

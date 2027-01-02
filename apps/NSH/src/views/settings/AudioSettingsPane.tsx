@@ -3,7 +3,7 @@
  * PIPL compliance hard-lock (`enableCrossMeetingVoiceprint: false`), Offline Spool,
  * and Watch Folders (with OS-resolved Tencent Meeting preset via `watchTencentPreset`).
  */
-import { type JSX, signal, Storage, Text, View } from "nsh";
+import { type JSX, signal, Text, View } from "nsh";
 import { FileDialog } from "nsh/desktop";
 import { t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
@@ -19,28 +19,35 @@ import {
   ToneBadge,
   ToneButton,
   ToneDialog,
+  ToneIcon,
   ToneInput,
   ToneSegmented,
   type ToneSegmentedItem,
   ToneSwitch,
 } from "../../ui";
 import { animateAgentLayout, G2 } from "../agent/motionPresets";
+import {
+  formatAudioDeviceName,
+  loadStoredAudioPrefs,
+  persistAudioCaptureMode,
+  persistAudioConsentAck,
+  persistAudioConsentMode,
+  persistAudioDeviceId,
+  resolveAudioDeviceIcon,
+} from "../meetings/audioPrefs";
+import type { CaptureMode, ConsentMode } from "../meetings/meetingsBridge";
 import { SettingsRowIconBadge } from "./SettingsPrimitives";
 import { type SettingsOptionCardItem, SettingsOptionCards } from "./SettingsVisualCards";
 
-const PREF_AUDIO_CONSENT_ACK = "fdbase.pref.audio.consentAcknowledged";
-const PREF_AUDIO_CAPTURE_MODE = "fdbase.pref.audio.captureMode";
-const PREF_AUDIO_CONSENT_MODE = "fdbase.pref.audio.consentMode";
-const PREF_AUDIO_DEVICE_ID = "fdbase.pref.audio.selectedDeviceId";
-
-const captureModeOptions = (): readonly ToneSegmentedItem<"mic" | "system_and_mic">[] => [
+const captureModeOptions = (): readonly ToneSegmentedItem<CaptureMode>[] => [
   { value: "mic", label: t("settings.audio.mode.mic") },
   { value: "system_and_mic", label: t("settings.audio.mode.system_and_mic") },
 ];
 
-const consentModeOptions = (): readonly ToneSegmentedItem<"explicit_banner" | "announced">[] => [
+const consentModeOptions = (): readonly ToneSegmentedItem<ConsentMode>[] => [
   { value: "explicit_banner", label: t("settings.audio.disclosure.explicit_banner") },
   { value: "announced", label: t("settings.audio.disclosure.announced") },
+  { value: "local_private", label: t("settings.audio.disclosure.local_private") },
 ];
 
 const watchModeOptions = (): readonly SettingsOptionCardItem<WatchFolderSyncMode>[] => [
@@ -50,12 +57,12 @@ const watchModeOptions = (): readonly SettingsOptionCardItem<WatchFolderSyncMode
 
 /** Hard-locked PIPL recording payload builder (exported for compliance testing). */
 export function buildPiplAudioStartRequest(opts: {
-  mode: "mic" | "system_and_mic";
-  consentMode: "explicit_banner" | "announced";
+  mode: CaptureMode;
+  consentMode: ConsentMode;
   deviceId?: string;
 }): {
-  mode: "mic" | "system_and_mic";
-  consentMode: "explicit_banner" | "announced";
+  mode: CaptureMode;
+  consentMode: ConsentMode;
   enableCrossMeetingVoiceprint: false;
   deviceId?: string;
 } {
@@ -104,8 +111,8 @@ export function AudioSettingsPane(): JSX.Element {
     durationSec: 0,
     spoolPendingCount: 0,
   });
-  const captureMode = signal<"mic" | "system_and_mic">("mic");
-  const consentMode = signal<"explicit_banner" | "announced">("explicit_banner");
+  const captureMode = signal<CaptureMode>("mic");
+  const consentMode = signal<ConsentMode>("explicit_banner");
   const consentAcknowledged = signal<boolean>(false);
   const spoolItems = signal<AudioSpoolItem[]>([]);
   const spoolDeleteTarget = signal<AudioSpoolItem | null>(null);
@@ -116,27 +123,12 @@ export function AudioSettingsPane(): JSX.Element {
   const watchDeleteTarget = signal<WatchFolderInfo | null>(null);
   const addingTencentPreset = signal(false);
 
-  const persistPref = (key: string, val: string) => {
-    void Storage.setItem(key, val).catch(() => undefined);
-  };
-
   const restoreAudioPrefs = async () => {
-    const [savedAck, savedCapture, savedConsent, savedDev] = await Promise.all([
-      Storage.getItem(PREF_AUDIO_CONSENT_ACK).catch(() => null),
-      Storage.getItem(PREF_AUDIO_CAPTURE_MODE).catch(() => null),
-      Storage.getItem(PREF_AUDIO_CONSENT_MODE).catch(() => null),
-      Storage.getItem(PREF_AUDIO_DEVICE_ID).catch(() => null),
-    ]);
-    if (savedAck === "1") consentAcknowledged.set(true);
-    if (savedCapture === "mic" || savedCapture === "system_and_mic") {
-      captureMode.set(savedCapture);
-    }
-    if (savedConsent === "explicit_banner" || savedConsent === "announced") {
-      consentMode.set(savedConsent);
-    }
-    if (savedDev) {
-      selectedDeviceId.set(savedDev);
-    }
+    const prefs = await loadStoredAudioPrefs();
+    if (prefs.consentAcknowledged !== null) consentAcknowledged.set(prefs.consentAcknowledged);
+    if (prefs.captureMode) captureMode.set(prefs.captureMode);
+    if (prefs.consentMode) consentMode.set(prefs.consentMode);
+    if (prefs.selectedDeviceId) selectedDeviceId.set(prefs.selectedDeviceId);
   };
 
   const loadAll = async () => {
@@ -286,7 +278,7 @@ export function AudioSettingsPane(): JSX.Element {
             testID="pipl-consent-switch"
             onChange={(checked) => {
               consentAcknowledged.set(checked);
-              persistPref(PREF_AUDIO_CONSENT_ACK, checked ? "1" : "0");
+              persistAudioConsentAck(checked);
             }}
           />
         </View>
@@ -310,13 +302,19 @@ export function AudioSettingsPane(): JSX.Element {
                   <ToneButton
                     variant="secondary"
                     size="sm"
-                    label={dev().name}
+                    label={formatAudioDeviceName(dev().name)}
                     selected={selectedDeviceId() === dev().id}
                     onPress={() => {
                       selectedDeviceId.set(dev().id);
-                      persistPref(PREF_AUDIO_DEVICE_ID, dev().id);
+                      persistAudioDeviceId(dev().id);
                     }}
-                  />
+                  >
+                    <ToneIcon
+                      name={resolveAudioDeviceIcon(dev())}
+                      size={13}
+                      class={selectedDeviceId() === dev().id ? "tint-cobalt" : "tint-ink-secondary"}
+                    />
+                  </ToneButton>
                 )}
               </Each>
             </If>
@@ -335,7 +333,7 @@ export function AudioSettingsPane(): JSX.Element {
             accessibilityLabel={t("settings.audio.captureMode")}
             onChange={(mode) => {
               captureMode.set(mode);
-              persistPref(PREF_AUDIO_CAPTURE_MODE, mode);
+              persistAudioCaptureMode(mode);
             }}
           />
         </View>
@@ -352,7 +350,7 @@ export function AudioSettingsPane(): JSX.Element {
             accessibilityLabel={t("settings.audio.disclosureMethod")}
             onChange={(mode) => {
               consentMode.set(mode);
-              persistPref(PREF_AUDIO_CONSENT_MODE, mode);
+              persistAudioConsentMode(mode);
             }}
           />
         </View>
