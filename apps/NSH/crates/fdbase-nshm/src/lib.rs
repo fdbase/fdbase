@@ -17,6 +17,7 @@ pub mod locale_packs;
 pub mod oidc;
 pub mod runtime;
 pub mod speech;
+pub mod ssh_tunnel;
 pub mod updater;
 pub mod voice_shortcut;
 pub mod workspace_cap;
@@ -2066,6 +2067,20 @@ impl Edge {
                 .map_err(ServiceError::into_code_message)
         })
         .await
+    }
+
+    /// Supervises hardened desktop OpenSSH `-L` tunnels (`list_config_hosts|start|stop|status`).
+    pub async fn ssh_tunnel_invoke(
+        action: String,
+        payload_json: Option<String>,
+    ) -> Result<String, JsError> {
+        let val = with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            ctx.ssh_tunnel
+                .invoke(&action, payload_json.as_deref())
+                .await
+        })
+        .await?;
+        to_json_string(&val)
     }
 
     /// Probes SSH reachability, OS/arch, and latency for a registered SSH node by ID and merges

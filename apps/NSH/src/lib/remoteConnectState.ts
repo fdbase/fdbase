@@ -5,6 +5,9 @@ export type ConnectDriverId = "connect.lan" | "connect.tailscale" | "connect.clo
 export type CloudLifecycleState = "dormant" | "active" | "disabled" | "uninstalled";
 export type ConnectionPathKind = "lan" | "tailscale" | "direct_wss" | "relay_official" | "relay_self" | "ssh" | "local_only";
 export type DeviceScope = "read" | "chat" | "approve" | "admin.pairing";
+export type RemoteConnectSyncState = "idle" | "syncing" | "live" | "offline";
+export interface GeneratedPairCodeRecord { pairId: string; uri: string; shortCode: string; urls: readonly string[]; expiresAt: string; }
+export interface PendingSasApprovalRequest { grantId: string; deviceName: string; expectedDevicePubkeyB64: string; state: "committed" | "revealed" | "approved" | "aborted"; error?: string | null; }
 
 export interface AuthorizedDeviceRecord {
   id: string; name: string; platform: "ios" | "nsh" | "web" | "cli"; pubkeyFingerprint: string;
@@ -18,15 +21,19 @@ export interface NetcheckDiagnostic {
 export interface PairingConfirmationRequest { hostId: string; hostFingerprint: string; relayHost: string; sourceLabel: string; pairUri: string; }
 
 export interface RemoteConnectState {
+  hostId?: string | null; hostSignPubB64?: string | null; offlineOnly?: boolean; identityRecoveryRequired?: boolean;
+  serverSyncState?: RemoteConnectSyncState; serverSyncError?: string | null; serverOutboundEndpoints?: readonly OutboundEndpointEntry[] | null;
   masterEnabled: boolean; activePath: ConnectionPathKind; activeRttMs: number | null;
   lanEnabled: boolean; tailscaleEnabled: boolean; tailscaleIp: string | null;
   cloudState: CloudLifecycleState; cloudAccountEmail: string | null; cloudRelayUrlOverride: string;
   selfRelayEnabled: boolean; selfRelayUrl: string; selfRelayToken: string;
   sshEnabled: boolean; sshProfiles: readonly SshConfigHostEntry[]; sshSelectedAlias: string;
-  sshLocalPort: number; sshExpectedHostId: string; sshTunnelPhase: SshTunnelPhase;
+  sshLocalPort: number; sshExpectedHostId: string; sshTunnelPhase: SshTunnelPhase; sshTunnelPid?: number | null; sshErrorMessage?: string | null;
   authorizedDevices: readonly AuthorizedDeviceRecord[];
   netcheck: NetcheckDiagnostic | null;
   pendingPairing: PairingConfirmationRequest | null;
+  generatedPair?: GeneratedPairCodeRecord | null;
+  pendingSasApproval?: PendingSasApprovalRequest | null;
 }
 
 export const OFFICIAL_DEFAULT_RELAY_HOST = "relay.fdbase.com";
@@ -57,20 +64,28 @@ function extractHost(rawUrl: string): string | null {
 }
 
 export function computeOutboundEndpointInventory(state: RemoteConnectState): OutboundEndpointEntry[] {
-  if (!state.masterEnabled) return [];
+  if (!state.masterEnabled || state.offlineOnly) return [];
   const entries: OutboundEndpointEntry[] = [];
-  if (state.cloudState === "active") {
-    entries.push({ driverId: "connect.cloud", host: OFFICIAL_CONTROL_HUB_HOST, purpose: "OIDC Device Directory & SAS Doorbell", protocol: "https" });
-    const relayHost = extractHost(state.cloudRelayUrlOverride) ?? OFFICIAL_DEFAULT_RELAY_HOST;
-    entries.push({
-      driverId: "connect.cloud", host: relayHost,
-      purpose: state.cloudRelayUrlOverride.trim() ? "Custom E2EE Relay Data Plane" : "Official Zero-Knowledge E2EE Relay",
-      protocol: "wss",
-    });
-  }
-  if (state.selfRelayEnabled && state.selfRelayUrl.trim()) {
-    const selfHost = extractHost(state.selfRelayUrl);
-    if (selfHost) entries.push({ driverId: "connect.self_relay", host: selfHost, purpose: "Self-Hosted Zero-Account Relay", protocol: "wss" });
+  if (state.serverOutboundEndpoints && state.serverOutboundEndpoints.length > 0) {
+    for (const ep of state.serverOutboundEndpoints) {
+      if (ep.driverId === "connect.cloud" && state.cloudState !== "active") continue;
+      if (ep.driverId === "connect.self_relay" && !state.selfRelayEnabled) continue;
+      entries.push(ep);
+    }
+  } else {
+    if (state.cloudState === "active") {
+      entries.push({ driverId: "connect.cloud", host: OFFICIAL_CONTROL_HUB_HOST, purpose: "OIDC Device Directory & SAS Doorbell", protocol: "https" });
+      const relayHost = extractHost(state.cloudRelayUrlOverride) ?? OFFICIAL_DEFAULT_RELAY_HOST;
+      entries.push({
+        driverId: "connect.cloud", host: relayHost,
+        purpose: state.cloudRelayUrlOverride.trim() ? "Custom E2EE Relay Data Plane" : "Official Zero-Knowledge E2EE Relay",
+        protocol: "wss",
+      });
+    }
+    if (state.selfRelayEnabled && state.selfRelayUrl.trim()) {
+      const selfHost = extractHost(state.selfRelayUrl);
+      if (selfHost) entries.push({ driverId: "connect.self_relay", host: selfHost, purpose: "Self-Hosted Zero-Account Relay", protocol: "wss" });
+    }
   }
   if (state.sshEnabled && state.sshSelectedAlias.trim() && state.sshTunnelPhase === "connected") {
     entries.push({ driverId: "connect.ssh", host: state.sshSelectedAlias.trim(), purpose: "OpenSSH -L Loopback Tunnel", protocol: "ssh" });
@@ -86,11 +101,12 @@ export const applyFullRevoke = (devices: readonly AuthorizedDeviceRecord[], devi
 
 export function applyUninstallCloud(state: RemoteConnectState): RemoteConnectState {
   const nextPath: ConnectionPathKind = state.activePath === "relay_official" ? (state.lanEnabled ? "lan" : "local_only") : state.activePath;
-  return { ...state, cloudState: "uninstalled", cloudAccountEmail: null, cloudRelayUrlOverride: "", activePath: nextPath };
+  const serverOutboundEndpoints = state.serverOutboundEndpoints ? state.serverOutboundEndpoints.filter((e) => e.driverId !== "connect.cloud") : null;
+  return { ...state, cloudState: "uninstalled", cloudAccountEmail: null, cloudRelayUrlOverride: "", activePath: nextPath, serverOutboundEndpoints };
 }
 
 export function resolveEffectiveActivePath(state: RemoteConnectState): ConnectionPathKind {
-  if (!state.masterEnabled) return "local_only";
+  if (!state.masterEnabled || state.offlineOnly) return "local_only";
   if (state.activePath === "relay_official" && state.cloudState !== "active") {
     if (state.tailscaleEnabled && state.tailscaleIp) return "tailscale";
     return state.lanEnabled ? "lan" : "local_only";

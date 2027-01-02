@@ -8,6 +8,10 @@
  */
 import * as rawFdbaseNative from "fdbase-native";
 import {
+  createSshTunnelHeadlessDefaults,
+  type SshTunnelAction,
+} from "./connectSshSupervisor";
+import {
   createSpeechDictationHeadlessDefaults,
   type NativeAudioStartRequest,
 } from "./nativeAudioHelpers";
@@ -323,6 +327,7 @@ export interface NativeBridge {
   sshUpsert(target: SshNodeUpsertInput): Promise<SshNodeInfo>;
   sshDelete(id: string): Promise<boolean>;
   sshProbe(id: string): Promise<SshNodeInfo>;
+  sshTunnelInvoke(action: SshTunnelAction, payload?: Record<string, unknown>): Promise<unknown>;
 
   // Native Audio (PIPL hard-locked) & Watch Folders
   audioListDevices(): Promise<AudioDevice[]>;
@@ -821,6 +826,8 @@ const defaultBridge: NativeBridge = {
   sshUpsert: (target) => invokeRaw<SshNodeInfo>("sshUpsert", [JSON.stringify(target)]),
   sshDelete: (id) => invokeRaw<boolean>("sshDelete", [id]),
   sshProbe: (id) => invokeRaw<SshNodeInfo>("sshProbe", [id]),
+  sshTunnelInvoke: (action, payload) =>
+    invokeRaw<unknown>("sshTunnelInvoke", [action, payload ? JSON.stringify(payload) : null]),
 
   audioListDevices: () => invokeRaw<AudioDevice[]>("audioListDevices", []),
   audioStatus: () => invokeRaw<AudioStatus>("audioStatus", []),
@@ -1055,6 +1062,7 @@ function createWaveAHeadlessTestDefaults(): Partial<NativeBridge> {
       return { phase: "idle", currentVersion: "1.0.0", latestVersion: null, updateAvailable: false, channel: "stable", notesMd: "", defaultSourceUrl: defUrl, customManifestUrl: customUrl, customManifestPublicKey: customKey, effectiveSourceUrl: customUrl ?? defUrl, hasPublicKey: Boolean(customKey) };
     },
     ...createSpeechDictationHeadlessDefaults(),
+    ...createSshTunnelHeadlessDefaults(),
     ...createLocalePackHeadlessDefaults(),
   };
 }

@@ -49,6 +49,7 @@ use crate::audio::ActiveCaptureMeta;
 use crate::local_server::LocalServerSupervisor;
 use crate::oidc::OidcLoopbackManager;
 use crate::speech::SpeechSupervisor;
+use crate::ssh_tunnel::SshTunnelSupervisor;
 use crate::updater::DesktopUpdaterManager;
 use crate::workspace_cap::WorkspaceCapabilityPool;
 
@@ -239,6 +240,7 @@ pub struct LiveEdgeContext {
     pub audio: Arc<AudioEngine>,
     pub audio_capture_meta: Mutex<Option<ActiveCaptureMeta>>,
     pub speech: Arc<SpeechSupervisor>,
+    pub ssh_tunnel: Arc<SshTunnelSupervisor>,
     pub local_server: Arc<LocalServerSupervisor>,
     pub updater: Arc<DesktopUpdaterManager>,
     pub workspace_caps: Arc<WorkspaceCapabilityPool>,
@@ -519,12 +521,14 @@ impl LiveEdgeContext {
         resume_persisted_compute_nodes(&state).await;
 
         let app_state = Arc::new(AppStateStore::open(&data_dir));
+        let ssh_tunnel = Arc::new(SshTunnelSupervisor::new(&data_dir));
 
         Ok(Arc::new(Self {
             state,
             audio,
             audio_capture_meta: Mutex::new(None),
             speech,
+            ssh_tunnel,
             local_server,
             updater,
             workspace_caps: Arc::new(WorkspaceCapabilityPool::new()),
@@ -678,8 +682,10 @@ impl LiveEdgeContext {
             }
         };
         let speech = self.speech.clone();
+        let ssh_tunnel = self.ssh_tunnel.clone();
         let stop_speech = async move {
             speech.shutdown().await;
+            ssh_tunnel.shutdown().await;
         };
         let stop_watch = state.watch_manager.stop_all();
         let stop_local = local_server.stop();

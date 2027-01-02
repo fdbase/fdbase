@@ -348,5 +348,21 @@ describe("ADR-0009 RemoteConnect state reducers & Settings UI", () => {
     expect(dialogText).toContain("relay.fdbase.com");
     await app.press("id:rc-pairing-confirm-btn");
     expect(app.texts().join(" ")).toContain("host_lab_99:approved");
+
+    // 8. Live backend API hydration: host_id, pair code generation, and 6-digit SAS approval
+    await app.press("id:rc-harness-mode-live");
+    await app.waitFor("id:rc-host-id-label");
+    expect(app.texts().join(" ")).toContain("fdb_host_live9988");
+    await app.press("id:rc-pair-generate-btn");
+    await app.waitFor("id:rc-generated-pair-box");
+    expect(app.texts().join(" ")).toContain("9F2A-771C");
+    await app.type("id:rc-sas-code-input", "178721");
+    await app.press("id:rc-sas-approve-btn");
+    expect(app.texts().join(" ")).toContain("POST:/api/v1/connect/sas/grant-live-42/approve");
+
+    // 9. Graceful offline fallback when fdbased is unreachable
+    await app.press("id:rc-harness-mode-offline");
+    await app.waitFor("id:rc-offline-badge");
+    expect(app.texts().join(" ")).toContain("离线兜底");
   });
 });

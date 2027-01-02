@@ -1,26 +1,73 @@
 /** Authorized Devices (DailyLogout vs FullRevoke), Outbound Inventory, Netcheck, and Anti-ClawJacked Pairing Dialog. */
-import { type JSX, Text, View } from "nsh";
-import type { AuthorizedDeviceRecord, NetcheckDiagnostic, OutboundEndpointEntry, PairingConfirmationRequest } from "../../lib/remoteConnectState";
-import { ToneBadge, ToneButton, ToneDialog, ToneIcon } from "../../ui";
+import { type JSX, signal, Text, View } from "nsh";
+import type { AuthorizedDeviceRecord, GeneratedPairCodeRecord, NetcheckDiagnostic, OutboundEndpointEntry, PairingConfirmationRequest, PendingSasApprovalRequest } from "../../lib/remoteConnectState";
+import { ToneBadge, ToneButton, ToneDialog, ToneIcon, ToneInput } from "../../ui";
 import { G2 } from "../agent/motionPresets";
 import { SettingsGroupCard } from "./SettingsPrimitives";
 
 export interface RemoteConnectAuditSectionProps {
   isEn: boolean;
+  hostId?: string | null;
   devices: readonly AuthorizedDeviceRecord[];
   outboundEndpoints: readonly OutboundEndpointEntry[];
   netcheck: NetcheckDiagnostic | null;
   runningNetcheck: boolean;
   pendingPairing: PairingConfirmationRequest | null;
+  generatedPair?: GeneratedPairCodeRecord | null;
+  generatingPair?: boolean;
+  pendingSasApproval?: PendingSasApprovalRequest | null;
+  approvingSas?: boolean;
   onDailyLogout: (deviceId: string) => void;
   onFullRevoke: (deviceId: string) => void;
   onRunNetcheck: () => void;
+  onGeneratePair?: () => void;
+  onApproveSas?: (grantId: string, sasCode: string, expectedPubkeyB64: string) => void;
+  onDismissSas?: () => void;
   onPairingDecision: (approved: boolean) => void;
 }
 
 export function RemoteConnectAuditSection(props: RemoteConnectAuditSectionProps): JSX.Element {
+  const sasCodeInput = signal("");
   return (
     <View class="gap-4">
+      <If when={Boolean(props.onGeneratePair || props.generatedPair || props.pendingSasApproval)}>
+        <SettingsGroupCard testID="rc-pairing-card">
+          <View class="px-4 py-2.5 border-b border-border flex-row items-center justify-between gap-2">
+            <View class="flex-row items-center gap-2 min-w-0">
+              <Text class="text-xs font-medium text-ink-secondary">{props.isEn ? "Device Pairing & 6-Digit SAS Approval" : "设备配对与 6 位 SAS 审批"}</Text>
+              <If when={Boolean(props.hostId)}><Text testID="rc-host-id-label" class="text-xs font-mono text-ink-tertiary">{props.hostId ?? ""}</Text></If>
+            </View>
+            <If when={Boolean(props.onGeneratePair)}>
+              <ToneButton variant="secondary" size="sm" busy={Boolean(props.generatingPair)} label={props.isEn ? "Generate Pair Code" : "生成配对码"} testID="rc-pair-generate-btn" onPress={() => props.onGeneratePair?.()} />
+            </If>
+          </View>
+          <If when={Boolean(props.generatedPair)}>
+            <View testID="rc-generated-pair-box" class="px-4 py-3 border-b border-border gap-1">
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-xs text-ink-secondary">{props.isEn ? "Short Code" : "一次性短码"}</Text>
+                <Text testID="rc-generated-pair-code" class="text-sm font-mono font-medium text-foreground tabular-nums">{props.generatedPair?.shortCode ?? ""}</Text>
+              </View>
+              <Text testID="rc-generated-pair-uri" class="text-xs font-mono text-ink-tertiary">{props.generatedPair?.uri ?? ""}</Text>
+            </View>
+          </If>
+          <If when={Boolean(props.pendingSasApproval)}>
+            <View testID="rc-sas-approval-box" class="px-4 py-3 gap-2">
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-xs font-medium text-foreground">{props.isEn ? `Confirm 6-digit SAS for ${props.pendingSasApproval?.deviceName ?? ""}` : `核对 ${props.pendingSasApproval?.deviceName ?? ""} 的 6 位 SAS 验证码`}</Text>
+                <ToneBadge label={props.pendingSasApproval?.state ?? "revealed"} tone={props.pendingSasApproval?.state === "approved" ? "success" : props.pendingSasApproval?.state === "aborted" ? "danger" : "accent"} />
+              </View>
+              <If when={Boolean(props.pendingSasApproval?.error)}><Text testID="rc-sas-approval-error" class="text-xs text-destructive">{props.pendingSasApproval?.error ?? ""}</Text></If>
+              <View class="flex-row items-end gap-2">
+                <ToneInput label={props.isEn ? "6-Digit SAS Code" : "6 位 SAS 码"} value={sasCodeInput()} placeholder="123456" testID="rc-sas-code-input" class="w-[160px]" onChange={(v) => sasCodeInput.set(v)} />
+                <ToneButton variant="primary" size="sm" busy={Boolean(props.approvingSas)} label={props.isEn ? "Approve Device" : "批准设备"} testID="rc-sas-approve-btn" onPress={() => { const req = props.pendingSasApproval; if (req) props.onApproveSas?.(req.grantId, sasCodeInput().trim(), req.expectedDevicePubkeyB64); }} />
+                <If when={Boolean(props.onDismissSas)}>
+                  <ToneButton variant="ghost" size="sm" label={props.isEn ? "Dismiss" : "关闭"} testID="rc-sas-dismiss-btn" onPress={() => { sasCodeInput.set(""); props.onDismissSas?.(); }} />
+                </If>
+              </View>
+            </View>
+          </If>
+        </SettingsGroupCard>
+      </If>
       <SettingsGroupCard testID="rc-devices-card">
         <View class="px-4 py-2.5 border-b border-border flex-row items-center justify-between">
           <Text class="text-xs text-ink-secondary">{props.isEn ? "Authorized Devices (Host L1 Authority)" : "已授权设备（宿主 L1 本地权威）"}</Text>
