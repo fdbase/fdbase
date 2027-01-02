@@ -1,8 +1,12 @@
-import { expect, open, test } from "nsh/test";
-import { setNativeBridgeForTest } from "../native";
+import { expect, open, type StubResponse, test } from "nsh/test";
+import { createHeadlessNativeBridgeMock, setNativeBridgeForTest } from "../native";
+import {
+  clearHeadlessRemoteLocalePacks,
+  registerHeadlessRemoteLocalePack,
+  sha256HexUtf8,
+} from "../nativeLocalePackHelpers";
 import {
   ALL_LOCALE_IDS,
-  ALL_LOCALE_PACKS,
   applyPersistedLocale,
   CANONICAL_MESSAGE_KEY_COUNT,
   canUninstallLocalePack,
@@ -16,10 +20,14 @@ import {
   installLocalePack,
   installLocalePackFromFile,
   installLocalePackFromJson,
+  installLocalePackFromUrl,
   isLocalePackInstalled,
   isOfficialLocalePack,
   type LocaleId,
   localePreference,
+  OFFICIAL_LOCALE_CATALOG,
+  OFFICIAL_LOCALE_CATALOG_BY_ID,
+  type OfficialLocaleId,
   parseLocalePackJson,
   reloadLocalePacksFromDisk,
   resetLocalePacksForTest,
@@ -64,22 +72,80 @@ function makeCommunityFrenchPackJson(): string {
   });
 }
 
+const SYNTHETIC_OFFICIAL_OVERRIDES: Record<OfficialLocaleId, Record<string, string>> = {
+  "zh-CN": zhCN,
+  en,
+  "zh-TW": {
+    ...en,
+    "settings.nav.appearance": "外觀",
+    "settings.plugins.tab.locale": "語言包",
+    "settings.plugins.toast.localeInstalled": "已安裝語言包「{name}」",
+    "settings.plugins.locale.lastLocaleGuard": "至少需保留一種介面語言",
+  },
+  ja: {
+    ...en,
+    "settings.nav.appearance": "外観",
+    "settings.plugins.tab.locale": "言語パック",
+    "settings.plugins.toast.localeInstalled": "言語パック「{name}」をインストールしました",
+  },
+  ko: {
+    ...en,
+    "settings.nav.appearance": "화면",
+    "settings.plugins.tab.locale": "언어 팩",
+    "settings.plugins.toast.localeInstalled": "언어 팩 '{name}'을(를) 설치했습니다",
+  },
+};
+
+function makeSyntheticOfficialPackJson(locale: OfficialLocaleId): string {
+  const entry = OFFICIAL_LOCALE_CATALOG_BY_ID[locale];
+  return JSON.stringify({
+    schema_version: entry.schemaVersion,
+    id: entry.pluginId,
+    locale: entry.id,
+    version: entry.version,
+    nativeName: entry.nativeName,
+    englishName: entry.englishName,
+    scriptGlyph: entry.scriptGlyph,
+    specimen: entry.specimen,
+    bcp47: entry.bcp47,
+    matchPrefixes: [...entry.matchPrefixes],
+    searchAliases: [...(entry.searchAliases ?? [])],
+    messages: SYNTHETIC_OFFICIAL_OVERRIDES[locale],
+  });
+}
+
+function makeOfficialLocaleNetworkStubs(): Record<string, StubResponse> {
+  const stubs: Record<string, StubResponse> = {};
+  for (const entry of OFFICIAL_LOCALE_CATALOG) {
+    stubs[`GET ${entry.downloadUrl}`] = {
+      status: 200,
+      headers: {
+        "content-type": "application/json",
+        "x-fdbase-headless-sha256": entry.sha256,
+      },
+      body: makeSyntheticOfficialPackJson(entry.id),
+    };
+  }
+  return stubs;
+}
+
 function resetLocaleState(): void {
+  clearHeadlessRemoteLocalePacks();
   setNativeBridgeForTest({});
   resetLocalePacksForTest();
   setLocalePreference("system", false);
 }
 
-test("all 5 G0 declarative locale packs have 100% symmetrical keys, non-empty values, identical placeholders, and valid metadata", () => {
+test("OFFICIAL_LOCALE_CATALOG has zero bundled translation dictionaries and zh-CN/en fallback catalogs are 100% symmetrical", () => {
   const zhKeys = Object.keys(zhCN).sort();
   const enKeys = Object.keys(en).sort();
   expect(enKeys).toEqual(zhKeys);
   expect(CANONICAL_MESSAGE_KEY_COUNT).toBe(zhKeys.length);
   expect(ALL_LOCALE_IDS).toEqual(["zh-CN", "en", "zh-TW", "ja", "ko"]);
-  expect(ALL_LOCALE_PACKS.map((p) => p.id)).toEqual(["zh-CN", "en", "zh-TW", "ja", "ko"]);
+  expect(OFFICIAL_LOCALE_CATALOG.map((p) => p.id)).toEqual(["zh-CN", "en", "zh-TW", "ja", "ko"]);
   expect(SUPPORTED_LOCALES.map((l) => l.id)).toEqual(["zh-CN", "en", "zh-TW", "ja", "ko"]);
 
-  const expectedPluginIds: Record<string, string> = {
+  const expectedPluginIds: Record<OfficialLocaleId, string> = {
     "zh-CN": "fdbase.locale.zh-cn",
     en: "fdbase.locale.en",
     "zh-TW": "fdbase.locale.zh-tw",
@@ -87,33 +153,39 @@ test("all 5 G0 declarative locale packs have 100% symmetrical keys, non-empty va
     ko: "fdbase.locale.ko",
   };
 
-  for (const pack of ALL_LOCALE_PACKS) {
-    expect(pack.schemaVersion).toBe("fdbase.locale.pack/v1");
-    expect(pack.pluginId).toBe(expectedPluginIds[pack.id]);
-    expect(pack.version).toBe("1.0.0");
-    expect(pack.nativeName.trim().length).toBeGreaterThan(0);
-    expect(pack.englishName.trim().length).toBeGreaterThan(0);
-    expect(pack.scriptGlyph.trim().length).toBeGreaterThan(0);
-    expect(pack.specimen.trim().length).toBeGreaterThan(0);
-    expect(pack.bcp47.trim().length).toBeGreaterThan(0);
-    expect(pack.matchPrefixes.length).toBeGreaterThan(0);
-    expect(pack.sizeBytes).toBeGreaterThan(0);
+  for (const entry of OFFICIAL_LOCALE_CATALOG) {
+    expect(entry.schemaVersion).toBe("fdbase.locale.pack/v1");
+    expect(entry.pluginId).toBe(expectedPluginIds[entry.id]);
+    expect(entry.version).toBe("1.0.0");
+    expect(entry.nativeName.trim().length).toBeGreaterThan(0);
+    expect(entry.englishName.trim().length).toBeGreaterThan(0);
+    expect(entry.scriptGlyph.trim().length).toBeGreaterThan(0);
+    expect(entry.specimen.trim().length).toBeGreaterThan(0);
+    expect(entry.bcp47.trim().length).toBeGreaterThan(0);
+    expect(entry.matchPrefixes.length).toBeGreaterThan(0);
+    expect(entry.downloadUrl).toBe(
+      `https://github.com/fdbase/fdbase/raw/main/plugins/locales/${entry.id}.json`,
+    );
+    expect(/^[0-9a-f]{64}$/.test(entry.sha256)).toBe(true);
+    expect(entry.sizeBytes).toBeGreaterThan(100_000);
+    expect(entry.entriesCount).toBe(zhKeys.length);
+    // Lightweight catalog metadata MUST NOT carry bundled translation dictionaries
+    expect("messages" in entry).toBe(false);
 
-    const coverage = getLocalePackCoverage(pack.id);
+    const coverage = getLocalePackCoverage(entry.id);
     expect(coverage.translated).toBe(zhKeys.length);
     expect(coverage.total).toBe(zhKeys.length);
     expect(coverage.percent).toBe(100);
+  }
 
-    const packKeys = Object.keys(pack.messages).sort();
-    expect(packKeys).toEqual(zhKeys);
-
-    for (const key of zhKeys as (keyof typeof zhCN)[]) {
-      const val = pack.messages[key];
-      const refEn = en[key];
-      expect(typeof val).toBe("string");
-      expect(val.trim().length).toBeGreaterThan(0);
-      expect(extractPlaceholders(val)).toEqual(extractPlaceholders(refEn));
-    }
+  for (const key of zhKeys as (keyof typeof zhCN)[]) {
+    const valZh = zhCN[key];
+    const valEn = en[key];
+    expect(typeof valZh).toBe("string");
+    expect(valZh.trim().length).toBeGreaterThan(0);
+    expect(typeof valEn).toBe("string");
+    expect(valEn.trim().length).toBeGreaterThan(0);
+    expect(extractPlaceholders(valZh)).toEqual(extractPlaceholders(valEn));
   }
 });
 
@@ -136,8 +208,35 @@ test("resolves BCP 47 locale tags across all 5 packs and respects installed allo
   expect(resolveLocaleFromTag("en-US", ["ja"])).toBe("ja");
 });
 
-test("supports disk-backed install/uninstall for all 5 official packs (no built-in privilege), non-resurrection, and last-locale guard", async () => {
+test("supports HTTPS download + SHA-256 verification for all 5 official packs (including re-installing uninstalled zh-CN/en), clean failure handling, non-resurrection, and last-locale guard", async () => {
   resetLocaleState();
+  const urlInstallCalls: Array<{ url: string; expectedSha256: string | null | undefined }> = [];
+  const syntheticPayloads = new Map<string, string>(
+    OFFICIAL_LOCALE_CATALOG.map((entry) => [
+      entry.downloadUrl,
+      makeSyntheticOfficialPackJson(entry.id),
+    ]),
+  );
+  let forcedFailureForUrl: { url: string; error: string } | null = null;
+  const baseMock = createHeadlessNativeBridgeMock();
+
+  setNativeBridgeForTest({
+    localePacksList: baseMock.localePacksList,
+    localePackInstallJson: baseMock.localePackInstallJson,
+    localePackUninstall: baseMock.localePackUninstall,
+    localePackInstallUrl: async (url, expectedSha256) => {
+      urlInstallCalls.push({ url, expectedSha256 });
+      if (forcedFailureForUrl && forcedFailureForUrl.url === url) {
+        throw new Error(forcedFailureForUrl.error);
+      }
+      const payload = syntheticPayloads.get(url);
+      if (!payload) {
+        return baseMock.localePackInstallUrl(url, expectedSha256);
+      }
+      return baseMock.localePackInstallJson(payload);
+    },
+  });
+
   try {
     expect(DEFAULT_INSTALLED_LOCALES).toEqual(["zh-CN", "en"]);
     expect(installedLocaleIds()).toEqual(["zh-CN", "en"]);
@@ -152,10 +251,46 @@ test("supports disk-backed install/uninstall for all 5 official packs (no built-
     expect(getInstalledLocalePacksDir()).toBe("/tmp/fdbase-headless/plugins/locales");
     expect(installedLocalePacks().every((p) => Boolean(p.filePath?.endsWith(".json")))).toBe(true);
 
-    // Install ja, ko, zh-TW to disk and switch live
+    // Download failure / SHA-256 mismatch MUST reject cleanly without faking install
+    forcedFailureForUrl = {
+      url: OFFICIAL_LOCALE_CATALOG_BY_ID.ja.downloadUrl,
+      error: "DOWNLOAD_FAILED: network unreachable",
+    };
+    let downloadErr = "";
+    try {
+      await installLocalePack("ja");
+    } catch (err) {
+      downloadErr = err instanceof Error ? err.message : String(err);
+    }
+    expect(downloadErr).toContain("DOWNLOAD_FAILED");
+    expect(isLocalePackInstalled("ja")).toBe(false);
+    expect(urlInstallCalls[urlInstallCalls.length - 1]).toEqual({
+      url: OFFICIAL_LOCALE_CATALOG_BY_ID.ja.downloadUrl,
+      expectedSha256: OFFICIAL_LOCALE_CATALOG_BY_ID.ja.sha256,
+    });
+
+    forcedFailureForUrl = {
+      url: OFFICIAL_LOCALE_CATALOG_BY_ID.ja.downloadUrl,
+      error: "SHA256_MISMATCH: digest mismatch",
+    };
+    let shaErr = "";
+    try {
+      await installLocalePack("ja");
+    } catch (err) {
+      shaErr = err instanceof Error ? err.message : String(err);
+    }
+    expect(shaErr).toContain("SHA256_MISMATCH");
+    expect(isLocalePackInstalled("ja")).toBe(false);
+    forcedFailureForUrl = null;
+
+    // Install ja, ko, zh-TW via HTTPS URL + SHA-256 and switch live
     const jaInstalled = await installLocalePack("ja");
     expect(jaInstalled.id).toBe("ja");
     expect(jaInstalled.filePath).toBe("/tmp/fdbase-headless/plugins/locales/ja.json");
+    expect(urlInstallCalls[urlInstallCalls.length - 1]).toEqual({
+      url: OFFICIAL_LOCALE_CATALOG_BY_ID.ja.downloadUrl,
+      expectedSha256: OFFICIAL_LOCALE_CATALOG_BY_ID.ja.sha256,
+    });
     await installLocalePack("ja"); // idempotent re-install
     await installLocalePack("ko");
     await installLocalePack("zh-TW");
@@ -190,6 +325,24 @@ test("supports disk-backed install/uninstall for all 5 official packs (no built-
     await reloadLocalePacksFromDisk();
     expect(installedLocaleIds()).toEqual(["zh-TW", "ja", "ko"]);
 
+    // Re-installing uninstalled zh-CN & en MUST invoke nativeBridge.localePackInstallUrl (zero offline backdoor!)
+    urlInstallCalls.length = 0;
+    await installLocalePack("zh-CN");
+    await installLocalePack("en");
+    expect(urlInstallCalls).toEqual([
+      {
+        url: OFFICIAL_LOCALE_CATALOG_BY_ID["zh-CN"].downloadUrl,
+        expectedSha256: OFFICIAL_LOCALE_CATALOG_BY_ID["zh-CN"].sha256,
+      },
+      {
+        url: OFFICIAL_LOCALE_CATALOG_BY_ID.en.downloadUrl,
+        expectedSha256: OFFICIAL_LOCALE_CATALOG_BY_ID.en.sha256,
+      },
+    ]);
+    expect(installedLocaleIds()).toEqual(["zh-CN", "en", "zh-TW", "ja", "ko"]);
+    expect(await uninstallLocalePack("zh-CN", false)).toBe(true);
+    expect(await uninstallLocalePack("en", false)).toBe(true);
+
     // Uninstalling the active language smoothly falls back to a remaining installed pack
     expect(resolvedLocale()).toBe("zh-TW");
     expect(await uninstallLocalePack("zh-TW", false)).toBe(true);
@@ -205,34 +358,41 @@ test("supports disk-backed install/uninstall for all 5 official packs (no built-
     expect(installedLocaleIds()).toEqual(["ja"]);
     expect(resolvedLocale()).toBe("ja");
   } finally {
+    clearHeadlessRemoteLocalePacks();
     setNativeBridgeForTest(null);
     resetLocalePacksForTest();
   }
 });
 
-test("supports truly open third-party community JSON language pack (fr) via JSON & file import, live t() + fallback, and clean uninstall", async () => {
+test("supports truly open third-party community JSON language pack (fr) via HTTPS URL, JSON & file import, live t() + fallback, and clean uninstall", async () => {
   const frJson = makeCommunityFrenchPackJson();
+  const frSha256 = sha256HexUtf8(frJson);
+  const frRemoteUrl = "https://community.example.com/locales/fr.json";
   const parsedFr = parseLocalePackJson(frJson);
   expect(parsedFr.id).toBe("fr");
   expect(parsedFr.isOfficial).toBe(false);
   expect(parsedFr.scriptGlyph).toBe("Fr");
 
-  // Configure stateful bridge mock with custom localePackInstallFile reading frJson
+  // Configure stateful bridge mock with real SHA-256 verification on HTTPS URLs + custom file reader
   const customFiles = new Map<string, string>([["/tmp/downloads/fr.json", frJson]]);
   resetLocaleState();
+  registerHeadlessRemoteLocalePack(frRemoteUrl, frJson);
+  const jaJson = makeSyntheticOfficialPackJson("ja");
+  const baseMock = createHeadlessNativeBridgeMock();
   setNativeBridgeForTest({
+    localePacksList: baseMock.localePacksList,
+    localePackInstallJson: baseMock.localePackInstallJson,
+    localePackUninstall: baseMock.localePackUninstall,
+    localePackInstallUrl: async (url, expectedSha256) => {
+      if (url === OFFICIAL_LOCALE_CATALOG_BY_ID.ja.downloadUrl) {
+        return baseMock.localePackInstallJson(jaJson);
+      }
+      return baseMock.localePackInstallUrl(url, expectedSha256);
+    },
     localePackInstallFile: async (sourcePath) => {
       const payload = customFiles.get(sourcePath);
       if (!payload) throw new Error(`FILE_OPEN_FAILED: missing ${sourcePath}`);
-      // Delegate to disk-backed JSON install on the active mock
-      const parsed = parseLocalePackJson(payload);
-      return {
-        locale: parsed.id,
-        pluginId: parsed.pluginId,
-        filePath: `/tmp/fdbase-headless/plugins/locales/${parsed.id}.json`,
-        sizeBytes: payload.length,
-        rawJson: payload,
-      };
+      return baseMock.localePackInstallJson(payload);
     },
   });
 
@@ -242,8 +402,27 @@ test("supports truly open third-party community JSON language pack (fr) via JSON
     expect(isOfficialLocalePack(arbitraryLocale)).toBe(false);
     expect(isOfficialLocalePack("zh-CN")).toBe(true);
 
-    // 1. Install arbitrary community pack via raw JSON -> registers live in installedLocales()
-    const installedFr = await installLocalePackFromJson(frJson);
+    // 0. Third-party HTTPS URL guards: reject insecure non-loopback http:// and wrong SHA-256 cleanly
+    let insecureErr = "";
+    try {
+      await installLocalePackFromUrl("http://community.example.com/locales/fr.json", frSha256);
+    } catch (err) {
+      insecureErr = err instanceof Error ? err.message : String(err);
+    }
+    expect(insecureErr).toContain("INSECURE_URL");
+    expect(isLocalePackInstalled("fr")).toBe(false);
+
+    let wrongShaErr = "";
+    try {
+      await installLocalePackFromUrl(frRemoteUrl, "0".repeat(64));
+    } catch (err) {
+      wrongShaErr = err instanceof Error ? err.message : String(err);
+    }
+    expect(wrongShaErr).toContain("SHA256_MISMATCH");
+    expect(isLocalePackInstalled("fr")).toBe(false);
+
+    // 1. Install arbitrary third-party pack over HTTPS with verified SHA-256 -> registers live in installedLocales()
+    const installedFr = await installLocalePackFromUrl(frRemoteUrl, frSha256);
     expect(installedFr.id).toBe("fr");
     expect(installedFr.pluginId).toBe("community.locale.fr");
     expect(installedFr.nativeName).toBe("Français");
@@ -282,12 +461,16 @@ test("supports truly open third-party community JSON language pack (fr) via JSON
     expect(resolvedLocale()).toBe("ja");
     expect(isLocalePackInstalled("fr")).toBe(false);
 
-    // 5. File-based import installs fr cleanly as well
+    // 5. Direct JSON import & file-based import both install fr cleanly as well
+    const fromJson = await installLocalePackFromJson(frJson);
+    expect(fromJson.id).toBe("fr");
+    expect(await uninstallLocalePack("fr", false)).toBe(true);
     const fromFile = await installLocalePackFromFile("/tmp/downloads/fr.json");
     expect(fromFile.id).toBe("fr");
     expect(fromFile.scriptGlyph).toBe("Fr");
     expect(isLocalePackInstalled("fr")).toBe(true);
   } finally {
+    clearHeadlessRemoteLocalePacks();
     setNativeBridgeForTest(null);
     resetLocalePacksForTest();
   }
@@ -343,6 +526,7 @@ test("switches language live from Settings Language Gallery subpane and syncs in
     width: 1360,
     height: 860,
     locale: "zh-Hans-CN",
+    network: makeOfficialLocaleNetworkStubs(),
   });
   await app.press("id:harness-tab-settings");
   await app.waitFor("id:settings-view");

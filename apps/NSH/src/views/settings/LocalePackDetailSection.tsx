@@ -109,6 +109,34 @@ export function LocalePackDetailSection(props: LocalePackDetailSectionProps): JS
               {formatPackageBytes(props.pack.sizeBytes)}
             </Text>
           </View>
+          <If when={Boolean(props.pack.downloadUrl)}>
+            <View class="flex-row items-center justify-between gap-4">
+              <Text class="text-xs text-ink-tertiary">
+                {isZh() ? "官方仓库源" : "Repository URL"}
+              </Text>
+              <SettingsHiddenDetail
+                testID="plugin-detail-locale-source-url"
+                label={isZh() ? "官方 HTTPS 源" : "Official HTTPS Source"}
+                value={props.pack.downloadUrl ?? ""}
+                icon="globe"
+              />
+            </View>
+          </If>
+          <If when={Boolean(props.pack.sha256)}>
+            <View class="flex-row items-center justify-between gap-4">
+              <Text class="text-xs text-ink-tertiary">SHA-256</Text>
+              <SettingsHiddenDetail
+                testID="plugin-detail-locale-sha256"
+                label={
+                  props.pack.sha256
+                    ? `${props.pack.sha256.slice(0, 12)}…`
+                    : "SHA-256"
+                }
+                value={props.pack.sha256 ?? ""}
+                icon="shield"
+              />
+            </View>
+          </If>
           <If when={Boolean(props.pack.installed && props.pack.filePath)}>
             <View class="flex-row items-center justify-between gap-4">
               <Text class="text-xs text-ink-tertiary">

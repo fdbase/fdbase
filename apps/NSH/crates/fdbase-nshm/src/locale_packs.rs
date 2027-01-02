@@ -13,14 +13,19 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+use url::{Host, Url};
 
 use edge_core::credentials::{atomic_write_private_file, ensure_private_dir};
-use edge_core::discovery::default_edge_data_dir;
+use edge_core::discovery::{build_loopback_http_client, default_edge_data_dir};
+use edge_core::tls::build_http_client;
 
 use crate::runtime::LiveEdgeContext;
 
@@ -32,6 +37,9 @@ pub const MAX_LOCALE_PACK_BYTES: usize = 2 * 1024 * 1024;
 
 const MAX_PLUGIN_ID_LEN: usize = 128;
 const MAX_LOCALE_SLUG_LEN: usize = 64;
+const MAX_LOCALE_DOWNLOAD_URL_LEN: usize = 2048;
+const MAX_LOCALE_DOWNLOAD_REDIRECTS: usize = 5;
+const LOCALE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const SEED_MARKER_FILENAME: &str = ".seeded";
 const SEED_MARKER_CONTENT: &[u8] = b"seeded-v1\n";
 
@@ -633,6 +641,232 @@ pub fn uninstall_locale_pack(
     })
 }
 
+fn lp_err(code: &'static str, msg: impl Into<String>) -> (&'static str, String) {
+    (code, msg.into())
+}
+
+fn validate_locale_pack_download_url(raw_url: &str) -> Result<(Url, bool), (&'static str, String)> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_LOCALE_DOWNLOAD_URL_LEN
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return Err(lp_err("INSECURE_URL", "INSECURE_URL: invalid URL"));
+    }
+    let parsed = Url::parse(trimmed)
+        .map_err(|e| lp_err("INSECURE_URL", format!("INSECURE_URL: invalid URL: {e}")))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(lp_err("INSECURE_URL", "INSECURE_URL: credentials in URL"));
+    }
+    match parsed.scheme() {
+        "https" if parsed.host().is_some() => Ok((parsed, false)),
+        "http" => {
+            let is_loopback = matches!(parsed.host(), Some(Host::Domain(d)) if d.eq_ignore_ascii_case("localhost"))
+                || matches!(parsed.host(), Some(Host::Ipv4(ip)) if ip == Ipv4Addr::LOCALHOST)
+                || matches!(parsed.host(), Some(Host::Ipv6(ip)) if ip == Ipv6Addr::LOCALHOST);
+            if is_loopback {
+                Ok((parsed, true))
+            } else {
+                Err(lp_err(
+                    "INSECURE_URL",
+                    format!("INSECURE_URL: non-loopback http:// URL '{trimmed}' is forbidden"),
+                ))
+            }
+        }
+        scheme => Err(lp_err(
+            "INSECURE_URL",
+            format!("INSECURE_URL: unsupported scheme '{scheme}'"),
+        )),
+    }
+}
+
+fn normalize_expected_sha256(
+    expected_sha256: Option<&str>,
+) -> Result<Option<String>, (&'static str, String)> {
+    let Some(trimmed) = expected_sha256.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(lp_err(
+            "SHA256_MISMATCH",
+            format!("SHA256_MISMATCH: expected 64-char hex digest, got '{trimmed}'"),
+        ));
+    }
+    Ok(Some(trimmed.to_ascii_lowercase()))
+}
+
+async fn read_bounded_locale_response(
+    mut resp: reqwest::Response,
+) -> Result<Vec<u8>, (&'static str, String)> {
+    if let Some(cl) = resp.content_length()
+        && cl > MAX_LOCALE_PACK_BYTES as u64
+    {
+        return Err(lp_err(
+            "PACK_TOO_LARGE",
+            format!("PACK_TOO_LARGE: exceeds {MAX_LOCALE_PACK_BYTES} bytes ({cl})"),
+        ));
+    }
+    let cap = resp
+        .content_length()
+        .and_then(|n| usize::try_from(n).ok())
+        .map_or(0, |n| n.min(MAX_LOCALE_PACK_BYTES).min(64 * 1024));
+    let mut bytes = Vec::with_capacity(cap);
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| lp_err("DOWNLOAD_FAILED", format!("stream error: {e}")))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > MAX_LOCALE_PACK_BYTES {
+            return Err(lp_err(
+                "PACK_TOO_LARGE",
+                format!("PACK_TOO_LARGE: exceeds {MAX_LOCALE_PACK_BYTES} bytes"),
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+fn select_download_client(
+    is_loopback_http: bool,
+) -> Result<reqwest::Client, (&'static str, String)> {
+    if is_loopback_http {
+        build_loopback_http_client(LOCALE_DOWNLOAD_TIMEOUT)
+            .map_err(|e| lp_err("DOWNLOAD_FAILED", format!("loopback client error: {e}")))
+    } else {
+        build_http_client(None, LOCALE_DOWNLOAD_TIMEOUT, true)
+            .map_err(|e| lp_err("DOWNLOAD_FAILED", format!("HTTPS client error: {e}")))
+    }
+}
+
+/// Downloads a `fdbase.locale.pack/v1` JSON file from an `https://` (or loopback `http://`) URL,
+/// enforces the 2 MiB ceiling and optional SHA-256 digest before touching disk, validates the
+/// schema/slug/messages, and atomically writes `0600` to `<app_data_dir>/plugins/locales/<locale>.json`.
+pub async fn install_locale_pack_from_url(
+    app_data_dir: &Path,
+    url: &str,
+    expected_sha256: Option<&str>,
+    client_override: Option<&reqwest::Client>,
+) -> Result<InstalledLocalePackFile, (&'static str, String)> {
+    let (mut current_url, mut is_loopback_http) = validate_locale_pack_download_url(url)?;
+    let initial_was_https = !is_loopback_http;
+    let expected_hex = normalize_expected_sha256(expected_sha256)?;
+
+    let mut response = None;
+    for hop in 0..=MAX_LOCALE_DOWNLOAD_REDIRECTS {
+        let owned_client;
+        let client = match client_override {
+            Some(c) => c,
+            None => {
+                owned_client = select_download_client(is_loopback_http)?;
+                &owned_client
+            }
+        };
+        let resp = client
+            .get(current_url.clone())
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .await
+            .map_err(|e| lp_err("DOWNLOAD_FAILED", format!("fetch '{current_url}': {e}")))?;
+
+        if resp.status().is_redirection() {
+            if hop == MAX_LOCALE_DOWNLOAD_REDIRECTS {
+                return Err(lp_err("DOWNLOAD_FAILED", "too many redirects"));
+            }
+            let loc = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| lp_err("DOWNLOAD_FAILED", "redirect missing Location"))?;
+            let resolved = current_url
+                .join(loc)
+                .map_err(|e| lp_err("INSECURE_URL", format!("INSECURE_URL: bad redirect: {e}")))?;
+            let (next_url, next_is_loopback) =
+                validate_locale_pack_download_url(resolved.as_str())?;
+            if initial_was_https && next_is_loopback {
+                return Err(lp_err(
+                    "INSECURE_URL",
+                    format!("INSECURE_URL: refusing HTTPS downgrade to '{next_url}'"),
+                ));
+            }
+            current_url = next_url;
+            is_loopback_http = next_is_loopback;
+            continue;
+        }
+        if !resp.status().is_success() {
+            return Err(lp_err("DOWNLOAD_FAILED", format!("HTTP {}", resp.status())));
+        }
+        response = Some(resp);
+        break;
+    }
+
+    let resp = response.ok_or_else(|| lp_err("DOWNLOAD_FAILED", "missing HTTP response"))?;
+    let bytes = read_bounded_locale_response(resp).await?;
+
+    let actual_sha256 = hex::encode(Sha256::digest(&bytes));
+    if let Some(expected) = expected_hex.as_deref()
+        && !actual_sha256.eq_ignore_ascii_case(expected)
+    {
+        return Err(lp_err(
+            "SHA256_MISMATCH",
+            format!("SHA256_MISMATCH: expected {expected}, got {actual_sha256}"),
+        ));
+    }
+
+    let raw_json = String::from_utf8(bytes)
+        .map_err(|e| lp_err("INVALID_LOCALE_PACK", format!("non-UTF-8 pack: {e}")))?;
+    let data_dir = app_data_dir.to_path_buf();
+    tokio::task::spawn_blocking(move || install_locale_pack_json(&data_dir, &raw_json))
+        .await
+        .map_err(|e| lp_err("INTERNAL_ERROR", e.to_string()))?
+}
+
+/// Lists installed locale packs using a live edge context.
+pub async fn list_for_ctx(
+    ctx: Arc<LiveEdgeContext>,
+) -> Result<LocalePacksListResponse, (String, String)> {
+    run_for_ctx(&ctx, list_installed_locale_packs).await
+}
+
+/// Installs a locale pack from raw JSON using a live edge context.
+pub async fn install_json_for_ctx(
+    ctx: Arc<LiveEdgeContext>,
+    raw_json: String,
+) -> Result<InstalledLocalePackFile, (String, String)> {
+    run_for_ctx(&ctx, move |dir| install_locale_pack_json(dir, &raw_json)).await
+}
+
+/// Installs a locale pack from a local file path using a live edge context.
+pub async fn install_file_for_ctx(
+    ctx: Arc<LiveEdgeContext>,
+    source_path: String,
+) -> Result<InstalledLocalePackFile, (String, String)> {
+    run_for_ctx(&ctx, move |dir| install_locale_pack_file(dir, &source_path)).await
+}
+
+/// Downloads and installs a remote locale pack URL using a live edge context.
+pub async fn install_url_for_ctx(
+    ctx: Arc<LiveEdgeContext>,
+    url: String,
+    expected_sha256: Option<String>,
+) -> Result<InstalledLocalePackFile, (String, String)> {
+    let data_dir = resolve_app_data_dir(&ctx);
+    install_locale_pack_from_url(&data_dir, &url, expected_sha256.as_deref(), None)
+        .await
+        .map_err(|(c, m)| (c.to_string(), m))
+}
+
+/// Uninstalls a locale pack using a live edge context.
+pub async fn uninstall_for_ctx(
+    ctx: Arc<LiveEdgeContext>,
+    locale_or_plugin_id: String,
+) -> Result<LocalePackUninstallResponse, (String, String)> {
+    run_for_ctx(&ctx, move |dir| {
+        uninstall_locale_pack(dir, &locale_or_plugin_id)
+    })
+    .await
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -854,5 +1088,193 @@ mod tests {
         symlink(&real_file, &dir_link).expect("dir symlink");
         let list = list_installed_locale_packs(dir.path()).expect("list");
         assert!(list.packs.iter().all(|p| p.locale != "fr"));
+    }
+
+    async fn spawn_locale_test_server(
+        ja_bytes: Vec<u8>,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        use axum::Router;
+        use axum::body::Body;
+        use axum::http::{StatusCode, header};
+        use axum::response::IntoResponse;
+        use axum::routing::get;
+
+        let ja_payload = Arc::new(ja_bytes);
+        let ja_for_route = ja_payload.clone();
+        let app = Router::new()
+            .route(
+                "/ja.json",
+                get(move || {
+                    let body = ja_for_route.clone();
+                    async move {
+                        (
+                            [(header::CONTENT_TYPE, "application/json")],
+                            (*body).clone(),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/redirect-ja",
+                get(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [(header::LOCATION, "/ja.json")],
+                        String::new(),
+                    )
+                }),
+            )
+            .route(
+                "/oversized.json",
+                get(|| async {
+                    let big = vec![b'x'; MAX_LOCALE_PACK_BYTES + 1024];
+                    ([(header::CONTENT_TYPE, "application/json")], big)
+                }),
+            )
+            .route(
+                "/oversized-stream.json",
+                get(|| async {
+                    let chunk = vec![b'a'; 512 * 1024];
+                    let stream = futures_util::stream::iter(
+                        (0..5).map(move |_| Ok::<Vec<u8>, std::io::Error>(chunk.clone())),
+                    );
+                    (
+                        [(header::CONTENT_TYPE, "application/json")],
+                        Body::from_stream(stream),
+                    )
+                        .into_response()
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind ephemeral 127.0.0.1:0");
+        let addr = listener.local_addr().expect("local_addr");
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (addr, handle)
+    }
+
+    fn read_repo_ja_json_bytes() -> Vec<u8> {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../plugins/locales/ja.json");
+        fs::read(&path).expect("read plugins/locales/ja.json from repo")
+    }
+
+    #[tokio::test]
+    async fn install_from_url_valid_sha256_writes_lists_and_uninstalls_ja_pack() {
+        let ja_bytes = read_repo_ja_json_bytes();
+        let ja_sha256 = hex::encode(Sha256::digest(&ja_bytes));
+        let (addr, server_handle) = spawn_locale_test_server(ja_bytes.clone()).await;
+
+        let dir = tempdir().expect("tempdir");
+        // Seed defaults first (`zh-CN`, `en`), then install `ja` over HTTP from loopback server.
+        let initial = list_installed_locale_packs(dir.path()).expect("initial seed");
+        assert_eq!(initial.packs.len(), 2);
+
+        let url = format!("http://{addr}/ja.json");
+        // Use uppercase SHA-256 to verify case-insensitive matching.
+        let installed = install_locale_pack_from_url(
+            dir.path(),
+            &url,
+            Some(&ja_sha256.to_ascii_uppercase()),
+            None,
+        )
+        .await
+        .expect("install ja from url");
+        assert_eq!(installed.locale, "ja");
+        assert_eq!(installed.plugin_id, "fdbase.locale.ja");
+        assert_eq!(installed.size_bytes, ja_bytes.len() as u64);
+
+        let locales_dir = locale_packs_dir(dir.path());
+        assert!(locales_dir.join("ja.json").is_file());
+        assert!(locales_dir.join(SEED_MARKER_FILENAME).is_file());
+
+        // Listed by locale_packs_list.
+        let listed = list_installed_locale_packs(dir.path()).expect("list after install");
+        let locales: Vec<&str> = listed.packs.iter().map(|p| p.locale.as_str()).collect();
+        assert_eq!(locales, vec!["zh-CN", "en", "ja"]);
+
+        // Redirect follow also works cleanly on loopback.
+        let redirect_url = format!("http://{addr}/redirect-ja");
+        let reinstalled =
+            install_locale_pack_from_url(dir.path(), &redirect_url, Some(&ja_sha256), None)
+                .await
+                .expect("install ja via redirect");
+        assert_eq!(reinstalled.locale, "ja");
+
+        // Uninstalled by locale_pack_uninstall.
+        let removed = uninstall_locale_pack(dir.path(), "ja").expect("uninstall ja");
+        assert_eq!(removed.removed_locale, "ja");
+        assert_eq!(removed.remaining_count, 2);
+        assert!(!locales_dir.join("ja.json").exists());
+
+        let after_rm = list_installed_locale_packs(dir.path()).expect("list after uninstall");
+        let locales_after: Vec<&str> = after_rm.packs.iter().map(|p| p.locale.as_str()).collect();
+        assert_eq!(locales_after, vec!["zh-CN", "en"]);
+
+        server_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn install_from_url_rejects_wrong_sha256_without_touching_disk() {
+        let ja_bytes = read_repo_ja_json_bytes();
+        let actual_sha = hex::encode(Sha256::digest(&ja_bytes));
+        let (addr, server_handle) = spawn_locale_test_server(ja_bytes).await;
+
+        let dir = tempdir().expect("tempdir");
+        let wrong_sha = "0".repeat(64);
+        let url = format!("http://{addr}/ja.json");
+        let err = install_locale_pack_from_url(dir.path(), &url, Some(&wrong_sha), None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, "SHA256_MISMATCH");
+        assert!(err.1.contains(&wrong_sha), "got: {}", err.1);
+        assert!(err.1.contains(&actual_sha), "got: {}", err.1);
+        assert!(!locale_packs_dir(dir.path()).join("ja.json").exists());
+        assert!(!locale_packs_dir(dir.path()).exists());
+
+        server_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn install_from_url_rejects_insecure_non_loopback_http_and_bad_schemes() {
+        let dir = tempdir().expect("tempdir");
+        for bad_url in [
+            "http://example.com/ja.json",
+            "http://192.168.1.50/ja.json",
+            "file:///etc/passwd",
+            "ftp://github.com/fdbase/fdbase/raw/main/plugins/locales/ja.json",
+            "https://user:pass@github.com/fdbase/fdbase/raw/main/plugins/locales/ja.json",
+        ] {
+            let err = install_locale_pack_from_url(dir.path(), bad_url, None, None)
+                .await
+                .unwrap_err();
+            assert_eq!(err.0, "INSECURE_URL", "url: {bad_url}, err: {:?}", err);
+        }
+        assert!(!locale_packs_dir(dir.path()).exists());
+    }
+
+    #[tokio::test]
+    async fn install_from_url_rejects_oversized_response_both_known_and_chunked() {
+        let ja_bytes = read_repo_ja_json_bytes();
+        let (addr, server_handle) = spawn_locale_test_server(ja_bytes).await;
+        let dir = tempdir().expect("tempdir");
+
+        let url_cl = format!("http://{addr}/oversized.json");
+        let err_cl = install_locale_pack_from_url(dir.path(), &url_cl, None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(err_cl.0, "PACK_TOO_LARGE", "err: {:?}", err_cl);
+
+        let url_stream = format!("http://{addr}/oversized-stream.json");
+        let err_stream = install_locale_pack_from_url(dir.path(), &url_stream, None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(err_stream.0, "PACK_TOO_LARGE", "err: {:?}", err_stream);
+        assert!(!locale_packs_dir(dir.path()).exists());
+
+        server_handle.abort();
     }
 }

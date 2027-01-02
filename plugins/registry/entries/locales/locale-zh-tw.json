@@ -11,7 +11,7 @@
   "locale": "zh-TW",
   "bcp47": "zh-TW",
   "license": "Apache-2.0",
-  "repository": "https://github.com/fdbase/plugins",
+  "repository": "https://github.com/fdbase/fdbase",
   "platforms": [
     "web",
     "desktop",
@@ -27,9 +27,9 @@
   },
   "artifacts": {
     "localeJson": {
-      "url": "https://github.com/fdbase/plugins/releases/download/locales-v1.0.0/zh-TW.json",
-      "sha256": "be04fde065bbb3c3e35a5f1b989801ae6e1eff6cc83f253b6b0a62ff8b3768b0",
-      "sizeBytes": 142200,
+      "url": "https://github.com/fdbase/fdbase/raw/main/plugins/locales/zh-TW.json",
+      "sha256": "6a00585dde570d9c70a6a700e4450c3b69885e9a07e4f980ca4f472b257ff35b",
+      "sizeBytes": 143324,
       "maxSizeBytes": 16777216
     }
   }

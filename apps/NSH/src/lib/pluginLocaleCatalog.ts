@@ -1,18 +1,22 @@
 /**
  * Declarative G0 Language Pack catalog adapter for the unified Plugin Store.
  *
- * Merges the 5 official language packs (`OFFICIAL_LOCALE_PACKS`) with any additional
- * third-party/community language packs discovered on disk (`installedLocalePacks()`)
- * so every pack can be installed, activated, or uninstalled uniformly with zero built-in privileges.
+ * Merges the lightweight 5-pack official registry catalog (`OFFICIAL_LOCALE_CATALOG`,
+ * zero bundled translations) with real hydrated disk packs (`installedLocalePacks()`)
+ * so every official and third-party/community pack can be downloaded over HTTPS with
+ * SHA-256 verification, activated live, or uninstalled uniformly with zero built-in privileges.
  */
 import {
+  CANONICAL_MESSAGE_KEY_COUNT,
   canUninstallLocalePack,
+  computeCatalogEntryCoverage,
   installedLocalePacks,
   installLocalePack,
   installLocalePackFromFile,
   type LocaleId,
   type LocalePackDescriptor,
-  OFFICIAL_LOCALE_PACKS,
+  OFFICIAL_LOCALE_CATALOG,
+  type OfficialLocaleCatalogEntry,
   setLocalePreference,
   t,
   uninstallLocalePack,
@@ -29,6 +33,8 @@ export interface StoreLocalePackMeta {
   bcp47: string;
   packPath: string;
   filePath?: string;
+  downloadUrl?: string;
+  sha256?: string;
   isOfficial: boolean;
   entriesCount: number;
   totalKeys: number;
@@ -46,8 +52,92 @@ export interface BuildLocalePackItemsInput {
   activeLocale: LocaleId;
 }
 
+interface StoreLocaleCandidate {
+  readonly id: LocaleId;
+  readonly pluginId: string;
+  readonly version: string;
+  readonly nativeName: string;
+  readonly englishName: string;
+  readonly scriptGlyph: string;
+  readonly specimen: string;
+  readonly bcp47: string;
+  readonly searchAliases?: readonly string[];
+  readonly packPath: string;
+  readonly filePath?: string;
+  readonly downloadUrl?: string;
+  readonly sha256?: string;
+  readonly isOfficial: boolean;
+  readonly entriesCount: number;
+  readonly totalKeys: number;
+  readonly coveragePercent: number;
+  readonly sizeBytes: number;
+}
+
+function candidateFromCatalogEntry(entry: OfficialLocaleCatalogEntry): StoreLocaleCandidate {
+  const coverage = computeCatalogEntryCoverage(entry);
+  return {
+    id: entry.id,
+    pluginId: entry.pluginId,
+    version: entry.version,
+    nativeName: entry.nativeName,
+    englishName: entry.englishName,
+    scriptGlyph: entry.scriptGlyph,
+    specimen: entry.specimen,
+    bcp47: entry.bcp47,
+    searchAliases: entry.searchAliases,
+    packPath: entry.packPath,
+    downloadUrl: entry.downloadUrl,
+    sha256: entry.sha256,
+    isOfficial: true,
+    entriesCount: coverage.translated,
+    totalKeys: coverage.total || CANONICAL_MESSAGE_KEY_COUNT,
+    coveragePercent: coverage.percent,
+    sizeBytes: entry.sizeBytes,
+  };
+}
+
+function candidateFromDiskPack(
+  pack: LocalePackDescriptor,
+  official?: OfficialLocaleCatalogEntry,
+): StoreLocaleCandidate {
+  return {
+    id: pack.id,
+    pluginId: pack.pluginId,
+    version: pack.version,
+    nativeName: pack.nativeName,
+    englishName: pack.englishName,
+    scriptGlyph: pack.scriptGlyph,
+    specimen: pack.specimen,
+    bcp47: pack.bcp47,
+    searchAliases: pack.searchAliases ?? official?.searchAliases,
+    packPath: pack.packPath,
+    filePath: pack.filePath,
+    downloadUrl: pack.downloadUrl ?? official?.downloadUrl,
+    sha256: pack.sha256 ?? official?.sha256,
+    isOfficial: pack.isOfficial,
+    entriesCount: pack.entriesCount,
+    totalKeys: pack.totalKeys,
+    coveragePercent: pack.coveragePercent,
+    sizeBytes: pack.sizeBytes,
+  };
+}
+
 function localePackSlug(locale: LocaleId): string {
   return `locale-${locale.toLowerCase().replace(/[^a-z0-9-]+/g, "-")}`;
+}
+
+function formatLocaleInstallErrorTitle(message: string, isZh: boolean): string {
+  if (message.includes("SHA256_MISMATCH")) {
+    return isZh ? "语言包校验失败" : "Language pack verification failed";
+  }
+  if (
+    message.includes("DOWNLOAD_FAILED") ||
+    message.includes("INSECURE_URL") ||
+    message.includes("PACK_TOO_LARGE")
+  ) {
+    return isZh ? "语言包下载失败" : "Failed to download language pack";
+  }
+  return isZh ? "语言包安装失败" : "Failed to install language pack";
 }
 
 export function buildLocalePackStoreItems(input: BuildLocalePackItemsInput): StorePluginItem[] {
@@ -65,27 +155,31 @@ export function buildLocalePackStoreItems(input: BuildLocalePackItemsInput): Sto
   );
   const canUninstallAny = installedSet.size > 1;
 
-  const officialIds = new Set<LocaleId>(OFFICIAL_LOCALE_PACKS.map((pack) => pack.id));
-  const mergedPacks: LocalePackDescriptor[] = OFFICIAL_LOCALE_PACKS.map((official) => {
+  const officialIds = new Set<LocaleId>(OFFICIAL_LOCALE_CATALOG.map((entry) => entry.id));
+  const mergedCandidates: StoreLocaleCandidate[] = OFFICIAL_LOCALE_CATALOG.map((official) => {
     if (installedSet.has(official.id)) {
-      return diskPackById.get(official.id) ?? official;
+      const hydrated = diskPackById.get(official.id);
+      if (hydrated) {
+        return candidateFromDiskPack(hydrated, official);
+      }
     }
-    return official;
+    return candidateFromCatalogEntry(official);
   });
 
   const communityPacks = diskPacks
     .filter((pack) => !officialIds.has(pack.id) && installedSet.has(pack.id))
-    .sort((a, b) => a.id.localeCompare(b.id));
-  mergedPacks.push(...communityPacks);
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((pack) => candidateFromDiskPack(pack));
+  mergedCandidates.push(...communityPacks);
 
-  return mergedPacks.map((pack) => {
+  return mergedCandidates.map((pack) => {
     const installed = installedSet.has(pack.id);
     const isActive = installed && input.activeLocale === pack.id;
     const canUninstall = installed && canUninstallAny;
     const isOfficial = pack.isOfficial;
     const filePath = installed ? pack.filePath : undefined;
     const slug = localePackSlug(pack.id);
-    const relatedSlugs = mergedPacks
+    const relatedSlugs = mergedCandidates
       .filter((other) => other.id !== pack.id)
       .slice(0, 3)
       .map((other) => other.pluginId);
@@ -109,8 +203,8 @@ export function buildLocalePackStoreItems(input: BuildLocalePackItemsInput): Sto
         : "Local / Community · G0 Declarative Pack";
     const summary = isOfficial
       ? isZh
-        ? `${pack.nativeName}（${pack.bcp47}）G0 纯声明式语言包，包含 ${pack.entriesCount} 条界面词条（完整度 ${pack.coveragePercent}%），支持一键安装、即时切换与自由卸载。`
-        : `${pack.nativeName} (${pack.bcp47}) G0 declarative language pack with ${pack.entriesCount} localized UI strings (${pack.coveragePercent}% coverage). Install, activate live, or uninstall freely.`
+        ? `${pack.nativeName}（${pack.bcp47}）G0 纯声明式语言包，包含 ${pack.entriesCount} 条界面词条（完整度 ${pack.coveragePercent}%），安装时经 HTTPS 下载并校验 SHA-256，支持即时切换与自由卸载。`
+        : `${pack.nativeName} (${pack.bcp47}) G0 declarative language pack with ${pack.entriesCount} localized UI strings (${pack.coveragePercent}% coverage). Downloaded over HTTPS with SHA-256 verification, live switching, and free uninstall.`
       : isZh
         ? `${pack.nativeName}（${pack.bcp47}）本地/社区 G0 声明式语言包，包含 ${pack.entriesCount} 条界面词条（完整度 ${pack.coveragePercent}%），支持即时切换与自由卸载。`
         : `${pack.nativeName} (${pack.bcp47}) local/community G0 declarative language pack with ${pack.entriesCount} localized UI strings (${pack.coveragePercent}% coverage). Activate live or uninstall freely.`;
@@ -134,9 +228,13 @@ export function buildLocalePackStoreItems(input: BuildLocalePackItemsInput): Sto
       status: installed ? "installed" : "available",
       enabled: installed,
       toggleable: false,
-      securityNote: isZh
-        ? "纯声明式 JSON 词典（fdbase.locale.pack/v1），零可执行代码、零外网出站。"
-        : "Pure declarative JSON catalog (fdbase.locale.pack/v1) — zero executable code, zero network egress.",
+      securityNote: isOfficial
+        ? isZh
+          ? "纯声明式 JSON 词典（fdbase.locale.pack/v1），零可执行代码；安装时经 HTTPS 下载并校验 SHA-256，运行期零外网出站。"
+          : "Pure declarative JSON catalog (fdbase.locale.pack/v1) — zero executable code; downloaded over HTTPS with SHA-256 verification on install and zero runtime network egress."
+        : isZh
+          ? "纯声明式 JSON 词典（fdbase.locale.pack/v1），零可执行代码、零外网出站。"
+          : "Pure declarative JSON catalog (fdbase.locale.pack/v1) — zero executable code, zero network egress.",
       relatedSlugs,
       localePack: {
         locale: pack.id,
@@ -148,6 +246,8 @@ export function buildLocalePackStoreItems(input: BuildLocalePackItemsInput): Sto
         bcp47: pack.bcp47,
         packPath: pack.packPath,
         filePath,
+        ...(pack.downloadUrl ? { downloadUrl: pack.downloadUrl } : {}),
+        ...(pack.sha256 ? { sha256: pack.sha256 } : {}),
         isOfficial,
         entriesCount: pack.entriesCount,
         totalKeys: pack.totalKeys,
@@ -207,9 +307,10 @@ export function createLocalePackActions(deps: LocalePackActionDeps) {
         severity: "success",
       });
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       deps.notify({
-        title: deps.isZh() ? "语言包安装失败" : "Failed to install language pack",
-        description: err instanceof Error ? err.message : String(err),
+        title: formatLocaleInstallErrorTitle(msg, deps.isZh()),
+        description: msg,
         severity: "danger",
       });
     } finally {
@@ -261,9 +362,10 @@ export function createLocalePackActions(deps: LocalePackActionDeps) {
       try {
         await installLocalePack(loc);
       } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
         deps.notify({
-          title: deps.isZh() ? "语言包安装失败" : "Failed to install language pack",
-          description: err instanceof Error ? err.message : String(err),
+          title: formatLocaleInstallErrorTitle(msg, deps.isZh()),
+          description: msg,
           severity: "danger",
         });
         return;

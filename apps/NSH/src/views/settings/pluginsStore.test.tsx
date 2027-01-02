@@ -7,13 +7,24 @@ import {
   installedLocalePacks,
   installLocalePack,
   installLocalePackFromJson,
+  isLocalePackInstalled,
+  OFFICIAL_LOCALE_CATALOG,
+  OFFICIAL_LOCALE_CATALOG_BY_ID,
+  type OfficialLocaleId,
   parseLocalePackJson,
   resetLocalePacksForTest,
   resolvedLocale,
   setLocalePreference,
   t,
 } from "../../lib/i18n";
-import { nativeBridge, setNativeBridgeForTest } from "../../lib/native";
+import { en } from "../../lib/i18n/locales/en";
+import { zhCN } from "../../lib/i18n/locales/zh-CN";
+import {
+  createHeadlessNativeBridgeMock,
+  nativeBridge,
+  setNativeBridgeForTest,
+} from "../../lib/native";
+import { clearHeadlessRemoteLocalePacks } from "../../lib/nativeLocalePackHelpers";
 import {
   CORE_PLUGIN_META,
   mergePluginStoreCatalog,
@@ -57,6 +68,62 @@ function jsonResp(body: unknown, status = 200): StubResponse {
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   };
+}
+
+function makeSyntheticStoreLocaleJson(locale: OfficialLocaleId): string {
+  const entry = OFFICIAL_LOCALE_CATALOG_BY_ID[locale];
+  const overrides: Record<OfficialLocaleId, Record<string, string>> = {
+    "zh-CN": zhCN,
+    en,
+    "zh-TW": {
+      ...en,
+      "settings.plugins.tab.locale": "語言包",
+      "settings.plugins.locale.lastLocaleGuard": "至少需保留一種介面語言",
+      "settings.plugins.toast.localeInstalled": "已安裝語言包「{name}」",
+      "settings.plugins.toast.localeApplied": "已切換至「{name}」",
+    },
+    ja: {
+      ...en,
+      "settings.plugins.tab.locale": "言語パック",
+      "settings.plugins.toast.localeInstalled": "言語パック「{name}」をインストールしました",
+      "settings.plugins.toast.localeApplied": "「{name}」に切り替えました",
+    },
+    ko: {
+      ...en,
+      "settings.plugins.tab.locale": "언어 팩",
+    },
+  };
+  return JSON.stringify({
+    schema_version: entry.schemaVersion,
+    id: entry.pluginId,
+    locale: entry.id,
+    version: entry.version,
+    nativeName: entry.nativeName,
+    englishName: entry.englishName,
+    scriptGlyph: entry.scriptGlyph,
+    specimen: entry.specimen,
+    bcp47: entry.bcp47,
+    matchPrefixes: [...entry.matchPrefixes],
+    searchAliases: [...(entry.searchAliases ?? [])],
+    messages: overrides[locale],
+  });
+}
+
+function makeLocaleDownloadStubs(
+  overrides: Record<string, StubResponse> = {},
+): Record<string, StubResponse> {
+  const stubs: Record<string, StubResponse> = {};
+  for (const entry of OFFICIAL_LOCALE_CATALOG) {
+    stubs[`GET ${entry.downloadUrl}`] = {
+      status: 200,
+      headers: {
+        "content-type": "application/json",
+        "x-fdbase-headless-sha256": entry.sha256,
+      },
+      body: makeSyntheticStoreLocaleJson(entry.id),
+    };
+  }
+  return { ...stubs, ...overrides };
 }
 
 function buildStoreNetwork(
@@ -360,7 +427,7 @@ describe("Plugin Marketplace icon coverage & catalog merge", () => {
     );
   });
 
-  test("executes async disk-backed createLocalePackActions for third-party file import, live switch, uninstalling zh-CN/en, and LAST_LOCALE_GUARD", async () => {
+  test("executes async HTTPS + disk-backed createLocalePackActions for official download, re-install of zh-CN, failure toasts without faking install, third-party file import, and LAST_LOCALE_GUARD", async () => {
     const frJson = JSON.stringify({
       schema_version: "fdbase.locale.pack/v1",
       id: "community.locale.fr",
@@ -374,13 +441,34 @@ describe("Plugin Marketplace icon coverage & catalog merge", () => {
       matchPrefixes: ["fr"],
       messages: { "settings.plugins.tab.locale": "Packs de langue" },
     });
+    const jaJson = makeSyntheticStoreLocaleJson("ja");
+    const zhJson = makeSyntheticStoreLocaleJson("zh-CN");
+    const urlCalls: Array<{ url: string; expectedSha256: string | null | undefined }> = [];
+    const baseMock = createHeadlessNativeBridgeMock();
 
+    clearHeadlessRemoteLocalePacks();
     setNativeBridgeForTest({
+      localePacksList: baseMock.localePacksList,
+      localePackInstallJson: baseMock.localePackInstallJson,
+      localePackUninstall: baseMock.localePackUninstall,
+      localePackInstallUrl: async (url, expectedSha256) => {
+        urlCalls.push({ url, expectedSha256 });
+        if (url === OFFICIAL_LOCALE_CATALOG_BY_ID.ja.downloadUrl) {
+          return baseMock.localePackInstallJson(jaJson);
+        }
+        if (url === OFFICIAL_LOCALE_CATALOG_BY_ID["zh-CN"].downloadUrl) {
+          return baseMock.localePackInstallJson(zhJson);
+        }
+        if (url === OFFICIAL_LOCALE_CATALOG_BY_ID.ko.downloadUrl) {
+          throw new Error("SHA256_MISMATCH: expected official digest, got tampered");
+        }
+        return baseMock.localePackInstallUrl(url, expectedSha256);
+      },
       localePackInstallFile: async (sourcePath) => {
         if (sourcePath !== "/tmp/community/fr.json") {
           throw new Error(`FILE_OPEN_FAILED: ${sourcePath}`);
         }
-        return nativeBridge.localePackInstallJson(frJson);
+        return baseMock.localePackInstallJson(frJson);
       },
     });
     resetLocalePacksForTest();
@@ -421,6 +509,15 @@ describe("Plugin Marketplace icon coverage & catalog merge", () => {
           activeLocale: resolvedLocale(),
         }).find((i) => i.id === pluginId)!;
 
+      // Download failure / SHA-256 mismatch surfaces danger toast & NEVER fakes install
+      await actions.install(buildItem("fdbase.locale.ko"));
+      expect(isLocalePackInstalled("ko")).toBe(false);
+      expect(toasts[toasts.length - 1]?.severity).toBe("danger");
+      expect(urlCalls[urlCalls.length - 1]).toEqual({
+        url: OFFICIAL_LOCALE_CATALOG_BY_ID.ko.downloadUrl,
+        expectedSha256: OFFICIAL_LOCALE_CATALOG_BY_ID.ko.sha256,
+      });
+
       // Activate fr live
       await actions.apply(buildItem("community.locale.fr"));
       expect(resolvedLocale()).toBe("fr");
@@ -436,8 +533,24 @@ describe("Plugin Marketplace icon coverage & catalog merge", () => {
       expect(installedLocaleIds()).toEqual(["fr"]);
       expect(toasts[toasts.length - 1]?.severity).toBe("warning");
 
-      // Install ja, then uninstall fr cleanly -> notifies community removal callback
+      // Re-installing uninstalled zh-CN via Store MUST go through HTTPS localePackInstallUrl
+      urlCalls.length = 0;
+      await actions.install(buildItem("fdbase.locale.zh-cn"));
+      expect(urlCalls).toEqual([
+        {
+          url: OFFICIAL_LOCALE_CATALOG_BY_ID["zh-CN"].downloadUrl,
+          expectedSha256: OFFICIAL_LOCALE_CATALOG_BY_ID["zh-CN"].sha256,
+        },
+      ]);
+      expect(isLocalePackInstalled("zh-CN")).toBe(true);
+      await actions.uninstall(buildItem("fdbase.locale.zh-cn"));
+
+      // Install ja via HTTPS URL, then uninstall fr cleanly -> notifies community removal callback
       await installLocalePack("ja");
+      expect(urlCalls[urlCalls.length - 1]).toEqual({
+        url: OFFICIAL_LOCALE_CATALOG_BY_ID.ja.downloadUrl,
+        expectedSha256: OFFICIAL_LOCALE_CATALOG_BY_ID.ja.sha256,
+      });
       await actions.uninstall(buildItem("community.locale.fr"));
       expect(installedLocaleIds()).toEqual(["ja"]);
       expect(resolvedLocale()).toBe("ja");
@@ -448,6 +561,7 @@ describe("Plugin Marketplace icon coverage & catalog merge", () => {
       expect(frAgain.id).toBe("fr");
       setLocalePreference("zh-CN", false);
     } finally {
+      clearHeadlessRemoteLocalePacks();
       setNativeBridgeForTest(null);
       resetLocalePacksForTest();
     }
@@ -859,12 +973,21 @@ describe("Plugin Marketplace App Store UI & Detail Page (headless)", () => {
     expect(app.texts().some((t) => t.endsWith("/ 7"))).toBe(true);
   });
 
-  test("supports equal Language Pack install, live switch, uninstall of zh-CN/en, active fallback, and last-locale guard", async () => {
+  test("supports equal HTTPS Language Pack install, failure toast without faking install, live switch, uninstall & re-install of zh-CN/en, active fallback, and last-locale guard", async () => {
     const app = await open("./PluginsStoreTestHarness.tsx", {
       width: 1280,
       height: 860,
       locale: "zh-Hans-CN",
-      network: buildStoreNetwork(),
+      network: buildStoreNetwork(
+        makeLocaleDownloadStubs({
+          // Simulate offline / HTTP 503 for Korean to prove UI never fakes install on failure
+          [`GET ${OFFICIAL_LOCALE_CATALOG_BY_ID.ko.downloadUrl}`]: {
+            status: 503,
+            headers: { "content-type": "text/plain" },
+            body: "service unavailable",
+          },
+        }),
+      ),
     });
 
     await app.waitFor("id:plugins-store-pane");
@@ -881,26 +1004,35 @@ describe("Plugin Marketplace App Store UI & Detail Page (headless)", () => {
     await app.waitFor("id:plugin-install-locale-locale-ja");
     await app.waitFor("id:plugin-install-locale-locale-ko");
 
-    // Install zh-TW & switch live
+    // Failing download (HTTP 503 on ko) shows clean error toast and keeps ko uninstalled
+    await app.press("id:plugin-install-locale-locale-ko");
+    await app.waitFor("text:语言包下载失败");
+    await app.waitFor("id:plugin-install-locale-locale-ko");
+    expect(app.shows("id:plugin-apply-locale-locale-ko")).toBe(false);
+
+    // Install zh-TW over HTTPS stub & switch live
     await app.press("id:plugin-install-locale-locale-zh-tw");
     await app.waitFor("id:plugin-apply-locale-locale-zh-tw");
     await app.press("id:plugin-apply-locale-locale-zh-tw");
     await app.waitFor("id:plugin-locale-active-locale-zh-tw");
     await app.waitFor("text:語言包");
 
-    // Open zh-TW detail view and verify specimen, glyph, BCP 47, coverage, and hidden disk filePath
+    // Open zh-TW detail view and verify specimen, glyph, BCP 47, coverage, source URL, SHA-256, and hidden disk filePath
     await app.press("id:plugin-card-open-locale-zh-tw");
     await app.waitFor("id:plugin-detail-locale-section");
     await app.waitFor("id:plugin-detail-locale-glyph");
     await app.waitFor("id:plugin-detail-locale-bcp47");
     await app.waitFor("id:plugin-detail-locale-coverage");
+    await app.waitFor("id:plugin-detail-locale-source-url");
+    await app.waitFor("id:plugin-detail-locale-sha256");
     await app.waitFor("id:plugin-detail-locale-filepath");
     expect(app.texts()).toContain("繁");
     expect(app.texts()).toContain("zh-TW");
     expect(app.texts()).toContain("你好，世界");
     expect(app.texts().some((txt) => txt.includes("100%"))).toBe(true);
-    // Raw disk path is concealed by SettingsHiddenDetail until revealed on demand
+    // Raw disk path & HTTPS source URL are concealed by SettingsHiddenDetail until revealed on demand
     expect(app.texts().join(" ")).not.toContain("/tmp/fdbase-headless/plugins/locales/zh-TW.json");
+    expect(app.texts().join(" ")).not.toContain(OFFICIAL_LOCALE_CATALOG_BY_ID["zh-TW"].downloadUrl);
     await app.press("id:plugin-detail-locale-filepath-reveal");
     await app.waitFor("id:plugin-detail-locale-filepath-value");
     expect(app.texts().join(" ")).toContain("/tmp/fdbase-headless/plugins/locales/zh-TW.json");
@@ -924,6 +1056,12 @@ describe("Plugin Marketplace App Store UI & Detail Page (headless)", () => {
     expect(app.accessibility("id:plugin-detail-uninstall-locale-btn")?.disabled).toBe(true);
     await app.press("id:plugin-detail-back");
     await app.waitFor("id:plugins-section-locales");
+
+    // Re-install zh-CN via HTTPS download after uninstalling it, then uninstall again cleanly
+    await app.press("id:plugin-install-locale-locale-zh-cn");
+    await app.waitFor("id:plugin-apply-locale-locale-zh-cn");
+    await app.press("id:plugin-uninstall-locale-locale-zh-cn");
+    await app.waitFor("id:plugin-install-locale-locale-zh-cn");
 
     // Install ja, activate ja, then uninstall active ja -> smoothly falls back to zh-TW
     await app.press("id:plugin-install-locale-locale-ja");

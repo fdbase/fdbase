@@ -51,6 +51,26 @@ export interface LocalePackJson {
   readonly messages: Readonly<Record<string, string>>;
 }
 
+/**
+ * Lightweight official registry metadata for a G0 declarative language pack.
+ * Contains ZERO translation message dictionaries — actual JSON packs are downloaded
+ * on demand over HTTPS with SHA-256 verification via `nativeBridge.localePackInstallUrl`.
+ */
+export interface OfficialLocaleCatalogEntry extends LocaleMeta {
+  readonly id: OfficialLocaleId;
+  readonly schemaVersion: "fdbase.locale.pack/v1";
+  /** Canonical repository relative path (e.g. "plugins/locales/ja.json"). */
+  readonly packPath: string;
+  /** Verified HTTPS artifact URL matching `plugins/registry/entries/locales/*.json`. */
+  readonly downloadUrl: string;
+  /** Expected lowercase 64-hex SHA-256 digest of the official JSON artifact. */
+  readonly sha256: string;
+  /** Exact UTF-8 byte size of the official JSON artifact. */
+  readonly sizeBytes: number;
+  /** Total translated UI message entries contained in the official pack. */
+  readonly entriesCount: number;
+}
+
 /** Normalized descriptor for a declarative G0 language-pack plugin exposed to i18n & Plugin Store. */
 export interface LocalePackDescriptor extends LocaleMeta {
   readonly schemaVersion: "fdbase.locale.pack/v1";
@@ -58,6 +78,10 @@ export interface LocalePackDescriptor extends LocaleMeta {
   readonly packPath: string;
   /** Real on-disk absolute file path under `<data_dir>/plugins/locales/` when hydrated/installed via native disk. */
   readonly filePath?: string;
+  /** Official verified HTTPS artifact URL when this descriptor corresponds to an official pack. */
+  readonly downloadUrl?: string;
+  /** Expected lowercase 64-hex SHA-256 digest when this descriptor corresponds to an official pack. */
+  readonly sha256?: string;
   /** `true` for the 5 official FDBase language packs; `false` for local/community packs. */
   readonly isOfficial: boolean;
   /** Number of non-empty translated strings matching canonical keys. */

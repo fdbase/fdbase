@@ -11,7 +11,7 @@
   "locale": "ko",
   "bcp47": "ko-KR",
   "license": "Apache-2.0",
-  "repository": "https://github.com/fdbase/plugins",
+  "repository": "https://github.com/fdbase/fdbase",
   "platforms": [
     "web",
     "desktop",
@@ -27,9 +27,9 @@
   },
   "artifacts": {
     "localeJson": {
-      "url": "https://github.com/fdbase/plugins/releases/download/locales-v1.0.0/ko.json",
-      "sha256": "925598fb91f2b77439447b8d0fc28e072c861f25c38ea1c357147258f9db11ff",
-      "sizeBytes": 152946,
+      "url": "https://github.com/fdbase/fdbase/raw/main/plugins/locales/ko.json",
+      "sha256": "a3484c5b353d64f7687436d55cee0bba46ac733729fd29a6fa7fb4e6f8c96857",
+      "sizeBytes": 154175,
       "maxSizeBytes": 16777216
     }
   }

@@ -2,12 +2,16 @@
  * Reactive, open, disk-backed multi-locale i18n engine for FDBase NSH Desktop.
  *
  * Architecture:
- * - Truly open `LocaleId = string`: any official (`OFFICIAL_LOCALE_PACKS`) OR third-party/community
+ * - Truly open `LocaleId = string`: any official (`OFFICIAL_LOCALE_CATALOG`) OR third-party/community
  *   `fdbase.locale.pack/v1` JSON file installed under `<data_dir>/plugins/locales/` works dynamically
  *   with zero hardcoded language lists and zero built-in privileges.
+ * - ZERO bundled `plugins/locales/*.json` imports: installing ANY official pack (including
+ *   re-installing uninstalled `zh-CN` or `en`) performs a real HTTPS download + SHA-256 verification
+ *   via `nativeBridge.localePackInstallUrl(entry.downloadUrl, entry.sha256)`.
  * - Disk-backed lifecycle via `nativeBridge`: `hydrateLocalePacksFromDisk()`,
- *   `reloadLocalePacksFromDisk()`, `installLocalePack()`, `installLocalePackFromJson()`,
- *   `installLocalePackFromFile()`, and `uninstallLocalePack()` read/write/delete real `.json` files.
+ *   `reloadLocalePacksFromDisk()`, `installLocalePack()`, `installLocalePackFromUrl()`,
+ *   `installLocalePackFromJson()`, `installLocalePackFromFile()`, and `uninstallLocalePack()`
+ *   read/write/delete real `.json` files.
  * - Safe pre-hydration default (`zh-CN` + `en`) ensures first-frame rendering and headless tests
  *   without native disk work cleanly; async native hydration replaces it with real disk truth.
  * - Silent multi-level fallback (`active installed pack -> internal en -> internal zh-CN -> raw key`)
@@ -19,19 +23,17 @@ import { en } from "./locales/en";
 import { type MessageCatalog, type MessageKey, zhCN } from "./locales/zh-CN";
 import {
   ALL_LOCALE_IDS,
-  ALL_LOCALE_PACKS,
   CANONICAL_MESSAGE_KEY_COUNT,
+  computeCatalogEntryCoverage,
   computeLocalePackCoverage,
   DEFAULT_INSTALLED_LOCALE_PACKS,
   DEFAULT_INSTALLED_LOCALES,
-  getOfficialLocalePack,
-  getOfficialLocalePackRawJson,
+  getOfficialLocaleCatalogEntry,
   isOfficialLocalePack,
-  LOCALE_PACK_BY_ID,
   LOCALE_PACK_SCHEMA_VERSION,
+  OFFICIAL_LOCALE_CATALOG,
+  OFFICIAL_LOCALE_CATALOG_BY_ID,
   OFFICIAL_LOCALE_IDS,
-  OFFICIAL_LOCALE_PACK_BY_ID,
-  OFFICIAL_LOCALE_PACKS,
   parseLocalePackJson,
   sortLocalePacks,
 } from "./packs";
@@ -43,6 +45,7 @@ import type {
   LocalePackJson,
   LocalePreference,
   MessageParams,
+  OfficialLocaleCatalogEntry,
   OfficialLocaleId,
 } from "./types";
 
@@ -56,32 +59,31 @@ export type {
   MessageCatalog,
   MessageKey,
   MessageParams,
+  OfficialLocaleCatalogEntry,
   OfficialLocaleId,
 };
 
 export {
   ALL_LOCALE_IDS,
-  ALL_LOCALE_PACKS,
   CANONICAL_MESSAGE_KEY_COUNT,
+  computeCatalogEntryCoverage,
   computeLocalePackCoverage,
   DEFAULT_INSTALLED_LOCALE_PACKS,
   DEFAULT_INSTALLED_LOCALES,
-  getOfficialLocalePack,
-  getOfficialLocalePackRawJson,
+  getOfficialLocaleCatalogEntry,
   isOfficialLocalePack,
-  LOCALE_PACK_BY_ID,
   LOCALE_PACK_SCHEMA_VERSION,
+  OFFICIAL_LOCALE_CATALOG,
+  OFFICIAL_LOCALE_CATALOG_BY_ID,
   OFFICIAL_LOCALE_IDS,
-  OFFICIAL_LOCALE_PACK_BY_ID,
-  OFFICIAL_LOCALE_PACKS,
   parseLocalePackJson,
   sortLocalePacks,
 };
 
 export const PREF_LOCALE = "fdbase.pref.locale";
 
-/** Catalog of the 5 official G0 language packs (equal peers to community disk packs). */
-export const SUPPORTED_LOCALES: readonly LocaleMeta[] = OFFICIAL_LOCALE_PACKS;
+/** Catalog metadata for the 5 official G0 language packs (equal peers to community disk packs). */
+export const SUPPORTED_LOCALES: readonly LocaleMeta[] = OFFICIAL_LOCALE_CATALOG;
 
 const FALLBACK_LOCALE: OfficialLocaleId = "en";
 
@@ -116,29 +118,29 @@ export function getInstalledLocalePack(id: LocaleId): LocalePackDescriptor | und
   return _installedLocalePacks().find((pack) => pack.id === id);
 }
 
-/** Look up a language pack descriptor across installed disk packs first, then official catalog. */
+/** Look up an installed language pack descriptor by locale ID. */
 export function getLocalePack(id: LocaleId): LocalePackDescriptor | undefined {
-  return getInstalledLocalePack(id) ?? getOfficialLocalePack(id);
+  return getInstalledLocalePack(id);
 }
 
-/** Look up a language pack by `pluginId` or locale `id` across installed packs then official catalog. */
+/** Look up an installed language pack by `pluginId` or locale `id`. */
 export function getLocalePackByPluginId(pluginId: string): LocalePackDescriptor | undefined {
   const norm = pluginId.trim().toLowerCase();
   if (!norm) return undefined;
-  const installedHit = _installedLocalePacks().find(
-    (pack) => pack.pluginId.toLowerCase() === norm || pack.id.toLowerCase() === norm,
-  );
-  if (installedHit) return installedHit;
-  return OFFICIAL_LOCALE_PACKS.find(
+  return _installedLocalePacks().find(
     (pack) => pack.pluginId.toLowerCase() === norm || pack.id.toLowerCase() === norm,
   );
 }
 
-/** Compute translation coverage for any official or third-party language pack. */
+/** Compute translation coverage for any installed pack or official registry catalog entry. */
 export function getLocalePackCoverage(id: LocaleId): LocalePackCoverage {
-  const pack = getLocalePack(id);
-  if (pack) {
-    return computeLocalePackCoverage(pack);
+  const installed = getInstalledLocalePack(id);
+  if (installed) {
+    return computeLocalePackCoverage(installed);
+  }
+  const official = getOfficialLocaleCatalogEntry(id);
+  if (official) {
+    return computeCatalogEntryCoverage(official);
   }
   return {
     locale: id,
@@ -178,11 +180,11 @@ export function canUninstallLocalePack(id: LocaleId): boolean {
   );
 }
 
-function getAllKnownLocalePacks(): readonly LocalePackDescriptor[] {
+function getAllKnownLocaleMetas(): readonly LocaleMeta[] {
   const installed = _installedLocalePacks();
   const seen = new Set<string>(installed.map((pack) => pack.id));
-  const merged: LocalePackDescriptor[] = [...installed];
-  for (const official of OFFICIAL_LOCALE_PACKS) {
+  const merged: LocaleMeta[] = [...installed];
+  for (const official of OFFICIAL_LOCALE_CATALOG) {
     if (!seen.has(official.id)) {
       seen.add(official.id);
       merged.push(official);
@@ -193,20 +195,20 @@ function getAllKnownLocalePacks(): readonly LocalePackDescriptor[] {
 
 /**
  * Resolve any BCP 47 tag (e.g. "zh-Hant-TW", "en_US", "ja-JP", "fr-CA") to a `LocaleId`.
- * Searches installed packs (including third-party packs) and official catalog.
+ * Searches installed packs (including third-party packs) and official registry metadata.
  * Pass `allowedIds` to constrain matching strictly to installed language packs.
  */
 export function resolveLocaleFromTag(
   tag: string | null | undefined,
   allowedIds?: readonly LocaleId[],
 ): LocaleId {
-  const pool = getAllKnownLocalePacks();
+  const pool = getAllKnownLocaleMetas();
   const candidates =
     allowedIds && allowedIds.length > 0
-      ? pool.filter((pack) => allowedIds.includes(pack.id))
+      ? pool.filter((meta) => allowedIds.includes(meta.id))
       : pool;
   const fallback =
-    candidates.find((pack) => pack.id === FALLBACK_LOCALE)?.id ??
+    candidates.find((meta) => meta.id === FALLBACK_LOCALE)?.id ??
     candidates[0]?.id ??
     FALLBACK_LOCALE;
   const normalized = (tag ?? "").trim().replace(/_/g, "-").toLowerCase();
@@ -250,7 +252,11 @@ export const systemResolvedLocale = computed<LocaleId>(() => {
 
 export const systemResolvedLocaleMeta = computed<LocalePackDescriptor>(() => {
   const id = systemResolvedLocale();
-  return getInstalledLocalePack(id) ?? _installedLocalePacks()[0] ?? OFFICIAL_LOCALE_PACKS[0];
+  return (
+    getInstalledLocalePack(id) ??
+    _installedLocalePacks()[0] ??
+    DEFAULT_INSTALLED_LOCALE_PACKS[0]
+  );
 });
 
 export const resolvedLocale = computed<LocaleId>(() => {
@@ -264,7 +270,11 @@ export const resolvedLocale = computed<LocaleId>(() => {
 
 export const resolvedLocaleMeta = computed<LocalePackDescriptor>(() => {
   const id = resolvedLocale();
-  return getInstalledLocalePack(id) ?? _installedLocalePacks()[0] ?? OFFICIAL_LOCALE_PACKS[0];
+  return (
+    getInstalledLocalePack(id) ??
+    _installedLocalePacks()[0] ??
+    DEFAULT_INSTALLED_LOCALE_PACKS[0]
+  );
 });
 
 export const resolvedBcp47 = computed<string>(() => resolvedLocaleMeta().bcp47);
@@ -358,6 +368,30 @@ export async function reloadLocalePacksFromDisk(): Promise<readonly LocalePackDe
 }
 
 /**
+ * Download, SHA-256 verify, validate, and install any official or third-party `fdbase.locale.pack/v1`
+ * JSON pack from an HTTPS URL (or loopback `http://` in local dev/tests) to `<data_dir>/plugins/locales/`
+ * via `nativeBridge.localePackInstallUrl`, then register it live in `installedLocalePacks`.
+ */
+export async function installLocalePackFromUrl(
+  url: string,
+  expectedSha256?: string | null,
+): Promise<LocalePackDescriptor> {
+  const trimmedUrl = url.trim();
+  if (!trimmedUrl) {
+    throw new Error("INVALID_LOCALE_PACK_URL: download URL cannot be empty");
+  }
+  await ensureHydratedFromDisk();
+  const normalizedSha = expectedSha256?.trim() || null;
+  const installed = await nativeBridge.localePackInstallUrl(trimmedUrl, normalizedSha);
+  const descriptor = parseLocalePackJson(installed.rawJson, {
+    filePath: installed.filePath,
+    sizeBytes: installed.sizeBytes,
+  });
+  upsertInstalledLocalePack(descriptor);
+  return descriptor;
+}
+
+/**
  * Validate and install any `fdbase.locale.pack/v1` JSON string to `<data_dir>/plugins/locales/`
  * via `nativeBridge.localePackInstallJson`, then register it live in `installedLocalePacks`.
  */
@@ -396,7 +430,9 @@ export async function installLocalePackFromFile(filePath: string): Promise<Local
  * Install a language pack to disk.
  * Accepts either:
  * - An official locale ID or plugin ID (`"zh-CN"`, `"en"`, `"zh-TW"`, `"ja"`, `"ko"`, `"fdbase.locale.ja"`),
- *   serializing its official JSON pack and writing it to `<data_dir>/plugins/locales/<locale>.json`; or
+ *   downloading it over HTTPS from the official repository and verifying its SHA-256 via
+ *   `nativeBridge.localePackInstallUrl(entry.downloadUrl, entry.sha256)` — 100% equal for all 5
+ *   official packs (including re-installing uninstalled `zh-CN` or `en`), zero offline backdoor; or
  * - A raw `fdbase.locale.pack/v1` JSON string for any third-party/community language pack.
  */
 export async function installLocalePack(idOrRawJson: string): Promise<LocalePackDescriptor> {
@@ -408,28 +444,11 @@ export async function installLocalePack(idOrRawJson: string): Promise<LocalePack
     return installLocalePackFromJson(trimmed);
   }
 
-  let officialId: OfficialLocaleId | undefined;
-  if (isOfficialLocalePack(trimmed)) {
-    officialId = trimmed;
-  } else {
-    const match = OFFICIAL_LOCALE_PACKS.find(
-      (pack) =>
-        pack.pluginId.toLowerCase() === trimmed.toLowerCase() ||
-        pack.id.toLowerCase() === trimmed.toLowerCase(),
-    );
-    if (match && isOfficialLocalePack(match.id)) {
-      officialId = match.id;
-    }
-  }
-  if (!officialId) {
+  const entry = getOfficialLocaleCatalogEntry(trimmed);
+  if (!entry) {
     throw new Error(`UNKNOWN_LOCALE_PACK: '${trimmed}' is not an official locale ID or JSON pack`);
   }
-
-  const rawJson = getOfficialLocalePackRawJson(officialId);
-  if (!rawJson) {
-    throw new Error(`UNKNOWN_LOCALE_PACK: missing official pack payload for '${officialId}'`);
-  }
-  return installLocalePackFromJson(rawJson);
+  return installLocalePackFromUrl(entry.downloadUrl, entry.sha256);
 }
 
 /**

@@ -11,7 +11,7 @@
   "locale": "en",
   "bcp47": "en-US",
   "license": "Apache-2.0",
-  "repository": "https://github.com/fdbase/plugins",
+  "repository": "https://github.com/fdbase/fdbase",
   "platforms": [
     "web",
     "desktop",
@@ -27,9 +27,9 @@
   },
   "artifacts": {
     "localeJson": {
-      "url": "https://github.com/fdbase/plugins/releases/download/locales-v1.0.0/en.json",
-      "sha256": "895471bf0d0e75eb56efb4292a4061c6a0f57ee23f733a18efd846a34f0d07a9",
-      "sizeBytes": 138109,
+      "url": "https://github.com/fdbase/fdbase/raw/main/plugins/locales/en.json",
+      "sha256": "25d7903f6c53721dadd97dfe9aacc07aacee73b3ec97b359ff6036809addcea2",
+      "sizeBytes": 139200,
       "maxSizeBytes": 16777216
     }
   }

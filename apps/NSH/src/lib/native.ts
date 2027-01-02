@@ -180,6 +180,10 @@ export interface NativeBridge {
   localePacksList(): Promise<LocalePacksListResponse>;
   localePackInstallJson(rawJson: string): Promise<InstalledLocalePackFile>;
   localePackInstallFile(sourcePath: string): Promise<InstalledLocalePackFile>;
+  localePackInstallUrl(
+    url: string,
+    expectedSha256?: string | null,
+  ): Promise<InstalledLocalePackFile>;
   localePackUninstall(localeOrPluginId: string): Promise<LocalePackUninstallResponse>;
   desktopSnapshot(serverId?: string): Promise<DesktopSnapshot>;
   diagnosticsPreferences(): Promise<DiagnosticsPreferences>;
@@ -647,6 +651,8 @@ const defaultBridge: NativeBridge = {
     invokeRaw<InstalledLocalePackFile>("localePackInstallJson", [rawJson]),
   localePackInstallFile: (sourcePath) =>
     invokeRaw<InstalledLocalePackFile>("localePackInstallFile", [sourcePath]),
+  localePackInstallUrl: (url, expectedSha256) =>
+    invokeRaw<InstalledLocalePackFile>("localePackInstallUrl", [url, expectedSha256 ?? null]),
   localePackUninstall: (localeOrPluginId) =>
     invokeRaw<LocalePackUninstallResponse>("localePackUninstall", [localeOrPluginId]),
   desktopSnapshot: (serverId) =>

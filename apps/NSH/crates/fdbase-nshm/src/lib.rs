@@ -343,21 +343,14 @@ impl Edge {
 
     /// Lists all valid installed language pack `.json` plugins in `<data_dir>/plugins/locales/`.
     pub async fn locale_packs_list() -> Result<String, JsError> {
-        let res = with_ctx(capture_nsh_dirs(), |ctx| async move {
-            crate::locale_packs::run_for_ctx(&ctx, crate::locale_packs::list_installed_locale_packs)
-                .await
-        })
-        .await?;
+        let res = with_ctx(capture_nsh_dirs(), crate::locale_packs::list_for_ctx).await?;
         to_json_string(&res)
     }
 
     /// Validates a `fdbase.locale.pack/v1` JSON payload and atomically installs it on disk.
     pub async fn locale_pack_install_json(raw_json: String) -> Result<String, JsError> {
-        let res = with_ctx(capture_nsh_dirs(), move |ctx| async move {
-            crate::locale_packs::run_for_ctx(&ctx, move |dir| {
-                crate::locale_packs::install_locale_pack_json(dir, &raw_json)
-            })
-            .await
+        let res = with_ctx(capture_nsh_dirs(), move |ctx| {
+            crate::locale_packs::install_json_for_ctx(ctx, raw_json)
         })
         .await?;
         to_json_string(&res)
@@ -365,11 +358,21 @@ impl Edge {
 
     /// Reads an arbitrary user-picked `.json` file (`O_NOFOLLOW`, <= 2 MiB) and installs it on disk.
     pub async fn locale_pack_install_file(source_path: String) -> Result<String, JsError> {
-        let res = with_ctx(capture_nsh_dirs(), move |ctx| async move {
-            crate::locale_packs::run_for_ctx(&ctx, move |dir| {
-                crate::locale_packs::install_locale_pack_file(dir, &source_path)
-            })
-            .await
+        let res = with_ctx(capture_nsh_dirs(), move |ctx| {
+            crate::locale_packs::install_file_for_ctx(ctx, source_path)
+        })
+        .await?;
+        to_json_string(&res)
+    }
+
+    /// Downloads a `fdbase.locale.pack/v1` JSON pack over HTTPS (or loopback HTTP), verifies its
+    /// optional SHA-256 digest and 2 MiB ceiling, and atomically installs it on disk.
+    pub async fn locale_pack_install_url(
+        url: String,
+        expected_sha256: Option<String>,
+    ) -> Result<String, JsError> {
+        let res = with_ctx(capture_nsh_dirs(), move |ctx| {
+            crate::locale_packs::install_url_for_ctx(ctx, url, expected_sha256)
         })
         .await?;
         to_json_string(&res)
@@ -377,11 +380,8 @@ impl Edge {
 
     /// Uninstalls a language pack plugin by locale or plugin ID, enforcing `LAST_LOCALE_GUARD`.
     pub async fn locale_pack_uninstall(locale_or_plugin_id: String) -> Result<String, JsError> {
-        let res = with_ctx(capture_nsh_dirs(), move |ctx| async move {
-            crate::locale_packs::run_for_ctx(&ctx, move |dir| {
-                crate::locale_packs::uninstall_locale_pack(dir, &locale_or_plugin_id)
-            })
-            .await
+        let res = with_ctx(capture_nsh_dirs(), move |ctx| {
+            crate::locale_packs::uninstall_for_ctx(ctx, locale_or_plugin_id)
         })
         .await?;
         to_json_string(&res)
