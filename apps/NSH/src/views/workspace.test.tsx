@@ -778,7 +778,7 @@ describe("Knowledge & Data Workbench views (headless UI against real API contrac
     expect(app.texts()).toContain("任务表");
     expect(app.texts()).toContain("桌面端架构对齐");
 
-    await app.press("id:home-create-page-btn");
+    await app.press("id:widget-quick-add-w-recent-docs");
     await app.waitFor("id:home-create-page-dialog");
   });
 

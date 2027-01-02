@@ -5,7 +5,7 @@
 import { type JSX, mount, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { configureApiClient } from "../../lib/api";
-import { activeRoute, activeRouteParams, commandPaletteOpen } from "../../lib/store";
+import { activeRoute, activeRouteParams } from "../../lib/store";
 import type { CanvasWidgetItem, ResolvedWidgetData, WidgetPrimitiveSpec } from "../../lib/types";
 import { ToneToastHost } from "../../ui";
 import { HomeView } from "../HomeView";
@@ -328,14 +328,9 @@ function HomeTestHarness(): JSX.Element {
             <Text class="text-base text-foreground">ClearSWR</Text>
           </Button>
         </View>
-        <View class="flex-row items-center gap-2">
-          <Text class="text-xs text-ink-tertiary" testID="harness-route-indicator">
-            {`route:${activeRoute()}|prompt:${activeRouteParams().initialPrompt ?? ""}`}
-          </Text>
-          <Text class="text-xs text-ink-tertiary" testID="harness-palette-indicator">
-            {`palette:${commandPaletteOpen() ? "open" : "closed"}`}
-          </Text>
-        </View>
+        <Text class="text-xs text-ink-tertiary" testID="harness-route-indicator">
+          {`route:${activeRoute()}|prompt:${activeRouteParams().initialPrompt ?? ""}`}
+        </Text>
       </View>
 
       <If when={mode() === "home"}>

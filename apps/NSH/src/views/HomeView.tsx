@@ -4,7 +4,7 @@
  *
  * Thin, declarative shell composing:
  * - `useHomeCanvasController` (SWR cache, undo stack, persistence, multi-canvas lifecycle)
- * - `HomeHeaderBar` (space title, greeting, Cmd+K search launcher, edit controls, multi-page tabs)
+ * - `HomeHeaderBar` (space title, greeting, understated edit trigger, edit controls, multi-page tabs)
  * - `BentoGrid` (responsive 4/2/1 grid with drag reflow, single-card refresh, config popover)
  * - `WidgetGallerySheet` (search, added-count badges, table configurator, scene templates)
  */
@@ -203,7 +203,6 @@ export function HomeView(): JSX.Element {
           canUndo={ctrl.canUndo()}
           canvases={ctrl.canvases()}
           activeCanvasId={ctrl.activeCanvasId()}
-          onCreatePage={ctrl.openCreatePageDialog}
           onToggleEdit={(editing) => ctrl.editMode.set(editing)}
           onCompactLayout={ctrl.handleCompactLayout}
           onUndo={() => void ctrl.handleUndo()}

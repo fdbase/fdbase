@@ -1,19 +1,15 @@
 /**
- * HomeHeaderBar — Space title, soft date/greeting subtitle, edit/action controls,
- * and multi-canvas page tabs with lightweight management popover (Tone UI 90/9/1).
+ * HomeHeaderBar — Space title, soft date/greeting subtitle, single understated edit trigger,
+ * edit-mode toolbar, and multi-canvas page tabs with lightweight management popover (Tone UI 90/9/1).
  *
- * Strictly preserves all legacy testIDs:
- * `home-space-title`, `home-greeting`, `home-create-page-btn`, `home-edit-layout-btn`,
- * `home-reset-default-btn`, `home-done-edit-btn`, `home-add-widget-btn`, `home-canvas-tabs`.
+ * Resting state exposes only a single quiet icon button (`home-edit-layout-btn`);
+ * edit mode reveals compact/undo/reset/add-widget/done controls.
  */
 import { type JSX, signal, Text, View } from "nsh";
 import { Button, Input, Popover } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
-import { getWorkbenchShortcutLabel } from "../../lib/shortcuts";
-import { commandPaletteOpen } from "../../lib/store";
 import type { CanvasRecord } from "../../lib/types";
-import { openCompanionChatInSidePane } from "../../shell/sidepane";
-import { G2, MOTION, ToneButton, ToneIcon, ToneSegmented } from "../../ui";
+import { G2, MOTION, ToneButton, ToneIcon, ToneSegmented, ToneTooltip } from "../../ui";
 
 export interface HomeHeaderBarProps {
   spaceName: string;
@@ -22,7 +18,6 @@ export interface HomeHeaderBarProps {
   canUndo: boolean;
   canvases: readonly CanvasRecord[];
   activeCanvasId: string;
-  onCreatePage: () => void;
   onToggleEdit: (editing: boolean) => void;
   onCompactLayout: () => void;
   onUndo: () => void;
@@ -40,7 +35,6 @@ export function HomeHeaderBar(props: HomeHeaderBarProps): JSX.Element {
   const composing = signal<boolean>(false);
 
   const isZh = () => resolvedLocale() === "zh-CN";
-  const commandPaletteShortcut = () => getWorkbenchShortcutLabel("command_palette.toggle");
   const activeCanvas = () =>
     props.canvases.find((c) => c.id === props.activeCanvasId) ?? props.canvases[0] ?? null;
 
@@ -77,45 +71,15 @@ export function HomeHeaderBar(props: HomeHeaderBarProps): JSX.Element {
         <View class="flex-row items-center gap-2 flex-wrap">
           <If when={!props.editMode}>
             <Button
-              testID="home-open-command-palette-btn"
-              accessibilityLabel={t("nav.searchAndCommand")}
-              style={{ ...G2, ...MOTION.press }}
-              class="min-h-7 px-2.5 py-0.5 rounded-sm bg-tint-group hover:bg-tint-field active:bg-tint-strong border border-border/60 flex-row items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-ring"
-              onPress={() => commandPaletteOpen.set(true)}
-            >
-              <ToneIcon name="search" size={13} class="tint-ink-secondary" />
-              <Text class="text-sm text-ink-secondary">
-                {isZh() ? "搜索" : "Search"}
-              </Text>
-              <If when={Boolean(commandPaletteShortcut())}>
-                <Text class="text-xs text-ink-tertiary tabular-nums">
-                  {commandPaletteShortcut()}
-                </Text>
-              </If>
-            </Button>
-            <ToneButton
-              label={t("sidepane.launcher.chat")}
-              variant="ghost"
-              size="sm"
-              testID="home-open-sidepane-btn"
-              onPress={() => openCompanionChatInSidePane(props.spaceName)}
-            >
-              <ToneIcon name="panel-right" size={13} class="tint-ink-secondary" />
-            </ToneButton>
-            <ToneButton
-              label={t("home.newDoc")}
-              variant="ghost"
-              size="sm"
-              testID="home-create-page-btn"
-              onPress={() => props.onCreatePage()}
-            />
-            <ToneButton
-              label={t("home.editLayout")}
-              variant="secondary"
-              size="sm"
               testID="home-edit-layout-btn"
+              accessibilityLabel={t("home.editLayout")}
+              tooltip={<ToneTooltip label={t("home.editLayout")} placement="bottom" />}
+              style={MOTION.press}
+              class="w-7 h-7 rounded-[8px] items-center justify-center hover:bg-tint-field active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring"
               onPress={() => props.onToggleEdit(true)}
-            />
+            >
+              <ToneIcon name="sliders-horizontal" size={15} class="tint-ink-secondary" />
+            </Button>
           </If>
 
           <If when={props.editMode}>
@@ -143,6 +107,13 @@ export function HomeHeaderBar(props: HomeHeaderBarProps): JSX.Element {
               onPress={() => props.onResetDefault()}
             />
             <ToneButton
+              label={t("home.addWidget")}
+              variant="secondary"
+              size="sm"
+              testID="home-add-widget-btn"
+              onPress={() => props.onOpenGallery()}
+            />
+            <ToneButton
               label={t("home.doneEditing")}
               variant="primary"
               size="sm"
@@ -150,14 +121,6 @@ export function HomeHeaderBar(props: HomeHeaderBarProps): JSX.Element {
               onPress={() => props.onToggleEdit(false)}
             />
           </If>
-
-          <ToneButton
-            label={t("home.addWidget")}
-            variant={props.editMode ? "secondary" : "primary"}
-            size="sm"
-            testID="home-add-widget-btn"
-            onPress={() => props.onOpenGallery()}
-          />
         </View>
       </View>
 
