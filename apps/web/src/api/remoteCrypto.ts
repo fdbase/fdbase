@@ -150,7 +150,7 @@ export function buildFdbaseSigCanonical(input: FdbaseSigInput): string {
   return [
     'fdbase-sig-v1',
     input.method.trim().toUpperCase(),
-    input.authority.trim(),
+    input.authority.trim().toLowerCase(),
     input.pathAndQuery.trim(),
     String(Math.trunc(input.timestampSec)),
     input.nonce.trim(),

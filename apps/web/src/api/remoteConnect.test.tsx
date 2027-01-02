@@ -155,6 +155,15 @@ describe('ADR-0009 WebCrypto E2EE primitives (zero Wasm)', () => {
       nonce: 'nonce_0123456789abcdef',
       bodySha256Hex: emptyBodySha,
     });
+    const canonicalMixedCaseAuthority = buildFdbaseSigCanonical({
+      method: 'get',
+      authority: '  RELAY.FDBASE.COM  ',
+      pathAndQuery: '/v1/relay/device/host-alpha?v=1',
+      timestampSec: 1798848000,
+      nonce: 'nonce_0123456789abcdef',
+      bodySha256Hex: emptyBodySha.toUpperCase(),
+    });
+    expect(canonicalMixedCaseAuthority).toBe(canonical);
     const goldenPub = hexToBytes(
       '0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041',
     );
@@ -162,6 +171,7 @@ describe('ADR-0009 WebCrypto E2EE primitives (zero Wasm)', () => {
       '77761544d54b4745992b5961d040b772fd6887687ffd071878561a9a01804648566fa2c867a2b8e47cecce9e54fdda3f6eaec3e3eae133b698f4cfc22ae18009',
     );
     expect(await verifyFdbaseSig(goldenPub, canonical, goldenSig)).toBe(true);
+    expect(await verifyFdbaseSig(goldenPub, canonicalMixedCaseAuthority, goldenSig)).toBe(true);
     expect(
       formatFdbaseSigHeader({
         publicKeyRaw: goldenPub,
