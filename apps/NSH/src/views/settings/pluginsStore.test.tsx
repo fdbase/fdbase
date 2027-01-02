@@ -141,6 +141,10 @@ describe("Plugin Marketplace icon coverage & catalog merge", () => {
       expect(bySlug).toBe(entry.iconKey);
       expect(Boolean(PLUGIN_ICON_ASSETS[entry.iconKey])).toBe(true);
     }
+
+    // Sub-capability core.agent.harness resolves to dedicated core-harness SVG (never fallback gear)
+    expect(resolvePluginIconKey("core.agent.harness")).toBe("core-harness");
+    expect(Boolean(PLUGIN_ICON_ASSETS["core-harness"])).toBe(true);
   });
 
   test("assigns every core module, registry entry, dynamic extension, and local harness to its exact 9-group taxonomy", () => {

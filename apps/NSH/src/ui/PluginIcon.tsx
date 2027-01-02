@@ -11,6 +11,7 @@ import { Image, type ImageAsset, type JSX, View, type ViewStyle } from "nsh";
 import coreBotsSvg from "../../assets/icons/extensions/core-bots.svg";
 import coreCalendarSvg from "../../assets/icons/extensions/core-calendar.svg";
 import coreChatSvg from "../../assets/icons/extensions/core-chat.svg";
+import coreHarnessSvg from "../../assets/icons/extensions/core-harness.svg";
 import coreMeetingsSvg from "../../assets/icons/extensions/core-meetings.svg";
 import coreTablesSvg from "../../assets/icons/extensions/core-tables.svg";
 import coreWorkflowsSvg from "../../assets/icons/extensions/core-workflows.svg";
@@ -42,7 +43,8 @@ export type PluginIconKey =
   | "core-calendar"
   | "core-meetings"
   | "core-workflows"
-  | "core-bots";
+  | "core-bots"
+  | "core-harness";
 
 export const PLUGIN_ICON_ASSETS: Record<PluginIconKey, ImageAsset> = {
   "crm-pipeline": crmPipelineSvg,
@@ -59,16 +61,22 @@ export const PLUGIN_ICON_ASSETS: Record<PluginIconKey, ImageAsset> = {
   "core-meetings": coreMeetingsSvg,
   "core-workflows": coreWorkflowsSvg,
   "core-bots": coreBotsSvg,
+  "core-harness": coreHarnessSvg,
 };
 
 const CORE_MODULE_ICON_MAP: Record<string, PluginIconKey> = {
   chat: "core-chat",
+  agent: "core-chat",
   workspace: "core-workspace",
   tables: "core-tables",
   calendar: "core-calendar",
   meetings: "core-meetings",
   workflows: "core-workflows",
+  "agent.workflows": "core-workflows",
   bots: "core-bots",
+  "agent.bots": "core-bots",
+  harness: "core-harness",
+  "agent.harness": "core-harness",
 };
 
 const SIZE_SPECS: Record<PluginIconSize, { box: number; radiusClass: string; innerIcon: number }> = {
@@ -213,7 +221,7 @@ export function PluginIcon(props: PluginIconProps): JSX.Element {
     >
       <View
         style={{ ...G2, ...(props.style ?? {}), width: spec().box, height: spec().box }}
-        class={`${spec().radiusClass} border border-border overflow-hidden shrink-0 bg-surface ${props.class ?? ""}`}
+        class={`${spec().radiusClass} overflow-hidden shrink-0 ${props.class ?? ""}`}
       >
         <Image
           src={PLUGIN_ICON_ASSETS[assetKey()!]}

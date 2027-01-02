@@ -1,5 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
-  <rect width="48" height="48" rx="11" fill="#4F46E5"/>
-  <path d="M12.5 16.5C12.5 14.29 14.29 12.5 16.5 12.5H31.5C33.71 12.5 35.5 14.29 35.5 16.5V27.5C35.5 29.71 33.71 31.5 31.5 31.5H21.5L14.5 36.5V31.5H16.5C14.29 31.5 12.5 29.71 12.5 27.5V16.5Z" fill="#FFFFFF"/>
-  <path d="M24 16.5L25.4 20.1L29 21.5L25.4 22.9L24 26.5L22.6 22.9L19 21.5L22.6 20.1L24 16.5Z" fill="#4F46E5"/>
+  <defs>
+    <linearGradient id="bg" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B7BFF"/>
+      <stop offset="100%" stop-color="#1E46C8"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.04"/>
+    </linearGradient>
+  </defs>
+  <rect width="48" height="48" rx="11" fill="url(#bg)"/>
+  <rect x="0.75" y="0.75" width="46.5" height="46.5" rx="10.25" stroke="url(#rim)" stroke-width="1.2"/>
+  <rect x="17" y="12.5" width="19" height="14.5" rx="4.5" fill="#FFFFFF" fill-opacity="0.36"/>
+  <path d="M12 19.5C12 17.015 14.015 15 16.5 15H29.5C31.985 15 34 17.015 34 19.5V27.5C34 29.985 31.985 32 29.5 32H21.2L15.2 36.2C14.65 36.58 13.9 36.18 13.9 35.51V32H16.5C14.015 32 12 29.985 12 27.5V19.5Z" fill="#FFFFFF"/>
+  <path d="M23 18.6L24.25 22L27.6 23.25L24.25 24.5L23 27.9L21.75 24.5L18.4 23.25L21.75 22L23 18.6Z" fill="#2554DC"/>
 </svg>
