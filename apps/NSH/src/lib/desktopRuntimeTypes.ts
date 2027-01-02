@@ -59,12 +59,15 @@ export interface ImportLocalProviderResult {
 export type DesktopUpdaterPhase =
   | "idle"
   | "checking"
+  | "unconfigured"
   | "up_to_date"
   | "available"
   | "downloading"
   | "verified"
   | "ready_to_restart"
   | "error";
+
+export type DesktopUpdaterChannel = "stable" | "beta";
 
 export interface DesktopUpdaterStatus {
   phase: DesktopUpdaterPhase;
@@ -80,12 +83,19 @@ export interface DesktopUpdaterStatus {
   verifiedSha256?: string | null;
   lastCheckedAt?: string | null;
   error?: string | null;
+  sourceUrl?: string | null;
+  serverVersion?: string | null;
+  serverUpdateAvailable?: boolean;
+  message?: string | null;
 }
 
 export interface UpdaterCheckRequest {
   serverId?: string;
   serverUrl?: string;
   bearerToken?: string;
+  manifestUrl?: string;
+  manifestPublicKey?: string;
+  channel?: DesktopUpdaterChannel;
 }
 
 export interface UpdaterDownloadRequest {
@@ -107,6 +117,8 @@ export interface UpdaterRestartResult {
   artifactPath: string;
   verifiedSha256: string;
   handoffMarkerPath: string;
+  helperScriptPath?: string | null;
+  appBundlePath?: string | null;
 }
 
 /* ── P2-2 Portable PG17 + Blobs Encrypted Backup & Remote Sync ───────── */

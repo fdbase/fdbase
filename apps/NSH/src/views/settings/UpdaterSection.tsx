@@ -5,7 +5,8 @@
  * to live `updater_state` EdgeEvents.
  */
 import { cleanup, type JSX, signal, Text, View } from "nsh";
-import { resolvedLocale } from "../../lib/i18n";
+import { Application } from "nsh/desktop";
+import { type LocaleId, resolvedLocale, t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
 import { activeServerId, pushToast, subscribeEdgeEvent } from "../../lib/store";
 import type {
@@ -15,9 +16,78 @@ import type {
 } from "../../lib/types";
 import { ToneBadge, type ToneBadgeTone, ToneButton } from "../../ui";
 import { animateAgentLayout, G2 } from "../agent/motionPresets";
-import { SettingsRowIconBadge } from "./SettingsPrimitives";
+import { SettingsGroupCard, SettingsRowIconBadge } from "./SettingsPrimitives";
 
 export type SignatureVerifyState = "idle" | "pending" | "verified" | "failed";
+
+export interface UpdaterSectionProps {
+  highlighted?: boolean;
+}
+
+const EN_SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+/**
+ * Formats an RFC3339 / ISO-8601 timestamp into localized human-friendly relative or local time.
+ * Never returns raw UTC ISO strings (no `T`, `+00:00`, `Z`, or microseconds).
+ */
+export function formatUpdaterTimestamp(
+  raw: string | null | undefined,
+  locale: LocaleId,
+  now: Date = new Date(),
+): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return "";
+  // Normalize microsecond/nanosecond fractional digits (e.g. `.823783+00:00`) to 3ms digits for JS Date.
+  const normalized = trimmed.replace(/(\.\d{3})\d+/, "$1");
+  const date = new Date(normalized);
+  if (Number.isNaN(date.getTime())) return "";
+
+  const isEn = locale === "en";
+  const diffMs = now.getTime() - date.getTime();
+  const hhmm = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+
+  if (diffMs >= -60_000 && diffMs < 60_000) {
+    return isEn ? "Just now" : "刚刚";
+  }
+  if (diffMs >= 60_000 && diffMs < 3_600_000) {
+    const mins = Math.floor(diffMs / 60_000);
+    return isEn ? `${mins}m ago` : `${mins} 分钟前`;
+  }
+
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (sameDay) {
+    return isEn ? `Today ${hhmm}` : `今天 ${hhmm}`;
+  }
+
+  const year = date.getFullYear();
+  const monthIdx = date.getMonth();
+  const day = date.getDate();
+  if (isEn) {
+    const monthName = EN_SHORT_MONTHS[monthIdx] ?? "Jan";
+    return `${monthName} ${day}, ${year} ${hhmm}`;
+  }
+  return `${year}-${pad2(monthIdx + 1)}-${pad2(day)} ${hhmm}`;
+}
 
 export function resolveUpdaterProgressPct(phase: DesktopUpdaterPhase): number {
   switch (phase) {
@@ -57,7 +127,7 @@ export function resolveSignatureVerificationState(
 function defaultUpdaterStatus(): DesktopUpdaterStatus {
   return {
     phase: "idle",
-    currentVersion: "0.0.0",
+    currentVersion: "1.0.0",
     latestVersion: null,
     updateAvailable: false,
     channel: "stable",
@@ -69,11 +139,14 @@ function defaultUpdaterStatus(): DesktopUpdaterStatus {
     verifiedSha256: null,
     lastCheckedAt: null,
     error: null,
+    sourceUrl: null,
+    serverVersion: null,
+    serverUpdateAvailable: false,
+    message: null,
   };
 }
 
-export function UpdaterSection(): JSX.Element {
-  const isEn = () => resolvedLocale() === "en";
+export function UpdaterSection(props: UpdaterSectionProps): JSX.Element {
   const status = signal<DesktopUpdaterStatus>(defaultUpdaterStatus());
   const checking = signal(false);
   const downloading = signal(false);
@@ -112,10 +185,15 @@ export function UpdaterSection(): JSX.Element {
       });
       animateAgentLayout(160);
       status.set(next);
-      if (next.phase === "up_to_date") {
+      if (next.phase === "up_to_date" && Boolean(next.latestVersion)) {
         pushToast({
-          title: isEn() ? "You are up to date" : "当前已是最新版本",
+          title: t("settings.updater.upToDateToast"),
           severity: "success",
+        });
+      } else if (next.phase === "unconfigured") {
+        pushToast({
+          title: t("settings.updater.unconfiguredToast"),
+          severity: "warning",
         });
       }
     } catch (err) {
@@ -142,9 +220,7 @@ export function UpdaterSection(): JSX.Element {
       animateAgentLayout(160);
       status.set(next);
       pushToast({
-        title: isEn()
-          ? "Update verified and ready to restart"
-          : "更新包验签通过，可一键重启更新",
+        title: t("settings.updater.verifiedToast"),
         severity: "success",
       });
     } catch (err) {
@@ -164,11 +240,18 @@ export function UpdaterSection(): JSX.Element {
       animateAgentLayout(160);
       restartResult.set(res);
       pushToast({
-        title: isEn()
-          ? `Restarting to apply v${res.targetVersion}`
-          : `正在应用 v${res.targetVersion} 并重启…`,
+        title: t("settings.updater.restartingToast", { version: res.targetVersion }),
         severity: "success",
       });
+      if (res.scheduled && !res.dryRun && Boolean(res.helperScriptPath)) {
+        setTimeout(() => {
+          try {
+            Application.quit();
+          } catch {
+            // Ignore outside standalone desktop runtime
+          }
+        }, 350);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       localError.set(msg);
@@ -181,56 +264,41 @@ export function UpdaterSection(): JSX.Element {
   const phaseBadge = (): { label: string; tone: ToneBadgeTone } => {
     const p = status().phase;
     if (p === "checking") {
-      return { label: isEn() ? "Checking…" : "检查中…", tone: "neutral" };
+      return { label: t("settings.updater.phase.checking"), tone: "neutral" };
+    }
+    if (p === "unconfigured") {
+      return { label: t("settings.updater.phase.unconfigured"), tone: "warning" };
     }
     if (p === "up_to_date") {
-      return { label: isEn() ? "Up to date" : "已是最新", tone: "success" };
+      return { label: t("settings.updater.phase.upToDate"), tone: "success" };
     }
     if (p === "available") {
-      return { label: isEn() ? "Update available" : "发现新版本", tone: "accent" };
+      return { label: t("settings.updater.phase.available"), tone: "accent" };
     }
     if (p === "downloading") {
-      return { label: isEn() ? "Downloading…" : "下载与验签中…", tone: "warning" };
+      return { label: t("settings.updater.phase.downloading"), tone: "warning" };
     }
     if (p === "verified" || p === "ready_to_restart") {
-      return { label: isEn() ? "Ready to restart" : "就绪待重启", tone: "success" };
+      return { label: t("settings.updater.phase.readyToRestart"), tone: "success" };
     }
     if (p === "error") {
-      return { label: isEn() ? "Rolled back" : "失败已回滚", tone: "danger" };
+      return { label: t("settings.updater.phase.error"), tone: "danger" };
     }
-    return { label: isEn() ? "Idle" : "未检查", tone: "neutral" };
+    return { label: t("settings.updater.phase.idle"), tone: "neutral" };
   };
 
   const verifyBadge = (): { label: string; tone: ToneBadgeTone } => {
     const state = resolveSignatureVerificationState(status());
     if (state === "verified") {
-      return {
-        label: isEn()
-          ? "Ed25519 Signed · SHA-256 Verified"
-          : "Ed25519 验签通过 · SHA-256 已校验",
-        tone: "success",
-      };
+      return { label: t("settings.updater.verify.verified"), tone: "success" };
     }
     if (state === "failed") {
-      return {
-        label: isEn()
-          ? "Verification Failed · Auto-Rollback Protected"
-          : "验签校验失败 · 自动回滚保护",
-        tone: "danger",
-      };
+      return { label: t("settings.updater.verify.failed"), tone: "danger" };
     }
     if (state === "pending") {
-      return {
-        label: isEn()
-          ? "Ed25519 Release · Pending Verification"
-          : "Ed25519 签名发布 · 待下载校验",
-        tone: "warning",
-      };
+      return { label: t("settings.updater.verify.pending"), tone: "warning" };
     }
-    return {
-      label: isEn() ? "Ed25519 Verification Ready" : "Ed25519 验签就绪",
-      tone: "neutral",
-    };
+    return { label: t("settings.updater.verify.idle"), tone: "neutral" };
   };
 
   const showReleaseCard = () => {
@@ -244,26 +312,33 @@ export function UpdaterSection(): JSX.Element {
     );
   };
 
+  const formattedLastChecked = () =>
+    formatUpdaterTimestamp(status().lastCheckedAt, resolvedLocale());
+  const formattedPublishedAt = () =>
+    formatUpdaterTimestamp(status().publishedAt, resolvedLocale());
   const progressPct = () => resolveUpdaterProgressPct(status().phase);
   const effectiveError = () => localError() || status().error;
   const showPhaseBadge = () => status().phase !== "idle";
+  const showUnconfiguredNotice = () => status().phase === "unconfigured";
+  const showServerUpdateHint = () =>
+    Boolean(status().serverUpdateAvailable && status().serverVersion) && !showReleaseCard();
 
   return (
-    <View testID="updater-section" style={G2} class="rounded-[12px] bg-surface overflow-hidden">
-      {/* Software updates row */}
-      <View class="min-h-[48px] px-4 py-3 flex-row items-center justify-between gap-3">
+    <SettingsGroupCard testID="updater-section" highlighted={props.highlighted}>
+      {/* Software updates header row — aligned with GeneralSettingsPane */}
+      <View class="min-h-[52px] px-4 py-3 flex-row items-center justify-between gap-3">
         <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
           <SettingsRowIconBadge name="refresh-cw" />
           <View class="flex-1 min-w-0 gap-0.5">
             <View class="flex-row items-center gap-2 flex-wrap">
               <Text class="text-base font-medium text-foreground">
-                {isEn() ? "Software Updates" : "软件更新"}
+                {t("settings.updater.title")}
               </Text>
               <Text
                 testID="updater-current-version"
                 class="text-xs font-mono tabular-nums text-ink-secondary"
               >
-                {`v${status().currentVersion}`}
+                {`FDBase v${status().currentVersion}`}
               </Text>
               <If when={showPhaseBadge()}>
                 <View testID="updater-phase-badge">
@@ -271,11 +346,12 @@ export function UpdaterSection(): JSX.Element {
                 </View>
               </If>
             </View>
-            <If when={Boolean(status().lastCheckedAt)}>
-              <Text class="text-xs text-ink-tertiary tabular-nums">
-                {isEn()
-                  ? `Last checked: ${status().lastCheckedAt}`
-                  : `上次检查：${status().lastCheckedAt}`}
+            <If when={Boolean(formattedLastChecked())}>
+              <Text
+                testID="updater-last-checked"
+                class="text-xs text-ink-tertiary tabular-nums"
+              >
+                {t("settings.updater.lastChecked", { time: formattedLastChecked() })}
               </Text>
             </If>
           </View>
@@ -283,7 +359,7 @@ export function UpdaterSection(): JSX.Element {
         <ToneButton
           variant="secondary"
           size="sm"
-          label={isEn() ? "Check for Updates" : "检查更新"}
+          label={t("settings.updater.checkBtn")}
           busy={checking()}
           disabled={downloading() || restarting()}
           testID="updater-check-btn"
@@ -291,121 +367,139 @@ export function UpdaterSection(): JSX.Element {
         />
       </View>
 
-        {/* Available / Downloading / Verified / Ready-to-restart release card */}
-        <If when={showReleaseCard()}>
-          <View testID="updater-release-card" class="px-4 py-3.5 border-t border-border gap-3">
-            <View class="flex-row items-center justify-between gap-2">
-              <View class="flex-row items-center gap-2">
-                <Text class="text-base font-semibold text-foreground">
-                  {isEn() ? "New Release" : "可用新版本"}
-                </Text>
-                <Text
-                  testID="updater-latest-version"
-                  class="text-sm font-mono tabular-nums font-semibold text-foreground"
-                >
-                  {status().latestVersion ? `v${status().latestVersion}` : "—"}
-                </Text>
-              </View>
-              <View testID="updater-verify-status">
-                <ToneBadge label={verifyBadge().label} tone={verifyBadge().tone} />
-              </View>
-            </View>
+      {/* Honest unconfigured state notice (never faked as green UpToDate) */}
+      <If when={showUnconfiguredNotice()}>
+        <View
+          testID="updater-unconfigured-notice"
+          class="px-4 py-3 border-t border-border bg-background gap-1"
+        >
+          <Text class="text-sm text-ink-secondary">
+            {status().message?.trim() || t("settings.updater.unconfiguredNotice")}
+          </Text>
+        </View>
+      </If>
 
-            <If when={Boolean(status().notesMd.trim())}>
-              <View style={G2} class="rounded-[10px] bg-background border border-border px-3 py-2.5">
-                <Text testID="updater-notes" class="text-sm text-ink-secondary">
-                  {status().notesMd.trim()}
-                </Text>
-              </View>
-            </If>
+      {/* Optional decoupled server update hint */}
+      <If when={showServerUpdateHint()}>
+        <View class="px-4 py-2.5 border-t border-border bg-background">
+          <Text class="text-sm text-ink-secondary">
+            {t("settings.updater.serverUpdateHint", {
+              version: status().serverVersion ?? "",
+            })}
+          </Text>
+        </View>
+      </If>
 
-            <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-xs text-ink-tertiary font-mono tabular-nums">
-                {`SHA-256: ${formatSha256Prefix(status().verifiedSha256 || status().expectedSha256)}`}
+      {/* Available / Downloading / Verified / Ready-to-restart release card */}
+      <If when={showReleaseCard()}>
+        <View testID="updater-release-card" class="px-4 py-3.5 border-t border-border gap-3">
+          <View class="flex-row items-center justify-between gap-2 flex-wrap">
+            <View class="flex-row items-center gap-2">
+              <Text class="text-base font-semibold text-foreground">
+                {t("settings.updater.newRelease")}
               </Text>
-              <If when={Boolean(status().publishedAt)}>
-                <Text class="text-xs text-ink-tertiary tabular-nums">
-                  {status().publishedAt ?? ""}
-                </Text>
-              </If>
+              <Text
+                testID="updater-latest-version"
+                class="text-sm font-mono tabular-nums font-semibold text-foreground"
+              >
+                {status().latestVersion ? `v${status().latestVersion}` : "—"}
+              </Text>
             </View>
-
-            {/* Download & verification progress indicator */}
-            <If when={progressPct() > 0}>
-              <View testID="updater-progress" class="gap-1.5">
-                <View class="flex-row items-center justify-between">
-                  <Text class="text-sm text-ink-secondary">
-                    {status().phase === "downloading"
-                      ? isEn()
-                        ? "Downloading incremental package & verifying SHA-256…"
-                        : "正在下载增量更新包并执行 SHA-256 / Ed25519 校验…"
-                      : isEn()
-                        ? "Verified package staged locally"
-                        : "已完成完整性校验并暂存至本地"}
-                  </Text>
-                  <Text class="text-sm font-mono tabular-nums text-foreground">
-                    {`${progressPct()}%`}
-                  </Text>
-                </View>
-                <View class="h-1.5 rounded-full bg-border overflow-hidden">
-                  <View
-                    style={{ width: `${progressPct()}%` }}
-                    class="h-full rounded-full bg-primary"
-                  />
-                </View>
-              </View>
-            </If>
-
-            {/* Action buttons */}
-            <View class="flex-row items-center justify-end gap-2 pt-0.5">
-              <If when={status().phase === "available"}>
-                <ToneButton
-                  variant="primary"
-                  size="sm"
-                  label={isEn() ? "Download & Verify" : "下载并校验更新"}
-                  busy={downloading()}
-                  testID="updater-download-btn"
-                  onPress={() => void handleDownloadAndVerify()}
-                />
-              </If>
-              <If when={status().phase === "ready_to_restart" || status().phase === "verified"}>
-                <ToneButton
-                  variant="primary"
-                  size="sm"
-                  label={isEn() ? "Update & Restart Now" : "一键更新并重启"}
-                  busy={restarting()}
-                  testID="updater-restart-btn"
-                  onPress={() => void handleTriggerRestart()}
-                />
-              </If>
+            <View testID="updater-verify-status">
+              <ToneBadge label={verifyBadge().label} tone={verifyBadge().tone} />
             </View>
-
-            <If when={Boolean(restartResult())}>
-              <View testID="updater-restart-scheduled" class="pt-1">
-                <Text class="text-sm text-ink-secondary">
-                  {isEn()
-                    ? `Restart handoff scheduled for v${restartResult()?.targetVersion ?? ""}.`
-                    : `已写入更新交接标记，即将切换至 v${restartResult()?.targetVersion ?? ""} 并重启。`}
-                </Text>
-              </View>
-            </If>
           </View>
-        </If>
 
-        {/* Error + Auto-rollback guarantee */}
-        <If when={Boolean(effectiveError())}>
-          <View
-            testID="updater-error-banner"
-            class="px-4 py-3 border-t border-border bg-background gap-1"
-          >
-            <Text class="text-base font-medium text-destructive">{effectiveError() ?? ""}</Text>
-            <Text class="text-sm text-ink-secondary">
-              {isEn()
-                ? "Automatic rollback protection kept your current installation intact. You can safely retry."
-                : "更新失败已自动回滚保护，当前版本与数据不受影响，可安全重试。"}
+          <If when={Boolean(status().notesMd.trim())}>
+            <View style={G2} class="rounded-[10px] bg-background border border-border px-3 py-2.5">
+              <Text testID="updater-notes" class="text-sm text-ink-secondary">
+                {status().notesMd.trim()}
+              </Text>
+            </View>
+          </If>
+
+          <View class="flex-row items-center justify-between gap-2 flex-wrap">
+            <Text class="text-xs text-ink-tertiary font-mono tabular-nums">
+              {`SHA-256: ${formatSha256Prefix(status().verifiedSha256 || status().expectedSha256)}`}
             </Text>
+            <If when={Boolean(formattedPublishedAt())}>
+              <Text
+                testID="updater-published-at"
+                class="text-xs text-ink-tertiary tabular-nums"
+              >
+                {t("settings.updater.publishedAt", { time: formattedPublishedAt() })}
+              </Text>
+            </If>
           </View>
-        </If>
-    </View>
+
+          {/* Download & verification progress indicator */}
+          <If when={progressPct() > 0}>
+            <View testID="updater-progress" class="gap-1.5">
+              <View class="flex-row items-center justify-between">
+                <Text class="text-sm text-ink-secondary">
+                  {status().phase === "downloading"
+                    ? t("settings.updater.progressDownloading")
+                    : t("settings.updater.progressStaged")}
+                </Text>
+                <Text class="text-sm font-mono tabular-nums text-foreground">
+                  {`${progressPct()}%`}
+                </Text>
+              </View>
+              <View class="h-1.5 rounded-full bg-border overflow-hidden">
+                <View
+                  style={{ width: `${progressPct()}%` }}
+                  class="h-full rounded-full bg-primary"
+                />
+              </View>
+            </View>
+          </If>
+
+          {/* Action buttons */}
+          <View class="flex-row items-center justify-end gap-2 pt-0.5">
+            <If when={status().phase === "available"}>
+              <ToneButton
+                variant="primary"
+                size="sm"
+                label={t("settings.updater.downloadBtn")}
+                busy={downloading()}
+                testID="updater-download-btn"
+                onPress={() => void handleDownloadAndVerify()}
+              />
+            </If>
+            <If when={status().phase === "ready_to_restart" || status().phase === "verified"}>
+              <ToneButton
+                variant="primary"
+                size="sm"
+                label={t("settings.updater.restartBtn")}
+                busy={restarting()}
+                testID="updater-restart-btn"
+                onPress={() => void handleTriggerRestart()}
+              />
+            </If>
+          </View>
+
+          <If when={Boolean(restartResult())}>
+            <View testID="updater-restart-scheduled" class="pt-1">
+              <Text class="text-sm text-ink-secondary">
+                {t("settings.updater.restartScheduled", {
+                  version: restartResult()?.targetVersion ?? "",
+                })}
+              </Text>
+            </View>
+          </If>
+        </View>
+      </If>
+
+      {/* Error + Auto-rollback guarantee */}
+      <If when={Boolean(effectiveError())}>
+        <View
+          testID="updater-error-banner"
+          class="px-4 py-3 border-t border-border bg-background gap-1"
+        >
+          <Text class="text-base font-medium text-destructive">{effectiveError() ?? ""}</Text>
+          <Text class="text-sm text-ink-secondary">{t("settings.updater.rollbackNotice")}</Text>
+        </View>
+      </If>
+    </SettingsGroupCard>
   );
 }

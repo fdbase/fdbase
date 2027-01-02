@@ -241,11 +241,7 @@ export function GeneralSettingsPane(): JSX.Element {
           </SettingsGroupCard>
 
           {/* Software Updates (`P2-2`) */}
-          <View
-            class={`${settingsHighlightAnchor() === "general-updater" ? "rounded-[12px] outline-2 outline-ring" : ""}`}
-          >
-            <UpdaterSection />
-          </View>
+          <UpdaterSection highlighted={settingsHighlightAnchor() === "general-updater"} />
         </View>
       }
     >

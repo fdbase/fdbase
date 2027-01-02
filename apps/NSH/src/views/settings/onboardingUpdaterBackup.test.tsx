@@ -19,6 +19,7 @@ import {
 } from "./BackupAndSyncSection";
 import {
   formatSha256Prefix,
+  formatUpdaterTimestamp,
   resolveSignatureVerificationState,
   resolveUpdaterProgressPct,
 } from "./UpdaterSection";
@@ -58,11 +59,12 @@ describe("P2-1 & P2-2 pure state machine and form validation helpers", () => {
 
     const base = {
       phase: "idle" as const,
-      currentVersion: "0.3.0",
+      currentVersion: "1.0.0",
       updateAvailable: false,
       notesMd: "",
     };
     expect(resolveSignatureVerificationState(base)).toBe("idle");
+    expect(resolveSignatureVerificationState({ ...base, phase: "unconfigured" })).toBe("idle");
     expect(
       resolveSignatureVerificationState({ ...base, phase: "available", updateAvailable: true }),
     ).toBe("pending");
@@ -75,6 +77,44 @@ describe("P2-1 & P2-2 pure state machine and form validation helpers", () => {
       }),
     ).toBe("verified");
     expect(resolveSignatureVerificationState({ ...base, phase: "error" })).toBe("failed");
+  });
+
+  test("formats updater timestamps into localized relative/local time without raw UTC ISO or microseconds", () => {
+    const now = new Date(2027, 0, 2, 11, 45, 0);
+
+    // Within 60 seconds
+    const justNow = new Date(2027, 0, 2, 11, 44, 30).toISOString();
+    expect(formatUpdaterTimestamp(justNow, "zh-CN", now)).toBe("刚刚");
+    expect(formatUpdaterTimestamp(justNow, "en", now)).toBe("Just now");
+
+    // Minutes ago
+    const fiveMinsAgo = new Date(2027, 0, 2, 11, 40, 0).toISOString();
+    expect(formatUpdaterTimestamp(fiveMinsAgo, "zh-CN", now)).toBe("5 分钟前");
+    expect(formatUpdaterTimestamp(fiveMinsAgo, "en", now)).toBe("5m ago");
+
+    // Earlier today (> 1 hour ago, same calendar day)
+    const earlierToday = new Date(2027, 0, 2, 9, 15, 0).toISOString();
+    expect(formatUpdaterTimestamp(earlierToday, "zh-CN", now)).toBe("今天 09:15");
+    expect(formatUpdaterTimestamp(earlierToday, "en", now)).toBe("Today 09:15");
+
+    // Previous day with RFC3339 microseconds & +00:00 offset
+    const olderMicros = "2026-12-15T03:40:07.823783+00:00";
+    const zhOlder = formatUpdaterTimestamp(olderMicros, "zh-CN", now);
+    const enOlder = formatUpdaterTimestamp(olderMicros, "en", now);
+    expect(zhOlder).not.toBe("");
+    expect(enOlder).not.toBe("");
+    for (const rendered of [zhOlder, enOlder]) {
+      expect(rendered.includes("T")).toBe(false);
+      expect(rendered.includes("+00:00")).toBe(false);
+      expect(rendered.includes("823783")).toBe(false);
+    }
+    expect(zhOlder).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+    expect(enOlder).toMatch(/^[A-Z][a-z]{2} \d{1,2}, \d{4} \d{2}:\d{2}$/);
+
+    // Invalid or empty timestamps return empty string
+    expect(formatUpdaterTimestamp(null, "zh-CN", now)).toBe("");
+    expect(formatUpdaterTimestamp("", "en", now)).toBe("");
+    expect(formatUpdaterTimestamp("not-a-timestamp", "zh-CN", now)).toBe("");
   });
 
   test("validates backup passphrase rules and remote sync HTTPS security guardrails", () => {
@@ -162,17 +202,44 @@ describe("P2-1 & P2-2 headless UI flows", () => {
     await app.waitFor("text:done:1|imported:ollama-local,claude-code,zcode|backup:idle");
   });
 
+  test("renders honest unconfigured updater state (never fake green up-to-date) and formats timestamps cleanly", async () => {
+    const app = await open("./OnboardingUpdaterBackupTestHarness.tsx", VIEWPORT);
+    await app.press("id:harness-tab-updater");
+    await app.waitFor("id:updater-section");
+    expect(app.texts()).toContain("FDBase v1.0.0");
+
+    await app.press("id:harness-toggle-unconfigured");
+    await app.press("id:updater-check-btn");
+    await app.waitFor("id:updater-unconfigured-notice");
+
+    const texts = app.texts();
+    expect(texts).toContain("未配置更新源");
+    expect(texts).not.toContain("已是最新");
+    expect(app.shows("id:updater-release-card")).toBe(false);
+    // Zero raw RFC3339 / UTC / microsecond strings rendered anywhere
+    expect(texts.some((txt) => txt.includes("+00:00") || txt.includes("823783"))).toBe(false);
+    expect(texts.some((txt) => /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(txt))).toBe(false);
+  });
+
   test("drives UpdaterSection through check -> downloading -> verified -> restart and surfaces rollback error", async () => {
     const app = await open("./OnboardingUpdaterBackupTestHarness.tsx", VIEWPORT);
     await app.press("id:harness-tab-updater");
     await app.waitFor("id:updater-section");
-    expect(app.texts()).toContain("v0.3.0");
+    expect(app.texts()).toContain("FDBase v1.0.0");
 
     // Check updates -> available
     await app.press("id:updater-check-btn");
     await app.waitFor("id:updater-release-card");
     await app.waitFor("id:updater-download-btn");
-    expect(app.texts()).toContain("v0.4.0");
+    const availableTexts = app.texts();
+    expect(availableTexts).toContain("v1.1.0");
+    // Both lastCheckedAt and publishedAt are formatted cleanly (no raw UTC ISO / microseconds)
+    expect(
+      availableTexts.some(
+        (txt) => txt.includes("+00:00") || txt.includes("823783") || txt.includes("123456"),
+      ),
+    ).toBe(false);
+    expect(availableTexts.some((txt) => /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(txt))).toBe(false);
 
     // Live downloading event updates progress bar
     await app.press("id:harness-emit-downloading");

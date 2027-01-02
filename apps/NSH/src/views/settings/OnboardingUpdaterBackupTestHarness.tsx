@@ -20,6 +20,7 @@ const REMOTE_TEST_ORIGIN = ["https://", "remote.fdbase.test"].join("");
 function Harness() {
   const activePanel = signal<"onboarding" | "updater" | "backup">("onboarding");
   const updaterFailDownload = signal(false);
+  const updaterUnconfigured = signal(false);
   const completedCount = signal(0);
   const importedLog = signal<string[]>([]);
   const backupLog = signal<string>("idle");
@@ -33,7 +34,7 @@ function Harness() {
 
   const updaterState = signal<DesktopUpdaterStatus>({
     phase: "idle",
-    currentVersion: "0.3.0",
+    currentVersion: "1.0.0",
     latestVersion: null,
     updateAvailable: false,
     channel: "stable",
@@ -45,6 +46,10 @@ function Harness() {
     verifiedSha256: null,
     lastCheckedAt: null,
     error: null,
+    sourceUrl: null,
+    serverVersion: null,
+    serverUpdateAvailable: false,
+    message: null,
   });
 
   setNativeBridgeForTest({
@@ -110,20 +115,47 @@ function Harness() {
     },
     updaterStatus: async () => updaterState(),
     updaterCheck: async () => {
+      if (updaterUnconfigured()) {
+        const unconf: DesktopUpdaterStatus = {
+          phase: "unconfigured",
+          currentVersion: "1.0.0",
+          latestVersion: null,
+          updateAvailable: false,
+          channel: "stable",
+          notesMd: "",
+          publishedAt: null,
+          artifactUrl: null,
+          expectedSha256: null,
+          downloadedPath: null,
+          verifiedSha256: null,
+          lastCheckedAt: "2027-01-02T03:40:07.823783+00:00",
+          error: null,
+          sourceUrl: null,
+          serverVersion: "1.0.0",
+          serverUpdateAvailable: false,
+          message: "Desktop release channel is not published yet",
+        };
+        updaterState.set(unconf);
+        return unconf;
+      }
       const next: DesktopUpdaterStatus = {
         phase: "available",
-        currentVersion: "0.3.0",
-        latestVersion: "0.4.0",
+        currentVersion: "1.0.0",
+        latestVersion: "1.1.0",
         updateAvailable: true,
         channel: "stable",
         notesMd: "Faster portable PG17 and AES-256-GCM encrypted backup support.",
-        publishedAt: "2027-01-01T00:00:00Z",
-        artifactUrl: `${REMOTE_TEST_ORIGIN}/downloads/fdbase-0.4.0.pkg`,
+        publishedAt: "2027-01-01T00:00:00.123456+00:00",
+        artifactUrl: `${REMOTE_TEST_ORIGIN}/downloads/FDBase-v1.1.0-darwin-arm64.tar.gz`,
         expectedSha256: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
         downloadedPath: null,
         verifiedSha256: null,
-        lastCheckedAt: "2027-01-01T10:00:00Z",
+        lastCheckedAt: "2027-01-02T03:40:07.823783+00:00",
         error: null,
+        sourceUrl: `${REMOTE_TEST_ORIGIN}/releases/desktop-manifest.json`,
+        serverVersion: "1.0.0",
+        serverUpdateAvailable: false,
+        message: null,
       };
       updaterState.set(next);
       return next;
@@ -135,7 +167,7 @@ function Harness() {
       const next: DesktopUpdaterStatus = {
         ...updaterState(),
         phase: "ready_to_restart",
-        downloadedPath: "/tmp/updates/0.4.0/update.pkg",
+        downloadedPath: "/tmp/updates/1.1.0/update.tar.gz",
         verifiedSha256: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
         error: null,
       };
@@ -145,8 +177,8 @@ function Harness() {
     updaterTriggerRestart: async () => ({
       scheduled: true,
       dryRun: false,
-      targetVersion: "0.4.0",
-      artifactPath: "/tmp/updates/0.4.0/update.pkg",
+      targetVersion: "1.1.0",
+      artifactPath: "/tmp/updates/1.1.0/update.tar.gz",
       verifiedSha256: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
       handoffMarkerPath: "/tmp/pending-update.json",
     }),
@@ -236,6 +268,13 @@ function Harness() {
         <ToneButton
           size="sm"
           variant="ghost"
+          label="ToggleUnconfigured"
+          testID="harness-toggle-unconfigured"
+          onPress={() => updaterUnconfigured.update((v) => !v)}
+        />
+        <ToneButton
+          size="sm"
+          variant="ghost"
           label="EmitDownloading"
           testID="harness-emit-downloading"
           onPress={() =>
@@ -243,7 +282,7 @@ function Harness() {
               seq: 101,
               event_type: "updater_state",
               ts_ms: Date.now(),
-              payload: { phase: "downloading", latestVersion: "0.4.0", updateAvailable: true },
+              payload: { phase: "downloading", latestVersion: "1.1.0", updateAvailable: true },
             })
           }
         />
