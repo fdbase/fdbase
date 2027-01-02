@@ -4,10 +4,10 @@
  * Week 7x24 rhythm matrix, Day mechanical clock dial + quiet calendar list) with a serene,
  * zero-clutter Year / Month / Week / Day main canvas.
  */
-import { type JSX, Text, View } from "nsh";
+import { cleanup, createMotion, effect, type JSX, reduceMotion, Text, View } from "nsh";
 import { t } from "../lib/i18n";
 import { activeSpaceId } from "../lib/store";
-import { ToneButton, ToneEmpty, ToneIcon } from "../ui";
+import { animateLayout, ToneButton, ToneEmpty, ToneIcon } from "../ui";
 import {
   CalendarConflictsSheet,
   CalendarFreeSlotsSheet,
@@ -25,20 +25,54 @@ import { useCalendarController } from "./calendar/useCalendarController";
 
 export function CalendarView(): JSX.Element {
   const ctrl = useCalendarController();
+  const mainCanvasMotion = createMotion();
+
+  // Subtle FlareMo-aligned zoom reveal when switching between Year / Month / Week / Day canvases
+  effect(() => {
+    void ctrl.viewMode();
+    if (reduceMotion()) {
+      mainCanvasMotion.stop();
+      return;
+    }
+    void mainCanvasMotion.play({
+      keyframes: {
+        opacity: [0.55, 1],
+        scale: [0.985, 1],
+      },
+      duration: 180,
+      easing: [0.22, 1, 0.36, 1],
+    });
+  });
+
+  cleanup(() => {
+    mainCanvasMotion.stop();
+  });
+
+  const handleToggleCompass = () => {
+    animateLayout(180);
+    ctrl.compassOpen.update((v) => !v);
+  };
+
+  const handleViewModeChange = (mode: typeof ctrl.viewMode extends () => infer M ? M : never) => {
+    if (mode !== ctrl.viewMode()) {
+      animateLayout(160);
+      ctrl.viewMode.set(mode);
+    }
+  };
 
   return (
-    <View testID="calendar-view" class="flex-1 bg-background px-6 py-5 gap-4 overflow-hidden">
+    <View testID="calendar-view" class="flex-1 bg-background px-6 py-4 gap-3.5 overflow-hidden">
       <CalendarToolbar
         anchorDate={ctrl.anchorDate}
         viewMode={ctrl.viewMode}
         compassOpen={ctrl.compassOpen}
         conflictCount={() => ctrl.conflicts().length}
         loading={ctrl.loading}
-        onToggleCompass={() => ctrl.compassOpen.update((v) => !v)}
+        onToggleCompass={handleToggleCompass}
         onPrev={() => ctrl.handleNavigatePeriod(-1)}
         onToday={() => ctrl.anchorDate.set(new Date())}
         onNext={() => ctrl.handleNavigatePeriod(1)}
-        onViewModeChange={(mode) => ctrl.viewMode.set(mode)}
+        onViewModeChange={handleViewModeChange}
         onNewEvent={() => ctrl.openCreateEvent()}
         onOpenConflicts={() => ctrl.conflictsDrawerOpen.set(true)}
         onOpenFreeSlots={ctrl.openFreeSlotsSheet}
@@ -98,8 +132,8 @@ export function CalendarView(): JSX.Element {
           </View>
         }
       >
-        <View class="flex-1 flex-row gap-5 min-h-0 overflow-hidden">
-          {/* Left Wing: Collapsible 4-Dimensional Time Compass */}
+        <View class="flex-1 flex-row gap-4 min-h-0 overflow-hidden">
+          {/* Left Wing: Streamlined 4-Dimensional Time Compass */}
           <If when={ctrl.compassOpen()}>
             <CalendarTimeCompass
               anchorDate={ctrl.anchorDate}
@@ -112,15 +146,13 @@ export function CalendarView(): JSX.Element {
               todayEventCount={ctrl.todayEventCount}
               onSelectDate={ctrl.selectDate}
               onSelectMonth={ctrl.selectMonth}
-              onChangeMode={(mode) => ctrl.viewMode.set(mode)}
-              onNavigatePeriod={ctrl.handleNavigatePeriod}
               onToday={() => ctrl.anchorDate.set(new Date())}
               onSelectCalendar={(calId) => ctrl.selectedCalendarId.set(calId)}
             />
           </If>
 
           {/* Main Canvas: Pure Year / Month / Week / Day Zoom */}
-          <View class="flex-1 min-w-0 overflow-hidden">
+          <View style={mainCanvasMotion.style} class="flex-1 min-w-0 overflow-hidden">
             <If when={ctrl.viewMode() === "year"}>
               <CalendarYearView
                 anchorDate={ctrl.anchorDate}

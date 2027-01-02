@@ -22,16 +22,38 @@ export function CalendarClockDial({
   const [hoveredPos, setHoveredPos] = useState<number | null>(null);
   const [now, setNow] = useState(() => new Date());
 
+  // Real-time live date for authentic clock hands
   useEffect(() => {
     if (!isViewingToday) return;
     const timer = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(timer);
   }, [isViewingToday]);
 
-  const secondOffset = useMemo(() => {
+  // Real-time second sync for the satellite photon (0..60s continuous orbit, resynced on tab visibility)
+  const [secondOffset, setSecondOffset] = useState(() => {
     const d = new Date();
     return d.getSeconds() + d.getMilliseconds() / 1000;
-  }, []);
+  });
+  const [orbitSyncEpoch, setOrbitSyncEpoch] = useState(0);
+
+  useEffect(() => {
+    if (!isViewingToday) return;
+    const syncTime = () => {
+      const d = new Date();
+      setNow(d);
+      setSecondOffset(d.getSeconds() + d.getMilliseconds() / 1000);
+      setOrbitSyncEpoch((epoch) => epoch + 1);
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncTime();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [isViewingToday]);
 
   const lastActiveHour = useMemo(() => {
     if (isViewingToday) return null;
@@ -41,6 +63,7 @@ export function CalendarClockDial({
     return null;
   }, [hourlyMap, isViewingToday, selectedDateKey]);
 
+  // Precision Horology Geometry (ViewBox: 0 0 210 210, Center: 105, 105)
   const cx = 105;
   const cy = 105;
   const rOrbit = 86;
@@ -88,6 +111,7 @@ export function CalendarClockDial({
         onClick={onPressDial}
       >
         <svg viewBox="0 0 210 210" className="cal-clock-svg" aria-hidden="true">
+          {/* 1. Inner concentric guide ring */}
           <circle
             cx={cx}
             cy={cy}
@@ -97,6 +121,8 @@ export function CalendarClockDial({
             strokeDasharray="2.5 4"
             className="cal-clock-inner-ring"
           />
+
+          {/* 2. Outer celestial orbit track */}
           <circle
             cx={cx}
             cy={cy}
@@ -107,6 +133,7 @@ export function CalendarClockDial({
             className="cal-clock-outer-ring"
           />
 
+          {/* 3. 12-hour precision ticks + illuminated ember gems + hover pulse ring */}
           {CLOCK_POSITIONS.map((pos) => {
             const total =
               (hourlyMap.get(`${selectedDateKey}_${pos}`) ?? 0) +
@@ -129,15 +156,26 @@ export function CalendarClockDial({
                   y2={cy + rTickOut * sin}
                   strokeLinecap="round"
                   className={
-                    total > 0 || isHovered
-                      ? 'cal-clock-tick is-active'
-                      : isCardinal
-                        ? 'cal-clock-tick is-cardinal'
-                        : 'cal-clock-tick'
+                    isHovered
+                      ? 'cal-clock-tick is-hovered'
+                      : total > 0
+                        ? 'cal-clock-tick is-active'
+                        : isCardinal
+                          ? 'cal-clock-tick is-cardinal'
+                          : 'cal-clock-tick'
                   }
                 />
                 {total > 0 ? (
                   <g>
+                    {isHovered ? (
+                      <circle
+                        cx={xGem}
+                        cy={yGem}
+                        r="5.5"
+                        fill="none"
+                        className="cal-clock-signal-ring"
+                      />
+                    ) : null}
                     <circle
                       cx={xGem}
                       cy={yGem}
@@ -166,6 +204,7 @@ export function CalendarClockDial({
             );
           })}
 
+          {/* 4. Cardinal typography (12, 3, 6, 9) */}
           <text x={cx} y="14" textAnchor="middle" className="cal-clock-num tabular-nums">
             12
           </text>
@@ -179,6 +218,7 @@ export function CalendarClockDial({
             9
           </text>
 
+          {/* 5. Classic analog clock hands + center pinion cap */}
           <line
             x1={cx}
             y1={cy}
@@ -198,14 +238,23 @@ export function CalendarClockDial({
           <circle cx={cx} cy={cy} r="3.5" className="cal-clock-pinion" />
           <circle cx={cx} cy={cy} r="1.2" className="cal-clock-pinion-hole" />
 
+          {/* 6. Orbital satellite photon (60s continuous orbit + signal pulse on today, docked on historical days) */}
           {isViewingToday ? (
             <g
+              key={orbitSyncEpoch}
               className="cal-clock-satellite"
               style={{
                 animationDelay: `-${secondOffset}s`,
                 transformOrigin: `${cx}px ${cy}px`,
               }}
             >
+              <circle
+                cx={cx}
+                cy={cy - rOrbit}
+                r="4.5"
+                fill="none"
+                className="cal-clock-signal-ring"
+              />
               <circle cx={cx} cy={cy - rOrbit} r="3.2" className="cal-clock-gem" />
               <circle cx={cx} cy={cy - rOrbit} r="1.2" className="cal-clock-gem-core" />
             </g>

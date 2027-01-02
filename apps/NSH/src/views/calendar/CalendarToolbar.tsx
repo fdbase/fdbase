@@ -55,7 +55,7 @@ export function CalendarToolbar(props: CalendarToolbarProps): JSX.Element {
   };
 
   return (
-    <View class="flex-row items-center justify-between gap-3 pb-3 border-b border-border shrink-0">
+    <View class="flex-row items-center justify-between gap-3 pb-2.5 border-b border-border shrink-0">
       {/* Left: Compass toggle + Period Heading + Compact Nav */}
       <View class="flex-row items-center gap-2.5 min-w-0">
         <ToneButton

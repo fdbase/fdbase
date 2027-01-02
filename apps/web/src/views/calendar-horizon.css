@@ -19,6 +19,7 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  animation: cal-horizon-zoom var(--morph);
 }
 
 .cal-icon-btn.is-pressed {
@@ -26,129 +27,52 @@
   color: var(--text);
 }
 
-/* ── Left Wing: Time Compass ─────────────────────────────────────────────── */
+/* ── Left Wing: Streamlined Time Compass ─────────────────────────────────── */
 .cal-compass {
-  width: 264px;
+  width: 244px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: var(--space-12);
-  padding-right: var(--space-16);
+  padding-right: var(--space-14);
   border-right: 1px solid var(--border);
   overflow-y: auto;
   min-height: 0;
 }
 
-.cal-compass-stats {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  border-radius: var(--radius-m);
-  background-color: var(--surface);
-  padding: var(--space-10) 0;
-}
-
-.cal-compass-stat {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.cal-compass-stat + .cal-compass-stat {
-  border-left: 1px solid var(--border);
-}
-
-.cal-compass-stat-val {
-  font-size: var(--text-title3);
-  font-weight: 600;
-  color: var(--text);
-  line-height: 1.2;
-}
-
-.cal-compass-stat-label {
-  font-size: var(--badge-text);
-  color: var(--tertiary);
-}
-
 .cal-compass-block {
   display: flex;
   flex-direction: column;
-  gap: var(--space-8);
-}
-
-.cal-compass-tabs {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  padding: var(--space-2);
-  border-radius: var(--radius-s);
-  background-color: var(--surface);
-  gap: var(--space-2);
-}
-
-.cal-compass-tab {
-  height: 26px;
-  border-radius: var(--radius-xs);
-  font-size: var(--text-callout);
-  font-weight: 500;
-  color: var(--secondary);
-  transition: background-color var(--hover), color var(--hover);
-}
-
-.cal-compass-tab:hover {
-  color: var(--text);
-}
-
-.cal-compass-tab.is-active {
-  background-color: var(--chip-on);
-  color: var(--text);
-  box-shadow: var(--chip-shadow);
-}
-
-.cal-compass-nav {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-4);
-}
-
-.cal-compass-nav-btn {
-  width: 24px;
-  height: 24px;
-  border-radius: var(--radius-xs);
-  color: var(--secondary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: background-color var(--hover), color var(--hover);
-}
-
-.cal-compass-nav-btn:hover {
-  background-color: var(--field);
-  color: var(--text);
-}
-
-.cal-compass-nav-title {
-  flex: 1;
-  min-width: 0;
-  text-align: center;
-  font-size: var(--text-callout);
-  font-weight: 600;
-  color: var(--text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.cal-compass-nav-title.is-tip {
-  font-weight: 400;
-  color: var(--tertiary);
+  gap: var(--space-6);
 }
 
 .cal-compass-canvas {
   border-radius: var(--radius-m);
   background-color: var(--surface);
   padding: var(--space-10);
-  min-height: 214px;
+  min-height: 212px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.cal-horizon-stage {
+  width: 100%;
+  animation: cal-horizon-zoom var(--morph);
+}
+
+.cal-compass-caption {
+  padding: 0 var(--space-4);
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cal-compass-caption.is-tip {
+  color: var(--secondary);
 }
 
 /* ── Year Micro-Dot Matrix ───────────────────────────────────────────────── */
@@ -447,7 +371,7 @@
 .cal-clock-tick {
   stroke: var(--cal-dial-tick);
   stroke-width: 1.8px;
-  transition: stroke var(--hover);
+  transition: stroke var(--hover), stroke-width var(--hover);
 }
 
 .cal-clock-tick.is-cardinal {
@@ -460,12 +384,25 @@
   stroke-width: 3.4px;
 }
 
+.cal-clock-tick.is-hovered {
+  stroke: var(--dot-failed);
+  stroke-width: 4px;
+}
+
 .cal-clock-gem {
   fill: var(--dot-failed);
 }
 
 .cal-clock-gem-core {
   fill: var(--white);
+}
+
+.cal-clock-signal-ring {
+  stroke: var(--dot-failed);
+  stroke-width: 1.5px;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cal-signal-ring 1.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 
 .cal-clock-num {
@@ -497,6 +434,29 @@
   fill: var(--surface);
 }
 
+@keyframes cal-horizon-zoom {
+  0% {
+    opacity: 0;
+    transform: scale(0.95) translateY(4px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes cal-signal-ring {
+  from {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+  70%,
+  to {
+    opacity: 0;
+    transform: scale(1.75);
+  }
+}
+
 @keyframes cal-satellite-orbit {
   from {
     transform: rotate(0deg);
@@ -507,10 +467,15 @@
 }
 
 .cal-clock-satellite {
+  transform-box: view-box;
+  transform-origin: center;
   animation: cal-satellite-orbit 60s linear infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .cal-world-main,
+  .cal-horizon-stage,
+  .cal-clock-signal-ring,
   .cal-clock-satellite {
     animation: none;
   }

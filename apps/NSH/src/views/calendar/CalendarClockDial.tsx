@@ -1,46 +1,42 @@
 /**
- * CalendarClockDial — Native GPUI 12-hour mechanical watch dial for FDBase Calendar Time Compass.
- * Features concentric dotted orbits, 12 precision ticks with illuminated ember gems on scheduled hours,
- * live hour/minute hands, and a 60-second orbiting satellite photon (auto-paused when backgrounded or Reduce Motion).
+ * CalendarClockDial — Native GPUI 12-hour Astronomical Mechanical Watch Dial for FDBase Calendar.
+ * Faithfully mirrors FlareMo's `DayHorizonPureView` horology geometry & continuous motion:
+ * - Concentric dashed inner guide + 60-dot outer celestial orbit track
+ * - 12 bold precision ticks with illuminated ember gems and hover signal-ring pulse
+ * - Live hour/minute hands with smooth continuous minute sweep & center pinion cap
+ * - GPU-driven 60s continuous linear satellite photon orbit (`createMotion` @ 60Hz) with
+ *   subtle signal-ring pulse halo, auto-resynced on foreground return and paused in background / Reduce Motion
+ * - Docked photon at last active hour when inspecting historical days
  */
-import { cleanup, effect, type JSX, lifecycle, reduceMotion, signal, Text, View } from "nsh";
+import {
+  cleanup,
+  createMotion,
+  effect,
+  type JSX,
+  lifecycle,
+  reduceMotion,
+  signal,
+  Text,
+  View,
+} from "nsh";
 import { Button } from "nsh/base";
 import { t } from "../../lib/i18n";
+import { isWindowActiveForMotion, MOTION } from "../../ui";
+import {
+  CLOCK_TICKS,
+  CX,
+  CY,
+  DIAL_SIZE,
+  HOUR_HAND_LEN,
+  INNER_GUIDE_DOTS,
+  MINUTE_HAND_LEN,
+  OUTER_ORBIT_DOTS,
+  R_ORBIT,
+  readExactHourDeg,
+  readExactMinuteDeg,
+  readExactSecondDeg,
+} from "./calendarClockGeometry";
 import { formatLocalDateKey, pad2 } from "./calendarModel";
-
-const DIAL_SIZE = 196;
-const CX = DIAL_SIZE / 2;
-const CY = DIAL_SIZE / 2;
-const R_ORBIT = 80;
-const R_INNER_GUIDE = 40;
-const R_TICK_OUT = 70;
-const R_TICK_IN_NORMAL = 60;
-const R_TICK_IN_CARDINAL = 55;
-const R_GEM = 73;
-
-const CLOCK_POSITIONS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] as const;
-
-interface OrbitDot {
-  key: string;
-  x: number;
-  y: number;
-}
-
-function buildRingDots(radius: number, count: number, prefix: string): OrbitDot[] {
-  const dots: OrbitDot[] = [];
-  for (let i = 0; i < count; i += 1) {
-    const rad = ((i / count) * 360 - 90) * (Math.PI / 180);
-    dots.push({
-      key: `${prefix}-${i}`,
-      x: CX + radius * Math.cos(rad),
-      y: CY + radius * Math.sin(rad),
-    });
-  }
-  return dots;
-}
-
-const OUTER_ORBIT_DOTS = buildRingDots(R_ORBIT, 48, "outer");
-const INNER_GUIDE_DOTS = buildRingDots(R_INNER_GUIDE, 24, "inner");
 
 export interface CalendarClockDialProps {
   selectedDateKey: () => string;
@@ -51,20 +47,127 @@ export interface CalendarClockDialProps {
 }
 
 export function CalendarClockDial(props: CalendarClockDialProps): JSX.Element {
-  const now = signal<Date>(new Date());
+  const initialDate = new Date();
+  const now = signal<Date>(initialDate);
+  const todayKey = signal<string>(formatLocalDateKey(initialDate));
   const hoveredPos = signal<number | null>(null);
 
-  const isToday = () => props.selectedDateKey() === formatLocalDateKey(now());
+  const dialEnterMotion = createMotion();
+  const orbitMotion = createMotion();
+  const minuteSweepMotion = createMotion();
+  const photonPulseMotion = createMotion();
+  const hoverRingMotion = createMotion();
 
+  const isToday = () => props.selectedDateKey() === todayKey();
+  const isLiveMotionActive = () =>
+    isToday() && lifecycle() !== "background" && isWindowActiveForMotion() && !reduceMotion();
+
+  // Entrance zoom matching FlareMo's `flaremo-horizon-zoom`
+  effect(() => {
+    void props.selectedDateKey();
+    if (reduceMotion()) {
+      dialEnterMotion.stop();
+      return;
+    }
+    void dialEnterMotion.play({
+      keyframes: { opacity: [0, 1], scale: [0.94, 1] },
+      duration: 240,
+      easing: [0.22, 1, 0.36, 1],
+    });
+  });
+
+  // Live continuous GPU 60s satellite orbit + 3600s minute hand sweep + photon signal pulse
   effect(() => {
     const viewingToday = isToday();
-    const bg = lifecycle() === "background";
-    if (!viewingToday || bg) return;
-    const intervalMs = reduceMotion() ? 15_000 : 1_000;
-    const timer = setInterval(() => {
-      now.set(new Date());
-    }, intervalMs);
-    cleanup(() => clearInterval(timer));
+    const active = lifecycle() !== "background" && isWindowActiveForMotion();
+    const reduced = reduceMotion();
+
+    if (!viewingToday || !active) {
+      orbitMotion.stop();
+      minuteSweepMotion.stop();
+      photonPulseMotion.stop();
+      return;
+    }
+
+    if (reduced) {
+      orbitMotion.stop();
+      minuteSweepMotion.stop();
+      photonPulseMotion.stop();
+      const slowTimer = setInterval(() => {
+        const d = new Date();
+        now.set(d);
+        const k = formatLocalDateKey(d);
+        if (k !== todayKey()) todayKey.set(k);
+      }, 15_000);
+      cleanup(() => clearInterval(slowTimer));
+      return;
+    }
+
+    const syncNow = new Date();
+    const startSecDeg = readExactSecondDeg(syncNow);
+    const startMinDeg = readExactMinuteDeg(syncNow);
+
+    void orbitMotion.play({
+      keyframes: { rotate: [startSecDeg, startSecDeg + 360] },
+      duration: 60_000,
+      easing: "linear",
+      iterations: "infinite",
+      frameRate: 60,
+    });
+
+    void minuteSweepMotion.play({
+      keyframes: { rotate: [startMinDeg, startMinDeg + 360] },
+      duration: 3_600_000,
+      easing: "linear",
+      iterations: "infinite",
+      frameRate: 2,
+    });
+
+    void photonPulseMotion.play({
+      keyframes: { scale: [1, 2.05], opacity: [0.52, 0] },
+      duration: 1_800,
+      easing: [0.22, 1, 0.36, 1],
+      iterations: "infinite",
+      frameRate: 30,
+    });
+
+    const hourSyncTimer = setInterval(() => {
+      const d = new Date();
+      now.set(d);
+      const k = formatLocalDateKey(d);
+      if (k !== todayKey()) todayKey.set(k);
+    }, 30_000);
+
+    cleanup(() => {
+      clearInterval(hourSyncTimer);
+      orbitMotion.stop();
+      minuteSweepMotion.stop();
+      photonPulseMotion.stop();
+    });
+  });
+
+  // Hover signal-ring pulse on active illuminated hour gems
+  effect(() => {
+    const pos = hoveredPos();
+    if (pos !== null && !reduceMotion() && isWindowActiveForMotion()) {
+      void hoverRingMotion.play({
+        keyframes: { scale: [1, 1.9], opacity: [0.65, 0] },
+        duration: 1_400,
+        easing: [0.22, 1, 0.36, 1],
+        iterations: "infinite",
+        frameRate: 30,
+      });
+    } else {
+      hoverRingMotion.stop();
+    }
+  });
+
+  cleanup(() => {
+    dialEnterMotion.stop();
+    orbitMotion.stop();
+    minuteSweepMotion.stop();
+    photonPulseMotion.stop();
+    hoverRingMotion.stop();
   });
 
   const countAtHour = (hour: number): number =>
@@ -78,39 +181,18 @@ export function CalendarClockDial(props: CalendarClockDialProps): JSX.Element {
     return null;
   };
 
-  // Hour & Minute angles in degrees (0 deg = 12 o'clock / top, clockwise)
   const hourAngleDeg = () => {
-    if (isToday()) {
-      const d = now();
-      return (((d.getHours() % 12) + d.getMinutes() / 60) / 12) * 360;
-    }
+    if (isToday()) return readExactHourDeg(now());
     const last = lastActiveHour();
     return last !== null ? ((last % 12) / 12) * 360 : 0;
   };
 
-  const minuteAngleDeg = () => {
-    if (!isToday()) return 0;
-    const d = now();
-    return ((d.getMinutes() + d.getSeconds() / 60) / 60) * 360;
-  };
+  const staticMinuteDeg = () => (isToday() && !isLiveMotionActive() ? readExactMinuteDeg(now()) : 0);
 
-  const photonAngleDeg = () => {
-    if (isToday()) {
-      const d = now();
-      return ((d.getSeconds() + d.getMilliseconds() / 1000) / 60) * 360;
-    }
+  const staticPhotonDeg = () => {
+    if (isToday()) return isLiveMotionActive() ? 0 : readExactSecondDeg(now());
     const last = lastActiveHour();
     return last !== null ? ((last % 12) / 12) * 360 : null;
-  };
-
-  const photonCoords = () => {
-    const deg = photonAngleDeg();
-    if (deg === null) return null;
-    const rad = ((deg - 90) * Math.PI) / 180;
-    return {
-      x: CX + R_ORBIT * Math.cos(rad),
-      y: CY + R_ORBIT * Math.sin(rad),
-    };
   };
 
   const handlePositionHover = (pos: number | null) => {
@@ -121,9 +203,8 @@ export function CalendarClockDial(props: CalendarClockDialProps): JSX.Element {
     }
     const am = countAtHour(pos);
     const pm = countAtHour(pos + 12);
-    const total = am + pm;
     const dateKey = props.selectedDateKey();
-    if (total > 0) {
+    if (am + pm > 0) {
       const parts: string[] = [];
       if (am > 0) parts.push(`${pad2(pos)}:00 (${am})`);
       if (pm > 0) parts.push(`${pad2(pos + 12)}:00 (${pm})`);
@@ -134,8 +215,10 @@ export function CalendarClockDial(props: CalendarClockDialProps): JSX.Element {
     }
   };
 
+  const pivotLayer = { position: "absolute", left: 0, top: 0, width: DIAL_SIZE, height: DIAL_SIZE } as const;
+
   return (
-    <View testID="cal-clock-dial" class="items-center justify-center py-1">
+    <View testID="cal-clock-dial" style={dialEnterMotion.style} class="items-center justify-center">
       <Button
         testID="cal-clock-dial-btn"
         accessibilityLabel={props.selectedDateKey()}
@@ -143,214 +226,157 @@ export function CalendarClockDial(props: CalendarClockDialProps): JSX.Element {
         style={{ width: DIAL_SIZE, height: DIAL_SIZE }}
         class="relative rounded-xl"
       >
-        {/* Inner concentric dotted guide ring */}
+        {/* 1. Inner concentric dotted guide ring */}
         {INNER_GUIDE_DOTS.map((dot) => (
           <View
-            style={{
-              position: "absolute",
-              left: dot.x - 1,
-              top: dot.y - 1,
-              width: 2,
-              height: 2,
-              borderRadius: 1,
-            }}
+            style={{ position: "absolute", left: dot.x - 0.85, top: dot.y - 0.85, width: 1.7, height: 1.7, borderRadius: 0.85 }}
             class="bg-foreground/25"
           />
         ))}
 
-        {/* Outer celestial dotted orbit track */}
-        {OUTER_ORBIT_DOTS.map((dot) => (
-          <View
-            style={{
-              position: "absolute",
-              left: dot.x - 1,
-              top: dot.y - 1,
-              width: 2,
-              height: 2,
-              borderRadius: 1,
-            }}
-            class="bg-foreground/35"
-          />
-        ))}
+        {/* 2. Outer celestial 60-point dotted orbit track */}
+        {OUTER_ORBIT_DOTS.map((dot) => {
+          const size = dot.isQuarter ? 2.2 : 1.7;
+          return (
+            <View
+              style={{ position: "absolute", left: dot.x - size / 2, top: dot.y - size / 2, width: size, height: size, borderRadius: size / 2 }}
+              class={dot.isQuarter ? "bg-foreground/50" : "bg-foreground/35"}
+            />
+          );
+        })}
 
-        {/* 12 precision ticks + active hour illuminated ember gems */}
-        {CLOCK_POSITIONS.map((pos) => {
-          const isCardinal = pos % 3 === 0;
-          const deg = (pos / 12) * 360;
-          const rad = ((deg - 90) * Math.PI) / 180;
-          const tickLen = isCardinal
-            ? R_TICK_OUT - R_TICK_IN_CARDINAL
-            : R_TICK_OUT - R_TICK_IN_NORMAL;
-          const tickMidR = R_TICK_OUT - tickLen / 2;
-          const tickW = () => {
-            const active = countAtHour(pos) + countAtHour(pos + 12) > 0;
-            if (hoveredPos() === pos) return 3.5;
-            if (active) return 3;
-            return isCardinal ? 2.5 : 1.6;
-          };
-          const tickCx = CX + tickMidR * Math.cos(rad);
-          const tickCy = CY + tickMidR * Math.sin(rad);
-          const gemX = CX + R_GEM * Math.cos(rad);
-          const gemY = CY + R_GEM * Math.sin(rad);
-
-          const isActive = () => countAtHour(pos) + countAtHour(pos + 12) > 0;
+        {/* 3. 12 precision ticks + illuminated ember gems + hover pulse ring */}
+        {CLOCK_TICKS.map((tk) => {
+          const isActive = () => countAtHour(tk.pos) + countAtHour(tk.pos + 12) > 0;
+          const isHovered = () => hoveredPos() === tk.pos;
+          const tickW = () => (isHovered() ? 3.8 : isActive() ? 3.3 : tk.isCardinal ? 2.6 : 1.7);
+          const gemSize = () => (isHovered() ? 8 : 6.4);
 
           return (
             <View style={{ position: "absolute", left: 0, top: 0 }}>
               <View
                 style={{
+                  ...MOTION.hover,
                   position: "absolute",
-                  left: tickCx - tickW() / 2,
-                  top: tickCy - tickLen / 2,
+                  left: tk.tickCx - tickW() / 2,
+                  top: tk.tickCy - tk.tickLen / 2,
                   width: tickW(),
-                  height: tickLen,
+                  height: tk.tickLen,
                   borderRadius: 2,
-                  rotate: `${deg}deg`,
+                  transform: [{ rotate: `${tk.deg}deg` }],
                 }}
                 class={
-                  isActive() || hoveredPos() === pos
+                  isActive() || isHovered()
                     ? "bg-dot-failed"
-                    : isCardinal
-                      ? "bg-foreground/75"
-                      : "bg-foreground/35"
+                    : tk.isCardinal
+                      ? "bg-foreground/80"
+                      : "bg-foreground/38"
                 }
               />
+
+              <If when={isActive() && isHovered()}>
+                <View
+                  style={{ position: "absolute", left: tk.gemX - 5, top: tk.gemY - 5, width: 10, height: 10, borderRadius: 5, ...hoverRingMotion.style }}
+                  class="border border-dot-failed"
+                />
+              </If>
 
               <If when={isActive()}>
                 <View
                   style={{
+                    ...MOTION.hover,
                     position: "absolute",
-                    left: gemX - 3.5,
-                    top: gemY - 3.5,
-                    width: 7,
-                    height: 7,
-                    borderRadius: 3.5,
+                    left: tk.gemX - gemSize() / 2,
+                    top: tk.gemY - gemSize() / 2,
+                    width: gemSize(),
+                    height: gemSize(),
+                    borderRadius: gemSize() / 2,
                   }}
                   class="bg-dot-failed items-center justify-center"
                 >
-                  <View
-                    style={{ width: 2.5, height: 2.5, borderRadius: 1.25 }}
-                    class="bg-primary-foreground"
-                  />
+                  <View style={{ width: 2.4, height: 2.4, borderRadius: 1.2 }} class="bg-primary-foreground" />
                 </View>
               </If>
 
-              {/* Generous invisible hit zone per hour */}
               <Button
-                accessibilityLabel={`${pos === 0 ? 12 : pos}:00`}
-                onMouseEnter={() => handlePositionHover(pos)}
+                accessibilityLabel={`${tk.pos === 0 ? 12 : tk.pos}:00`}
+                onMouseEnter={() => handlePositionHover(tk.pos)}
                 onMouseLeave={() => handlePositionHover(null)}
-                onPress={() => props.onSelectHour?.(pos === 0 ? 12 : pos)}
-                style={{
-                  position: "absolute",
-                  left: tickCx - 10,
-                  top: tickCy - 10,
-                  width: 20,
-                  height: 20,
-                  borderRadius: 10,
-                }}
+                onPress={() => props.onSelectHour?.(tk.pos === 0 ? 12 : tk.pos)}
+                style={{ position: "absolute", left: tk.tickCx - 11, top: tk.tickCy - 11, width: 22, height: 22, borderRadius: 11 }}
                 class="bg-transparent"
               />
             </View>
           );
         })}
 
-        {/* Cardinal clock numerals (12, 3, 6, 9) */}
-        <View
-          style={{ position: "absolute", left: CX - 14, top: 1, width: 28 }}
-          class="items-center"
-        >
+        {/* 4. Cardinal clock typography (12, 3, 6, 9) */}
+        <View style={{ position: "absolute", left: CX - 14, top: 1, width: 28 }} class="items-center">
           <Text class="text-xs font-semibold text-foreground/85 tabular-nums">12</Text>
         </View>
-        <View
-          style={{ position: "absolute", left: DIAL_SIZE - 16, top: CY - 8, width: 16 }}
-          class="items-center"
-        >
+        <View style={{ position: "absolute", left: DIAL_SIZE - 16, top: CY - 8, width: 16 }} class="items-center">
           <Text class="text-xs font-semibold text-foreground/85 tabular-nums">3</Text>
         </View>
-        <View
-          style={{ position: "absolute", left: CX - 10, top: DIAL_SIZE - 16, width: 20 }}
-          class="items-center"
-        >
+        <View style={{ position: "absolute", left: CX - 10, top: DIAL_SIZE - 16, width: 20 }} class="items-center">
           <Text class="text-xs font-semibold text-foreground/85 tabular-nums">6</Text>
         </View>
-        <View
-          style={{ position: "absolute", left: 1, top: CY - 8, width: 16 }}
-          class="items-center"
-        >
+        <View style={{ position: "absolute", left: 1, top: CY - 8, width: 16 }} class="items-center">
           <Text class="text-xs font-semibold text-foreground/85 tabular-nums">9</Text>
         </View>
 
-        {/* Hour hand (rotates around dial center via symmetrical container) */}
-        <View
-          style={{
-            position: "absolute",
-            left: CX - 2,
-            top: CY - 32,
-            width: 4,
-            height: 64,
-            rotate: `${hourAngleDeg()}deg`,
-          }}
-        >
+        {/* 5. Classic Analog Clock Hands + Center Pinion Cap */}
+        <View style={{ ...pivotLayer, transform: [{ rotate: `${hourAngleDeg()}deg` }] }}>
           <View
-            style={{ width: 3.2, height: 34, borderRadius: 2, marginLeft: 0.4 }}
+            style={{ position: "absolute", left: CX - 1.6, top: CY - HOUR_HAND_LEN, width: 3.2, height: HOUR_HAND_LEN + 4, borderRadius: 1.6 }}
             class={isToday() ? "bg-foreground" : "bg-ink-tertiary"}
           />
         </View>
 
-        {/* Minute hand */}
-        <View
-          style={{
-            position: "absolute",
-            left: CX - 1.5,
-            top: CY - 46,
-            width: 3,
-            height: 92,
-            rotate: `${minuteAngleDeg()}deg`,
-          }}
-        >
-          <View
-            style={{ width: 2, height: 48, borderRadius: 1.5, marginLeft: 0.5 }}
-            class={isToday() ? "bg-foreground/85" : "bg-ink-tertiary"}
-          />
+        <View style={{ ...pivotLayer, transform: [{ rotate: `${staticMinuteDeg()}deg` }] }}>
+          <View style={{ ...pivotLayer, ...minuteSweepMotion.style }}>
+            <View
+              style={{ position: "absolute", left: CX - 1, top: CY - MINUTE_HAND_LEN, width: 2, height: MINUTE_HAND_LEN + 6, borderRadius: 1 }}
+              class={isToday() ? "bg-foreground/90" : "bg-ink-tertiary"}
+            />
+          </View>
         </View>
 
-        {/* Center pinion cap */}
         <View
-          style={{
-            position: "absolute",
-            left: CX - 4,
-            top: CY - 4,
-            width: 8,
-            height: 8,
-            borderRadius: 4,
-          }}
+          style={{ position: "absolute", left: CX - 3.8, top: CY - 3.8, width: 7.6, height: 7.6, borderRadius: 3.8 }}
           class="bg-foreground items-center justify-center"
         >
-          <View
-            style={{ width: 3, height: 3, borderRadius: 1.5 }}
-            class="bg-background"
-          />
+          <View style={{ width: 2.6, height: 2.6, borderRadius: 1.3 }} class="bg-surface" />
         </View>
 
-        {/* Orbital satellite photon (60-second live orbit on today, docked on active days) */}
-        <If when={photonCoords() !== null}>
-          <View
-            testID="cal-clock-photon"
-            style={{
-              position: "absolute",
-              left: (photonCoords()?.x ?? CX) - 4,
-              top: (photonCoords()?.y ?? CY) - 4,
-              width: 8,
-              height: 8,
-              borderRadius: 4,
-            }}
-            class="bg-dot-failed items-center justify-center"
-          >
+        {/* 6. Orbital Satellite Photon — 60s continuous GPU linear orbit on today */}
+        <If when={isToday()}>
+          <View testID="cal-clock-photon-orbit" style={{ ...pivotLayer, transform: [{ rotate: `${staticPhotonDeg() ?? 0}deg` }] }}>
+            <View style={{ ...pivotLayer, ...orbitMotion.style }}>
+              <View
+                style={{ position: "absolute", left: CX - 5, top: CY - R_ORBIT - 5, width: 10, height: 10, borderRadius: 5, ...photonPulseMotion.style }}
+                class="bg-dot-failed/45"
+              />
+              <View
+                testID="cal-clock-photon"
+                style={{ position: "absolute", left: CX - 3.6, top: CY - R_ORBIT - 3.6, width: 7.2, height: 7.2, borderRadius: 3.6 }}
+                class="bg-dot-failed items-center justify-center"
+              >
+                <View style={{ width: 2.6, height: 2.6, borderRadius: 1.3 }} class="bg-primary-foreground" />
+              </View>
+            </View>
+          </View>
+        </If>
+
+        {/* Docked Satellite Photon for historical days */}
+        <If when={!isToday() && staticPhotonDeg() !== null}>
+          <View style={{ ...pivotLayer, transform: [{ rotate: `${staticPhotonDeg() ?? 0}deg` }] }}>
             <View
-              style={{ width: 3, height: 3, borderRadius: 1.5 }}
-              class="bg-primary-foreground"
-            />
+              testID="cal-clock-photon"
+              style={{ position: "absolute", left: CX - 3.1, top: CY - R_ORBIT - 3.1, width: 6.2, height: 6.2, borderRadius: 3.1 }}
+              class="bg-dot-failed items-center justify-center"
+            >
+              <View style={{ width: 2.2, height: 2.2, borderRadius: 1.1 }} class="bg-primary-foreground" />
+            </View>
           </View>
         </If>
       </Button>

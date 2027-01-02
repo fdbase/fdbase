@@ -23,6 +23,7 @@ export const calendarZhCN = {
   "calendar.compass.calendars": "日历",
   "calendar.compass.noEvents": "无日程",
   "calendar.compass.eventsCount": "{count} 项日程",
+  "calendar.compass.summaryLine": "本月 {month} 项 · 今日 {today} 项",
   "calendar.compass.monthSummary": "{month} · {count} 项日程 · {days} 天活跃",
   "calendar.compass.yearTitle": "{year}年",
   "calendar.day.summary": "今日概览",

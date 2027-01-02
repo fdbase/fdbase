@@ -25,6 +25,7 @@ export const calendarEn: Record<keyof typeof calendarZhCN, string> = {
   "calendar.compass.calendars": "Calendars",
   "calendar.compass.noEvents": "No events",
   "calendar.compass.eventsCount": "{count} events",
+  "calendar.compass.summaryLine": "{month} this month · {today} today",
   "calendar.compass.monthSummary": "{month} · {count} events · {days} active days",
   "calendar.compass.yearTitle": "{year}",
   "calendar.day.summary": "Day overview",

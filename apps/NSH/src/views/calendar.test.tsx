@@ -386,9 +386,10 @@ describe("CalendarView Native Flagship Flows", () => {
       true,
     );
 
-    // 2. Switch across Year / Month / Week / Day views + Time Compass + Free Slots sheet
+    // 2. Switch across Year / Month / Week / Day views + streamlined Time Compass + Free Slots sheet
     await app.waitFor("id:cal-time-compass");
     await app.waitFor("id:cal-compass-month");
+    await app.waitFor("id:cal-compass-caption");
 
     await app.press("id:cal-mode-year");
     await app.waitFor("id:cal-year-view");
@@ -402,6 +403,8 @@ describe("CalendarView Native Flagship Flows", () => {
     await app.press("id:cal-mode-day");
     await app.waitFor("id:cal-day-view");
     await app.waitFor("id:cal-clock-dial");
+    await app.waitFor("id:cal-clock-photon-orbit");
+    await app.waitFor("id:cal-clock-photon");
     await app.waitFor("id:cal-day-list-occ-ev-conflict-2");
 
     // Open Free Slots sheet from overflow menu (`···`)

@@ -285,20 +285,17 @@ export function CalendarView({
                 hourlyDensityMap={hourlyDensityMap}
                 monthEventCount={monthEventCount}
                 todayEventCount={todayEventCount}
-                onChangeViewMode={setViewMode}
                 onSelectDate={(day, nextMode) => {
                   setAnchorDate(day);
                   if (nextMode) setViewMode(nextMode);
                 }}
                 onSelectMonth={handleSelectMonth}
-                onPrev={goPrev}
-                onNext={goNext}
                 onToday={goToday}
                 onSelectCalendar={setSelectedCalendarId}
               />
             ) : null}
 
-            <div className="cal-world-main">
+            <div key={viewMode} className="cal-world-main">
               {viewMode === 'year' ? (
                 <CalendarYearView
                   anchorDate={anchorDate}
