@@ -1,13 +1,13 @@
 /**
- * ProviderListSection — ZCode / `dsh-provider-studio` Level-1 clean provider list card.
- * Displays each configured provider with its official brand SVG logo, concise metadata,
- * progressive-disclosure endpoint pill, quick inference probe icon, enable switch, and
- * drill-down chevron, plus a quiet "+ Add Provider" bottom row and `⋯` tools menu.
+ * ProviderListSection — Minimal Level-1 provider list card:
+ * Brand icon + provider name (+ default/disabled badge) + concise model summary on the left;
+ * enable switch + drill-down chevron on the right.
+ * Endpoint details, per-model probes, cloning, and deletion all live in `ProviderDetailView`.
  */
-import { type JSX, signal, Text, View } from "nsh";
+import { type JSX, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { type MessageKey, t } from "../../lib/i18n";
-import type { ProviderKind, ProviderSummary, ProviderTestResponse } from "../../lib/types";
+import { t } from "../../lib/i18n";
+import type { ProviderSummary, ProviderTestResponse } from "../../lib/types";
 import {
   G2,
   MOTION,
@@ -16,179 +16,79 @@ import {
   ToneBadge,
   ToneButton,
   ToneCopyButton,
-  ToneEmpty,
   ToneIcon,
-  TonePopover,
-  TonePopoverContent,
   ToneSwitch,
 } from "../../ui";
 import { buildRedactedDiagnostics } from "./providerPresets";
 import { studioText } from "./providerTemplates";
-import { SettingsHiddenDetail } from "./SettingsVisualCards";
+import { SettingsGroupCard, SettingsSectionHeading } from "./SettingsPrimitives";
 import { settingsHighlightAnchor } from "./settingsSearchIndex";
 
 export interface ProviderListSectionProps {
-  providers: ProviderSummary[];
-  loading: boolean;
-  loadError: string | null;
-  probeResults: Record<string, ProviderTestResponse>;
-  probingIds: string[];
-  batchTesting: boolean;
-  scanningLocal: boolean;
+  providers: () => ProviderSummary[];
+  loading: () => boolean;
+  loadError: () => string | null;
+  probeResults: () => Record<string, ProviderTestResponse>;
   readOnly?: boolean;
-  embedded?: boolean;
   onOpenDetail: (providerId: string) => void;
   onOpenAdd: () => void;
   onToggleEnabled: (prov: ProviderSummary, enabled: boolean) => void;
-  onProbe: (prov: ProviderSummary) => void;
-  onBatchTest: () => void;
-  onScanLocal: () => void;
-  onExportTemplate: () => void;
-  onOpenImportTemplate: () => void;
 }
 
 export function ProviderListSection(props: ProviderListSectionProps): JSX.Element {
-  const toolsOpen = signal(false);
   const isReadOnly = () => Boolean(props.readOnly);
-  const kindLabel = (kind: ProviderKind) => t(`settings.providers.kind.${kind}` as MessageKey);
+
+  const countAccessory = () => (
+    <If when={!props.loading() && props.providers().length > 0}>
+      <View style={G2} class="px-1.5 py-0.5 rounded-sm bg-tint-field">
+        <Text class="text-xs text-ink-tertiary tabular-nums">
+          {String(props.providers().length)}
+        </Text>
+      </View>
+    </If>
+  );
 
   return (
-    <View class="gap-3">
-      <View class="flex-row items-center justify-between gap-3">
-        <View class="flex-row items-center gap-2">
-          <Text
-            class={
-              props.embedded
-                ? "text-sm font-medium text-ink-tertiary px-0.5"
-                : "text-2xl font-semibold text-foreground"
-            }
-          >
-            {t("settings.providers.title")}
-          </Text>
-          <If when={!props.loading}>
-            <View style={G2} class="px-1.5 py-0.5 rounded-sm bg-tint-field">
-              <Text class="text-xs text-ink-tertiary tabular-nums">
-                {String(props.providers.length)}
-              </Text>
-            </View>
-          </If>
-        </View>
+    <View class="gap-2">
+      <SettingsSectionHeading
+        title={t("settings.models.section.providers")}
+        accessory={countAccessory()}
+      />
 
-        <View class="flex-row items-center gap-1.5">
-          <TonePopover
-            open={toolsOpen()}
-            onOpenChange={({ open }) => toolsOpen.set(open)}
-            placement="bottom"
-            align="end"
-            accessibilityLabel={studioText("moreTools")}
-            trigger={
-              <Button
-                testID="providers-more-tools-btn"
-                accessibilityLabel={studioText("moreTools")}
-                style={resolveMotionStyle(MOTION.press)}
-                class="min-h-8 px-2.5 rounded-sm flex-row items-center gap-1.5 bg-transparent hover:bg-tint-field active:scale-[0.97]"
-              >
-                <ToneIcon name="more-horizontal" size={14} class="tint-ink-secondary" />
-                <Text class="text-base text-ink-secondary">{studioText("moreTools")}</Text>
-              </Button>
-            }
-          >
-            <TonePopoverContent class="w-[188px]">
-              <Button
-                testID="providers-batch-test-btn"
-                disabled={props.providers.filter((p) => p.enabled).length === 0 || props.batchTesting}
-                onPress={() => {
-                  toolsOpen.set(false);
-                  props.onBatchTest();
-                }}
-                class="min-h-8 px-2.5 py-1 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
-              >
-                <ToneIcon name="zap" size={13} class="tint-ink-secondary" />
-                <Text class="text-base text-foreground">{t("settings.providers.test")}</Text>
-              </Button>
-              <If when={!isReadOnly()}>
-                <Button
-                  testID="providers-scan-local-btn"
-                  disabled={props.scanningLocal}
-                  onPress={() => {
-                    toolsOpen.set(false);
-                    props.onScanLocal();
-                  }}
-                  class="min-h-8 px-2.5 py-1 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
-                >
-                  <ToneIcon name="search" size={13} class="tint-ink-secondary" />
-                  <Text class="text-base text-foreground">{t("settings.import.scanLocal")}</Text>
-                </Button>
-                <Button
-                  testID="providers-export-template-btn"
-                  onPress={() => {
-                    toolsOpen.set(false);
-                    props.onExportTemplate();
-                  }}
-                  class="min-h-8 px-2.5 py-1 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
-                >
-                  <ToneIcon name="copy" size={13} class="tint-ink-secondary" />
-                  <Text class="text-base text-foreground">
-                    {t("settings.import.exportTemplate")}
-                  </Text>
-                </Button>
-                <Button
-                  testID="providers-import-template-btn"
-                  onPress={() => {
-                    toolsOpen.set(false);
-                    props.onOpenImportTemplate();
-                  }}
-                  class="min-h-8 px-2.5 py-1 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
-                >
-                  <ToneIcon name="upload" size={13} class="tint-ink-secondary" />
-                  <Text class="text-base text-foreground">{t("settings.mcp.importJson")}</Text>
-                </Button>
-              </If>
-            </TonePopoverContent>
-          </TonePopover>
-
-          <If when={!props.embedded && !isReadOnly()}>
-            <ToneButton
-              variant="primary"
-              size="sm"
-              label={t("settings.providers.add")}
-              testID="providers-add-btn"
-              onPress={props.onOpenAdd}
-            />
-          </If>
-        </View>
-      </View>
-
-      <If when={Boolean(props.loadError)}>
-        <View style={G2} class="rounded-[12px] bg-surface px-4 py-3">
-          <Text class="text-sm text-destructive">{props.loadError ?? ""}</Text>
-        </View>
+      <If when={Boolean(props.loadError())}>
+        <SettingsGroupCard class="px-4 py-3">
+          <Text class="text-sm text-destructive">{props.loadError() ?? ""}</Text>
+        </SettingsGroupCard>
       </If>
 
       <If
-        when={props.providers.length > 0}
+        when={props.providers().length > 0}
         else={
-          <If when={!props.loading}>
-            <ToneEmpty
-              title={t("settings.providers.empty")}
-              description={t("settings.providers.emptyDesc")}
-              actionLabel={!isReadOnly() ? t("settings.providers.add") : undefined}
-              onAction={!isReadOnly() ? props.onOpenAdd : undefined}
-            />
+          <If when={!props.loading()}>
+            <SettingsGroupCard class="px-4 py-6 items-center gap-3">
+              <Text class="text-sm text-ink-tertiary">
+                {t("settings.models.providers.emptyShort")}
+              </Text>
+              <If when={!isReadOnly()}>
+                <ToneButton
+                  variant="secondary"
+                  size="sm"
+                  label={t("settings.providers.add")}
+                  testID="providers-empty-add-btn"
+                  onPress={props.onOpenAdd}
+                />
+              </If>
+            </SettingsGroupCard>
           </If>
         }
       >
-        <View
-          style={G2}
+        <SettingsGroupCard
           testID="providers-list"
-          class={`rounded-[16px] bg-surface overflow-hidden ${
-            settingsHighlightAnchor() === "providers-list" ? "outline-2 outline-ring" : ""
-          }`}
+          highlighted={settingsHighlightAnchor() === "providers-list"}
         >
-          <Each of={props.providers} key={(p) => p.id}>
+          <Each of={props.providers()} key={(p) => p.id}>
             {(prov, idx) => {
-              const probe = () => props.probeResults[prov().id] ?? null;
-              const isProbing = () => props.probingIds.includes(prov().id);
+              const probe = () => props.probeResults()[prov().id] ?? null;
               const modelCount = () =>
                 Array.from(
                   new Set(
@@ -198,13 +98,18 @@ export function ProviderListSection(props: ProviderListSectionProps): JSX.Elemen
                   ),
                 ).length;
 
+              const subtitle = () => {
+                const count = modelCount();
+                const def = prov().default_model?.trim();
+                if (!def) return studioText("modelCount", { count });
+                return count > 1 ? `${def} · ${studioText("modelCount", { count })}` : def;
+              };
+
               return (
                 <View
                   testID={`provider-row-${prov().id}`}
                   class={`px-4 py-3 gap-2 ${
-                    idx() < props.providers.length - 1 || !isReadOnly()
-                      ? "border-b border-border"
-                      : ""
+                    idx() < props.providers().length - 1 ? "border-b border-border" : ""
                   }`}
                 >
                   <View class="flex-row items-center justify-between gap-3">
@@ -231,38 +136,19 @@ export function ProviderListSection(props: ProviderListSectionProps): JSX.Elemen
                             <ToneBadge label={t("settings.providers.defaultBadge")} tone="accent" />
                           </If>
                           <If when={!prov().enabled}>
-                            <ToneBadge label={t("settings.providers.disabledBadge")} tone="neutral" />
+                            <ToneBadge
+                              label={t("settings.providers.disabledBadge")}
+                              tone="neutral"
+                            />
                           </If>
                         </View>
-                        <View class="flex-row items-center gap-1.5 flex-wrap">
-                          <Text class="text-sm text-ink-tertiary truncate">
-                            {`${kindLabel(prov().kind)} · ${studioText("modelCount", { count: modelCount() })}`}
-                          </Text>
-                          <Text class="text-sm font-mono text-ink-secondary truncate">
-                            {prov().default_model}
-                          </Text>
-                        </View>
+                        <Text class="text-sm font-mono text-ink-tertiary truncate">
+                          {subtitle()}
+                        </Text>
                       </View>
                     </Button>
 
-                    <View class="flex-row items-center gap-1.5 shrink-0">
-                      <SettingsHiddenDetail
-                        label={t("settings.detail.endpoint")}
-                        value={prov().base_url}
-                        icon="link"
-                        testID={`provider-endpoint-detail-${prov().id}`}
-                      />
-                      <ToneButton
-                        variant="ghost"
-                        size="icon"
-                        busy={isProbing()}
-                        accessibilityLabel={t("settings.providers.testInference")}
-                        tooltip={t("settings.providers.testInference")}
-                        testID={`provider-test-inf-${prov().id}`}
-                        onPress={() => props.onProbe(prov())}
-                      >
-                        <ToneIcon name="zap" size={14} class="tint-ink-secondary" />
-                      </ToneButton>
+                    <View class="flex-row items-center gap-2 shrink-0">
                       <If when={!isReadOnly()}>
                         <ToneSwitch
                           size="sm"
@@ -320,27 +206,7 @@ export function ProviderListSection(props: ProviderListSectionProps): JSX.Elemen
               );
             }}
           </Each>
-
-          <If when={!isReadOnly()}>
-            <Button
-              testID="provider-list-add-row"
-              accessibilityLabel={t("settings.providers.add")}
-              style={resolveMotionStyle(MOTION.hover)}
-              onPress={props.onOpenAdd}
-              class="px-4 py-3 flex-row items-center gap-3 hover:bg-tint-field"
-            >
-              <View
-                style={G2}
-                class="w-8 h-8 rounded-[8px] bg-tint-field items-center justify-center shrink-0"
-              >
-                <ToneIcon name="plus" size={15} class="tint-ink-secondary" />
-              </View>
-              <Text class="text-base font-medium text-ink-secondary">
-                {t("settings.providers.add")}
-              </Text>
-            </Button>
-          </If>
-        </View>
+        </SettingsGroupCard>
       </If>
     </View>
   );

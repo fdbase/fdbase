@@ -1,6 +1,6 @@
 /**
- * FallbackChainSubpane — Edge fallback chain priority ordering, enable toggle,
- * node add/remove, and one-click cooldown health reset (`fallbackClearHealth`) (ZC-22).
+ * FallbackChainSubpane — Dedicated secondary page for Edge fallback chain priority ordering,
+ * enable toggle, node add/remove, and cooldown health reset (`fallbackClearHealth`).
  */
 import { type JSX, signal, Text, View } from "nsh";
 import { t } from "../../lib/i18n";
@@ -9,7 +9,6 @@ import { pushToast } from "../../lib/store";
 import type { FallbackProfile } from "../../lib/types";
 import {
   animateLayout,
-  G2,
   ProviderBrandIcon,
   ToneBadge,
   ToneButton,
@@ -17,9 +16,13 @@ import {
   ToneInput,
   ToneSwitch,
 } from "../../ui";
+import { SettingsGroupCard, SettingsSubpageHeader } from "./SettingsPrimitives";
+import { settingsHighlightAnchor } from "./settingsSearchIndex";
 
 export interface FallbackChainSubpaneProps {
   readOnly?: boolean;
+  onBack?: () => void;
+  onProfilesChanged?: (profiles: FallbackProfile[]) => void;
 }
 
 function normalizePriorities(list: FallbackProfile[]): FallbackProfile[] {
@@ -33,7 +36,6 @@ export function FallbackChainSubpane(props?: FallbackChainSubpaneProps): JSX.Ele
   const clearingId = signal<string | null>(null);
   const addOpen = signal(false);
 
-  // Per-field signals per NSH #7538
   const newName = signal("");
   const newProvider = signal("");
   const newModel = signal("");
@@ -44,7 +46,11 @@ export function FallbackChainSubpane(props?: FallbackChainSubpaneProps): JSX.Ele
     loading.set(true);
     try {
       const list = await nativeBridge.fallbackStatus();
-      profiles.set([...(Array.isArray(list) ? list : [])].sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999)));
+      const sorted = [...(Array.isArray(list) ? list : [])].sort(
+        (a, b) => (a.priority ?? 999) - (b.priority ?? 999),
+      );
+      profiles.set(sorted);
+      props?.onProfilesChanged?.(sorted);
     } catch {
       profiles.set([]);
     } finally {
@@ -58,11 +64,17 @@ export function FallbackChainSubpane(props?: FallbackChainSubpaneProps): JSX.Ele
     saving.set(true);
     try {
       const res = await nativeBridge.fallbackSetProfiles(normalized);
-      profiles.set(
-        Array.isArray(res?.profiles) ? [...res.profiles].sort((a, b) => a.priority - b.priority) : normalized,
-      );
+      const saved = Array.isArray(res?.profiles)
+        ? [...res.profiles].sort((a, b) => a.priority - b.priority)
+        : normalized;
+      profiles.set(saved);
+      props?.onProfilesChanged?.(saved);
     } catch (err) {
-      pushToast({ title: t("common.saveFailed"), description: err instanceof Error ? err.message : String(err), severity: "danger" });
+      pushToast({
+        title: t("common.saveFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
     } finally {
       saving.set(false);
     }
@@ -80,7 +92,9 @@ export function FallbackChainSubpane(props?: FallbackChainSubpaneProps): JSX.Ele
   };
 
   const handleToggleEnabled = async (id: string, enabled: boolean) => {
-    if (!isReadOnly()) await persistProfiles(profiles().map((p) => (p.id === id ? { ...p, enabled } : p)));
+    if (!isReadOnly()) {
+      await persistProfiles(profiles().map((p) => (p.id === id ? { ...p, enabled } : p)));
+    }
   };
 
   const handleRemove = async (id: string) => {
@@ -94,12 +108,18 @@ export function FallbackChainSubpane(props?: FallbackChainSubpaneProps): JSX.Ele
     try {
       await nativeBridge.fallbackClearHealth(profile.id);
       pushToast({
-        title: t("settings.fallback.healthCleared", { name: profile.name || profile.label || profile.provider || profile.id }),
+        title: t("settings.fallback.healthCleared", {
+          name: profile.name || profile.label || profile.provider || profile.id,
+        }),
         severity: "success",
       });
       await loadProfiles();
     } catch (err) {
-      pushToast({ title: t("common.updateFailed"), description: err instanceof Error ? err.message : String(err), severity: "danger" });
+      pushToast({
+        title: t("common.updateFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
     } finally {
       clearingId.set(null);
     }
@@ -150,57 +170,112 @@ export function FallbackChainSubpane(props?: FallbackChainSubpaneProps): JSX.Ele
     return { label: t("settings.fallback.statusHealthy"), tone: "success" as const };
   };
 
+  const headerActions = (
+    <>
+      <ToneButton
+        variant="ghost"
+        size="icon"
+        accessibilityLabel={t("common.refresh")}
+        tooltip={t("common.refresh")}
+        busy={loading()}
+        testID="fallback-refresh-btn"
+        onPress={() => void loadProfiles()}
+      >
+        <ToneIcon name="refresh-cw" size={14} />
+      </ToneButton>
+      <If when={!isReadOnly()}>
+        <ToneButton
+          variant="primary"
+          size="sm"
+          label={t("settings.fallback.addProfile")}
+          testID="fallback-add-toggle-btn"
+          onPress={() => {
+            animateLayout(160);
+            addOpen.update((v) => !v);
+          }}
+        />
+      </If>
+    </>
+  );
+
   return (
-    <View testID="fallback-chain-subpane" class="gap-3">
-      <View class="flex-row items-center justify-between gap-3">
-        <Text class="text-lg font-semibold text-foreground">{t("settings.fallback.title")}</Text>
-        <View class="flex-row items-center gap-1.5">
-          <ToneButton
-            variant="ghost"
-            size="sm"
-            label={t("common.refresh")}
-            busy={loading()}
-            testID="fallback-refresh-btn"
-            onPress={() => void loadProfiles()}
-          />
-          <If when={!isReadOnly()}>
-            <ToneButton
-              variant="secondary"
-              size="sm"
-              label={t("settings.fallback.addProfile")}
-              testID="fallback-add-toggle-btn"
-              onPress={() => {
-                animateLayout(160);
-                addOpen.update((v) => !v);
-              }}
-            />
-          </If>
-        </View>
-      </View>
+    <View testID="fallback-chain-subpane" class="gap-4">
+      <If
+        when={Boolean(props?.onBack)}
+        else={
+          <View class="flex-row items-center justify-between gap-3">
+            <Text class="text-xl font-semibold text-foreground">
+              {t("settings.models.entry.fallback")}
+            </Text>
+            <View class="flex-row items-center gap-1.5">{headerActions}</View>
+          </View>
+        }
+      >
+        <SettingsSubpageHeader
+          backLabel={t("settings.models.backToModels")}
+          title={t("settings.models.entry.fallback")}
+          backTestID="fallback-back-btn"
+          onBack={() => props?.onBack?.()}
+          actions={headerActions}
+        />
+      </If>
 
       <If when={addOpen() && !isReadOnly()}>
-        <View style={G2} class="rounded-[16px] bg-surface p-4 gap-3">
+        <SettingsGroupCard class="p-4 gap-3">
           <View class="flex-row gap-2.5">
-            <ToneInput label={t("settings.providers.nameLabel")} value={newName()} placeholder="Primary Backup" class="flex-1" testID="fallback-new-name" onChange={(v) => newName.set(v)} />
-            <ToneInput label={t("settings.providers.kindLabel")} value={newProvider()} placeholder="anthropic / openai / ollama" class="flex-1" testID="fallback-new-provider" onChange={(v) => newProvider.set(v)} />
-            <ToneInput label={t("settings.providers.defaultModelLabel")} value={newModel()} placeholder="gpt-4.1-mini" class="flex-1" testID="fallback-new-model" onChange={(v) => newModel.set(v)} />
+            <ToneInput
+              label={t("settings.providers.nameLabel")}
+              value={newName()}
+              placeholder="Primary Backup"
+              class="flex-1"
+              testID="fallback-new-name"
+              onChange={(v) => newName.set(v)}
+            />
+            <ToneInput
+              label={t("settings.providers.kindLabel")}
+              value={newProvider()}
+              placeholder="anthropic / openai / ollama"
+              class="flex-1"
+              testID="fallback-new-provider"
+              onChange={(v) => newProvider.set(v)}
+            />
+            <ToneInput
+              label={t("settings.providers.defaultModelLabel")}
+              value={newModel()}
+              placeholder="gpt-4.1-mini"
+              class="flex-1"
+              testID="fallback-new-model"
+              onChange={(v) => newModel.set(v)}
+            />
           </View>
           <View class="flex-row items-center justify-end gap-2">
-            <ToneButton variant="ghost" size="sm" label={t("common.cancel")} onPress={() => addOpen.set(false)} />
-            <ToneButton variant="primary" size="sm" label={t("common.save")} busy={saving()} testID="fallback-new-save-btn" onPress={() => void handleAddProfile()} />
+            <ToneButton
+              variant="ghost"
+              size="sm"
+              label={t("common.cancel")}
+              onPress={() => addOpen.set(false)}
+            />
+            <ToneButton
+              variant="primary"
+              size="sm"
+              label={t("common.save")}
+              busy={saving()}
+              testID="fallback-new-save-btn"
+              onPress={() => void handleAddProfile()}
+            />
           </View>
-        </View>
+        </SettingsGroupCard>
       </If>
 
       <If
         when={profiles().length > 0}
         else={
-          <View style={G2} class="rounded-[16px] bg-surface px-4 py-6 items-center">
+          <SettingsGroupCard class="px-4 py-8 items-center">
             <Text class="text-sm text-ink-tertiary">{t("settings.fallback.empty")}</Text>
-          </View>
+          </SettingsGroupCard>
         }
       >
-        <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
+        <SettingsGroupCard highlighted={settingsHighlightAnchor() === "fallback-chain"}>
           <Each of={profiles()} key={(p) => p.id}>
             {(prof, idx) => {
               const badge = () => healthBadge(prof());
@@ -213,7 +288,9 @@ export function FallbackChainSubpane(props?: FallbackChainSubpaneProps): JSX.Ele
               return (
                 <View
                   testID={`fallback-row-${prof().id}`}
-                  class={`min-h-[54px] px-4 py-3 flex-row items-center justify-between gap-3 ${idx() < profiles().length - 1 ? "border-b border-border" : ""}`}
+                  class={`min-h-[54px] px-4 py-3 flex-row items-center justify-between gap-3 ${
+                    idx() < profiles().length - 1 ? "border-b border-border" : ""
+                  }`}
                 >
                   <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
                     <ProviderBrandIcon
@@ -299,9 +376,8 @@ export function FallbackChainSubpane(props?: FallbackChainSubpaneProps): JSX.Ele
               );
             }}
           </Each>
-        </View>
+        </SettingsGroupCard>
       </If>
     </View>
   );
 }
-

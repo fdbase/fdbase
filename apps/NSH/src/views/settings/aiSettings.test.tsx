@@ -154,26 +154,33 @@ describe("AI Settings pure helpers & presets", () => {
 });
 
 describe("Unified Models & Providers Settings Hub (headless E2E)", () => {
-  test("full flow: overview, test provider, preset add, local Ollama discovery import, effort & catalog, fallback reorder, usage 7d, delete", async () => {
+  test("full flow: clean level-1 home, default effort, add provider, 4 secondary pages, detail probe & delete, usage 7d", async () => {
     const app = await open("./AiSettingsTestHarness.tsx", {
       width: 1280,
       height: 860,
       locale: "zh-Hans-CN",
     });
 
-    // Navigate to unified Models & Providers section in SettingsView
+    // Navigate to Models & Providers section in SettingsView
     await app.waitFor("id:settings-nav-models");
     await app.press("id:settings-nav-models");
     await app.waitFor("id:models-settings-pane");
+    await app.waitFor("id:model-defaults-card");
     await app.waitFor("id:provider-row-prov-openai");
+    await app.waitFor("id:models-subpages-card");
 
-    // 1. Overview strip & provider inference probe
+    // 1. Clean Level-1 home: no KPI overview strip, no segmented tabs, no duplicate bottom add row
+    expect(app.shows("id:models-overview-strip")).toBe(false);
+    expect(app.shows("id:models-settings-tabs")).toBe(false);
+    expect(app.shows("id:provider-list-add-row")).toBe(false);
     expect(app.texts()).toContain("模型与供应商");
     expect(app.texts()).toContain("OpenAI Primary");
-    await app.press("id:provider-test-inf-prov-openai");
-    await app.waitFor("text:TTFT 142ms · 142ms");
 
-    // 2. Add provider via visual template gallery -> DeepSeek -> API Key -> Create
+    // Switch default reasoning effort directly on Level-1 home
+    await app.press("text:深度");
+    await app.waitFor("text:effort:high");
+
+    // 2. Add provider via single primary CTA -> template gallery -> DeepSeek -> Create
     await app.press("id:models-add-provider-btn");
     await app.waitFor("id:provider-template-picker");
     await app.waitFor("id:provider-preset-deepseek");
@@ -184,31 +191,41 @@ describe("Unified Models & Providers Settings Hub (headless E2E)", () => {
     await app.waitFor("id:providers-list");
     await app.waitFor("text:DeepSeek");
 
-    // 3. Switch to Local Discovery tab -> one-click import running local Ollama server
-    await app.press("id:models-tab-discovery");
+    // 3. Drill into All Models Catalog secondary page -> verify capabilities & back
+    await app.press("id:models-nav-catalog");
+    await app.waitFor("id:model-catalog-subpane");
+    await app.waitFor("id:model-catalog-list");
+    expect(app.texts()).toContain("思考");
+    expect(app.texts()).toContain("视觉");
+    await app.press("id:model-catalog-back-btn");
+    await app.waitFor("id:models-subpages-card");
+
+    // 4. Drill into Local Models secondary page -> one-click import running Ollama & back
+    await app.press("id:models-nav-discovery");
     await app.waitFor("id:local-discovery-subpane");
     await app.waitFor("id:ai-local-import-ollama");
     await app.press("id:ai-local-import-ollama");
     await app.waitFor("text:已接入");
+    await app.press("id:local-discovery-back-btn");
+    await app.waitFor("id:models-subpages-card");
 
-    // 4. Switch to Model Roles tab -> switch default reasoning effort to high & expand catalog
-    await app.press("id:models-tab-roles");
-    await app.waitFor("id:models-roles-tab-panel");
-    await app.press("text:深度");
-    await app.waitFor("text:effort:high");
-    await app.press("id:ai-catalog-toggle");
-    await app.waitFor("text:收起模型目录");
-    expect(app.texts()).toContain("思考");
-    expect(app.texts()).toContain("视觉");
+    // 5. Drill into Role Routing secondary page -> verify roles card & back
+    await app.press("id:models-nav-roles");
+    await app.waitFor("id:model-roles-subpane");
+    await app.waitFor("id:model-roles-card");
+    await app.press("id:model-roles-back-btn");
+    await app.waitFor("id:models-subpages-card");
 
-    // 5. Switch to Fallback Chain tab -> move Codex CLI up
-    await app.press("id:models-tab-fallback");
+    // 6. Drill into Fallback Chain secondary page -> move Codex CLI up & back
+    await app.press("id:models-nav-fallback");
     await app.waitFor("id:fallback-chain-subpane");
     await app.waitFor("id:fallback-up-fb-codex");
     await app.press("id:fallback-up-fb-codex");
     await app.waitFor("text:fb:fb-codex,fb-claude");
+    await app.press("id:fallback-back-btn");
+    await app.waitFor("id:models-subpages-card");
 
-    // 6. Switch to Usage section -> verify 30d tokens & switch to 7d
+    // 7. Switch to Usage section -> verify 30d tokens & switch to 7d
     await app.press("id:settings-nav-usage");
     await app.waitFor("id:provider-usage-subpane");
     await app.waitFor("id:usage-total-tokens");
@@ -219,12 +236,16 @@ describe("Unified Models & Providers Settings Hub (headless E2E)", () => {
     await app.waitFor("text:days:7");
     await app.waitFor("text:60.0K");
 
-    // 7. Return to Models -> drill into provider detail view -> verify models & delete via alertdialog
+    // 8. Return to Models -> drill into provider detail -> test probe & delete via overflow menu
     await app.press("id:settings-nav-models");
     await app.waitFor("id:provider-open-prov-openai");
     await app.press("id:provider-open-prov-openai");
     await app.waitFor("id:provider-detail-view");
     await app.waitFor("id:provider-model-row-gpt-4.1");
+    await app.press("id:provider-test-inf-prov-openai");
+    await app.waitFor("text:142ms");
+    await app.press("id:provider-detail-more-btn");
+    await app.waitFor("id:provider-detail-delete-prov-openai");
     await app.press("id:provider-detail-delete-prov-openai");
     await app.waitFor("id:provider-delete-confirm-btn");
     await app.press("id:provider-delete-confirm-btn");

@@ -20,17 +20,15 @@ import {
   animateLayout,
   G2,
   MOTION,
-  ProviderBrandIcon,
   resolveMotionStyle,
-  ToneBadge,
   ToneButton,
   ToneIcon,
   ToneInput,
-  ToneSwitch,
 } from "../../ui";
 import { StyledSelect } from "../workspace/StyledSelect";
+import { ProviderAdvancedFields } from "./ProviderAdvancedFields";
+import { ProviderDetailHeader } from "./ProviderDetailHeader";
 import { ProviderModelsBox } from "./ProviderModelsBox";
-import { ProviderAdvancedFields } from "./ProviderUsageSubpane";
 import {
   analyzeApiKeyInput,
   type ApiKeySniffResult,
@@ -38,7 +36,6 @@ import {
   exportZeroSecretTemplate,
   findProviderPreset,
   PROVIDER_PRESETS,
-  resolveEndpointPreview,
   type SmartUrlPasteResult,
   validateExtraBodyJson,
   validateExtraHeadersJson,
@@ -188,8 +185,6 @@ export function ProviderDetailView(props: ProviderDetailViewProps): JSX.Element 
   const kindLabel = (k: ProviderKind) => t(`settings.providers.kind.${k}` as MessageKey);
   const kindItems = (): SelectItem[] =>
     PROTOCOL_OPTIONS.map((k) => ({ value: k, title: kindLabel(k) }));
-  const endpointPreview = () =>
-    resolveEndpointPreview(formKind(), formBaseUrl(), formDefaultModel());
 
   const handleBaseUrlPaste = (pastedText: string) => {
     const res = cleanPastedBaseUrl(pastedText);
@@ -356,63 +351,40 @@ export function ProviderDetailView(props: ProviderDetailViewProps): JSX.Element 
     <View testID="provider-detail-view" class="gap-4">
       <Button
         testID="provider-detail-back-btn"
-        accessibilityLabel={studioText("backToList")}
+        accessibilityLabel={t("settings.models.backToModels")}
         style={resolveMotionStyle(MOTION.hover)}
         onPress={props.onBack}
         class="self-start min-h-8 px-2 -ml-2 rounded-sm flex-row items-center gap-1.5 hover:bg-tint-field"
       >
         <ToneIcon name="arrow-left" size={14} class="tint-ink-secondary" />
-        <Text class="text-base font-medium text-ink-secondary">{studioText("backToList")}</Text>
+        <Text class="text-sm font-medium text-ink-secondary">
+          {t("settings.models.backToModels")}
+        </Text>
       </Button>
 
-      <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
-        {/* Header */}
-        <View class="px-4 py-3.5 border-b border-border flex-row items-center justify-between gap-3">
-          <View class="flex-row items-center gap-3 flex-1 min-w-0">
-            <ProviderBrandIcon name={formName()} baseUrl={formBaseUrl()} kind={formKind()} modelId={formDefaultModel()} size={36} />
-            <View class="flex-1 min-w-0 gap-0.5">
-              <If
-                when={renaming() && !isReadOnly()}
-                else={
-                  <View class="flex-row items-center gap-1.5 min-w-0">
-                    <Button
-                      testID="provider-detail-rename-btn"
-                      accessibilityLabel={t("settings.providers.nameLabel")}
-                      onPress={() => { if (!isReadOnly()) renaming.set(true); }}
-                      class="flex-row items-center gap-1.5 rounded-sm px-1 -ml-1 py-0.5 hover:bg-tint-field max-w-full"
-                    >
-                      <Text class="text-base font-semibold text-foreground truncate">{formName() || props.provider.name}</Text>
-                      <If when={!isReadOnly()}>
-                        <ToneIcon name="pencil" size={12} class="tint-ink-tertiary shrink-0" />
-                      </If>
-                    </Button>
-                    <If when={formIsDefault()}>
-                      <ToneBadge label={t("settings.providers.defaultBadge")} tone="accent" />
-                    </If>
-                  </View>
-                }
-              >
-                <ToneInput value={formName()} testID="provider-form-name" onChange={(v) => formName.set(v)} onSubmit={() => renaming.set(false)} />
-              </If>
-              <Text class="text-sm text-ink-tertiary truncate tabular-nums">
-                {`${kindLabel(formKind())} · ${studioText("modelCount", { count: formModels().length })}`}
-              </Text>
-            </View>
-          </View>
-
-          <View class="flex-row items-center gap-1 shrink-0">
-            <ToneButton variant="ghost" size="icon" accessibilityLabel={t("settings.import.exportTemplate")} tooltip={t("settings.import.exportTemplate")} testID="provider-detail-export-btn" onPress={() => void handleCopyConfig()}>
-              <ToneIcon name="copy" size={14} class="tint-ink-secondary" />
-            </ToneButton>
-            <If when={!isReadOnly()}>
-              <ToneButton variant="ghost" size="sm" label={t("settings.providers.clone")} testID={`provider-clone-${props.provider.id}`} onPress={() => props.onRequestClone(props.provider)} />
-              <ToneSwitch size="sm" checked={props.provider.enabled} accessibilityLabel={props.provider.name} testID={`provider-detail-switch-${props.provider.id}`} onChange={(checked) => void props.onToggleEnabled(props.provider, checked)} />
-              <ToneButton variant="ghost" size="icon" accessibilityLabel={t("settings.providers.delete")} tooltip={t("settings.providers.delete")} testID={`provider-detail-delete-${props.provider.id}`} onPress={() => props.onRequestDelete(props.provider)}>
-                <ToneIcon name="trash-2" size={14} class="tint-ink-tertiary" />
-              </ToneButton>
-            </If>
-          </View>
-        </View>
+      <View style={G2} class="rounded-[12px] bg-surface overflow-hidden">
+        <ProviderDetailHeader
+          provider={props.provider}
+          name={() => formName()}
+          baseUrl={() => formBaseUrl()}
+          kind={() => formKind()}
+          defaultModel={() => formDefaultModel()}
+          modelCount={() => formModels().length}
+          isDefault={() => formIsDefault()}
+          renaming={() => renaming()}
+          testing={() => Boolean(testingModelId())}
+          readOnly={isReadOnly()}
+          onNameChange={(v) => formName.set(v)}
+          onSetRenaming={(v) => renaming.set(v)}
+          onTestDefault={() => {
+            const targetModel = formDefaultModel().trim() || formModels()[0];
+            if (targetModel) void handleTestModel(targetModel);
+          }}
+          onToggleEnabled={(checked) => void props.onToggleEnabled(props.provider, checked)}
+          onCopyConfig={() => void handleCopyConfig()}
+          onRequestClone={() => props.onRequestClone(props.provider)}
+          onRequestDelete={() => props.onRequestDelete(props.provider)}
+        />
 
         {/* Body */}
         <View class="p-4 gap-4">
@@ -426,11 +398,6 @@ export function ProviderDetailView(props: ProviderDetailViewProps): JSX.Element 
               onChange={(v) => { formBaseUrl.set(v); if (urlPasteInfo()) urlPasteInfo.set(null); }}
               onPaste={(ev) => { if (ev.text) handleBaseUrlPaste(ev.text); }}
             />
-            <If when={Boolean(endpointPreview())}>
-              <Text testID="provider-form-url-preview" class="text-sm font-mono text-ink-tertiary truncate">
-                {`${t("settings.providers.resolvedUrlLabel")}: ${endpointPreview()}`}
-              </Text>
-            </If>
             <If when={Boolean(urlPasteInfo()?.changed)}>
               <View class="flex-row items-center gap-2 flex-wrap pt-0.5">
                 <Text class="text-sm text-ink-secondary">{urlPasteInfo()?.strippedSuffix ?? ""}</Text>
@@ -578,7 +545,15 @@ export function ProviderDetailView(props: ProviderDetailViewProps): JSX.Element 
         <View class="px-4 py-3 border-t border-border flex-row items-center justify-between gap-2">
           <Text class="text-sm text-attention">{isDirty() ? studioText("unsaved") : ""}</Text>
           <View class="flex-row items-center gap-2">
-            <ToneButton variant="ghost" size="sm" label={t("common.refresh")} disabled={saving()} onPress={() => hydrateFromProvider(props.provider)} />
+            <If when={isDirty()}>
+              <ToneButton
+                variant="ghost"
+                size="sm"
+                label={t("settings.models.detail.reset")}
+                disabled={saving()}
+                onPress={() => hydrateFromProvider(props.provider)}
+              />
+            </If>
             <If when={!isReadOnly()}>
               <ToneButton
                 variant="primary"

@@ -2527,6 +2527,25 @@
     "settings.updater.restartScheduled": "Restart handoff scheduled for v{version}.",
     "settings.updater.rollbackNotice": "Automatic rollback protection kept your current installation intact. You can safely retry.",
     "settings.updater.channel.stable": "Stable",
-    "settings.updater.channel.beta": "Beta"
+    "settings.updater.channel.beta": "Beta",
+    "settings.models.backToModels": "Back to Models",
+    "settings.models.section.defaults": "Defaults",
+    "settings.models.section.providers": "Providers",
+    "settings.models.section.advanced": "Routing & Extensions",
+    "settings.models.entry.roles": "Role Routing",
+    "settings.models.entry.fallback": "Fallback Chain",
+    "settings.models.entry.discovery": "Local Models",
+    "settings.models.entry.catalog": "All Models",
+    "settings.models.summary.default": "Default",
+    "settings.models.summary.customCount": "{count} custom",
+    "settings.models.summary.nodesCount": "{count} nodes",
+    "settings.models.summary.notConfigured": "Not set",
+    "settings.models.summary.onlineCount": "{count} online",
+    "settings.models.summary.modelsCount": "{count}",
+    "settings.models.catalog.searchPlaceholder": "Search models or providers",
+    "settings.models.catalog.empty": "No available models",
+    "settings.models.catalog.emptySearch": "No matching models",
+    "settings.models.providers.emptyShort": "No providers yet",
+    "settings.models.detail.reset": "Reset"
   }
 }

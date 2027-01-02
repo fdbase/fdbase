@@ -103,29 +103,18 @@ describe("Settings visual cards & progressive-disclosure details", () => {
     }
   });
 
-  test("hides provider base_url and local Ollama base_url behind SettingsHiddenDetail until revealed", async () => {
+  test("keeps provider list clean of raw base_url and hides local Ollama base_url behind SettingsHiddenDetail", async () => {
     const app = await open("./AiSettingsTestHarness.tsx", VIEWPORT);
     await app.waitFor("id:settings-nav-models");
     await app.press("id:settings-nav-models");
     await app.waitFor("id:provider-row-prov-openai");
 
-    // Raw provider base_url is not exposed inline by default
+    // Level-1 provider list stays minimal: no raw base_url and no redundant inline endpoint pill
     expect(app.texts().join(" ")).not.toContain("https://api.openai.com");
-    await app.waitFor("id:provider-endpoint-detail-prov-openai");
-    expect(app.texts()).toContain("接口地址");
+    expect(app.shows("id:provider-endpoint-detail-prov-openai")).toBe(false);
 
-    // Reveal raw endpoint on demand, then hide again
-    await app.press("id:provider-endpoint-detail-prov-openai-reveal");
-    await app.waitFor("id:provider-endpoint-detail-prov-openai-value");
-    expect(app.texts().join(" ")).toContain("https://api.openai.com");
-    await app.press("id:provider-endpoint-detail-prov-openai-reveal");
-    expect(app.texts().join(" ")).not.toContain("https://api.openai.com");
-
-    // Copy button works cleanly
-    await app.press("id:provider-endpoint-detail-prov-openai-copy");
-
-    // Local Discovery hides raw 127.0.0.1:11434 URL by default
-    await app.press("id:models-tab-discovery");
+    // Local Models secondary page hides raw 127.0.0.1:11434 URL until revealed
+    await app.press("id:models-nav-discovery");
     await app.waitFor("id:ai-local-server-ollama");
     expect(app.texts().join(" ")).not.toContain("127.0.0.1:11434");
     await app.waitFor("id:ai-local-url-detail-ollama-reveal");

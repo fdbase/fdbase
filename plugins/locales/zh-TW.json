@@ -2531,6 +2531,25 @@
     "settings.updater.restartScheduled": "已寫入更新交接標記，即將切換至 v{version} 並重啟。",
     "settings.updater.rollbackNotice": "更新失敗已自動回滾保護，目前版本與資料不受影響，可安全重試。",
     "settings.updater.channel.stable": "穩定版",
-    "settings.updater.channel.beta": "預覽版"
+    "settings.updater.channel.beta": "預覽版",
+    "settings.models.backToModels": "返回模型與供應商",
+    "settings.models.section.defaults": "預設偏好",
+    "settings.models.section.providers": "供應商",
+    "settings.models.section.advanced": "路由與擴充",
+    "settings.models.entry.roles": "角色路由",
+    "settings.models.entry.fallback": "容災切換",
+    "settings.models.entry.discovery": "本機模型",
+    "settings.models.entry.catalog": "全部模型",
+    "settings.models.summary.default": "預設",
+    "settings.models.summary.customCount": "{count} 項自訂",
+    "settings.models.summary.nodesCount": "{count} 個節點",
+    "settings.models.summary.notConfigured": "未設定",
+    "settings.models.summary.onlineCount": "{count} 個線上",
+    "settings.models.summary.modelsCount": "{count} 個",
+    "settings.models.catalog.searchPlaceholder": "搜尋模型或供應商",
+    "settings.models.catalog.empty": "暫無可用模型",
+    "settings.models.catalog.emptySearch": "未找到相符的模型",
+    "settings.models.providers.emptyShort": "尚未新增供應商",
+    "settings.models.detail.reset": "還原"
   }
 }

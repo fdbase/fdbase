@@ -28,7 +28,6 @@ import {
   findProviderPreset,
   parseModelListInput,
   PROVIDER_PRESETS,
-  resolveEndpointPreview,
   type SmartUrlPasteResult,
 } from "./providerPresets";
 import {
@@ -106,8 +105,6 @@ export function ProviderCreateView(props: ProviderCreateViewProps): JSX.Element 
   };
 
   const note = () => (props.template ? templateNote(props.template, isZh()) : undefined);
-  const endpointPreview = () =>
-    resolveEndpointPreview(formKind(), formBaseUrl(), formDefaultModel());
 
   const handleBaseUrlPaste = (pastedText: string) => {
     const res = cleanPastedBaseUrl(pastedText);
@@ -249,7 +246,7 @@ export function ProviderCreateView(props: ProviderCreateViewProps): JSX.Element 
           class="self-start min-h-8 px-2 -ml-2 rounded-sm flex-row items-center gap-1.5 hover:bg-tint-field"
         >
           <ToneIcon name="arrow-left" size={14} class="tint-ink-secondary" />
-          <Text class="text-base font-medium text-ink-secondary">
+          <Text class="text-sm font-medium text-ink-secondary">
             {studioText("backToTemplates")}
           </Text>
         </Button>
@@ -267,7 +264,7 @@ export function ProviderCreateView(props: ProviderCreateViewProps): JSX.Element 
         </View>
       </View>
 
-      <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
+      <View style={G2} class="rounded-[12px] bg-surface overflow-hidden">
         <View class="p-4 gap-4">
           <View class="flex-row gap-3 items-end">
             <ToneInput
@@ -312,14 +309,6 @@ export function ProviderCreateView(props: ProviderCreateViewProps): JSX.Element 
             />
             <If when={Boolean(note())}>
               <Text class="text-sm text-ink-tertiary">{note() ?? ""}</Text>
-            </If>
-            <If when={Boolean(endpointPreview())}>
-              <Text
-                testID="provider-form-url-preview"
-                class="text-sm font-mono text-ink-tertiary truncate"
-              >
-                {`${t("settings.providers.resolvedUrlLabel")}: ${endpointPreview()}`}
-              </Text>
             </If>
             <If when={Boolean(urlPasteInfo()?.changed)}>
               <View class="flex-row items-center gap-2 flex-wrap pt-0.5">

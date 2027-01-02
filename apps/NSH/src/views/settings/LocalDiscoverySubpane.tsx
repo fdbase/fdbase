@@ -1,6 +1,6 @@
 /**
- * LocalDiscoverySubpane — Auto-discovered local inference servers (Ollama / LM Studio / vLLM)
- * with live online status, model details, and one-click import into the active PG17 gateway.
+ * LocalDiscoverySubpane — Dedicated secondary page for local inference servers
+ * (Ollama / LM Studio / vLLM) and local environment configuration import.
  */
 import { type JSX, signal, Text, View } from "nsh";
 import { bumpAiConfigRevision } from "../../lib/aiSettingsPrefs";
@@ -20,10 +20,7 @@ import {
   formatLatencyMs,
   isLocalServerConfigured,
 } from "./ai/aiSettingsHelpers";
-import {
-  SettingsGroupCard,
-  SettingsSectionHeading,
-} from "./SettingsPrimitives";
+import { SettingsGroupCard, SettingsSubpageHeader } from "./SettingsPrimitives";
 import { SettingsHiddenDetail } from "./SettingsVisualCards";
 import { settingsHighlightAnchor } from "./settingsSearchIndex";
 
@@ -31,8 +28,11 @@ export interface LocalDiscoverySubpaneProps {
   providers: () => ProviderSummary[];
   discovery: () => LocalIntelligenceDiscoveryResult | null;
   scanning: () => boolean;
+  scanningEnv?: () => boolean;
   readOnly?: boolean;
+  onBack?: () => void;
   onRescan: () => void;
+  onScanEnvImport?: () => void;
   onMutated: () => Promise<void>;
 }
 
@@ -79,30 +79,59 @@ export function LocalDiscoverySubpane(props: LocalDiscoverySubpaneProps): JSX.El
     }
   };
 
-  return (
-    <View testID="local-discovery-subpane" class="gap-2">
-      <SettingsSectionHeading
-        title={t("settings.ai.discovery.section")}
-        accessory={
-          <ToneButton
-            variant="ghost"
-            size="sm"
-            label={
-              props.scanning()
-                ? t("settings.ai.discovery.scanning")
-                : t("settings.ai.discovery.scan")
-            }
-            busy={props.scanning()}
-            testID="ai-discovery-rescan"
-            onPress={props.onRescan}
-          />
+  const headerActions = (
+    <>
+      <If when={!props.readOnly && Boolean(props.onScanEnvImport)}>
+        <ToneButton
+          variant="ghost"
+          size="sm"
+          label={t("settings.import.scanLocal")}
+          busy={props.scanningEnv?.() ?? false}
+          testID="providers-scan-local-btn"
+          onPress={() => props.onScanEnvImport?.()}
+        />
+      </If>
+      <ToneButton
+        variant="secondary"
+        size="sm"
+        label={
+          props.scanning()
+            ? t("settings.ai.discovery.scanning")
+            : t("settings.ai.discovery.scan")
         }
+        busy={props.scanning()}
+        testID="ai-discovery-rescan"
+        onPress={props.onRescan}
       />
+    </>
+  );
+
+  return (
+    <View testID="local-discovery-subpane" class="gap-4">
+      <If
+        when={Boolean(props.onBack)}
+        else={
+          <View class="flex-row items-center justify-between gap-3">
+            <Text class="text-xl font-semibold text-foreground">
+              {t("settings.models.entry.discovery")}
+            </Text>
+            <View class="flex-row items-center gap-1.5">{headerActions}</View>
+          </View>
+        }
+      >
+        <SettingsSubpageHeader
+          backLabel={t("settings.models.backToModels")}
+          title={t("settings.models.entry.discovery")}
+          backTestID="local-discovery-back-btn"
+          onBack={() => props.onBack?.()}
+          actions={headerActions}
+        />
+      </If>
 
       <SettingsGroupCard highlighted={settingsHighlightAnchor() === "local-discovery"}>
         <If when={localServers().length === 0}>
-          <View class="px-4 py-4">
-            <Text class="text-sm text-ink-secondary">{t("settings.ai.discovery.empty")}</Text>
+          <View class="px-4 py-8 items-center">
+            <Text class="text-sm text-ink-tertiary">{t("settings.ai.discovery.empty")}</Text>
           </View>
         </If>
 
@@ -126,7 +155,9 @@ export function LocalDiscoverySubpane(props: LocalDiscoverySubpaneProps): JSX.El
               return (
                 <View
                   testID={`ai-local-server-${srv().engine}`}
-                  class={`min-h-[54px] px-4 py-3 flex-row items-center justify-between gap-3 ${idx() > 0 ? "border-t border-border" : ""}`}
+                  class={`min-h-[54px] px-4 py-3 flex-row items-center justify-between gap-3 ${
+                    idx() > 0 ? "border-t border-border" : ""
+                  }`}
                 >
                   <View class="flex-1 min-w-0 gap-1">
                     <View class="flex-row items-center flex-wrap gap-2">

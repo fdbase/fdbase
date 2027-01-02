@@ -9,7 +9,8 @@
  * Strictly obeys NSH fine-grained reactivity (never destructures `props`).
  */
 import { type JSX, Text, View } from "nsh";
-import { G2, ToneIcon, type ToneIconName } from "../../ui";
+import { Button } from "nsh/base";
+import { G2, MOTION, resolveMotionStyle, ToneIcon, type ToneIconName } from "../../ui";
 
 export interface SettingsPageHeaderProps {
   title: string;
@@ -25,6 +26,74 @@ export function SettingsPageHeader(props: SettingsPageHeaderProps): JSX.Element 
         <View class="flex-row items-center gap-2 shrink-0 flex-wrap">{props.actions}</View>
       </If>
     </View>
+  );
+}
+
+export interface SettingsSubpageHeaderProps {
+  backLabel: string;
+  title: string;
+  actions?: JSX.Element;
+  backTestID?: string;
+  testID?: string;
+  onBack: () => void;
+}
+
+export function SettingsSubpageHeader(props: SettingsSubpageHeaderProps): JSX.Element {
+  return (
+    <View testID={props.testID} class="gap-1.5">
+      <Button
+        testID={props.backTestID}
+        accessibilityLabel={props.backLabel}
+        style={resolveMotionStyle(MOTION.hover)}
+        onPress={props.onBack}
+        class="self-start min-h-8 px-2 -ml-2 rounded-sm flex-row items-center gap-1.5 hover:bg-tint-field"
+      >
+        <ToneIcon name="arrow-left" size={14} class="tint-ink-secondary" />
+        <Text class="text-sm font-medium text-ink-secondary">{props.backLabel}</Text>
+      </Button>
+      <View class="flex-row items-center justify-between gap-4 flex-wrap">
+        <Text class="text-xl font-semibold text-foreground">{props.title}</Text>
+        <If when={Boolean(props.actions)}>
+          <View class="flex-row items-center gap-2 shrink-0 flex-wrap">{props.actions}</View>
+        </If>
+      </View>
+    </View>
+  );
+}
+
+export interface SettingsNavRowProps {
+  title: string;
+  icon: ToneIconName;
+  summary?: string;
+  badge?: JSX.Element;
+  borderBottom?: boolean;
+  testID?: string;
+  onPress: () => void;
+}
+
+export function SettingsNavRow(props: SettingsNavRowProps): JSX.Element {
+  return (
+    <Button
+      testID={props.testID}
+      accessibilityLabel={props.title}
+      style={resolveMotionStyle(MOTION.hover)}
+      onPress={props.onPress}
+      class={`min-h-[50px] px-4 py-3 flex-row items-center justify-between gap-3 hover:bg-tint-field ${
+        props.borderBottom ? "border-b border-border" : ""
+      }`}
+    >
+      <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+        <SettingsRowIconBadge name={props.icon} />
+        <Text class="text-base font-medium text-foreground truncate">{props.title}</Text>
+      </View>
+      <View class="flex-row items-center gap-2 shrink-0">
+        <If when={Boolean(props.badge)}>{props.badge}</If>
+        <If when={Boolean(props.summary)}>
+          <Text class="text-sm text-ink-tertiary tabular-nums">{props.summary}</Text>
+        </If>
+        <ToneIcon name="chevron-right" size={14} class="tint-ink-tertiary shrink-0" />
+      </View>
+    </Button>
   );
 }
 

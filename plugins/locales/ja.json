@@ -2527,6 +2527,25 @@
     "settings.updater.restartScheduled": "v{version} への更新引き継ぎを予約しました。まもなく再起動します。",
     "settings.updater.rollbackNotice": "自動ロールバック保護により現在のバージョンとデータは安全に保持されています。再度お試しください。",
     "settings.updater.channel.stable": "安定版",
-    "settings.updater.channel.beta": "ベータ版"
+    "settings.updater.channel.beta": "ベータ版",
+    "settings.models.backToModels": "モデルとプロバイダーに戻る",
+    "settings.models.section.defaults": "デフォルト設定",
+    "settings.models.section.providers": "プロバイダー",
+    "settings.models.section.advanced": "ルーティングと拡張",
+    "settings.models.entry.roles": "ロール別ルーティング",
+    "settings.models.entry.fallback": "フェイルオーバー",
+    "settings.models.entry.discovery": "ローカルモデル",
+    "settings.models.entry.catalog": "すべてのモデル",
+    "settings.models.summary.default": "デフォルト",
+    "settings.models.summary.customCount": "{count} 件カスタム",
+    "settings.models.summary.nodesCount": "{count} ノード",
+    "settings.models.summary.notConfigured": "未設定",
+    "settings.models.summary.onlineCount": "{count} 件オンライン",
+    "settings.models.summary.modelsCount": "{count} 件",
+    "settings.models.catalog.searchPlaceholder": "モデルまたはプロバイダーを検索",
+    "settings.models.catalog.empty": "利用可能なモデルがありません",
+    "settings.models.catalog.emptySearch": "一致するモデルが見つかりません",
+    "settings.models.providers.emptyShort": "プロバイダーが未追加です",
+    "settings.models.detail.reset": "リセット"
   }
 }

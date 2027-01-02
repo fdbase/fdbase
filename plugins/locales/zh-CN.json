@@ -2531,6 +2531,25 @@
     "settings.updater.restartScheduled": "已写入更新交接标记，即将切换至 v{version} 并重启。",
     "settings.updater.rollbackNotice": "更新失败已自动回滚保护，当前版本与数据不受影响，可安全重试。",
     "settings.updater.channel.stable": "稳定版",
-    "settings.updater.channel.beta": "预览版"
+    "settings.updater.channel.beta": "预览版",
+    "settings.models.backToModels": "返回模型与供应商",
+    "settings.models.section.defaults": "默认偏好",
+    "settings.models.section.providers": "供应商",
+    "settings.models.section.advanced": "路由与扩展",
+    "settings.models.entry.roles": "角色路由",
+    "settings.models.entry.fallback": "容灾切换",
+    "settings.models.entry.discovery": "本地模型",
+    "settings.models.entry.catalog": "全部模型",
+    "settings.models.summary.default": "默认",
+    "settings.models.summary.customCount": "{count} 项自定义",
+    "settings.models.summary.nodesCount": "{count} 个节点",
+    "settings.models.summary.notConfigured": "未配置",
+    "settings.models.summary.onlineCount": "{count} 个在线",
+    "settings.models.summary.modelsCount": "{count} 个",
+    "settings.models.catalog.searchPlaceholder": "搜索模型或供应商",
+    "settings.models.catalog.empty": "暂无可用模型",
+    "settings.models.catalog.emptySearch": "未找到匹配的模型",
+    "settings.models.providers.emptyShort": "尚未添加供应商",
+    "settings.models.detail.reset": "还原"
   }
 }

@@ -5,7 +5,7 @@
  */
 import { type JSX, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { resolvedLocale } from "../../lib/i18n";
+import { resolvedLocale, t } from "../../lib/i18n";
 import {
   G2,
   MOTION,
@@ -14,6 +14,7 @@ import {
   ToneIcon,
   ToneInput,
 } from "../../ui";
+import { SettingsSubpageHeader } from "./SettingsPrimitives";
 import {
   CURATED_PROVIDER_TEMPLATES,
   hostOfUrl,
@@ -147,23 +148,12 @@ export function ProviderTemplatePickerView(
 
   return (
     <View testID="provider-template-picker" class="gap-4">
-      <View class="gap-1.5">
-        <Button
-          testID="provider-templates-back-btn"
-          accessibilityLabel={studioText("backToList")}
-          style={resolveMotionStyle(MOTION.hover)}
-          onPress={props.onBack}
-          class="self-start min-h-8 px-2 -ml-2 rounded-sm flex-row items-center gap-1.5 hover:bg-tint-field"
-        >
-          <ToneIcon name="arrow-left" size={14} class="tint-ink-secondary" />
-          <Text class="text-base font-medium text-ink-secondary">
-            {studioText("backToList")}
-          </Text>
-        </Button>
-        <Text class="text-xl font-semibold text-foreground">
-          {studioText("browseTemplates")}
-        </Text>
-      </View>
+      <SettingsSubpageHeader
+        backLabel={t("settings.models.backToModels")}
+        title={studioText("browseTemplates")}
+        backTestID="provider-templates-back-btn"
+        onBack={props.onBack}
+      />
 
       <ToneInput
         value={query()}
