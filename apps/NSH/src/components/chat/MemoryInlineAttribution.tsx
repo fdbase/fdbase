@@ -75,7 +75,7 @@ export function MemoryInlineAttribution(props: MemoryInlineAttributionProps): JS
           onPress={() => expanded.update((v) => !v)}
         >
           <View class="w-1.5 h-1.5 rounded-full bg-cobalt shrink-0" />
-          <Text class="text-xs font-medium text-ink-secondary tabular-nums">
+          <Text class="text-sm font-medium text-ink-secondary tabular-nums">
             {t("memory.inline.attributionPill", { count: String(props.items.length) })}
           </Text>
           <ToneIcon
@@ -119,7 +119,7 @@ export function MemoryInlineAttribution(props: MemoryInlineAttributionProps): JS
                         </Text>
                       </If>
                     </View>
-                    <Text class="text-xs text-foreground">{item().summary}</Text>
+                    <Text class="text-base text-foreground">{item().summary}</Text>
                   </View>
 
                   <If when={Boolean(item().source_uri?.startsWith("fdb://"))}>
@@ -129,7 +129,7 @@ export function MemoryInlineAttribution(props: MemoryInlineAttributionProps): JS
                       class="px-2 py-0.5 rounded-[6px] hover:bg-tint-field shrink-0"
                       onPress={() => jumpToAttributionUri(item().source_uri!)}
                     >
-                      <Text class="text-xs font-mono text-cobalt">
+                      <Text class="text-sm font-mono text-cobalt">
                         {item().source_label || item().source_uri}
                       </Text>
                     </Button>

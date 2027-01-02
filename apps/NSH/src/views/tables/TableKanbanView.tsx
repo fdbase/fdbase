@@ -96,7 +96,7 @@ export function TableKanbanView(props: TableKanbanViewProps): JSX.Element {
       <View class="px-5 py-2 border-b border-border/60 flex-row items-center justify-between gap-2 bg-surface/50 shrink-0">
         <View class="flex-row items-center gap-2">
           <ToneIcon name="columns" size={13} class="tint-ink-tertiary" />
-          <Text class="text-xs text-ink-secondary">
+          <Text class="text-sm text-ink-secondary">
             {zh() ? "分组字段" : "Group by"}
           </Text>
           <If when={groupFieldItems().length > 0}>
@@ -148,10 +148,10 @@ export function TableKanbanView(props: TableKanbanViewProps): JSX.Element {
                 <View class="flex-row items-center justify-between px-1.5 pt-1 gap-2">
                   <If
                     when={Boolean(colTone())}
-                    else={<Text class="text-sm font-medium text-foreground truncate">{col().label}</Text>}
+                    else={<Text class="text-base font-medium text-foreground truncate">{col().label}</Text>}
                   >
-                    <View class={`px-2 py-0.5 rounded-[6px] ${colTone()!.badgeClass}`}>
-                      <Text class={`text-xs font-semibold truncate ${colTone()!.textClass}`}>
+                    <View class={`px-2 py-1 rounded-[6px] ${colTone()!.badgeClass}`}>
+                      <Text class={`text-sm font-semibold truncate ${colTone()!.textClass}`}>
                         {col().label}
                       </Text>
                     </View>
@@ -164,7 +164,7 @@ export function TableKanbanView(props: TableKanbanViewProps): JSX.Element {
                     when={col().records.length > 0}
                     else={
                       <View class="py-3 items-center">
-                        <Text class="text-xs text-ink-tertiary">{t("common.empty")}</Text>
+                        <Text class="text-sm text-ink-tertiary">{t("common.empty")}</Text>
                       </View>
                     }
                   >
@@ -179,11 +179,11 @@ export function TableKanbanView(props: TableKanbanViewProps): JSX.Element {
                             class="items-start gap-1 hover:opacity-85 transition-opacity duration-150"
                             onPress={() => props.onOpenRow(rec())}
                           >
-                            <Text class="text-sm font-medium text-foreground">
+                            <Text class="text-base font-medium text-foreground">
                               {getRecordTitle(rec(), props.table.fields)}
                             </Text>
                             <If when={Boolean(rec().body_markdown?.trim())}>
-                              <Text class="text-xs text-ink-secondary line-clamp-2">
+                              <Text class="text-sm text-ink-secondary line-clamp-2">
                                 {stripMarkdownSummary(rec().body_markdown, 72)}
                               </Text>
                             </If>
@@ -196,14 +196,14 @@ export function TableKanbanView(props: TableKanbanViewProps): JSX.Element {
                                     testID={`tables-kanban-move-${rec().id}-${opt()}`}
                                     accessibilityLabel={t("tables.moveToA11y", { option: opt() })}
                                     style={MOTION.press}
-                                    class="px-2 py-0.5 rounded-[6px] bg-tint-group hover:bg-tint-field active:scale-[0.98] flex-row items-center gap-1"
+                                    class="px-2 py-1 rounded-[6px] bg-tint-group hover:bg-tint-field active:scale-[0.98] flex-row items-center gap-1"
                                     onPress={() => {
                                       const gf = grouped().groupField;
                                       if (gf) props.onMoveCard(rec(), gf.key, opt());
                                     }}
                                   >
                                     <ToneIcon name="chevron-right" size={11} class="tint-ink-tertiary" />
-                                    <Text class="text-xs text-ink-secondary">{opt()}</Text>
+                                    <Text class="text-sm text-ink-secondary">{opt()}</Text>
                                   </Button>
                                 )}
                               </Each>
@@ -228,8 +228,8 @@ export function TableKanbanView(props: TableKanbanViewProps): JSX.Element {
                         addingColKey.set(col().key);
                       }}
                     >
-                      <ToneIcon name="plus" size={13} class="tint-ink-tertiary" />
-                      <Text class="text-xs text-ink-secondary">
+                      <ToneIcon name="plus" size={14} class="tint-ink-tertiary" />
+                      <Text class="text-base text-ink-secondary">
                         {zh() ? "添加卡片" : "Add card"}
                       </Text>
                     </Button>
@@ -242,7 +242,7 @@ export function TableKanbanView(props: TableKanbanViewProps): JSX.Element {
                       autoFocus={true}
                       submitBehavior="submit"
                       placeholder={zh() ? "输入卡片标题后按 Enter…" : "Card title, press Enter…"}
-                      class="h-7 px-2 rounded-[6px] bg-tint-field text-xs text-foreground placeholder:text-ink-tertiary"
+                      class="min-h-8 px-2.5 rounded-[6px] bg-tint-field text-base text-foreground placeholder:text-ink-tertiary"
                       onCompositionChange={({ composing: c }) => composing.set(c)}
                       onChange={({ value }) => newCardTitle.set(value)}
                       onSubmit={() => void handleSubmitQuickCard(col().key)}

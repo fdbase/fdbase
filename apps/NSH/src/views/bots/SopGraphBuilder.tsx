@@ -766,14 +766,14 @@ function SopStepCard(props: SopStepCardProps): JSX.Element {
           <If
             when={!props.readOnly}
             else={
-              <Text class="text-sm font-medium text-foreground flex-1 min-w-0 truncate">
+              <Text class="text-base font-medium text-foreground flex-1 min-w-0 truncate">
                 {props.node.title || (props.isEn ? "Untitled step" : "未命名步骤")}
               </Text>
             }
           >
             <View
               style={MOTION.hover}
-              class={`flex-1 min-w-0 h-8 rounded-[8px] bg-tint-field px-2.5 flex-row items-center ${titleFocused() ? "outline-2 outline-ring bg-composer" : ""}`}
+              class={`flex-1 min-w-0 min-h-8 rounded-[8px] bg-tint-field px-2.5 flex-row items-center ${titleFocused() ? "outline-2 outline-ring bg-composer" : ""}`}
             >
               <Input
                 value={titleInput()}
@@ -787,7 +787,7 @@ function SopStepCard(props: SopStepCardProps): JSX.Element {
                     : `步骤 ${props.node.step} 标题`
                 }
                 testID={`sop-step-title-input-${props.node.step}`}
-                class="flex-1 text-sm text-foreground placeholder:text-ink-tertiary"
+                class="flex-1 text-base text-foreground placeholder:text-ink-tertiary"
                 onFocus={() => titleFocused.set(true)}
                 onBlur={() => {
                   titleFocused.set(false);
@@ -830,7 +830,7 @@ function SopStepCard(props: SopStepCardProps): JSX.Element {
                 onPress={props.onMoveUp}
                 class="h-7 w-7 rounded-[6px] items-center justify-center hover:bg-tint-field active:bg-tint-strong disabled:opacity-40"
               >
-                <Text class="text-xs font-medium text-ink-secondary">↑</Text>
+                <Text class="text-sm font-medium text-ink-secondary">↑</Text>
               </Button>
               <Button
                 disabled={props.index >= props.total - 1}
@@ -840,7 +840,7 @@ function SopStepCard(props: SopStepCardProps): JSX.Element {
                 onPress={props.onMoveDown}
                 class="h-7 w-7 rounded-[6px] items-center justify-center hover:bg-tint-field active:bg-tint-strong disabled:opacity-40"
               >
-                <Text class="text-xs font-medium text-ink-secondary">↓</Text>
+                <Text class="text-sm font-medium text-ink-secondary">↓</Text>
               </Button>
               <Button
                 accessibilityLabel={props.isEn ? "Delete step" : "删除步骤"}
@@ -857,7 +857,7 @@ function SopStepCard(props: SopStepCardProps): JSX.Element {
 
         {/* Tool binding row (strictly sourced from allowedTools whitelist) */}
         <View class="gap-1.5">
-          <Text class="text-xs font-medium text-ink-secondary">
+          <Text class="text-base font-medium text-ink-secondary">
             {props.isEn ? "Tool Binding" : "工具绑定"}
           </Text>
           <View class="flex-row flex-wrap items-center gap-1.5">
@@ -872,14 +872,14 @@ function SopStepCard(props: SopStepCardProps): JSX.Element {
               onPress={() => {
                 if (!props.readOnly) props.onSelectTool(null);
               }}
-              class={`h-7 px-2.5 rounded-full flex-row items-center ${
+              class={`min-h-7 px-2.5 py-1 rounded-full flex-row items-center ${
                 boundTools().length === 0
                   ? "bg-tint-strong border border-outline"
                   : "bg-tint-field hover:bg-tint-strong"
               }`}
             >
               <Text
-                class={`text-xs ${
+                class={`text-sm ${
                   boundTools().length === 0
                     ? "font-medium text-foreground"
                     : "text-ink-secondary"
@@ -902,14 +902,14 @@ function SopStepCard(props: SopStepCardProps): JSX.Element {
                     onPress={() => {
                       if (!props.readOnly) props.onSelectTool(tool());
                     }}
-                    class={`h-7 px-2.5 rounded-full flex-row items-center ${
+                    class={`min-h-7 px-2.5 py-1 rounded-full flex-row items-center ${
                       isBound()
                         ? "bg-tint-strong border border-outline"
                         : "bg-tint-field hover:bg-tint-strong"
                     }`}
                   >
                     <Text
-                      class={`text-xs font-mono ${
+                      class={`text-sm font-mono ${
                         isBound()
                           ? "font-medium text-foreground"
                           : "text-ink-secondary"
@@ -929,7 +929,7 @@ function SopStepCard(props: SopStepCardProps): JSX.Element {
               testID={`sop-step-${props.node.step}-tool-warning`}
               class="rounded-[8px] bg-destructive/12 px-2.5 py-1.5 flex-row items-center justify-between gap-2"
             >
-              <Text class="text-xs text-destructive flex-1 min-w-0">
+              <Text class="text-sm text-destructive flex-1 min-w-0">
                 {props.isEn
                   ? `Blocked / unauthorized tool: ${disallowedTools().join(", ")}`
                   : `工具不在白名单或被禁用：${disallowedTools().join("、")}`}
@@ -950,7 +950,7 @@ function SopStepCard(props: SopStepCardProps): JSX.Element {
         {/* Flow relationship selector for step >= 2 */}
         <If when={props.index > 0}>
           <View class="gap-1.5">
-            <Text class="text-xs font-medium text-ink-secondary">
+            <Text class="text-base font-medium text-ink-secondary">
               {props.isEn ? "Link from Previous" : "与上一步流转关系"}
             </Text>
             <View class="flex-row flex-wrap items-center gap-1.5">
@@ -967,14 +967,14 @@ function SopStepCard(props: SopStepCardProps): JSX.Element {
                       onPress={() => {
                         if (!props.readOnly) props.onChangeFlowRole(role());
                       }}
-                      class={`h-7 px-2.5 rounded-full flex-row items-center ${
+                      class={`min-h-7 px-2.5 py-1 rounded-full flex-row items-center ${
                         isActive()
                           ? "bg-tint-strong border border-outline"
                           : "bg-tint-field hover:bg-tint-strong"
                       }`}
                     >
                       <Text
-                        class={`text-xs ${
+                        class={`text-sm ${
                           isActive()
                             ? "font-medium text-foreground"
                             : "text-ink-secondary"
@@ -1266,10 +1266,10 @@ export function SopGraphBuilder(props: SopGraphBuilderProps): JSX.Element {
           >
             <View class="flex-row items-center gap-2 min-w-0 flex-1">
               <ToneIcon name="bell" size={14} class="tint-ink-secondary shrink-0" />
-              <Text class="text-xs font-medium text-ink-secondary shrink-0">
+              <Text class="text-sm font-medium text-ink-secondary shrink-0">
                 {isEn() ? "Trigger" : "触发源"}
               </Text>
-              <Text class="text-xs font-medium text-foreground truncate flex-1">
+              <Text class="text-base font-medium text-foreground truncate flex-1">
                 {resolvedTriggerLabel()}
               </Text>
             </View>
@@ -1282,7 +1282,7 @@ export function SopGraphBuilder(props: SopGraphBuilderProps): JSX.Element {
               testID="sop-visual-parse-error"
               class="rounded-[10px] bg-destructive/12 p-3 gap-2"
             >
-              <Text class="text-xs font-medium text-destructive">
+              <Text class="text-sm font-medium text-destructive">
                 {parsedState().error ??
                   (isEn() ? "Unable to parse SOP JSON" : "无法解析当前 SOP JSON")}
               </Text>
@@ -1315,7 +1315,7 @@ export function SopGraphBuilder(props: SopGraphBuilderProps): JSX.Element {
             >
               <Each of={validationState().issues} key={(issue) => `${issue.code}-${issue.step ?? "all"}-${issue.tool ?? ""}-${issue.message}`}>
                 {(issue) => (
-                  <Text class="text-xs text-destructive">{`• ${issue().message}`}</Text>
+                  <Text class="text-sm text-destructive">{`• ${issue().message}`}</Text>
                 )}
               </Each>
             </View>
@@ -1329,7 +1329,7 @@ export function SopGraphBuilder(props: SopGraphBuilderProps): JSX.Element {
                 testID="sop-visual-empty"
                 class="rounded-[12px] border border-border bg-panel p-4 items-start"
               >
-                <Text class="text-sm font-medium text-foreground">
+                <Text class="text-base font-medium text-foreground">
                   {isEn() ? "No SOP steps yet" : "尚未编排 SOP 步骤"}
                 </Text>
               </View>
@@ -1403,7 +1403,7 @@ export function SopGraphBuilder(props: SopGraphBuilderProps): JSX.Element {
       <If when={mode() === "json"}>
         <View testID="sop-builder-json-pane" class="gap-2.5 min-w-0">
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-xs font-medium text-ink-secondary">
+            <Text class="text-base font-medium text-ink-secondary">
               {isEn()
                 ? "SopGraph JSON (uses nodes & wires)"
                 : "SopGraph JSON（使用 nodes 与 wires）"}
@@ -1439,7 +1439,7 @@ export function SopGraphBuilder(props: SopGraphBuilderProps): JSX.Element {
               }
               accessibilityLabel={isEn() ? "SOP JSON source" : "SOP JSON 源码"}
               testID="sop-json-editor-input"
-              class="min-h-[220px] w-full text-xs font-mono text-foreground placeholder:text-ink-tertiary leading-relaxed"
+              class="min-h-[220px] w-full text-sm font-mono text-foreground placeholder:text-ink-tertiary leading-relaxed"
               onFocus={() => jsonFocused.set(true)}
               onBlur={() => {
                 jsonFocused.set(false);
@@ -1472,7 +1472,7 @@ export function SopGraphBuilder(props: SopGraphBuilderProps): JSX.Element {
                 class="rounded-[10px] bg-destructive/12 px-3 py-2 gap-1"
               >
                 <If when={parsedState().hasEdgesKey}>
-                  <Text class="text-xs font-medium text-destructive">
+                  <Text class="text-sm font-medium text-destructive">
                     {isEn()
                       ? 'Please use "wires" instead of "edges".'
                       : "请使用 wires 替代 edges（例如 wires: [{ from_step: 1, to_step: 2, flow_role: \"sequence\" }]）"}
@@ -1485,7 +1485,7 @@ export function SopGraphBuilder(props: SopGraphBuilderProps): JSX.Element {
                   }
                 >
                   {(issue) => (
-                    <Text class="text-xs text-destructive">{`• ${issue().message}`}</Text>
+                    <Text class="text-sm text-destructive">{`• ${issue().message}`}</Text>
                   )}
                 </Each>
               </View>
@@ -1496,7 +1496,7 @@ export function SopGraphBuilder(props: SopGraphBuilderProps): JSX.Element {
               class="rounded-[10px] bg-added/12 px-3 py-2 flex-row items-center gap-2"
             >
               <ToneIcon name="check" size={14} class="tint-added shrink-0" />
-              <Text class="text-xs font-medium text-added tabular-nums">
+              <Text class="text-sm font-medium text-added tabular-nums">
                 {isEn()
                   ? `Valid SOP graph · ${validationState().stepCount} steps, ${currentWires().length} wires`
                   : `JSON 结构合法 · 共 ${validationState().stepCount} 个步骤、${currentWires().length} 条连线`}

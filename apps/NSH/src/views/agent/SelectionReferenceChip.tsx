@@ -43,7 +43,7 @@ export function SelectionReferenceChip(props: SelectionReferenceChipProps): JSX.
           : undefined
       }
       style={G2}
-      class="max-w-[260px] h-7 pl-2 pr-1 rounded-full bg-tint-field flex-row items-center gap-1.5"
+      class="max-w-[280px] min-h-7 pl-2.5 pr-1 py-0.5 rounded-full bg-tint-field flex-row items-center gap-1.5"
     >
       <ToneIcon name="quote" size={12} class="tint-cobalt shrink-0" />
       <Text
@@ -52,7 +52,7 @@ export function SelectionReferenceChip(props: SelectionReferenceChipProps): JSX.
             ? `${props.testIDPrefix}-sel-ref-text-${props.item.id}`
             : undefined
         }
-        class="text-xs text-foreground truncate flex-1 min-w-0"
+        class="text-sm text-foreground truncate flex-1 min-w-0"
       >
         {props.item.excerpt}
       </Text>
@@ -104,9 +104,9 @@ export function SelectionReferenceChipStrip(
             accessibilityLabel={t("agent.quote.clearAll")}
             style={resolveMotionStyle(MOTION.press)}
             onPress={() => props.onClearAll?.()}
-            class="h-6 px-2 rounded-full bg-transparent hover:bg-tint-field active:scale-[0.97] items-center justify-center shrink-0"
+            class="min-h-7 px-2.5 py-0.5 rounded-full bg-transparent hover:bg-tint-field active:scale-[0.97] items-center justify-center shrink-0"
           >
-            <Text class="text-xs text-ink-tertiary">{t("agent.quote.clearAll")}</Text>
+            <Text class="text-sm text-ink-tertiary">{t("agent.quote.clearAll")}</Text>
           </Button>
         </If>
       </View>

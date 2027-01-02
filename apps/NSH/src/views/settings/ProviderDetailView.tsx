@@ -359,10 +359,10 @@ export function ProviderDetailView(props: ProviderDetailViewProps): JSX.Element 
         accessibilityLabel={studioText("backToList")}
         style={resolveMotionStyle(MOTION.hover)}
         onPress={props.onBack}
-        class="self-start h-7 px-1.5 -ml-1.5 rounded-sm flex-row items-center gap-1.5 hover:bg-tint-field"
+        class="self-start min-h-8 px-2 -ml-2 rounded-sm flex-row items-center gap-1.5 hover:bg-tint-field"
       >
         <ToneIcon name="arrow-left" size={14} class="tint-ink-secondary" />
-        <Text class="text-xs font-medium text-ink-secondary">{studioText("backToList")}</Text>
+        <Text class="text-base font-medium text-ink-secondary">{studioText("backToList")}</Text>
       </Button>
 
       <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
@@ -394,7 +394,7 @@ export function ProviderDetailView(props: ProviderDetailViewProps): JSX.Element 
               >
                 <ToneInput value={formName()} testID="provider-form-name" onChange={(v) => formName.set(v)} onSubmit={() => renaming.set(false)} />
               </If>
-              <Text class="text-xs text-ink-tertiary truncate tabular-nums">
+              <Text class="text-sm text-ink-tertiary truncate tabular-nums">
                 {`${kindLabel(formKind())} · ${studioText("modelCount", { count: formModels().length })}`}
               </Text>
             </View>
@@ -427,13 +427,13 @@ export function ProviderDetailView(props: ProviderDetailViewProps): JSX.Element 
               onPaste={(ev) => { if (ev.text) handleBaseUrlPaste(ev.text); }}
             />
             <If when={Boolean(endpointPreview())}>
-              <Text testID="provider-form-url-preview" class="text-xs font-mono text-ink-tertiary truncate">
+              <Text testID="provider-form-url-preview" class="text-sm font-mono text-ink-tertiary truncate">
                 {`${t("settings.providers.resolvedUrlLabel")}: ${endpointPreview()}`}
               </Text>
             </If>
             <If when={Boolean(urlPasteInfo()?.changed)}>
               <View class="flex-row items-center gap-2 flex-wrap pt-0.5">
-                <Text class="text-xs text-ink-secondary">{urlPasteInfo()?.strippedSuffix ?? ""}</Text>
+                <Text class="text-sm text-ink-secondary">{urlPasteInfo()?.strippedSuffix ?? ""}</Text>
                 <ToneButton
                   variant="ghost"
                   size="sm"
@@ -450,7 +450,7 @@ export function ProviderDetailView(props: ProviderDetailViewProps): JSX.Element 
           </View>
 
           <View class="gap-1">
-            <Text class="text-xs font-medium text-ink-secondary">{t("settings.providers.kindLabel")}</Text>
+            <Text class="text-sm font-medium text-ink-secondary">{t("settings.providers.kindLabel")}</Text>
             <StyledSelect
               items={kindItems()}
               value={formKind()}
@@ -462,10 +462,10 @@ export function ProviderDetailView(props: ProviderDetailViewProps): JSX.Element 
 
           <View class="gap-1">
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-xs font-medium text-ink-secondary">{t("settings.providers.apiKeyLabel")}</Text>
+              <Text class="text-sm font-medium text-ink-secondary">{t("settings.providers.apiKeyLabel")}</Text>
               <View class="flex-row items-center gap-1.5">
                 <View class={`w-1.5 h-1.5 rounded-full ${props.provider.has_api_key ? "bg-added" : "bg-ink-tertiary"}`} />
-                <Text class={`text-xs ${props.provider.has_api_key ? "text-added" : "text-ink-tertiary"}`}>
+                <Text class={`text-sm ${props.provider.has_api_key ? "text-added" : "text-ink-tertiary"}`}>
                   {props.provider.has_api_key ? studioText("keyConfigured") : studioText("keyMissing")}
                 </Text>
               </View>
@@ -482,7 +482,7 @@ export function ProviderDetailView(props: ProviderDetailViewProps): JSX.Element 
             />
             <If when={Boolean(keySniffInfo()?.detectedPresetName && keySniffInfo()?.kindMismatch)}>
               <View class="flex-row items-center justify-between gap-2 rounded-sm bg-tint-field px-2.5 py-1.5">
-                <Text class="text-xs text-foreground flex-1">
+                <Text class="text-sm text-foreground flex-1">
                   {t("settings.providers.smartPasteDetected", { preset: keySniffInfo()?.detectedPresetName ?? "" })}
                 </Text>
                 <ToneButton variant="secondary" size="sm" label={t("common.confirm")} testID="provider-key-sniff-apply-btn" onPress={applySniffedPreset} />
@@ -551,10 +551,10 @@ export function ProviderDetailView(props: ProviderDetailViewProps): JSX.Element 
               testID="provider-advanced-toggle"
               accessibilityLabel={t("settings.providers.advancedSection")}
               onPress={() => { animateLayout(160); formAdvancedOpen.update((v) => !v); }}
-              class="h-7 px-1 rounded-sm flex-row items-center gap-1.5 hover:bg-tint-field"
+              class="min-h-8 px-1.5 rounded-sm flex-row items-center gap-1.5 hover:bg-tint-field"
             >
               <ToneIcon name={formAdvancedOpen() ? "chevron-down" : "chevron-right"} size={13} class="tint-ink-tertiary" />
-              <Text class="text-xs font-medium text-ink-secondary">{t("settings.providers.advancedSection")}</Text>
+              <Text class="text-base font-medium text-ink-secondary">{t("settings.providers.advancedSection")}</Text>
             </Button>
             <If when={formAdvancedOpen()}>
               <ProviderAdvancedFields
@@ -576,7 +576,7 @@ export function ProviderDetailView(props: ProviderDetailViewProps): JSX.Element 
 
         {/* Footer */}
         <View class="px-4 py-3 border-t border-border flex-row items-center justify-between gap-2">
-          <Text class="text-xs text-attention">{isDirty() ? studioText("unsaved") : ""}</Text>
+          <Text class="text-sm text-attention">{isDirty() ? studioText("unsaved") : ""}</Text>
           <View class="flex-row items-center gap-2">
             <ToneButton variant="ghost" size="sm" label={t("common.refresh")} disabled={saving()} onPress={() => hydrateFromProvider(props.provider)} />
             <If when={!isReadOnly()}>

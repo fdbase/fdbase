@@ -289,7 +289,7 @@
   min-height: 30px;
   line-height: 1.35;
   border-radius: var(--radius-l);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   color: var(--text);
   transition: background-color var(--hover);
 }

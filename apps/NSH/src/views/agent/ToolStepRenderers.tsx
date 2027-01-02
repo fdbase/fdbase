@@ -158,7 +158,7 @@ export function EditToolStepBody(props: {
             class="flex-row items-center gap-1.5 px-2 py-1 rounded-sm bg-code-bg hover:bg-tint-strong max-w-full"
           >
             <FileTypeIcon name={props.step.filePath ?? ""} size={13} />
-            <Text class="text-xs font-mono text-cobalt truncate">
+            <Text class="text-sm font-mono text-cobalt truncate">
               {props.step.filePath}
             </Text>
           </Button>
@@ -246,9 +246,9 @@ export function ExecuteToolStepBody(props: {
                 props.onOpenBackgroundTask?.(props.step.backgroundTaskId);
               }
             }}
-            class="px-2 py-1 rounded-sm bg-tint-strong hover:bg-panel active:scale-[0.97]"
+            class="px-2.5 py-1 rounded-sm bg-tint-strong hover:bg-panel active:scale-[0.97]"
           >
-            <Text class="text-xs font-medium text-foreground">
+            <Text class="text-base font-medium text-foreground">
               {t("agent.tools.tailOutput")}
             </Text>
           </Button>
@@ -280,7 +280,7 @@ export function McpToolStepBody(props: {
     >
       <If when={Boolean(props.step.error)}>
         <View class="gap-1">
-          <Text class="text-xs font-medium text-destructive">{t("agent.tools.error")}</Text>
+          <Text class="text-sm font-medium text-destructive">{t("agent.tools.error")}</Text>
           <View testID={props.testIDPrefix ? `${props.testIDPrefix}-error` : undefined}>
             <MonoCodeBox text={props.step.error ?? ""} danger={true} />
           </View>
@@ -289,7 +289,7 @@ export function McpToolStepBody(props: {
 
       <If when={Boolean(props.step.output) && !props.step.error}>
         <View class="gap-1">
-          <Text class="text-xs font-medium text-ink-tertiary">{t("agent.tools.output")}</Text>
+          <Text class="text-sm font-medium text-ink-tertiary">{t("agent.tools.output")}</Text>
           <MonoCodeBox text={props.step.output ?? ""} />
         </View>
       </If>
@@ -314,7 +314,7 @@ export function McpToolStepBody(props: {
               size={11}
               class="tint-ink-tertiary"
             />
-            <Text class="text-xs font-medium text-ink-tertiary">{t("agent.tools.args")}</Text>
+            <Text class="text-sm font-medium text-ink-tertiary">{t("agent.tools.args")}</Text>
           </Button>
         </Collapsible>
       </If>
@@ -340,7 +340,7 @@ export function SubagentSummaryRow(props: {
     >
       <View class="flex-row items-center gap-2 flex-1 min-w-0">
         <ToolStatusGlyph status={props.step.status} isLive={props.step.isLive} />
-        <Text class="text-xs font-medium text-foreground truncate flex-1">
+        <Text class="text-sm font-medium text-foreground truncate flex-1">
           {t("agent.subagent.summary", { name: subagentName() })}
         </Text>
         <If when={childCount() > 0}>
@@ -369,9 +369,9 @@ export function SubagentSummaryRow(props: {
             }
             style={resolveMotionStyle(AGENT_MOTION.press)}
             onPress={() => props.onInspectSubagent?.(props.step)}
-            class="px-2 py-0.5 rounded-sm bg-tint-strong hover:bg-panel active:scale-[0.97]"
+            class="px-2.5 py-1 rounded-sm bg-tint-strong hover:bg-panel active:scale-[0.97]"
           >
-            <Text class="text-xs font-medium text-foreground">
+            <Text class="text-base font-medium text-foreground">
               {t("agent.subagent.inspect")}
             </Text>
           </Button>

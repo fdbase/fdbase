@@ -22,7 +22,7 @@
   height: 28px;
   padding: 0 var(--space-10);
   border-radius: var(--radius-pill);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--secondary);
   text-align: center;
@@ -48,7 +48,7 @@
   gap: var(--space-8);
   padding: var(--space-8) var(--space-12);
   border-radius: var(--radius-s);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
 }
 
 .mem-banner.is-error {
@@ -108,7 +108,7 @@
 .mem-search-input {
   flex: 1;
   min-width: 0;
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   color: var(--text);
 }
 
@@ -135,7 +135,7 @@
   border-radius: var(--radius-s);
   background-color: var(--field);
   color: var(--text);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -174,7 +174,7 @@
   height: 26px;
   padding: 0 var(--space-10);
   border-radius: var(--radius-xs);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--secondary);
   white-space: nowrap;
@@ -222,7 +222,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--group);
   color: var(--secondary);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 500;
   transition: background-color var(--hover), color var(--hover);
 }
@@ -273,14 +273,14 @@
 }
 
 .mem-field-label {
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--secondary);
 }
 
 .mem-field-hint {
   margin: 0;
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--tertiary);
   line-height: var(--leading-tight);
 }
@@ -293,7 +293,7 @@
   background-color: var(--field);
   border: none;
   color: var(--text);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   transition: background-color var(--hover);
 }
 
@@ -306,7 +306,7 @@
   height: 32px;
   min-height: 32px;
   padding: 0 var(--space-10);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
 }
 
 .mem-textarea {
@@ -316,7 +316,7 @@
   border-radius: var(--radius-s);
   background-color: var(--field);
   color: var(--text);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   line-height: var(--leading-body);
   user-select: text;
   transition: background-color var(--hover);
@@ -343,7 +343,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--accent-fill);
   color: var(--on-accent);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -366,7 +366,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--secondary);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   transition: background-color var(--hover), color var(--hover);
 }
@@ -382,7 +382,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--danger-fill);
   color: var(--on-danger);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   transition: transform var(--press);
 }
@@ -398,12 +398,12 @@
   justify-content: space-between;
   gap: var(--space-8);
   padding: 0 var(--space-2);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
 }
 
 .mem-link-btn {
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   color: var(--secondary);
   text-decoration: underline;
   transition: color var(--hover);
@@ -418,7 +418,7 @@
   border-radius: var(--radius-s);
   background-color: var(--attention-tint);
   color: var(--attention);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   line-height: var(--leading-tight);
 }
 
@@ -432,7 +432,7 @@
 .mem-empty-state {
   padding: var(--space-24) var(--space-12);
   text-align: center;
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--tertiary);
   line-height: var(--leading-body);
 }
@@ -530,7 +530,7 @@
 
 .mem-entry-content {
   margin: 0;
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   color: var(--text);
   line-height: var(--leading-body);
   white-space: pre-wrap;
@@ -559,7 +559,7 @@
   align-items: center;
   gap: var(--space-6);
   color: var(--attention);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 600;
 }
 
@@ -594,7 +594,7 @@
 }
 
 .mem-conflict-pane-title {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 600;
   color: var(--text);
 }
@@ -609,7 +609,7 @@
 
 .mem-conflict-body {
   margin: 0;
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   color: var(--text);
   line-height: var(--leading-body);
   white-space: pre-wrap;
@@ -691,7 +691,7 @@
 }
 
 .mem-source-label {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--tertiary);
 }
 
@@ -735,7 +735,7 @@
 }
 
 .mem-forget-prompt {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--danger);
   line-height: var(--leading-tight);
 }
@@ -753,7 +753,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--secondary);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -797,7 +797,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 600;
   color: var(--text);
 }
@@ -810,7 +810,7 @@
 .mem-versions-empty {
   padding: var(--space-12) var(--space-8);
   text-align: center;
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--tertiary);
 }
 
@@ -848,7 +848,7 @@
 
 .mem-version-content {
   margin: 0;
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   color: var(--text);
   line-height: var(--leading-body);
   white-space: pre-wrap;
@@ -858,7 +858,7 @@
 
 .mem-version-reason {
   margin: 0;
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--tertiary);
 }
 
@@ -876,7 +876,7 @@
 }
 
 .mem-version-confirm-prompt {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
 }
 
@@ -889,7 +889,7 @@
 
 .mem-section-title {
   margin: 0;
-  font-size: var(--text-callout);
+  font-size: var(--text-title3);
   font-weight: 600;
   color: var(--text);
 }
@@ -921,13 +921,13 @@
 }
 
 .mem-driver-name {
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--text);
 }
 
 .mem-driver-desc {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
   line-height: var(--leading-tight);
 }
@@ -946,7 +946,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-6);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 600;
   color: var(--text);
 }
@@ -957,7 +957,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-6);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
   line-height: var(--leading-body);
 }
@@ -1007,7 +1007,7 @@
   border-radius: var(--radius-xs);
   background-color: var(--attention-tint);
   color: var(--attention);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   line-height: var(--leading-tight);
 }
 
@@ -1024,7 +1024,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--secondary);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -1055,14 +1055,14 @@
 }
 
 .mem-overview-title {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 600;
   color: var(--text);
 }
 
 .mem-overview-empty {
   margin: 0;
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--tertiary);
 }
 
@@ -1137,7 +1137,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--secondary);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -1164,7 +1164,7 @@
   border-radius: var(--radius-xs);
   background-color: var(--field);
   color: var(--secondary);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 500;
 }
 

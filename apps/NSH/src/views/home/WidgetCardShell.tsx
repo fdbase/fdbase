@@ -120,7 +120,7 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
             size={15}
             class={isInverted() ? "tint-background/85" : "tint-ink-secondary"}
           />
-          <Text class={`text-base font-medium truncate ${titleColor()}`}>{title()}</Text>
+          <Text class={`text-lg font-medium truncate ${titleColor()}`}>{title()}</Text>
           <If when={Boolean(props.refreshing)}>
             <View
               testID={`widget-refreshing-${props.widget.id}`}
@@ -377,7 +377,7 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
                     class="px-3 py-1 rounded-[9px] bg-background/15 hover:bg-background/25"
                     onPress={() => props.onRemove?.()}
                   >
-                    <Text class="text-sm font-medium text-background">{t("common.remove")}</Text>
+                    <Text class="text-base font-medium text-background">{t("common.remove")}</Text>
                   </Button>
                 }
               >
@@ -421,7 +421,7 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
                     class="px-3 py-1 rounded-[9px] bg-background/15 hover:bg-background/25"
                     onPress={() => props.onRetry?.()}
                   >
-                    <Text class="text-sm font-medium text-background">{t("common.retry")}</Text>
+                    <Text class="text-base font-medium text-background">{t("common.retry")}</Text>
                   </Button>
                 }
               >
@@ -462,7 +462,7 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
                   testID={`widget-edit-size-${props.widget.id}-${sz()}`}
                   accessibilityLabel={`${t("widget.menu.resize")} ${sz()}`}
                   style={MOTION.press}
-                  class={`px-2 py-0.5 rounded-[7px] ${
+                  class={`px-2 py-1 rounded-[7px] ${
                     props.widget.size === sz()
                       ? isInverted()
                         ? "bg-background"
@@ -474,7 +474,7 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
                   onPress={() => props.onResize?.(sz())}
                 >
                   <Text
-                    class={`text-xs font-medium tabular-nums ${
+                    class={`text-sm font-medium tabular-nums ${
                       props.widget.size === sz()
                         ? isInverted()
                           ? "text-foreground"

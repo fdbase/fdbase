@@ -109,7 +109,7 @@ export function ProviderModelsBox(props: ProviderModelsBoxProps): JSX.Element {
     <View class="gap-2">
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-1.5">
-          <Text class="text-xs font-medium text-ink-secondary">
+          <Text class="text-sm font-medium text-ink-secondary">
             {t("settings.providers.modelsLabel")}
           </Text>
           <View style={G2} class="px-1.5 py-0.5 rounded-sm bg-tint-field">
@@ -172,7 +172,7 @@ export function ProviderModelsBox(props: ProviderModelsBoxProps): JSX.Element {
         when={props.models.length > 0}
         else={
           <View style={G2} class="rounded-[12px] bg-background border border-border px-3.5 py-4 items-center">
-            <Text class="text-xs text-ink-tertiary">
+            <Text class="text-sm text-ink-tertiary">
               {studioText("modelEmpty")}
             </Text>
           </View>
@@ -206,7 +206,7 @@ export function ProviderModelsBox(props: ProviderModelsBoxProps): JSX.Element {
                       size={18}
                       framed={false}
                     />
-                    <Text class="text-xs font-mono text-foreground truncate">{modelId()}</Text>
+                    <Text class="text-base font-mono text-foreground truncate">{modelId()}</Text>
                     <If when={isDef()}>
                       <ToneBadge label={t("settings.providers.defaultBadge")} tone="accent" />
                     </If>
@@ -308,7 +308,7 @@ export function ProviderModelsBox(props: ProviderModelsBoxProps): JSX.Element {
 
       <If when={Boolean(lastFailedProbe())}>
         <View class="rounded-[10px] bg-background px-3 py-2 flex-row items-center justify-between gap-2">
-          <Text class="text-xs text-destructive truncate flex-1">
+          <Text class="text-sm text-destructive truncate flex-1">
             {`${lastFailedProbe()!.modelId}: ${lastFailedProbe()!.probe.remediation || lastFailedProbe()!.probe.message}`}
           </Text>
           <ToneCopyButton
@@ -406,7 +406,7 @@ export function ProviderModelsBox(props: ProviderModelsBoxProps): JSX.Element {
                       size={16}
                       framed={false}
                     />
-                    <Text class="text-xs font-mono text-foreground truncate flex-1">
+                    <Text class="text-base font-mono text-foreground truncate flex-1">
                       {item().id}
                     </Text>
                   </Button>

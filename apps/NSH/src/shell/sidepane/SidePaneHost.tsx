@@ -135,9 +135,9 @@ export function SidePaneHost(props: SidePaneHostProps): JSX.Element {
             else={
               <View class="flex-1 items-center justify-center px-6 gap-2">
                 <ToneIcon name="blocks" size={20} class="tint-ink-tertiary" />
-                <Text class="text-sm font-medium text-foreground">{tab.title}</Text>
+                <Text class="text-base font-medium text-foreground">{tab.title}</Text>
                 <If when={Boolean(tab.uri)}>
-                  <Text class="text-xs font-mono text-ink-tertiary truncate max-w-full">
+                  <Text class="text-sm font-mono text-ink-tertiary truncate max-w-full">
                     {tab.uri}
                   </Text>
                 </If>
@@ -170,8 +170,8 @@ export function SidePaneHost(props: SidePaneHostProps): JSX.Element {
       >
         <ToneIcon name={defaultIconForTabKind(tab.kind)} size={20} class="tint-ink-tertiary" />
         <View class="items-center gap-1">
-          <Text class="text-sm font-medium text-foreground">{tab.title}</Text>
-          <Text class="text-xs text-ink-tertiary text-center">
+          <Text class="text-base font-medium text-foreground">{tab.title}</Text>
+          <Text class="text-sm text-ink-tertiary text-center">
             {t("sidepane.fallback.unavailable")}
           </Text>
         </View>

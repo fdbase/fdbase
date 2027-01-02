@@ -101,7 +101,7 @@ export function TableFeishuCellBadge(props: TableFeishuCellBadgeProps): JSX.Elem
     <View class="flex-1 flex-row items-center gap-1 min-w-0 overflow-hidden">
       {/* Currency */}
       <If when={props.kind === "currency"}>
-        <Text class="flex-1 text-sm text-right font-medium tabular-nums text-foreground truncate">
+        <Text class="flex-1 text-base text-right font-medium tabular-nums text-foreground truncate">
           {formatCurrencyValue(rawVal(), props.meta)}
         </Text>
       </If>
@@ -118,7 +118,7 @@ export function TableFeishuCellBadge(props: TableFeishuCellBadgeProps): JSX.Elem
                   class="h-full rounded-full bg-cobalt"
                 />
               </View>
-              <Text class="text-xs font-medium tabular-nums text-ink-secondary shrink-0">
+              <Text class="text-sm font-medium tabular-nums text-ink-secondary shrink-0">
                 {prog().label || "0%"}
               </Text>
             </View>
@@ -165,8 +165,8 @@ export function TableFeishuCellBadge(props: TableFeishuCellBadgeProps): JSX.Elem
       <If when={props.kind === "phone"}>
         <If when={Boolean(rawVal())}>
           <View class="flex-row items-center gap-1 px-1.5 py-0.5 rounded-[5px] bg-tint-field border border-border max-w-full">
-            <ToneIcon name="message-square" size={10} class="tint-cobalt shrink-0" />
-            <Text class="text-xs font-mono text-cobalt truncate">{String(rawVal() ?? "")}</Text>
+            <ToneIcon name="message-square" size={11} class="tint-cobalt shrink-0" />
+            <Text class="text-base font-mono text-cobalt truncate">{String(rawVal() ?? "")}</Text>
           </View>
         </If>
       </If>
@@ -180,7 +180,7 @@ export function TableFeishuCellBadge(props: TableFeishuCellBadgeProps): JSX.Elem
                 {(props.meta?.barcode?.format ?? "code128").toUpperCase()}
               </Text>
             </View>
-            <Text class="text-xs font-mono text-foreground truncate">{String(rawVal() ?? "")}</Text>
+            <Text class="text-base font-mono text-foreground truncate">{String(rawVal() ?? "")}</Text>
           </View>
         </If>
       </If>
@@ -189,8 +189,8 @@ export function TableFeishuCellBadge(props: TableFeishuCellBadgeProps): JSX.Elem
       <If when={props.kind === "location"}>
         <If when={Boolean(formatLocationValue(rawVal()))}>
           <View class="flex-row items-center gap-1 min-w-0 max-w-full">
-            <ToneIcon name="map-pin" size={11} class="tint-cobalt shrink-0" />
-            <Text class="text-xs text-foreground truncate">{formatLocationValue(rawVal())}</Text>
+            <ToneIcon name="map-pin" size={12} class="tint-cobalt shrink-0" />
+            <Text class="text-base text-foreground truncate">{formatLocationValue(rawVal())}</Text>
           </View>
         </If>
       </If>
@@ -204,8 +204,8 @@ export function TableFeishuCellBadge(props: TableFeishuCellBadgeProps): JSX.Elem
               <Each of={items().slice(0, 2)} key={(a, i) => `att:${props.record.id}:${i}:${a.url}`}>
                 {(att) => (
                   <View class="flex-row items-center gap-1 px-1.5 py-0.5 rounded-[5px] bg-tint-field border border-border shrink-0 max-w-[116px]">
-                    <ToneIcon name="paperclip" size={10} class="tint-ink-secondary shrink-0" />
-                    <Text class="text-xs text-foreground truncate">{att().name}</Text>
+                    <ToneIcon name="paperclip" size={11} class="tint-ink-secondary shrink-0" />
+                    <Text class="text-sm text-foreground truncate">{att().name}</Text>
                   </View>
                 )}
               </Each>
@@ -271,8 +271,8 @@ export function TableFeishuCellBadge(props: TableFeishuCellBadgeProps): JSX.Elem
           <Each of={parseGroupEntries(rawVal()).slice(0, 2)} key={(g, i) => `grp:${i}:${g.id}`}>
             {(grp) => (
               <View class="flex-row items-center gap-1 px-1.5 py-0.5 rounded-[5px] bg-tint-field border border-border shrink-0">
-                <ToneIcon name="users" size={10} class="tint-ink-secondary shrink-0" />
-                <Text class="text-xs text-foreground truncate max-w-[90px]">
+                <ToneIcon name="users" size={11} class="tint-ink-secondary shrink-0" />
+                <Text class="text-sm text-foreground truncate max-w-[100px]">
                   {grp().name || grp().id}
                 </Text>
               </View>
@@ -294,8 +294,8 @@ export function TableFeishuCellBadge(props: TableFeishuCellBadgeProps): JSX.Elem
           >
             {(link) => (
               <View class="flex-row items-center gap-1 px-1.5 py-0.5 rounded-[5px] bg-cobalt/10 border border-cobalt/25 shrink-0">
-                <ToneIcon name="arrow-up-down" size={10} class="tint-cobalt shrink-0" />
-                <Text class="text-xs text-cobalt truncate max-w-[100px]">{link().label}</Text>
+                <ToneIcon name="arrow-up-down" size={11} class="tint-cobalt shrink-0" />
+                <Text class="text-sm text-cobalt truncate max-w-[110px]">{link().label}</Text>
               </View>
             )}
           </Each>
@@ -348,11 +348,11 @@ export function TableFeishuCellBadge(props: TableFeishuCellBadgeProps): JSX.Elem
           testID={`tables-action-btn-${props.record.id}-${props.field.key}`}
           disabled={actionBusy()}
           style={MOTION.press}
-          class="h-6 px-2.5 rounded-[6px] bg-cobalt/12 border border-cobalt/35 hover:bg-cobalt/20 flex-row items-center gap-1 active:scale-[0.95] disabled:opacity-50"
+          class="min-h-7 px-2.5 py-0.5 rounded-[6px] bg-cobalt/12 border border-cobalt/35 hover:bg-cobalt/20 flex-row items-center gap-1 active:scale-[0.95] disabled:opacity-50"
           onPress={() => void runAsyncAction(() => props.onTriggerButton?.(props.record, props.field))}
         >
-          <ToneIcon name="zap" size={11} class="tint-cobalt shrink-0" />
-          <Text class="text-xs font-medium text-cobalt truncate">
+          <ToneIcon name="zap" size={12} class="tint-cobalt shrink-0" />
+          <Text class="text-sm font-medium text-cobalt truncate">
             {actionBusy()
               ? zh() ? "执行中…" : "Running…"
               : props.meta?.button?.label || props.field.name}
@@ -363,18 +363,18 @@ export function TableFeishuCellBadge(props: TableFeishuCellBadgeProps): JSX.Elem
       {/* AI Auto-Fill Column */}
       <If when={props.kind === "ai_field"}>
         <View class="flex-1 flex-row items-center justify-between gap-1.5 min-w-0">
-          <Text class="flex-1 text-xs text-foreground truncate">
+          <Text class="flex-1 text-base text-foreground truncate">
             {rawVal() ? String(rawVal()) : ""}
           </Text>
           <Button
             testID={`tables-aifill-btn-${props.record.id}-${props.field.key}`}
             disabled={actionBusy()}
             style={MOTION.press}
-            class="h-5 px-1.5 rounded-[5px] bg-tint-field border border-border hover:bg-tint-strong flex-row items-center gap-1 shrink-0 active:scale-[0.95] disabled:opacity-50"
+            class="min-h-6 px-2 py-0.5 rounded-[5px] bg-tint-field border border-border hover:bg-tint-strong flex-row items-center gap-1 shrink-0 active:scale-[0.95] disabled:opacity-50"
             onPress={() => void runAsyncAction(() => props.onAiFillCell?.(props.record, props.field))}
           >
-            <ToneIcon name="sparkles" size={10} class="tint-cobalt shrink-0" />
-            <Text class="text-xs font-medium text-ink-secondary">
+            <ToneIcon name="sparkles" size={11} class="tint-cobalt shrink-0" />
+            <Text class="text-sm font-medium text-ink-secondary">
               {actionBusy() ? "…" : zh() ? "AI 填充" : "AI Fill"}
             </Text>
           </Button>

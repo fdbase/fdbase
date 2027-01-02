@@ -623,9 +623,9 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
                     testID="agent-load-older-messages"
                     disabled={Boolean(props.store.loadingOlderMessages?.())}
                     onPress={() => void props.store.loadOlderMessages?.()}
-                    class="px-3 py-1 rounded-full bg-tint-field hover:bg-tint-strong"
+                    class="px-3 py-1.5 rounded-full bg-tint-field hover:bg-tint-strong"
                   >
-                    <Text class="text-xs text-ink-secondary">
+                    <Text class="text-base text-ink-secondary">
                       {props.store.loadingOlderMessages?.()
                         ? resolvedLocale() === "en"
                           ? "Loading…"

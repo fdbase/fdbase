@@ -121,7 +121,7 @@ export function MeetingCanvasBody(props: MeetingCanvasBodyProps): JSX.Element {
                   class="flex-row items-center gap-1 rounded-sm px-1.5 py-0.5 hover:bg-tint-field"
                 >
                   <ToneIcon name="align-left" size={12} class="tint-ink-tertiary" />
-                  <Text class="text-xs text-ink-secondary tabular-nums">
+                  <Text class="text-sm text-ink-secondary tabular-nums">
                     {isZh() ? `${props.segmentCount()} 段转写` : `${props.segmentCount()} segments`}
                   </Text>
                 </Button>
@@ -166,7 +166,7 @@ export function MeetingCanvasBody(props: MeetingCanvasBodyProps): JSX.Element {
               </View>
 
               <View class="items-center gap-1.5 max-w-[420px]">
-                <Text class="text-base font-medium text-foreground text-center">
+                <Text class="text-lg font-medium text-foreground text-center">
                   {props.recording()
                     ? isZh()
                       ? "正在专注记录会议…"

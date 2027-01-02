@@ -27,7 +27,7 @@ export function SubagentInspectorPane(props: SubagentInspectorPaneProps): JSX.El
       >
         <View class="px-3 py-2.5 border-b border-border flex-row items-center justify-between gap-2">
           <View class="flex-1 min-w-0 gap-0.5">
-            <Text class="text-sm font-medium text-foreground truncate">
+            <Text class="text-base font-medium text-foreground truncate">
               {t("agent.subagent.summary", {
                 name: props.step?.subagentType || props.step?.summary || props.step?.name || "",
               })}
@@ -51,8 +51,8 @@ export function SubagentInspectorPane(props: SubagentInspectorPaneProps): JSX.El
         <Scroll class="flex-1" contentClass="p-3 gap-3">
           <If when={Boolean(props.step?.args)}>
             <View style={G2} class="rounded-md bg-surface p-3 gap-1">
-              <Text class="text-xs font-medium text-ink-tertiary">{t("agent.tools.args")}</Text>
-              <Text class="text-xs font-mono text-foreground">{props.step?.args}</Text>
+              <Text class="text-sm font-medium text-ink-tertiary">{t("agent.tools.args")}</Text>
+              <Text class="text-sm font-mono text-foreground">{props.step?.args}</Text>
             </View>
           </If>
 
@@ -69,11 +69,11 @@ export function SubagentInspectorPane(props: SubagentInspectorPaneProps): JSX.El
 
           <If when={Boolean(props.step?.output || props.step?.error)}>
             <View style={G2} class="rounded-md bg-surface p-3 gap-1">
-              <Text class="text-xs font-medium text-ink-tertiary">
+              <Text class="text-sm font-medium text-ink-tertiary">
                 {props.step?.error ? t("agent.tools.error") : t("agent.tools.output")}
               </Text>
               <Text
-                class={`text-xs font-mono ${
+                class={`text-sm font-mono ${
                   props.step?.error ? "text-destructive" : "text-foreground"
                 }`}
               >

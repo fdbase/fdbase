@@ -333,7 +333,7 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
             class="rounded-md bg-destructive/10 px-3 py-2 flex-row items-center gap-2"
           >
             <ToneIcon name="alert-circle" size={14} class="tint-destructive shrink-0" />
-            <Text class="text-xs text-destructive flex-1">{formError() ?? ""}</Text>
+            <Text class="text-base text-destructive flex-1">{formError() ?? ""}</Text>
           </View>
         </If>
 
@@ -348,7 +348,7 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
 
         {/* Calendar Selector */}
         <View class="gap-1.5">
-          <Text class="text-sm font-medium text-ink-secondary">{t("calendar.event.calendar")}</Text>
+          <Text class="text-base font-medium text-ink-secondary">{t("calendar.event.calendar")}</Text>
           <View class="flex-row items-center gap-1.5 flex-wrap">
             <Each of={props.calendars()} key={(c) => c.id}>
               {(cal) => {
@@ -358,14 +358,14 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
                     testID={`cal-event-cal-${cal().id}`}
                     style={{ ...G2, ...MOTION.press }}
                     onPress={() => calendarId.set(cal().id)}
-                    class={`h-7 px-2.5 rounded-full flex-row items-center gap-1.5 ${
+                    class={`min-h-8 py-1 px-2.5 rounded-full flex-row items-center gap-1.5 ${
                       selected()
                         ? "bg-tint-strong border border-outline"
                         : "bg-tint-group hover:bg-tint-field"
                     }`}
                   >
                     <View class={`h-2 w-2 rounded-full ${resolveCalendarDotClass(cal().color)}`} />
-                    <Text class="text-xs text-foreground">{cal().name}</Text>
+                    <Text class="text-base text-foreground">{cal().name}</Text>
                   </Button>
                 );
               }}
@@ -375,7 +375,7 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
 
         {/* All-Day Switch */}
         <View class="flex-row items-center justify-between rounded-md bg-surface border border-border px-3 py-2">
-          <Text class="text-sm text-foreground">{t("calendar.event.allDay")}</Text>
+          <Text class="text-base text-foreground">{t("calendar.event.allDay")}</Text>
           <ToneSwitch
             testID="cal-event-allday-switch"
             size="sm"
@@ -434,7 +434,7 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
 
         {/* RRULE Presets */}
         <View class="gap-1.5">
-          <Text class="text-sm font-medium text-ink-secondary">{t("calendar.event.repeat")}</Text>
+          <Text class="text-base font-medium text-ink-secondary">{t("calendar.event.repeat")}</Text>
           <View class="flex-row items-center gap-1.5 flex-wrap">
             <Each of={rruleOptions} key={(opt) => opt.value}>
               {(opt) => {
@@ -444,13 +444,13 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
                     testID={`cal-rrule-${opt().value}`}
                     style={{ ...G2, ...MOTION.press }}
                     onPress={() => rrulePreset.set(opt().value)}
-                    class={`h-7 px-2.5 rounded-full items-center justify-center ${
+                    class={`min-h-8 py-1 px-2.5 rounded-full items-center justify-center ${
                       selected()
                         ? "bg-tint-strong border border-outline"
                         : "bg-tint-group hover:bg-tint-field"
                     }`}
                   >
-                    <Text class={`text-xs ${selected() ? "font-semibold text-foreground" : "text-ink-secondary"}`}>
+                    <Text class={`text-base ${selected() ? "font-semibold text-foreground" : "text-ink-secondary"}`}>
                       {t(opt().labelKey)}
                     </Text>
                   </Button>
@@ -463,7 +463,7 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
               testID="cal-event-rrule-custom"
               placeholder={t("calendar.event.rruleCustomPlaceholder")}
               value={customRrule()}
-              inputClass="font-mono text-xs"
+              inputClass="font-mono text-sm"
               onChange={(val) => customRrule.set(val)}
             />
           </If>
@@ -472,7 +472,7 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
         {/* EXDATE chips */}
         <If when={exdates().length > 0}>
           <View class="gap-1.5">
-            <Text class="text-xs font-medium text-ink-secondary">{t("calendar.event.exdates")}</Text>
+            <Text class="text-sm font-medium text-ink-secondary">{t("calendar.event.exdates")}</Text>
             <View class="flex-row items-center gap-1.5 flex-wrap">
               <Each of={exdates()} key={(d) => d}>
                 {(d) => (
@@ -495,7 +495,7 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
 
         {/* Transparency & Status */}
         <View class="gap-1.5">
-          <Text class="text-sm font-medium text-ink-secondary">{t("calendar.event.transparency")}</Text>
+          <Text class="text-base font-medium text-ink-secondary">{t("calendar.event.transparency")}</Text>
           <ToneSegmented
             testID="cal-event-transparency"
             size="sm"
@@ -506,7 +506,7 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
         </View>
 
         <View class="gap-1.5">
-          <Text class="text-sm font-medium text-ink-secondary">{t("calendar.event.status")}</Text>
+          <Text class="text-base font-medium text-ink-secondary">{t("calendar.event.status")}</Text>
           <ToneSegmented
             testID="cal-event-status"
             size="sm"
@@ -551,10 +551,10 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
                       props.onClose();
                       dispatchHomeWidgetUri(uri());
                     }}
-                    class="h-6 px-2 rounded-full bg-cobalt/10 hover:bg-cobalt/20 flex-row items-center gap-1"
+                    class="min-h-7 py-0.5 px-2.5 rounded-full bg-cobalt/10 hover:bg-cobalt/20 flex-row items-center gap-1"
                   >
                     <ToneIcon name="link" size={11} class="tint-cobalt shrink-0" />
-                    <Text class="text-xs font-mono text-cobalt truncate max-w-[220px]">{uri()}</Text>
+                    <Text class="text-sm font-mono text-cobalt truncate max-w-[220px]">{uri()}</Text>
                   </Button>
                 )}
               </Each>

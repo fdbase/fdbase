@@ -197,7 +197,7 @@ export function TableFormView(props: TableFormViewProps): JSX.Element {
       <View class="h-11 px-5 border-b border-border bg-surface/60 flex-row items-center justify-between gap-2 shrink-0">
         <View class="flex-row items-center gap-2">
           <ToneIcon name="file-text" size={14} class="tint-ink-secondary" />
-          <Text class="text-xs font-medium text-ink-secondary">
+          <Text class="text-base font-medium text-ink-secondary">
             {zh() ? "收集表视图" : "Form View"}
           </Text>
         </View>
@@ -222,7 +222,7 @@ export function TableFormView(props: TableFormViewProps): JSX.Element {
 
       <If when={Boolean(shareUrl())}>
         <View class="px-5 py-2 bg-cobalt/8 border-b border-cobalt/25 flex-row items-center justify-between gap-2">
-          <Text class="text-xs font-mono text-cobalt truncate flex-1" testID="tables-form-public-url">
+          <Text class="text-sm font-mono text-cobalt truncate flex-1" testID="tables-form-public-url">
             {shareUrl() ?? ""}
           </Text>
           <ToneButton
@@ -248,7 +248,7 @@ export function TableFormView(props: TableFormViewProps): JSX.Element {
                 {cfgTitle() || props.table.name}
               </Text>
               <If when={Boolean(cfgDesc().trim())}>
-                <Text class="text-sm text-ink-secondary">{cfgDesc()}</Text>
+                <Text class="text-base text-ink-secondary">{cfgDesc()}</Text>
               </If>
             </View>
 
@@ -257,7 +257,7 @@ export function TableFormView(props: TableFormViewProps): JSX.Element {
               else={
                 <View class="py-8 items-center gap-3" testID="tables-form-success">
                   <ToneIcon name="check" size={24} class="tint-added" />
-                  <Text class="text-sm font-medium text-foreground">{cfgSuccessMsg()}</Text>
+                  <Text class="text-base font-medium text-foreground">{cfgSuccessMsg()}</Text>
                   <ToneButton
                     label={zh() ? "再提交一条" : "Submit another"}
                     variant="secondary"
@@ -283,12 +283,12 @@ export function TableFormView(props: TableFormViewProps): JSX.Element {
                         <View class="flex-row items-center gap-1.5">
                           <ToneIcon
                             name={resolveExtendedFieldIcon(kind())}
-                            size={12}
+                            size={13}
                             class="tint-ink-tertiary"
                           />
-                          <Text class="text-xs font-medium text-foreground">{field().name}</Text>
+                          <Text class="text-base font-medium text-foreground">{field().name}</Text>
                           <If when={isFieldRequired(field())}>
-                            <Text class="text-xs font-bold text-destructive">*</Text>
+                            <Text class="text-sm font-bold text-destructive">*</Text>
                           </If>
                         </View>
                         <If
@@ -329,7 +329,7 @@ export function TableFormView(props: TableFormViewProps): JSX.Element {
                 </Each>
 
                 <If when={Boolean(validationError())}>
-                  <Text class="text-xs font-medium text-destructive" testID="tables-form-error">
+                  <Text class="text-sm font-medium text-destructive" testID="tables-form-error">
                     {validationError() ?? ""}
                   </Text>
                 </If>
@@ -355,7 +355,7 @@ export function TableFormView(props: TableFormViewProps): JSX.Element {
             contentClass="p-4 gap-3"
             testID="tables-form-builder-panel"
           >
-            <Text class="text-xs font-semibold text-foreground">
+            <Text class="text-lg font-semibold text-foreground">
               {zh() ? "表单设置" : "Form Settings"}
             </Text>
             <ToneInput
@@ -391,7 +391,7 @@ export function TableFormView(props: TableFormViewProps): JSX.Element {
             />
 
             <View class="gap-1.5 pt-2 border-t border-border">
-              <Text class="text-xs font-medium text-ink-secondary">
+              <Text class="text-sm font-medium text-ink-secondary">
                 {zh() ? "显示字段与必填控制" : "Visible & Required Fields"}
               </Text>
               <Each of={editableFields()} key={(f) => `fcfg-${f.key}`}>
@@ -417,7 +417,7 @@ export function TableFormView(props: TableFormViewProps): JSX.Element {
                           class={shown() ? "tint-foreground shrink-0" : "tint-ink-tertiary shrink-0"}
                         />
                         <Text
-                          class={`text-xs truncate ${shown() ? "text-foreground" : "text-ink-tertiary"}`}
+                          class={`text-base truncate ${shown() ? "text-foreground" : "text-ink-tertiary"}`}
                         >
                           {fld().name}
                         </Text>

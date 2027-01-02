@@ -94,7 +94,7 @@ export function SkillInspectorSection(props: SkillInspectorSectionProps): JSX.El
       {/* Section A: Triggers & Security Scan Metadata */}
       <View testID="skill-inspector-meta" class="gap-2.5">
         <View class="flex-row items-center justify-between gap-3">
-          <Text class="text-base font-semibold text-foreground">
+          <Text class="text-lg font-semibold text-foreground">
             {t("settings.plugins.skill.triggersSection")}
           </Text>
           <View class="flex-row items-center gap-1.5 shrink-0">
@@ -150,7 +150,7 @@ export function SkillInspectorSection(props: SkillInspectorSectionProps): JSX.El
           <If
             when={(props.skill.triggers ?? []).length > 0}
             else={
-              <Text class="text-xs text-ink-tertiary">
+              <Text class="text-sm text-ink-tertiary">
                 {t("settings.plugins.skill.noTriggers")}
               </Text>
             }
@@ -179,7 +179,7 @@ export function SkillInspectorSection(props: SkillInspectorSectionProps): JSX.El
                       label={String(rescanReport()?.findings.length ?? 0)}
                       tone="danger"
                     />
-                    <Text class="flex-1 text-xs font-medium text-foreground">
+                    <Text class="flex-1 text-base font-medium text-foreground">
                       {t("settings.plugins.skill.scanFailed", {
                         count: rescanReport()?.findings.length ?? 0,
                       })}
@@ -201,7 +201,7 @@ export function SkillInspectorSection(props: SkillInspectorSectionProps): JSX.El
                               label={finding().severity.toUpperCase()}
                               tone={severityTone(finding().severity)}
                             />
-                            <Text class="text-xs font-mono font-medium text-foreground">
+                            <Text class="text-sm font-mono font-medium text-foreground">
                               {finding().rule_id}
                             </Text>
                             <Text class="text-xs text-ink-tertiary tabular-nums">
@@ -210,11 +210,11 @@ export function SkillInspectorSection(props: SkillInspectorSectionProps): JSX.El
                               })}
                             </Text>
                           </View>
-                          <Text class="text-xs text-foreground">
+                          <Text class="text-base text-foreground">
                             {finding().description}
                           </Text>
                           <If when={Boolean(finding().remediation)}>
-                            <Text class="text-xs text-ink-secondary">
+                            <Text class="text-sm text-ink-secondary">
                               {finding().remediation}
                             </Text>
                           </If>
@@ -230,7 +230,7 @@ export function SkillInspectorSection(props: SkillInspectorSectionProps): JSX.El
                   label={t("settings.plugins.skill.scanBtn")}
                   tone="success"
                 />
-                <Text class="flex-1 text-xs text-foreground">
+                <Text class="flex-1 text-base text-foreground">
                   {t("settings.plugins.skill.scanPassed")}
                 </Text>
               </View>
@@ -241,14 +241,14 @@ export function SkillInspectorSection(props: SkillInspectorSectionProps): JSX.El
 
       {/* Section B: SKILL.md Full Instructions Reader */}
       <View testID="skill-inspector-content" class="gap-2.5">
-        <Text class="text-base font-semibold text-foreground">
+        <Text class="text-lg font-semibold text-foreground">
           {t("settings.plugins.skill.contentSection")}
         </Text>
         <View
           style={G2}
           class="rounded-[14px] bg-surface border border-border p-4"
         >
-          <Text class="text-xs font-mono text-foreground leading-relaxed">
+          <Text class="text-sm font-mono text-foreground leading-relaxed">
             {props.skill.content_md}
           </Text>
         </View>

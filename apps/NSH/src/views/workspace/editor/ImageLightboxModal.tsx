@@ -114,7 +114,7 @@ export function ImageLightboxModal(props: ImageLightboxModalProps): JSX.Element 
         <View class="h-[48px] px-4 border-b border-border flex-row items-center justify-between gap-3">
           <View class="flex-row items-center gap-2 min-w-0 flex-1">
             <ToneIcon name="image" size={15} class="tint-ink-secondary" />
-            <Text class="text-base font-semibold text-foreground truncate">
+            <Text class="text-lg font-semibold text-foreground truncate">
               {caption().trim() || editorCopy().imageLightboxTitle}
             </Text>
           </View>
@@ -188,7 +188,7 @@ export function ImageLightboxModal(props: ImageLightboxModalProps): JSX.Element 
             </If>
           </View>
           <If when={Boolean(caption().trim())}>
-            <Text class="text-xs text-ink-tertiary mt-2" testID="image-lightbox-caption-preview">
+            <Text class="text-sm text-ink-tertiary mt-2" testID="image-lightbox-caption-preview">
               {caption().trim()}
             </Text>
           </If>
@@ -200,7 +200,7 @@ export function ImageLightboxModal(props: ImageLightboxModalProps): JSX.Element 
             <View class="flex-row flex-wrap items-center justify-between gap-3">
               {/* Alignment selector */}
               <View class="flex-row items-center gap-2">
-                <Text class="text-xs font-medium text-ink-tertiary">
+                <Text class="text-sm font-medium text-ink-tertiary">
                   {editorCopy().imageAlignLabel}
                 </Text>
                 <View class="flex-row items-center bg-tint-group p-0.5 rounded-[8px] gap-0.5">
@@ -213,7 +213,7 @@ export function ImageLightboxModal(props: ImageLightboxModalProps): JSX.Element 
                           accessibilityLabel={alignLabel(opt())}
                           selected={active()}
                           style={MOTION.press}
-                          class={`h-7 px-2.5 rounded-[6px] items-center justify-center ${
+                          class={`min-h-7 px-2.5 py-0.5 rounded-[6px] items-center justify-center ${
                             active()
                               ? "bg-background border border-border"
                               : "bg-transparent hover:bg-tint-field"
@@ -221,7 +221,7 @@ export function ImageLightboxModal(props: ImageLightboxModalProps): JSX.Element 
                           onPress={() => align.set(opt())}
                         >
                           <Text
-                            class={`text-xs ${
+                            class={`text-base ${
                               active() ? "font-medium text-foreground" : "text-ink-secondary"
                             }`}
                           >
@@ -236,7 +236,7 @@ export function ImageLightboxModal(props: ImageLightboxModalProps): JSX.Element 
 
               {/* Width presets */}
               <View class="flex-row items-center gap-2">
-                <Text class="text-xs font-medium text-ink-tertiary">
+                <Text class="text-sm font-medium text-ink-tertiary">
                   {editorCopy().imageWidthLabel}
                 </Text>
                 <View class="flex-row items-center bg-tint-group p-0.5 rounded-[8px] gap-0.5">
@@ -249,7 +249,7 @@ export function ImageLightboxModal(props: ImageLightboxModalProps): JSX.Element 
                           accessibilityLabel={`${preset()}%`}
                           selected={active()}
                           style={MOTION.press}
-                          class={`h-7 px-2.5 rounded-[6px] items-center justify-center ${
+                          class={`min-h-7 px-2.5 py-0.5 rounded-[6px] items-center justify-center ${
                             active()
                               ? "bg-background border border-border"
                               : "bg-transparent hover:bg-tint-field"
@@ -257,7 +257,7 @@ export function ImageLightboxModal(props: ImageLightboxModalProps): JSX.Element 
                           onPress={() => widthPercent.set(preset())}
                         >
                           <Text
-                            class={`text-xs tabular-nums ${
+                            class={`text-base tabular-nums ${
                               active() ? "font-medium text-foreground" : "text-ink-secondary"
                             }`}
                           >
@@ -273,7 +273,7 @@ export function ImageLightboxModal(props: ImageLightboxModalProps): JSX.Element 
 
             {/* Caption input + actions */}
             <View class="flex-row items-center gap-2">
-              <Text class="text-xs font-medium text-ink-tertiary shrink-0">
+              <Text class="text-sm font-medium text-ink-tertiary shrink-0">
                 {editorCopy().imageCaptionLabel}
               </Text>
               <Input
@@ -281,7 +281,7 @@ export function ImageLightboxModal(props: ImageLightboxModalProps): JSX.Element 
                 placeholder={editorCopy().imageCaptionPlaceholder}
                 accessibilityLabel={editorCopy().imageCaptionLabel}
                 testID="image-lightbox-caption-input"
-                class="flex-1 h-8 px-2.5 rounded-[8px] bg-tint-field border border-input text-sm text-foreground placeholder:text-ink-tertiary"
+                class="flex-1 min-h-8 px-2.5 py-1 rounded-[8px] bg-tint-field border border-input text-base text-foreground placeholder:text-ink-tertiary"
                 onCompositionChange={({ composing }) => {
                   captionComposing = composing;
                 }}

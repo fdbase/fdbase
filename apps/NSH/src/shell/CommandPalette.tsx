@@ -478,7 +478,7 @@ function CommandPaletteInner(): JSX.Element {
           searchBarClass="px-4 py-3 border-b border-border"
           searchClass="text-base text-foreground placeholder:text-ink-tertiary"
           listClass="max-h-[380px] p-2"
-          groupClass="px-2.5 py-1 text-xs font-medium text-ink-tertiary"
+          groupClass="px-2.5 py-1 text-sm font-medium text-ink-tertiary"
           itemClass="rounded-[8px] px-3 py-2 text-base text-foreground transition-colors duration-100 focus:bg-tint-field hover:bg-tint-field"
           renderItem={renderCommandRow}
           empty={
@@ -488,7 +488,7 @@ function CommandPaletteInner(): JSX.Element {
           }
           footer={
             <View class="px-4 py-2 border-t border-border flex-row items-center justify-between gap-2">
-              <Text class="text-xs text-ink-tertiary">
+              <Text class="text-sm text-ink-tertiary">
                 {shellText("> 命令  ·  # 空间  ·  @ 实例", "> Commands  ·  # Spaces  ·  @ Servers")}
               </Text>
               <Button

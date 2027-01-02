@@ -169,7 +169,7 @@ export function WorkflowRunSidePane(props: WorkflowRunSidePaneProps): JSX.Elemen
                 <View class="flex-row items-center gap-3 flex-wrap">
                   <View class="flex-row items-center gap-1">
                     <ToneIcon name={triggerKindIcon(run().trigger_kind)} size={12} class="tint-ink-tertiary shrink-0" />
-                    <Text class="text-xs text-ink-secondary">{triggerKindLabel(run().trigger_kind)}</Text>
+                    <Text class="text-sm text-ink-secondary">{triggerKindLabel(run().trigger_kind)}</Text>
                   </View>
                   <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
                     {formatShortTimestamp(run().started_at)}
@@ -242,7 +242,7 @@ export function WorkflowRunSidePane(props: WorkflowRunSidePaneProps): JSX.Elemen
                                       fontSize: typographyPrefs().codeFontSize,
                                       fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily),
                                     }}
-                                    class="text-xs font-mono text-foreground"
+                                    class="text-sm font-mono text-foreground"
                                   >
                                     {formatJsonPretty(step().output_json ?? step().input_json, 1200)}
                                   </Text>
@@ -276,7 +276,7 @@ export function WorkflowRunSidePane(props: WorkflowRunSidePaneProps): JSX.Elemen
                         fontSize: typographyPrefs().codeFontSize,
                         fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily),
                       }}
-                      class="text-xs font-mono text-foreground"
+                      class="text-sm font-mono text-foreground"
                     >
                       {formatJsonPretty(run().output_json, 2400)}
                     </Text>

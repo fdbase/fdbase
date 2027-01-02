@@ -38,8 +38,8 @@ export function WorkflowDagTimeline(props: WorkflowDagTimelineProps): JSX.Elemen
             <View testID={`workflow-dag-layer-${layer().depth}`} class="gap-2.5">
               {/* Layer Stage Header */}
               <View class="flex-row items-center gap-2">
-                <View class="h-5 px-2 rounded-full bg-tint-field items-center justify-center">
-                  <Text class="text-xs font-medium text-ink-secondary tabular-nums">
+                <View class="min-h-7 py-0.5 px-2.5 rounded-full bg-tint-field items-center justify-center">
+                  <Text class="text-sm font-medium text-ink-secondary tabular-nums">
                     {t("workflows.dagLayerLabel", { index: layer().depth + 1 })}
                   </Text>
                 </View>
@@ -111,7 +111,7 @@ export function WorkflowDagTimeline(props: WorkflowDagTimelineProps): JSX.Elemen
                           <View class="flex-row items-center gap-2 flex-wrap">
                             <If when={hasDeps()}>
                               <View class="flex-row items-center gap-1 flex-wrap">
-                                <Text class="text-xs text-ink-tertiary">
+                                <Text class="text-sm text-ink-tertiary">
                                   {t("workflows.dependsOnLabel")}
                                 </Text>
                                 <Each of={step().depends_on} key={(dep) => dep}>
@@ -126,12 +126,12 @@ export function WorkflowDagTimeline(props: WorkflowDagTimelineProps): JSX.Elemen
                               </View>
                             </If>
                             <If when={Boolean(step().timeout_secs)}>
-                              <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
+                              <Text class="text-sm font-mono text-ink-tertiary tabular-nums">
                                 {`${t("workflows.timeoutLabel")} ${String(step().timeout_secs)}s`}
                               </Text>
                             </If>
                             <If when={Boolean(step().max_retries)}>
-                              <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
+                              <Text class="text-sm font-mono text-ink-tertiary tabular-nums">
                                 {`${t("workflows.retriesLabel")} ${String(step().max_retries)}`}
                               </Text>
                             </If>
@@ -149,7 +149,7 @@ export function WorkflowDagTimeline(props: WorkflowDagTimelineProps): JSX.Elemen
                               size={12}
                               class="tint-ink-secondary shrink-0"
                             />
-                            <Text class="text-xs font-mono text-ink-secondary flex-1">
+                            <Text class="text-sm font-mono text-ink-secondary flex-1">
                               {`when: ${whenExpr()}`}
                             </Text>
                           </View>
@@ -157,10 +157,10 @@ export function WorkflowDagTimeline(props: WorkflowDagTimelineProps): JSX.Elemen
 
                         {/* Formatted Config Preview Well */}
                         <View class="rounded-[10px] bg-code-bg px-3 py-2 gap-1">
-                          <Text class="text-xs text-ink-tertiary">
+                          <Text class="text-sm font-medium text-ink-tertiary">
                             {t("workflows.configPreviewLabel")}
                           </Text>
-                          <Text class="text-xs font-mono text-ink-secondary">
+                          <Text class="text-sm font-mono text-ink-secondary">
                             {configPreview()}
                           </Text>
                         </View>

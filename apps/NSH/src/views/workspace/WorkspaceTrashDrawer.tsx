@@ -159,7 +159,7 @@ export function WorkspaceTrashDrawer(props: WorkspaceTrashDrawerProps): JSX.Elem
             testID="workspace-trash-error"
           >
             <ToneIcon name="alert-circle" size={14} class="tint-destructive shrink-0" />
-            <Text class="text-xs text-destructive flex-1">{props.error}</Text>
+            <Text class="text-sm text-destructive flex-1">{props.error}</Text>
           </View>
         </If>
 
@@ -251,7 +251,7 @@ export function WorkspaceTrashDrawer(props: WorkspaceTrashDrawerProps): JSX.Elem
                             onPress={() => void props.onRestore(item())}
                           >
                             <ToneIcon name="rotate-ccw" size={13} class="tint-ink-secondary" />
-                            <Text class="text-sm font-medium text-foreground">
+                            <Text class="text-base font-medium text-foreground">
                               {isEn() ? "Restore" : "还原"}
                             </Text>
                           </Button>
@@ -278,7 +278,7 @@ export function WorkspaceTrashDrawer(props: WorkspaceTrashDrawerProps): JSX.Elem
                         testID={`workspace-trash-confirm-bar-${item().id}`}
                         class="flex-row items-center justify-between gap-2 pt-1.5 border-t border-border"
                       >
-                        <Text class="text-xs text-destructive flex-1">
+                        <Text class="text-sm text-destructive flex-1">
                           {isEn()
                             ? "Permanently delete? This cannot be undone."
                             : "永久删除后无法恢复，确认继续？"}

@@ -276,7 +276,7 @@ export function AudioSettingsPane(): JSX.Element {
         >
           <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
             <SettingsRowIconBadge name="shield" />
-            <Text class="text-sm font-medium text-foreground">
+            <Text class="text-base font-medium text-foreground">
               {t("settings.audio.consentBanner")}
             </Text>
           </View>
@@ -296,14 +296,14 @@ export function AudioSettingsPane(): JSX.Element {
           <View class="flex-row items-center justify-between">
             <View class="flex-row items-center gap-2.5">
               <SettingsRowIconBadge name="mic" />
-              <Text class="text-sm font-medium text-foreground">{t("settings.audio.inputDevice")}</Text>
+              <Text class="text-base font-medium text-foreground">{t("settings.audio.inputDevice")}</Text>
             </View>
             <ToneButton variant="ghost" size="sm" label={t("common.refresh")} onPress={() => void loadAll()} />
           </View>
           <View class="flex-row flex-wrap gap-1.5">
             <If
               when={devices().length > 0}
-              else={<Text class="text-xs text-ink-tertiary">{t("settings.audio.systemDefaultDevice")}</Text>}
+              else={<Text class="text-sm text-ink-tertiary">{t("settings.audio.systemDefaultDevice")}</Text>}
             >
               <Each of={devices()} key={(d) => d.id}>
                 {(dev) => (
@@ -327,7 +327,7 @@ export function AudioSettingsPane(): JSX.Element {
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-3">
           <View class="flex-row items-center gap-2.5">
             <SettingsRowIconBadge name="sliders-horizontal" />
-            <Text class="text-sm font-medium text-foreground">{t("settings.audio.captureMode")}</Text>
+            <Text class="text-base font-medium text-foreground">{t("settings.audio.captureMode")}</Text>
           </View>
           <ToneSegmented
             items={captureModeOptions()}
@@ -344,7 +344,7 @@ export function AudioSettingsPane(): JSX.Element {
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-3">
           <View class="flex-row items-center gap-2.5">
             <SettingsRowIconBadge name="bell" />
-            <Text class="text-sm font-medium text-foreground">{t("settings.audio.disclosureMethod")}</Text>
+            <Text class="text-base font-medium text-foreground">{t("settings.audio.disclosureMethod")}</Text>
           </View>
           <ToneSegmented
             items={consentModeOptions()}
@@ -398,7 +398,7 @@ export function AudioSettingsPane(): JSX.Element {
       {/* Offline Spool Queue (only show items when present) */}
       <If when={spoolItems().length > 0}>
         <View class="gap-2">
-          <Text class="text-xs text-ink-tertiary px-1">{t("settings.audio.spoolQueue")}</Text>
+          <Text class="text-sm font-medium text-ink-secondary px-1">{t("settings.audio.spoolQueue")}</Text>
           <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
             <Each of={spoolItems()} key={(item) => item.id}>
               {(item, idx) => (
@@ -406,7 +406,7 @@ export function AudioSettingsPane(): JSX.Element {
                   class={`min-h-[48px] px-4 py-2.5 flex-row items-center justify-between gap-2 ${idx() < spoolItems().length - 1 ? "border-b border-border" : ""}`}
                 >
                   <View class="flex-1 min-w-0 gap-0.5">
-                    <Text class="text-xs font-mono text-foreground truncate">
+                    <Text class="text-base font-mono text-foreground truncate">
                       {item().title || item().id}
                     </Text>
                     <Text class="text-xs text-ink-tertiary tabular-nums">
@@ -440,7 +440,7 @@ export function AudioSettingsPane(): JSX.Element {
       {/* Watch Folders Group */}
       <View class="gap-2">
         <View class="flex-row items-center justify-between px-1">
-          <Text class="text-xs text-ink-tertiary">{t("settings.audio.watchFolders")}</Text>
+          <Text class="text-sm font-medium text-ink-secondary">{t("settings.audio.watchFolders")}</Text>
           <ToneButton
             variant="secondary"
             size="sm"
@@ -454,7 +454,7 @@ export function AudioSettingsPane(): JSX.Element {
         <View style={G2} class="rounded-[16px] bg-surface p-4 gap-3">
           <View class="flex-row items-center gap-2.5">
             <SettingsRowIconBadge name="folder-input" />
-            <Text class="text-sm font-medium text-foreground">{t("settings.audio.watchModeLabel")}</Text>
+            <Text class="text-base font-medium text-foreground">{t("settings.audio.watchModeLabel")}</Text>
           </View>
           <SettingsOptionCards
             items={watchModeOptions()}
@@ -496,7 +496,7 @@ export function AudioSettingsPane(): JSX.Element {
                   return (
                     <View class="py-1.5 flex-row items-center justify-between gap-2">
                       <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
-                        <Text class="text-xs font-mono text-foreground truncate">{dir()}</Text>
+                        <Text class="text-base font-mono text-foreground truncate">{dir()}</Text>
                         <ToneBadge
                           label={
                             syncMode() === "audio_import"

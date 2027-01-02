@@ -110,7 +110,7 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
                 onPress={() => props.onToggle?.(props.item, true)}
                 class="min-h-7 px-3 py-0.5 rounded-full bg-tint-field hover:bg-tint-strong items-center justify-center"
               >
-                <Text class="text-xs font-medium text-foreground">
+                <Text class="text-sm font-medium text-foreground">
                   {t("settings.plugins.action.get")}
                 </Text>
               </Button>
@@ -131,7 +131,7 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
                 onPress={() => props.onOpenRoute?.(props.item)}
                 class="min-h-7 px-3 py-0.5 rounded-full bg-tint-field hover:bg-tint-strong items-center justify-center"
               >
-                <Text class="text-xs font-medium text-foreground">{t("common.open")}</Text>
+                <Text class="text-sm font-medium text-foreground">{t("common.open")}</Text>
               </Button>
             </If>
           </If>
@@ -147,7 +147,7 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
               onPress={() => props.onOpenRoute?.(props.item)}
               class="min-h-7 px-2.5 py-0.5 rounded-full bg-tint-field hover:bg-tint-strong items-center justify-center"
             >
-              <Text class="text-xs font-medium text-foreground">{t("common.open")}</Text>
+              <Text class="text-sm font-medium text-foreground">{t("common.open")}</Text>
             </Button>
           </If>
           <ToneSwitch
@@ -169,7 +169,7 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
             onPress={() => props.onOpenRoute?.(props.item)}
             class="min-h-7 px-3 py-0.5 rounded-full bg-tint-field hover:bg-tint-strong items-center justify-center"
           >
-            <Text class="text-xs font-medium text-foreground">{t("common.open")}</Text>
+            <Text class="text-sm font-medium text-foreground">{t("common.open")}</Text>
           </Button>
         </If>
 
@@ -186,7 +186,7 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
                 onPress={() => props.onDeployTemplate?.(props.item)}
                 class="min-h-7 px-3 py-0.5 rounded-full bg-tint-field hover:bg-tint-strong items-center justify-center"
               >
-                <Text class="text-xs font-medium text-foreground">
+                <Text class="text-sm font-medium text-foreground">
                   {props.busy
                     ? t("settings.plugins.action.deploying")
                     : t("settings.plugins.action.deploy")}
@@ -209,7 +209,7 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
                 onPress={() => props.onOpenRoute?.(props.item)}
                 class="min-h-7 px-3 py-0.5 rounded-full bg-tint-field hover:bg-tint-strong items-center justify-center"
               >
-                <Text class="text-xs font-medium text-foreground">{t("common.open")}</Text>
+                <Text class="text-sm font-medium text-foreground">{t("common.open")}</Text>
               </Button>
             </If>
           </If>
@@ -227,7 +227,7 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
                 onPress={() => props.onApplyTheme?.(props.item)}
                 class="min-h-7 px-3 py-0.5 rounded-full bg-tint-field hover:bg-tint-strong items-center justify-center"
               >
-                <Text class="text-xs font-medium text-foreground">
+                <Text class="text-sm font-medium text-foreground">
                   {t("settings.plugins.action.applyTheme")}
                 </Text>
               </Button>
@@ -254,7 +254,7 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
                 onPress={() => props.onSelect(props.item)}
                 class="min-h-7 px-3 py-0.5 rounded-full bg-tint-field hover:bg-tint-strong items-center justify-center"
               >
-                <Text class="text-xs font-medium text-foreground">
+                <Text class="text-sm font-medium text-foreground">
                   {t("settings.plugins.action.get")}
                 </Text>
               </Button>

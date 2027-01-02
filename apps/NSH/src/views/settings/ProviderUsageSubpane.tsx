@@ -137,32 +137,32 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
 
       <If when={Boolean(errorMsg())}>
         <SettingsGroupCard class="px-4 py-2.5">
-          <Text class="text-xs text-destructive">{errorMsg()}</Text>
+          <Text class="text-sm text-destructive">{errorMsg()}</Text>
         </SettingsGroupCard>
       </If>
 
       {/* KPI Strip */}
       <SettingsGroupCard class="flex-row">
         <View class="flex-1 px-4 py-3 border-r border-border gap-0.5">
-          <Text class="text-xs text-ink-tertiary">{t("settings.usage.totalRequests")}</Text>
+          <Text class="text-sm text-ink-tertiary">{t("settings.usage.totalRequests")}</Text>
           <Text class="text-lg font-semibold text-foreground tabular-nums" testID="usage-total-requests">
             {String(summary()?.total_requests ?? 0)}
           </Text>
         </View>
         <View class="flex-1 px-4 py-3 border-r border-border gap-0.5">
-          <Text class="text-xs text-ink-tertiary">{t("settings.usage.promptTokens")}</Text>
+          <Text class="text-sm text-ink-tertiary">{t("settings.usage.promptTokens")}</Text>
           <Text class="text-lg font-semibold text-foreground tabular-nums">
             {formatCompactTokens(summary()?.prompt_tokens ?? 0)}
           </Text>
         </View>
         <View class="flex-1 px-4 py-3 border-r border-border gap-0.5">
-          <Text class="text-xs text-ink-tertiary">{t("settings.usage.completionTokens")}</Text>
+          <Text class="text-sm text-ink-tertiary">{t("settings.usage.completionTokens")}</Text>
           <Text class="text-lg font-semibold text-foreground tabular-nums">
             {formatCompactTokens(summary()?.completion_tokens ?? 0)}
           </Text>
         </View>
         <View class="flex-1 px-4 py-3 gap-0.5">
-          <Text class="text-xs text-ink-tertiary">{t("settings.usage.totalTokens")}</Text>
+          <Text class="text-sm text-ink-tertiary">{t("settings.usage.totalTokens")}</Text>
           <Text class="text-lg font-semibold text-foreground tabular-nums" testID="usage-total-tokens">
             {formatCompactTokens(totalTokens())}
           </Text>
@@ -173,14 +173,14 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
         when={hasUsage()}
         else={
           <SettingsGroupCard class="px-4 py-6 items-center">
-            <Text class="text-sm text-ink-tertiary">{t("settings.usage.empty")}</Text>
+            <Text class="text-base text-ink-tertiary">{t("settings.usage.empty")}</Text>
           </SettingsGroupCard>
         }
       >
         {/* By Provider */}
         <If when={(summary()?.by_provider?.length ?? 0) > 0}>
           <View class="gap-1.5">
-            <Text class="text-xs font-medium text-ink-tertiary px-1">
+            <Text class="text-sm font-medium text-ink-tertiary px-1">
               {t("settings.usage.byProvider")}
             </Text>
             <View style={G2} class="rounded-[12px] bg-surface overflow-hidden">
@@ -193,10 +193,10 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
                       class={`px-4 py-2.5 gap-1.5 ${idx() < (summary()?.by_provider?.length ?? 0) - 1 ? "border-b border-border" : ""}`}
                     >
                       <View class="flex-row items-center justify-between gap-2">
-                        <Text class="text-sm font-medium text-foreground truncate">
+                        <Text class="text-base font-medium text-foreground truncate">
                           {row().provider_name}
                         </Text>
-                        <Text class="text-xs text-ink-secondary tabular-nums shrink-0">
+                        <Text class="text-sm text-ink-secondary tabular-nums shrink-0">
                           {`${row().requests} req · ${formatCompactTokens(rowTokens())} tok`}
                         </Text>
                       </View>
@@ -217,7 +217,7 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
         {/* By Model */}
         <If when={(summary()?.by_model?.length ?? 0) > 0}>
           <View class="gap-1.5">
-            <Text class="text-xs font-medium text-ink-tertiary px-1">
+            <Text class="text-sm font-medium text-ink-tertiary px-1">
               {t("settings.usage.byModel")}
             </Text>
             <View style={G2} class="rounded-[12px] bg-surface overflow-hidden">
@@ -226,10 +226,10 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
                   <View
                     class={`min-h-[42px] px-4 py-2 flex-row items-center justify-between gap-3 ${idx() < (summary()?.by_model?.length ?? 0) - 1 ? "border-b border-border" : ""}`}
                   >
-                    <Text class="text-sm font-mono text-foreground truncate flex-1">
+                    <Text class="text-base font-mono text-foreground truncate flex-1">
                       {row().model}
                     </Text>
-                    <Text class="text-xs text-ink-secondary tabular-nums shrink-0">
+                    <Text class="text-sm text-ink-secondary tabular-nums shrink-0">
                       {`${row().requests} req · ${formatCompactTokens(row().prompt_tokens)} / ${formatCompactTokens(row().completion_tokens)}`}
                     </Text>
                   </View>
@@ -242,7 +242,7 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
         {/* By Day Trend */}
         <If when={(summary()?.by_day?.length ?? 0) > 0}>
           <View class="gap-1.5">
-            <Text class="text-xs font-medium text-ink-tertiary px-1">
+            <Text class="text-sm font-medium text-ink-tertiary px-1">
               {t("settings.usage.byDay")}
             </Text>
             <View style={G2} class="rounded-[12px] bg-surface overflow-hidden">
@@ -255,7 +255,7 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
                     <View
                       class={`px-4 py-2 flex-row items-center gap-3 ${idx() < listLen() - 1 ? "border-b border-border" : ""}`}
                     >
-                      <Text class="text-xs font-mono text-ink-secondary tabular-nums w-[86px] shrink-0">
+                      <Text class="text-sm font-mono text-ink-secondary tabular-nums w-[96px] shrink-0">
                         {row().day}
                       </Text>
                       <View class="flex-1 h-1.5 rounded-full bg-tint-field overflow-hidden">
@@ -264,7 +264,7 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
                           class="h-full rounded-full bg-primary"
                         />
                       </View>
-                      <Text class="text-xs text-ink-secondary tabular-nums w-[112px] text-right shrink-0">
+                      <Text class="text-sm text-ink-secondary tabular-nums w-[124px] text-right shrink-0">
                         {`${row().requests} · ${formatCompactTokens(sum())}`}
                       </Text>
                     </View>
@@ -279,7 +279,7 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
       {/* Passive Local Edge Quota Bars — hidden when empty (ZC-22) */}
       <If when={localLimits().length > 0}>
         <View testID="usage-local-limits" class="gap-1.5">
-          <Text class="text-xs font-medium text-ink-tertiary px-1">
+          <Text class="text-sm font-medium text-ink-tertiary px-1">
             {t("settings.usage.localLimits")}
           </Text>
           <View style={G2} class="rounded-[12px] bg-surface overflow-hidden">
@@ -302,11 +302,11 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
                   >
                     <View class="flex-row items-center justify-between gap-2">
                       <View class="flex-row items-center gap-2 min-w-0">
-                        <Text class="text-sm font-medium text-foreground truncate">
+                        <Text class="text-base font-medium text-foreground truncate">
                           {limit().provider}
                         </Text>
                         <If when={Boolean(limit().windowLabel)}>
-                          <Text class="text-xs text-ink-tertiary">
+                          <Text class="text-sm text-ink-tertiary">
                             {t("settings.usage.windowLabel", { window: limit().windowLabel ?? "" })}
                           </Text>
                         </If>
@@ -314,7 +314,7 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
                           <ToneBadge label={t("settings.usage.staleBadge")} tone="warning" />
                         </If>
                       </View>
-                      <Text class="text-xs font-mono text-ink-secondary tabular-nums shrink-0">
+                      <Text class="text-sm font-mono text-ink-secondary tabular-nums shrink-0">
                         {limit().limitTokens
                           ? `${formatCompactTokens(limit().usedTokens)} / ${formatCompactTokens(limit().limitTokens!)} (${pct()}%)`
                           : `${pct()}%`}
@@ -407,7 +407,7 @@ export function ModelRolesCard(props: ModelRolesCardProps): JSX.Element {
       class={`gap-2.5 ${settingsHighlightAnchor() === "model-roles" ? "outline-2 outline-ring rounded-[16px] p-1" : ""}`}
     >
       <View class="flex-row items-center justify-between gap-2 px-1">
-        <Text class="text-sm font-semibold text-foreground">
+        <Text class="text-lg font-semibold text-foreground">
           {t("settings.modelRoles.title")}
         </Text>
         <If when={!props.readOnly}>
@@ -427,13 +427,13 @@ export function ModelRolesCard(props: ModelRolesCardProps): JSX.Element {
           testID="model-roles-col-headers"
           class="px-4 py-2 border-b border-border bg-tint-group/40 flex-row items-center gap-2"
         >
-          <Text class="flex-1 min-w-[160px] text-xs font-medium text-ink-tertiary">
+          <Text class="flex-1 min-w-[160px] text-sm font-medium text-ink-tertiary">
             {t("settings.modelRoles.colProvider")}
           </Text>
-          <Text class="flex-1 min-w-[160px] text-xs font-medium text-ink-tertiary">
+          <Text class="flex-1 min-w-[160px] text-sm font-medium text-ink-tertiary">
             {t("settings.modelRoles.colModel")}
           </Text>
-          <Text class="w-[128px] text-xs font-medium text-ink-tertiary">
+          <Text class="w-[128px] text-sm font-medium text-ink-tertiary">
             {t("settings.modelRoles.colEffort")}
           </Text>
         </View>
@@ -444,7 +444,7 @@ export function ModelRolesCard(props: ModelRolesCardProps): JSX.Element {
               <View
                 class={`px-4 py-3 gap-2 ${idx() < MODEL_ROLE_KEYS.length - 1 ? "border-b border-border" : ""}`}
               >
-                <Text class="text-sm font-medium text-foreground">
+                <Text class="text-base font-medium text-foreground">
                   {t(`settings.modelRoles.role.${role()}` as MessageKey)}
                 </Text>
                 <View class="flex-row gap-2 flex-wrap">
@@ -537,7 +537,7 @@ export function FetchedModelsPicker(props: FetchedModelsPickerProps): JSX.Elemen
   return (
     <View style={G2} class="rounded-[12px] bg-background border border-border p-3 gap-2">
       <View class="flex-row items-center justify-between gap-2">
-        <Text class="text-xs font-medium text-foreground">
+        <Text class="text-base font-medium text-foreground">
           {t("settings.providers.selectFetchedModels")}
         </Text>
         <ToneButton variant="ghost" size="sm" label={t("common.close")} onPress={props.onClose} />
@@ -556,9 +556,9 @@ export function FetchedModelsPicker(props: FetchedModelsPickerProps): JSX.Elemen
               <Button
                 testID={`fetched-model-row-${item().id}`}
                 onPress={() => props.onToggle(item().id)}
-                class={`h-7 px-2 rounded-sm flex-row items-center justify-between ${checked() ? "bg-tint-strong" : "hover:bg-tint-field"}`}
+                class={`min-h-8 px-2 rounded-sm flex-row items-center justify-between ${checked() ? "bg-tint-strong" : "hover:bg-tint-field"}`}
               >
-                <Text class="text-xs font-mono text-foreground truncate flex-1">{item().id}</Text>
+                <Text class="text-base font-mono text-foreground truncate flex-1">{item().id}</Text>
                 <If when={checked()}>
                   <ToneIcon name="check" size={13} class="tint-cobalt" />
                 </If>
@@ -611,7 +611,7 @@ export function ProviderAdvancedFields(props: ProviderAdvancedFieldsProps): JSX.
             testID="provider-form-default-switch"
             onChange={props.onIsDefaultChange}
           />
-          <Text class="text-sm text-foreground">{t("settings.providers.setDefault")}</Text>
+          <Text class="text-base text-foreground">{t("settings.providers.setDefault")}</Text>
         </View>
         <ToneInput
           label={t("settings.providers.sortOrderLabel")}
@@ -628,7 +628,7 @@ export function ProviderAdvancedFields(props: ProviderAdvancedFieldsProps): JSX.
         multiline={true}
         readonly={props.readOnly}
         error={props.headersError}
-        inputClass="min-h-[64px] font-mono text-xs"
+        inputClass="min-h-[64px] font-mono text-sm"
         testID="provider-form-extra-headers"
         onChange={props.onExtraHeadersChange}
       />
@@ -639,7 +639,7 @@ export function ProviderAdvancedFields(props: ProviderAdvancedFieldsProps): JSX.
         multiline={true}
         readonly={props.readOnly}
         error={props.bodyError}
-        inputClass="min-h-[64px] font-mono text-xs"
+        inputClass="min-h-[64px] font-mono text-sm"
         testID="provider-form-extra-body"
         onChange={props.onExtraBodyChange}
       />

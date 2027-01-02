@@ -164,7 +164,7 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
   };
 
   const btnClass = (active: boolean) =>
-    `h-7 min-w-[28px] px-2 rounded-[6px] items-center justify-center active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring ${
+    `min-h-7 min-w-[30px] px-2 py-0.5 rounded-[6px] items-center justify-center active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring ${
       active
         ? "bg-tint-strong text-foreground"
         : "bg-transparent hover:bg-tint-field text-ink-secondary"
@@ -188,7 +188,7 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
           onPress={props.onTurnIntoH1}
         >
           <Text
-            class={`text-xs font-semibold ${props.format.headingLevel === 1 ? "text-foreground" : "text-ink-secondary"}`}
+            class={`text-base font-semibold ${props.format.headingLevel === 1 ? "text-foreground" : "text-ink-secondary"}`}
           >
             H1
           </Text>
@@ -203,7 +203,7 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
           onPress={props.onTurnIntoH2}
         >
           <Text
-            class={`text-xs font-semibold ${props.format.headingLevel === 2 ? "text-foreground" : "text-ink-secondary"}`}
+            class={`text-base font-semibold ${props.format.headingLevel === 2 ? "text-foreground" : "text-ink-secondary"}`}
           >
             H2
           </Text>
@@ -218,7 +218,7 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
           onPress={props.onTurnIntoParagraph}
         >
           <Text
-            class={`text-xs font-medium ${props.format.headingLevel === 0 ? "text-foreground" : "text-ink-secondary"}`}
+            class={`text-base font-medium ${props.format.headingLevel === 0 ? "text-foreground" : "text-ink-secondary"}`}
           >
             P
           </Text>
@@ -235,7 +235,7 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
           onPress={props.onToggleBold}
         >
           <Text
-            class={`text-xs font-semibold ${props.format.bold ? "text-foreground" : "text-ink-secondary"}`}
+            class={`text-base font-semibold ${props.format.bold ? "text-foreground" : "text-ink-secondary"}`}
           >
             B
           </Text>
@@ -250,7 +250,7 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
           onPress={props.onToggleItalic}
         >
           <Text
-            class={`text-xs italic font-medium ${props.format.italic ? "text-foreground" : "text-ink-secondary"}`}
+            class={`text-base italic font-medium ${props.format.italic ? "text-foreground" : "text-ink-secondary"}`}
           >
             I
           </Text>
@@ -265,7 +265,7 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
           onPress={props.onToggleStrike}
         >
           <Text
-            class={`text-xs line-through font-medium ${props.format.strike ? "text-foreground" : "text-ink-secondary"}`}
+            class={`text-base line-through font-medium ${props.format.strike ? "text-foreground" : "text-ink-secondary"}`}
           >
             S
           </Text>
@@ -319,7 +319,7 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
               class={aiOpen() ? "tint-foreground" : "tint-ink-secondary"}
             />
             <Text
-              class={`text-xs font-medium ${aiOpen() ? "text-foreground" : "text-ink-secondary"}`}
+              class={`text-base font-medium ${aiOpen() ? "text-foreground" : "text-ink-secondary"}`}
             >
               {editorCopy().bubbleAskAi}
             </Text>
@@ -338,7 +338,7 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
             accessibilityLabel={editorCopy().bubbleLink}
             autoFocus={true}
             testID="bubble-link-input"
-            class="h-7 w-[210px] px-2 rounded-[6px] bg-tint-field border border-input text-xs text-foreground placeholder:text-ink-tertiary"
+            class="min-h-8 w-[220px] px-2.5 py-1 rounded-[6px] bg-tint-field border border-input text-base text-foreground placeholder:text-ink-tertiary"
             onCompositionChange={({ composing }) => {
               linkComposing = composing;
             }}
@@ -352,16 +352,16 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
             testID="bubble-link-apply"
             accessibilityLabel={editorCopy().bubbleLinkApply}
             style={MOTION.press}
-            class="h-7 px-2.5 rounded-[6px] bg-primary items-center justify-center active:scale-[0.97]"
+            class="min-h-8 px-3 py-1 rounded-[6px] bg-primary items-center justify-center active:scale-[0.97]"
             onPress={applyLink}
           >
-            <Text class="text-xs font-medium text-primary-foreground">
+            <Text class="text-base font-medium text-primary-foreground">
               {editorCopy().bubbleLinkApply}
             </Text>
           </Button>
         </View>
         <If when={Boolean(linkError())}>
-          <Text class="text-xs text-destructive px-1" testID="bubble-link-error">
+          <Text class="text-sm text-destructive px-1" testID="bubble-link-error">
             {linkError() ?? ""}
           </Text>
         </If>
@@ -383,14 +383,14 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
                     selected={isActive()}
                     disabled={aiStreaming()}
                     style={MOTION.press}
-                    class={`h-7 px-2.5 rounded-[6px] items-center justify-center active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring ${
+                    class={`min-h-8 px-2.5 py-1 rounded-[6px] items-center justify-center active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring ${
                       isActive()
                         ? "bg-tint-strong border border-outline"
                         : "bg-tint-field hover:bg-tint-strong"
                     }`}
                     onPress={() => void runAiAction(item().id)}
                   >
-                    <Text class="text-xs font-medium text-foreground">
+                    <Text class="text-base font-medium text-foreground">
                       {editorCopy()[item().labelKey]}
                     </Text>
                   </Button>
@@ -407,14 +407,14 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
               <If when={aiStreaming()}>
                 <View class="flex-row items-center gap-1.5">
                   <ToneIcon name="sparkles" size={12} class="tint-ink-secondary" />
-                  <Text class="text-xs text-ink-secondary" testID="bubble-ai-streaming">
+                  <Text class="text-sm text-ink-secondary" testID="bubble-ai-streaming">
                     {editorCopy().aiGenerating}
                   </Text>
                 </View>
               </If>
 
               <If when={Boolean(aiError())}>
-                <Text class="text-xs text-destructive" testID="bubble-ai-error">
+                <Text class="text-sm text-destructive" testID="bubble-ai-error">
                   {aiError() ?? ""}
                 </Text>
               </If>
@@ -437,7 +437,7 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
                             }`}
                           >
                             <Text
-                              class={`text-xs ${
+                              class={`text-sm ${
                                 isRemoved()
                                   ? "text-destructive line-through"
                                   : isAdded()
@@ -460,10 +460,10 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
                   testID="bubble-ai-discard"
                   accessibilityLabel={editorCopy().aiDiscard}
                   style={MOTION.press}
-                  class="h-7 px-2.5 rounded-[6px] bg-transparent hover:bg-tint-field items-center justify-center active:scale-[0.97]"
+                  class="min-h-8 px-2.5 py-1 rounded-[6px] bg-transparent hover:bg-tint-field items-center justify-center active:scale-[0.97]"
                   onPress={resetAiPanel}
                 >
-                  <Text class="text-xs text-ink-secondary">{editorCopy().aiDiscard}</Text>
+                  <Text class="text-base text-ink-secondary">{editorCopy().aiDiscard}</Text>
                 </Button>
 
                 <Button
@@ -471,7 +471,7 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
                   accessibilityLabel={editorCopy().aiInsertBelow}
                   disabled={aiStreaming() || !aiOutput().trim()}
                   style={MOTION.press}
-                  class="h-7 px-2.5 rounded-[6px] bg-tint-field hover:bg-tint-strong disabled:opacity-45 items-center justify-center active:scale-[0.97]"
+                  class="min-h-8 px-2.5 py-1 rounded-[6px] bg-tint-field hover:bg-tint-strong disabled:opacity-45 items-center justify-center active:scale-[0.97]"
                   onPress={() => {
                     const text = aiOutput();
                     if (!text.trim()) return;
@@ -479,7 +479,7 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
                     resetAiPanel();
                   }}
                 >
-                  <Text class="text-xs font-medium text-foreground">
+                  <Text class="text-base font-medium text-foreground">
                     {editorCopy().aiInsertBelow}
                   </Text>
                 </Button>
@@ -489,7 +489,7 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
                   accessibilityLabel={editorCopy().aiReplace}
                   disabled={aiStreaming() || !aiOutput().trim()}
                   style={MOTION.press}
-                  class="h-7 px-2.5 rounded-[6px] bg-primary disabled:opacity-45 items-center justify-center active:scale-[0.97]"
+                  class="min-h-8 px-2.5 py-1 rounded-[6px] bg-primary disabled:opacity-45 items-center justify-center active:scale-[0.97]"
                   onPress={() => {
                     const text = aiOutput();
                     if (!text.trim()) return;
@@ -497,7 +497,7 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
                     resetAiPanel();
                   }}
                 >
-                  <Text class="text-xs font-medium text-primary-foreground">
+                  <Text class="text-base font-medium text-primary-foreground">
                     {editorCopy().aiReplace}
                   </Text>
                 </Button>

@@ -161,7 +161,7 @@ export function HomeHeaderBar(props: HomeHeaderBarProps): JSX.Element {
           >
             <ToneIcon name="plus" size={13} class="tint-ink-secondary" />
             <If when={props.canvases.length <= 1}>
-              <Text class="text-sm font-medium text-ink-secondary">
+              <Text class="text-base font-medium text-ink-secondary">
                 {isZh() ? "新建桌面页" : "New page"}
               </Text>
             </If>
@@ -189,11 +189,11 @@ export function HomeHeaderBar(props: HomeHeaderBarProps): JSX.Element {
                 class="w-[224px] rounded-[14px] bg-popover border border-outline p-2.5 gap-2 shadow-tone-m"
               >
                 <View class="gap-1">
-                  <Text class="text-xs font-medium text-ink-secondary px-1">
+                  <Text class="text-sm font-medium text-ink-secondary px-1">
                     {isZh() ? "重命名当前桌面页" : "Rename page"}
                   </Text>
                   <View class="flex-row items-center gap-1">
-                    <View class="flex-1 h-8 px-2 rounded-[8px] bg-tint-field justify-center">
+                    <View class="flex-1 min-h-8 px-2 rounded-[8px] bg-tint-field justify-center">
                       <Input
                         testID="home-canvas-rename-input"
                         value={renameDraft()}
@@ -201,7 +201,7 @@ export function HomeHeaderBar(props: HomeHeaderBarProps): JSX.Element {
                         submitBehavior="submit"
                         autoCorrect={false}
                         spellCheck={false}
-                        class="text-sm text-foreground placeholder:text-ink-tertiary"
+                        class="text-base text-foreground placeholder:text-ink-tertiary"
                         onCompositionChange={({ composing: isComp }) => composing.set(isComp)}
                         onChange={({ value }) => renameDraft.set(value)}
                         onSubmit={commitRename}
@@ -233,7 +233,7 @@ export function HomeHeaderBar(props: HomeHeaderBarProps): JSX.Element {
                   }}
                 >
                   <ToneIcon name="x" size={13} class="tint-destructive" />
-                  <Text class="text-sm text-destructive">
+                  <Text class="text-base text-destructive">
                     {isZh() ? "删除此桌面页" : "Delete page"}
                   </Text>
                 </Button>

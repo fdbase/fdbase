@@ -274,7 +274,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                           <ChromeIconView icon={crumb().icon} size={14} />
                         </If>
                         <Text
-                          class="text-sm font-medium text-foreground truncate max-w-[260px]"
+                          class="text-base font-medium text-foreground truncate max-w-[260px]"
                           testID="pages-breadcrumb-current"
                         >
                           {crumb().title}
@@ -292,7 +292,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                       <If when={Boolean(crumb().icon)}>
                         <ChromeIconView icon={crumb().icon} size={13} />
                       </If>
-                      <Text class="text-sm text-ink-secondary truncate max-w-[140px]">
+                      <Text class="text-base text-ink-secondary truncate max-w-[140px]">
                         {crumb().title}
                       </Text>
                     </Button>
@@ -411,7 +411,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                   >
                     <View class="flex-row items-center gap-1.5">
                       <ToneIcon name="type" size={13} class="tint-ink-tertiary" />
-                      <Text class="text-xs text-ink-tertiary">{chromeCopy().fontSizeLabel}</Text>
+                      <Text class="text-sm font-medium text-ink-tertiary">{chromeCopy().fontSizeLabel}</Text>
                     </View>
                     <View class="flex-row items-center gap-1 bg-tint-group rounded-[8px] p-0.5">
                       <Each of={FONT_SIZE_OPTIONS} key={(sz) => sz}>
@@ -423,13 +423,13 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                               accessibilityLabel={fontSizeLabelFor(sz())}
                               selected={isCurrent()}
                               style={MOTION.hover}
-                              class={`flex-1 py-1 rounded-[6px] items-center justify-center focus-visible:outline-2 focus-visible:outline-ring ${
+                              class={`flex-1 min-h-7 py-1 rounded-[6px] items-center justify-center focus-visible:outline-2 focus-visible:outline-ring ${
                                 isCurrent() ? "bg-background shadow-tone-s" : "hover:bg-tint-field"
                               }`}
                               onPress={() => props.onChangeFontSize?.(sz())}
                             >
                               <Text
-                                class={`text-xs ${
+                                class={`text-base ${
                                   isCurrent()
                                     ? "font-medium text-foreground"
                                     : "text-ink-secondary"
@@ -736,9 +736,9 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                     <Button
                       testID="chrome-change-cover-btn"
                       style={MOTION.hover}
-                      class="px-2.5 py-1 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-ring"
+                      class="min-h-7 px-2.5 py-1 items-center justify-center hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-ring"
                     >
-                      <Text class="text-xs font-medium text-white">{chromeCopy().changeCover}</Text>
+                      <Text class="text-base font-medium text-white">{chromeCopy().changeCover}</Text>
                     </Button>
                   }
                 />
@@ -748,10 +748,10 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                 <Button
                   testID="chrome-reposition-cover-btn"
                   style={MOTION.hover}
-                  class="px-2.5 py-1 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-ring"
+                  class="min-h-7 px-2.5 py-1 items-center justify-center hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-ring"
                   onPress={enterReposition}
                 >
-                  <Text class="text-xs font-medium text-white">{chromeCopy().repositionCover}</Text>
+                  <Text class="text-base font-medium text-white">{chromeCopy().repositionCover}</Text>
                 </Button>
 
                 <View class="w-[1px] h-3.5 bg-white/20" />
@@ -759,10 +759,10 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                 <Button
                   testID="chrome-remove-cover-btn"
                   style={MOTION.hover}
-                  class="px-2.5 py-1 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-ring"
+                  class="min-h-7 px-2.5 py-1 items-center justify-center hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-ring"
                   onPress={() => props.onChangeCover?.(null, 0.5)}
                 >
-                  <Text class="text-xs font-medium text-white">{chromeCopy().removeCover}</Text>
+                  <Text class="text-base font-medium text-white">{chromeCopy().removeCover}</Text>
                 </Button>
               </View>
             </If>
@@ -788,35 +788,35 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                 <Button
                   testID="chrome-reposition-up-btn"
                   style={MOTION.hover}
-                  class="px-2 py-0.5 rounded-[5px] hover:bg-white/15"
+                  class="min-h-7 px-2.5 py-1 rounded-[5px] items-center justify-center hover:bg-white/15"
                   onPress={() => nudgePosition(-0.15)}
                 >
-                  <Text class="text-xs text-white">{chromeCopy().repositionUp}</Text>
+                  <Text class="text-base text-white">{chromeCopy().repositionUp}</Text>
                 </Button>
                 <Button
                   testID="chrome-reposition-center-btn"
                   style={MOTION.hover}
-                  class="px-2 py-0.5 rounded-[5px] hover:bg-white/15"
+                  class="min-h-7 px-2.5 py-1 rounded-[5px] items-center justify-center hover:bg-white/15"
                   onPress={() => setExactPosition(0.5)}
                 >
-                  <Text class="text-xs text-white">{chromeCopy().repositionCenter}</Text>
+                  <Text class="text-base text-white">{chromeCopy().repositionCenter}</Text>
                 </Button>
                 <Button
                   testID="chrome-reposition-down-btn"
                   style={MOTION.hover}
-                  class="px-2 py-0.5 rounded-[5px] hover:bg-white/15"
+                  class="min-h-7 px-2.5 py-1 rounded-[5px] items-center justify-center hover:bg-white/15"
                   onPress={() => nudgePosition(0.15)}
                 >
-                  <Text class="text-xs text-white">{chromeCopy().repositionDown}</Text>
+                  <Text class="text-base text-white">{chromeCopy().repositionDown}</Text>
                 </Button>
                 <View class="w-[1px] h-3.5 bg-white/20 mx-0.5" />
                 <Button
                   testID="chrome-reposition-done-btn"
                   style={MOTION.hover}
-                  class="px-2.5 py-0.5 rounded-[5px] bg-white/20 hover:bg-white/30"
+                  class="min-h-7 px-2.5 py-1 rounded-[5px] items-center justify-center bg-white/20 hover:bg-white/30"
                   onPress={finishReposition}
                 >
-                  <Text class="text-xs font-medium text-white">{chromeCopy().repositionDone}</Text>
+                  <Text class="text-base font-medium text-white">{chromeCopy().repositionDone}</Text>
                 </Button>
               </View>
             </If>
@@ -886,7 +886,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
           <If when={canAddIcon() || canAddCover()}>
             <View
               testID="chrome-hover-actions-slot"
-              class={`h-7 flex-row items-center ${
+              class={`min-h-8 flex-row items-center ${
                 hasIcon() ? "mt-0.5 mb-0.5" : hasCover() ? "mt-2.5 mb-0.5" : "mt-4 mb-0.5"
               }`}
             >
@@ -903,10 +903,10 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                           testID="chrome-add-icon-btn"
                           accessibilityLabel={chromeCopy().addIcon}
                           style={MOTION.hover}
-                          class="flex-row items-center gap-1.5 px-2 py-1 rounded-[6px] hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring"
+                          class="min-h-7 flex-row items-center gap-1.5 px-2 py-1 rounded-[6px] hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring"
                         >
                           <ToneIcon name="sparkles" size={13} class="tint-ink-tertiary" />
-                          <Text class="text-xs text-ink-tertiary">{chromeCopy().addIcon}</Text>
+                          <Text class="text-sm text-ink-tertiary">{chromeCopy().addIcon}</Text>
                         </Button>
                       }
                     />
@@ -926,10 +926,10 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                           testID="chrome-add-cover-btn"
                           accessibilityLabel={chromeCopy().addCover}
                           style={MOTION.hover}
-                          class="flex-row items-center gap-1.5 px-2 py-1 rounded-[6px] hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring"
+                          class="min-h-7 flex-row items-center gap-1.5 px-2 py-1 rounded-[6px] hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring"
                         >
                           <ToneIcon name="image" size={13} class="tint-ink-tertiary" />
-                          <Text class="text-xs text-ink-tertiary">{chromeCopy().addCover}</Text>
+                          <Text class="text-sm text-ink-tertiary">{chromeCopy().addCover}</Text>
                         </Button>
                       }
                     />

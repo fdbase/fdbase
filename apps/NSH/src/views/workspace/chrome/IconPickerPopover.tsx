@@ -128,7 +128,7 @@ export function IconPickerPopover(props: IconPickerPopoverProps): JSX.Element {
                     testID={`icon-picker-cat-${cat().id}`}
                     selected={isActive()}
                     style={MOTION.hover}
-                    class={`px-1.5 py-1 rounded-[6px] ${
+                    class={`min-h-7 px-2 py-1 rounded-[6px] items-center justify-center ${
                       isActive() ? "bg-tint-strong" : "hover:bg-tint-field"
                     }`}
                     onPress={() => {
@@ -140,7 +140,7 @@ export function IconPickerPopover(props: IconPickerPopoverProps): JSX.Element {
                     }}
                   >
                     <Text
-                      class={`text-xs ${
+                      class={`text-sm ${
                         isActive() ? "font-medium text-foreground" : "text-ink-secondary"
                       }`}
                     >
@@ -156,19 +156,19 @@ export function IconPickerPopover(props: IconPickerPopoverProps): JSX.Element {
             <Button
               testID="icon-picker-random-btn"
               style={MOTION.press}
-              class="px-2 py-1 rounded-[6px] hover:bg-tint-field active:scale-[0.97]"
+              class="min-h-7 px-2 py-1 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.97]"
               onPress={() => handlePick(pickRandomIcon(props.currentIcon))}
             >
-              <Text class="text-xs text-ink-secondary">{chromeCopy().iconRandomBtn}</Text>
+              <Text class="text-sm text-ink-secondary">{chromeCopy().iconRandomBtn}</Text>
             </Button>
             <If when={Boolean(props.currentIcon)}>
               <Button
                 testID="icon-picker-remove-btn"
                 style={MOTION.press}
-                class="px-2 py-1 rounded-[6px] hover:bg-tint-field active:scale-[0.97]"
+                class="min-h-7 px-2 py-1 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.97]"
                 onPress={() => handlePick(null)}
               >
-                <Text class="text-xs text-ink-secondary">{chromeCopy().iconRemoveBtn}</Text>
+                <Text class="text-sm text-ink-secondary">{chromeCopy().iconRemoveBtn}</Text>
               </Button>
             </If>
           </View>
@@ -192,7 +192,7 @@ export function IconPickerPopover(props: IconPickerPopoverProps): JSX.Element {
             when={visibleItems().length > 0}
             else={
               <View class="py-6 items-center justify-center">
-                <Text class="text-xs text-ink-tertiary">
+                <Text class="text-sm text-ink-tertiary">
                   {isEn() ? "No matching icons" : "未找到匹配图标"}
                 </Text>
               </View>

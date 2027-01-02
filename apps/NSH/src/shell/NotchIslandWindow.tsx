@@ -170,7 +170,7 @@ export function NotchIslandSurface(props: NotchIslandSurfaceProps): JSX.Element 
               <View class="flex-row items-center justify-between gap-2">
                 <View class="flex-row items-center gap-2 flex-1">
                   <View class="w-2 h-2 rounded-full bg-warning" />
-                  <Text class="text-sm font-semibold text-foreground line-clamp-1" style={{ numberOfLines: 1 }}>
+                  <Text class="text-base font-semibold text-foreground line-clamp-1" style={{ numberOfLines: 1 }}>
                     {snapshot().approval?.title ?? ""}
                   </Text>
                 </View>
@@ -178,7 +178,7 @@ export function NotchIslandSurface(props: NotchIslandSurfaceProps): JSX.Element 
               </View>
               <If when={Boolean(snapshot().approval?.command)}>
                 <View class="rounded-sm bg-tint-field px-2.5 py-1.5">
-                  <Text class="text-xs font-mono text-ink-secondary line-clamp-2" style={{ numberOfLines: 2 }}>
+                  <Text class="text-sm font-mono text-ink-secondary line-clamp-2" style={{ numberOfLines: 2 }}>
                     {snapshot().approval?.command ?? ""}
                   </Text>
                 </View>
@@ -195,7 +195,7 @@ export function NotchIslandSurface(props: NotchIslandSurfaceProps): JSX.Element 
               <View class="flex-row items-center justify-between gap-2">
                 <View class="flex-row items-center gap-2">
                   <View class="w-2 h-2 rounded-full bg-dot-failed" />
-                  <Text class="text-sm font-semibold text-foreground">{snapshot().recording?.label ?? "正在录音"}</Text>
+                  <Text class="text-base font-semibold text-foreground">{snapshot().recording?.label ?? "正在录音"}</Text>
                 </View>
                 <Text class="text-xs font-mono text-ink-secondary">{formatIslandDuration(snapshot().recording?.elapsedSeconds ?? 0)}</Text>
               </View>
@@ -212,10 +212,10 @@ export function NotchIslandSurface(props: NotchIslandSurfaceProps): JSX.Element 
           <If when={snapshot().mode === "voice" && Boolean(snapshot().voice)}>
             <View testID="notch-panel-voice" class="flex-1 justify-between gap-2">
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-sm font-semibold text-foreground">{snapshot().voice?.phase === "transcribing" ? "正在转写语音" : "正在聆听"}</Text>
+                <Text class="text-base font-semibold text-foreground">{snapshot().voice?.phase === "transcribing" ? "正在转写语音" : "正在聆听"}</Text>
                 <ToneThinkingOrb size="sm" tone="neutral" active={snapshot().animationsActive} screenAwake={notchScreenAwake()} label="语音处理中" testID="notch-voice-orb" />
               </View>
-              <Text class="text-xs text-ink-secondary line-clamp-2" style={{ numberOfLines: 2 }}>
+              <Text class="text-sm text-ink-secondary line-clamp-2" style={{ numberOfLines: 2 }}>
                 {snapshot().voice?.preview ?? "再次按快捷键结束"}
               </Text>
               <View class="flex-row justify-end"><ToneButton variant="ghost" size="sm" label="收起" onPress={handleToggleExpand} /></View>
@@ -225,9 +225,9 @@ export function NotchIslandSurface(props: NotchIslandSurfaceProps): JSX.Element 
           <If when={snapshot().mode === "reminder" && Boolean(snapshot().reminder)}>
             <View testID="notch-panel-reminder" class="flex-1 justify-between gap-2">
               <View class="gap-1">
-                <Text class="text-sm font-semibold text-foreground line-clamp-1" style={{ numberOfLines: 1 }}>{snapshot().reminder?.title ?? ""}</Text>
+                <Text class="text-base font-semibold text-foreground line-clamp-1" style={{ numberOfLines: 1 }}>{snapshot().reminder?.title ?? ""}</Text>
                 <If when={Boolean(snapshot().reminder?.subtitle)}>
-                  <Text class="text-xs text-ink-secondary line-clamp-2" style={{ numberOfLines: 2 }}>{snapshot().reminder?.subtitle ?? ""}</Text>
+                  <Text class="text-sm text-ink-secondary line-clamp-2" style={{ numberOfLines: 2 }}>{snapshot().reminder?.subtitle ?? ""}</Text>
                 </If>
               </View>
               <View class="flex-row justify-end gap-2">

@@ -133,7 +133,7 @@ function ZCodeCraftTestHarness() {
           }
           class="px-2 py-1 rounded-sm bg-tint-field"
         >
-          <Text class="text-xs text-foreground">NextThinking</Text>
+          <Text class="text-sm text-foreground">NextThinking</Text>
         </Button>
         <Button
           testID="ctrl-reasoning-finish"
@@ -143,56 +143,56 @@ function ZCodeCraftTestHarness() {
           }}
           class="px-2 py-1 rounded-sm bg-tint-field"
         >
-          <Text class="text-xs text-foreground">FinishThinking</Text>
+          <Text class="text-sm text-foreground">FinishThinking</Text>
         </Button>
         <Button
           testID="ctrl-window-blur"
           onPress={() => windowFocused.set(false)}
           class="px-2 py-1 rounded-sm bg-tint-field"
         >
-          <Text class="text-xs text-foreground">BlurWindow</Text>
+          <Text class="text-sm text-foreground">BlurWindow</Text>
         </Button>
         <Button
           testID="ctrl-window-focus"
           onPress={() => windowFocused.set(true)}
           class="px-2 py-1 rounded-sm bg-tint-field"
         >
-          <Text class="text-xs text-foreground">FocusWindow</Text>
+          <Text class="text-sm text-foreground">FocusWindow</Text>
         </Button>
         <Button
           testID="ctrl-toggle-stream"
           onPress={() => composerStreaming.update((v) => !v)}
           class="px-2 py-1 rounded-sm bg-tint-field"
         >
-          <Text class="text-xs text-foreground">ToggleStream</Text>
+          <Text class="text-sm text-foreground">ToggleStream</Text>
         </Button>
         <Button
           testID="ctrl-toggle-steer"
           onPress={() => steerEnabled.update((v) => !v)}
           class="px-2 py-1 rounded-sm bg-tint-field"
         >
-          <Text class="text-xs text-foreground">ToggleSteer</Text>
+          <Text class="text-sm text-foreground">ToggleSteer</Text>
         </Button>
         <Button
           testID="ctrl-toggle-fail-send"
           onPress={() => failNextSend.update((v) => !v)}
           class="px-2 py-1 rounded-sm bg-tint-field"
         >
-          <Text class="text-xs text-foreground">ToggleFailSend</Text>
+          <Text class="text-sm text-foreground">ToggleFailSend</Text>
         </Button>
         <Button
           testID="ctrl-set-selection"
           onPress={() => selectedTextOverride.set("selected exact phrase from GPUI")}
           class="px-2 py-1 rounded-sm bg-tint-field"
         >
-          <Text class="text-xs text-foreground">SetSelection</Text>
+          <Text class="text-sm text-foreground">SetSelection</Text>
         </Button>
         <Button
           testID="ctrl-clear-selection"
           onPress={() => selectedTextOverride.set(null)}
           class="px-2 py-1 rounded-sm bg-tint-field"
         >
-          <Text class="text-xs text-foreground">ClearSelection</Text>
+          <Text class="text-sm text-foreground">ClearSelection</Text>
         </Button>
         <Button
           testID="ctrl-switch-conv"
@@ -202,14 +202,14 @@ function ZCodeCraftTestHarness() {
           }}
           class="px-2 py-1 rounded-sm bg-tint-field"
         >
-          <Text class="text-xs text-foreground">SwitchConv</Text>
+          <Text class="text-sm text-foreground">SwitchConv</Text>
         </Button>
         <Button
           testID="ctrl-finish-live-turn"
           onPress={() => liveTurnStreaming.set(false)}
           class="px-2 py-1 rounded-sm bg-tint-field"
         >
-          <Text class="text-xs text-foreground">FinishLiveTurn</Text>
+          <Text class="text-sm text-foreground">FinishLiveTurn</Text>
         </Button>
         <Text testID="craft-sent-log" class="text-xs font-mono text-ink-secondary">
           {`sent:${lastSentPayload()}`}

@@ -274,7 +274,7 @@ export function TableCellPopoverEditor(props: TableCellPopoverEditorProps): JSX.
             autoFocus={true}
             placeholder={copy().searchOrAdd}
             submitBehavior="submit"
-            class="h-7 px-2 rounded-[6px] bg-tint-field border border-input text-xs text-foreground placeholder:text-ink-tertiary"
+            class="min-h-8 px-2.5 rounded-[6px] bg-tint-field border border-input text-base text-foreground placeholder:text-ink-tertiary"
             onCompositionChange={({ composing: c }) => composing.set(c)}
             onChange={({ value }) => searchDraft.set(value)}
             onSubmit={() => {
@@ -300,7 +300,7 @@ export function TableCellPopoverEditor(props: TableCellPopoverEditorProps): JSX.
                     onPress={() => void handleSelectPick(opt(), false)}
                   >
                     <View class={`px-2 py-0.5 rounded-[5px] ${tone().badgeClass}`}>
-                      <Text class={`text-xs font-medium ${tone().textClass}`}>{opt()}</Text>
+                      <Text class={`text-sm font-medium ${tone().textClass}`}>{opt()}</Text>
                     </View>
                     <If when={picked()}>
                       <ToneIcon name="check" size={12} class="tint-foreground shrink-0" />
@@ -316,8 +316,8 @@ export function TableCellPopoverEditor(props: TableCellPopoverEditorProps): JSX.
                 class="w-full flex-row items-center gap-1.5 px-2 py-1.5 rounded-[7px] bg-tint-field hover:bg-tint-strong"
                 onPress={() => void handleSelectPick(searchDraft().trim(), true)}
               >
-                <ToneIcon name="plus" size={12} class="tint-foreground" />
-                <Text class="text-xs font-medium text-foreground truncate">
+                <ToneIcon name="plus" size={13} class="tint-foreground" />
+                <Text class="text-base font-medium text-foreground truncate">
                   {copy().createOption(searchDraft().trim())}
                 </Text>
               </Button>
@@ -342,7 +342,7 @@ export function TableCellPopoverEditor(props: TableCellPopoverEditorProps): JSX.
             autoFocus={true}
             placeholder="YYYY-MM-DD"
             submitBehavior="submit"
-            class="h-8 px-2.5 rounded-[7px] bg-tint-field border border-input text-sm text-foreground tabular-nums placeholder:text-ink-tertiary"
+            class="min-h-8 px-2.5 rounded-[7px] bg-tint-field border border-input text-base text-foreground tabular-nums placeholder:text-ink-tertiary"
             onChange={({ value }) => dateDraft.set(value)}
             onSubmit={() => props.onCommit(dateDraft().trim() || null, "commitDown")}
           />
@@ -382,21 +382,21 @@ export function TableCellPopoverEditor(props: TableCellPopoverEditorProps): JSX.
               value={rangeStart()}
               autoFocus={true}
               placeholder={copy().startDate}
-              class="h-7 px-2 rounded-[6px] bg-tint-field border border-input text-xs text-foreground tabular-nums placeholder:text-ink-tertiary"
+              class="min-h-8 px-2.5 rounded-[6px] bg-tint-field border border-input text-base text-foreground tabular-nums placeholder:text-ink-tertiary"
               onChange={({ value }) => rangeStart.set(value)}
             />
             <Input
               testID={`tables-cell-pop-dr-end-${props.field.key}`}
               value={rangeEnd()}
               placeholder={copy().endDate}
-              class="h-7 px-2 rounded-[6px] bg-tint-field border border-input text-xs text-foreground tabular-nums placeholder:text-ink-tertiary"
+              class="min-h-8 px-2.5 rounded-[6px] bg-tint-field border border-input text-base text-foreground tabular-nums placeholder:text-ink-tertiary"
               onChange={({ value }) => rangeEnd.set(value)}
             />
             <Input
               testID={`tables-cell-pop-dr-reminder-${props.field.key}`}
               value={rangeReminder()}
               placeholder={copy().reminder}
-              class="h-7 px-2 rounded-[6px] bg-tint-field border border-input text-xs text-foreground tabular-nums placeholder:text-ink-tertiary"
+              class="min-h-8 px-2.5 rounded-[6px] bg-tint-field border border-input text-base text-foreground tabular-nums placeholder:text-ink-tertiary"
               onChange={({ value }) => rangeReminder.set(value)}
             />
           </View>
@@ -422,12 +422,12 @@ export function TableCellPopoverEditor(props: TableCellPopoverEditorProps): JSX.
             value={searchDraft()}
             autoFocus={true}
             placeholder={copy().searchMember}
-            class="h-7 px-2 rounded-[6px] bg-tint-field border border-input text-xs text-foreground placeholder:text-ink-tertiary"
+            class="min-h-8 px-2.5 rounded-[6px] bg-tint-field border border-input text-base text-foreground placeholder:text-ink-tertiary"
             onChange={({ value }) => searchDraft.set(value)}
           />
           <If
             when={filteredMembers().length > 0}
-            else={<Text class="text-xs text-ink-tertiary px-1 py-2">{copy().noMembers}</Text>}
+            else={<Text class="text-sm text-ink-tertiary px-1 py-2">{copy().noMembers}</Text>}
           >
             <Scroll class="max-h-[190px]" contentClass="gap-0.5">
               <Each of={filteredMembers()} key={(m) => `pop-mem-${m.id}`}>
@@ -447,7 +447,7 @@ export function TableCellPopoverEditor(props: TableCellPopoverEditorProps): JSX.
                             {memberInitial(member().name)}
                           </Text>
                         </View>
-                        <Text class="text-xs font-medium text-foreground truncate flex-1">
+                        <Text class="text-base font-medium text-foreground truncate flex-1">
                           {member().name}
                         </Text>
                       </View>
@@ -475,18 +475,18 @@ export function TableCellPopoverEditor(props: TableCellPopoverEditorProps): JSX.
         <If when={props.kind === "relation" || props.kind === "bi_relation"}>
           <If
             when={Boolean(targetTable())}
-            else={<Text class="text-xs text-ink-tertiary p-1">{copy().noTargetTable}</Text>}
+            else={<Text class="text-sm text-ink-tertiary p-1">{copy().noTargetTable}</Text>}
           >
             <Input
               value={searchDraft()}
               autoFocus={true}
               placeholder={copy().searchRecord}
-              class="h-7 px-2 rounded-[6px] bg-tint-field border border-input text-xs text-foreground placeholder:text-ink-tertiary"
+              class="min-h-8 px-2.5 rounded-[6px] bg-tint-field border border-input text-base text-foreground placeholder:text-ink-tertiary"
               onChange={({ value }) => searchDraft.set(value)}
             />
             <If
               when={filteredRelationRecords().length > 0}
-              else={<Text class="text-xs text-ink-tertiary px-1 py-2">{copy().noRecords}</Text>}
+              else={<Text class="text-sm text-ink-tertiary px-1 py-2">{copy().noRecords}</Text>}
             >
               <Scroll class="max-h-[190px]" contentClass="gap-0.5">
                 <Each of={[...filteredRelationRecords()]} key={(r) => `pop-rel-${r.id}`}>
@@ -499,7 +499,7 @@ export function TableCellPopoverEditor(props: TableCellPopoverEditorProps): JSX.
                         class="w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-[7px] hover:bg-tint-field"
                         onPress={() => handleRelationPick(rec())}
                       >
-                        <Text class="text-xs text-foreground truncate flex-1">
+                        <Text class="text-base text-foreground truncate flex-1">
                           {getRecordTitle(rec(), targetTable()?.fields ?? [])}
                         </Text>
                         <If when={linked()}>

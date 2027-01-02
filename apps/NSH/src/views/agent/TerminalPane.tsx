@@ -233,7 +233,7 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
             <View
               class={`w-2 h-2 rounded-full ${running() ? "bg-added" : "bg-ink-tertiary"}`}
             />
-            <Text class="text-xs font-mono text-ink-secondary truncate">
+            <Text class="text-sm font-mono text-ink-secondary truncate">
               {activeCwd() || props.store.repoRoot().trim() || t("agent.terminal.localShell")}
             </Text>
           </View>
@@ -245,17 +245,17 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
                 termRef?.reset();
                 termRef?.focus();
               }}
-              class="px-2 py-0.5 rounded-sm bg-tint-field hover:bg-tint-strong active:scale-[0.97]"
+              class="px-2.5 py-1 rounded-sm bg-tint-field hover:bg-tint-strong active:scale-[0.97]"
             >
-              <Text class="text-xs text-foreground">{t("agent.terminal.clear")}</Text>
+              <Text class="text-base text-foreground">{t("agent.terminal.clear")}</Text>
             </Button>
             <Button
               testID="pty-spawn-btn"
               style={resolveMotionStyle(AGENT_MOTION.press)}
               onPress={() => void spawnSession(activeCwd() || undefined)}
-              class="px-2 py-0.5 rounded-sm bg-tint-field hover:bg-tint-strong active:scale-[0.97]"
+              class="px-2.5 py-1 rounded-sm bg-tint-field hover:bg-tint-strong active:scale-[0.97]"
             >
-              <Text class="text-xs text-foreground">{t("agent.terminal.restart")}</Text>
+              <Text class="text-base text-foreground">{t("agent.terminal.restart")}</Text>
             </Button>
           </View>
         </View>

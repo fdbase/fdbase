@@ -375,7 +375,7 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
                 onPress={() => filterMode.set("all")}
                 class="px-2 py-0.5 rounded-full hover:bg-tint-field ml-auto"
               >
-                <Text class="text-xs text-cobalt">{t("agent.threads.clearFilter")}</Text>
+                <Text class="text-sm text-cobalt">{t("agent.threads.clearFilter")}</Text>
               </Button>
             </If>
           </View>
@@ -388,13 +388,13 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
           testID="agent-thread-active-filter-bar"
           class="mx-3 mb-1.5 px-2.5 py-1 rounded-sm bg-tint-field flex-row items-center justify-between gap-2 shrink-0"
         >
-          <Text class="text-xs text-ink-secondary truncate">{t("agent.threads.filterActive")}</Text>
+          <Text class="text-sm text-ink-secondary truncate">{t("agent.threads.filterActive")}</Text>
           <Button
             testID="agent-thread-filter-clear-bar"
             onPress={() => filterMode.set("all")}
-            class="px-1.5 py-0.5 rounded-xs hover:bg-tint-strong shrink-0"
+            class="px-2 py-0.5 rounded-xs hover:bg-tint-strong shrink-0"
           >
-            <Text class="text-xs text-cobalt">{t("agent.threads.clearFilter")}</Text>
+            <Text class="text-sm text-cobalt">{t("agent.threads.clearFilter")}</Text>
           </Button>
         </View>
       </If>
@@ -444,7 +444,7 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
                   <View class="w-full gap-0.5">
                     <Text
                       testID={`agent-thread-group-${group().bucket}`}
-                      class="px-3 pt-2 pb-1 text-xs text-ink-tertiary"
+                      class="px-3 pt-2 pb-1 text-sm font-medium text-ink-tertiary"
                     >
                       {groupHeaderLabel(group().bucket)}
                     </Text>
@@ -508,7 +508,7 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
           class="mx-2 mb-2 px-2.5 py-2 rounded-md bg-panel border border-outline gap-2 shrink-0"
         >
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-xs font-medium text-foreground tabular-nums">
+            <Text class="text-sm font-medium text-foreground tabular-nums">
               {t("agent.threads.selectedCount", { count: selectedIds().length })}
             </Text>
             <View class="flex-row items-center gap-1">
@@ -517,16 +517,16 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
                 onPress={() =>
                   selectedIds.set(filteredConversations().map((c) => c.id))
                 }
-                class="px-1.5 py-0.5 rounded-sm hover:bg-tint-field"
+                class="px-2 py-1 rounded-sm hover:bg-tint-field"
               >
-                <Text class="text-xs text-ink-secondary">{t("agent.threads.selectAll")}</Text>
+                <Text class="text-base text-ink-secondary">{t("agent.threads.selectAll")}</Text>
               </Button>
               <Button
                 testID="agent-thread-clear-sel-btn"
                 onPress={clearSelection}
-                class="px-1.5 py-0.5 rounded-sm hover:bg-tint-field"
+                class="px-2 py-1 rounded-sm hover:bg-tint-field"
               >
-                <Text class="text-xs text-ink-secondary">
+                <Text class="text-base text-ink-secondary">
                   {t("agent.threads.clearSelection")}
                 </Text>
               </Button>

@@ -110,7 +110,7 @@ export function SidePaneTabOverview(): JSX.Element {
           <Scroll class="max-h-[300px]" contentClass="gap-2">
             <If when={filteredOpen().length > 0}>
               <View class="gap-0.5">
-                <Text class="px-2 py-0.5 text-xs font-medium text-ink-tertiary">
+                <Text class="px-2 py-0.5 text-sm font-medium text-ink-tertiary">
                   {t("sidepane.overviewOpenSection")}
                 </Text>
                 <Each of={filteredOpen()} key={(tab) => tab.id}>
@@ -138,7 +138,7 @@ export function SidePaneTabOverview(): JSX.Element {
                           />
                           <View class="flex-1 min-w-0">
                             <Text
-                              class={`text-xs truncate ${
+                              class={`text-base truncate ${
                                 isActive() ? "font-medium text-foreground" : "text-foreground"
                               }`}
                             >
@@ -169,7 +169,7 @@ export function SidePaneTabOverview(): JSX.Element {
                 <If when={filteredOpen().length > 0}>
                   <View class="h-[1px] bg-border my-1" />
                 </If>
-                <Text class="px-2 py-0.5 text-xs font-medium text-ink-tertiary">
+                <Text class="px-2 py-0.5 text-sm font-medium text-ink-tertiary">
                   {t("sidepane.overviewClosedSection")}
                 </Text>
                 <Each of={filteredClosed()} key={(row) => `${row.entry.tab.key}-${row.entry.closedAt}`}>
@@ -190,13 +190,13 @@ export function SidePaneTabOverview(): JSX.Element {
                           size={13}
                           class="tint-ink-tertiary shrink-0"
                         />
-                        <Text class="text-xs text-ink-secondary truncate">
+                        <Text class="text-base text-ink-secondary truncate">
                           {row().entry.tab.title}
                         </Text>
                       </View>
                       <View class="flex-row items-center gap-1 shrink-0">
                         <ToneIcon name="rotate-ccw" size={11} class="tint-ink-tertiary" />
-                        <Text class="text-xs text-ink-tertiary">{t("sidepane.restoreTab")}</Text>
+                        <Text class="text-sm text-ink-tertiary">{t("sidepane.restoreTab")}</Text>
                       </View>
                     </Button>
                   )}
@@ -206,7 +206,7 @@ export function SidePaneTabOverview(): JSX.Element {
 
             <If when={filteredOpen().length === 0 && filteredClosed().length === 0}>
               <View class="py-4 items-center">
-                <Text class="text-xs text-ink-tertiary">{t("sidepane.overviewEmpty")}</Text>
+                <Text class="text-sm text-ink-tertiary">{t("sidepane.overviewEmpty")}</Text>
               </View>
             </If>
           </Scroll>

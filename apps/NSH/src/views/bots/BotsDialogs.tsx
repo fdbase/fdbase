@@ -259,7 +259,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
       <Scroll class="max-h-[520px]" contentClass="gap-3 pr-0.5">
         {/* Role Presets (ZeroClaw pinned first) */}
         <View class="gap-1.5">
-          <Text class="text-xs font-medium text-ink-secondary">
+          <Text class="text-base font-medium text-ink-secondary">
             {bt("wizard.presetLabel")}
           </Text>
           <View class="flex-row items-center gap-2">
@@ -279,16 +279,16 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
                     }`}
                   >
                     <View class="flex-row items-center gap-1">
-                      <Text class="text-xs">{preset().avatarEmoji}</Text>
+                      <Text class="text-base">{preset().avatarEmoji}</Text>
                       <Text
-                        class={`text-xs font-medium ${
+                        class={`text-base font-medium ${
                           active() ? "text-foreground" : "text-ink-secondary"
                         }`}
                       >
                         {preset().label}
                       </Text>
                     </View>
-                    <Text class="text-xs text-ink-tertiary truncate">
+                    <Text class="text-sm text-ink-tertiary truncate">
                       {formatHarnessEngineLabel(preset().defaultEngine, "recommended")}
                     </Text>
                   </Button>
@@ -325,7 +325,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
         {/* Recommended Capability Pack Chips */}
         <View class="gap-1.5" testID="bots-create-capabilities-section">
           <View class="flex-row items-center justify-between">
-            <Text class="text-xs font-medium text-ink-secondary">
+            <Text class="text-base font-medium text-ink-secondary">
               {bt("wizard.recommendedCaps")}
             </Text>
             <Text class="text-xs text-ink-tertiary tabular-nums">
@@ -346,7 +346,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
                     testID={`bots-create-cap-${cap().pluginId}`}
                     style={resolveMotionStyle(MOTION.press)}
                     onPress={() => toggleCapability(cap().pluginId)}
-                    class={`rounded-full border px-2.5 py-1 flex-row items-center gap-1 ${
+                    class={`rounded-full border px-2.5 py-1.5 flex-row items-center gap-1 ${
                       picked()
                         ? "bg-tint-strong border-outline"
                         : "bg-tint-field border-border hover:bg-tint-strong"
@@ -356,7 +356,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
                       <ToneIcon name="check" size={11} class="tint-foreground" />
                     </If>
                     <Text
-                      class={`text-xs ${
+                      class={`text-sm ${
                         picked() ? "font-medium text-foreground" : "text-ink-secondary"
                       }`}
                     >
@@ -406,7 +406,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
               size={13}
               class="tint-ink-secondary"
             />
-            <Text class="text-xs font-medium text-ink-secondary">
+            <Text class="text-base font-medium text-ink-secondary">
               {showAdvanced() ? bt("wizard.advancedHide") : bt("wizard.advancedToggle")}
             </Text>
           </Button>
@@ -419,7 +419,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
               {/* Quick Avatar Emoji Picker */}
               <View class="gap-1.5">
                 <View class="flex-row items-center justify-between">
-                  <Text class="text-xs font-medium text-ink-secondary">
+                  <Text class="text-base font-medium text-ink-secondary">
                     {bt("wizard.emojiLabel")}
                   </Text>
                   <If when={avatarEmoji().length > 0}>
@@ -427,9 +427,9 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
                       testID="bots-create-emoji-clear"
                       style={resolveMotionStyle(MOTION.press)}
                       onPress={() => avatarEmoji.set("")}
-                      class="px-1.5 py-0.5 rounded-sm hover:bg-tint-strong"
+                      class="px-2 py-1 rounded-sm hover:bg-tint-strong"
                     >
-                      <Text class="text-xs text-ink-tertiary">使用首字</Text>
+                      <Text class="text-sm text-ink-tertiary">使用首字</Text>
                     </Button>
                   </If>
                 </View>
@@ -486,7 +486,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
               {/* Optional Dedicated Model Override (ZC-22) */}
               <If when={Boolean(props.gatewayModels && props.gatewayModels.length > 0)}>
                 <View class="gap-1.5" testID="bots-create-model-section">
-                  <Text class="text-xs font-medium text-ink-secondary">
+                  <Text class="text-base font-medium text-ink-secondary">
                     {bt("wizard.modelLabel")}
                   </Text>
                   <View class="flex-row flex-wrap items-center gap-1.5">
@@ -516,7 +516,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
 
               {/* Harness Engine Override (ZeroClaw pinned first) */}
               <View class="gap-1.5">
-                <Text class="text-xs font-medium text-ink-secondary">
+                <Text class="text-base font-medium text-ink-secondary">
                   {bt("wizard.engineLabel")}
                 </Text>
                 <View class="flex-row flex-wrap items-center gap-1.5">
@@ -539,7 +539,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
         </View>
 
         <If when={Boolean(errorMsg())}>
-          <Text class="text-xs text-destructive">{errorMsg() ?? ""}</Text>
+          <Text class="text-sm text-destructive">{errorMsg() ?? ""}</Text>
         </If>
       </Scroll>
     </ToneDialog>
@@ -676,11 +676,11 @@ function CreateRoomDialogInner(props: CreateRoomDialogInnerProps): JSX.Element {
       />
 
       <View class="gap-1.5">
-        <Text class="text-xs font-medium text-ink-secondary">参与同事</Text>
+        <Text class="text-base font-medium text-ink-secondary">参与同事</Text>
         <If
           when={props.bots.length > 0}
           else={
-            <Text class="text-xs text-ink-tertiary">
+            <Text class="text-sm text-ink-tertiary">
               当前空间暂无 AI 同事，创建后可随时补充。
             </Text>
           }
@@ -715,10 +715,10 @@ function CreateRoomDialogInner(props: CreateRoomDialogInnerProps): JSX.Element {
                           <ToneIcon name={avatarIcon()!} size={13} class="tint-foreground" />
                         </If>
                       </View>
-                      <Text class="text-sm font-medium text-foreground truncate">
+                      <Text class="text-base font-medium text-foreground truncate">
                         {bot().name}
                       </Text>
-                      <Text class="text-xs text-ink-tertiary truncate">
+                      <Text class="text-sm text-ink-tertiary truncate">
                         {`@${bot().slug}`}
                       </Text>
                       <If when={!bot().enabled}>
@@ -751,8 +751,8 @@ function CreateRoomDialogInner(props: CreateRoomDialogInnerProps): JSX.Element {
           class="gap-1.5 rounded-lg bg-tint-group p-2.5"
         >
           <View class="gap-0.5">
-            <Text class="text-xs font-medium text-ink-secondary">总结官（可选）</Text>
-            <Text class="text-xs text-ink-tertiary">
+            <Text class="text-base font-medium text-ink-secondary">总结官（可选）</Text>
+            <Text class="text-sm text-ink-tertiary">
               并行回复后自动汇总摘要
             </Text>
           </View>
@@ -784,7 +784,7 @@ function CreateRoomDialogInner(props: CreateRoomDialogInnerProps): JSX.Element {
       </If>
 
       <If when={Boolean(errorMsg())}>
-        <Text class="text-xs text-destructive">{errorMsg() ?? ""}</Text>
+        <Text class="text-sm text-destructive">{errorMsg() ?? ""}</Text>
       </If>
     </ToneDialog>
   );

@@ -105,7 +105,7 @@ export function ChecklistPrimitive(props: ChecklistPrimitiveProps): JSX.Element 
         when={props.spec.items.length > 0}
         else={
           <View class="flex-1 items-center justify-center py-2">
-            <Text class={`text-xs ${mutedText()}`}>
+            <Text class={`text-sm ${mutedText()}`}>
               {props.spec.empty_text ?? t("widget.checklist.empty")}
             </Text>
           </View>
@@ -167,7 +167,7 @@ export function ChecklistPrimitive(props: ChecklistPrimitiveProps): JSX.Element 
       <If when={canAdd()}>
         <View class={`pt-1.5 border-t shrink-0 ${dividerClass()}`}>
           <View
-            class={`flex-row items-center gap-1.5 h-8 px-2 rounded-[8px] border ${inputWellClass()}`}
+            class={`flex-row items-center gap-1.5 min-h-8 px-2 rounded-[8px] border ${inputWellClass()}`}
           >
             <Input
               testID="checklist-add-input"
@@ -176,7 +176,7 @@ export function ChecklistPrimitive(props: ChecklistPrimitiveProps): JSX.Element 
               submitBehavior="submit"
               autoCorrect={false}
               spellCheck={false}
-              class={`flex-1 text-sm ${primaryText()} ${
+              class={`flex-1 text-base ${primaryText()} ${
                 props.inverted ? "placeholder:text-background/60" : "placeholder:text-ink-tertiary"
               }`}
               onCompositionChange={({ composing: isComp }) => composing.set(isComp)}

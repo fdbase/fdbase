@@ -143,9 +143,9 @@ export function TableFieldModal(props: TableFieldModalProps): JSX.Element {
                 resolveExtendedFieldKind(field(), props.fieldMetaByKey[field().key]);
               return (
                 <View style={G2} class="flex-row items-center justify-between px-2.5 py-1.5 rounded-[8px] bg-surface">
-                  <Text class="text-sm text-foreground truncate flex-1">{field().name}</Text>
+                  <Text class="text-base text-foreground truncate flex-1">{field().name}</Text>
                   <View class="flex-row items-center gap-1.5 shrink-0">
-                    <Text class="text-xs text-ink-tertiary">
+                    <Text class="text-sm text-ink-tertiary">
                       {extendedFieldTypeLabel(resolvedKind())}
                     </Text>
                     <If when={Boolean(field().id)}>
@@ -182,7 +182,7 @@ export function TableFieldModal(props: TableFieldModalProps): JSX.Element {
       />
 
       <View class="gap-1">
-        <Text class="text-xs font-medium text-ink-secondary">{t("tables.fieldTypeLabel")}</Text>
+        <Text class="text-base font-medium text-ink-secondary">{t("tables.fieldTypeLabel")}</Text>
         <StyledSelect
           items={fieldTypeItems()}
           value={props.newFieldType}
@@ -196,7 +196,7 @@ export function TableFieldModal(props: TableFieldModalProps): JSX.Element {
       {/* Option Add / Rename / Color Palette Picker (select, multi_select, stage) */}
       <If when={props.newFieldType === "select" || props.newFieldType === "multi_select" || props.newFieldType === "stage"}>
         <View class="gap-2 rounded-[10px] border border-border bg-surface/60 p-2.5" testID="tables-field-options-palette">
-          <Text class="text-xs font-medium text-ink-secondary">
+          <Text class="text-sm font-medium text-ink-secondary">
             {zh() ? "选项与色板配置" : "Options & Palette"}
           </Text>
           <View class="flex-row items-center gap-1.5">
@@ -205,7 +205,7 @@ export function TableFieldModal(props: TableFieldModalProps): JSX.Element {
               value={newOptionLabel()}
               placeholder={zh() ? "输入新选项名称后按 Enter…" : "Add option label, press Enter…"}
               submitBehavior="submit"
-              class="flex-1 h-8 px-2.5 rounded-[7px] bg-background border border-input text-xs text-foreground placeholder:text-ink-tertiary"
+              class="flex-1 min-h-8 px-2.5 rounded-[7px] bg-background border border-input text-base text-foreground placeholder:text-ink-tertiary"
               onCompositionChange={({ composing }) => optionComposing.set(composing)}
               onChange={({ value }) => newOptionLabel.set(value)}
               onSubmit={handleAddOptionItem}
@@ -236,7 +236,7 @@ export function TableFieldModal(props: TableFieldModalProps): JSX.Element {
                       </View>
                       <Input
                         value={opt().label}
-                        class="flex-1 h-6 px-1.5 text-xs text-foreground"
+                        class="flex-1 min-h-7 px-1.5 text-base text-foreground"
                         onChange={({ value }) => handleRenameOptionItem(idx(), value)}
                       />
                       <View class="flex-row items-center gap-0.5 shrink-0">
@@ -376,7 +376,7 @@ export function TableFieldModal(props: TableFieldModalProps): JSX.Element {
           />
           <If when={(props.activeTable?.fields.length ?? 0) > 0}>
             <View class="gap-1">
-              <Text class="text-xs text-ink-tertiary">
+              <Text class="text-sm text-ink-tertiary">
                 {zh() ? "点击插入字段引用：" : "Insert field reference:"}
               </Text>
               <View class="flex-row flex-wrap gap-1">
@@ -385,12 +385,12 @@ export function TableFieldModal(props: TableFieldModalProps): JSX.Element {
                     <Button
                       testID={`tables-formula-chip-${fld().key}`}
                       style={MOTION.press}
-                      class="px-2 py-0.5 rounded-[5px] bg-tint-field border border-border hover:bg-tint-strong active:scale-[0.96]"
+                      class="px-2 py-1 rounded-[5px] bg-tint-field border border-border hover:bg-tint-strong active:scale-[0.96]"
                       onPress={() =>
                         props.onFieldFormulaExprChange(`${props.newFieldFormulaExpr}{${fld().key}}`)
                       }
                     >
-                      <Text class="text-xs font-mono text-foreground">{`{${fld().key}}`}</Text>
+                      <Text class="text-sm font-mono text-foreground">{`{${fld().key}}`}</Text>
                     </Button>
                   )}
                 </Each>
@@ -405,7 +405,7 @@ export function TableFieldModal(props: TableFieldModalProps): JSX.Element {
               }`}
             >
               <Text
-                class={`text-xs tabular-nums ${
+                class={`text-sm tabular-nums ${
                   formulaPreview()!.ok ? "text-ink-secondary" : "text-destructive font-medium"
                 }`}
               >

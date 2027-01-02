@@ -307,7 +307,7 @@ export function NotificationPopover(): JSX.Element {
                     </View>
 
                     <If when={Boolean(detail()?.toolName)}>
-                      <Text class="text-xs font-mono text-ink-tertiary truncate">
+                      <Text class="text-sm font-mono text-ink-tertiary truncate">
                         {detail()?.toolName ?? ""}
                       </Text>
                     </If>
@@ -323,7 +323,7 @@ export function NotificationPopover(): JSX.Element {
                         testID={`notif-payload-${approvalKey()}`}
                         class="rounded-[8px] bg-tint-field px-2.5 py-2"
                       >
-                        <Text class="text-xs font-mono text-ink-secondary">
+                        <Text class="text-sm font-mono text-ink-secondary">
                           {rawPayload()}
                         </Text>
                       </View>
@@ -337,9 +337,9 @@ export function NotificationPopover(): JSX.Element {
                             onPress={() =>
                               expandedPayloadId.set(isExpanded() ? null : approvalKey())
                             }
-                            class="h-7 px-1.5 rounded-[6px] items-center justify-center hover:bg-tint-field"
+                            class="min-h-7 px-2 rounded-[6px] items-center justify-center hover:bg-tint-field"
                           >
-                            <Text class="text-xs text-ink-secondary">
+                            <Text class="text-base text-ink-secondary">
                               {isExpanded() ? t("notif.hidePayload") : t("notif.inspectPayload")}
                             </Text>
                           </Button>
@@ -353,9 +353,9 @@ export function NotificationPopover(): JSX.Element {
                               notificationsOpen.set(false);
                               navigate("agent", { conversationId: cid });
                             }}
-                            class="h-7 px-1.5 rounded-[6px] items-center justify-center hover:bg-tint-field"
+                            class="min-h-7 px-2 rounded-[6px] items-center justify-center hover:bg-tint-field"
                           >
-                            <Text class="text-xs text-ink-secondary">
+                            <Text class="text-base text-ink-secondary">
                               {t("notif.openThread")}
                             </Text>
                           </Button>

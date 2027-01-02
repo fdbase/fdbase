@@ -213,38 +213,38 @@ export function ModelsSettingsPane(props?: ModelsSettingsPaneProps): JSX.Element
               size={28}
             />
             <View class="flex-1 min-w-0 gap-0.5">
-              <Text class="text-xs text-ink-tertiary">{t("settings.ai.overview.defaultModel")}</Text>
+              <Text class="text-sm text-ink-tertiary">{t("settings.ai.overview.defaultModel")}</Text>
               <Text
                 testID="models-overview-default-model"
-                class="text-sm font-medium text-foreground truncate tabular-nums"
+                class="text-base font-medium text-foreground truncate tabular-nums"
               >
                 {currentDefaultModelLabel()}
               </Text>
             </View>
           </View>
           <View class="gap-0.5 shrink-0">
-            <Text class="text-xs text-ink-tertiary">{t("settings.ai.overview.providers")}</Text>
+            <Text class="text-sm text-ink-tertiary">{t("settings.ai.overview.providers")}</Text>
             <Text
               testID="models-overview-providers-count"
-              class="text-sm font-semibold text-foreground tabular-nums"
+              class="text-base font-semibold text-foreground tabular-nums"
             >
               {String(enabledProvidersCount())}
             </Text>
           </View>
           <View class="gap-0.5 shrink-0">
-            <Text class="text-xs text-ink-tertiary">{t("settings.ai.overview.models")}</Text>
+            <Text class="text-sm text-ink-tertiary">{t("settings.ai.overview.models")}</Text>
             <Text
               testID="models-overview-models-count"
-              class="text-sm font-semibold text-foreground tabular-nums"
+              class="text-base font-semibold text-foreground tabular-nums"
             >
               {String(availableModelsCount())}
             </Text>
           </View>
           <View class="gap-0.5 shrink-0">
-            <Text class="text-xs text-ink-tertiary">{t("settings.models.tab.discovery")}</Text>
+            <Text class="text-sm text-ink-tertiary">{t("settings.models.tab.discovery")}</Text>
             <Text
               testID="models-overview-discovery-count"
-              class="text-sm font-semibold text-foreground tabular-nums"
+              class="text-base font-semibold text-foreground tabular-nums"
             >
               {String(onlineLocalServersCount())}
             </Text>

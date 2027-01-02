@@ -1018,7 +1018,7 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
                 <View class="flex-1 flex-col overflow-hidden" testID="files-preview-code">
                   <View class="h-9 shrink-0 px-4 bg-surface border-b border-border flex-row items-center justify-between gap-2">
                     <View class="flex-row items-center gap-2.5 min-w-0">
-                      <Text class="text-xs font-medium text-ink-secondary">
+                      <Text class="text-sm font-medium text-ink-secondary">
                         {codePreviewLanguage()}
                       </Text>
                       <If when={Boolean(previewTextMetrics())}>
@@ -1037,7 +1037,7 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
                   </View>
                   <If when={previewTruncated()}>
                     <View class="px-4 py-1.5 bg-surface border-b border-border shrink-0">
-                      <Text class="text-xs text-attention">{t("files.truncatedPreview")}</Text>
+                      <Text class="text-sm text-attention">{t("files.truncatedPreview")}</Text>
                     </View>
                   </If>
                   <Scroll class="flex-1" contentClass="p-4">

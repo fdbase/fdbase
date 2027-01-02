@@ -256,7 +256,7 @@ export function UpdaterSection(): JSX.Element {
           <SettingsRowIconBadge name="refresh-cw" />
           <View class="flex-1 min-w-0 gap-0.5">
             <View class="flex-row items-center gap-2 flex-wrap">
-              <Text class="text-sm font-medium text-foreground">
+              <Text class="text-base font-medium text-foreground">
                 {isEn() ? "Software Updates" : "软件更新"}
               </Text>
               <Text
@@ -296,12 +296,12 @@ export function UpdaterSection(): JSX.Element {
           <View testID="updater-release-card" class="px-4 py-3.5 border-t border-border gap-3">
             <View class="flex-row items-center justify-between gap-2">
               <View class="flex-row items-center gap-2">
-                <Text class="text-sm font-semibold text-foreground">
+                <Text class="text-base font-semibold text-foreground">
                   {isEn() ? "New Release" : "可用新版本"}
                 </Text>
                 <Text
                   testID="updater-latest-version"
-                  class="text-xs font-mono tabular-nums font-semibold text-foreground"
+                  class="text-sm font-mono tabular-nums font-semibold text-foreground"
                 >
                   {status().latestVersion ? `v${status().latestVersion}` : "—"}
                 </Text>
@@ -313,7 +313,7 @@ export function UpdaterSection(): JSX.Element {
 
             <If when={Boolean(status().notesMd.trim())}>
               <View style={G2} class="rounded-[10px] bg-background border border-border px-3 py-2.5">
-                <Text testID="updater-notes" class="text-xs text-ink-secondary">
+                <Text testID="updater-notes" class="text-sm text-ink-secondary">
                   {status().notesMd.trim()}
                 </Text>
               </View>
@@ -334,7 +334,7 @@ export function UpdaterSection(): JSX.Element {
             <If when={progressPct() > 0}>
               <View testID="updater-progress" class="gap-1.5">
                 <View class="flex-row items-center justify-between">
-                  <Text class="text-xs text-ink-secondary">
+                  <Text class="text-sm text-ink-secondary">
                     {status().phase === "downloading"
                       ? isEn()
                         ? "Downloading incremental package & verifying SHA-256…"
@@ -343,7 +343,7 @@ export function UpdaterSection(): JSX.Element {
                         ? "Verified package staged locally"
                         : "已完成完整性校验并暂存至本地"}
                   </Text>
-                  <Text class="text-xs font-mono tabular-nums text-foreground">
+                  <Text class="text-sm font-mono tabular-nums text-foreground">
                     {`${progressPct()}%`}
                   </Text>
                 </View>
@@ -382,7 +382,7 @@ export function UpdaterSection(): JSX.Element {
 
             <If when={Boolean(restartResult())}>
               <View testID="updater-restart-scheduled" class="pt-1">
-                <Text class="text-xs text-ink-secondary">
+                <Text class="text-sm text-ink-secondary">
                   {isEn()
                     ? `Restart handoff scheduled for v${restartResult()?.targetVersion ?? ""}.`
                     : `已写入更新交接标记，即将切换至 v${restartResult()?.targetVersion ?? ""} 并重启。`}
@@ -398,8 +398,8 @@ export function UpdaterSection(): JSX.Element {
             testID="updater-error-banner"
             class="px-4 py-3 border-t border-border bg-background gap-1"
           >
-            <Text class="text-xs font-medium text-destructive">{effectiveError() ?? ""}</Text>
-            <Text class="text-xs text-ink-secondary">
+            <Text class="text-base font-medium text-destructive">{effectiveError() ?? ""}</Text>
+            <Text class="text-sm text-ink-secondary">
               {isEn()
                 ? "Automatic rollback protection kept your current installation intact. You can safely retry."
                 : "更新失败已自动回滚保护，当前版本与数据不受影响，可安全重试。"}

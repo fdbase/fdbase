@@ -33,7 +33,7 @@ function BotsTestHarness() {
           }
           class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-xs text-ink-tertiary">emit-delta</Text>
+          <Text class="text-sm text-ink-tertiary">emit-delta</Text>
         </Button>
         <Button
           testID="harness-emit-tool-step"
@@ -54,7 +54,7 @@ function BotsTestHarness() {
           }
           class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-xs text-ink-tertiary">emit-tool</Text>
+          <Text class="text-sm text-ink-tertiary">emit-tool</Text>
         </Button>
         <Button
           testID="harness-emit-activity"
@@ -73,7 +73,7 @@ function BotsTestHarness() {
           }
           class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-xs text-ink-tertiary">emit-activity</Text>
+          <Text class="text-sm text-ink-tertiary">emit-activity</Text>
         </Button>
         <Button
           testID="harness-emit-thinking-start"
@@ -96,7 +96,7 @@ function BotsTestHarness() {
           }
           class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-xs text-ink-tertiary">emit-think</Text>
+          <Text class="text-sm text-ink-tertiary">emit-think</Text>
         </Button>
         <Button
           testID="harness-emit-thinking-done"
@@ -119,7 +119,7 @@ function BotsTestHarness() {
           }
           class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-xs text-ink-tertiary">emit-think-done</Text>
+          <Text class="text-sm text-ink-tertiary">emit-think-done</Text>
         </Button>
         <Button
           testID="harness-emit-read-group"
@@ -151,7 +151,7 @@ function BotsTestHarness() {
           }}
           class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-xs text-ink-tertiary">emit-read-group</Text>
+          <Text class="text-sm text-ink-tertiary">emit-read-group</Text>
         </Button>
         <Button
           testID="harness-emit-sse-reconnecting"
@@ -170,7 +170,7 @@ function BotsTestHarness() {
           }
           class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-xs text-ink-tertiary">emit-sse-drop</Text>
+          <Text class="text-sm text-ink-tertiary">emit-sse-drop</Text>
         </Button>
         <Button
           testID="harness-emit-multi-bot"
@@ -226,7 +226,7 @@ function BotsTestHarness() {
           }}
           class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-xs text-ink-tertiary">emit-multi-bot</Text>
+          <Text class="text-sm text-ink-tertiary">emit-multi-bot</Text>
         </Button>
         <Button
           testID="harness-emit-pending-approval"
@@ -245,7 +245,7 @@ function BotsTestHarness() {
           }
           class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-xs text-ink-tertiary">emit-approval-dot</Text>
+          <Text class="text-sm text-ink-tertiary">emit-approval-dot</Text>
         </Button>
         <Button
           testID="harness-deeplink-bot-drawer"
@@ -257,7 +257,7 @@ function BotsTestHarness() {
           }
           class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-xs text-ink-tertiary">deeplink-data</Text>
+          <Text class="text-sm text-ink-tertiary">deeplink-data</Text>
         </Button>
       </View>
       <BotsView />

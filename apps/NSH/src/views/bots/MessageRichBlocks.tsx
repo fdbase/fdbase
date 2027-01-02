@@ -467,12 +467,12 @@ export function CodeBlockCard(props: CodeBlockCardProps): JSX.Element {
             accessibilityLabel={t("agent.code.wrap")}
             style={resolveMotionStyle(AGENT_MOTION.press)}
             onPress={() => wrapped.update((v) => !v)}
-            class={`h-7 px-2 rounded-sm flex-row items-center gap-1 active:scale-[0.97] ${
+            class={`min-h-7 px-2 py-0.5 rounded-sm flex-row items-center gap-1 active:scale-[0.97] ${
               wrapped() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
             }`}
           >
             <Text
-              class={`text-xs font-medium ${wrapped() ? "text-foreground" : "text-ink-secondary"}`}
+              class={`text-sm font-medium ${wrapped() ? "text-foreground" : "text-ink-secondary"}`}
             >
               {t("agent.code.wrap")}
             </Text>
@@ -483,12 +483,12 @@ export function CodeBlockCard(props: CodeBlockCardProps): JSX.Element {
             accessibilityLabel={t("agent.code.lineNumbers")}
             style={resolveMotionStyle(AGENT_MOTION.press)}
             onPress={() => showLineNumbers.update((v) => !v)}
-            class={`h-7 px-2 rounded-sm flex-row items-center gap-1 active:scale-[0.97] ${
+            class={`min-h-7 px-2 py-0.5 rounded-sm flex-row items-center gap-1 active:scale-[0.97] ${
               showLineNumbers() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
             }`}
           >
             <Text
-              class={`text-xs font-medium ${
+              class={`text-sm font-medium ${
                 showLineNumbers() ? "text-foreground" : "text-ink-secondary"
               }`}
             >
@@ -501,9 +501,9 @@ export function CodeBlockCard(props: CodeBlockCardProps): JSX.Element {
               testID={props.testIDPrefix ? `${props.testIDPrefix}-collapse` : undefined}
               style={resolveMotionStyle(AGENT_MOTION.press)}
               onPress={() => expandedOverride.set(isCollapsed())}
-              class="h-7 px-2 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
+              class="min-h-7 px-2 py-0.5 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
             >
-              <Text class="text-xs font-medium text-ink-secondary tabular-nums">
+              <Text class="text-sm font-medium text-ink-secondary tabular-nums">
                 {isCollapsed()
                   ? `${t("agent.code.expand")} (${totalLines()})`
                   : t("agent.code.collapse")}
@@ -516,10 +516,10 @@ export function CodeBlockCard(props: CodeBlockCardProps): JSX.Element {
               testID={props.testIDPrefix ? `${props.testIDPrefix}-terminal` : undefined}
               style={resolveMotionStyle(AGENT_MOTION.press)}
               onPress={() => props.onSendToTerminal?.(props.code)}
-              class="h-7 px-2 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
+              class="min-h-7 px-2 py-0.5 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
             >
               <ToneIcon name="terminal" size={12} class="tint-ink-secondary" />
-              <Text class="text-xs font-medium text-ink-secondary">
+              <Text class="text-sm font-medium text-ink-secondary">
                 {t("agent.code.sendToTerminal")}
               </Text>
             </Button>
@@ -535,10 +535,10 @@ export function CodeBlockCard(props: CodeBlockCardProps): JSX.Element {
                   code: props.code,
                 })
               }
-              class="h-7 px-2 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
+              class="min-h-7 px-2 py-0.5 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
             >
               <ToneIcon name="file-text" size={12} class="tint-ink-secondary" />
-              <Text class="text-xs font-medium text-ink-secondary">
+              <Text class="text-sm font-medium text-ink-secondary">
                 {t("agent.code.saveAsPage")}
               </Text>
             </Button>
@@ -591,9 +591,9 @@ export function CodeBlockCard(props: CodeBlockCardProps): JSX.Element {
           testID={props.testIDPrefix ? `${props.testIDPrefix}-expand-footer` : undefined}
           style={resolveMotionStyle(AGENT_MOTION.press)}
           onPress={() => expandedOverride.set(true)}
-          class="w-full py-1.5 border-t border-border bg-surface/60 hover:bg-tint-field items-center justify-center"
+          class="w-full py-2 border-t border-border bg-surface/60 hover:bg-tint-field items-center justify-center"
         >
-          <Text class="text-xs font-medium text-ink-secondary tabular-nums">
+          <Text class="text-base font-medium text-ink-secondary tabular-nums">
             {isEnLocale()
               ? `${t("agent.code.expand")} (${totalLines()} lines)`
               : `${t("agent.code.expand")}（共 ${totalLines()} 行）`}
@@ -652,7 +652,7 @@ export function ToolTraceCollapsible(props: {
         class="self-start max-w-full px-2.5 py-1 rounded-full bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
       >
         <View class={`w-1.5 h-1.5 rounded-full shrink-0 ${stepDotClass(aggregateStatus())}`} />
-        <Text class="text-xs text-ink-secondary truncate tabular-nums">{summaryHeadline()}</Text>
+        <Text class="text-sm text-ink-secondary truncate tabular-nums">{summaryHeadline()}</Text>
         <ToneIcon
           name={expanded() ? "chevron-down" : "chevron-right"}
           size={12}
@@ -671,7 +671,7 @@ export function ToolTraceCollapsible(props: {
               <View class="flex-row items-center justify-between gap-2">
                 <View class="flex-row items-center gap-2 min-w-0 flex-1">
                   <View class={`w-1.5 h-1.5 rounded-full shrink-0 ${stepDotClass(step().status)}`} />
-                  <Text class="text-xs text-foreground truncate flex-1">{step().summary}</Text>
+                  <Text class="text-sm text-foreground truncate flex-1">{step().summary}</Text>
                 </View>
                 <If when={Boolean(step().toolName && step().toolName !== "tool")}>
                   <Text class="text-xs font-mono text-ink-tertiary shrink-0">
@@ -764,7 +764,7 @@ export function MessageActionBar(props: MessageActionBarProps): JSX.Element {
         disabled={Boolean(props.disabled)}
         style={resolveMotionStyle(AGENT_MOTION.press)}
         onPress={() => void handleCopy()}
-        class="h-7 px-2 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1 shrink-0"
+        class="min-h-7 px-2 py-0.5 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1 shrink-0"
       >
         <ToneIcon
           name={copied() ? "check" : "copy"}
@@ -772,10 +772,10 @@ export function MessageActionBar(props: MessageActionBarProps): JSX.Element {
           class={copied() ? "tint-added shrink-0" : "tint-ink-secondary shrink-0"}
         />
         <View class="relative items-center justify-center">
-          <Text class="text-xs font-medium opacity-0 select-none">{widthLockCopyLabel()}</Text>
+          <Text class="text-sm font-medium opacity-0 select-none">{widthLockCopyLabel()}</Text>
           <View class="absolute inset-0 items-center justify-center">
             <Text
-              class={`text-xs font-medium truncate ${copied() ? "text-added" : "text-ink-secondary"}`}
+              class={`text-sm font-medium truncate ${copied() ? "text-added" : "text-ink-secondary"}`}
             >
               {copyLabel()}
             </Text>
@@ -790,9 +790,9 @@ export function MessageActionBar(props: MessageActionBarProps): JSX.Element {
           disabled={Boolean(props.disabled)}
           style={resolveMotionStyle(AGENT_MOTION.press)}
           onPress={() => props.onQuote?.()}
-          class="h-7 px-2 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
+          class="min-h-7 px-2 py-0.5 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
         >
-          <Text class="text-xs text-ink-secondary">{quoteLabel()}</Text>
+          <Text class="text-sm text-ink-secondary">{quoteLabel()}</Text>
         </Button>
       </If>
 
@@ -803,10 +803,10 @@ export function MessageActionBar(props: MessageActionBarProps): JSX.Element {
           disabled={Boolean(props.disabled)}
           style={resolveMotionStyle(AGENT_MOTION.press)}
           onPress={() => props.onEdit?.()}
-          class="h-7 px-2 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
+          class="min-h-7 px-2 py-0.5 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
         >
           <ToneIcon name="pencil" size={12} class="tint-ink-secondary shrink-0" />
-          <Text class="text-xs text-ink-secondary">{editLabel()}</Text>
+          <Text class="text-sm text-ink-secondary">{editLabel()}</Text>
         </Button>
       </If>
 
@@ -817,10 +817,10 @@ export function MessageActionBar(props: MessageActionBarProps): JSX.Element {
           disabled={Boolean(props.disabled)}
           style={resolveMotionStyle(AGENT_MOTION.press)}
           onPress={() => props.onEditResend?.()}
-          class="h-7 px-2 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
+          class="min-h-7 px-2 py-0.5 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
         >
           <ToneIcon name="pencil" size={12} class="tint-ink-secondary shrink-0" />
-          <Text class="text-xs text-ink-secondary">{t("agent.msg.editResend")}</Text>
+          <Text class="text-sm text-ink-secondary">{t("agent.msg.editResend")}</Text>
         </Button>
       </If>
 
@@ -831,10 +831,10 @@ export function MessageActionBar(props: MessageActionBarProps): JSX.Element {
           disabled={Boolean(props.disabled)}
           style={resolveMotionStyle(AGENT_MOTION.press)}
           onPress={() => props.onRegenerate?.()}
-          class="h-7 px-2 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
+          class="min-h-7 px-2 py-0.5 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
         >
           <ToneIcon name="refresh-cw" size={12} class="tint-ink-secondary shrink-0" />
-          <Text class="text-xs text-ink-secondary">{regenerateLabel()}</Text>
+          <Text class="text-sm text-ink-secondary">{regenerateLabel()}</Text>
         </Button>
       </If>
 
@@ -845,10 +845,10 @@ export function MessageActionBar(props: MessageActionBarProps): JSX.Element {
           disabled={Boolean(props.disabled)}
           style={resolveMotionStyle(AGENT_MOTION.press)}
           onPress={() => props.onSaveMemory?.()}
-          class="h-7 px-2 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
+          class="min-h-7 px-2 py-0.5 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
         >
           <ToneIcon name="brain" size={12} class="tint-ink-secondary shrink-0" />
-          <Text class="text-xs text-ink-secondary">{t("memory.inline.distillBtn")}</Text>
+          <Text class="text-sm text-ink-secondary">{t("memory.inline.distillBtn")}</Text>
         </Button>
       </If>
 
@@ -875,7 +875,7 @@ export function SettledApprovalGroupRow(props: {
             onPress={() => expanded.update((v) => !v)}
             class="w-full py-1 px-1 flex-row items-center gap-2 bg-transparent"
           >
-            <Text class="text-xs text-ink-secondary truncate flex-1">
+            <Text class="text-sm text-ink-secondary truncate flex-1">
               {groupEntry()?.headline ?? ""}
             </Text>
             <If when={Boolean(groupEntry()?.summaryStatusLabel)}>
@@ -902,7 +902,7 @@ export function SettledApprovalGroupRow(props: {
               <Each of={groupEntry()?.items ?? []} key={(i) => i.id}>
                 {(item) => (
                   <View class="w-full py-0.5 flex-row items-center gap-2">
-                    <Text class="text-xs text-ink-secondary truncate flex-1">
+                    <Text class="text-sm text-ink-secondary truncate flex-1">
                       {item().title}
                     </Text>
                     <If when={Boolean(formatSettledOutcomeLabel(item().outcome))}>
@@ -919,7 +919,7 @@ export function SettledApprovalGroupRow(props: {
       }
     >
       <View class="w-full py-1 px-1 flex-row items-center gap-2">
-        <Text class="text-xs text-ink-secondary truncate flex-1">
+        <Text class="text-sm text-ink-secondary truncate flex-1">
           {singleItem()?.title ?? ""}
         </Text>
         <If when={Boolean(singleItem()?.toolCode)}>
@@ -1047,7 +1047,7 @@ export function InlineApprovalCard(props: {
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
           <View class={`w-2 h-2 rounded-full shrink-0 ${dotClass()}`} />
-          <Text class="text-sm font-medium text-foreground truncate">{presentation().title}</Text>
+          <Text class="text-base font-medium text-foreground truncate">{presentation().title}</Text>
           <If when={Boolean(presentation().toolCode)}>
             <Text class="text-xs font-mono text-ink-tertiary shrink-0">
               {presentation().toolCode ?? ""}
@@ -1252,7 +1252,7 @@ export function MessageRichBody(props: MessageRichBodyProps): JSX.Element {
         return (
           <View class="rounded-lg border border-border bg-tint-group px-3 py-2 flex-row items-center gap-2">
             <ToneIcon name="cpu" size={13} class="tint-ink-tertiary shrink-0" />
-            <Text class="text-xs text-ink-secondary">
+            <Text class="text-sm text-ink-secondary">
               {isEnLocale() ? "Syncing compute-node status…" : "正在同步本机算力状态…"}
             </Text>
           </View>
@@ -1300,7 +1300,7 @@ export function MessageRichBody(props: MessageRichBodyProps): JSX.Element {
         return (
           <View class="rounded-md bg-tint-field px-3 py-2 flex-row items-center gap-2">
             <ToneIcon name="layers" size={13} class="tint-ink-tertiary shrink-0" />
-            <Text class="text-xs text-ink-secondary">
+            <Text class="text-sm text-ink-secondary">
               {isEnLocale() ? "Rendering chart…" : "正在生成图表…"}
             </Text>
           </View>
@@ -1424,7 +1424,7 @@ export function MessageRichBody(props: MessageRichBodyProps): JSX.Element {
                     class="tint-ink-secondary shrink-0"
                   />
                   <Text class="text-xs text-ink-tertiary shrink-0">{meta().kindLabel}</Text>
-                  <Text class="text-xs font-medium text-foreground truncate">
+                  <Text class="text-sm font-medium text-foreground truncate">
                     {meta().displayName}
                   </Text>
                 </Button>

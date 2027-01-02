@@ -236,7 +236,7 @@ export function CalendarEventSidePane(props: CalendarEventSidePaneProps): JSX.El
                         >
                           <View class="flex-row items-center gap-2 min-w-0 flex-1">
                             <ToneIcon name="file-text" size={12} class="tint-ink-secondary shrink-0" />
-                            <Text class="text-sm font-mono text-foreground truncate">{uri()}</Text>
+                            <Text class="text-base font-mono text-foreground truncate">{uri()}</Text>
                           </View>
                           <ToneIcon name="chevron-right" size={12} class="tint-ink-tertiary shrink-0" />
                         </Button>

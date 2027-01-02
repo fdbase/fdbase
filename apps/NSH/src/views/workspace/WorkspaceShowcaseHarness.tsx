@@ -222,7 +222,7 @@ function MediaShowcaseScene(): JSX.Element {
       <View class="h-[46px] shrink-0 px-5 border-b border-border bg-background flex-row items-center justify-between gap-3">
         <View class="flex-row items-center gap-2">
           <ToneIcon name="layers" size={15} class="tint-ink-secondary" />
-          <Text class="text-sm font-semibold text-foreground">
+          <Text class="text-lg font-semibold text-foreground">
             全媒体知识子插件 · ADR-0005
           </Text>
           <ToneBadge label="4 扩展 + 优雅降级" tone="neutral" />
@@ -259,7 +259,7 @@ function MediaShowcaseScene(): JSX.Element {
         <View class="flex-col gap-1.5" testID="showcase-media-fallback-section">
           <View class="flex-row items-center gap-1.5">
             <ToneIcon name="shield" size={13} class="tint-ink-secondary" />
-            <Text class="text-xs font-medium text-ink-secondary">
+            <Text class="text-sm font-medium text-ink-secondary">
               插件停用优雅降级（ext.videos 已停用，自动回退为 core.workspace 原件卡）
             </Text>
           </View>

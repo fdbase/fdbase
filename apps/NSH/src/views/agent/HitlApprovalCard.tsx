@@ -151,7 +151,7 @@ export function HitlApprovalCard(props: HitlApprovalCardProps): JSX.Element {
           />
           <Text
             testID={`hitl-settled-line-${props.approvalId}`}
-            class="text-xs text-ink-tertiary truncate flex-1"
+            class="text-sm text-ink-tertiary truncate flex-1"
           >
             {settledLineText()}
           </Text>

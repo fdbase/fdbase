@@ -62,7 +62,7 @@ function StepHitlResumeBox(props: StepHitlResumeBoxProps): JSX.Element {
     >
       <View class="flex-row items-center gap-2">
         <View class="h-2 w-2 rounded-full bg-warning shrink-0" />
-        <Text class="text-xs font-medium text-attention flex-1">
+        <Text class="text-base font-medium text-attention flex-1">
           {t("workflows.hitlWaitingPrompt")}
         </Text>
       </View>
@@ -122,7 +122,7 @@ export function WorkflowRunInspector(props: WorkflowRunInspectorProps): JSX.Elem
     <View testID="workflow-run-inspector" class="gap-4">
       {/* Top Toolbar */}
       <View class="flex-row items-center justify-between gap-2">
-        <Text class="text-sm font-medium text-ink-secondary tabular-nums">
+        <Text class="text-base font-medium text-ink-secondary tabular-nums">
           {t("workflows.runHistoryCount", { count: props.runs().length })}
         </Text>
         <ToneButton
@@ -183,7 +183,7 @@ export function WorkflowRunInspector(props: WorkflowRunInspectorProps): JSX.Elem
                       </Text>
                     </View>
                     <View class="flex-row items-center justify-between gap-2 w-full">
-                      <Text class="text-xs text-ink-secondary truncate">
+                      <Text class="text-sm text-ink-secondary truncate">
                         {triggerKindLabel(run().trigger_kind)}
                       </Text>
                       <Text class="text-xs font-mono text-ink-tertiary tabular-nums shrink-0">
@@ -309,7 +309,7 @@ export function WorkflowRunInspector(props: WorkflowRunInspectorProps): JSX.Elem
                       size={14}
                       class="tint-destructive shrink-0 mt-0.5"
                     />
-                    <Text class="text-xs text-destructive flex-1">
+                    <Text class="text-sm text-destructive flex-1">
                       {props.runDetail()!.run.error_message ?? ""}
                     </Text>
                   </View>
@@ -318,19 +318,19 @@ export function WorkflowRunInspector(props: WorkflowRunInspectorProps): JSX.Elem
                 {/* Run Input / Output Summary Wells */}
                 <View class="flex-row gap-3">
                   <View class="flex-1 min-w-0 rounded-[10px] bg-code-bg p-2.5 gap-1">
-                    <Text class="text-xs text-ink-tertiary">{t("workflows.runInputLabel")}</Text>
+                    <Text class="text-sm font-medium text-ink-tertiary">{t("workflows.runInputLabel")}</Text>
                     <Text
                       testID="workflow-run-input-json"
-                      class="text-xs font-mono text-ink-secondary"
+                      class="text-sm font-mono text-ink-secondary"
                     >
                       {formatJsonPretty(props.runDetail()!.run.input_json, 500)}
                     </Text>
                   </View>
                   <View class="flex-1 min-w-0 rounded-[10px] bg-code-bg p-2.5 gap-1">
-                    <Text class="text-xs text-ink-tertiary">{t("workflows.runOutputLabel")}</Text>
+                    <Text class="text-sm font-medium text-ink-tertiary">{t("workflows.runOutputLabel")}</Text>
                     <Text
                       testID="workflow-run-output-json"
-                      class="text-xs font-mono text-ink-secondary"
+                      class="text-sm font-mono text-ink-secondary"
                     >
                       {formatJsonPretty(props.runDetail()!.run.output_json, 500)}
                     </Text>
@@ -339,7 +339,7 @@ export function WorkflowRunInspector(props: WorkflowRunInspectorProps): JSX.Elem
 
                 {/* Per-Step Checkpoint Cards */}
                 <View class="gap-2.5">
-                  <Text class="text-sm font-semibold text-ink-secondary tabular-nums">
+                  <Text class="text-lg font-semibold text-foreground tabular-nums">
                     {t("workflows.stepCheckpointsTitle", { count: orderedSteps().length })}
                   </Text>
                   <Each of={orderedSteps()} key={(st) => st.id}>
@@ -382,7 +382,7 @@ export function WorkflowRunInspector(props: WorkflowRunInspectorProps): JSX.Elem
                         {/* Step Error Message */}
                         <If when={Boolean(stepRun().error_message)}>
                           <View class="rounded-[8px] bg-destructive/10 px-2.5 py-1.5">
-                            <Text class="text-xs text-destructive">
+                            <Text class="text-sm text-destructive">
                               {stepRun().error_message ?? ""}
                             </Text>
                           </View>
@@ -391,18 +391,18 @@ export function WorkflowRunInspector(props: WorkflowRunInspectorProps): JSX.Elem
                         {/* Step Input / Output JSON */}
                         <View class="flex-row gap-2">
                           <View class="flex-1 min-w-0 rounded-[8px] bg-code-bg px-2.5 py-1.5 gap-0.5">
-                            <Text class="text-xs text-ink-tertiary">
+                            <Text class="text-sm font-medium text-ink-tertiary">
                               {t("workflows.stepInputLabel")}
                             </Text>
-                            <Text class="text-xs font-mono text-ink-secondary">
+                            <Text class="text-sm font-mono text-ink-secondary">
                               {formatJsonPretty(stepRun().input_json, 400)}
                             </Text>
                           </View>
                           <View class="flex-1 min-w-0 rounded-[8px] bg-code-bg px-2.5 py-1.5 gap-0.5">
-                            <Text class="text-xs text-ink-tertiary">
+                            <Text class="text-sm font-medium text-ink-tertiary">
                               {t("workflows.stepOutputLabel")}
                             </Text>
-                            <Text class="text-xs font-mono text-ink-secondary">
+                            <Text class="text-sm font-mono text-ink-secondary">
                               {formatJsonPretty(stepRun().output_json, 400)}
                             </Text>
                           </View>

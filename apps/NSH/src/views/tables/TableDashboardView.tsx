@@ -196,7 +196,7 @@ export function TableDashboardView(props: TableDashboardViewProps): JSX.Element 
       <View class="flex-row items-center justify-between px-6 py-3 border-b border-border/60 gap-2">
         <View class="flex-row items-center gap-2 min-w-0">
           <ToneIcon name="layout-dashboard" size={14} class="tint-ink-secondary" />
-          <Text class="text-xs font-medium text-ink-secondary truncate tabular-nums" testID="table-dashboard-subtitle">
+          <Text class="text-sm font-medium text-ink-secondary truncate tabular-nums" testID="table-dashboard-subtitle">
             {isZh()
               ? `${props.table.name} · BI 仪表盘（${props.records.length} 条记录 · ${activeWidgets().length} 个组件）`
               : `${props.table.name} · BI Dashboard (${props.records.length} records · ${activeWidgets().length} widgets)`}
@@ -206,8 +206,8 @@ export function TableDashboardView(props: TableDashboardViewProps): JSX.Element 
               testID="table-dashboard-agg-error"
               class="flex-row items-center gap-1 px-2 py-0.5 rounded-[5px] bg-warning/15 border border-warning/35"
             >
-              <ToneIcon name="alert-circle" size={11} class="tint-warning shrink-0" />
-              <Text class="text-xs text-warning truncate max-w-[220px]">
+              <ToneIcon name="alert-circle" size={12} class="tint-warning shrink-0" />
+              <Text class="text-sm text-warning truncate max-w-[220px]">
                 {isZh() ? `聚合接口降级本地计算：${aggregateError()}` : `Local fallback: ${aggregateError()}`}
               </Text>
             </View>
@@ -278,7 +278,7 @@ export function TableDashboardView(props: TableDashboardViewProps): JSX.Element 
               testID="table-dashboard-empty"
               class="rounded-[18px] bg-surface border border-border/60 p-8 items-center gap-3"
             >
-              <Text class="text-sm font-medium text-foreground">
+              <Text class="text-base font-medium text-foreground">
                 {isZh() ? "此仪表盘暂无卡片" : "No dashboard widgets yet"}
               </Text>
               <ToneButton

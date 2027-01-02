@@ -20,7 +20,7 @@
 }
 
 .ucat-filter-label {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 500;
   color: var(--tertiary);
   min-width: 56px;
@@ -77,7 +77,7 @@
 }
 
 .ucat-slot-name {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
 }
 
@@ -102,7 +102,7 @@
 }
 
 .ucat-meta-key {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--tertiary);
   min-width: 60px;
 }
@@ -248,7 +248,7 @@
 }
 
 .lh-telemetry-hint {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--tertiary);
 }
 

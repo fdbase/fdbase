@@ -198,7 +198,7 @@ export function TableGridView(props: TableGridViewProps): JSX.Element {
                       size={13}
                       class="tint-ink-secondary"
                     />
-                    <Text class="text-xs font-semibold text-foreground">{sec().label}</Text>
+                    <Text class="text-base font-semibold text-foreground">{sec().label}</Text>
                     <ToneBadge label={`${sec().records.length}`} tone="neutral" />
                   </View>
                 </Button>
@@ -218,7 +218,7 @@ export function TableGridView(props: TableGridViewProps): JSX.Element {
                               size={11}
                               class="tint-ink-tertiary shrink-0"
                             />
-                            <Text class="text-xs font-medium text-ink-secondary truncate">
+                            <Text class="text-sm font-medium text-ink-secondary truncate">
                               {fld().name}
                             </Text>
                           </View>
@@ -343,8 +343,8 @@ export function TableGridView(props: TableGridViewProps): JSX.Element {
           classes={{
             root: "bg-background text-foreground w-full",
             header: "bg-surface border-b border-border",
-            headerCell: "px-1 text-xs font-medium text-ink-secondary border-r border-border",
-            headerContent: "flex-row items-center justify-between gap-1 text-xs font-medium text-ink-secondary",
+            headerCell: "px-1 text-sm font-medium text-ink-secondary border-r border-border",
+            headerContent: "flex-row items-center justify-between gap-1 text-sm font-medium text-ink-secondary",
             headerCellSorted: "text-foreground",
             sortIndicator: "text-ink-tertiary ml-1",
             sortAscending: "text-foreground",
@@ -354,7 +354,7 @@ export function TableGridView(props: TableGridViewProps): JSX.Element {
             rowHover: "bg-tint-group",
             rowSelected: "bg-tint-field/60",
             rowActive: "bg-tint-field",
-            cell: "px-0 text-sm text-foreground border-r border-border",
+            cell: "px-0 text-base text-foreground border-r border-border",
             cellSelected: "bg-tint-field/70 text-foreground",
             cellActive: "bg-tint-field text-foreground",
             selectionFill: "bg-tint-field",
@@ -366,7 +366,7 @@ export function TableGridView(props: TableGridViewProps): JSX.Element {
               props.visibleFields[header.column] ??
               props.table.fields.find((f) => f.key === header.key);
             if (!field) {
-              return <Text class="text-xs font-medium text-ink-secondary truncate">{header.title}</Text>;
+              return <Text class="text-sm font-medium text-ink-secondary truncate">{header.title}</Text>;
             }
             const activeSort = props.tableSort;
             const dir = activeSort && activeSort.key === field.key ? (activeSort.direction ?? null) : null;
@@ -394,7 +394,7 @@ export function TableGridView(props: TableGridViewProps): JSX.Element {
             if (!rec || !field) {
               return (
                 <View class="flex-1 px-2.5 justify-center">
-                  <Text class="text-sm text-foreground truncate">{cell.text}</Text>
+                  <Text class="text-base text-foreground truncate">{cell.text}</Text>
                 </View>
               );
             }
@@ -464,7 +464,7 @@ export function TableGridView(props: TableGridViewProps): JSX.Element {
         testID="tables-aggregation-bar"
       >
         <View class="flex-row items-center gap-3 flex-1 min-w-0 overflow-hidden">
-          <Text class="text-xs font-medium text-ink-secondary tabular-nums shrink-0" testID="tables-agg-count">
+          <Text class="text-sm font-medium text-ink-secondary tabular-nums shrink-0" testID="tables-agg-count">
             {footerRowCountLabel()}
           </Text>
           <Each of={visibleAggregations()} key={(agg) => agg.fieldKey}>

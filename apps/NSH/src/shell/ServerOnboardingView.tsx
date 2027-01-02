@@ -340,7 +340,7 @@ export function QuickStartOnboardingWizard(props: QuickStartOnboardingWizardProp
           label={isEn() ? `Step ${step()} / 3` : `步骤 ${step()} / 3`}
           tone="accent"
         />
-        <Text class="text-sm font-semibold text-foreground">
+        <Text class="text-base font-semibold text-foreground">
           {step() === 1
             ? isEn()
               ? "Local AI Tools"
@@ -368,7 +368,7 @@ export function QuickStartOnboardingWizard(props: QuickStartOnboardingWizardProp
               onPress={() => void handleProbeLocalAi()}
             />
             <If when={probeDone()}>
-              <Text testID="wizard-probe-count" class="text-xs text-ink-tertiary tabular-nums">
+              <Text testID="wizard-probe-count" class="text-sm text-ink-tertiary tabular-nums">
                 {isEn()
                   ? `Detected ${aiCandidates().length} tool(s)`
                   : `已探测到 ${aiCandidates().length} 个本机工具`}
@@ -382,7 +382,7 @@ export function QuickStartOnboardingWizard(props: QuickStartOnboardingWizardProp
               style={G2}
               class="rounded-[12px] bg-background border border-border p-3"
             >
-              <Text class="text-xs text-ink-secondary">
+              <Text class="text-sm text-ink-secondary">
                 {isEn()
                   ? "No local tools found. Skip and configure in Settings."
                   : "未检测到本机工具，可跳过并在设置中配置。"}
@@ -404,7 +404,7 @@ export function QuickStartOnboardingWizard(props: QuickStartOnboardingWizardProp
                     >
                       <View class="flex-1 min-w-0 gap-1">
                         <View class="flex-row items-center gap-1.5 flex-wrap">
-                          <Text class="text-sm font-medium text-foreground">{cand().name}</Text>
+                          <Text class="text-base font-medium text-foreground">{cand().name}</Text>
                           <ToneBadge label={formatToolKindLabel(cand().sourceTool)} tone="neutral" />
                           <If when={cand().hasApiKey}>
                             <ToneBadge
@@ -419,10 +419,10 @@ export function QuickStartOnboardingWizard(props: QuickStartOnboardingWizardProp
                             />
                           </If>
                         </View>
-                        <Text class="text-xs font-mono text-ink-tertiary truncate">
+                        <Text class="text-sm font-mono text-ink-tertiary truncate">
                           {cand().baseUrl}
                         </Text>
-                        <Text class="text-xs text-ink-secondary tabular-nums">
+                        <Text class="text-sm text-ink-secondary tabular-nums">
                           {isEn()
                             ? `${cand().models.length} model(s) · default: ${cand().defaultModel}`
                             : `${cand().models.length} 个模型 · 默认：${cand().defaultModel}`}
@@ -443,7 +443,7 @@ export function QuickStartOnboardingWizard(props: QuickStartOnboardingWizardProp
           </If>
 
           <If when={Boolean(step1Error())}>
-            <Text testID="wizard-step1-error" class="text-xs text-destructive">
+            <Text testID="wizard-step1-error" class="text-sm text-destructive">
               {step1Error() ?? ""}
             </Text>
           </If>
@@ -524,7 +524,7 @@ export function QuickStartOnboardingWizard(props: QuickStartOnboardingWizardProp
           </If>
 
           <If when={Boolean(step2Error())}>
-            <Text testID="wizard-step2-error" class="text-xs text-destructive">
+            <Text testID="wizard-step2-error" class="text-sm text-destructive">
               {step2Error() ?? ""}
             </Text>
           </If>
@@ -571,11 +571,11 @@ export function QuickStartOnboardingWizard(props: QuickStartOnboardingWizardProp
                 >
                   <View class="flex-1 min-w-0 gap-1">
                     <View class="flex-row items-center gap-1.5">
-                      <Text class="text-sm font-medium text-foreground">
+                      <Text class="text-base font-medium text-foreground">
                         {`${tpl().avatarEmoji} ${isEn() ? tpl().nameEn : tpl().nameZh}`}
                       </Text>
                     </View>
-                    <Text class="text-xs text-ink-secondary">
+                    <Text class="text-sm text-ink-secondary">
                       {isEn() ? tpl().descEn : tpl().descZh}
                     </Text>
                   </View>
@@ -592,7 +592,7 @@ export function QuickStartOnboardingWizard(props: QuickStartOnboardingWizardProp
           </View>
 
           <If when={enabledBotSlugs().length > 0}>
-            <Text testID="wizard-bots-enabled-summary" class="text-xs text-ink-secondary">
+            <Text testID="wizard-bots-enabled-summary" class="text-sm text-ink-secondary">
               {isEn()
                 ? `Enabled: ${enabledBotSlugs().join(", ")}`
                 : `已启用：${enabledBotSlugs().join("、")}`}
@@ -600,7 +600,7 @@ export function QuickStartOnboardingWizard(props: QuickStartOnboardingWizardProp
           </If>
 
           <If when={Boolean(step3Error())}>
-            <Text testID="wizard-step3-error" class="text-xs text-destructive">
+            <Text testID="wizard-step3-error" class="text-sm text-destructive">
               {step3Error() ?? ""}
             </Text>
           </If>
@@ -847,7 +847,7 @@ export function ServerOnboardingView(props?: ServerOnboardingViewProps): JSX.Ele
                       <ToneIcon name="check" size={14} class="tint-added shrink-0" />
                     </If>
                     <Text
-                      class={`text-xs truncate ${
+                      class={`text-base truncate ${
                         stage().status === "pending"
                           ? "text-ink-tertiary"
                           : "font-medium text-foreground"
@@ -856,7 +856,7 @@ export function ServerOnboardingView(props?: ServerOnboardingViewProps): JSX.Ele
                       {shellText(stage().labelZh, stage().labelEn)}
                     </Text>
                   </View>
-                  <Text class="text-xs text-ink-tertiary shrink-0">
+                  <Text class="text-sm text-ink-tertiary shrink-0">
                     {stage().status === "done"
                       ? shellText("已完成", "Done")
                       : stage().status === "active"
@@ -875,7 +875,7 @@ export function ServerOnboardingView(props?: ServerOnboardingViewProps): JSX.Ele
           <Text class="text-xl font-semibold text-foreground">{t("onboarding.localFailedTitle")}</Text>
           <View style={G2} class="rounded-[16px] bg-surface p-4 gap-3">
             <If when={Boolean(bootError())}>
-              <Text class="text-xs text-destructive">{bootError()}</Text>
+              <Text class="text-sm text-destructive">{bootError()}</Text>
             </If>
             <View class="flex-row items-center justify-between gap-2 pt-1">
               <ToneButton
@@ -955,7 +955,7 @@ export function ServerOnboardingView(props?: ServerOnboardingViewProps): JSX.Ele
                     )}
                   </Each>
                   <If when={isOidcPending()}>
-                    <Text class="text-xs text-ink-secondary">{t("onboarding.oidcPending")}</Text>
+                    <Text class="text-sm text-ink-secondary">{t("onboarding.oidcPending")}</Text>
                   </If>
                 </View>
               </If>
@@ -995,7 +995,7 @@ export function ServerOnboardingView(props?: ServerOnboardingViewProps): JSX.Ele
                 />
               </View>
               <If when={Boolean(errorMsg())}>
-                <Text testID="onboarding-error" class="text-xs text-destructive">
+                <Text testID="onboarding-error" class="text-sm text-destructive">
                   {errorMsg()}
                 </Text>
               </If>

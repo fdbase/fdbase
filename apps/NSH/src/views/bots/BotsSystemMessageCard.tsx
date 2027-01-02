@@ -33,7 +33,7 @@ export function BotsSystemMessageCard(props: BotsSystemMessageCardProps): JSX.El
           <View class="flex-row items-center gap-2 w-full">
             <View class="flex-1 h-[1px] bg-border" />
             <View class="rounded-full bg-tint-field px-3 py-1 shrink-0">
-              <Text class="text-xs text-ink-secondary">{props.content}</Text>
+              <Text class="text-sm text-ink-secondary">{props.content}</Text>
             </View>
             <View class="flex-1 h-[1px] bg-border" />
           </View>
@@ -48,7 +48,7 @@ export function BotsSystemMessageCard(props: BotsSystemMessageCardProps): JSX.El
         <View class="flex-row items-center justify-between gap-2">
           <View class="flex-row items-center gap-1.5">
             <ToneIcon name="info" size={12} class="tint-ink-secondary shrink-0" />
-            <Text class="text-xs font-medium text-ink-secondary">系统执行回报</Text>
+            <Text class="text-sm font-medium text-ink-secondary">系统执行回报</Text>
           </View>
           <Text class="text-xs text-ink-tertiary tabular-nums">{props.timestamp}</Text>
         </View>

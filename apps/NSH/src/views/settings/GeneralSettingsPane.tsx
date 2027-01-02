@@ -224,7 +224,7 @@ export function GeneralSettingsPane(): JSX.Element {
                   />
                 </View>
                 <View class="flex-row items-center justify-between gap-2 pt-1">
-                  <Text class="text-xs text-ink-tertiary flex-1">
+                  <Text class="text-sm text-ink-tertiary flex-1">
                     {t("settings.network.reconnectNotice")}
                   </Text>
                   <ToneButton

@@ -235,7 +235,7 @@ function MeetingsTestHarness(): JSX.Element {
             })
           }
         >
-          <Text class="text-xs">emit-rms</Text>
+          <Text class="text-base">emit-rms</Text>
         </Button>
         <Button
           testID="harness-emit-flac-chunk"
@@ -247,7 +247,7 @@ function MeetingsTestHarness(): JSX.Element {
             })
           }
         >
-          <Text class="text-xs">emit-chunk</Text>
+          <Text class="text-base">emit-chunk</Text>
         </Button>
         <Button
           testID="harness-emit-speech-partial"
@@ -257,7 +257,7 @@ function MeetingsTestHarness(): JSX.Element {
             })
           }
         >
-          <Text class="text-xs">emit-partial</Text>
+          <Text class="text-base">emit-partial</Text>
         </Button>
         <Button
           testID="harness-emit-speech-final"
@@ -267,7 +267,7 @@ function MeetingsTestHarness(): JSX.Element {
             })
           }
         >
-          <Text class="text-xs">emit-final</Text>
+          <Text class="text-base">emit-final</Text>
         </Button>
         <Button
           testID="harness-emit-meeting-detected"
@@ -282,7 +282,7 @@ function MeetingsTestHarness(): JSX.Element {
             })
           }
         >
-          <Text class="text-xs">emit-detect</Text>
+          <Text class="text-base">emit-detect</Text>
         </Button>
         <Button
           testID="harness-emit-alerts"
@@ -296,7 +296,7 @@ function MeetingsTestHarness(): JSX.Element {
             })
           }
         >
-          <Text class="text-xs">emit-alerts</Text>
+          <Text class="text-base">emit-alerts</Text>
         </Button>
       </View>
       <MeetingsView />

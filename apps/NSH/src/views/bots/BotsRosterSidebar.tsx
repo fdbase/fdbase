@@ -356,10 +356,10 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
             testID="bots-filter-all"
             style={MOTION.press}
             onPress={() => setFilter("all")}
-            class={`rounded-full border px-2 py-0.5 flex-row items-center gap-1 ${filterPillClass("all", false)}`}
+            class={`rounded-full border px-2.5 py-1 flex-row items-center gap-1 ${filterPillClass("all", false)}`}
           >
             <Text
-              class={`text-xs ${
+              class={`text-sm ${
                 activeFilter() === "all"
                   ? "font-medium text-foreground"
                   : "text-ink-secondary"
@@ -374,7 +374,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
             testID="bots-filter-pending_approval"
             style={MOTION.press}
             onPress={() => setFilter("pending_approval")}
-            class={`rounded-full border px-2 py-0.5 flex-row items-center gap-1 ${filterPillClass(
+            class={`rounded-full border px-2.5 py-1 flex-row items-center gap-1 ${filterPillClass(
               "pending_approval",
               pendingApprovalCount() > 0,
             )}`}
@@ -383,7 +383,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
               <View class="h-1.5 w-1.5 rounded-full bg-warning shrink-0" />
             </If>
             <Text
-              class={`text-xs tabular-nums ${
+              class={`text-sm tabular-nums ${
                 activeFilter() === "pending_approval" || pendingApprovalCount() > 0
                   ? "font-medium text-foreground"
                   : "text-ink-tertiary"
@@ -400,10 +400,10 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
             testID="bots-filter-duty"
             style={MOTION.press}
             onPress={() => setFilter("duty")}
-            class={`rounded-full border px-2 py-0.5 flex-row items-center gap-1 ${filterPillClass("duty", false)}`}
+            class={`rounded-full border px-2.5 py-1 flex-row items-center gap-1 ${filterPillClass("duty", false)}`}
           >
             <Text
-              class={`text-xs tabular-nums ${
+              class={`text-sm tabular-nums ${
                 activeFilter() === "duty"
                   ? "font-medium text-foreground"
                   : "text-ink-secondary"
@@ -426,7 +426,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
               {/* Upper Section: Collaborative Group Rooms (`participant_bot_ids.length !== 1`) */}
               <View class="gap-1">
                 <View class="flex-row items-center justify-between px-1.5 py-0.5">
-                  <Text class="text-xs font-medium text-ink-tertiary">
+                  <Text class="text-sm font-medium text-ink-tertiary">
                     {bt("roster.group.rooms")}
                   </Text>
                   <Text class="text-xs text-ink-tertiary tabular-nums">
@@ -438,7 +438,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                   when={filteredRooms().length > 0}
                   else={
                     <View class="px-2 py-2">
-                      <Text class="text-xs text-ink-tertiary">
+                      <Text class="text-sm text-ink-tertiary">
                         {activeQuery() || activeFilter() !== "all"
                           ? bt("roster.empty")
                           : "暂无协作群聊"}
@@ -540,7 +540,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                                     count: th().participant_bot_ids.length,
                                   })}
                                 </Text>
-                                <Text class="text-xs text-ink-secondary truncate flex-1">
+                                <Text class="text-sm text-ink-secondary truncate flex-1">
                                   {preview()}
                                 </Text>
                               </View>
@@ -568,7 +568,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
               {/* Lower Section: AI Colleagues (1:1 Direct Chat) */}
               <View class="gap-1">
                 <View class="flex-row items-center justify-between px-1.5 py-0.5">
-                  <Text class="text-xs font-medium text-ink-tertiary">
+                  <Text class="text-sm font-medium text-ink-tertiary">
                     {bt("roster.group.bots")}
                   </Text>
                   <Text class="text-xs text-ink-tertiary tabular-nums">
@@ -580,7 +580,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                   when={filteredBots().length > 0}
                   else={
                     <View class="px-2 py-2">
-                      <Text class="text-xs text-ink-tertiary">{bt("roster.empty")}</Text>
+                      <Text class="text-sm text-ink-tertiary">{bt("roster.empty")}</Text>
                     </View>
                   }
                 >
@@ -615,7 +615,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                               <If
                                 when={Boolean(avatarIcon())}
                                 else={
-                                  <Text class="text-xs font-medium text-foreground">
+                                  <Text class="text-sm font-medium text-foreground">
                                     {avatarInitial()}
                                   </Text>
                                 }
@@ -661,7 +661,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                               </View>
 
                               <View class="w-full flex-row items-center justify-between gap-1.5">
-                                <Text class="text-xs text-ink-tertiary truncate flex-1">
+                                <Text class="text-sm text-ink-tertiary truncate flex-1">
                                   {`@${bot().slug}`}
                                 </Text>
                                 <View class="flex-row items-center gap-1.5 shrink-0">
@@ -701,7 +701,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
             testID="bots-roster-empty-onboarding"
             class="rounded-[12px] border border-border bg-tint-group p-3 gap-2.5"
           >
-            <Text class="text-sm font-medium text-foreground">
+            <Text class="text-base font-semibold text-foreground">
               {bt("wizard.title")}
             </Text>
             <View class="gap-1.5">
@@ -714,13 +714,13 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                     class="w-full rounded-[10px] border border-border bg-surface hover:bg-tint-field px-2.5 py-2 flex-row items-center gap-2"
                   >
                     <View class="h-7 w-7 rounded-full bg-tint-strong items-center justify-center shrink-0">
-                      <Text class="text-xs">{preset().avatarEmoji}</Text>
+                      <Text class="text-sm">{preset().avatarEmoji}</Text>
                     </View>
                     <View class="flex-1 min-w-0 gap-0.5">
-                      <Text class="text-sm font-medium text-foreground truncate">
+                      <Text class="text-base font-medium text-foreground truncate">
                         {preset().label}
                       </Text>
-                      <Text class="text-xs text-ink-tertiary truncate">
+                      <Text class="text-sm text-ink-tertiary truncate">
                         {preset().description}
                       </Text>
                     </View>

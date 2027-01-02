@@ -316,16 +316,16 @@ function HomeTestHarness(): JSX.Element {
       <View class="flex-row items-center justify-between px-3 py-1.5 bg-surface border-b border-border/60">
         <View class="flex-row items-center gap-2">
           <Button testID="harness-mode-home" onPress={() => mode.set("home")}>
-            <Text class="text-xs text-foreground">Home</Text>
+            <Text class="text-base text-foreground">Home</Text>
           </Button>
           <Button testID="harness-mode-showcase" onPress={() => mode.set("showcase")}>
-            <Text class="text-xs text-foreground">Showcase</Text>
+            <Text class="text-base text-foreground">Showcase</Text>
           </Button>
           <Button testID="harness-mode-blank" onPress={() => mode.set("blank")}>
-            <Text class="text-xs text-foreground">Blank</Text>
+            <Text class="text-base text-foreground">Blank</Text>
           </Button>
           <Button testID="harness-clear-swr" onPress={() => clearHomeSwrCache()}>
-            <Text class="text-xs text-foreground">ClearSWR</Text>
+            <Text class="text-base text-foreground">ClearSWR</Text>
           </Button>
         </View>
         <Text class="text-xs text-ink-tertiary" testID="harness-route-indicator">

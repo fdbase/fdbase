@@ -189,7 +189,7 @@ export function SidePaneQuickChatPane(props: SidePaneQuickChatPaneProps): JSX.El
         {/* Compact Context & Action Bar */}
         <View class="px-3 py-2 border-b border-border flex-row items-center justify-between gap-2 shrink-0">
           <View class="flex-row items-center gap-2 min-w-0 flex-1">
-            <Text class="text-xs font-medium text-foreground truncate">
+            <Text class="text-base font-medium text-foreground truncate">
               {props.tab.title || t("sidepane.chat.title")}
             </Text>
             <If when={Boolean(contextAnchorLabel())}>
@@ -232,10 +232,10 @@ export function SidePaneQuickChatPane(props: SidePaneQuickChatPaneProps): JSX.El
           else={
             <View class="flex-1 items-center justify-center px-6 gap-2">
               <ToneIcon name="message-square" size={20} class="tint-ink-tertiary" />
-              <Text class="text-sm font-medium text-foreground">
+              <Text class="text-base font-medium text-foreground">
                 {t("sidepane.chat.emptyTitle")}
               </Text>
-              <Text class="text-xs text-ink-tertiary text-center">
+              <Text class="text-sm text-ink-tertiary text-center">
                 {t("sidepane.chat.emptyDesc")}
               </Text>
             </View>
@@ -253,7 +253,7 @@ export function SidePaneQuickChatPane(props: SidePaneQuickChatPaneProps): JSX.El
                       msg().role === "user" ? "bg-tint-field" : "bg-surface"
                     }`}
                   >
-                    <Text class="text-sm text-foreground">
+                    <Text class="text-base text-foreground">
                       {msg().content || (msg().streaming ? "…" : "")}
                     </Text>
                   </View>

@@ -154,7 +154,7 @@ export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
       <View class="h-[46px] px-3.5 border-b border-outline/40 flex-row items-center justify-between gap-1.5">
         <View class="flex-row items-center gap-1.5 min-w-0 pl-0.5">
           <ToneIcon name="mic" size={14} class="tint-ink-secondary shrink-0" />
-          <Text class="text-base font-semibold text-foreground truncate">
+          <Text class="text-lg font-semibold text-foreground truncate">
             {isZh() ? "会议" : "Meetings"}
           </Text>
           <If when={props.serverMeetings().length > 0}>
@@ -255,7 +255,7 @@ export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
               else={
                 <View class="items-center gap-2">
                   <ToneIcon name="search" size={18} class="tint-ink-tertiary" />
-                  <Text class="text-xs text-ink-tertiary">
+                  <Text class="text-sm text-ink-tertiary">
                     {isZh() ? "未找到匹配的会议" : "No matching meetings"}
                   </Text>
                 </View>
@@ -276,7 +276,7 @@ export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
           <Each of={groups()} key={(g) => g.key}>
             {(group) => (
               <View class="gap-0.5">
-                <Text class="px-2.5 pb-1 text-xs font-medium text-ink-tertiary">
+                <Text class="px-2.5 pb-1 text-sm font-medium text-ink-tertiary">
                   {group().label}
                 </Text>
                 <Each of={group().items} key={(m) => m.id}>
@@ -367,7 +367,7 @@ export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
                   class="rounded-md px-2 py-1 bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
                 >
                   <ToneIcon name="upload" size={12} class="tint-ink-secondary shrink-0" />
-                  <Text class="text-xs font-medium text-foreground tabular-nums">
+                  <Text class="text-sm font-medium text-foreground tabular-nums">
                     {isZh()
                       ? `${props.spoolItems().length} 条待同步`
                       : `${props.spoolItems().length} pending`}
@@ -377,7 +377,7 @@ export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
             >
               <TonePopoverContent class="gap-2">
                 <View class="flex-row items-center justify-between px-1">
-                  <Text class="text-sm font-semibold text-foreground">
+                  <Text class="text-base font-semibold text-foreground">
                     {isZh() ? "离线录音队列" : "Offline Audio Spool"}
                   </Text>
                   <ToneBadge label={String(props.spoolItems().length)} tone="neutral" />
@@ -390,7 +390,7 @@ export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
                       class="rounded-[8px] bg-background border border-border px-2.5 py-2 flex-row items-center justify-between gap-2"
                     >
                       <View class="flex-1 min-w-0 gap-0.5">
-                        <Text class="text-sm font-medium text-foreground truncate">
+                        <Text class="text-base font-medium text-foreground truncate">
                           {item().title || item().id}
                         </Text>
                         <Text class="text-xs text-ink-tertiary tabular-nums">

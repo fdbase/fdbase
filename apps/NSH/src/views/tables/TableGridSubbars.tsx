@@ -116,7 +116,7 @@ export function ColumnAggChip(props: {
           style={MOTION.press}
           class="px-1.5 py-0.5 rounded-[5px] hover:bg-tint-field active:scale-[0.97]"
         >
-          <Text class="text-xs text-ink-secondary tabular-nums truncate">{label()}</Text>
+          <Text class="text-sm text-ink-secondary tabular-nums truncate">{label()}</Text>
         </Button>
       }
     >
@@ -125,13 +125,13 @@ export function ColumnAggChip(props: {
           {(m) => (
             <Button
               testID={`tables-agg-mode-${props.field.key}-${m()}`}
-              class="w-full flex-row items-center justify-between px-2 py-1 rounded-[6px] hover:bg-tint-field"
+              class="w-full flex-row items-center justify-between px-2 py-1.5 rounded-[6px] hover:bg-tint-field"
               onPress={() => {
                 props.onModeChange(m());
                 open.set(false);
               }}
             >
-              <Text class="text-xs text-foreground">{aggModeLabel(m())}</Text>
+              <Text class="text-base text-foreground">{aggModeLabel(m())}</Text>
               <If when={props.mode === m()}>
                 <ToneIcon name="check" size={11} class="tint-foreground" />
               </If>
@@ -178,13 +178,13 @@ export function TableInlineEditBar(props: TableInlineEditBarProps): JSX.Element 
                   testID={`tables-inline-field-${field().key}`}
                   selected={isPicked()}
                   style={MOTION.press}
-                  class={`px-2 py-0.5 rounded-[6px] active:scale-[0.97] ${
+                  class={`px-2 py-1 rounded-[6px] active:scale-[0.97] ${
                     isPicked() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
                   }`}
                   onPress={() => props.onSelectField(props.record, field())}
                 >
                   <Text
-                    class={`text-xs ${
+                    class={`text-sm ${
                       isPicked() ? "font-medium text-foreground" : "text-ink-secondary"
                     }`}
                   >
@@ -285,7 +285,7 @@ export function TableInlineEditBar(props: TableInlineEditBarProps): JSX.Element 
                   class="flex-row items-center gap-1 px-2 py-0.5 rounded-[6px] bg-tint-field border border-border hover:bg-tint-strong active:scale-[0.97]"
                   onPress={() => props.onOpenRelation(link())}
                 >
-                  <Text class="text-xs text-foreground">{link().label}</Text>
+                  <Text class="text-sm text-foreground">{link().label}</Text>
                   <ToneIcon name="chevron-right" size={11} class="tint-ink-tertiary" />
                 </Button>
               )}

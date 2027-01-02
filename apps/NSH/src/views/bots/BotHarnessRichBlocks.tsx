@@ -247,11 +247,11 @@ export function DiffPatchCollapsible(props: {
         testID={props.testID ? `${props.testID}-toggle` : undefined}
         style={resolveMotionStyle(AGENT_MOTION.hover)}
         onPress={() => expanded.update((v) => !v)}
-        class="w-full px-3 py-1.5 rounded-[10px] bg-tint-field hover:bg-tint-strong flex-row items-center justify-between gap-2"
+        class="w-full px-3 py-2 rounded-[10px] bg-tint-field hover:bg-tint-strong flex-row items-center justify-between gap-2"
       >
         <View class="flex-row items-center gap-2 min-w-0 flex-1">
           <ToneIcon name="git-branch" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-xs font-medium text-foreground truncate">{headline()}</Text>
+          <Text class="text-base font-medium text-foreground truncate">{headline()}</Text>
         </View>
         <View class="flex-row items-center gap-2 shrink-0">
           <Text class="text-xs font-mono text-added tabular-nums">{`+${totalAdded()}`}</Text>
@@ -272,14 +272,14 @@ export function DiffPatchCollapsible(props: {
         >
           <View class="flex-row items-center justify-between gap-2 px-0.5">
             <If when={Boolean(props.summary)} else={<View />}>
-              <Text class="text-xs text-ink-secondary flex-1 truncate">{props.summary ?? ""}</Text>
+              <Text class="text-sm text-ink-secondary flex-1 truncate">{props.summary ?? ""}</Text>
             </If>
             <Button
               style={resolveMotionStyle(AGENT_MOTION.press)}
               onPress={() => layoutMode.update((m) => (m === "unified" ? "split" : "unified"))}
-              class="h-6 px-2 rounded-sm bg-surface hover:bg-tint-field shrink-0 items-center justify-center"
+              class="min-h-7 px-2.5 py-0.5 rounded-sm bg-surface hover:bg-tint-field shrink-0 items-center justify-center"
             >
-              <Text class="text-xs text-ink-secondary">
+              <Text class="text-sm text-ink-secondary">
                 {layoutMode() === "unified"
                   ? isEnLocale()
                     ? "Split"
@@ -297,7 +297,7 @@ export function DiffPatchCollapsible(props: {
               return (
                 <View class="rounded-[8px] border border-border bg-background overflow-hidden">
                   <View class="px-2.5 py-1.5 border-b border-border flex-row items-center justify-between gap-2">
-                    <Text class="text-xs font-mono font-medium text-foreground truncate flex-1">
+                    <Text class="text-sm font-mono font-medium text-foreground truncate flex-1">
                       {patch().path}
                     </Text>
                     <View class="flex-row items-center gap-2 shrink-0">
@@ -310,10 +310,10 @@ export function DiffPatchCollapsible(props: {
                       <Button
                         style={resolveMotionStyle(AGENT_MOTION.press)}
                         onPress={() => void handleCopyDiff(patch())}
-                        class="px-1.5 py-0.5 rounded-[6px] hover:bg-tint-field"
+                        class="px-2 py-1 rounded-[6px] hover:bg-tint-field"
                       >
                         <Text
-                          class={`text-xs ${
+                          class={`text-sm ${
                             copiedPath() === patch().path
                               ? "text-added font-medium"
                               : "text-ink-tertiary"
@@ -431,7 +431,7 @@ export function HarnessStatusBanner(props: {
             <Text class="text-xs font-mono text-ink-tertiary">{props.status.harness ?? ""}</Text>
           </If>
         </View>
-        <Text class="text-xs text-ink-secondary leading-relaxed">{props.status.message}</Text>
+        <Text class="text-sm text-ink-secondary leading-relaxed">{props.status.message}</Text>
       </View>
     </View>
   );

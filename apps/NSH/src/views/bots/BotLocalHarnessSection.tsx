@@ -90,12 +90,12 @@ export function BotLocalHarnessSection(props: BotLocalHarnessSectionProps): JSX.
       class="gap-3 rounded-lg border border-border bg-tint-group p-3 mt-1"
     >
       <View class="flex-row items-center justify-between gap-2">
-        <Text class="text-xs font-medium text-foreground">本机算力挂载</Text>
+        <Text class="text-base font-medium text-foreground">本机算力挂载</Text>
         <If
           when={Boolean(badgeInfo())}
           else={
             <If when={Boolean(props.harnessStatusLoading)}>
-              <Text class="text-xs text-ink-tertiary">检测节点中…</Text>
+              <Text class="text-sm text-ink-tertiary">检测节点中…</Text>
             </If>
           }
         >
@@ -128,7 +128,7 @@ export function BotLocalHarnessSection(props: BotLocalHarnessSectionProps): JSX.
       <If when={props.enabled}>
         <View testID={`${props.testIDPrefix}-local-harness-fields`} class="gap-3">
           <View class="gap-1.5">
-            <Text class="text-xs font-medium text-ink-secondary">本机执行器</Text>
+            <Text class="text-base font-medium text-ink-secondary">本机执行器</Text>
             <View class="flex-row flex-wrap items-center gap-1.5">
               <Each of={LOCAL_HARNESS_KINDS} key={(k) => k}>
                 {(kind) => {
@@ -153,7 +153,7 @@ export function BotLocalHarnessSection(props: BotLocalHarnessSectionProps): JSX.
                     >
                       <EngineIcon engineId={localHarnessEngineIconId(kind())} size={13} />
                       <Text
-                        class={`text-xs ${
+                        class={`text-base ${
                           active() ? "font-medium text-foreground" : "text-ink-secondary"
                         }`}
                       >
@@ -170,7 +170,7 @@ export function BotLocalHarnessSection(props: BotLocalHarnessSectionProps): JSX.
           </View>
 
           <View class="gap-1.5">
-            <Text class="text-xs font-medium text-ink-secondary">目标计算节点</Text>
+            <Text class="text-base font-medium text-ink-secondary">目标计算节点</Text>
             <View
               testID={`${props.testIDPrefix}-local-node-picker`}
               class="flex-row flex-wrap items-center gap-1.5"
@@ -180,7 +180,7 @@ export function BotLocalHarnessSection(props: BotLocalHarnessSectionProps): JSX.
                 testID={`${props.testIDPrefix}-local-node-auto`}
                 style={resolveMotionStyle(MOTION.press)}
                 onPress={() => props.onChangeComputeNodeId("")}
-                class={`flex-row items-center gap-1.5 rounded-md border px-2.5 py-1 active:scale-[0.98] ${
+                class={`flex-row items-center gap-1.5 rounded-md border px-2.5 py-1.5 active:scale-[0.98] ${
                   !props.computeNodeId.trim()
                     ? "bg-tint-strong border-outline"
                     : "bg-background border-border hover:bg-tint-field"
@@ -188,7 +188,7 @@ export function BotLocalHarnessSection(props: BotLocalHarnessSectionProps): JSX.
               >
                 <View class="w-1.5 h-1.5 rounded-full bg-added" />
                 <Text
-                  class={`text-xs ${
+                  class={`text-base ${
                     !props.computeNodeId.trim()
                       ? "font-medium text-foreground"
                       : "text-ink-secondary"
@@ -206,7 +206,7 @@ export function BotLocalHarnessSection(props: BotLocalHarnessSectionProps): JSX.
                       testID={`${props.testIDPrefix}-local-node-pick-${node().slug}`}
                       style={resolveMotionStyle(MOTION.press)}
                       onPress={() => props.onChangeComputeNodeId(node().slug)}
-                      class={`flex-row items-center gap-1.5 rounded-md border px-2.5 py-1 active:scale-[0.98] ${
+                      class={`flex-row items-center gap-1.5 rounded-md border px-2.5 py-1.5 active:scale-[0.98] ${
                         selected()
                           ? "bg-tint-strong border-outline"
                           : "bg-background border-border hover:bg-tint-field"
@@ -218,7 +218,7 @@ export function BotLocalHarnessSection(props: BotLocalHarnessSectionProps): JSX.
                         }`}
                       />
                       <Text
-                        class={`text-xs ${
+                        class={`text-base ${
                           selected() ? "font-medium text-foreground" : "text-ink-secondary"
                         }`}
                       >
@@ -241,7 +241,7 @@ export function BotLocalHarnessSection(props: BotLocalHarnessSectionProps): JSX.
           </View>
 
           <View class="gap-1.5">
-            <Text class="text-xs font-medium text-ink-secondary">工作区目录</Text>
+            <Text class="text-base font-medium text-ink-secondary">工作区目录</Text>
             <If when={quickPickAllowedRoots().length > 0}>
               <View
                 testID={`${props.testIDPrefix}-local-roots-picker`}
@@ -256,14 +256,14 @@ export function BotLocalHarnessSection(props: BotLocalHarnessSectionProps): JSX.
                         testID={`${props.testIDPrefix}-local-root-pick-${idx()}`}
                         style={resolveMotionStyle(MOTION.press)}
                         onPress={() => props.onChangeWorkspaceDir(root())}
-                        class={`rounded-md border px-2 py-1 active:scale-[0.98] ${
+                        class={`rounded-md border px-2.5 py-1.5 active:scale-[0.98] ${
                           selected()
                             ? "bg-tint-strong border-outline"
                             : "bg-background border-border hover:bg-tint-field"
                         }`}
                       >
                         <Text
-                          class={`text-xs font-mono ${
+                          class={`text-sm font-mono ${
                             selected() ? "font-medium text-foreground" : "text-ink-secondary"
                           }`}
                         >
@@ -285,7 +285,7 @@ export function BotLocalHarnessSection(props: BotLocalHarnessSectionProps): JSX.
 
           <View class="flex-row items-center justify-between gap-2">
             <View class="gap-1 flex-1">
-              <Text class="text-xs text-ink-secondary">Worktree 隔离</Text>
+              <Text class="text-base text-ink-secondary">Worktree 隔离</Text>
               <View class="flex-row flex-wrap items-center gap-1">
                 <Each of={WORKTREE_MODE_OPTIONS} key={(m) => m}>
                   {(mode) => (
@@ -303,7 +303,7 @@ export function BotLocalHarnessSection(props: BotLocalHarnessSectionProps): JSX.
             </View>
 
             <View class="gap-1 items-end">
-              <Text class="text-xs text-ink-secondary">最大并发</Text>
+              <Text class="text-base text-ink-secondary">最大并发</Text>
               <View class="flex-row items-center gap-1">
                 <ToneButton
                   size="sm"
@@ -319,7 +319,7 @@ export function BotLocalHarnessSection(props: BotLocalHarnessSectionProps): JSX.
                 />
                 <Text
                   testID={`${props.testIDPrefix}-local-concurrency-value`}
-                  class="text-xs font-medium text-foreground tabular-nums w-[20px] text-center"
+                  class="text-base font-medium text-foreground tabular-nums min-w-[24px] text-center"
                 >
                   {String(props.maxConcurrentTasks)}
                 </Text>
@@ -341,8 +341,8 @@ export function BotLocalHarnessSection(props: BotLocalHarnessSectionProps): JSX.
 
           <View class="flex-row items-center justify-between gap-2">
             <View class="gap-0.5 flex-1 pr-2">
-              <Text class="text-xs font-medium text-foreground">节点离线时自动回退云端</Text>
-              <Text class="text-xs text-ink-tertiary">关闭后离线将暂停执行</Text>
+              <Text class="text-base font-medium text-foreground">节点离线时自动回退云端</Text>
+              <Text class="text-sm text-ink-tertiary">关闭后离线将暂停执行</Text>
             </View>
             <ToneSwitch
               size="sm"
@@ -355,7 +355,7 @@ export function BotLocalHarnessSection(props: BotLocalHarnessSectionProps): JSX.
 
           <If when={Boolean(props.harnessStatus?.status_message)}>
             <View class="rounded-md bg-background border border-border px-2.5 py-1.5">
-              <Text class="text-xs text-ink-secondary">
+              <Text class="text-sm text-ink-secondary">
                 {props.harnessStatus?.status_message ?? ""}
               </Text>
             </View>

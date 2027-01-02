@@ -61,7 +61,7 @@ export function ChatStreamHeader(props: ChatStreamHeaderProps): JSX.Element {
             class="h-8 px-2.5 rounded-sm hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
           >
             <ToneIcon name="cpu" size={13} class="tint-ink-secondary" />
-            <Text class="text-sm text-ink-secondary">{t("settings.runtime.inspect")}</Text>
+            <Text class="text-base text-ink-secondary">{t("settings.runtime.inspect")}</Text>
           </Button>
           <Button
             testID="agent-open-diag-btn"
@@ -93,7 +93,7 @@ export function ChatStreamHeader(props: ChatStreamHeaderProps): JSX.Element {
             style={G2}
             class="w-full max-w-[780px] rounded-md bg-warning/12 px-3 py-2 flex-row items-center justify-between gap-2 flex-wrap"
           >
-            <Text class="text-sm text-foreground">
+            <Text class="text-base text-foreground">
               {t("settings.runtime.configChangedBanner", {
                 epoch: props.staleConfigEpoch ?? 1,
               })}

@@ -38,7 +38,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--secondary);
   transition: background-color var(--hover), color var(--hover);
@@ -78,7 +78,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--text);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -206,7 +206,7 @@
 }
 
 .approval-row-title {
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 600;
   color: var(--text);
   white-space: nowrap;
@@ -222,7 +222,7 @@
 
 .approval-row-summary {
   margin: 0;
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -383,12 +383,12 @@
 }
 
 .approval-meta-label {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--tertiary);
 }
 
 .approval-meta-value {
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   color: var(--text);
   font-weight: 500;
 }
@@ -403,7 +403,7 @@
   text-decoration: underline;
   text-underline-offset: 2px;
   text-decoration-color: var(--outline);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   transition: text-decoration-color var(--hover);
 }
 
@@ -423,7 +423,7 @@
   justify-content: space-between;
   padding: var(--space-6) var(--space-12);
   border-bottom: 1px solid var(--border);
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   color: var(--tertiary);
 }
 
@@ -434,7 +434,7 @@
   padding: var(--space-2) var(--space-6);
   border-radius: var(--radius-xs);
   color: var(--secondary);
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   transition: background-color var(--hover), color var(--hover);
 }
 
@@ -458,7 +458,7 @@
   border-radius: var(--radius-m);
   background-color: var(--danger-tint);
   color: var(--danger);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
 }
 
 /* Decision box — composer-style floating input container */
@@ -480,7 +480,7 @@
   border-radius: var(--radius-s);
   background-color: var(--group);
   color: var(--text);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   line-height: var(--leading-body);
 }
 
@@ -501,7 +501,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--danger-tint);
   color: var(--danger);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 500;
   transition: opacity var(--hover), transform var(--press);
 }
@@ -520,7 +520,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--accent-fill);
   color: var(--on-accent);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 500;
   transition: opacity var(--hover), transform var(--press);
 }
@@ -543,7 +543,7 @@
   padding: var(--space-12) var(--space-14);
   border-radius: var(--radius-m);
   background-color: var(--group);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   color: var(--secondary);
 }
 

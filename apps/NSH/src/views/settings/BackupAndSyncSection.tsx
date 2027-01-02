@@ -284,7 +284,7 @@ export function BackupAndSyncSection(): JSX.Element {
 
   return (
     <View testID="backup-sync-section" class="gap-2.5">
-      <Text class="text-sm font-semibold text-foreground px-1">
+      <Text class="text-lg font-semibold text-foreground px-1">
         {isEn() ? "Encrypted Backup & Sync" : "加密备份与同步"}
       </Text>
 
@@ -332,7 +332,7 @@ export function BackupAndSyncSection(): JSX.Element {
               />
             </View>
             <If when={Boolean(createError())}>
-              <Text testID="backup-create-error" class="text-xs text-destructive">
+              <Text testID="backup-create-error" class="text-sm text-destructive">
                 {createError() ?? ""}
               </Text>
             </If>
@@ -355,7 +355,7 @@ export function BackupAndSyncSection(): JSX.Element {
                   class="rounded-[12px] bg-background border border-border p-3 gap-1"
                 >
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-xs font-medium text-foreground">
+                    <Text class="text-base font-medium text-foreground">
                       {`${isEn() ? "Backup ID" : "备份编号"}: ${bk().backupId}`}
                     </Text>
                     <ToneBadge
@@ -363,7 +363,7 @@ export function BackupAndSyncSection(): JSX.Element {
                       tone="success"
                     />
                   </View>
-                  <Text class="text-xs font-mono text-ink-secondary truncate">
+                  <Text class="text-sm font-mono text-ink-secondary truncate">
                     {bk().archivePath}
                   </Text>
                   <Text class="text-xs text-ink-tertiary font-mono tabular-nums">
@@ -405,7 +405,7 @@ export function BackupAndSyncSection(): JSX.Element {
               />
             </View>
             <If when={Boolean(restoreError())}>
-              <Text testID="backup-restore-error" class="text-xs text-destructive">
+              <Text testID="backup-restore-error" class="text-sm text-destructive">
                 {restoreError() ?? ""}
               </Text>
             </If>
@@ -438,7 +438,7 @@ export function BackupAndSyncSection(): JSX.Element {
                   class="rounded-[12px] bg-background border border-border p-3 gap-1"
                 >
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-xs font-medium text-foreground">
+                    <Text class="text-base font-medium text-foreground">
                       {`${ver().backupId} · ${ver().engine.toUpperCase()}`}
                     </Text>
                     <ToneBadge
@@ -461,7 +461,7 @@ export function BackupAndSyncSection(): JSX.Element {
                   class="rounded-[12px] bg-background border border-border p-3 gap-1"
                 >
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-xs font-medium text-foreground">
+                    <Text class="text-base font-medium text-foreground">
                       {isEn() ? `Restored ${rest().backupId}` : `已恢复 ${rest().backupId}`}
                     </Text>
                     <ToneBadge
@@ -469,7 +469,7 @@ export function BackupAndSyncSection(): JSX.Element {
                       tone="success"
                     />
                   </View>
-                  <Text class="text-xs font-mono text-ink-secondary truncate">
+                  <Text class="text-sm font-mono text-ink-secondary truncate">
                     {rest().targetDataDir}
                   </Text>
                   <Text class="text-xs text-ink-tertiary tabular-nums">
@@ -511,7 +511,7 @@ export function BackupAndSyncSection(): JSX.Element {
               />
             </View>
             <If when={Boolean(syncError())}>
-              <Text testID="backup-sync-error" class="text-xs text-destructive">
+              <Text testID="backup-sync-error" class="text-sm text-destructive">
                 {syncError() ?? ""}
               </Text>
             </If>
@@ -534,7 +534,7 @@ export function BackupAndSyncSection(): JSX.Element {
                   class="rounded-[12px] bg-background border border-border p-3 gap-1"
                 >
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-xs font-medium text-foreground">
+                    <Text class="text-base font-medium text-foreground">
                       {`${res().backupId} → ${res().serverUrl}`}
                     </Text>
                     <ToneBadge

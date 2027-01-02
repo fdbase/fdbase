@@ -256,7 +256,7 @@ export function TableCalendarView(props: TableCalendarViewProps): JSX.Element {
           </Button>
           <Text
             testID="tables-calendar-month-label"
-            class="text-sm font-semibold text-foreground tabular-nums min-w-[104px] text-center"
+            class="text-lg font-semibold text-foreground tabular-nums min-w-[112px] text-center"
           >
             {monthHeading()}
           </Text>
@@ -314,7 +314,7 @@ export function TableCalendarView(props: TableCalendarViewProps): JSX.Element {
         <Each of={weekdayLabels()} key={(w) => `wk-${w}`}>
           {(dayName) => (
             <View class="flex-1 px-1">
-              <Text class="text-xs font-medium text-ink-secondary text-center">{dayName()}</Text>
+              <Text class="text-sm font-medium text-ink-secondary text-center">{dayName()}</Text>
             </View>
           )}
         </Each>
@@ -373,10 +373,10 @@ export function TableCalendarView(props: TableCalendarViewProps): JSX.Element {
                                 title: getRecordTitle(rec(), props.table.fields),
                               })}
                               style={MOTION.press}
-                              class="w-full px-1.5 py-1 rounded-[6px] bg-surface border border-border/70 hover:bg-tint-field active:scale-[0.98]"
+                              class="w-full px-2 py-1 rounded-[6px] bg-surface border border-border/70 hover:bg-tint-field active:scale-[0.98]"
                               onPress={() => props.onOpenRow(rec())}
                             >
-                              <Text class="text-xs text-foreground truncate">
+                              <Text class="text-sm text-foreground truncate">
                                 {getRecordTitle(rec(), props.table.fields)}
                               </Text>
                             </Button>
@@ -395,7 +395,7 @@ export function TableCalendarView(props: TableCalendarViewProps): JSX.Element {
         <If when={grid().undated.length > 0}>
           <View class="gap-2" testID="tables-calendar-undated">
             <View class="flex-row items-center gap-2">
-              <Text class="text-xs font-semibold text-ink-secondary">{t("tables.undated")}</Text>
+              <Text class="text-base font-semibold text-ink-secondary">{t("tables.undated")}</Text>
               <ToneBadge label={`${grid().undated.length}`} tone="neutral" />
             </View>
             <View class="gap-1">
@@ -410,7 +410,7 @@ export function TableCalendarView(props: TableCalendarViewProps): JSX.Element {
                     class="rounded-[10px] bg-surface px-3.5 py-2 flex-row items-center justify-between gap-3 hover:bg-tint-field active:scale-[0.98]"
                     onPress={() => props.onOpenRow(rec())}
                   >
-                    <Text class="text-sm text-foreground flex-1 truncate">
+                    <Text class="text-base text-foreground flex-1 truncate">
                       {getRecordTitle(rec(), props.table.fields)}
                     </Text>
                     <ToneIcon name="chevron-right" size={14} />

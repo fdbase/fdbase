@@ -175,11 +175,11 @@ export function DiffFileAccordionCard(props: DiffFileAccordionCardProps): JSX.El
             class="tint-ink-tertiary shrink-0"
           />
           <FileTypeIcon name={props.file.path} size={13} />
-          <Text class="text-xs font-mono font-medium text-foreground truncate shrink-0 max-w-[180px]">
+          <Text class="text-base font-mono font-medium text-foreground truncate shrink-0 max-w-[220px]">
             {parts().fileName}
           </Text>
           <If when={parts().dirPath.length > 0}>
-            <Text class="text-xs font-mono text-ink-tertiary truncate min-w-0 flex-1">
+            <Text class="text-sm font-mono text-ink-tertiary truncate min-w-0 flex-1">
               {parts().dirPath}
             </Text>
           </If>
@@ -256,7 +256,7 @@ export function DiffFileAccordionCard(props: DiffFileAccordionCardProps): JSX.El
             when={!props.loadingPatch}
             else={
               <View class="px-3 py-4 items-center justify-center">
-                <Text class="text-xs text-ink-tertiary">
+                <Text class="text-sm text-ink-tertiary">
                   {isEn() ? "Loading file diff…" : "正在加载文件差异…"}
                 </Text>
               </View>
@@ -266,7 +266,7 @@ export function DiffFileAccordionCard(props: DiffFileAccordionCardProps): JSX.El
               when={Boolean(props.patch.trim())}
               else={
                 <View class="px-3 py-4 items-center justify-center">
-                  <Text class="text-xs text-ink-tertiary">
+                  <Text class="text-sm text-ink-tertiary">
                     {props.file.kind === "untracked"
                       ? isEn()
                         ? "New untracked file (stage to include in diff)"

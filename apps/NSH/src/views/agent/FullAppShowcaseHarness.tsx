@@ -616,11 +616,11 @@ function RuntimeWorktreeShowcaseScene(): JSX.Element {
       <View class="h-[48px] px-5 border-b border-border flex-row items-center justify-between gap-3 shrink-0">
         <View class="flex-row items-center gap-2">
           <ToneIcon name="shield" size={15} class="tint-ink-secondary" />
-          <Text class="text-sm font-semibold text-foreground">
+          <Text class="text-base font-semibold text-foreground">
             ContextDock · 运行时有效配置快照与 Git Worktree 审计
           </Text>
         </View>
-        <Text class="text-xs font-mono text-ink-tertiary">
+        <Text class="text-sm font-mono text-ink-tertiary">
           /Users/team/fdbase-workspace · main
         </Text>
       </View>
@@ -654,11 +654,11 @@ function HarnessMcpShowcaseScene(): JSX.Element {
       <View class="h-[48px] px-5 border-b border-border flex-row items-center justify-between gap-3 shrink-0">
         <View class="flex-row items-center gap-2">
           <ToneIcon name="cpu" size={15} class="tint-ink-secondary" />
-          <Text class="text-sm font-semibold text-foreground">
+          <Text class="text-base font-semibold text-foreground">
             本机 Edge 引擎治理 · MCP 工具体检 · 增量更新与加密备份
           </Text>
         </View>
-        <Text class="text-xs text-ink-tertiary">
+        <Text class="text-sm text-ink-tertiary">
           ZeroClaw 置顶 · BYOK 合规 · AES-256-GCM
         </Text>
       </View>

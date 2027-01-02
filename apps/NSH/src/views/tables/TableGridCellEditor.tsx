@@ -346,7 +346,7 @@ export function TableGridCellEditor(props: TableGridCellEditorProps): JSX.Elemen
 
       <If when={!isBool() && !isSelect() && !usesRichWidgetBadge()}>
         <Text
-          class={`flex-1 text-sm truncate ${
+          class={`flex-1 text-base truncate ${
             isNumber()
               ? "text-right tabular-nums text-foreground"
               : isDate()
@@ -368,11 +368,11 @@ export function TableGridCellEditor(props: TableGridCellEditorProps): JSX.Elemen
           testID={`tables-cell-open-row-${props.record.id}`}
           accessibilityLabel={t("tables.rowAsPage")}
           style={MOTION.press}
-          class="h-6 px-1.5 rounded-[5px] bg-surface border border-border flex-row items-center gap-1 shrink-0 hover:bg-tint-strong active:scale-[0.95]"
+          class="min-h-7 px-2 py-0.5 rounded-[5px] bg-surface border border-border flex-row items-center gap-1 shrink-0 hover:bg-tint-strong active:scale-[0.95]"
           onPress={() => props.onOpenRowPage(props.record)}
         >
-          <ToneIcon name="panel-right" size={11} class="tint-ink-secondary" />
-          <Text class="text-xs font-medium text-ink-secondary">
+          <ToneIcon name="panel-right" size={12} class="tint-ink-secondary" />
+          <Text class="text-sm font-medium text-ink-secondary">
             {tablesGridCopy().openRowBtn}
           </Text>
         </Button>
@@ -415,7 +415,7 @@ export function TableGridCellEditor(props: TableGridCellEditorProps): JSX.Elemen
                 spellCheck={false}
                 submitBehavior="submit"
                 accessibilityLabel={props.field.name}
-                class={`flex-1 text-sm text-foreground placeholder:text-ink-tertiary ${
+                class={`flex-1 text-base text-foreground placeholder:text-ink-tertiary ${
                   isNumber() ? "text-right tabular-nums" : ""
                 }`}
                 onCompositionChange={({ composing: isComp }) => {

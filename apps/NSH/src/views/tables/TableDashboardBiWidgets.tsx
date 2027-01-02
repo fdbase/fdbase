@@ -81,7 +81,7 @@ export function BiWidgetCard(props: BiWidgetCardProps): JSX.Element {
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
           <ToneIcon name="layout-dashboard" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-base font-semibold text-foreground truncate">{props.widget.title}</Text>
+          <Text class="text-lg font-semibold text-foreground truncate">{props.widget.title}</Text>
         </View>
         <View class="flex-row items-center gap-1 shrink-0">
           <View class="px-1.5 py-0.5 rounded-[4px] bg-tint-group">
@@ -113,7 +113,7 @@ export function BiWidgetCard(props: BiWidgetCardProps): JSX.Element {
           <Text class="text-3xl font-bold text-foreground tabular-nums">
             {String(props.data.primaryValue ?? 0)}
           </Text>
-          <Text class="text-xs text-ink-tertiary">
+          <Text class="text-sm text-ink-tertiary">
             {`${(props.widget.agg_op ?? "count").toUpperCase()}${
               props.widget.metric_field ? ` · ${props.widget.metric_field}` : ""
             }`}
@@ -131,7 +131,7 @@ export function BiWidgetCard(props: BiWidgetCardProps): JSX.Element {
             <View class="py-2 gap-2">
               <View class="flex-row items-baseline justify-between">
                 <Text class="text-2xl font-bold text-foreground tabular-nums">{`${pct()}%`}</Text>
-                <Text class="text-xs text-ink-secondary tabular-nums">
+                <Text class="text-sm text-ink-secondary tabular-nums">
                   {`${cur()} / ${target()}`}
                 </Text>
               </View>
@@ -154,7 +154,7 @@ export function BiWidgetCard(props: BiWidgetCardProps): JSX.Element {
       >
         <If
           when={props.data.buckets.length > 0}
-          else={<Text class="text-xs text-ink-tertiary py-4">{zh() ? "暂无数据" : "No data"}</Text>}
+          else={<Text class="text-sm text-ink-tertiary py-4">{zh() ? "暂无数据" : "No data"}</Text>}
         >
           <View class="h-[148px] flex-row items-end gap-2 pt-4">
             <Each of={props.data.buckets} key={(b, i) => `vb-${props.widget.id}-${i}-${b.label}`}>
@@ -208,8 +208,8 @@ export function BiWidgetCard(props: BiWidgetCardProps): JSX.Element {
               return (
                 <View class="gap-1">
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-xs text-foreground truncate flex-1">{bucket().label}</Text>
-                    <Text class="text-xs font-medium text-ink-secondary tabular-nums">
+                    <Text class="text-base text-foreground truncate flex-1">{bucket().label}</Text>
+                    <Text class="text-sm font-medium text-ink-secondary tabular-nums">
                       {String(bucket().value)}
                     </Text>
                   </View>
@@ -247,7 +247,7 @@ export function BiWidgetCard(props: BiWidgetCardProps): JSX.Element {
                 return (
                   <View class="flex-row items-center gap-1.5 px-2 py-0.5 rounded-[5px] bg-tint-group">
                     <View class={`h-2 w-2 rounded-full ${tone()}`} />
-                    <Text class="text-xs text-foreground">{bucket().label}</Text>
+                    <Text class="text-sm text-foreground">{bucket().label}</Text>
                     <Text class="text-xs text-ink-tertiary tabular-nums">
                       {`${bucket().value} (${pct()}%)`}
                     </Text>
@@ -263,7 +263,7 @@ export function BiWidgetCard(props: BiWidgetCardProps): JSX.Element {
       <If when={props.widget.type === "scatter"}>
         <If
           when={props.data.scatterPoints.length > 0}
-          else={<Text class="text-xs text-ink-tertiary py-4">{zh() ? "暂无散点数据" : "No scatter points"}</Text>}
+          else={<Text class="text-sm text-ink-tertiary py-4">{zh() ? "暂无散点数据" : "No scatter points"}</Text>}
         >
           <View class="relative h-[150px] rounded-[8px] bg-surface border border-border overflow-hidden">
             <Each of={props.data.scatterPoints.slice(0, 60)} key={(p, i) => `sc-${props.widget.id}-${i}-${p.x}-${p.y}`}>
@@ -293,7 +293,7 @@ export function BiWidgetCard(props: BiWidgetCardProps): JSX.Element {
       <If when={props.widget.type === "wordcloud"}>
         <If
           when={props.data.wordFrequencies.length > 0}
-          else={<Text class="text-xs text-ink-tertiary py-4">{zh() ? "暂无词频数据" : "No words"}</Text>}
+          else={<Text class="text-sm text-ink-tertiary py-4">{zh() ? "暂无词频数据" : "No words"}</Text>}
         >
           <View class="flex-row flex-wrap items-center gap-1.5 py-1">
             <Each of={props.data.wordFrequencies.slice(0, 24)} key={(w, i) => `wc-${props.widget.id}-${i}-${w.word}`}>
@@ -320,7 +320,7 @@ export function BiWidgetCard(props: BiWidgetCardProps): JSX.Element {
       {/* 8. Text Note */}
       <If when={props.widget.type === "text"}>
         <View class="rounded-[8px] bg-surface p-3 border border-border/70">
-          <Text class="text-sm text-foreground">
+          <Text class="text-base text-foreground">
             {props.data.noteMarkdown || (zh() ? "点击编辑添加说明文本…" : "Edit to add note…")}
           </Text>
         </View>
@@ -333,7 +333,7 @@ export function BiWidgetCard(props: BiWidgetCardProps): JSX.Element {
             <Each of={props.records.slice(0, 5)} key={(r) => `emb-${props.widget.id}-${r.id}`}>
               {(rec) => (
                 <View class="px-2.5 py-1.5 rounded-[6px] bg-surface border border-border/60 flex-row items-center justify-between">
-                  <Text class="text-xs text-foreground truncate">
+                  <Text class="text-base text-foreground truncate">
                     {getRecordTitle(rec(), props.table.fields)}
                   </Text>
                   <Text class="text-xs text-ink-tertiary tabular-nums">

@@ -112,7 +112,7 @@ function WorkflowTriggerDialogInner(props: WorkflowTriggerDialogInnerProps): JSX
           placeholder={t("workflows.idempotencyKeyPlaceholder")}
           onChange={(val) => idempotencyKeyDraft.set(val)}
         />
-        <Text class="text-xs text-ink-tertiary">{t("workflows.triggerDialogHint")}</Text>
+        <Text class="text-sm text-ink-tertiary">{t("workflows.triggerDialogHint")}</Text>
       </View>
     </ToneDialog>
   );

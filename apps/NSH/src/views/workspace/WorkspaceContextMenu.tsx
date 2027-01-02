@@ -69,16 +69,16 @@ export interface WorkspaceContextMenuProps extends WorkspaceNodeMenuActionsProps
 }
 
 const MENU_ITEM_CLASS =
-  "w-full flex-row items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 hover:bg-tint-field focus:bg-tint-field disabled:opacity-40";
+  "w-full min-h-8 flex-row items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 hover:bg-tint-field focus:bg-tint-field disabled:opacity-40";
 
 const DESTRUCTIVE_MENU_ITEM_CLASS =
-  "group w-full flex-row items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 hover:bg-destructive/10 focus:bg-destructive/10";
+  "group w-full min-h-8 flex-row items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 hover:bg-destructive/10 focus:bg-destructive/10";
 
 const POPOVER_ROW_CLASS =
-  "w-full flex-row items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 hover:bg-tint-field active:bg-tint-strong focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40";
+  "w-full min-h-8 flex-row items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 hover:bg-tint-field active:bg-tint-strong focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40";
 
 const POPOVER_DESTRUCTIVE_ROW_CLASS =
-  "w-full flex-row items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 hover:bg-destructive/10 active:bg-destructive/15 focus-visible:outline-2 focus-visible:outline-ring";
+  "w-full min-h-8 flex-row items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 hover:bg-destructive/10 active:bg-destructive/15 focus-visible:outline-2 focus-visible:outline-ring";
 
 /**
  * Pure menu content built with `<Button>` rows for anchoring inside a tree row's `...` `<Popover>`.
@@ -107,14 +107,14 @@ export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): 
             <Button testID={tid("copy-link")} style={MOTION.hover} class={POPOVER_ROW_CLASS} onPress={() => invoke(props.onCopyLink)}>
               <View class="flex-row items-center gap-2 min-w-0 flex-1">
                 <ToneIcon name="link" size={13} class="tint-ink-secondary shrink-0" />
-                <Text class="text-sm text-foreground truncate">{t("workspace.ctx.copyLink")}</Text>
+                <Text class="text-base text-foreground truncate">{t("workspace.ctx.copyLink")}</Text>
               </View>
             </Button>
             <If when={Boolean(props.onOpenInMemory)}>
               <Button testID={tid("open-memory")} style={MOTION.hover} class={POPOVER_ROW_CLASS} onPress={() => { if (props.onOpenInMemory) invoke(props.onOpenInMemory); }}>
                 <View class="flex-row items-center gap-2 min-w-0 flex-1">
                   <ToneIcon name="brain" size={13} class="tint-ink-secondary shrink-0" />
-                  <Text class="text-sm text-foreground truncate">{tWorkspaceMemory("workspace.ctx.openInMemory")}</Text>
+                  <Text class="text-base text-foreground truncate">{tWorkspaceMemory("workspace.ctx.openInMemory")}</Text>
                 </View>
               </Button>
             </If>
@@ -132,7 +132,7 @@ export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): 
       >
         <View class="flex-row items-center gap-2 min-w-0 flex-1">
           <ToneIcon name="panel-right" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-sm text-foreground truncate">{t("sidepane.openInSidePane")}</Text>
+          <Text class="text-base text-foreground truncate">{t("sidepane.openInSidePane")}</Text>
         </View>
       </Button>
 
@@ -149,7 +149,7 @@ export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): 
             size={13}
             class="tint-ink-secondary shrink-0"
           />
-          <Text class="text-sm text-foreground truncate">
+          <Text class="text-base text-foreground truncate">
             {props.node.is_pinned
               ? t("workspace.ctx.removeFavorite")
               : t("workspace.ctx.addFavorite")}
@@ -169,7 +169,7 @@ export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): 
           >
             <View class="flex-row items-center gap-2 min-w-0 flex-1">
               <ToneIcon name="plus" size={13} class="tint-ink-secondary shrink-0" />
-              <Text class="text-sm text-foreground truncate">{t("workspace.newSubpage")}</Text>
+              <Text class="text-base text-foreground truncate">{t("workspace.newSubpage")}</Text>
             </View>
           </Button>
         </If>
@@ -182,7 +182,7 @@ export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): 
           >
             <View class="flex-row items-center gap-2 min-w-0 flex-1">
               <ToneIcon name="table-2" size={13} class="tint-ink-secondary shrink-0" />
-              <Text class="text-sm text-foreground truncate">{t("workspace.newSubtable")}</Text>
+              <Text class="text-base text-foreground truncate">{t("workspace.newSubtable")}</Text>
             </View>
           </Button>
         </If>
@@ -195,7 +195,7 @@ export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): 
           >
             <View class="flex-row items-center gap-2 min-w-0 flex-1">
               <ToneIcon name="upload" size={13} class="tint-ink-secondary shrink-0" />
-              <Text class="text-sm text-foreground truncate">{t("workspace.uploadSubfile")}</Text>
+              <Text class="text-base text-foreground truncate">{t("workspace.uploadSubfile")}</Text>
             </View>
           </Button>
         </If>
@@ -204,7 +204,7 @@ export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): 
             <Button testID={tid(`new-subext-${opt().provider_plugin}`)} style={MOTION.hover} class={POPOVER_ROW_CLASS} onPress={() => { const chosen = opt(); props.onClose?.(); props.onCreateExtensionChild?.(props.node, chosen); }}>
               <View class="flex-row items-center gap-2 min-w-0 flex-1">
                 <ToneIcon name={resolveWorkspaceCreateIcon(opt().icon, "blocks")} size={13} class="tint-ink-secondary shrink-0" />
-                <Text class="text-sm text-foreground truncate">{formatChildExtensionLabel(opt(), isEn())}</Text>
+                <Text class="text-base text-foreground truncate">{formatChildExtensionLabel(opt(), isEn())}</Text>
               </View>
             </Button>
           )}
@@ -222,7 +222,7 @@ export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): 
       >
         <View class="flex-row items-center gap-2 min-w-0 flex-1">
           <ToneIcon name="link" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-sm text-foreground truncate">{t("workspace.ctx.copyLink")}</Text>
+          <Text class="text-base text-foreground truncate">{t("workspace.ctx.copyLink")}</Text>
         </View>
       </Button>
 
@@ -234,7 +234,7 @@ export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): 
       >
         <View class="flex-row items-center gap-2 min-w-0 flex-1">
           <ToneIcon name="copy" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-sm text-foreground truncate">{t("workspace.ctx.duplicate")}</Text>
+          <Text class="text-base text-foreground truncate">{t("workspace.ctx.duplicate")}</Text>
         </View>
         <Text class="text-xs text-ink-tertiary shrink-0">⌘D</Text>
       </Button>
@@ -247,7 +247,7 @@ export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): 
       >
         <View class="flex-row items-center gap-2 min-w-0 flex-1">
           <ToneIcon name="pencil" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-sm text-foreground truncate">{t("workspace.ctx.rename")}</Text>
+          <Text class="text-base text-foreground truncate">{t("workspace.ctx.rename")}</Text>
         </View>
         <Text class="text-xs text-ink-tertiary shrink-0">⌘⇧R</Text>
       </Button>
@@ -260,7 +260,7 @@ export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): 
       >
         <View class="flex-row items-center gap-2 min-w-0 flex-1">
           <ToneIcon name="folder-input" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-sm text-foreground truncate">{t("workspace.ctx.moveTo")}</Text>
+          <Text class="text-base text-foreground truncate">{t("workspace.ctx.moveTo")}</Text>
         </View>
         <Text class="text-xs text-ink-tertiary shrink-0">⌘⇧P</Text>
       </Button>
@@ -274,7 +274,7 @@ export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): 
       >
         <View class="flex-row items-center gap-2 min-w-0 flex-1">
           <ToneIcon name="arrow-up" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-sm text-foreground truncate">{t("workspace.ctx.moveUp")}</Text>
+          <Text class="text-base text-foreground truncate">{t("workspace.ctx.moveUp")}</Text>
         </View>
       </Button>
 
@@ -287,7 +287,7 @@ export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): 
       >
         <View class="flex-row items-center gap-2 min-w-0 flex-1">
           <ToneIcon name="arrow-down" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-sm text-foreground truncate">{t("workspace.ctx.moveDown")}</Text>
+          <Text class="text-base text-foreground truncate">{t("workspace.ctx.moveDown")}</Text>
         </View>
       </Button>
 
@@ -304,7 +304,7 @@ export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): 
         >
           <View class="flex-row items-center gap-2 min-w-0 flex-1">
             <ToneIcon name="wand-2" size={13} class="tint-ink-secondary shrink-0" />
-            <Text class="text-sm text-foreground truncate">{aiPipelineLabel()}</Text>
+            <Text class="text-base text-foreground truncate">{aiPipelineLabel()}</Text>
           </View>
         </Button>
       </If>
@@ -320,7 +320,7 @@ export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): 
       >
         <View class="flex-row items-center gap-2 min-w-0 flex-1">
           <ToneIcon name="trash-2" size={13} class="tint-destructive shrink-0" />
-          <Text class="text-sm text-destructive truncate">{t("workspace.ctx.moveToTrash")}</Text>
+          <Text class="text-base text-destructive truncate">{t("workspace.ctx.moveToTrash")}</Text>
         </View>
       </Button>
 
@@ -371,14 +371,14 @@ export function WorkspaceContextMenu(props: WorkspaceContextMenuProps): JSX.Elem
             <MenuItem testID={`ctx-copy-link-${props.node.id}`} class={MENU_ITEM_CLASS} onSelect={() => props.onCopyLink(props.node)}>
               <View class="flex-row items-center gap-2 min-w-0 flex-1">
                 <ToneIcon name="link" size={13} class="tint-ink-secondary shrink-0" />
-                <Text class="text-sm text-foreground truncate">{t("workspace.ctx.copyLink")}</Text>
+                <Text class="text-base text-foreground truncate">{t("workspace.ctx.copyLink")}</Text>
               </View>
             </MenuItem>
             <If when={Boolean(props.onOpenInMemory)}>
               <MenuItem testID={`ctx-open-memory-${props.node.id}`} class={MENU_ITEM_CLASS} onSelect={() => props.onOpenInMemory?.(props.node)}>
                 <View class="flex-row items-center gap-2 min-w-0 flex-1">
                   <ToneIcon name="brain" size={13} class="tint-ink-secondary shrink-0" />
-                  <Text class="text-sm text-foreground truncate">{tWorkspaceMemory("workspace.ctx.openInMemory")}</Text>
+                  <Text class="text-base text-foreground truncate">{tWorkspaceMemory("workspace.ctx.openInMemory")}</Text>
                 </View>
               </MenuItem>
             </If>
@@ -395,7 +395,7 @@ export function WorkspaceContextMenu(props: WorkspaceContextMenuProps): JSX.Elem
       >
         <View class="flex-row items-center gap-2 min-w-0 flex-1">
           <ToneIcon name="panel-right" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-sm text-foreground truncate">{t("sidepane.openInSidePane")}</Text>
+          <Text class="text-base text-foreground truncate">{t("sidepane.openInSidePane")}</Text>
         </View>
       </MenuItem>
 
@@ -411,7 +411,7 @@ export function WorkspaceContextMenu(props: WorkspaceContextMenuProps): JSX.Elem
             size={13}
             class="tint-ink-secondary shrink-0"
           />
-          <Text class="text-sm text-foreground truncate">
+          <Text class="text-base text-foreground truncate">
             {props.node.is_pinned
               ? t("workspace.ctx.removeFavorite")
               : t("workspace.ctx.addFavorite")}
@@ -430,7 +430,7 @@ export function WorkspaceContextMenu(props: WorkspaceContextMenuProps): JSX.Elem
           >
             <View class="flex-row items-center gap-2 min-w-0 flex-1">
               <ToneIcon name="plus" size={13} class="tint-ink-secondary shrink-0" />
-              <Text class="text-sm text-foreground truncate">{t("workspace.newSubpage")}</Text>
+              <Text class="text-base text-foreground truncate">{t("workspace.newSubpage")}</Text>
             </View>
           </MenuItem>
         </If>
@@ -442,7 +442,7 @@ export function WorkspaceContextMenu(props: WorkspaceContextMenuProps): JSX.Elem
           >
             <View class="flex-row items-center gap-2 min-w-0 flex-1">
               <ToneIcon name="table-2" size={13} class="tint-ink-secondary shrink-0" />
-              <Text class="text-sm text-foreground truncate">{t("workspace.newSubtable")}</Text>
+              <Text class="text-base text-foreground truncate">{t("workspace.newSubtable")}</Text>
             </View>
           </MenuItem>
         </If>
@@ -454,7 +454,7 @@ export function WorkspaceContextMenu(props: WorkspaceContextMenuProps): JSX.Elem
           >
             <View class="flex-row items-center gap-2 min-w-0 flex-1">
               <ToneIcon name="upload" size={13} class="tint-ink-secondary shrink-0" />
-              <Text class="text-sm text-foreground truncate">{t("workspace.uploadSubfile")}</Text>
+              <Text class="text-base text-foreground truncate">{t("workspace.uploadSubfile")}</Text>
             </View>
           </MenuItem>
         </If>
@@ -463,7 +463,7 @@ export function WorkspaceContextMenu(props: WorkspaceContextMenuProps): JSX.Elem
             <MenuItem testID={`ctx-new-subext-${opt().provider_plugin}-${props.node.id}`} class={MENU_ITEM_CLASS} onSelect={() => props.onCreateExtensionChild?.(props.node, opt())}>
               <View class="flex-row items-center gap-2 min-w-0 flex-1">
                 <ToneIcon name={resolveWorkspaceCreateIcon(opt().icon, "blocks")} size={13} class="tint-ink-secondary shrink-0" />
-                <Text class="text-sm text-foreground truncate">{formatChildExtensionLabel(opt(), isEn())}</Text>
+                <Text class="text-base text-foreground truncate">{formatChildExtensionLabel(opt(), isEn())}</Text>
               </View>
             </MenuItem>
           )}
@@ -480,7 +480,7 @@ export function WorkspaceContextMenu(props: WorkspaceContextMenuProps): JSX.Elem
       >
         <View class="flex-row items-center gap-2 min-w-0 flex-1">
           <ToneIcon name="link" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-sm text-foreground truncate">{t("workspace.ctx.copyLink")}</Text>
+          <Text class="text-base text-foreground truncate">{t("workspace.ctx.copyLink")}</Text>
         </View>
       </MenuItem>
 
@@ -491,7 +491,7 @@ export function WorkspaceContextMenu(props: WorkspaceContextMenuProps): JSX.Elem
       >
         <View class="flex-row items-center gap-2 min-w-0 flex-1">
           <ToneIcon name="copy" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-sm text-foreground truncate">{t("workspace.ctx.duplicate")}</Text>
+          <Text class="text-base text-foreground truncate">{t("workspace.ctx.duplicate")}</Text>
         </View>
         <Text class="text-xs text-ink-tertiary shrink-0">⌘D</Text>
       </MenuItem>
@@ -503,7 +503,7 @@ export function WorkspaceContextMenu(props: WorkspaceContextMenuProps): JSX.Elem
       >
         <View class="flex-row items-center gap-2 min-w-0 flex-1">
           <ToneIcon name="pencil" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-sm text-foreground truncate">{t("workspace.ctx.rename")}</Text>
+          <Text class="text-base text-foreground truncate">{t("workspace.ctx.rename")}</Text>
         </View>
         <Text class="text-xs text-ink-tertiary shrink-0">⌘⇧R</Text>
       </MenuItem>
@@ -515,7 +515,7 @@ export function WorkspaceContextMenu(props: WorkspaceContextMenuProps): JSX.Elem
       >
         <View class="flex-row items-center gap-2 min-w-0 flex-1">
           <ToneIcon name="folder-input" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-sm text-foreground truncate">{t("workspace.ctx.moveTo")}</Text>
+          <Text class="text-base text-foreground truncate">{t("workspace.ctx.moveTo")}</Text>
         </View>
         <Text class="text-xs text-ink-tertiary shrink-0">⌘⇧P</Text>
       </MenuItem>
@@ -528,7 +528,7 @@ export function WorkspaceContextMenu(props: WorkspaceContextMenuProps): JSX.Elem
       >
         <View class="flex-row items-center gap-2 min-w-0 flex-1">
           <ToneIcon name="arrow-up" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-sm text-foreground truncate">{t("workspace.ctx.moveUp")}</Text>
+          <Text class="text-base text-foreground truncate">{t("workspace.ctx.moveUp")}</Text>
         </View>
       </MenuItem>
 
@@ -540,7 +540,7 @@ export function WorkspaceContextMenu(props: WorkspaceContextMenuProps): JSX.Elem
       >
         <View class="flex-row items-center gap-2 min-w-0 flex-1">
           <ToneIcon name="arrow-down" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-sm text-foreground truncate">{t("workspace.ctx.moveDown")}</Text>
+          <Text class="text-base text-foreground truncate">{t("workspace.ctx.moveDown")}</Text>
         </View>
       </MenuItem>
 
@@ -554,7 +554,7 @@ export function WorkspaceContextMenu(props: WorkspaceContextMenuProps): JSX.Elem
         >
           <View class="flex-row items-center gap-2 min-w-0 flex-1">
             <ToneIcon name="wand-2" size={13} class="tint-ink-secondary shrink-0" />
-            <Text class="text-sm text-foreground truncate">{aiPipelineLabel()}</Text>
+            <Text class="text-base text-foreground truncate">{aiPipelineLabel()}</Text>
           </View>
         </MenuItem>
       </If>
@@ -570,7 +570,7 @@ export function WorkspaceContextMenu(props: WorkspaceContextMenuProps): JSX.Elem
       >
         <View class="flex-row items-center gap-2 min-w-0 flex-1">
           <ToneIcon name="trash-2" size={13} class="tint-destructive shrink-0" />
-          <Text class="text-sm text-destructive truncate">{t("workspace.ctx.moveToTrash")}</Text>
+          <Text class="text-base text-destructive truncate">{t("workspace.ctx.moveToTrash")}</Text>
         </View>
       </MenuItem>
 

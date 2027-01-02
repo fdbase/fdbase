@@ -163,7 +163,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
                 </If>
               </View>
               <If when={Boolean(spec.label)}>
-                <Text class={`text-xs ${mutedText()}`}>{spec.label ?? ""}</Text>
+                <Text class={`text-sm ${mutedText()}`}>{spec.label ?? ""}</Text>
               </If>
             </View>
             <If when={sparkData.length >= 2}>
@@ -184,7 +184,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
                 </Text>
               </If>
               <If when={Boolean(spec.hint)}>
-                <Text class={`text-xs truncate ${mutedText()}`}>{spec.hint ?? ""}</Text>
+                <Text class={`text-sm truncate ${mutedText()}`}>{spec.hint ?? ""}</Text>
               </If>
             </View>
           </View>
@@ -203,7 +203,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
                 >
                   <Text
                     style={{ numberOfLines: 1 }}
-                    class={`text-xs line-clamp-1 truncate ${mutedText()}`}
+                    class={`text-sm line-clamp-1 truncate ${mutedText()}`}
                   >
                     {item().label}
                   </Text>
@@ -230,7 +230,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
           <View class="flex-1 justify-center gap-2 py-1" testID="primitive-countdown">
             <Text
               style={{ numberOfLines: 1 }}
-              class={`text-xs font-medium line-clamp-1 truncate ${secondaryText()}`}
+              class={`text-base font-medium line-clamp-1 truncate ${secondaryText()}`}
             >
               {spec.label}
             </Text>
@@ -243,7 +243,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
             <If when={Boolean(spec.sublabel)}>
               <Text
                 style={{ numberOfLines: 1 }}
-                class={`text-xs line-clamp-1 truncate ${mutedText()}`}
+                class={`text-sm line-clamp-1 truncate ${mutedText()}`}
               >
                 {spec.sublabel ?? ""}
               </Text>
@@ -303,7 +303,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
               else={
                 <Text
                   style={{ numberOfLines: 1 }}
-                  class={`text-xs line-clamp-1 truncate ${mutedText()}`}
+                  class={`text-sm line-clamp-1 truncate ${mutedText()}`}
                 >
                   {spec.label}
                 </Text>
@@ -315,7 +315,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
                     <View class="flex-row items-center justify-between gap-2 min-w-0">
                       <Text
                         style={{ numberOfLines: 1 }}
-                        class={`text-xs line-clamp-1 truncate flex-1 ${secondaryText()}`}
+                        class={`text-sm line-clamp-1 truncate flex-1 ${secondaryText()}`}
                       >
                         {seg().label}
                       </Text>
@@ -431,7 +431,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
                   <ToneIcon name={resolveIconName(item().icon, "plus")} size={14} />
                   <Text
                     style={{ numberOfLines: 1 }}
-                    class={`text-sm font-medium line-clamp-1 truncate flex-1 ${primaryText()}`}
+                    class={`text-base font-medium line-clamp-1 truncate flex-1 ${primaryText()}`}
                   >
                     {item().label}
                   </Text>
@@ -456,7 +456,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
                     class={
                       isHeading
                         ? `text-base font-semibold ${primaryText()}`
-                        : `text-sm leading-relaxed ${mutedText()}`
+                        : `text-base leading-relaxed ${mutedText()}`
                     }
                   >
                     {cleaned}

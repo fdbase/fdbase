@@ -95,7 +95,7 @@ function CalendarIcsDialogInner(props: InnerProps): JSX.Element {
     >
       {/* Target Calendar Selector */}
       <View class="gap-1.5">
-        <Text class="text-sm font-medium text-ink-secondary">{t("calendar.ics.targetCalendar")}</Text>
+        <Text class="text-base font-medium text-ink-secondary">{t("calendar.ics.targetCalendar")}</Text>
         <View class="flex-row items-center gap-1.5 flex-wrap">
           <Each of={props.calendars()} key={(cal) => cal.id}>
             {(cal) => {
@@ -105,14 +105,14 @@ function CalendarIcsDialogInner(props: InnerProps): JSX.Element {
                   testID={`cal-ics-cal-${cal().id}`}
                   style={{ ...G2, ...MOTION.press }}
                   onPress={() => targetCalendarId.set(cal().id)}
-                  class={`h-7 px-2.5 rounded-full flex-row items-center gap-1.5 ${
+                  class={`min-h-8 py-1 px-2.5 rounded-full flex-row items-center gap-1.5 ${
                     selected()
                       ? "bg-tint-strong border border-outline"
                       : "bg-tint-group hover:bg-tint-field"
                   }`}
                 >
                   <View class={`h-2 w-2 rounded-full ${resolveCalendarDotClass(cal().color)}`} />
-                  <Text class="text-xs text-foreground">{cal().name}</Text>
+                  <Text class="text-base text-foreground">{cal().name}</Text>
                 </Button>
               );
             }}
@@ -122,13 +122,13 @@ function CalendarIcsDialogInner(props: InnerProps): JSX.Element {
 
       {/* Import Section */}
       <View class="gap-2 pt-2 border-t border-border">
-        <Text class="text-base font-semibold text-foreground">{t("calendar.ics.importSection")}</Text>
+        <Text class="text-lg font-semibold text-foreground">{t("calendar.ics.importSection")}</Text>
         <ToneInput
           testID="cal-ics-input"
           multiline={true}
           placeholder={t("calendar.ics.importPlaceholder")}
           value={icsInput()}
-          inputClass="min-h-[110px] font-mono text-xs"
+          inputClass="min-h-[110px] font-mono text-sm"
           onChange={(val) => icsInput.set(val)}
         />
         <View class="flex-row justify-end">
@@ -147,7 +147,7 @@ function CalendarIcsDialogInner(props: InnerProps): JSX.Element {
       {/* Export Section */}
       <View class="gap-2 pt-2 border-t border-border">
         <View class="flex-row items-center justify-between gap-2">
-          <Text class="text-base font-semibold text-foreground">{t("calendar.ics.exportSection")}</Text>
+          <Text class="text-lg font-semibold text-foreground">{t("calendar.ics.exportSection")}</Text>
           <View class="flex-row items-center gap-1.5">
             <If when={Boolean(exportedIcs())}>
               <ToneCopyButton
@@ -175,7 +175,7 @@ function CalendarIcsDialogInner(props: InnerProps): JSX.Element {
             class="rounded-md bg-code-bg border border-border max-h-[130px]"
             contentClass="p-2.5"
           >
-            <Text class="text-xs font-mono text-ink-secondary">{exportedIcs()}</Text>
+            <Text class="text-sm font-mono text-ink-secondary">{exportedIcs()}</Text>
           </Scroll>
         </If>
       </View>

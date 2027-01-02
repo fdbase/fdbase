@@ -93,7 +93,7 @@ export function MemoryInlineDreamApprovalCard(
                   : "bg-destructive"
             }`}
           />
-          <Text class="text-sm font-semibold text-foreground truncate">
+          <Text class="text-base font-semibold text-foreground truncate">
             {props.batch.title}
           </Text>
           <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
@@ -129,7 +129,7 @@ export function MemoryInlineDreamApprovalCard(
                 <Text class="text-xs font-bold text-primary-foreground">✓</Text>
               </If>
             </View>
-            <Text class="text-xs text-ink-secondary">{t("memory.inline.dreamSelectAll")}</Text>
+            <Text class="text-base text-ink-secondary">{t("memory.inline.dreamSelectAll")}</Text>
           </Button>
           <Text class="text-xs text-ink-tertiary tabular-nums">
             {`已选 ${selectedIds().size}/${props.batch.proposals.length}`}
@@ -179,16 +179,16 @@ export function MemoryInlineDreamApprovalCard(
                       }
                       tone={prop().tier === "hot_index" ? "accent" : "neutral"}
                     />
-                    <Text class="text-xs font-mono text-ink-tertiary truncate">
+                    <Text class="text-sm font-mono text-ink-tertiary truncate">
                       {prop().topic_path}
                     </Text>
                   </Button>
                 </View>
 
-                <Text class="text-xs text-foreground leading-snug pl-5">{prop().content}</Text>
+                <Text class="text-base text-foreground leading-snug pl-5">{prop().content}</Text>
 
                 <If when={Boolean(prop().verbatim_quote)}>
-                  <Text class="text-xs text-ink-tertiary truncate pl-5">
+                  <Text class="text-sm text-ink-tertiary truncate pl-5">
                     {`${t("memory.inline.dreamQuoteLabel")}：「${prop().verbatim_quote}」`}
                   </Text>
                 </If>

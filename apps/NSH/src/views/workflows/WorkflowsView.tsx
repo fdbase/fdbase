@@ -90,7 +90,7 @@ export function WorkflowsView(): JSX.Element {
           >
             <View class="flex-row items-center gap-2 flex-1 min-w-0">
               <ToneIcon name="alert-circle" size={14} class="tint-destructive shrink-0" />
-              <Text class="text-xs text-destructive flex-1 truncate">
+              <Text class="text-sm text-destructive flex-1 truncate">
                 {ctrl.loadError() ?? ""}
               </Text>
             </View>
@@ -225,7 +225,7 @@ export function WorkflowsView(): JSX.Element {
                     size={13}
                     class="tint-ink-tertiary"
                   />
-                  <Text class="text-xs font-mono text-ink-secondary">
+                  <Text class="text-sm font-mono text-ink-secondary">
                     {summarizeTriggerConfig(ctrl.selectedWorkflow()!)}
                   </Text>
                 </View>
@@ -254,10 +254,10 @@ export function WorkflowsView(): JSX.Element {
                     class="rounded-[12px] bg-tint-field px-3.5 py-2.5 flex-row items-center justify-between gap-3"
                   >
                     <View class="min-w-0 flex-1 gap-0.5">
-                      <Text class="text-xs text-ink-tertiary">
+                      <Text class="text-sm text-ink-tertiary">
                         {t("workflows.webhookEndpointLabel")}
                       </Text>
-                      <Text class="text-xs font-mono text-foreground truncate">
+                      <Text class="text-base font-mono text-foreground truncate">
                         {buildWorkflowWebhookUrl(ctrl.selectedWorkflow()!.id)}
                       </Text>
                     </View>

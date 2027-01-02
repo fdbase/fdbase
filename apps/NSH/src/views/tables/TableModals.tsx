@@ -174,7 +174,7 @@ export function TableModals(props: TableModalsProps): JSX.Element {
           onSubmit={props.onConfirmCreateTable}
         />
         <View class="gap-1.5">
-          <Text class="text-xs font-medium text-ink-secondary">{t("tables.template")}</Text>
+          <Text class="text-base font-medium text-ink-secondary">{t("tables.template")}</Text>
           <View class="flex-row gap-2">
             <Each of={getTableStarterPresets() as unknown as TableStarterPreset[]} key={(p) => p.key}>
               {(preset) => (
@@ -371,7 +371,7 @@ export function TableModals(props: TableModalsProps): JSX.Element {
           </View>
         }
       >
-        <Text class="text-xs text-ink-secondary">
+        <Text class="text-sm text-ink-secondary">
           {zh()
             ? "粘贴 RFC 4180 CSV（首行为字段名或 key）或 JSON 对象数组，单批最多 500 条。"
             : "Paste RFC 4180 CSV (header row with field name or key) or a JSON array of objects (up to 500 rows)."}
@@ -381,23 +381,23 @@ export function TableModals(props: TableModalsProps): JSX.Element {
           value={importText()}
           multiline={true}
           placeholder={`title,status,points\n"完成 CSV 导入","进行中",5`}
-          class="h-[160px] p-2.5 rounded-[8px] bg-tint-field border border-input font-mono text-xs text-foreground placeholder:text-ink-tertiary"
+          class="h-[160px] p-2.5 rounded-[8px] bg-tint-field border border-input font-mono text-sm text-foreground placeholder:text-ink-tertiary"
           onChange={({ value }) => importText.set(value)}
         />
         <If when={Boolean(parsedImport().error)}>
-          <Text class="text-xs text-destructive" testID="tables-import-error">
+          <Text class="text-sm text-destructive" testID="tables-import-error">
             {parsedImport().error ?? ""}
           </Text>
         </If>
         <If when={!parsedImport().error && parsedImport().records.length > 0}>
           <View class="px-2.5 py-2 rounded-[8px] bg-surface border border-border gap-1" testID="tables-import-preview">
-            <Text class="text-xs font-medium text-foreground tabular-nums">
+            <Text class="text-sm font-medium text-foreground tabular-nums">
               {zh()
                 ? `已解析 ${parsedImport().records.length} 条记录，匹配字段：${parsedImport().matchedHeaders.join("、")}`
                 : `Parsed ${parsedImport().records.length} rows · Matched: ${parsedImport().matchedHeaders.join(", ")}`}
             </Text>
             <If when={parsedImport().unmatchedHeaders.length > 0}>
-              <Text class="text-xs text-warning">
+              <Text class="text-sm text-warning">
                 {zh()
                   ? `已忽略未匹配列：${parsedImport().unmatchedHeaders.join("、")}`
                   : `Ignored columns: ${parsedImport().unmatchedHeaders.join(", ")}`}

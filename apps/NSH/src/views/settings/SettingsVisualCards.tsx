@@ -242,7 +242,7 @@ export function SettingsHiddenDetail(props: SettingsHiddenDetailProps): JSX.Elem
     <If
       when={hasValue()}
       else={
-        <Text testID={props.testID} class="text-xs text-ink-tertiary">
+        <Text testID={props.testID} class="text-sm text-ink-tertiary">
           —
         </Text>
       }
@@ -259,12 +259,12 @@ export function SettingsHiddenDetail(props: SettingsHiddenDetailProps): JSX.Elem
         <If
           when={revealed()}
           else={
-            <Text class="text-xs text-ink-secondary truncate max-w-[180px]">{props.label}</Text>
+            <Text class="text-sm text-ink-secondary truncate max-w-[180px]">{props.label}</Text>
           }
         >
           <Text
             testID={props.testID ? `${props.testID}-value` : undefined}
-            class="text-xs font-mono text-ink-secondary truncate max-w-[260px] tabular-nums"
+            class="text-sm font-mono text-ink-secondary truncate max-w-[260px] tabular-nums"
           >
             {props.value}
           </Text>

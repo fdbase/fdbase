@@ -69,7 +69,7 @@ export function StreamStatusStrip(props: StreamStatusStripProps): JSX.Element {
     >
       <View class="flex-row items-center gap-2 flex-1 min-w-0">
         <ToneIcon name={STAGE_ICONS[props.stage]} size={13} class="tint-ink-secondary shrink-0" />
-        <Text testID={`${prefix()}-stage`} class="text-xs font-medium text-foreground truncate flex-1 min-w-0">
+        <Text testID={`${prefix()}-stage`} class="text-sm font-medium text-foreground truncate flex-1 min-w-0">
           {stageLabel()}
         </Text>
       </View>
@@ -91,9 +91,9 @@ export function StreamStatusStrip(props: StreamStatusStripProps): JSX.Element {
             accessibilityLabel={isEn() ? "Open inspector" : "打开检查器"}
             style={AGENT_MOTION.press}
             onPress={() => props.onOpenInspector?.()}
-            class="px-2 py-0.5 rounded-[8px] bg-transparent hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1 focus-visible:outline-2 focus-visible:outline-ring"
+            class="px-2.5 py-1 rounded-[8px] bg-transparent hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1 focus-visible:outline-2 focus-visible:outline-ring"
           >
-            <Text class="text-xs text-ink-secondary">{isEn() ? "Inspector" : "检查器"}</Text>
+            <Text class="text-base text-ink-secondary">{isEn() ? "Inspector" : "检查器"}</Text>
             <ToneIcon name="chevron-right" size={12} class="tint-ink-tertiary" />
           </Button>
         </If>

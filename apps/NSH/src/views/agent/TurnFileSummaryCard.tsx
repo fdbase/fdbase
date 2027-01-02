@@ -102,7 +102,7 @@ export function TurnFileSummaryCard(props: TurnFileSummaryCardProps): JSX.Elemen
                   >
                     <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
                       <FileTypeIcon name={file().path} size={13} />
-                      <Text class="text-xs font-mono text-foreground truncate flex-1">
+                      <Text class="text-sm font-mono text-foreground truncate flex-1">
                         {file().path}
                       </Text>
                     </View>
@@ -124,10 +124,10 @@ export function TurnFileSummaryCard(props: TurnFileSummaryCardProps): JSX.Elemen
               accessibilityState={{ expanded: expanded() }}
               style={resolveMotionStyle(AGENT_MOTION.hover)}
               onPress={() => expanded.update((v) => !v)}
-              class="h-7 px-2.5 rounded-full bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
+              class="min-h-7 px-2.5 py-1 rounded-full bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
             >
               <ToneIcon name="file-text" size={12} class="tint-ink-secondary shrink-0" />
-              <Text class="text-xs font-medium text-ink-secondary tabular-nums">
+              <Text class="text-sm font-medium text-ink-secondary tabular-nums">
                 {t("agent.checkpoint.summary", { count: props.files.length })}
               </Text>
               <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
@@ -198,7 +198,7 @@ export function TurnFileSummaryCard(props: TurnFileSummaryCardProps): JSX.Elemen
           <View class="gap-2">
             <If when={preflight()?.headMatched === false}>
               <View style={G2} class="rounded-md bg-destructive/12 px-3 py-2">
-                <Text class="text-xs text-destructive">
+                <Text class="text-sm text-destructive">
                   {t("agent.checkpoint.headMismatchWarning")}
                 </Text>
               </View>
@@ -206,14 +206,14 @@ export function TurnFileSummaryCard(props: TurnFileSummaryCardProps): JSX.Elemen
 
             <If when={(preflight()?.conflicts.length ?? 0) > 0}>
               <View style={G2} class="rounded-md bg-destructive/12 px-3 py-2 gap-1">
-                <Text class="text-xs font-medium text-destructive">
+                <Text class="text-sm font-medium text-destructive">
                   {t("agent.checkpoint.conflictWarning", {
                     count: preflight()?.conflicts.length ?? 0,
                   })}
                 </Text>
                 <Each of={preflight()?.conflicts ?? []} key={(c) => c.path}>
                   {(conflict) => (
-                    <Text class="text-xs font-mono text-destructive">
+                    <Text class="text-sm font-mono text-destructive">
                       {`${conflict().path} (${conflict().reason})`}
                     </Text>
                   )}

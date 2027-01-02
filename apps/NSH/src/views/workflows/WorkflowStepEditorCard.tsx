@@ -115,7 +115,7 @@ export function WorkflowStepEditorCard(props: WorkflowStepEditorCardProps): JSX.
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-2 min-w-0">
           <ToneBadge label={`#${props.index() + 1}`} tone="neutral" />
-          <Text class="text-xs font-mono text-ink-secondary truncate">
+          <Text class="text-sm font-mono text-ink-secondary truncate">
             {keyDraft() || t("workflows.stepKeyPlaceholder")}
           </Text>
         </View>
@@ -200,7 +200,7 @@ export function WorkflowStepEditorCard(props: WorkflowStepEditorCardProps): JSX.
 
       {/* Step Kind Picker (8 kinds) */}
       <View class="gap-1">
-        <Text class="text-xs font-medium text-ink-secondary">{t("workflows.stepKindLabel")}</Text>
+        <Text class="text-base font-medium text-ink-secondary">{t("workflows.stepKindLabel")}</Text>
         <View class="flex-row flex-wrap gap-1">
           <Each of={ALL_STEP_KINDS} key={(k) => k}>
             {(k) => {
@@ -226,12 +226,12 @@ export function WorkflowStepEditorCard(props: WorkflowStepEditorCardProps): JSX.
                       props.onPatch(uid(), { kind: nextKind });
                     }
                   }}
-                  class={`h-6 px-2 rounded-[6px] items-center justify-center active:scale-[0.97] ${
+                  class={`min-h-7 py-1 px-2.5 rounded-[6px] items-center justify-center active:scale-[0.97] ${
                     active() ? "bg-tint-strong" : "bg-tint-field hover:bg-tint-strong"
                   }`}
                 >
                   <Text
-                    class={`text-xs ${
+                    class={`text-sm ${
                       active() ? "font-medium text-foreground" : "text-ink-secondary"
                     }`}
                   >
@@ -297,7 +297,7 @@ export function WorkflowStepEditorCard(props: WorkflowStepEditorCardProps): JSX.
             accessibilityLabel={t("workflows.requiresApprovalLabel")}
             onChange={(checked) => props.onPatch(uid(), { requires_approval: checked })}
           />
-          <Text class="text-xs text-foreground">{t("workflows.requiresApprovalLabel")}</Text>
+          <Text class="text-base text-foreground">{t("workflows.requiresApprovalLabel")}</Text>
         </View>
         <View class="flex-row items-center gap-2">
           <ToneSwitch
@@ -307,7 +307,7 @@ export function WorkflowStepEditorCard(props: WorkflowStepEditorCardProps): JSX.
             accessibilityLabel={t("workflows.continueOnErrorBadge")}
             onChange={(checked) => props.onPatch(uid(), { continue_on_error: checked })}
           />
-          <Text class="text-xs text-ink-secondary">{t("workflows.continueOnErrorBadge")}</Text>
+          <Text class="text-base text-ink-secondary">{t("workflows.continueOnErrorBadge")}</Text>
         </View>
       </View>
 

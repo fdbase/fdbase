@@ -95,7 +95,7 @@ export function SidePaneTabBar(): JSX.Element {
                           }
                         />
                         <Text
-                          class={`text-sm truncate ${
+                          class={`text-base truncate ${
                             isActive()
                               ? "font-medium text-foreground"
                               : "text-ink-secondary"

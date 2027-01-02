@@ -291,7 +291,7 @@ export function ApprovalsView(props: ApprovalsViewProps = {}): JSX.Element {
         >
           <View class="flex-row items-center gap-2 flex-1 min-w-0">
             <ToneIcon name="alert-circle" size={14} class="tint-destructive shrink-0" />
-            <Text class="flex-1 text-xs text-foreground truncate">
+            <Text class="flex-1 text-sm text-foreground truncate">
               {isZh()
                 ? `加载审批列表失败（待审批提醒已保留）：${loadError() ?? ""}`
                 : `Failed to load approvals (pending alerts preserved): ${loadError() ?? ""}`}
@@ -394,7 +394,7 @@ export function ApprovalsView(props: ApprovalsViewProps = {}): JSX.Element {
                         </If>
                       </View>
                     </View>
-                    <Text class="text-xs font-mono text-ink-tertiary truncate">
+                    <Text class="text-sm font-mono text-ink-tertiary truncate">
                       {item().toolName}
                     </Text>
                     <If when={Boolean(item().payloadPreview)}>

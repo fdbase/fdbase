@@ -60,7 +60,7 @@ const SQUIRCLE_RADIUS_CLASS: Record<ToneAvatarSize, string> = {
 const FONT_CLASS: Record<ToneAvatarSize, string> = {
   xs: "text-xs",
   sm: "text-xs",
-  md: "text-xs",
+  md: "text-sm",
   lg: "text-base",
   xl: "text-xl",
 };

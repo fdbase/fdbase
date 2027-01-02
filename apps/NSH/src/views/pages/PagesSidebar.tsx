@@ -114,7 +114,7 @@ export function PagesSidebar(props: PagesSidebarProps): JSX.Element {
       {/* Active folder context pill (only when a folder is selected, allows rename/delete) */}
       <If when={props.selectedFolderTitle !== null}>
         <View class="px-3 pb-1.5 flex-row items-center justify-between gap-1">
-          <Text class="text-xs text-ink-tertiary truncate flex-1">
+          <Text class="text-sm text-ink-tertiary truncate flex-1">
             {props.selectedFolderTitle ?? ""}
           </Text>
           <ToneButton

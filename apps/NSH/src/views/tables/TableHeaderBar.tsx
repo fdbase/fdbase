@@ -110,13 +110,13 @@ export function TableHeaderBar(props: TableHeaderBarProps): JSX.Element {
             testID="tables-saved-view-default"
             selected={props.activeSavedViewId() === null}
             style={MOTION.press}
-            class={`px-2 py-0.5 rounded-[6px] shrink-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring ${
+            class={`px-2 py-1 rounded-[6px] shrink-0 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring ${
               props.activeSavedViewId() === null ? "bg-tint-strong" : "hover:bg-tint-field"
             }`}
             onPress={() => props.onResetToDefaultView()}
           >
             <Text
-              class={`text-sm ${
+              class={`text-base ${
                 props.activeSavedViewId() === null
                   ? "font-medium text-foreground"
                   : "text-ink-secondary"
@@ -139,11 +139,11 @@ export function TableHeaderBar(props: TableHeaderBarProps): JSX.Element {
                     testID={`tables-saved-view-${sv().id}`}
                     selected={isActive()}
                     style={MOTION.press}
-                    class="pl-2 pr-1 py-0.5 rounded-l-[6px] hover:bg-tint-field active:scale-[0.97]"
+                    class="pl-2 pr-1 py-1 rounded-l-[6px] hover:bg-tint-field active:scale-[0.97]"
                     onPress={() => props.onApplySavedView(sv())}
                   >
                     <Text
-                      class={`text-sm ${
+                      class={`text-base ${
                         isActive() ? "font-medium text-foreground" : "text-ink-secondary"
                       }`}
                     >

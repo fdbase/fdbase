@@ -163,7 +163,7 @@ export function SlashCommandPopover<T extends SlashCommandEntry = SlashCommandEn
         class="w-full max-w-[780px] rounded-[14px] bg-panel border border-outline shadow-tone-m p-1.5 gap-0.5"
       >
         <View class="px-2.5 py-1 flex-row items-center justify-between gap-2">
-          <Text class="text-xs font-medium text-ink-tertiary">
+          <Text class="text-sm font-medium text-ink-tertiary">
             {isZh() ? "快捷命令" : "Commands"}
           </Text>
           <Text class="text-xs text-ink-tertiary tabular-nums">
@@ -178,7 +178,7 @@ export function SlashCommandPopover<T extends SlashCommandEntry = SlashCommandEn
               testID={`${prefix()}-slash-empty`}
               class="px-3 py-3 items-center"
             >
-              <Text class="text-xs text-ink-tertiary">
+              <Text class="text-sm text-ink-tertiary">
                 {isZh() ? "无匹配命令" : "No matching commands"}
               </Text>
             </View>
@@ -230,13 +230,13 @@ export function SlashCommandPopover<T extends SlashCommandEntry = SlashCommandEn
                           class={isActive() ? "tint-foreground" : "tint-ink-secondary"}
                         />
                       </View>
-                      <Text class="text-xs font-mono font-medium text-foreground shrink-0">
+                      <Text class="text-base font-mono font-medium text-foreground shrink-0">
                         {normalizeSlashCommand(item().command)}
                       </Text>
-                      <Text class="text-xs font-medium text-foreground shrink-0">
+                      <Text class="text-base font-medium text-foreground shrink-0">
                         {title()}
                       </Text>
-                      <Text class="text-xs text-ink-tertiary truncate flex-1">
+                      <Text class="text-sm text-ink-tertiary truncate flex-1">
                         {item().description}
                       </Text>
                     </View>
@@ -281,11 +281,11 @@ export function SlashCommandPopover<T extends SlashCommandEntry = SlashCommandEn
             selected={Boolean(props.open)}
             tooltip={<ToneTooltip label={t("agent.slash.title")} placement="top" />}
             style={resolveMotionStyle(MOTION.press)}
-            class={`h-7 px-2 rounded-md items-center justify-center active:scale-[0.98] shrink-0 ${
+            class={`min-h-8 px-2.5 rounded-md items-center justify-center active:scale-[0.98] shrink-0 ${
               props.open ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
             }`}
           >
-            <Text class="text-xs font-medium text-ink-secondary font-mono">/</Text>
+            <Text class="text-base font-medium text-ink-secondary font-mono">/</Text>
           </Button>
         )
       }
@@ -297,7 +297,7 @@ export function SlashCommandPopover<T extends SlashCommandEntry = SlashCommandEn
               when={hasItems()}
               else={
                 <View testID={`${prefix()}-slash-empty`} class="px-2.5 py-3 items-center">
-                  <Text class="text-xs text-ink-tertiary">
+                  <Text class="text-sm text-ink-tertiary">
                     {composerLocaleText("无匹配命令或技能", "No matching commands or skills")}
                   </Text>
                 </View>
@@ -306,7 +306,7 @@ export function SlashCommandPopover<T extends SlashCommandEntry = SlashCommandEn
               <If when={props.commands.length > 0}>
                 <View class="gap-0.5">
                   <View class="px-2 py-0.5">
-                    <Text class="text-xs font-medium text-ink-tertiary">
+                    <Text class="text-sm font-medium text-ink-tertiary">
                       {t("agent.slash.title")}
                     </Text>
                   </View>
@@ -332,7 +332,7 @@ export function SlashCommandPopover<T extends SlashCommandEntry = SlashCommandEn
               <If when={skillsList().length > 0}>
                 <View class="gap-0.5">
                   <View class="px-2 py-0.5">
-                    <Text class="text-xs font-medium text-ink-tertiary">
+                    <Text class="text-sm font-medium text-ink-tertiary">
                       {composerLocaleText("空间 Skills", "Space Skills")}
                     </Text>
                   </View>
@@ -383,11 +383,11 @@ export function WorkspaceRefsPopover(props: WorkspaceRefsPopoverProps): JSX.Elem
           selected={props.open}
           tooltip={<ToneTooltip label={t("agent.mentionTooltip")} placement="top" />}
           style={resolveMotionStyle(MOTION.press)}
-          class={`h-7 px-2 rounded-md items-center justify-center active:scale-[0.98] shrink-0 ${
+          class={`min-h-8 px-2.5 rounded-md items-center justify-center active:scale-[0.98] shrink-0 ${
             props.open ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
           }`}
         >
-          <Text class="text-xs font-medium text-ink-secondary">@</Text>
+          <Text class="text-base font-medium text-ink-secondary">@</Text>
         </Button>
       }
     >
@@ -401,7 +401,7 @@ export function WorkspaceRefsPopover(props: WorkspaceRefsPopoverProps): JSX.Elem
               when={props.sections.length > 0}
               else={
                 <View class="px-2.5 py-3 items-center">
-                  <Text class="text-xs text-ink-tertiary">
+                  <Text class="text-sm text-ink-tertiary">
                     {composerLocaleText("无匹配引用项", "No matching references")}
                   </Text>
                 </View>
@@ -411,7 +411,7 @@ export function WorkspaceRefsPopover(props: WorkspaceRefsPopoverProps): JSX.Elem
                 {(section) => (
                   <View class="gap-0.5">
                     <View class="px-2 py-0.5">
-                      <Text class="text-xs font-medium text-ink-tertiary">{section().label}</Text>
+                      <Text class="text-sm font-medium text-ink-tertiary">{section().label}</Text>
                     </View>
                     <Each of={section().items} key={(item) => item.id}>
                       {(item) => {
@@ -431,7 +431,7 @@ export function WorkspaceRefsPopover(props: WorkspaceRefsPopoverProps): JSX.Elem
                             <Text class="text-base font-medium text-foreground truncate flex-1">
                               {item().label}
                             </Text>
-                            <Text class="text-xs text-ink-tertiary truncate max-w-[140px]">
+                            <Text class="text-sm text-ink-tertiary truncate max-w-[160px]">
                               {item().subtitle ?? item().uri}
                             </Text>
                           </Button>
@@ -485,7 +485,7 @@ export function ComposerChipsStrip(props: ComposerChipsStripProps): JSX.Element 
                 size={12}
                 class="tint-cobalt"
               />
-              <Text class="text-xs text-foreground truncate max-w-[160px]">{refItem().label}</Text>
+              <Text class="text-sm text-foreground truncate max-w-[180px]">{refItem().label}</Text>
               <Button
                 testID={`${props.testIDPrefix}-ref-remove-${refItem().id}`}
                 accessibilityLabel={t("common.remove")}
@@ -523,7 +523,7 @@ export function ComposerChipsStrip(props: ComposerChipsStripProps): JSX.Element 
                 size={12}
                 class={att().status === "error" ? "tint-destructive" : "tint-ink-secondary"}
               />
-              <Text class="text-xs text-foreground truncate max-w-[150px]">{att().name}</Text>
+              <Text class="text-sm text-foreground truncate max-w-[170px]">{att().name}</Text>
               <If when={Boolean(formatAttachmentSize(att().sizeBytes))}>
                 <Text class="text-xs text-ink-tertiary tabular-nums">
                   {formatAttachmentSize(att().sizeBytes)}

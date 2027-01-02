@@ -58,7 +58,7 @@ export function ScrollToBottomPill(props: ScrollToBottomPillProps): JSX.Element 
           accessibilityLabel={t("agent.scrollToBottom")}
           style={resolveMotionStyle(AGENT_MOTION.press)}
           onPress={props.onPress}
-          class="h-7 px-3 rounded-full bg-panel border border-outline shadow-tone-s flex-row items-center gap-1.5 hover:bg-tint-field active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring"
+          class="min-h-8 px-3 py-1 rounded-full bg-panel border border-outline shadow-tone-s flex-row items-center gap-1.5 hover:bg-tint-field active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring"
         >
           <If when={Boolean(props.streaming)}>
             <View
@@ -68,7 +68,7 @@ export function ScrollToBottomPill(props: ScrollToBottomPillProps): JSX.Element 
             />
           </If>
           <ToneIcon name="chevron-down" size={12} class="tint-foreground shrink-0" />
-          <Text class="text-xs font-medium text-foreground">
+          <Text class="text-base font-medium text-foreground">
             {t("agent.scrollToBottom")}
           </Text>
           <If when={unread() > 0}>

@@ -79,7 +79,7 @@ export function MeetingSettingsPopover(props: MeetingSettingsPopoverProps): JSX.
     >
       <TonePopoverContent class="gap-3">
         <View class="flex-row items-center justify-between">
-          <Text class="text-base font-semibold text-foreground">
+          <Text class="text-lg font-semibold text-foreground">
             {isZh() ? "录音与合规设置" : "Recording & Compliance"}
           </Text>
           <Text testID="meetings-level-readout" class="text-xs font-mono text-ink-tertiary tabular-nums">
@@ -88,7 +88,7 @@ export function MeetingSettingsPopover(props: MeetingSettingsPopoverProps): JSX.
         </View>
 
         <View class="gap-1.5">
-          <Text class="text-sm text-ink-secondary">{isZh() ? "采集模式" : "Capture Mode"}</Text>
+          <Text class="text-base font-medium text-ink-secondary">{isZh() ? "采集模式" : "Capture Mode"}</Text>
           <ToneSegmented
             testID="meetings-capture-mode"
             items={captureOptions()}
@@ -98,7 +98,7 @@ export function MeetingSettingsPopover(props: MeetingSettingsPopoverProps): JSX.
         </View>
 
         <View class="gap-1.5">
-          <Text class="text-sm text-ink-secondary">{isZh() ? "输入设备" : "Audio Input"}</Text>
+          <Text class="text-base font-medium text-ink-secondary">{isZh() ? "输入设备" : "Audio Input"}</Text>
           <StyledSelect
             testID="meetings-device-select"
             items={deviceItems()}
@@ -112,7 +112,7 @@ export function MeetingSettingsPopover(props: MeetingSettingsPopoverProps): JSX.
         </View>
 
         <View class="gap-1.5">
-          <Text class="text-sm text-ink-secondary">{isZh() ? "参会告知方式" : "Consent Notice"}</Text>
+          <Text class="text-base font-medium text-ink-secondary">{isZh() ? "参会告知方式" : "Consent Notice"}</Text>
           <ToneSegmented
             testID="meetings-consent-mode"
             items={consentOptions()}
@@ -123,10 +123,10 @@ export function MeetingSettingsPopover(props: MeetingSettingsPopoverProps): JSX.
 
         <View class="flex-row items-center justify-between gap-2 pt-1 border-t border-border/60">
           <View class="flex-1 min-w-0 gap-0.5">
-            <Text class="text-sm font-medium text-foreground">
+            <Text class="text-base font-medium text-foreground">
               {isZh() ? "实时本机听写 (macOS Speech)" : "Live On-Device Dictation"}
             </Text>
-            <Text class="text-xs text-ink-tertiary truncate">
+            <Text class="text-sm text-ink-tertiary truncate">
               {props.speechAvailable()
                 ? (props.speechActive() ? (isZh() ? "实时听写中" : "Listening") : (props.speechBackend() || "macOS Speech"))
                 : (isZh() ? "本机听写不可用，可录后同步" : "Unavailable on this device")}
@@ -145,7 +145,7 @@ export function MeetingSettingsPopover(props: MeetingSettingsPopoverProps): JSX.
         <View class="flex-row items-center justify-between gap-2 pt-2 border-t border-border/60">
           <View class="flex-row items-center gap-1.5 min-w-0">
             <ToneIcon name="shield" size={12} class="tint-cobalt shrink-0" />
-            <Text class="text-xs text-ink-secondary truncate">
+            <Text class="text-sm text-ink-secondary truncate">
               {isZh() ? "PIPL: 跨会议声纹已锁闭" : "PIPL: Voiceprint locked off"}
             </Text>
           </View>

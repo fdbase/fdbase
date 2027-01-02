@@ -201,10 +201,10 @@ export function MessageEditCard(props: MessageEditCardProps): JSX.Element {
               testID="message-edit-recall-stopped"
               style={AGENT_MOTION.press}
               onPress={() => props.onRecallDraft?.()}
-              class="px-2 py-1 rounded-[8px] bg-tint-field flex-row items-center gap-1"
+              class="px-2.5 py-1 rounded-[8px] bg-tint-field flex-row items-center gap-1"
             >
               <ToneIcon name="arrow-up" size={12} class="tint-ink-secondary shrink-0" />
-              <Text class="text-xs text-ink-secondary">{copy().recallStopped}</Text>
+              <Text class="text-base text-ink-secondary">{copy().recallStopped}</Text>
             </Button>
           </If>
         </View>
@@ -239,11 +239,11 @@ export function MessageEditCard(props: MessageEditCardProps): JSX.Element {
           testID="message-edit-worktree-toggle"
           style={AGENT_MOTION.hover}
           onPress={() => rollbackWorktree.set(!rollbackWorktree())}
-          class="w-full px-2.5 py-1.5 rounded-[8px] bg-tint-field flex-row items-center justify-between gap-2"
+          class="w-full px-2.5 py-2 rounded-[8px] bg-tint-field flex-row items-center justify-between gap-2"
         >
           <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
             <ToneIcon name="undo-2" size={13} class="tint-ink-secondary shrink-0" />
-            <Text class="text-xs text-ink-secondary truncate">{copy().worktreeRollback}</Text>
+            <Text class="text-base text-ink-secondary truncate">{copy().worktreeRollback}</Text>
           </View>
           <ToneBadge
             label={rollbackWorktree() ? copy().enabled : copy().disabled}
@@ -253,7 +253,7 @@ export function MessageEditCard(props: MessageEditCardProps): JSX.Element {
       </If>
 
       <If when={Boolean(validationError())}>
-        <Text testID={`${prefix()}-error`} class="text-xs text-destructive px-1">
+        <Text testID={`${prefix()}-error`} class="text-sm text-destructive px-1">
           {validationError() ?? ""}
         </Text>
       </If>

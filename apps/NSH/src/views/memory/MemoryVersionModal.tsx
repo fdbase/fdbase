@@ -143,7 +143,7 @@ export function MemoryVersionModal(props: MemoryVersionModalProps): JSX.Element 
 
       <If when={!loading() && Boolean(loadError())}>
         <View class="rounded-[12px] bg-destructive/10 px-3 py-2.5 flex-row items-center justify-between gap-2">
-          <Text class="text-xs text-destructive flex-1">{loadError() ?? ""}</Text>
+          <Text class="text-sm text-destructive flex-1">{loadError() ?? ""}</Text>
           <ToneButton
             label={t("common.retry")}
             variant="ghost"
@@ -248,13 +248,13 @@ export function MemoryVersionModal(props: MemoryVersionModalProps): JSX.Element 
                     </View>
                   </View>
                   <If when={Boolean(ver().summary_line?.trim())}>
-                    <Text class="text-xs font-medium text-ink-secondary">
+                    <Text class="text-sm font-medium text-ink-secondary">
                       {ver().summary_line}
                     </Text>
                   </If>
-                  <Text class="text-sm text-foreground">{ver().content}</Text>
+                  <Text class="text-base text-foreground">{ver().content}</Text>
                   <If when={Boolean(ver().change_reason)}>
-                    <Text class="text-xs text-ink-tertiary">{ver().change_reason}</Text>
+                    <Text class="text-sm text-ink-tertiary">{ver().change_reason}</Text>
                   </If>
                   <If when={isDiffOpen()}>
                     <View
@@ -266,7 +266,7 @@ export function MemoryVersionModal(props: MemoryVersionModalProps): JSX.Element 
                         when={hasDiffChanges()}
                         else={
                           <View class="px-2.5 py-1.5">
-                            <Text class="text-xs text-ink-tertiary">
+                            <Text class="text-sm text-ink-tertiary">
                               {t("memory.versions.diffUnchanged")}
                             </Text>
                           </View>
@@ -282,10 +282,10 @@ export function MemoryVersionModal(props: MemoryVersionModalProps): JSX.Element 
                             };
                             const textClass = () => {
                               if (line().type === "added")
-                                return "text-xs font-mono text-added";
+                                return "text-sm font-mono text-added";
                               if (line().type === "removed")
-                                return "text-xs font-mono text-destructive";
-                              return "text-xs font-mono text-ink-secondary";
+                                return "text-sm font-mono text-destructive";
+                              return "text-sm font-mono text-ink-secondary";
                             };
                             const prefix = () => {
                               if (line().type === "added") return "+ ";

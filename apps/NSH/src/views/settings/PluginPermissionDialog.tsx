@@ -60,18 +60,18 @@ export function PluginPermissionDialog(props: PluginPermissionDialogProps): JSX.
       <If when={props.item !== null}>
         <View class="gap-2.5">
           <View class="flex-row items-center justify-between">
-            <Text class="text-xs text-ink-tertiary">
+            <Text class="text-sm text-ink-tertiary">
               {isZh() ? "运行时与安全等级" : "Runtime & Security Tier"}
             </Text>
-            <Text class="text-xs font-mono text-foreground">
+            <Text class="text-base font-mono text-foreground">
               {props.item!.runtimeLabel} · {props.item!.securityLabel}
             </Text>
           </View>
           <View class="flex-row items-center justify-between">
-            <Text class="text-xs text-ink-tertiary">
+            <Text class="text-sm text-ink-tertiary">
               {isZh() ? "空间与文件权限" : "Space & File Scopes"}
             </Text>
-            <Text class="text-xs font-mono text-foreground">
+            <Text class="text-base font-mono text-foreground">
               {props.item!.scopes && props.item!.scopes!.length > 0
                 ? props.item!.scopes!.join(", ")
                 : isZh()
@@ -80,10 +80,10 @@ export function PluginPermissionDialog(props: PluginPermissionDialogProps): JSX.
             </Text>
           </View>
           <View class="flex-row items-center justify-between">
-            <Text class="text-xs text-ink-tertiary">
+            <Text class="text-sm text-ink-tertiary">
               {isZh() ? "UI 声明式插槽" : "Declarative UI Slots"}
             </Text>
-            <Text class="text-xs font-mono text-foreground">
+            <Text class="text-base font-mono text-foreground">
               {props.item!.uiSlots && props.item!.uiSlots!.length > 0
                 ? props.item!.uiSlots!.join(", ")
                 : isZh()

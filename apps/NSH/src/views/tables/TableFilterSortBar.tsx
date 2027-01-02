@@ -406,7 +406,7 @@ export function TableFilterSortBar(props: TableFilterSortBarProps): JSX.Element 
         {/* Group-By selector */}
         <View class="flex-row items-center gap-1.5">
           <ToneIcon name="layers" size={13} class="tint-ink-tertiary" />
-          <Text class="text-xs text-ink-secondary">{copy().groupByTitle}</Text>
+          <Text class="text-sm text-ink-secondary">{copy().groupByTitle}</Text>
           <View class="w-[136px]">
             <StyledSelect
               items={groupBySelectItems()}
@@ -473,15 +473,15 @@ export function TableFilterSortBar(props: TableFilterSortBarProps): JSX.Element 
         >
           <View class="flex-row items-center justify-between gap-2">
             <View class="flex-row items-center gap-2">
-              <ToneIcon name="filter" size={12} class="tint-ink-secondary" />
-              <Text class="text-xs font-medium text-ink-secondary">{copy().filtersTitle}</Text>
+              <ToneIcon name="filter" size={13} class="tint-ink-secondary" />
+              <Text class="text-sm font-medium text-ink-secondary">{copy().filtersTitle}</Text>
               <Button
                 testID="tables-adv-filter-root-op"
                 style={MOTION.press}
-                class="px-2 py-0.5 rounded-[5px] bg-tint-strong hover:bg-tint-field active:scale-[0.96]"
+                class="px-2 py-1 rounded-[5px] bg-tint-strong hover:bg-tint-field active:scale-[0.96]"
                 onPress={handleToggleRootOp}
               >
-                <Text class="text-xs font-semibold text-foreground">
+                <Text class="text-sm font-semibold text-foreground">
                   {props.filterGroup?.op === "or" ? copy().orLabel : copy().andLabel}
                 </Text>
               </Button>
@@ -553,11 +553,11 @@ export function TableFilterSortBar(props: TableFilterSortBarProps): JSX.Element 
                     testID={`tables-adv-subgroup-${idx()}`}
                   >
                     <View class="flex-row items-center gap-2">
-                      <Text class="text-xs text-ink-tertiary">{copy().subGroupLabel}</Text>
+                      <Text class="text-sm text-ink-tertiary">{copy().subGroupLabel}</Text>
                       <Button
                         testID={`tables-adv-subgroup-op-${idx()}`}
                         style={MOTION.press}
-                        class="px-2 py-0.5 rounded-[5px] bg-tint-field hover:bg-tint-strong active:scale-[0.96]"
+                        class="px-2 py-1 rounded-[5px] bg-tint-field hover:bg-tint-strong active:scale-[0.96]"
                         onPress={() =>
                           updateSubGroupAt(idx(), (sub) => ({
                             ...sub,
@@ -565,7 +565,7 @@ export function TableFilterSortBar(props: TableFilterSortBarProps): JSX.Element 
                           }))
                         }
                       >
-                        <Text class="text-xs font-medium text-foreground">
+                        <Text class="text-sm font-medium text-foreground">
                           {(entry() as TableFilterGroup).op === "or"
                             ? copy().orLabel
                             : copy().andLabel}
@@ -573,7 +573,7 @@ export function TableFilterSortBar(props: TableFilterSortBarProps): JSX.Element 
                       </Button>
                       <Button
                         style={MOTION.press}
-                        class="px-1.5 py-0.5 rounded-[5px] hover:bg-tint-field"
+                        class="px-1.5 py-1 rounded-[5px] hover:bg-tint-field"
                         onPress={() =>
                           updateSubGroupAt(idx(), (sub) => ({
                             ...sub,
@@ -584,7 +584,7 @@ export function TableFilterSortBar(props: TableFilterSortBarProps): JSX.Element 
                           }))
                         }
                       >
-                        <Text class="text-xs text-ink-secondary">{copy().addCondition}</Text>
+                        <Text class="text-sm text-ink-secondary">{copy().addCondition}</Text>
                       </Button>
                       <Button
                         accessibilityLabel={t("common.delete")}
@@ -690,8 +690,8 @@ export function TableFilterSortBar(props: TableFilterSortBarProps): JSX.Element 
           class="flex-row flex-wrap items-center gap-1.5"
           testID="tables-adv-sort-bar"
         >
-          <ToneIcon name="arrow-up-down" size={12} class="tint-ink-secondary" />
-          <Text class="text-xs font-medium text-ink-secondary">{copy().sortsTitle}</Text>
+          <ToneIcon name="arrow-up-down" size={13} class="tint-ink-secondary" />
+          <Text class="text-sm font-medium text-ink-secondary">{copy().sortsTitle}</Text>
           <Each of={[...props.sorts]} key={(rule, i) => `sort-${i}-${rule.field}`}>
             {(rule, idx) => (
               <View
@@ -711,17 +711,17 @@ export function TableFilterSortBar(props: TableFilterSortBarProps): JSX.Element 
                 <Button
                   testID={`tables-adv-sort-dir-${idx()}`}
                   style={MOTION.press}
-                  class="h-6 px-2 rounded-[5px] bg-tint-field hover:bg-tint-strong flex-row items-center gap-1"
+                  class="min-h-7 px-2 rounded-[5px] bg-tint-field hover:bg-tint-strong flex-row items-center gap-1"
                   onPress={() =>
                     handleUpdateSort(idx(), { dir: rule().dir === "asc" ? "desc" : "asc" })
                   }
                 >
                   <ToneIcon
                     name={rule().dir === "asc" ? "arrow-up" : "arrow-down"}
-                    size={11}
+                    size={12}
                     class="tint-foreground"
                   />
-                  <Text class="text-xs text-foreground">
+                  <Text class="text-sm text-foreground">
                     {rule().dir === "asc" ? copy().asc : copy().desc}
                   </Text>
                 </Button>

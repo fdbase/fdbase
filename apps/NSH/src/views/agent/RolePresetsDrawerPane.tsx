@@ -84,7 +84,7 @@ export function RolePresetsDrawerPane(props: RolePresetsDrawerPaneProps): JSX.El
                         <Text class="text-base font-semibold text-foreground truncate">
                           {bot().name}
                         </Text>
-                        <Text class="text-xs font-mono text-ink-tertiary shrink-0">
+                        <Text class="text-sm font-mono text-ink-tertiary shrink-0">
                           {`@${bot().slug}`}
                         </Text>
                       </View>

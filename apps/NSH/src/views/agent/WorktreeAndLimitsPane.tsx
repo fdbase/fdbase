@@ -184,7 +184,7 @@ export function WorktreeInspectorPane(props: WorktreeInspectorPaneProps): JSX.El
           </View>
 
           <View class="flex-row items-center justify-between gap-2 pt-0.5">
-            <Text class="text-xs text-ink-secondary">{t("agent.worktree.carryChanges")}</Text>
+            <Text class="text-base text-ink-secondary">{t("agent.worktree.carryChanges")}</Text>
             <ToneSwitch
               checked={carryChanges()}
               accessibilityLabel={t("agent.worktree.carryChanges")}
@@ -203,7 +203,7 @@ export function WorktreeInspectorPane(props: WorktreeInspectorPaneProps): JSX.El
           >
             <View class="flex-row items-center justify-between gap-2 flex-wrap">
               <View class="flex-row items-center gap-2">
-                <Text class="text-xs font-medium text-ink-secondary">
+                <Text class="text-base font-medium text-ink-secondary">
                   {t("agent.worktree.audit")}
                 </Text>
                 <If when={Boolean(props.store.worktreeAudit())}>
@@ -261,7 +261,7 @@ export function WorktreeInspectorPane(props: WorktreeInspectorPaneProps): JSX.El
                         <Text class="text-base font-medium text-foreground truncate">
                           {wt().branch}
                         </Text>
-                        <Text class="text-xs font-mono text-ink-tertiary truncate">
+                        <Text class="text-sm font-mono text-ink-tertiary truncate">
                           {wt().worktreePath}
                         </Text>
                       </View>
@@ -323,7 +323,7 @@ export function WorktreeInspectorPane(props: WorktreeInspectorPaneProps): JSX.El
             style={G2}
             class="rounded-lg bg-surface p-3 gap-2"
           >
-            <Text class="text-xs font-medium text-ink-secondary">{t("agent.worktree.quota")}</Text>
+            <Text class="text-base font-medium text-ink-secondary">{t("agent.worktree.quota")}</Text>
             <Each
               of={props.store.usageLimits()}
               key={(u) => `${u.provider}-${u.profileId ?? u.windowLabel ?? "default"}`}
@@ -335,14 +335,14 @@ export function WorktreeInspectorPane(props: WorktreeInspectorPaneProps): JSX.El
                 >
                   <View class="flex-row items-center gap-2 flex-1 min-w-0">
                     <EngineIcon engineId={usage().provider} size={14} />
-                    <Text class="text-xs text-foreground truncate">{usage().provider}</Text>
+                    <Text class="text-base text-foreground truncate">{usage().provider}</Text>
                     <If when={Boolean(usage().windowLabel)}>
-                      <Text class="text-xs text-ink-tertiary truncate">
+                      <Text class="text-sm text-ink-tertiary truncate">
                         {usage().windowLabel}
                       </Text>
                     </If>
                   </View>
-                  <Text class="text-xs text-ink-secondary tabular-nums shrink-0">
+                  <Text class="text-sm text-ink-secondary tabular-nums shrink-0">
                     {formatUsageDisplay(usage())}
                   </Text>
                 </View>
@@ -357,7 +357,7 @@ export function WorktreeInspectorPane(props: WorktreeInspectorPaneProps): JSX.El
             style={G2}
             class="rounded-lg bg-surface p-3 gap-2"
           >
-            <Text class="text-xs font-medium text-ink-secondary">
+            <Text class="text-base font-medium text-ink-secondary">
               {t("agent.worktree.fallback")}
             </Text>
             <Each of={props.store.fallbackProfiles()} key={(p) => p.id}>
@@ -394,9 +394,9 @@ export function WorktreeInspectorPane(props: WorktreeInspectorPaneProps): JSX.El
                         engineId={prof().engine ?? prof().provider ?? "space:default"}
                         size={14}
                       />
-                      <Text class="text-xs font-medium text-foreground truncate">{label()}</Text>
+                      <Text class="text-base font-medium text-foreground truncate">{label()}</Text>
                       <If when={Boolean(prof().model)}>
-                        <Text class="text-xs font-mono text-ink-tertiary truncate">
+                        <Text class="text-sm font-mono text-ink-tertiary truncate">
                           {prof().model}
                         </Text>
                       </If>

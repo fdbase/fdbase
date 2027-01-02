@@ -121,7 +121,7 @@ export function MemoryDetailInspector(props: MemoryDetailInspectorProps): JSX.El
       <View class="h-[48px] px-4 border-b border-border flex-row items-center justify-between gap-2 shrink-0">
         <View class="flex-row items-center gap-2">
           <ToneIcon name="file-text" size={15} />
-          <Text class="text-base font-semibold text-foreground">{t("memory.inspector.title")}</Text>
+          <Text class="text-lg font-semibold text-foreground">{t("memory.inspector.title")}</Text>
         </View>
         <View class="flex-row items-center gap-1">
           <If when={Boolean(props.entry)}>
@@ -155,7 +155,7 @@ export function MemoryDetailInspector(props: MemoryDetailInspectorProps): JSX.El
       <If when={!props.entry}>
         <View class="flex-1 items-center justify-center px-6 py-10 gap-2">
           <ToneIcon name="sparkles" size={18} class="tint-ink-tertiary" />
-          <Text class="text-xs text-ink-tertiary text-center leading-relaxed">
+          <Text class="text-sm text-ink-tertiary text-center leading-relaxed">
             {t("memory.inspector.empty")}
           </Text>
         </View>
@@ -311,47 +311,47 @@ export function MemoryDetailInspector(props: MemoryDetailInspectorProps): JSX.El
 
           {/* 3. Metadata Section */}
           <View class="border-t border-border pt-4 gap-2">
-            <Text class="text-xs font-medium text-ink-tertiary">
+            <Text class="text-sm font-medium text-ink-tertiary">
               {t("memory.inspector.metadata")}
             </Text>
 
             <View class="gap-1.5">
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-xs text-ink-secondary">{t("memory.inspector.tokens")}</Text>
-                <Text class="text-xs text-foreground font-mono tabular-nums">
+                <Text class="text-sm text-ink-secondary">{t("memory.inspector.tokens")}</Text>
+                <Text class="text-sm text-foreground font-mono tabular-nums">
                   {`~${entryTokens()} tok (${hotCapPercent()}%)`}
                 </Text>
               </View>
 
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-xs text-ink-secondary">{t("memory.rail.topics")}</Text>
-                <Text class="text-xs text-foreground font-mono truncate max-w-[188px]">
+                <Text class="text-sm text-ink-secondary">{t("memory.rail.topics")}</Text>
+                <Text class="text-sm text-foreground font-mono truncate max-w-[188px]">
                   {props.entry?.topic_path?.trim() || t("memory.rail.uncategorized")}
                 </Text>
               </View>
 
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-xs text-ink-secondary">{t("memory.inspector.author")}</Text>
-                <Text class="text-xs text-foreground">
+                <Text class="text-sm text-ink-secondary">{t("memory.inspector.author")}</Text>
+                <Text class="text-base text-foreground">
                   {authorLabel(props.entry?.author_kind)}
                 </Text>
               </View>
 
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-xs text-ink-secondary">{t("memory.inspector.redactions")}</Text>
-                <Text class="text-xs text-foreground tabular-nums">{String(redactionCount())}</Text>
+                <Text class="text-sm text-ink-secondary">{t("memory.inspector.redactions")}</Text>
+                <Text class="text-base text-foreground tabular-nums">{String(redactionCount())}</Text>
               </View>
 
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-xs text-ink-secondary">{t("memory.inspector.provider")}</Text>
-                <Text class="text-xs text-foreground font-mono truncate max-w-[188px]">
+                <Text class="text-sm text-ink-secondary">{t("memory.inspector.provider")}</Text>
+                <Text class="text-sm text-foreground font-mono truncate max-w-[188px]">
                   {props.entry?.provider_id ?? "builtin.space"}
                 </Text>
               </View>
 
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-xs text-ink-secondary">{t("memory.inspector.strategy")}</Text>
-                <Text class="text-xs text-foreground font-mono truncate max-w-[188px]">
+                <Text class="text-sm text-ink-secondary">{t("memory.inspector.strategy")}</Text>
+                <Text class="text-sm text-foreground font-mono truncate max-w-[188px]">
                   {props.entry?.strategy_skill_slug ?? "memory-default"}
                 </Text>
               </View>
@@ -360,7 +360,7 @@ export function MemoryDetailInspector(props: MemoryDetailInspectorProps): JSX.El
 
           {/* 4. Provenance, Timestamps & Recall Section */}
           <View class="border-t border-border pt-4 gap-2">
-            <Text class="text-xs font-medium text-ink-tertiary">
+            <Text class="text-sm font-medium text-ink-tertiary">
               {t("memory.inspector.provenance")}
             </Text>
 
@@ -370,7 +370,7 @@ export function MemoryDetailInspector(props: MemoryDetailInspectorProps): JSX.El
                 else={
                   <View class="flex-row items-center gap-1.5 py-0.5">
                     <ToneIcon name="link" size={12} class="tint-ink-tertiary" />
-                    <Text class="text-xs text-ink-secondary font-mono truncate flex-1">
+                    <Text class="text-sm text-ink-secondary font-mono truncate flex-1">
                       {sourceDisplay()}
                     </Text>
                   </View>
@@ -380,28 +380,28 @@ export function MemoryDetailInspector(props: MemoryDetailInspectorProps): JSX.El
                   accessibilityLabel={t("memory.openSourceA11y", { source: sourceDisplay() })}
                   tooltip={<ToneTooltip label={fdbSourceUri() ?? ""} placement="top" />}
                   style={{ ...G2, ...MOTION.press }}
-                  class="flex-row items-center gap-1.5 px-2 py-1 -mx-2 rounded-[8px] hover:bg-tint-field active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring"
+                  class="flex-row items-center gap-1.5 px-2 py-1.5 -mx-2 rounded-[8px] hover:bg-tint-field active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring"
                   onPress={() => {
                     const uri = fdbSourceUri();
                     if (uri) props.onOpenSourceUri(uri);
                   }}
                 >
                   <ToneIcon name="link" size={12} class="tint-cobalt" />
-                  <Text class="text-xs text-cobalt font-mono truncate flex-1">
+                  <Text class="text-sm text-cobalt font-mono truncate flex-1">
                     {sourceDisplay()}
                   </Text>
                 </Button>
               </If>
 
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-xs text-ink-secondary">{t("memory.inspector.createdAt")}</Text>
+                <Text class="text-sm text-ink-secondary">{t("memory.inspector.createdAt")}</Text>
                 <Text class="text-xs text-ink-tertiary tabular-nums">
                   {formatShortDateTime(props.entry?.created_at) || "—"}
                 </Text>
               </View>
 
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-xs text-ink-secondary">{t("memory.inspector.updatedAt")}</Text>
+                <Text class="text-sm text-ink-secondary">{t("memory.inspector.updatedAt")}</Text>
                 <Text class="text-xs text-ink-tertiary tabular-nums">
                   {formatShortDateTime(props.entry?.updated_at) || "—"}
                 </Text>
@@ -415,7 +415,7 @@ export function MemoryDetailInspector(props: MemoryDetailInspectorProps): JSX.El
                   <View class="flex-row items-center justify-between gap-2">
                     <View class="flex-row items-center gap-1">
                       <ToneIcon name="sparkles" size={12} class="tint-cobalt" />
-                      <Text class="text-xs font-medium text-cobalt tabular-nums">
+                      <Text class="text-sm font-medium text-cobalt tabular-nums">
                         {t("memory.recall.score", {
                           pct: props.recallHit ? formatRecallPercent(props.recallHit.score) : "0",
                         })}

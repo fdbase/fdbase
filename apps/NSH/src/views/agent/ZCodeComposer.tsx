@@ -1183,7 +1183,7 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
               testID={`${props.testIDPrefix}-streaming-stage`}
               class="px-1.5 flex-row items-center"
             >
-              <Text class="text-xs text-ink-tertiary truncate tabular-nums">
+              <Text class="text-sm text-ink-tertiary truncate tabular-nums">
                 {props.streamingStageLabel?.trim() ?? ""}
               </Text>
             </View>
@@ -1337,9 +1337,9 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
                     accessibilityLabel={t("agent.effort.label")}
                     style={resolveMotionStyle(MOTION.press)}
                     onPress={() => props.onCycleEffort()}
-                    class="h-7 px-1.5 rounded-r-md hover:bg-tint-strong active:scale-[0.97] items-center justify-center shrink-0"
+                    class="min-h-8 px-2 py-1 rounded-r-md hover:bg-tint-strong active:scale-[0.97] items-center justify-center shrink-0"
                   >
-                    <Text class="text-xs text-ink-secondary">{executorEffortLabel()}</Text>
+                    <Text class="text-base text-ink-secondary">{executorEffortLabel()}</Text>
                   </Button>
                 </If>
               </View>
@@ -1356,13 +1356,13 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
                         tooltip={<ToneTooltip label={t("agent.mentionTooltip")} placement="top" />}
                         style={resolveMotionStyle(MOTION.press)}
                         onPress={openMentionPicker}
-                        class={`h-7 px-2 rounded-md items-center justify-center active:scale-[0.98] shrink-0 ${
+                        class={`min-h-8 px-2.5 rounded-md items-center justify-center active:scale-[0.98] shrink-0 ${
                           showGroupedMentionPicker()
                             ? "bg-tint-strong"
                             : "bg-transparent hover:bg-tint-field"
                         }`}
                       >
-                        <Text class="text-xs font-medium text-ink-secondary">@</Text>
+                        <Text class="text-base font-medium text-ink-secondary">@</Text>
                       </Button>
                     }
                   >

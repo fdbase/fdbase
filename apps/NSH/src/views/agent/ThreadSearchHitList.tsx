@@ -56,13 +56,13 @@ export function ThreadSearchHitList(props: ThreadSearchHitListProps): JSX.Elemen
     <View testID={prefix()} class="w-full gap-1">
       <If when={Boolean(props.loading)}>
         <View testID={`${prefix()}-loading`} class="px-3 py-4 items-center">
-          <Text class="text-xs text-ink-tertiary">{isEn() ? "Searching…" : "正在搜索…"}</Text>
+          <Text class="text-sm text-ink-tertiary">{isEn() ? "Searching…" : "正在搜索…"}</Text>
         </View>
       </If>
 
       <If when={!props.loading && props.hits.length === 0}>
         <View testID={`${prefix()}-empty`} class="px-3 py-4 items-center">
-          <Text class="text-xs text-ink-secondary text-center">{emptyMessage()}</Text>
+          <Text class="text-sm text-ink-secondary text-center">{emptyMessage()}</Text>
         </View>
       </If>
 

@@ -224,7 +224,7 @@ export function ReasoningBlock(props: ReasoningBlockProps): JSX.Element {
           >
             <View class="w-[2px] rounded-full bg-outline self-stretch shrink-0" />
             <Scroll class="flex-1 max-h-[204px]">
-              <Text class="text-xs text-ink-secondary leading-relaxed">
+              <Text class="text-sm text-ink-secondary leading-relaxed">
                 {props.thinking}
               </Text>
             </Scroll>
@@ -237,7 +237,7 @@ export function ReasoningBlock(props: ReasoningBlockProps): JSX.Element {
           accessibilityState={{ expanded: isExpanded() }}
           style={resolveMotionStyle(AGENT_MOTION.hover)}
           onPress={handleToggle}
-          class="self-start max-w-full h-7 px-2.5 rounded-full bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
+          class="self-start max-w-full min-h-7 px-2.5 py-1 rounded-full bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
         >
           <View
             testID={props.testIDPrefix ? `${props.testIDPrefix}-reasoning-indicator` : undefined}
@@ -252,7 +252,7 @@ export function ReasoningBlock(props: ReasoningBlockProps): JSX.Element {
           </View>
           <Text
             testID={props.testIDPrefix ? `${props.testIDPrefix}-reasoning-label` : undefined}
-            class={`text-xs font-medium tabular-nums shrink-0 ${
+            class={`text-sm font-medium tabular-nums shrink-0 ${
               props.streaming ? "text-foreground" : "text-ink-secondary"
             }`}
           >
@@ -261,7 +261,7 @@ export function ReasoningBlock(props: ReasoningBlockProps): JSX.Element {
           <If when={Boolean(livePreview())}>
             <Text
               testID={props.testIDPrefix ? `${props.testIDPrefix}-reasoning-preview` : undefined}
-              class="text-xs text-ink-tertiary truncate flex-1 min-w-0"
+              class="text-sm text-ink-tertiary truncate flex-1 min-w-0"
             >
               {livePreview()}
             </Text>

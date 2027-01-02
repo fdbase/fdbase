@@ -246,10 +246,10 @@ export function ProviderCreateView(props: ProviderCreateViewProps): JSX.Element 
           accessibilityLabel={studioText("backToTemplates")}
           style={resolveMotionStyle(MOTION.hover)}
           onPress={props.onBack}
-          class="self-start h-7 px-1.5 -ml-1.5 rounded-sm flex-row items-center gap-1.5 hover:bg-tint-field"
+          class="self-start min-h-8 px-2 -ml-2 rounded-sm flex-row items-center gap-1.5 hover:bg-tint-field"
         >
           <ToneIcon name="arrow-left" size={14} class="tint-ink-secondary" />
-          <Text class="text-xs font-medium text-ink-secondary">
+          <Text class="text-base font-medium text-ink-secondary">
             {studioText("backToTemplates")}
           </Text>
         </Button>
@@ -280,7 +280,7 @@ export function ProviderCreateView(props: ProviderCreateViewProps): JSX.Element 
               onChange={(v) => formName.set(v)}
             />
             <View class="w-[220px] gap-1">
-              <Text class="text-xs font-medium text-ink-secondary">
+              <Text class="text-sm font-medium text-ink-secondary">
                 {t("settings.providers.kindLabel")}
               </Text>
               <StyledSelect
@@ -311,19 +311,19 @@ export function ProviderCreateView(props: ProviderCreateViewProps): JSX.Element 
               }}
             />
             <If when={Boolean(note())}>
-              <Text class="text-xs text-ink-tertiary">{note() ?? ""}</Text>
+              <Text class="text-sm text-ink-tertiary">{note() ?? ""}</Text>
             </If>
             <If when={Boolean(endpointPreview())}>
               <Text
                 testID="provider-form-url-preview"
-                class="text-xs font-mono text-ink-tertiary truncate"
+                class="text-sm font-mono text-ink-tertiary truncate"
               >
                 {`${t("settings.providers.resolvedUrlLabel")}: ${endpointPreview()}`}
               </Text>
             </If>
             <If when={Boolean(urlPasteInfo()?.changed)}>
               <View class="flex-row items-center gap-2 flex-wrap pt-0.5">
-                <Text class="text-xs text-ink-secondary">
+                <Text class="text-sm text-ink-secondary">
                   {urlPasteInfo()?.strippedSuffix ?? ""}
                 </Text>
                 <ToneButton
@@ -378,7 +378,7 @@ export function ProviderCreateView(props: ProviderCreateViewProps): JSX.Element 
             />
             <If when={Boolean(keySniffInfo()?.detectedPresetName && keySniffInfo()?.kindMismatch)}>
               <View class="flex-row items-center justify-between gap-2 rounded-sm bg-tint-field px-2.5 py-1.5">
-                <Text class="text-xs text-foreground flex-1">
+                <Text class="text-sm text-foreground flex-1">
                   {t("settings.providers.smartPasteDetected", {
                     preset: keySniffInfo()?.detectedPresetName ?? "",
                   })}
@@ -426,7 +426,7 @@ export function ProviderCreateView(props: ProviderCreateViewProps): JSX.Element 
                 class="rounded-[12px] bg-background border border-border p-3 gap-2"
               >
                 <View class="flex-row items-center justify-between gap-2">
-                  <Text class="text-xs font-medium text-foreground tabular-nums">
+                  <Text class="text-base font-medium text-foreground tabular-nums">
                     {t("settings.providers.selectFetchedModels")}
                   </Text>
                   <ToneButton
@@ -468,7 +468,7 @@ export function ProviderCreateView(props: ProviderCreateViewProps): JSX.Element 
                               size={16}
                               framed={false}
                             />
-                            <Text class="text-xs font-mono text-foreground truncate">
+                            <Text class="text-base font-mono text-foreground truncate">
                               {item().id}
                             </Text>
                           </View>

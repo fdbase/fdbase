@@ -92,7 +92,7 @@ export function ParentChildPluginGroupCard(
               onPress={() => props.onOpenRoute(parent())}
               class="min-h-7 px-2.5 py-0.5 rounded-[7px] bg-tint-field hover:bg-tint-strong items-center justify-center"
             >
-              <Text class="text-sm font-medium text-foreground">{t("common.open")}</Text>
+              <Text class="text-base font-medium text-foreground">{t("common.open")}</Text>
             </Button>
           </If>
           <ToneSwitch
@@ -121,7 +121,7 @@ export function ParentChildPluginGroupCard(
                   class="px-2.5 py-1.5 mb-1 rounded-sm bg-tint-field flex-row items-center gap-1.5"
                 >
                   <ToneIcon name="info" size={12} class="tint-ink-tertiary shrink-0" />
-                  <Text class="text-xs text-ink-secondary">
+                  <Text class="text-sm text-ink-secondary">
                     {isZh()
                       ? "父插件已停用，以下子插件已级联静默（重新开启父插件后自动恢复各自开关状态）。"
                       : "Parent plugin is off. Child plugins below are inherited-off and preserve their own state."}

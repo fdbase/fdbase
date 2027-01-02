@@ -72,7 +72,7 @@ export function CalendarWeekView(props: CalendarWeekViewProps): JSX.Element {
       {/* Sticky weekday header row */}
       <View class="flex-row items-center pb-2 border-b border-border shrink-0">
         <View class="w-12 shrink-0 pr-2 items-end">
-          <Text class="text-xs text-ink-tertiary">{t("calendar.allDay")}</Text>
+          <Text class="text-sm text-ink-tertiary">{t("calendar.allDay")}</Text>
         </View>
         <View class="flex-1 flex-row gap-1">
           <Each of={days()} key={(day) => day.dateKey}>
@@ -84,7 +84,7 @@ export function CalendarWeekView(props: CalendarWeekViewProps): JSX.Element {
                 class="flex-1 py-1.5 rounded-md items-center gap-1 hover:bg-tint-field"
               >
                 <Text
-                  class={`text-xs font-medium ${
+                  class={`text-sm font-medium ${
                     day().isToday ? "text-dot-failed" : "text-ink-tertiary"
                   }`}
                 >
@@ -96,7 +96,7 @@ export function CalendarWeekView(props: CalendarWeekViewProps): JSX.Element {
                   }`}
                 >
                   <Text
-                    class={`text-sm font-semibold tabular-nums ${
+                    class={`text-base font-semibold tabular-nums ${
                       day().isToday ? "text-primary-foreground" : "text-foreground"
                     }`}
                   >
@@ -113,7 +113,7 @@ export function CalendarWeekView(props: CalendarWeekViewProps): JSX.Element {
       <If when={hasAnyAllDay()}>
         <View class="flex-row py-1.5 border-b border-border shrink-0">
           <View class="w-12 shrink-0 pr-2 items-end justify-center">
-            <Text class="text-xs text-ink-tertiary">{t("calendar.allDay")}</Text>
+            <Text class="text-sm text-ink-tertiary">{t("calendar.allDay")}</Text>
           </View>
           <View class="flex-1 flex-row gap-1">
             <Each of={days()} key={(day) => `ad-${day.dateKey}`}>
@@ -138,12 +138,12 @@ export function CalendarWeekView(props: CalendarWeekViewProps): JSX.Element {
                             testID={`cal-week-occ-${occ().event_id}`}
                             style={MOTION.press}
                             onPress={() => props.onSelectOccurrence(occ())}
-                            class="w-full rounded-xs px-1.5 py-0.5 bg-panel hover:bg-tint-strong flex-row items-center gap-1"
+                            class="w-full rounded-xs px-1.5 py-1 bg-panel hover:bg-tint-strong flex-row items-center gap-1"
                           >
                             <View class={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass()}`} />
                             <Text
                               style={{ numberOfLines: 1 }}
-                              class="text-xs font-medium text-foreground truncate flex-1"
+                              class="text-sm font-medium text-foreground truncate flex-1"
                             >
                               {occ().title}
                             </Text>
@@ -244,7 +244,7 @@ export function CalendarWeekView(props: CalendarWeekViewProps): JSX.Element {
                           );
                         const topPx = () => (item().startMinutes / 60) * HOUR_HEIGHT;
                         const heightPx = () =>
-                          Math.max(24, (item().durationMinutes / 60) * HOUR_HEIGHT - 2);
+                          Math.max(28, (item().durationMinutes / 60) * HOUR_HEIGHT - 2);
                         const widthPct = () => `${100 / item().totalColumns}%` as `${number}%`;
                         const leftPct = () =>
                           `${(item().column * 100) / item().totalColumns}%` as `${number}%`;
@@ -272,7 +272,7 @@ export function CalendarWeekView(props: CalendarWeekViewProps): JSX.Element {
                               <View class={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass()}`} />
                               <Text
                                 style={{ numberOfLines: 1 }}
-                                class="text-xs font-medium text-foreground truncate flex-1"
+                                class="text-sm font-medium text-foreground truncate flex-1"
                               >
                                 {occ().title}
                               </Text>

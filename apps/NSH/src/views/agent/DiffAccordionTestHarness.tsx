@@ -143,21 +143,21 @@ function DiffAccordionTestHarness() {
             onPress={() => applyMode("no_dir")}
             class="px-2 py-1 rounded-md bg-tint-field"
           >
-            <Text class="text-xs text-foreground">NoDir</Text>
+            <Text class="text-sm text-foreground">NoDir</Text>
           </Button>
           <Button
             testID="mode-clean"
             onPress={() => applyMode("clean")}
             class="px-2 py-1 rounded-md bg-tint-field"
           >
-            <Text class="text-xs text-foreground">Clean</Text>
+            <Text class="text-sm text-foreground">Clean</Text>
           </Button>
           <Button
             testID="mode-dirty"
             onPress={() => applyMode("dirty")}
             class="px-2 py-1 rounded-md bg-tint-field"
           >
-            <Text class="text-xs text-foreground">Dirty</Text>
+            <Text class="text-sm text-foreground">Dirty</Text>
           </Button>
         </View>
         <Text testID="harness-log" class="text-xs font-mono text-ink-secondary">

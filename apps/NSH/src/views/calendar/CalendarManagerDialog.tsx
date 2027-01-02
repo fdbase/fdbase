@@ -137,7 +137,7 @@ function CalendarManagerDialogInner(props: InnerProps): JSX.Element {
                       <ToneBadge label={t("calendar.mgr.defaultBadge")} tone="accent" />
                     </If>
                   </View>
-                  <Text class="text-xs text-ink-tertiary truncate">{cal().timezone}</Text>
+                  <Text class="text-sm text-ink-tertiary truncate">{cal().timezone}</Text>
                 </View>
               </View>
 
@@ -198,7 +198,7 @@ function CalendarManagerDialogInner(props: InnerProps): JSX.Element {
         </View>
 
         <View class="gap-1">
-          <Text class="text-sm font-medium text-ink-secondary">{t("calendar.mgr.color")}</Text>
+          <Text class="text-base font-medium text-ink-secondary">{t("calendar.mgr.color")}</Text>
           <View class="flex-row items-center gap-2 flex-wrap">
             <Each of={CALENDAR_COLOR_OPTIONS} key={(opt) => opt.id}>
               {(opt) => {
@@ -208,14 +208,14 @@ function CalendarManagerDialogInner(props: InnerProps): JSX.Element {
                     testID={`cal-mgr-color-${opt().id}`}
                     style={{ ...G2, ...MOTION.press }}
                     onPress={() => color.set(opt().hex)}
-                    class={`h-7 px-2.5 rounded-full flex-row items-center gap-1.5 ${
+                    class={`min-h-8 py-1 px-2.5 rounded-full flex-row items-center gap-1.5 ${
                       selected()
                         ? "bg-tint-strong border border-outline"
                         : "bg-tint-group hover:bg-tint-field"
                     }`}
                   >
                     <View class={`h-2.5 w-2.5 rounded-full ${opt().dotClass}`} />
-                    <Text class="text-xs text-foreground">
+                    <Text class="text-base text-foreground">
                       {isZh() ? opt().labelZh : opt().labelEn}
                     </Text>
                   </Button>

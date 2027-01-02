@@ -106,7 +106,7 @@ export function StreamRecoveryBanner(props: StreamRecoveryBannerProps): JSX.Elem
         >
           <View class="flex-row items-center gap-2 flex-1 min-w-0">
             <ToneIcon name="alert-circle" size={14} class="tint-warning shrink-0" />
-            <Text class="text-xs font-medium text-foreground truncate">
+            <Text class="text-base font-medium text-foreground truncate">
               {props.connectionState === "reconnecting"
                 ? t("agent.stream.reconnecting", { attempt: Math.max(1, props.reconnectAttempt ?? 1) })
                 : t("agent.stream.disconnected")}
@@ -134,11 +134,11 @@ export function StreamRecoveryBanner(props: StreamRecoveryBannerProps): JSX.Elem
           <View class="flex-row items-center justify-between gap-2 flex-wrap">
             <View class="flex-row items-center gap-2 flex-1 min-w-0">
               <ToneIcon name="alert-circle" size={14} class="tint-destructive shrink-0" />
-              <Text class="text-xs font-medium text-foreground tabular-nums">
+              <Text class="text-base font-medium text-foreground tabular-nums">
                 {errorHeadline()}
               </Text>
               <If when={Boolean(props.error?.partialPreserved)}>
-                <Text class="text-xs text-ink-secondary">
+                <Text class="text-sm text-ink-secondary">
                   {t("agent.stream.partialPreserved")}
                 </Text>
               </If>

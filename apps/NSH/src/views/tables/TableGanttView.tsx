@@ -114,7 +114,7 @@ export function TableGanttView(props: TableGanttViewProps): JSX.Element {
       <View class="h-11 px-5 border-b border-border bg-surface/60 flex-row items-center justify-between gap-3 shrink-0">
         <View class="flex-row items-center gap-2 min-w-0">
           <ToneIcon name="sliders-horizontal" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-xs font-medium text-ink-secondary shrink-0">
+          <Text class="text-sm font-medium text-ink-secondary shrink-0">
             {zh() ? "开始/范围字段" : "Start / Range"}
           </Text>
           <View class="w-[150px]">
@@ -130,7 +130,7 @@ export function TableGanttView(props: TableGanttViewProps): JSX.Element {
             />
           </View>
           <If when={!startIsDateRange() && dateFields().length > 1}>
-            <Text class="text-xs text-ink-tertiary shrink-0">{zh() ? "结束字段" : "End"}</Text>
+            <Text class="text-sm text-ink-tertiary shrink-0">{zh() ? "结束字段" : "End"}</Text>
             <View class="w-[140px]">
               <StyledSelect
                 items={[
@@ -160,7 +160,7 @@ export function TableGanttView(props: TableGanttViewProps): JSX.Element {
         else={
           <View class="flex-1 items-center justify-center p-8 gap-2" testID="tables-gantt-empty-fields">
             <ToneIcon name="calendar" size={22} class="tint-ink-tertiary" />
-            <Text class="text-sm text-ink-secondary">
+            <Text class="text-base text-ink-secondary">
               {zh()
                 ? "请先在表格中添加「日期」或「日期范围」字段以使用甘特图"
                 : "Add a Date or Date Range field to use Gantt view"}
@@ -218,7 +218,7 @@ export function TableGanttView(props: TableGanttViewProps): JSX.Element {
                       class="flex-1 min-w-0 py-1 hover:opacity-80"
                       onPress={() => props.onOpenRow(bar().record)}
                     >
-                      <Text class="text-sm font-medium text-foreground truncate">{title()}</Text>
+                      <Text class="text-base font-medium text-foreground truncate">{title()}</Text>
                     </Button>
                     <If when={Boolean(bar().span)}>
                       <View class="flex-row items-center gap-0.5 shrink-0">
@@ -262,7 +262,7 @@ export function TableGanttView(props: TableGanttViewProps): JSX.Element {
                         when={Boolean(bar().span)}
                         else={
                           <View class="px-3">
-                            <Text class="text-xs text-ink-tertiary">
+                            <Text class="text-sm text-ink-tertiary">
                               {zh() ? "未排期" : "Unscheduled"}
                             </Text>
                           </View>
@@ -274,10 +274,10 @@ export function TableGanttView(props: TableGanttViewProps): JSX.Element {
                             <Button
                               testID={`gantt-bar-${bar().record.id}`}
                               style={{ ...MOTION.press, left: bar().leftPx, width: bar().widthPx }}
-                              class="absolute h-6 px-2 rounded-[6px] bg-cobalt/18 border border-cobalt/45 hover:bg-cobalt/28 flex-row items-center overflow-hidden active:scale-[0.98]"
+                              class="absolute min-h-7 px-2 py-0.5 rounded-[6px] bg-cobalt/18 border border-cobalt/45 hover:bg-cobalt/28 flex-row items-center overflow-hidden active:scale-[0.98]"
                               onPress={() => props.onOpenRow(bar().record)}
                             >
-                              <Text class="text-xs font-medium text-cobalt truncate">
+                              <Text class="text-sm font-medium text-cobalt truncate">
                                 {`${title()} (${bar().span?.startIso ?? ""} ~ ${bar().span?.endIso ?? ""})`}
                               </Text>
                             </Button>
@@ -286,11 +286,11 @@ export function TableGanttView(props: TableGanttViewProps): JSX.Element {
                           <Button
                             testID={`gantt-milestone-${bar().record.id}`}
                             style={{ ...MOTION.press, left: bar().leftPx }}
-                            class="absolute flex-row items-center gap-1.5 px-2 h-6 rounded-[6px] bg-warning/18 border border-warning/45 hover:bg-warning/28"
+                            class="absolute flex-row items-center gap-1.5 px-2 min-h-7 py-0.5 rounded-[6px] bg-warning/18 border border-warning/45 hover:bg-warning/28"
                             onPress={() => props.onOpenRow(bar().record)}
                           >
-                            <ToneIcon name="star-filled" size={10} class="tint-warning shrink-0" />
-                            <Text class="text-xs font-medium text-warning truncate">
+                            <ToneIcon name="star-filled" size={11} class="tint-warning shrink-0" />
+                            <Text class="text-sm font-medium text-warning truncate">
                               {`${title()} · ${bar().span?.startIso ?? ""}`}
                             </Text>
                           </Button>

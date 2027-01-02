@@ -44,14 +44,14 @@ export function ExecutorModeStrip(props: ExecutorModeStripProps): JSX.Element {
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-1.5">
           <ToneIcon name="shield" size={13} class="tint-ink-secondary" />
-          <Text class="text-xs font-medium text-foreground">
+          <Text class="text-base font-medium text-foreground">
             {isZh() ? "审批档位" : "Approval Mode"}
           </Text>
         </View>
         <If when={Boolean(props.workspaceHint?.trim())}>
           <Text
             testID={`${props.testIDPrefix}-executor-workspace`}
-            class="text-xs font-mono text-ink-tertiary truncate max-w-[160px]"
+            class="text-sm font-mono text-ink-tertiary truncate max-w-[160px]"
           >
             {props.workspaceHint ?? ""}
           </Text>
@@ -68,12 +68,12 @@ export function ExecutorModeStrip(props: ExecutorModeStripProps): JSX.Element {
                 selected={active()}
                 style={resolveMotionStyle(MOTION.press)}
                 onPress={() => props.onChange(opt().value)}
-                class={`flex-1 h-7 px-1.5 rounded-sm items-center justify-center active:scale-[0.97] ${
+                class={`flex-1 min-h-8 px-1.5 py-1 rounded-sm items-center justify-center active:scale-[0.97] ${
                   active() ? "bg-tint-strong" : "bg-tint-field hover:bg-tint-strong"
                 }`}
               >
                 <Text
-                  class={`text-xs truncate ${
+                  class={`text-base truncate ${
                     active() ? "font-semibold text-foreground" : "text-ink-secondary"
                   }`}
                 >

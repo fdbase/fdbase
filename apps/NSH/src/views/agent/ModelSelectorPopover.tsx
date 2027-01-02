@@ -352,7 +352,7 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
         >
           <View class="flex-row items-center gap-1.5">
             <ToneIcon name="clock" size={13} class="tint-foreground shrink-0" />
-            <Text class="text-xs font-medium text-foreground flex-1 min-w-0 truncate">
+            <Text class="text-base font-medium text-foreground flex-1 min-w-0 truncate">
               {props.runningMode
                 ? `下一轮生效（当前运行：${props.runningMode}）`
                 : "下一轮生效"}
@@ -367,9 +367,9 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
                   props.onStopAndApplyMode?.();
                   props.onClose();
                 }}
-                class="px-2 py-1 rounded-sm bg-tint-strong"
+                class="px-2.5 py-1.5 rounded-sm bg-tint-strong"
               >
-                <Text class="text-xs font-medium text-foreground">立即停止并应用</Text>
+                <Text class="text-base font-medium text-foreground">立即停止并应用</Text>
               </Button>
             </If>
             <If when={Boolean(props.onKeepRunningMode)}>
@@ -380,9 +380,9 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
                   props.onKeepRunningMode?.();
                   props.onClose();
                 }}
-                class="px-2 py-1 rounded-sm bg-transparent hover:bg-tint-strong"
+                class="px-2.5 py-1.5 rounded-sm bg-transparent hover:bg-tint-strong"
               >
-                <Text class="text-xs text-ink-secondary">保持当前模式</Text>
+                <Text class="text-base text-ink-secondary">保持当前模式</Text>
               </Button>
             </If>
           </View>
@@ -390,7 +390,7 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
       </If>
 
       {/* Fill-OR-Border Search Field (zero border on filled surface, IME-safe rawQuery/filterQuery) */}
-      <View style={G2} class="h-8 px-2.5 rounded-sm bg-tint-field flex-row items-center gap-1.5">
+      <View style={G2} class="min-h-9 px-2.5 py-1 rounded-sm bg-tint-field flex-row items-center gap-1.5">
         <ToneIcon name="search" size={13} class="tint-ink-tertiary shrink-0" />
         <Input
           value={rawQuery()}
@@ -399,7 +399,7 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
           testID={`${prefix()}-model-search`}
           autoCorrect={false}
           spellCheck={false}
-          class="flex-1 text-sm text-foreground placeholder:text-ink-tertiary bg-transparent"
+          class="flex-1 text-base text-foreground placeholder:text-ink-tertiary bg-transparent"
           onCompositionChange={({ composing }) => {
             searchComposing = composing;
             if (!composing) {
@@ -437,7 +437,7 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
           when={hasAnyResults()}
           else={
             <View class="px-2.5 py-4 items-center gap-2">
-              <Text class="text-xs text-ink-tertiary">{t("agent.model.empty")}</Text>
+              <Text class="text-sm text-ink-tertiary">{t("agent.model.empty")}</Text>
             </View>
           }
         >
@@ -446,7 +446,7 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
             <View class="gap-0.5">
               <If when={filteredHarnesses().length > 0}>
                 <View class="px-2 py-0.5">
-                  <Text class="text-xs font-medium text-ink-tertiary">
+                  <Text class="text-sm font-medium text-ink-tertiary">
                     {t("agent.model.harnessesGroup")}
                   </Text>
                 </View>
@@ -516,7 +516,7 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
           <If when={pinnedModels().length > 0}>
             <View class="gap-0.5">
               <View class="px-2 py-0.5">
-                <Text class="text-xs font-medium text-ink-tertiary">
+                <Text class="text-sm font-medium text-ink-tertiary">
                   {composerLocaleText("已收藏", "Pinned")}
                 </Text>
               </View>
@@ -541,7 +541,7 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
           <If when={groupedModels().recent.length > 0}>
             <View class="gap-0.5">
               <View class="px-2 py-0.5">
-                <Text class="text-xs font-medium text-ink-tertiary">
+                <Text class="text-sm font-medium text-ink-tertiary">
                   {t("agent.model.recent")}
                 </Text>
               </View>
@@ -569,7 +569,7 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
                 <View class="px-2 py-0.5 flex-row items-center justify-between gap-2">
                   <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
                     <ProviderBrandIcon name={group().providerName} modelId={group().models[0]?.id} size={13} framed={false} />
-                    <Text class="text-xs font-medium text-ink-tertiary truncate">{group().providerName}</Text>
+                    <Text class="text-sm font-medium text-ink-tertiary truncate">{group().providerName}</Text>
                   </View>
                   <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">{String(group().models.length)}</Text>
                 </View>
@@ -603,9 +603,9 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
           <View class="flex-row items-center justify-between gap-2">
             <View class="flex-row items-center gap-1.5">
               <ToneIcon name="brain" size={13} class="tint-ink-secondary" />
-              <Text class="text-xs font-medium text-foreground">{t("agent.effort.label")}</Text>
+              <Text class="text-base font-medium text-foreground">{t("agent.effort.label")}</Text>
             </View>
-            <Text class="text-xs font-medium text-ink-secondary tabular-nums">
+            <Text class="text-sm font-medium text-ink-secondary tabular-nums">
               {effortLevelLabel(props.reasoningEffort ?? effortLevels()[0] ?? "off")}
             </Text>
           </View>
@@ -637,7 +637,7 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
       {/* Optional usage limit hint */}
       <If when={Boolean(props.usageHint)}>
         <View class="px-2 py-1 rounded-sm bg-tint-field">
-          <Text class="text-xs text-ink-secondary">{props.usageHint ?? ""}</Text>
+          <Text class="text-sm text-ink-secondary">{props.usageHint ?? ""}</Text>
         </View>
       </If>
 
@@ -648,11 +648,11 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
           accessibilityLabel={t("settings.ai.manageAction")}
           style={resolveMotionStyle(MOTION.hover)}
           onPress={handleOpenSettings}
-          class="w-full px-2 py-1.5 rounded-sm bg-transparent hover:bg-tint-field flex-row items-center justify-between gap-2"
+          class="w-full px-2 py-2 rounded-sm bg-transparent hover:bg-tint-field flex-row items-center justify-between gap-2"
         >
           <View class="flex-row items-center gap-1.5">
             <ToneIcon name="sliders-horizontal" size={13} class="tint-ink-secondary" />
-            <Text class="text-xs font-medium text-foreground">
+            <Text class="text-base font-medium text-foreground">
               {t("settings.ai.manageAction")}
             </Text>
           </View>
@@ -681,19 +681,19 @@ export function ModelTriggerButton(props: ModelTriggerButtonProps): JSX.Element 
       testID={props.testID}
       accessibilityLabel={t("agent.selectEngineA11y")}
       style={resolveMotionStyle(MOTION.press)}
-      class="h-7 px-2 rounded-md bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1.5 shrink-0"
+      class="min-h-8 px-2.5 py-1 rounded-md bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1.5 shrink-0"
     >
       <If when={brandKey() !== null} else={<EngineIcon engineId={resolveAgentEngineIconId(props.engineId)} size={14} />}>
         <ProviderBrandIcon iconKey={brandKey()} size={14} framed={false} />
       </If>
-      <Text testID={props.labelTestID} class={`text-xs font-medium text-foreground truncate ${props.tight ? "max-w-[96px]" : "max-w-[140px]"}`}>
+      <Text testID={props.labelTestID} class={`text-base font-medium text-foreground truncate ${props.tight ? "max-w-[120px]" : "max-w-[180px]"}`}>
         {props.label}
       </Text>
       <If when={!props.tight && Boolean(props.effortLabel)}>
-        <Text class="text-xs text-ink-tertiary shrink-0">{props.effortLabel ?? ""}</Text>
+        <Text class="text-sm text-ink-tertiary shrink-0">{props.effortLabel ?? ""}</Text>
       </If>
       <If when={!props.tight && Boolean(props.modeLabel)}>
-        <Text class="text-xs text-ink-tertiary truncate max-w-[68px]">{props.modeLabel ?? ""}</Text>
+        <Text class="text-sm text-ink-tertiary truncate max-w-[84px]">{props.modeLabel ?? ""}</Text>
       </If>
       <ToneIcon name="chevron-down" size={12} class="tint-ink-secondary shrink-0" />
     </Button>

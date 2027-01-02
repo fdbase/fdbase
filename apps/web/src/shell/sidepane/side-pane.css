@@ -216,7 +216,7 @@
 .side-pane-tab-title {
   flex: 1;
   min-width: 0;
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
@@ -305,7 +305,7 @@
 .side-pane-overview-input {
   flex: 1;
   min-width: 0;
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   color: var(--text);
 }
 
@@ -325,7 +325,7 @@
 
 .side-pane-overview-label {
   padding: var(--space-2) var(--space-8);
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   font-weight: 500;
   color: var(--tertiary);
 }
@@ -337,7 +337,7 @@
   padding: var(--space-6) var(--space-8);
   border-radius: var(--radius-s);
   color: var(--text);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   transition: background-color var(--hover);
 }
 
@@ -362,7 +362,7 @@
 .side-pane-overview-empty {
   padding: var(--space-16) var(--space-8);
   text-align: center;
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--tertiary);
 }
 
@@ -373,7 +373,7 @@
   gap: var(--space-8);
   padding: var(--space-6) var(--space-10);
   border-radius: var(--radius-s);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   color: var(--text);
   text-align: left;
   transition: background-color var(--hover), color var(--hover);
@@ -497,13 +497,13 @@
 }
 
 .side-pane-search-hit-title {
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--text);
 }
 
 .side-pane-search-hit-sub {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--tertiary);
 }
 
@@ -522,7 +522,7 @@
 
 .side-pane-section-title {
   margin: 0;
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 500;
   color: var(--secondary);
 }
@@ -563,7 +563,7 @@
 }
 
 .side-pane-open-card-label {
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--text);
 }
@@ -616,13 +616,13 @@
 }
 
 .side-pane-overflow-item-title {
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--text);
 }
 
 .side-pane-overflow-item-desc {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--tertiary);
 }
 
@@ -657,13 +657,13 @@
 }
 
 .side-pane-rec-title {
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--text);
 }
 
 .side-pane-rec-meta {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--tertiary);
 }
 
@@ -691,13 +691,13 @@
 
 .side-pane-content-title {
   margin: 0;
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 600;
   color: var(--text);
 }
 
 .side-pane-content-sub {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--tertiary);
 }
 
@@ -710,7 +710,7 @@
   border-radius: var(--radius-s);
   background-color: var(--field);
   color: var(--text);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   flex-shrink: 0;
   transition: background-color var(--hover), transform var(--press);
@@ -764,7 +764,7 @@
 
 .side-pane-empty-title {
   margin: 0;
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 600;
   color: var(--text);
 }
@@ -772,7 +772,7 @@
 .side-pane-empty-desc {
   margin: 0;
   max-width: 280px;
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--tertiary);
   line-height: var(--leading-body);
 }
@@ -787,13 +787,13 @@
 }
 
 .side-pane-detail-label {
-  font-size: var(--badge-text);
+  font-size: var(--text-callout);
   font-weight: 500;
   color: var(--tertiary);
 }
 
 .side-pane-detail-value {
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   color: var(--text);
   overflow-wrap: break-word;
 }
@@ -836,7 +836,7 @@
   height: 24px;
   padding: 0 var(--space-8);
   border-radius: var(--radius-xs);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
   transition: background-color var(--hover), color var(--hover);
 }
@@ -891,7 +891,7 @@
 }
 
 .side-pane-diff-filename {
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--text);
   flex-shrink: 0;
@@ -948,7 +948,7 @@
 .side-pane-chat-bubble {
   padding: var(--space-10) var(--space-12);
   border-radius: var(--radius-l);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   line-height: var(--leading-body);
   max-width: 92%;
 }
@@ -993,7 +993,7 @@
   min-width: 0;
   min-height: 22px;
   max-height: 120px;
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   line-height: var(--leading-body);
   color: var(--text);
 }
@@ -1049,7 +1049,7 @@
 .side-pane-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
 }
 
 .side-pane-table th,
@@ -1071,5 +1071,5 @@
   border-radius: var(--radius-s);
   background-color: var(--danger-tint);
   color: var(--danger);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
 }

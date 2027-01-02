@@ -81,7 +81,7 @@ export function ModelDefaultsAndCatalogCard(props: ModelDefaultsAndCatalogCardPr
                   size={28}
                 />
               </If>
-              <Text class="text-sm font-medium text-foreground">
+              <Text class="text-base font-medium text-foreground">
                 {t("settings.ai.defaults.model")}
               </Text>
             </View>
@@ -164,7 +164,7 @@ export function ModelDefaultsAndCatalogCard(props: ModelDefaultsAndCatalogCardPr
                         size={16}
                         framed={false}
                       />
-                      <Text class="text-xs font-mono font-medium text-foreground truncate">
+                      <Text class="text-base font-mono font-medium text-foreground truncate">
                         {model().display_name || model().id}
                       </Text>
                       <If when={model().is_default}>
@@ -182,7 +182,7 @@ export function ModelDefaultsAndCatalogCard(props: ModelDefaultsAndCatalogCardPr
                     </View>
                     <View class="flex-row items-center gap-2 shrink-0">
                       <If when={Boolean(model().provider_name)}>
-                        <Text class="text-xs text-ink-tertiary truncate max-w-[140px]">
+                        <Text class="text-sm text-ink-tertiary truncate max-w-[140px]">
                           {model().provider_name}
                         </Text>
                       </If>

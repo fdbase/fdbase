@@ -109,7 +109,7 @@ export function PagesInlineCards(props: PagesInlineCardsProps): JSX.Element {
               <View class="flex-row items-center justify-between gap-2">
                 <View class="flex-row items-center gap-1.5">
                   <ToneIcon name="workflow" size={14} class="tint-ink-secondary" />
-                  <Text class="text-sm font-medium text-foreground">
+                  <Text class="text-base font-medium text-foreground">
                     {`Mermaid · ${dia().diagramType}`}
                   </Text>
                 </View>
@@ -117,7 +117,7 @@ export function PagesInlineCards(props: PagesInlineCardsProps): JSX.Element {
                   {`${dia().nodeCount} nodes · ${dia().edgeCount} edges`}
                 </Text>
               </View>
-              <Text class="text-xs font-mono text-ink-secondary">{dia().source}</Text>
+              <Text class="text-sm font-mono text-ink-secondary">{dia().source}</Text>
             </View>
           )}
         </Each>
@@ -130,7 +130,7 @@ export function PagesInlineCards(props: PagesInlineCardsProps): JSX.Element {
               class="rounded-[10px] border border-border bg-surface px-3 py-2 flex-row items-center gap-2"
             >
               <ToneIcon name="sigma" size={14} class="tint-ink-secondary" />
-              <Text class="text-xs font-mono text-foreground flex-1">{eq().expression}</Text>
+              <Text class="text-sm font-mono text-foreground flex-1">{eq().expression}</Text>
             </View>
           )}
         </Each>
@@ -147,7 +147,7 @@ export function PagesInlineCards(props: PagesInlineCardsProps): JSX.Element {
                   onPress={() => props.onOpenImage(img())}
                 >
                   <ToneIcon name="image" size={13} class="tint-ink-secondary" />
-                  <Text class="text-sm text-foreground truncate max-w-[180px]">
+                  <Text class="text-base text-foreground truncate max-w-[180px]">
                     {img().caption || editorCopy().imageLightboxTitle}
                   </Text>
                 </Button>

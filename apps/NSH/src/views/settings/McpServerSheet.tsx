@@ -252,7 +252,7 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
       {/* Curated Ecosystem Presets (Create Mode Only) */}
       <If when={!props.editing}>
         <View class="gap-2">
-          <Text class="text-xs font-medium text-ink-secondary">
+          <Text class="text-sm font-medium text-ink-secondary">
             {t("settings.plugins.mcp.presetsLabel")}
           </Text>
           <View class="flex-row flex-wrap gap-2">
@@ -263,7 +263,7 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
                   accessibilityLabel={`${preset().name} — ${pickPresetText(preset().tagline, resolvedLocale())}`}
                   style={{ ...G2, ...MOTION.press }}
                   onPress={() => applyPreset(preset())}
-                  class={`flex-row items-center gap-1.5 px-2.5 h-7 rounded-full border ${
+                  class={`flex-row items-center gap-1.5 px-3 min-h-8 py-1 rounded-full border ${
                     activePresetId() === preset().id
                       ? "bg-tint-strong border-outline"
                       : "bg-surface border-border hover:bg-tint-field"
@@ -274,7 +274,7 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
                     size={12}
                     class="tint-ink-secondary"
                   />
-                  <Text class="text-xs font-medium text-foreground">{preset().name}</Text>
+                  <Text class="text-base font-medium text-foreground">{preset().name}</Text>
                 </Button>
               )}
             </Each>
@@ -284,7 +284,7 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
               style={G2}
               class="rounded-[10px] bg-surface border border-border px-3 py-2 gap-1"
             >
-              <Text class="text-xs text-ink-secondary leading-relaxed">{presetHint()}</Text>
+              <Text class="text-sm text-ink-secondary leading-relaxed">{presetHint()}</Text>
             </View>
           </If>
         </View>
@@ -304,7 +304,7 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
 
       {/* Transport Protocol Selector */}
       <View class="gap-1.5">
-        <Text class="text-xs font-medium text-ink-secondary">
+        <Text class="text-sm font-medium text-ink-secondary">
           {t("settings.plugins.mcp.fieldTransport")}
         </Text>
         <View class="flex-row items-center gap-2">
@@ -318,7 +318,7 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
               transport.set("http");
               errorMsg.set("");
             }}
-            class={`flex-row items-center gap-1.5 px-3 h-8 rounded-full border ${
+            class={`flex-row items-center gap-1.5 px-3 min-h-8 py-1 rounded-full border ${
               transport() === "http"
                 ? "bg-primary border-primary"
                 : "bg-surface border-border hover:bg-tint-field"
@@ -330,7 +330,7 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
               class={transport() === "http" ? "tint-primary-foreground" : "tint-ink-secondary"}
             />
             <Text
-              class={`text-xs font-medium ${
+              class={`text-base font-medium ${
                 transport() === "http" ? "text-primary-foreground" : "text-foreground"
               }`}
             >
@@ -347,7 +347,7 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
               transport.set("stdio");
               errorMsg.set("");
             }}
-            class={`flex-row items-center gap-1.5 px-3 h-8 rounded-full border ${
+            class={`flex-row items-center gap-1.5 px-3 min-h-8 py-1 rounded-full border ${
               transport() === "stdio"
                 ? "bg-primary border-primary"
                 : "bg-surface border-border hover:bg-tint-field"
@@ -359,7 +359,7 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
               class={transport() === "stdio" ? "tint-primary-foreground" : "tint-ink-secondary"}
             />
             <Text
-              class={`text-xs font-medium ${
+              class={`text-base font-medium ${
                 transport() === "stdio" ? "text-primary-foreground" : "text-foreground"
               }`}
             >
@@ -376,7 +376,7 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
           label={t("settings.plugins.mcp.fieldEndpoint")}
           placeholder={t("settings.plugins.mcp.fieldEndpointPlaceholder")}
           value={endpointUrl()}
-          inputClass="font-mono text-xs"
+          inputClass="font-mono text-sm"
           onChange={(v) => {
             endpointUrl.set(v);
             if (errorMsg()) errorMsg.set("");
@@ -392,7 +392,7 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
             label={t("settings.plugins.mcp.fieldCommand")}
             placeholder={t("settings.plugins.mcp.fieldCommandPlaceholder")}
             value={command()}
-            inputClass="font-mono text-xs"
+            inputClass="font-mono text-sm"
             onChange={(v) => {
               command.set(v);
               if (errorMsg()) errorMsg.set("");
@@ -403,7 +403,7 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
             label={t("settings.plugins.mcp.fieldArgs")}
             placeholder="-y @modelcontextprotocol/server-github"
             value={argsText()}
-            inputClass="font-mono text-xs"
+            inputClass="font-mono text-sm"
             onChange={(v) => argsText.set(v)}
           />
         </View>
@@ -417,7 +417,7 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
           label={t("settings.plugins.mcp.fieldHeaders")}
           placeholder={t("settings.plugins.mcp.fieldHeadersPlaceholder")}
           value={headersText()}
-          inputClass="font-mono text-xs min-h-[72px]"
+          inputClass="font-mono text-sm min-h-[72px]"
           onChange={(v) => {
             headersText.set(v);
             if (errorMsg()) errorMsg.set("");
@@ -426,7 +426,7 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
         <If when={Boolean(props.editing?.has_headers_secret)}>
           <View class="flex-row items-center gap-1.5">
             <ToneIcon name="lock" size={12} class="tint-ink-tertiary" />
-            <Text class="text-xs text-ink-tertiary">
+            <Text class="text-sm text-ink-tertiary">
               {t("settings.plugins.mcp.headersManaged")}
             </Text>
           </View>
@@ -438,7 +438,7 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
         style={G2}
         class="rounded-[12px] bg-surface border border-border px-3.5 py-2.5 flex-row items-center justify-between gap-3"
       >
-        <Text class="flex-1 text-xs font-medium text-foreground">
+        <Text class="flex-1 text-base font-medium text-foreground">
           {t("settings.plugins.mcp.fieldAllowPrivate")}
         </Text>
         <ToneSwitch
@@ -459,7 +459,7 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
           <View class="pt-0.5">
             <ToneIcon name="alert-circle" size={14} class="tint-destructive" />
           </View>
-          <Text class="flex-1 text-xs text-destructive leading-relaxed">{errorMsg()}</Text>
+          <Text class="flex-1 text-sm text-destructive leading-relaxed">{errorMsg()}</Text>
         </View>
       </If>
     </ToneSheet>

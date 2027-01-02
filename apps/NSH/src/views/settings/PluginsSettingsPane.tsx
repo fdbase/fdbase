@@ -828,10 +828,10 @@ export function PluginsSettingsPane(): JSX.Element {
                               <ToneIcon name="blocks" size={16} class="tint-ink-secondary" />
                             </View>
                             <View class="flex-1 min-w-0 gap-0.5">
-                              <Text class="text-sm font-medium text-foreground">
+                              <Text class="text-base font-medium text-foreground">
                                 {t("settings.plugins.emptyMcpTitle")}
                               </Text>
-                              <Text class="text-xs text-ink-secondary truncate">
+                              <Text class="text-sm text-ink-secondary truncate">
                                 {t("settings.plugins.emptyMcpDesc")}
                               </Text>
                             </View>
@@ -886,10 +886,10 @@ export function PluginsSettingsPane(): JSX.Element {
                               <ToneIcon name="sparkles" size={16} class="tint-ink-secondary" />
                             </View>
                             <View class="flex-1 min-w-0 gap-0.5">
-                              <Text class="text-sm font-medium text-foreground">
+                              <Text class="text-base font-medium text-foreground">
                                 {t("settings.plugins.emptySkillTitle")}
                               </Text>
-                              <Text class="text-xs text-ink-secondary truncate">
+                              <Text class="text-sm text-ink-secondary truncate">
                                 {t("settings.plugins.emptySkillDesc")}
                               </Text>
                             </View>

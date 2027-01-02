@@ -221,28 +221,28 @@ export function PageVersionHistoryModal(props: PageVersionHistoryModalProps): JS
                 accessibilityLabel={editorCopy().versionHistoryUnified}
                 selected={diffLayout() === "unified"}
                 style={MOTION.press}
-                class={`h-7 px-2.5 rounded-[6px] items-center justify-center ${
+                class={`min-h-7 px-2.5 py-0.5 rounded-[6px] items-center justify-center ${
                   diffLayout() === "unified"
                     ? "bg-background border border-border"
                     : "bg-transparent hover:bg-tint-field"
                 }`}
                 onPress={() => diffLayout.set("unified")}
               >
-                <Text class="text-sm text-foreground">{editorCopy().versionHistoryUnified}</Text>
+                <Text class="text-base text-foreground">{editorCopy().versionHistoryUnified}</Text>
               </Button>
               <Button
                 testID="version-history-layout-split"
                 accessibilityLabel={editorCopy().versionHistorySplit}
                 selected={diffLayout() === "split"}
                 style={MOTION.press}
-                class={`h-7 px-2.5 rounded-[6px] items-center justify-center ${
+                class={`min-h-7 px-2.5 py-0.5 rounded-[6px] items-center justify-center ${
                   diffLayout() === "split"
                     ? "bg-background border border-border"
                     : "bg-transparent hover:bg-tint-field"
                 }`}
                 onPress={() => diffLayout.set("split")}
               >
-                <Text class="text-sm text-foreground">{editorCopy().versionHistorySplit}</Text>
+                <Text class="text-base text-foreground">{editorCopy().versionHistorySplit}</Text>
               </Button>
             </View>
 
@@ -266,7 +266,7 @@ export function PageVersionHistoryModal(props: PageVersionHistoryModalProps): JS
               when={!loadingList()}
               else={
                 <View class="p-4 items-center justify-center">
-                  <Text class="text-xs text-ink-tertiary">
+                  <Text class="text-sm text-ink-tertiary">
                     {editorCopy().versionHistoryLoading}
                   </Text>
                 </View>
@@ -276,7 +276,7 @@ export function PageVersionHistoryModal(props: PageVersionHistoryModalProps): JS
                 when={!listError()}
                 else={
                   <View class="p-4 flex-col gap-2">
-                    <Text class="text-xs text-destructive" testID="version-history-error">
+                    <Text class="text-sm text-destructive" testID="version-history-error">
                       {listError() ?? editorCopy().versionHistoryError}
                     </Text>
                     <ToneButton
@@ -321,7 +321,7 @@ export function PageVersionHistoryModal(props: PageVersionHistoryModalProps): JS
                                 {formatChromeTimestamp(v().created_at)}
                               </Text>
                             </View>
-                            <Text class="text-sm text-foreground truncate w-full">
+                            <Text class="text-base font-medium text-foreground truncate w-full">
                               {v().title || props.pageTitle}
                             </Text>
                             <View class="w-full flex-row items-center justify-between gap-2">
@@ -352,7 +352,7 @@ export function PageVersionHistoryModal(props: PageVersionHistoryModalProps): JS
               when={Boolean(selectedDetail())}
               else={
                 <View class="flex-1 items-center justify-center p-6">
-                  <Text class="text-xs text-ink-tertiary">
+                  <Text class="text-sm text-ink-tertiary">
                     {loadingDetail()
                       ? editorCopy().versionHistoryLoading
                       : detailError() ?? editorCopy().versionHistorySelectHint}

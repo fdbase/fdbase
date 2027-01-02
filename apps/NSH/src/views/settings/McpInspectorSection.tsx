@@ -234,7 +234,7 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
       {/* Section A: Connection & Runtime Health */}
       <View testID="mcp-inspector-health" class="gap-2.5">
         <View class="flex-row items-center justify-between gap-3">
-          <Text class="text-base font-semibold text-foreground">
+          <Text class="text-lg font-semibold text-foreground">
             {t("settings.plugins.mcp.healthSection")}
           </Text>
           <View class="flex-row items-center gap-1.5">
@@ -279,7 +279,7 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
         >
           {/* Transport */}
           <View class="flex-row items-center justify-between gap-4">
-            <Text class="text-xs text-ink-tertiary">
+            <Text class="text-sm text-ink-tertiary">
               {t("settings.plugins.mcp.transport")}
             </Text>
             <View class="flex-row items-center gap-1.5">
@@ -288,7 +288,7 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
                 size={13}
                 class="tint-ink-secondary"
               />
-              <Text class="text-xs font-mono font-medium text-foreground">
+              <Text class="text-base font-mono font-medium text-foreground">
                 {props.server.transport === "stdio" ? "Stdio" : "HTTP"}
               </Text>
             </View>
@@ -296,7 +296,7 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
 
           {/* Target */}
           <View class="flex-row items-center justify-between gap-4">
-            <Text class="text-xs text-ink-tertiary">
+            <Text class="text-sm text-ink-tertiary">
               {t("settings.plugins.mcp.target")}
             </Text>
             <SettingsHiddenDetail
@@ -314,10 +314,10 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
           {/* Managed Encrypted Headers */}
           <If when={Boolean(props.server.has_headers_secret)}>
             <View class="flex-row items-center justify-between gap-4">
-              <Text class="text-xs text-ink-tertiary">Headers</Text>
+              <Text class="text-sm text-ink-tertiary">Headers</Text>
               <View class="flex-row items-center gap-1.5">
                 <ToneIcon name="lock" size={12} class="tint-ink-secondary" />
-                <Text class="text-xs text-ink-secondary">
+                <Text class="text-sm text-ink-secondary">
                   {t("settings.plugins.mcp.headersManaged")}
                 </Text>
               </View>
@@ -326,11 +326,11 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
 
           {/* Consecutive Failures */}
           <View class="flex-row items-center justify-between gap-4">
-            <Text class="text-xs text-ink-tertiary">
+            <Text class="text-sm text-ink-tertiary">
               {t("settings.plugins.mcp.failures")}
             </Text>
             <Text
-              class={`text-xs font-mono tabular-nums ${
+              class={`text-base font-mono tabular-nums ${
                 (props.server.consecutive_failures ?? 0) > 0
                   ? "text-destructive font-medium"
                   : "text-foreground"
@@ -343,10 +343,10 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
           {/* Last Error */}
           <If when={Boolean(props.server.last_error)}>
             <View class="pt-1 border-t border-border gap-1">
-              <Text class="text-xs text-ink-tertiary">
+              <Text class="text-sm text-ink-tertiary">
                 {t("settings.plugins.mcp.lastError")}
               </Text>
-              <Text class="text-xs font-mono text-destructive leading-relaxed">
+              <Text class="text-sm font-mono text-destructive leading-relaxed">
                 {props.server.last_error}
               </Text>
             </View>
@@ -361,7 +361,7 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
               <View class="flex-1 min-w-0 flex-row items-center gap-2">
                 <ToneIcon name="alert-circle" size={14} class="tint-attention" />
                 <View class="flex-1 min-w-0 gap-0.5">
-                  <Text class="text-xs font-medium text-attention">
+                  <Text class="text-sm font-medium text-attention">
                     {t("settings.plugins.status.circuitOpen")}
                   </Text>
                   <Text class="text-xs font-mono text-ink-secondary tabular-nums truncate">
@@ -385,7 +385,7 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
       {/* Section B: Interactive Tool Playground */}
       <View testID="mcp-tool-playground" class="gap-2.5">
         <View class="flex-row items-center justify-between gap-2">
-          <Text class="text-base font-semibold text-foreground">
+          <Text class="text-lg font-semibold text-foreground">
             {t("settings.plugins.mcp.playgroundTitle")}
           </Text>
           <If when={(props.server.discovered_tools ?? []).length > 0}>
@@ -404,7 +404,7 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
               class="rounded-[14px] bg-surface border border-border p-5 items-center gap-3"
             >
               <ToneIcon name="blocks" size={20} class="tint-ink-tertiary" />
-              <Text class="text-xs text-ink-secondary text-center">
+              <Text class="text-sm text-ink-secondary text-center">
                 {t("settings.plugins.mcp.noTools")}
               </Text>
               <ToneButton
@@ -450,11 +450,11 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
                         />
                       </View>
                       <View class="flex-1 min-w-0 gap-1">
-                        <Text class="text-sm font-mono font-medium text-foreground">
+                        <Text class="text-base font-mono font-medium text-foreground">
                           {tool().name}
                         </Text>
                         <If when={Boolean(tool().description)}>
-                          <Text class="text-xs text-ink-secondary leading-relaxed">
+                          <Text class="text-sm text-ink-secondary leading-relaxed">
                             {tool().description}
                           </Text>
                         </If>
@@ -479,7 +479,7 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
                         placeholder="{}"
                         value={playgroundArgs()}
                         error={playgroundError() || null}
-                        inputClass="font-mono text-xs min-h-[84px]"
+                        inputClass="font-mono text-sm min-h-[84px]"
                         onChange={(v) => {
                           playgroundArgs.set(v);
                           if (playgroundError()) playgroundError.set("");
@@ -503,7 +503,7 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
 
                       <If when={playgroundOutput() !== null}>
                         <View class="gap-1.5">
-                          <Text class="text-xs font-medium text-ink-secondary">
+                          <Text class="text-sm font-medium text-ink-secondary">
                             {t("settings.plugins.mcp.resultLabel")}
                           </Text>
                           <View
@@ -516,7 +516,7 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
                             }`}
                           >
                             <Text
-                              class={`text-xs font-mono leading-relaxed ${
+                              class={`text-sm font-mono leading-relaxed ${
                                 playgroundIsError() ? "text-destructive" : "text-foreground"
                               }`}
                             >

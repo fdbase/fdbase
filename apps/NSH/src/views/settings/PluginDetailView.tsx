@@ -205,7 +205,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
               </If>
             </View>
             <Text class="text-base text-ink-secondary">{props.item.tagline}</Text>
-            <Text testID="plugin-detail-developer" class="text-xs text-ink-tertiary pt-0.5">
+            <Text testID="plugin-detail-developer" class="text-sm text-ink-tertiary pt-0.5">
               {(() => {
                 const dev = props.item.developer;
                 const origin = props.item.originLabel ?? "";
@@ -417,8 +417,8 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
         <View class="gap-3">
           <View class="flex-row items-center justify-between rounded-[10px] bg-tint-field px-3 py-2.5">
             <View class="gap-0.5">
-              <Text class="text-xs text-ink-tertiary">{isZh() ? "风险分级" : "Risk Level"}</Text>
-              <Text class="text-sm font-medium text-foreground">{props.item.securityLabel}</Text>
+              <Text class="text-sm text-ink-tertiary">{isZh() ? "风险分级" : "Risk Level"}</Text>
+              <Text class="text-base font-medium text-foreground">{props.item.securityLabel}</Text>
             </View>
             <ToneBadge
               label={inferRiskLevel(props.item, isZh()).label}
@@ -428,14 +428,14 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
 
           <View class="rounded-[10px] border border-border bg-surface p-3 gap-2">
             <View class="flex-row items-center justify-between gap-3">
-              <Text class="text-xs text-ink-tertiary">{isZh() ? "网络策略" : "Network Policy"}</Text>
-              <Text testID="plugin-perm-network" class="text-xs font-mono text-foreground">
+              <Text class="text-sm text-ink-tertiary">{isZh() ? "网络策略" : "Network Policy"}</Text>
+              <Text testID="plugin-perm-network" class="text-base font-mono text-foreground">
                 {inferNetworkPolicyLabel(props.item, isZh())}
               </Text>
             </View>
             <View class="flex-row items-center justify-between gap-3">
-              <Text class="text-xs text-ink-tertiary">{isZh() ? "文件与空间范围" : "Space & File Scopes"}</Text>
-              <Text testID="plugin-perm-scopes" class="text-xs font-mono text-foreground">
+              <Text class="text-sm text-ink-tertiary">{isZh() ? "文件与空间范围" : "Space & File Scopes"}</Text>
+              <Text testID="plugin-perm-scopes" class="text-base font-mono text-foreground">
                 {props.item.scopes && props.item.scopes.length > 0
                   ? props.item.scopes.join(", ")
                   : isZh()
@@ -444,8 +444,8 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
               </Text>
             </View>
             <View class="flex-row items-center justify-between gap-3">
-              <Text class="text-xs text-ink-tertiary">{isZh() ? "UI 声明式插槽" : "Declarative UI Slots"}</Text>
-              <Text testID="plugin-perm-slots" class="text-xs font-mono text-foreground">
+              <Text class="text-sm text-ink-tertiary">{isZh() ? "UI 声明式插槽" : "Declarative UI Slots"}</Text>
+              <Text testID="plugin-perm-slots" class="text-base font-mono text-foreground">
                 {props.item.uiSlots && props.item.uiSlots.length > 0
                   ? props.item.uiSlots.join(", ")
                   : isZh()
@@ -457,7 +457,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
 
           <If when={Boolean(props.item.tools && props.item.tools.length > 0)}>
             <View class="gap-1.5">
-              <Text class="text-xs font-medium text-ink-secondary">
+              <Text class="text-sm font-medium text-ink-secondary">
                 {isZh() ? "声明工具列表" : "Declared Tools"}
               </Text>
               <View class="rounded-[10px] border border-border bg-surface overflow-hidden">
@@ -468,7 +468,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                         idx() < (props.item.tools?.length ?? 0) - 1 ? "border-b border-border" : ""
                       }`}
                     >
-                      <Text class="text-xs font-mono text-foreground truncate">{tool().name}</Text>
+                      <Text class="text-base font-mono text-foreground truncate">{tool().name}</Text>
                       <ToneBadge
                         label={
                           tool().risk === "write_requires_approval"
@@ -496,26 +496,26 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
         class="rounded-lg bg-surface border border-border flex-row overflow-hidden"
       >
         <View class="flex-1 px-4 py-3 border-r border-border gap-1">
-          <Text class="text-xs text-ink-tertiary">{t("settings.plugins.detail.specDeveloper")}</Text>
-          <Text testID="plugin-detail-spec-developer" class="text-sm font-medium text-foreground truncate">
+          <Text class="text-sm text-ink-tertiary">{t("settings.plugins.detail.specDeveloper")}</Text>
+          <Text testID="plugin-detail-spec-developer" class="text-base font-medium text-foreground truncate">
             {props.item.developer}
           </Text>
         </View>
         <View class="flex-1 px-4 py-3 border-r border-border gap-1">
-          <Text class="text-xs text-ink-tertiary">{t("settings.plugins.detail.specVersion")}</Text>
-          <Text class="text-sm font-medium text-foreground tabular-nums truncate">
+          <Text class="text-sm text-ink-tertiary">{t("settings.plugins.detail.specVersion")}</Text>
+          <Text class="text-base font-medium text-foreground tabular-nums truncate">
             {props.item.version}
           </Text>
         </View>
         <View class="flex-1 px-4 py-3 border-r border-border gap-1">
-          <Text class="text-xs text-ink-tertiary">{t("settings.plugins.detail.specRuntime")}</Text>
-          <Text class="text-sm font-medium text-foreground truncate">
+          <Text class="text-sm text-ink-tertiary">{t("settings.plugins.detail.specRuntime")}</Text>
+          <Text class="text-base font-medium text-foreground truncate">
             {props.item.runtimeLabel}
           </Text>
         </View>
         <View class="flex-1 px-4 py-3 gap-1">
-          <Text class="text-xs text-ink-tertiary">{t("settings.plugins.detail.specSecurity")}</Text>
-          <Text class="text-sm font-medium text-foreground truncate">
+          <Text class="text-sm text-ink-tertiary">{t("settings.plugins.detail.specSecurity")}</Text>
+          <Text class="text-base font-medium text-foreground truncate">
             {props.item.securityLabel}
           </Text>
         </View>
@@ -595,10 +595,10 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
 
           <If when={Boolean(props.item.securityNote)}>
             <View style={G2} class="rounded-lg bg-surface border border-border p-4 gap-1.5">
-              <Text class="text-xs font-medium text-foreground">
+              <Text class="text-base font-medium text-foreground">
                 {t("settings.plugins.detail.supplyChain")}
               </Text>
-              <Text class="text-xs text-ink-secondary">{props.item.securityNote}</Text>
+              <Text class="text-sm text-ink-secondary">{props.item.securityNote}</Text>
             </View>
           </If>
         </View>
@@ -622,7 +622,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                       class={`px-4 py-3 gap-1 ${idx() < (props.item.tools?.length ?? 0) - 1 ? "border-b border-border" : ""}`}
                     >
                       <View class="flex-row items-center justify-between gap-2">
-                        <Text class="text-sm font-mono font-medium text-foreground">
+                        <Text class="text-base font-mono font-medium text-foreground">
                           {tool().name}
                         </Text>
                         <ToneBadge
@@ -634,7 +634,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                           tone={tool().risk === "write_requires_approval" ? "warning" : "neutral"}
                         />
                       </View>
-                      <Text class="text-xs text-ink-secondary">{tool().description}</Text>
+                      <Text class="text-sm text-ink-secondary">{tool().description}</Text>
                     </View>
                   )}
                 </Each>
@@ -656,30 +656,30 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
               <View style={G2} class="rounded-lg bg-surface border border-border p-4 gap-2.5">
                 <If when={Boolean(props.item.resourceEnvelope)}>
                   <View class="flex-row items-center justify-between gap-4">
-                    <Text class="text-xs text-ink-tertiary">
+                    <Text class="text-sm text-ink-tertiary">
                       {t("settings.plugins.detail.resourceEnvelope")}
                     </Text>
-                    <Text class="text-xs font-mono text-foreground tabular-nums">
+                    <Text class="text-base font-mono text-foreground tabular-nums">
                       {props.item.resourceEnvelope}
                     </Text>
                   </View>
                 </If>
                 <If when={Boolean(props.item.scopes && props.item.scopes.length > 0)}>
                   <View class="flex-row items-center justify-between gap-4">
-                    <Text class="text-xs text-ink-tertiary">
+                    <Text class="text-sm text-ink-tertiary">
                       {t("settings.plugins.detail.scopes")}
                     </Text>
-                    <Text class="text-xs font-mono text-foreground">
+                    <Text class="text-base font-mono text-foreground">
                       {(props.item.scopes ?? []).join(", ")}
                     </Text>
                   </View>
                 </If>
                 <If when={Boolean(props.item.publicRoutes && props.item.publicRoutes.length > 0)}>
                   <View class="flex-row items-center justify-between gap-4">
-                    <Text class="text-xs text-ink-tertiary">
+                    <Text class="text-sm text-ink-tertiary">
                       {t("settings.plugins.detail.publicRoutes")}
                     </Text>
-                    <Text class="text-xs font-mono text-foreground">
+                    <Text class="text-base font-mono text-foreground">
                       {(props.item.publicRoutes ?? []).join(", ")}
                     </Text>
                   </View>
@@ -697,10 +697,10 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                 <Each of={props.item.vaultSecrets ?? []} key={(s) => s.key}>
                   {(sec) => (
                     <View class="gap-0.5">
-                      <Text class="text-xs font-mono font-medium text-foreground">
+                      <Text class="text-base font-mono font-medium text-foreground">
                         {sec().key} · {sec().label}
                       </Text>
-                      <Text class="text-xs text-ink-secondary">{sec().description}</Text>
+                      <Text class="text-sm text-ink-secondary">{sec().description}</Text>
                     </View>
                   )}
                 </Each>
@@ -723,13 +723,13 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                   style={G2}
                   class="flex-1 min-w-0 rounded-lg bg-surface border border-border p-3.5 gap-1"
                 >
-                  <Text class="text-sm font-semibold text-foreground truncate">
+                  <Text class="text-base font-semibold text-foreground truncate">
                     {model().label}
                   </Text>
-                  <Text class="text-xs font-mono text-ink-tertiary truncate">
+                  <Text class="text-sm font-mono text-ink-tertiary truncate">
                     {model().tableName}
                   </Text>
-                  <Text class="text-xs text-ink-secondary tabular-nums pt-1">
+                  <Text class="text-sm text-ink-secondary tabular-nums pt-1">
                     {t("settings.plugins.detail.fieldCount", { count: model().fieldCount })}
                   </Text>
                 </View>
@@ -757,7 +757,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                     class="w-full border-b border-border"
                   />
                   <View class="p-2.5 gap-0.5">
-                    <Text class="text-xs font-medium text-foreground truncate">
+                    <Text class="text-sm font-medium text-foreground truncate">
                       {swatch().label}
                     </Text>
                     <Text class="text-xs font-mono text-ink-tertiary truncate">
@@ -779,21 +779,21 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
           </Text>
           <View style={G2} class="rounded-lg bg-surface border border-border p-4 gap-2.5">
             <View class="flex-row items-center justify-between gap-4">
-              <Text class="text-xs text-ink-tertiary">
+              <Text class="text-sm text-ink-tertiary">
                 {t("settings.plugins.detail.harnessCommand")}
               </Text>
-              <Text class="text-xs font-mono text-foreground">{props.item.harnessCommand}</Text>
+              <Text class="text-base font-mono text-foreground">{props.item.harnessCommand}</Text>
             </View>
             <View class="flex-row items-center justify-between gap-4">
-              <Text class="text-xs text-ink-tertiary">
+              <Text class="text-sm text-ink-tertiary">
                 {t("settings.plugins.detail.harnessProtocol")}
               </Text>
-              <Text class="text-xs font-mono text-foreground">
+              <Text class="text-base font-mono text-foreground">
                 {props.item.harnessTier ?? "L1"} ACP
               </Text>
             </View>
             <If when={Boolean(props.item.securityNote)}>
-              <Text class="text-xs text-ink-secondary pt-1">{props.item.securityNote}</Text>
+              <Text class="text-sm text-ink-secondary pt-1">{props.item.securityNote}</Text>
             </If>
           </View>
         </View>
@@ -808,12 +808,12 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
         }
       >
         <View testID="plugin-detail-install-box" class="gap-2.5">
-          <Text class="text-base font-semibold text-foreground">
+          <Text class="text-lg font-semibold text-foreground">
             {t("settings.plugins.detail.quickInstall")}
           </Text>
           <View style={G2} class="rounded-lg bg-surface border border-border p-4 gap-3">
             <View class="flex-row items-center justify-between gap-3">
-              <Text class="flex-1 text-sm font-mono text-foreground">
+              <Text class="flex-1 text-base font-mono text-foreground">
                 {props.item.installCommand}
               </Text>
               <ToneCopyButton
@@ -828,7 +828,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                 }
               />
             </View>
-            <Text class="text-xs text-ink-secondary leading-relaxed">
+            <Text class="text-sm text-ink-secondary leading-relaxed">
               {t("settings.plugins.detail.sidecarDeployHint")}
             </Text>
           </View>
@@ -838,32 +838,32 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
       {/* Supply Chain Verification (for Official Registry entries) */}
       <If when={Boolean(props.item.supplyChain)}>
         <View class="gap-2.5">
-          <Text class="text-base font-semibold text-foreground">
+          <Text class="text-lg font-semibold text-foreground">
             {t("settings.plugins.detail.supplyChain")}
           </Text>
           <View style={G2} class="rounded-lg bg-surface border border-border p-4 gap-2">
             <If when={Boolean(props.item.securityNote)}>
-              <Text class="text-xs text-ink-secondary">{props.item.securityNote}</Text>
+              <Text class="text-sm text-ink-secondary">{props.item.securityNote}</Text>
             </If>
             <View class="flex-row items-center justify-between gap-4">
-              <Text class="text-xs text-ink-tertiary">
+              <Text class="text-sm text-ink-tertiary">
                 {t("settings.plugins.detail.signature")}
               </Text>
-              <Text class="text-xs font-mono text-foreground">
+              <Text class="text-base font-mono text-foreground">
                 {props.item.supplyChain!.signature}
               </Text>
             </View>
             <View class="flex-row items-center justify-between gap-4">
-              <Text class="text-xs text-ink-tertiary">
+              <Text class="text-sm text-ink-tertiary">
                 {t("settings.plugins.detail.packageSize")}
               </Text>
-              <Text class="text-xs font-mono text-foreground tabular-nums">
+              <Text class="text-base font-mono text-foreground tabular-nums">
                 {formatPackageBytes(props.item.supplyChain!.sizeBytes)}
               </Text>
             </View>
             <View class="flex-row items-center justify-between gap-4">
-              <Text class="text-xs text-ink-tertiary">SHA-256</Text>
-              <Text class="text-xs font-mono text-ink-secondary truncate">
+              <Text class="text-sm text-ink-tertiary">SHA-256</Text>
+              <Text class="text-sm font-mono text-ink-secondary truncate">
                 {props.item.supplyChain!.sha256.slice(0, 24)}…
               </Text>
             </View>
@@ -874,7 +874,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
       {/* Related Plugins */}
       <If when={relatedItems().length > 0}>
         <View class="gap-2.5">
-          <Text class="text-base font-semibold text-foreground">
+          <Text class="text-lg font-semibold text-foreground">
             {t("settings.plugins.detail.related")}
           </Text>
           <View class="flex-row gap-3">
@@ -896,10 +896,10 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                     size="sm"
                   />
                   <View class="flex-1 min-w-0 gap-0.5">
-                    <Text class="text-sm font-medium text-foreground truncate">
+                    <Text class="text-base font-medium text-foreground truncate">
                       {rel().title}
                     </Text>
-                    <Text class="text-xs text-ink-tertiary truncate">
+                    <Text class="text-sm text-ink-tertiary truncate">
                       {rel().runtimeLabel}
                     </Text>
                   </View>

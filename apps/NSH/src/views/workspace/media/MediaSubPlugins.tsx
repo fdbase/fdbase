@@ -383,13 +383,13 @@ export function PhotosMasonryView(props: PhotosMasonryViewProps): JSX.Element {
                 <Button
                   testID={`photos-tag-${tag()}`}
                   style={MOTION.hover}
-                  class={`px-2 py-0.5 rounded-[6px] ${
+                  class={`min-h-7 px-2.5 py-0.5 rounded-[6px] items-center justify-center ${
                     activeTag() === tag() ? "bg-tint-strong" : "hover:bg-tint-field"
                   }`}
                   onPress={() => activeTag.set(tag())}
                 >
                   <Text
-                    class={`text-xs ${
+                    class={`text-base ${
                       activeTag() === tag() ? "font-medium text-foreground" : "text-ink-secondary"
                     }`}
                   >
@@ -434,7 +434,7 @@ export function PhotosMasonryView(props: PhotosMasonryViewProps): JSX.Element {
                         />
                       </View>
                       <View class="w-full px-2.5 py-1.5 bg-surface flex-row items-center justify-between gap-2">
-                        <Text class="text-sm text-foreground truncate flex-1">
+                        <Text class="text-base text-foreground truncate flex-1">
                           {item().title}
                         </Text>
                         <If when={Boolean(item().dimensionsLabel)}>
@@ -504,7 +504,7 @@ export function VideoSubtitlePlayerView(
         <If when={!props.posterSrc}>
           <View class="flex-col items-center gap-1.5">
             <ToneIcon name="layers" size={24} class="tint-ink-tertiary" />
-            <Text class="text-xs text-ink-tertiary">{props.title}</Text>
+            <Text class="text-sm text-ink-tertiary">{props.title}</Text>
           </View>
         </If>
 
@@ -521,7 +521,7 @@ export function VideoSubtitlePlayerView(
             }}
             class="px-3 py-1.5 rounded-[8px] items-center"
           >
-            <Text class="text-sm text-white">{activeCue()?.text ?? ""}</Text>
+            <Text class="text-base text-white">{activeCue()?.text ?? ""}</Text>
           </View>
         </If>
       </View>
@@ -540,19 +540,19 @@ export function VideoSubtitlePlayerView(
             testID="video-seek-back"
             accessibilityLabel="-10s"
             style={MOTION.press}
-            class="px-2 py-1 rounded-[6px] hover:bg-tint-field active:scale-[0.96]"
+            class="min-h-7 px-2.5 py-0.5 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.96]"
             onPress={() => seekTo(currentSec() - 10)}
           >
-            <Text class="text-xs text-ink-secondary tabular-nums">-10s</Text>
+            <Text class="text-base text-ink-secondary tabular-nums">-10s</Text>
           </Button>
           <Button
             testID="video-seek-forward"
             accessibilityLabel="+10s"
             style={MOTION.press}
-            class="px-2 py-1 rounded-[6px] hover:bg-tint-field active:scale-[0.96]"
+            class="min-h-7 px-2.5 py-0.5 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.96]"
             onPress={() => seekTo(currentSec() + 10)}
           >
-            <Text class="text-xs text-ink-secondary tabular-nums">+10s</Text>
+            <Text class="text-base text-ink-secondary tabular-nums">+10s</Text>
           </Button>
         </View>
 
@@ -585,7 +585,7 @@ export function VideoSubtitlePlayerView(
                   {formatMediaTimestamp(cue().startSec)}
                 </Text>
                 <Text
-                  class={`text-sm flex-1 ${
+                  class={`text-base flex-1 ${
                     isCurrent() ? "font-medium text-foreground" : "text-ink-secondary"
                   }`}
                 >
@@ -750,12 +750,12 @@ export function AudioWaveformTranscriptView(
                 onPress={() => seekTo(block().startSec)}
               >
                 <View class="w-full flex-row items-center justify-between gap-2">
-                  <Text class="text-sm font-medium text-foreground">{block().speaker}</Text>
+                  <Text class="text-base font-medium text-foreground">{block().speaker}</Text>
                   <Text class="text-xs text-ink-tertiary font-mono tabular-nums">
                     {formatMediaTimestamp(block().startSec)}
                   </Text>
                 </View>
-                <Text class="text-sm text-ink-secondary leading-relaxed">{block().text}</Text>
+                <Text class="text-base text-ink-secondary leading-relaxed">{block().text}</Text>
               </Button>
             );
           }}
@@ -918,7 +918,7 @@ export function WhiteboardSpatialView(
                 <If when={Boolean(card().group)}>
                   <Text class="text-xs text-ink-tertiary">{card().group ?? ""}</Text>
                 </If>
-                <Text class="text-sm font-medium text-foreground">{card().title}</Text>
+                <Text class="text-base font-medium text-foreground">{card().title}</Text>
               </Button>
             );
           }}

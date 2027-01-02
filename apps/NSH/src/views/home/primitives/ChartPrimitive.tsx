@@ -211,7 +211,7 @@ export function ChartPrimitive(props: ChartPrimitiveProps): JSX.Element {
             class="flex-1 w-full items-center justify-center px-3"
             testID="primitive-chart-empty"
           >
-            <Text class={`text-xs text-center ${mutedText()}`}>
+            <Text class={`text-sm text-center ${mutedText()}`}>
               {props.spec.empty_text ?? t("widget.chart.empty")}
             </Text>
           </View>
@@ -220,19 +220,19 @@ export function ChartPrimitive(props: ChartPrimitiveProps): JSX.Element {
         {/* Single-line right-aligned focus readout bar */}
         <If when={Boolean(focusSummary())}>
           <View
-            class="flex-row items-center justify-end gap-1.5 px-0.5 h-[20px] shrink-0"
+            class="flex-row items-center justify-end gap-1.5 px-0.5 min-h-[22px] shrink-0"
             testID="chart-focus-readout"
           >
             <Text
               style={{ numberOfLines: 1 }}
-              class={`text-xs line-clamp-1 truncate ${
+              class={`text-sm line-clamp-1 truncate ${
                 focusSummary()?.isFocused ? secondaryText() : mutedText()
               }`}
             >
               {focusSummary()?.label ?? ""}
             </Text>
             <Text
-              class={`text-xs font-semibold tabular-nums shrink-0 ${
+              class={`text-sm font-semibold tabular-nums shrink-0 ${
                 focusSummary()?.isFocused ? primaryText() : secondaryText()
               }`}
             >
@@ -342,7 +342,7 @@ export function ChartPrimitive(props: ChartPrimitiveProps): JSX.Element {
                         onPress={() => toggleFocus(idx())}
                       >
                         <Text
-                          class={`text-xs font-medium leading-none ${
+                          class={`text-sm font-medium leading-none ${
                             active() ? chipActiveText() : secondaryText()
                           }`}
                         >
@@ -385,7 +385,7 @@ export function ChartPrimitive(props: ChartPrimitiveProps): JSX.Element {
                 />
               </Plot>
               <View class="absolute inset-0 items-center justify-center pointer-events-none">
-                <Text class={`text-sm font-semibold tabular-nums ${primaryText()}`}>
+                <Text class={`text-base font-semibold tabular-nums ${primaryText()}`}>
                   {centerValueText()}
                 </Text>
               </View>
@@ -416,14 +416,14 @@ export function ChartPrimitive(props: ChartPrimitiveProps): JSX.Element {
                         />
                         <Text
                           style={{ numberOfLines: 1 }}
-                          class={`text-xs line-clamp-1 truncate flex-1 ${
+                          class={`text-sm line-clamp-1 truncate flex-1 ${
                             active() ? `font-semibold ${primaryText()}` : secondaryText()
                           }`}
                         >
                           {pt().x}
                         </Text>
                       </View>
-                      <Text class={`text-xs font-medium tabular-nums shrink-0 ${primaryText()}`}>
+                      <Text class={`text-sm font-medium tabular-nums shrink-0 ${primaryText()}`}>
                         {formatCompactNumber(pt().y, resolvedLocale())}
                       </Text>
                     </Button>

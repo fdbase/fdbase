@@ -90,7 +90,7 @@ function ChromeTestHarness() {
         }
       >
         <View class="flex-1 px-10 py-4" testID="harness-body-slot">
-          <Text class="text-sm text-ink-secondary">正文内容区域</Text>
+          <Text class="text-base text-ink-secondary">正文内容区域</Text>
         </View>
       </WorkspacePageChrome>
 

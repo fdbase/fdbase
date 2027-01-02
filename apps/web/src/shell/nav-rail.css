@@ -150,7 +150,7 @@
 
 .nav-popover-section-label {
   padding: var(--space-4) var(--space-10) var(--space-6);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 500;
   color: var(--tertiary);
 }

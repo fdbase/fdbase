@@ -112,10 +112,10 @@ export function ProviderTemplatePickerView(
             <ToneIcon name="plus" size={15} class="tint-ink-secondary" />
           </View>
           <View class="flex-1 min-w-0 gap-0.5 items-start">
-            <Text class="text-sm font-medium text-foreground truncate">
+            <Text class="text-base font-medium text-foreground truncate">
               {studioText("customProvider")}
             </Text>
-            <Text class="text-xs text-ink-tertiary truncate">
+            <Text class="text-sm text-ink-tertiary truncate">
               {studioText("customProviderHint")}
             </Text>
           </View>
@@ -137,8 +137,8 @@ export function ProviderTemplatePickerView(
       >
         <ProviderBrandIcon iconKey={tpl.icon} name={label} size={28} />
         <View class="flex-1 min-w-0 gap-0.5 items-start">
-          <Text class="text-sm font-medium text-foreground truncate">{label}</Text>
-          <Text class="text-xs text-ink-tertiary truncate">{host || tpl.kind}</Text>
+          <Text class="text-base font-medium text-foreground truncate">{label}</Text>
+          <Text class="text-sm text-ink-tertiary truncate">{host || tpl.kind}</Text>
         </View>
         <ToneIcon name="chevron-right" size={14} class="tint-ink-tertiary shrink-0" />
       </Button>
@@ -153,10 +153,10 @@ export function ProviderTemplatePickerView(
           accessibilityLabel={studioText("backToList")}
           style={resolveMotionStyle(MOTION.hover)}
           onPress={props.onBack}
-          class="self-start h-7 px-1.5 -ml-1.5 rounded-sm flex-row items-center gap-1.5 hover:bg-tint-field"
+          class="self-start min-h-8 px-2 -ml-2 rounded-sm flex-row items-center gap-1.5 hover:bg-tint-field"
         >
           <ToneIcon name="arrow-left" size={14} class="tint-ink-secondary" />
-          <Text class="text-xs font-medium text-ink-secondary">
+          <Text class="text-base font-medium text-ink-secondary">
             {studioText("backToList")}
           </Text>
         </Button>
@@ -191,7 +191,7 @@ export function ProviderTemplatePickerView(
             {(group) => (
               <View class="gap-2">
                 <View class="flex-row items-center gap-2 px-0.5">
-                  <Text class="text-xs font-medium text-ink-tertiary">{group().title}</Text>
+                  <Text class="text-sm font-medium text-ink-secondary">{group().title}</Text>
                   <View style={G2} class="px-1.5 py-0.5 rounded-sm bg-tint-field">
                     <Text class="text-xs text-ink-tertiary tabular-nums">
                       {String(group().count)}

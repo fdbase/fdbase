@@ -77,7 +77,7 @@ export function TableGalleryView(props: TableGalleryViewProps): JSX.Element {
                       testID={`tables-gallery-preview-${rec().id}`}
                       class="w-full h-[108px] bg-surface border-b border-border p-3.5 justify-start overflow-hidden"
                     >
-                      <Text class="text-xs text-ink-secondary line-clamp-4">
+                      <Text class="text-sm text-ink-secondary line-clamp-4">
                         {stripMarkdownSummary(rec().body_markdown, 140)}
                       </Text>
                     </View>
@@ -104,7 +104,7 @@ export function TableGalleryView(props: TableGalleryViewProps): JSX.Element {
 
               {/* Card Title + Property Rows */}
               <View class="w-full px-3.5 py-3 gap-2">
-                <Text class="text-sm font-semibold text-foreground truncate">
+                <Text class="text-base font-semibold text-foreground truncate">
                   {getRecordTitle(rec(), props.table.fields)}
                 </Text>
                 <View class="gap-1 w-full">
@@ -123,8 +123,8 @@ export function TableGalleryView(props: TableGalleryViewProps): JSX.Element {
                       };
                       return (
                         <View class="flex-row items-center justify-between gap-2">
-                          <Text class="text-xs text-ink-tertiary truncate">{field().name}</Text>
-                          <Text class="text-xs text-foreground tabular-nums truncate">
+                          <Text class="text-sm text-ink-tertiary truncate">{field().name}</Text>
+                          <Text class="text-sm text-foreground tabular-nums truncate">
                             {displayVal()}
                           </Text>
                         </View>

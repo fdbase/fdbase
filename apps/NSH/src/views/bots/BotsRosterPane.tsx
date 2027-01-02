@@ -109,7 +109,7 @@ export function BotsRosterPane(props: BotsRosterPaneProps): JSX.Element {
         {/* Upper Section: Collaborative Rooms / Threads */}
         <View class="gap-1">
           <View class="flex-row items-center justify-between px-1.5 py-0.5">
-            <Text class="text-xs font-medium text-ink-tertiary">协作房间</Text>
+            <Text class="text-sm font-medium text-ink-tertiary">协作房间</Text>
             <Text class="text-xs text-ink-tertiary tabular-nums">
               {String(props.threads.length)}
             </Text>
@@ -118,7 +118,7 @@ export function BotsRosterPane(props: BotsRosterPaneProps): JSX.Element {
             when={props.threads.length > 0}
             else={
               <View class="px-2 py-2.5">
-                <Text class="text-xs text-ink-tertiary">暂无协作房间</Text>
+                <Text class="text-sm text-ink-tertiary">暂无协作房间</Text>
               </View>
             }
           >
@@ -165,7 +165,7 @@ export function BotsRosterPane(props: BotsRosterPaneProps): JSX.Element {
                           {formatShortTime(th().updated_at)}
                         </Text>
                       </View>
-                      <Text class="text-xs text-ink-secondary truncate w-full">
+                      <Text class="text-sm text-ink-secondary truncate w-full">
                         {preview()}
                       </Text>
                     </Button>
@@ -179,7 +179,7 @@ export function BotsRosterPane(props: BotsRosterPaneProps): JSX.Element {
         {/* Lower Section: AI Colleagues (Bots) */}
         <View class="gap-1">
           <View class="flex-row items-center justify-between px-1.5 py-0.5">
-            <Text class="text-xs font-medium text-ink-tertiary">AI 同事</Text>
+            <Text class="text-sm font-medium text-ink-tertiary">AI 同事</Text>
             <Text class="text-xs text-ink-tertiary tabular-nums">
               {String(props.bots.length)}
             </Text>
@@ -188,7 +188,7 @@ export function BotsRosterPane(props: BotsRosterPaneProps): JSX.Element {
             when={props.bots.length > 0}
             else={
               <View class="px-2 py-2.5">
-                <Text class="text-xs text-ink-tertiary">暂无 AI 同事</Text>
+                <Text class="text-sm text-ink-tertiary">暂无 AI 同事</Text>
               </View>
             }
           >
@@ -223,7 +223,7 @@ export function BotsRosterPane(props: BotsRosterPaneProps): JSX.Element {
                         <ToneBadge label={bot().harness_engine} tone="neutral" />
                       </View>
                       <View class="w-full flex-row items-center justify-between gap-2">
-                        <Text class="text-xs text-ink-tertiary truncate flex-1">
+                        <Text class="text-sm text-ink-tertiary truncate flex-1">
                           {`@${bot().slug}`}
                         </Text>
                         <If when={isOnDuty()}>

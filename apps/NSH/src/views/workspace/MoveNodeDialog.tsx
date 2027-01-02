@@ -169,7 +169,7 @@ export function MoveNodeDialog(props: MoveNodeDialogProps): JSX.Element {
 
         <If when={!showRootOption() && destinations().length === 0}>
           <View class="py-8 items-center">
-            <Text class="text-xs text-ink-tertiary">{t("workspace.moveDialog.empty")}</Text>
+            <Text class="text-sm text-ink-tertiary">{t("workspace.moveDialog.empty")}</Text>
           </View>
         </If>
       </Scroll>

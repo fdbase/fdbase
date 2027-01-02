@@ -56,7 +56,7 @@ export function CompactionDivider(props: CompactionDividerProps): JSX.Element {
           class="px-3 py-1 rounded-full bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1.5 shrink-0"
         >
           <ToneIcon name="layers" size={12} class="tint-ink-tertiary shrink-0" />
-          <Text class="text-xs font-medium text-ink-secondary tabular-nums">
+          <Text class="text-sm font-medium text-ink-secondary tabular-nums">
             {capsuleLabel()}
           </Text>
           <If when={hasSummary()}>
@@ -77,7 +77,7 @@ export function CompactionDivider(props: CompactionDividerProps): JSX.Element {
           class="w-full rounded-[12px] bg-surface px-3.5 py-2.5 gap-1.5"
         >
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-xs font-medium text-foreground">
+            <Text class="text-base font-medium text-foreground">
               {isEn() ? "Context summary" : "上下文摘要"}
             </Text>
             <If when={Boolean(props.createdAt)}>
@@ -86,7 +86,7 @@ export function CompactionDivider(props: CompactionDividerProps): JSX.Element {
               </Text>
             </If>
           </View>
-          <Text class="text-xs text-ink-secondary leading-relaxed">{summaryText()}</Text>
+          <Text class="text-sm text-ink-secondary leading-relaxed">{summaryText()}</Text>
         </View>
       </If>
     </View>

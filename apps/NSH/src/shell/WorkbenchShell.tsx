@@ -171,10 +171,10 @@ export function WorkbenchShell(props: WorkbenchShellProps): JSX.Element {
             accessibilityLabel={shellText("退出专注模式", "Exit Focus Mode")}
             style={MOTION.press}
             onPress={() => zenMode.set(false)}
-            class="h-5 flex-row items-center gap-1.5 rounded-full bg-tint-field hover:bg-tint-strong active:scale-[0.97] px-2.5 focus-visible:outline-2 focus-visible:outline-ring"
+            class="min-h-6 flex-row items-center gap-1.5 rounded-full bg-tint-field hover:bg-tint-strong active:scale-[0.97] px-2.5 focus-visible:outline-2 focus-visible:outline-ring"
           >
             <ToneIcon name="minimize-2" size={12} class="tint-ink-secondary" />
-            <Text class="text-xs font-medium text-foreground">
+            <Text class="text-sm font-medium text-foreground">
               {shellText("退出专注", "Exit Focus")}
             </Text>
             <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
@@ -252,7 +252,7 @@ export function WorkbenchShell(props: WorkbenchShellProps): JSX.Element {
                       }}
                       class="h-[40px] w-full flex-row items-center justify-between border-b border-border/60 bg-background shrink-0 select-none"
                     >
-                      <Text class="text-xs font-medium text-ink-secondary truncate">
+                      <Text class="text-sm font-medium text-ink-secondary truncate">
                         {`${activeSpace()?.name ?? t("common.personalSpace")} · ${t(ROUTE_TITLE_KEYS[activeRoute()])}`}
                       </Text>
                     </TitleBar>

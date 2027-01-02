@@ -411,7 +411,7 @@ export function TableFieldExtraConfig(props: TableFieldExtraConfigProps): JSX.El
           />
           <If when={(props.activeTable?.fields.length ?? 0) > 0}>
             <View class="gap-1">
-              <Text class="text-xs text-ink-tertiary">
+              <Text class="text-sm text-ink-tertiary">
                 {zh() ? "选择参考源字段：" : "Reference source fields:"}
               </Text>
               <View class="flex-row flex-wrap gap-1">
@@ -421,7 +421,7 @@ export function TableFieldExtraConfig(props: TableFieldExtraConfigProps): JSX.El
                     return (
                       <Button
                         style={MOTION.press}
-                        class={`px-2 py-0.5 rounded-[5px] border active:scale-[0.96] ${
+                        class={`px-2 py-1 rounded-[5px] border active:scale-[0.96] ${
                           picked()
                             ? "bg-cobalt/12 border-cobalt/35"
                             : "bg-tint-field border-border hover:bg-tint-strong"
@@ -434,7 +434,7 @@ export function TableFieldExtraConfig(props: TableFieldExtraConfigProps): JSX.El
                           props.onPatchDraft({ aiSourceFields: next });
                         }}
                       >
-                        <Text class={`text-xs ${picked() ? "text-cobalt font-medium" : "text-foreground"}`}>
+                        <Text class={`text-sm ${picked() ? "text-cobalt font-medium" : "text-foreground"}`}>
                           {fld().name}
                         </Text>
                       </Button>

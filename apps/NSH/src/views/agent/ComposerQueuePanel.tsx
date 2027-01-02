@@ -98,7 +98,7 @@ export function ComposerQueuePanel(props: ComposerQueuePanelProps): JSX.Element 
         <View class="flex-row items-center justify-between gap-2 px-1">
           <View class="flex-row items-center gap-1.5 min-w-0">
             <ToneIcon name="list-ordered" size={13} class="tint-ink-secondary shrink-0" />
-            <Text class="text-xs font-medium text-ink-secondary tabular-nums">
+            <Text class="text-sm font-medium text-ink-secondary tabular-nums">
               {t("agent.queue.count", { count: props.items.length })}
             </Text>
             <If when={Boolean(props.paused)}>
@@ -112,9 +112,9 @@ export function ComposerQueuePanel(props: ComposerQueuePanelProps): JSX.Element 
                 testID={`${props.testIDPrefix}-queue-pause-toggle`}
                 style={resolveMotionStyle(MOTION.press)}
                 onPress={() => props.onTogglePaused?.()}
-                class="h-6 px-2 rounded-sm bg-transparent hover:bg-tint-strong active:scale-[0.97] items-center justify-center"
+                class="min-h-7 px-2.5 py-0.5 rounded-sm bg-transparent hover:bg-tint-strong active:scale-[0.97] items-center justify-center"
               >
-                <Text class="text-xs font-medium text-foreground">
+                <Text class="text-base font-medium text-foreground">
                   {props.paused
                     ? composerLocaleText("恢复队列", "Resume")
                     : composerLocaleText("暂停队列", "Pause")}
@@ -126,9 +126,9 @@ export function ComposerQueuePanel(props: ComposerQueuePanelProps): JSX.Element 
                 testID={`${props.testIDPrefix}-queue-clear-all`}
                 style={resolveMotionStyle(MOTION.press)}
                 onPress={handleClearAll}
-                class="h-6 px-2 rounded-sm bg-transparent hover:bg-tint-strong active:scale-[0.97] items-center justify-center"
+                class="min-h-7 px-2.5 py-0.5 rounded-sm bg-transparent hover:bg-tint-strong active:scale-[0.97] items-center justify-center"
               >
-                <Text class="text-xs text-ink-secondary">{t("agent.queue.clearAll")}</Text>
+                <Text class="text-base text-ink-secondary">{t("agent.queue.clearAll")}</Text>
               </Button>
             </If>
           </View>
@@ -154,7 +154,7 @@ export function ComposerQueuePanel(props: ComposerQueuePanelProps): JSX.Element 
                         <Text class="text-xs font-medium text-ink-tertiary tabular-nums shrink-0">
                           {`#${idx() + 1}`}
                         </Text>
-                        <Text class="text-xs text-foreground truncate flex-1">{item().text}</Text>
+                        <Text class="text-base text-foreground truncate flex-1">{item().text}</Text>
                       </View>
                     }
                   >
@@ -167,7 +167,7 @@ export function ComposerQueuePanel(props: ComposerQueuePanelProps): JSX.Element 
                         spellCheck={false}
                         submitBehavior="submit"
                         accessibilityLabel={t("agent.queue.edit")}
-                        class="flex-1 text-xs text-foreground bg-tint-field rounded-sm px-2 py-1"
+                        class="flex-1 text-base text-foreground bg-tint-field rounded-sm px-2 py-1"
                         onCompositionChange={({ composing }) => {
                           editComposing = composing;
                         }}
@@ -178,9 +178,9 @@ export function ComposerQueuePanel(props: ComposerQueuePanelProps): JSX.Element 
                         testID={`${props.testIDPrefix}-queue-edit-save-${item().id}`}
                         style={resolveMotionStyle(MOTION.press)}
                         onPress={() => commitEdit()}
-                        class="h-6 px-2 rounded-sm bg-primary items-center justify-center shrink-0"
+                        class="min-h-7 px-2.5 py-0.5 rounded-sm bg-primary items-center justify-center shrink-0"
                       >
-                        <Text class="text-xs font-medium text-primary-foreground">
+                        <Text class="text-base font-medium text-primary-foreground">
                           {t("common.save")}
                         </Text>
                       </Button>
@@ -188,9 +188,9 @@ export function ComposerQueuePanel(props: ComposerQueuePanelProps): JSX.Element 
                         testID={`${props.testIDPrefix}-queue-edit-cancel-${item().id}`}
                         style={resolveMotionStyle(MOTION.press)}
                         onPress={() => cancelEdit()}
-                        class="h-6 px-1.5 rounded-sm bg-tint-field items-center justify-center shrink-0"
+                        class="min-h-7 px-2 py-0.5 rounded-sm bg-tint-field items-center justify-center shrink-0"
                       >
-                        <Text class="text-xs text-ink-secondary">{t("common.cancel")}</Text>
+                        <Text class="text-base text-ink-secondary">{t("common.cancel")}</Text>
                       </Button>
                     </View>
                   </If>
@@ -351,10 +351,10 @@ export function ComposerTopBanners(props: {
           class="rounded-md bg-panel border border-dashed border-cobalt py-3 px-4 items-center justify-center gap-1"
         >
           <ToneIcon name="upload" size={16} class="tint-cobalt" />
-          <Text class="text-sm font-medium text-foreground">
+          <Text class="text-base font-medium text-foreground">
             {t("agent.composer.dropFilesHint")}
           </Text>
-          <Text class="text-xs text-ink-tertiary">{t("agent.composer.attachLimitHint")}</Text>
+          <Text class="text-sm text-ink-tertiary">{t("agent.composer.attachLimitHint")}</Text>
         </View>
       </If>
 
@@ -366,7 +366,7 @@ export function ComposerTopBanners(props: {
         >
           <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
             <ToneIcon name="pencil" size={12} class="tint-cobalt shrink-0" />
-            <Text class="text-xs font-medium text-foreground truncate">
+            <Text class="text-base font-medium text-foreground truncate">
               {composerLocaleText(
                 "正在编辑（Esc 取消）",
                 "Editing (Esc to cancel)",
@@ -390,7 +390,7 @@ export function ComposerTopBanners(props: {
           style={G2}
           class="rounded-md bg-tint-field px-3 py-1.5 flex-row items-center justify-between gap-2"
         >
-          <Text class="text-xs text-ink-secondary truncate flex-1">
+          <Text class="text-sm text-ink-secondary truncate flex-1">
             {`${composerLocaleText("引用", "Quote")} ${props.quotedMessage?.senderLabel ?? ""}: ${(props.quotedMessage?.content ?? "").replace(/```tool_trace[\s\S]*?```/g, "").replace(/\s+/g, " ").trim()}`}
           </Text>
           <Button
@@ -425,7 +425,7 @@ export function ComposerEffortButton(props: {
         tooltip={<ToneTooltip label={t("agent.effort.tooltip")} placement="top" />}
         style={resolveMotionStyle(MOTION.press)}
         onPress={props.onCycle}
-        class={`h-7 px-2 rounded-md active:scale-[0.98] flex-row items-center gap-1.5 shrink-0 ${
+        class={`min-h-8 px-2.5 py-1 rounded-md active:scale-[0.98] flex-row items-center gap-1.5 shrink-0 ${
           props.reasoningEffort === "off"
             ? "bg-transparent hover:bg-tint-field"
             : "bg-tint-field hover:bg-tint-strong"
@@ -438,7 +438,7 @@ export function ComposerEffortButton(props: {
         />
         <Text
           testID={`${props.testIDPrefix}-effort-label`}
-          class={`text-xs font-medium ${
+          class={`text-base font-medium ${
             props.reasoningEffort === "off" ? "text-ink-tertiary" : "text-foreground"
           }`}
         >
@@ -483,13 +483,13 @@ export function ComposerSubmitCluster(props: {
           testID={`${props.testIDPrefix}-steer-btn`}
           style={resolveMotionStyle(MOTION.press)}
           onPress={props.onSteerPress}
-          class={`h-7 px-2.5 rounded-full active:scale-[0.97] items-center justify-center ${
+          class={`min-h-8 px-3 py-1 rounded-full active:scale-[0.97] items-center justify-center ${
             props.streamSubmitMode === "steer"
               ? "bg-tint-strong"
               : "bg-tint-field hover:bg-tint-strong"
           }`}
         >
-          <Text class="text-xs font-medium text-foreground">{t("agent.steerBtn")}</Text>
+          <Text class="text-base font-medium text-foreground">{t("agent.steerBtn")}</Text>
         </Button>
       </If>
 
@@ -498,9 +498,9 @@ export function ComposerSubmitCluster(props: {
           testID={`${props.testIDPrefix}-enqueue-btn`}
           style={resolveMotionStyle(MOTION.press)}
           onPress={props.onEnqueuePress}
-          class="h-7 px-2.5 rounded-full bg-tint-field hover:bg-tint-strong active:scale-[0.97] items-center justify-center"
+          class="min-h-8 px-3 py-1 rounded-full bg-tint-field hover:bg-tint-strong active:scale-[0.97] items-center justify-center"
         >
-          <Text class="text-xs font-medium text-foreground">{t("agent.queue.enqueue")}</Text>
+          <Text class="text-base font-medium text-foreground">{t("agent.queue.enqueue")}</Text>
         </Button>
       </If>
 

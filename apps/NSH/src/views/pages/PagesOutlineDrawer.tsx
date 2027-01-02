@@ -92,7 +92,7 @@ export function PagesOutlineDrawer(props: PagesOutlineDrawerProps): JSX.Element 
                   class="rounded-[10px] bg-surface border border-border px-3 py-2 flex-row items-center justify-between gap-2 hover:bg-tint-field active:scale-[0.98]"
                   onPress={() => props.onOpenEmbed(emb().uri)}
                 >
-                  <Text class="text-xs font-mono text-cobalt truncate flex-1">{emb().uri}</Text>
+                  <Text class="text-sm font-mono text-cobalt truncate flex-1">{emb().uri}</Text>
                   <If when={Boolean(emb().view)}>
                     <Text class="text-xs text-ink-tertiary">{emb().view ?? ""}</Text>
                   </If>
@@ -116,7 +116,7 @@ export function PagesOutlineDrawer(props: PagesOutlineDrawerProps): JSX.Element 
                   class="px-2.5 py-1 rounded-[8px] bg-tint-field hover:bg-tint-strong active:scale-[0.98]"
                   onPress={() => props.onOpenWikiLink(link())}
                 >
-                  <Text class="text-xs font-medium text-cobalt">{`[[${link()}]]`}</Text>
+                  <Text class="text-sm font-medium text-cobalt">{`[[${link()}]]`}</Text>
                 </Button>
               )}
             </Each>

@@ -232,7 +232,7 @@ export function MemoryEditorDialog(props: MemoryEditorDialogProps): JSX.Element 
       {/* Category & Tier Row */}
       <View class="flex-row items-end gap-3">
         <View class="gap-1 flex-1">
-          <Text class="text-sm font-medium text-ink-secondary">{t("memory.typeLabel")}</Text>
+          <Text class="text-base font-medium text-ink-secondary">{t("memory.typeLabel")}</Text>
           <StyledSelect
             items={categorySelectItems()}
             value={draftCategory()}
@@ -243,7 +243,7 @@ export function MemoryEditorDialog(props: MemoryEditorDialogProps): JSX.Element 
           />
         </View>
         <View class="gap-1">
-          <Text class="text-sm font-medium text-ink-secondary">{t("memory.tierLabel")}</Text>
+          <Text class="text-base font-medium text-ink-secondary">{t("memory.tierLabel")}</Text>
           <ToneSegmented
             items={draftTierSegments()}
             value={draftTier}
@@ -271,7 +271,7 @@ export function MemoryEditorDialog(props: MemoryEditorDialogProps): JSX.Element 
                   <Button
                     style={{ ...G2, ...MOTION.press }}
                     accessibilityLabel={path()}
-                    class={`px-2 py-0.5 rounded-full border focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97] ${
+                    class={`min-h-7 px-2.5 py-1 rounded-full border focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97] ${
                       isActive()
                         ? "bg-cobalt/12 border-cobalt/30"
                         : "bg-tint-field border-border hover:bg-tint-strong"
@@ -279,7 +279,7 @@ export function MemoryEditorDialog(props: MemoryEditorDialogProps): JSX.Element 
                     onPress={() => draftTopicPath.set(path())}
                   >
                     <Text
-                      class={`text-xs font-mono ${
+                      class={`text-sm font-mono ${
                         isActive() ? "text-cobalt font-medium" : "text-ink-secondary"
                       }`}
                     >
@@ -338,7 +338,7 @@ export function MemoryEditorDialog(props: MemoryEditorDialogProps): JSX.Element 
         }`}
       >
         <View class="flex-row items-center justify-between gap-2 flex-wrap">
-          <Text class="text-xs text-ink-secondary tabular-nums">
+          <Text class="text-sm text-ink-secondary tabular-nums">
             {t("memory.budget.entryTokens", { tokens: String(entryTokens()) })}
           </Text>
           <If when={draftTier() === "hot_index"}>
@@ -352,7 +352,7 @@ export function MemoryEditorDialog(props: MemoryEditorDialogProps): JSX.Element 
           </If>
         </View>
         <If when={exceedsSoftCap()}>
-          <Text class="text-xs text-attention">{t("memory.budget.softWarn")}</Text>
+          <Text class="text-sm text-attention">{t("memory.budget.softWarn")}</Text>
         </If>
       </View>
 
@@ -411,7 +411,7 @@ export function MemoryConflictDialog(props: MemoryConflictDialogProps): JSX.Elem
           {/* Server Latest */}
           <View style={G2} class="rounded-[12px] bg-tint-field border border-border px-3.5 py-2.5 gap-1.5">
             <View class="flex-row items-center justify-between gap-2 flex-wrap">
-              <Text class="text-xs font-medium text-ink-secondary tabular-nums">
+              <Text class="text-sm font-medium text-ink-secondary tabular-nums">
                 {t("memory.conflict.serverLabel", {
                   rev: String(props.conflictState!.conflict.current_rev),
                 })}
@@ -432,11 +432,11 @@ export function MemoryConflictDialog(props: MemoryConflictDialogProps): JSX.Elem
               </View>
             </View>
             <If when={Boolean(props.conflictState!.conflict.latest.summary_line)}>
-              <Text class="text-xs font-medium text-ink-secondary">
+              <Text class="text-sm font-medium text-ink-secondary">
                 {props.conflictState!.conflict.latest.summary_line ?? ""}
               </Text>
             </If>
-            <Text class="text-sm text-foreground">
+            <Text class="text-base text-foreground">
               {props.conflictState!.conflict.latest.content}
             </Text>
           </View>
@@ -444,7 +444,7 @@ export function MemoryConflictDialog(props: MemoryConflictDialogProps): JSX.Elem
           {/* My Local Changes */}
           <View style={G2} class="rounded-[12px] bg-surface border border-outline px-3.5 py-2.5 gap-1.5">
             <View class="flex-row items-center justify-between gap-2 flex-wrap">
-              <Text class="text-xs font-medium text-ink-secondary">
+              <Text class="text-sm font-medium text-ink-secondary">
                 {t("memory.conflict.mineLabel")}
               </Text>
               <View class="flex-row items-center gap-1.5">
@@ -456,11 +456,11 @@ export function MemoryConflictDialog(props: MemoryConflictDialogProps): JSX.Elem
               </View>
             </View>
             <If when={Boolean(props.conflictState!.mySummaryLine)}>
-              <Text class="text-xs font-medium text-ink-secondary">
+              <Text class="text-sm font-medium text-ink-secondary">
                 {props.conflictState!.mySummaryLine}
               </Text>
             </If>
-            <Text class="text-sm text-foreground">{props.conflictState!.myContent}</Text>
+            <Text class="text-base text-foreground">{props.conflictState!.myContent}</Text>
           </View>
         </View>
       </If>

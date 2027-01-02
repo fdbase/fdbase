@@ -32,7 +32,7 @@ export function ToneTooltip(props: ToneTooltipProps): JSX.Element {
       endingClass={motionClasses().endingClass}
       class="flex-row items-center gap-1.5 rounded-sm bg-popover border border-outline shadow-tone-s px-2 py-1"
     >
-      <Text class="text-xs font-medium text-popover-foreground">{props.label}</Text>
+      <Text class="text-sm font-medium text-popover-foreground">{props.label}</Text>
       <If when={Boolean(props.shortcut)}>
         <Text class="text-xs font-mono text-ink-tertiary tabular-nums">{props.shortcut}</Text>
       </If>

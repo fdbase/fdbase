@@ -34,7 +34,7 @@ export function EffectiveRuntimePane(props: EffectiveRuntimePaneProps): JSX.Elem
       class="flex-1 bg-background flex-col min-h-0"
     >
       <View class="px-3 py-2 border-b border-border flex-row items-center justify-between gap-2">
-        <Text class="text-xs font-medium text-ink-secondary">
+        <Text class="text-base font-medium text-ink-secondary">
           {t("settings.runtime.title")}
         </Text>
         <View class="flex-row items-center gap-1.5">
@@ -73,7 +73,7 @@ export function EffectiveRuntimePane(props: EffectiveRuntimePaneProps): JSX.Elem
               style={G2}
               class="rounded-md bg-warning/12 px-3 py-2 gap-2"
             >
-              <Text class="text-xs text-foreground">
+              <Text class="text-base text-foreground">
                 {t("settings.runtime.configChangedBanner", {
                   epoch: props.configStaleEpoch ?? props.snapshot?.configEpoch ?? 1,
                 })}
@@ -93,35 +93,35 @@ export function EffectiveRuntimePane(props: EffectiveRuntimePaneProps): JSX.Elem
           {/* Engine, Sandbox, Permission & MemoryHub */}
           <View style={G2} class="rounded-lg bg-surface p-3 gap-2">
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-xs text-ink-secondary">{t("settings.runtime.engine")}</Text>
-              <Text class="text-xs font-mono text-foreground">{props.snapshot?.engine ?? ""}</Text>
+              <Text class="text-base text-ink-secondary">{t("settings.runtime.engine")}</Text>
+              <Text class="text-sm font-mono text-foreground">{props.snapshot?.engine ?? ""}</Text>
             </View>
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-xs text-ink-secondary">{t("settings.runtime.protocol")}</Text>
-              <Text class="text-xs font-mono text-foreground">{props.snapshot?.protocol ?? ""}</Text>
+              <Text class="text-base text-ink-secondary">{t("settings.runtime.protocol")}</Text>
+              <Text class="text-sm font-mono text-foreground">{props.snapshot?.protocol ?? ""}</Text>
             </View>
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-xs text-ink-secondary">{t("settings.runtime.sandbox")}</Text>
-              <Text class="text-xs font-mono text-foreground">
+              <Text class="text-base text-ink-secondary">{t("settings.runtime.sandbox")}</Text>
+              <Text class="text-sm font-mono text-foreground">
                 {props.snapshot?.sandboxBackend ?? ""}
               </Text>
             </View>
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-xs text-ink-secondary">{t("settings.permissions.modeLabel")}</Text>
+              <Text class="text-base text-ink-secondary">{t("settings.permissions.modeLabel")}</Text>
               <ToneBadge
                 label={props.snapshot?.permissionMode ?? "guarded"}
                 tone={props.snapshot?.planMode ? "neutral" : "warning"}
               />
             </View>
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-xs text-ink-secondary">{t("settings.runtime.memoryHub")}</Text>
+              <Text class="text-base text-ink-secondary">{t("settings.runtime.memoryHub")}</Text>
               <ToneBadge
                 label={memoryHubLabel()}
                 tone={props.snapshot?.memoryHub.bridged ? "success" : "neutral"}
               />
             </View>
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-xs text-ink-secondary">
+              <Text class="text-base text-ink-secondary">
                 {t("settings.runtime.configEpoch", { epoch: props.snapshot?.configEpoch ?? 1 })}
               </Text>
               <If when={Boolean(props.snapshot?.trustedProxyActive)}>
@@ -133,12 +133,12 @@ export function EffectiveRuntimePane(props: EffectiveRuntimePaneProps): JSX.Elem
           {/* Allowed Roots */}
           <If when={(props.snapshot?.allowedRoots.length ?? 0) > 0}>
             <View style={G2} class="rounded-lg bg-surface p-3 gap-1.5">
-              <Text class="text-xs font-medium text-ink-secondary">
+              <Text class="text-base font-medium text-ink-secondary">
                 {t("settings.runtime.allowedRoots")}
               </Text>
               <Each of={props.snapshot?.allowedRoots ?? []} key={(r) => r}>
                 {(root) => (
-                  <Text class="text-xs font-mono text-foreground truncate">{root()}</Text>
+                  <Text class="text-sm font-mono text-foreground truncate">{root()}</Text>
                 )}
               </Each>
             </View>
@@ -147,7 +147,7 @@ export function EffectiveRuntimePane(props: EffectiveRuntimePaneProps): JSX.Elem
           {/* Mounted MCP Servers */}
           <View style={G2} class="rounded-lg bg-surface p-3 gap-1.5">
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-xs font-medium text-ink-secondary">
+              <Text class="text-base font-medium text-ink-secondary">
                 {t("settings.runtime.mountedMcp")}
               </Text>
               <Text class="text-xs text-ink-tertiary tabular-nums">
@@ -159,8 +159,8 @@ export function EffectiveRuntimePane(props: EffectiveRuntimePaneProps): JSX.Elem
             <Each of={props.snapshot?.mcpServers ?? []} key={(s) => s.name}>
               {(srv) => (
                 <View class="flex-row items-center justify-between gap-2">
-                  <Text class="text-xs font-mono text-foreground truncate">{srv().name}</Text>
-                  <Text class="text-xs text-ink-tertiary">{srv().transport}</Text>
+                  <Text class="text-sm font-mono text-foreground truncate">{srv().name}</Text>
+                  <Text class="text-sm text-ink-tertiary">{srv().transport}</Text>
                 </View>
               )}
             </Each>
@@ -169,14 +169,14 @@ export function EffectiveRuntimePane(props: EffectiveRuntimePaneProps): JSX.Elem
           {/* Applied Env (Redacted) */}
           <If when={(props.snapshot?.appliedEnv.length ?? 0) > 0}>
             <View style={G2} class="rounded-lg bg-surface p-3 gap-1.5">
-              <Text class="text-xs font-medium text-ink-secondary">
+              <Text class="text-base font-medium text-ink-secondary">
                 {t("settings.runtime.appliedEnv")}
               </Text>
               <Each of={props.snapshot?.appliedEnv ?? []} key={(e) => e.key}>
                 {(entry) => (
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-xs font-mono text-foreground">{entry().key}</Text>
-                    <Text class="text-xs font-mono text-ink-tertiary truncate">
+                    <Text class="text-sm font-mono text-foreground">{entry().key}</Text>
+                    <Text class="text-sm font-mono text-ink-tertiary truncate">
                       {entry().valuePreview}
                     </Text>
                   </View>
@@ -188,14 +188,14 @@ export function EffectiveRuntimePane(props: EffectiveRuntimePaneProps): JSX.Elem
           {/* Blocked Env */}
           <If when={(props.snapshot?.blockedEnv.length ?? 0) > 0}>
             <View style={G2} class="rounded-lg bg-destructive/8 p-3 gap-1.5">
-              <Text class="text-xs font-medium text-destructive">
+              <Text class="text-base font-medium text-destructive">
                 {t("settings.runtime.blockedEnv")}
               </Text>
               <Each of={props.snapshot?.blockedEnv ?? []} key={(e) => e.key}>
                 {(entry) => (
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-xs font-mono text-destructive">{entry().key}</Text>
-                    <Text class="text-xs text-ink-secondary truncate">{entry().reason}</Text>
+                    <Text class="text-sm font-mono text-destructive">{entry().key}</Text>
+                    <Text class="text-sm text-ink-secondary truncate">{entry().reason}</Text>
                   </View>
                 )}
               </Each>

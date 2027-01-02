@@ -50,7 +50,7 @@ export function CalendarMonthGrid(props: CalendarMonthGridProps): JSX.Element {
         <Each of={weekdays()} key={(label) => label}>
           {(label) => (
             <View class="flex-1 px-2">
-              <Text class="text-xs font-medium text-ink-tertiary">{label()}</Text>
+              <Text class="text-sm font-medium text-ink-tertiary">{label()}</Text>
             </View>
           )}
         </Each>
@@ -94,14 +94,14 @@ export function CalendarMonthGrid(props: CalendarMonthGridProps): JSX.Element {
                       <Button
                         testID={`cal-day-head-${cell().dateKey}`}
                         onPress={() => props.onOpenDay(cell().dateKey)}
-                        class={`h-6 min-w-[24px] px-1.5 rounded-full items-center justify-center ${
+                        class={`h-7 min-w-[28px] px-1.5 rounded-full items-center justify-center ${
                           cell().isToday
                             ? "bg-dot-failed"
                             : "hover:bg-tint-field"
                         }`}
                       >
                         <Text
-                          class={`text-xs tabular-nums ${
+                          class={`text-sm tabular-nums ${
                             cell().isToday
                               ? "font-semibold text-primary-foreground"
                               : cell().inCurrentMonth
@@ -162,7 +162,7 @@ export function CalendarMonthGrid(props: CalendarMonthGridProps): JSX.Element {
                               </If>
                               <Text
                                 style={{ numberOfLines: 1 }}
-                                class={`flex-1 text-xs truncate ${
+                                class={`flex-1 text-sm truncate ${
                                   isCancelled()
                                     ? "line-through text-ink-tertiary"
                                     : "text-foreground font-medium"

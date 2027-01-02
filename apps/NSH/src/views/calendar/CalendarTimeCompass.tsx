@@ -111,22 +111,22 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
           class="flex-row items-center rounded-lg bg-surface py-2.5"
         >
           <View class="flex-1 items-center gap-0.5 border-r border-border">
-            <Text class="text-base font-semibold text-foreground tabular-nums">
+            <Text class="text-lg font-semibold text-foreground tabular-nums">
               {String(props.monthEventCount())}
             </Text>
-            <Text class="text-xs text-ink-tertiary">{t("calendar.stats.monthEvents")}</Text>
+            <Text class="text-sm text-ink-tertiary">{t("calendar.stats.monthEvents")}</Text>
           </View>
           <View class="flex-1 items-center gap-0.5 border-r border-border">
-            <Text class="text-base font-semibold text-foreground tabular-nums">
+            <Text class="text-lg font-semibold text-foreground tabular-nums">
               {String(props.todayEventCount())}
             </Text>
-            <Text class="text-xs text-ink-tertiary">{t("calendar.stats.todayEvents")}</Text>
+            <Text class="text-sm text-ink-tertiary">{t("calendar.stats.todayEvents")}</Text>
           </View>
           <View class="flex-1 items-center gap-0.5">
-            <Text class="text-base font-semibold text-foreground tabular-nums">
+            <Text class="text-lg font-semibold text-foreground tabular-nums">
               {String(dayOfYear())}
             </Text>
-            <Text class="text-xs text-ink-tertiary">{t("calendar.stats.dayOfYear")}</Text>
+            <Text class="text-sm text-ink-tertiary">{t("calendar.stats.dayOfYear")}</Text>
           </View>
         </View>
 
@@ -154,7 +154,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
             <Text
               testID="cal-compass-range"
               style={{ numberOfLines: 1 }}
-              class={`flex-1 text-center text-sm tabular-nums truncate px-1 ${
+              class={`flex-1 text-center text-base tabular-nums truncate px-1 ${
                 hoveredTip() ? "text-ink-tertiary font-normal" : "text-foreground font-semibold"
               }`}
             >
@@ -443,7 +443,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
         {/* 4. Quiet Calendar Filter List (replaces top-bar filter clutter) */}
         <If when={props.calendars().length > 0}>
           <View testID="cal-filter-bar" class="gap-1 pt-1">
-            <Text class="px-2 pb-0.5 text-xs font-medium text-ink-tertiary">
+            <Text class="px-2 pb-0.5 text-sm font-medium text-ink-tertiary">
               {t("calendar.compass.calendars")}
             </Text>
 
@@ -458,7 +458,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
               }`}
             >
               <Text
-                class={`text-sm ${
+                class={`text-base ${
                   props.selectedCalendarId() === null
                     ? "font-semibold text-foreground"
                     : "text-ink-secondary"
@@ -489,7 +489,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
                       />
                       <Text
                         style={{ numberOfLines: 1 }}
-                        class={`text-sm truncate flex-1 ${
+                        class={`text-base truncate flex-1 ${
                           isSelected() ? "font-semibold text-foreground" : "text-ink-secondary"
                         }`}
                       >

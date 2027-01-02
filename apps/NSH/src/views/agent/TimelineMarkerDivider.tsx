@@ -28,7 +28,7 @@ export function TimelineMarkerDivider(props: TimelineMarkerDividerProps): JSX.El
     >
       <View class="flex-1 h-[1px] bg-border" />
       <View class="flex-row items-center gap-1.5 shrink-0">
-        <Text class="text-xs text-ink-tertiary">{displayLabel()}</Text>
+        <Text class="text-sm text-ink-tertiary">{displayLabel()}</Text>
         <If when={Boolean(props.timestamp)}>
           <Text class="text-xs text-ink-tertiary tabular-nums">
             {props.timestamp ?? ""}

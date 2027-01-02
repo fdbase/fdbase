@@ -271,11 +271,11 @@ export function CalendarPrimitive(props: CalendarPrimitiveProps): JSX.Element {
       testID="primitive-calendar"
     >
       {/* Single-row compact month header + silent Today jump pill */}
-      <View class="flex-row items-center justify-between gap-1 px-0.5 h-[22px] shrink-0">
+      <View class="flex-row items-center justify-between gap-1 px-0.5 min-h-[24px] shrink-0">
         <View class="flex-row items-center gap-1.5 min-w-0">
           <Text
             testID={`${idPrefix}-month-label`}
-            class={`text-sm font-semibold tabular-nums leading-none ${primaryText()}`}
+            class={`text-base font-semibold tabular-nums leading-none ${primaryText()}`}
           >
             {`${viewYear()}年${viewMonth() + 1}月`}
           </Text>
@@ -287,7 +287,7 @@ export function CalendarPrimitive(props: CalendarPrimitiveProps): JSX.Element {
               class={`px-1.5 py-0.5 rounded-[5px] ${todayPillClass()}`}
               onPress={jumpToToday}
             >
-              <Text class={`text-xs font-medium leading-none ${secondaryText()}`}>
+              <Text class={`text-sm font-medium leading-none ${secondaryText()}`}>
                 {todayLabel()}
               </Text>
             </Button>

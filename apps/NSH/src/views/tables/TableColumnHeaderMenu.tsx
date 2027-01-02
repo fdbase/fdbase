@@ -111,7 +111,7 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
               class="tint-ink-tertiary shrink-0"
             />
             <Text
-              class={`text-xs truncate ${
+              class={`text-sm truncate ${
                 props.sortDirection
                   ? "font-semibold text-foreground"
                   : "font-medium text-ink-secondary"
@@ -177,16 +177,16 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
                   class={MENU_ITEM_CLASS}
                   onPress={() => runAndClose(() => props.onInsertColumn?.(props.field, "left"))}
                 >
-                  <ToneIcon name="chevron-left" size={13} class="tint-ink-secondary shrink-0" />
-                  <Text class="text-sm text-foreground flex-1">{copy().insertLeft}</Text>
+                  <ToneIcon name="chevron-left" size={14} class="tint-ink-secondary shrink-0" />
+                  <Text class="text-base text-foreground flex-1">{copy().insertLeft}</Text>
                 </Button>
                 <Button
                   testID={`tables-col-insert-right-${props.field.key}`}
                   class={MENU_ITEM_CLASS}
                   onPress={() => runAndClose(() => props.onInsertColumn?.(props.field, "right"))}
                 >
-                  <ToneIcon name="chevron-right" size={13} class="tint-ink-secondary shrink-0" />
-                  <Text class="text-sm text-foreground flex-1">{copy().insertRight}</Text>
+                  <ToneIcon name="chevron-right" size={14} class="tint-ink-secondary shrink-0" />
+                  <Text class="text-base text-foreground flex-1">{copy().insertRight}</Text>
                 </Button>
                 <View class="h-[1px] bg-border my-1" />
               </If>
@@ -196,8 +196,8 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
                 class={MENU_ITEM_CLASS}
                 onPress={() => runAndClose(() => props.onSort(props.field.key, "ascending"))}
               >
-                <ToneIcon name="arrow-up" size={13} class="tint-ink-secondary shrink-0" />
-                <Text class="text-sm text-foreground flex-1">{copy().sortAsc}</Text>
+                <ToneIcon name="arrow-up" size={14} class="tint-ink-secondary shrink-0" />
+                <Text class="text-base text-foreground flex-1">{copy().sortAsc}</Text>
                 <If when={props.sortDirection === "ascending"}>
                   <ToneIcon name="check" size={12} class="tint-foreground shrink-0" />
                 </If>
@@ -208,8 +208,8 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
                 class={MENU_ITEM_CLASS}
                 onPress={() => runAndClose(() => props.onSort(props.field.key, "descending"))}
               >
-                <ToneIcon name="arrow-down" size={13} class="tint-ink-secondary shrink-0" />
-                <Text class="text-sm text-foreground flex-1">{copy().sortDesc}</Text>
+                <ToneIcon name="arrow-down" size={14} class="tint-ink-secondary shrink-0" />
+                <Text class="text-base text-foreground flex-1">{copy().sortDesc}</Text>
                 <If when={props.sortDirection === "descending"}>
                   <ToneIcon name="check" size={12} class="tint-foreground shrink-0" />
                 </If>
@@ -221,8 +221,8 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
                   class={MENU_ITEM_CLASS}
                   onPress={() => runAndClose(() => props.onSort(props.field.key, null))}
                 >
-                  <ToneIcon name="rotate-ccw" size={13} class="tint-ink-secondary shrink-0" />
-                  <Text class="text-sm text-ink-secondary flex-1">{copy().clearSort}</Text>
+                  <ToneIcon name="rotate-ccw" size={14} class="tint-ink-secondary shrink-0" />
+                  <Text class="text-base text-ink-secondary flex-1">{copy().clearSort}</Text>
                 </Button>
               </If>
 
@@ -233,8 +233,8 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
                 class={MENU_ITEM_CLASS}
                 onPress={() => runAndClose(() => props.onEditField(props.field))}
               >
-                <ToneIcon name="pencil" size={13} class="tint-ink-secondary shrink-0" />
-                <Text class="text-sm text-foreground flex-1">{copy().editField}</Text>
+                <ToneIcon name="pencil" size={14} class="tint-ink-secondary shrink-0" />
+                <Text class="text-base text-foreground flex-1">{copy().editField}</Text>
               </Button>
 
               <If when={fieldKind() === "ai_field" && Boolean(props.onBatchAiFill)}>
@@ -243,8 +243,8 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
                   class={MENU_ITEM_CLASS}
                   onPress={() => runAndClose(() => props.onBatchAiFill?.(props.field))}
                 >
-                  <ToneIcon name="sparkles" size={13} class="tint-cobalt shrink-0" />
-                  <Text class="text-sm text-cobalt font-medium flex-1">批量 AI 填充</Text>
+                  <ToneIcon name="sparkles" size={14} class="tint-cobalt shrink-0" />
+                  <Text class="text-base text-cobalt font-medium flex-1">批量 AI 填充</Text>
                 </Button>
               </If>
 
@@ -254,8 +254,8 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
                   class={MENU_ITEM_CLASS}
                   onPress={() => runAndClose(() => props.onToggleFreeze?.(props.field.key))}
                 >
-                  <ToneIcon name="lock" size={13} class="tint-ink-secondary shrink-0" />
-                  <Text class="text-sm text-foreground flex-1">
+                  <ToneIcon name="lock" size={14} class="tint-ink-secondary shrink-0" />
+                  <Text class="text-base text-foreground flex-1">
                     {props.isFrozen ? copy().unfreezeColumn : copy().freezeColumn}
                   </Text>
                   <If when={Boolean(props.isFrozen)}>
@@ -270,8 +270,8 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
                 class={MENU_ITEM_CLASS}
                 onPress={() => runAndClose(() => props.onHideColumn(props.field.key))}
               >
-                <ToneIcon name="eye-off" size={13} class="tint-ink-secondary shrink-0" />
-                <Text class="text-sm text-foreground flex-1">{copy().hideColumn}</Text>
+                <ToneIcon name="eye-off" size={14} class="tint-ink-secondary shrink-0" />
+                <Text class="text-base text-foreground flex-1">{copy().hideColumn}</Text>
               </Button>
 
               <If when={Boolean(props.field.id)}>
@@ -284,8 +284,8 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
                       class="w-full flex-row items-center gap-2 rounded-[7px] px-2.5 py-1.5 hover:bg-destructive/10 focus-visible:outline-2 focus-visible:outline-ring"
                       onPress={handleDeleteClick}
                     >
-                      <ToneIcon name="trash-2" size={13} class="tint-destructive shrink-0" />
-                      <Text class="text-sm text-destructive flex-1">{copy().deleteColumn}</Text>
+                      <ToneIcon name="trash-2" size={14} class="tint-destructive shrink-0" />
+                      <Text class="text-base text-destructive flex-1">{copy().deleteColumn}</Text>
                     </Button>
                   }
                 >
@@ -295,20 +295,20 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
                   >
                     <Button
                       testID={`tables-col-delete-confirm-yes-${props.field.key}`}
-                      class="flex-1 flex-row items-center justify-center gap-1 rounded-[6px] bg-destructive/15 px-2 py-1 hover:bg-destructive/25"
+                      class="flex-1 flex-row items-center justify-center gap-1 rounded-[6px] bg-destructive/15 px-2 py-1.5 hover:bg-destructive/25"
                       onPress={handleDeleteClick}
                     >
                       <ToneIcon name="trash-2" size={12} class="tint-destructive shrink-0" />
-                      <Text class="text-xs font-semibold text-destructive">
+                      <Text class="text-sm font-semibold text-destructive">
                         {copy().confirmDeleteInline}
                       </Text>
                     </Button>
                     <Button
                       testID={`tables-col-delete-confirm-cancel-${props.field.key}`}
-                      class="px-2 py-1 rounded-[6px] hover:bg-tint-field"
+                      class="px-2 py-1.5 rounded-[6px] hover:bg-tint-field"
                       onPress={() => confirmDelete.set(false)}
                     >
-                      <Text class="text-xs text-ink-secondary">{copy().cancelDeleteInline}</Text>
+                      <Text class="text-sm text-ink-secondary">{copy().cancelDeleteInline}</Text>
                     </Button>
                   </View>
                 </If>
@@ -326,8 +326,8 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
           onSelect={() => runAndClose(() => props.onInsertColumn?.(props.field, "left"))}
         >
           <View class="flex-row items-center gap-2 flex-1 min-w-0">
-            <ToneIcon name="chevron-left" size={13} class="tint-ink-secondary shrink-0" />
-            <Text class="text-sm text-foreground truncate">{copy().insertLeft}</Text>
+            <ToneIcon name="chevron-left" size={14} class="tint-ink-secondary shrink-0" />
+            <Text class="text-base text-foreground truncate">{copy().insertLeft}</Text>
           </View>
         </MenuItem>
         <MenuItem
@@ -336,8 +336,8 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
           onSelect={() => runAndClose(() => props.onInsertColumn?.(props.field, "right"))}
         >
           <View class="flex-row items-center gap-2 flex-1 min-w-0">
-            <ToneIcon name="chevron-right" size={13} class="tint-ink-secondary shrink-0" />
-            <Text class="text-sm text-foreground truncate">{copy().insertRight}</Text>
+            <ToneIcon name="chevron-right" size={14} class="tint-ink-secondary shrink-0" />
+            <Text class="text-base text-foreground truncate">{copy().insertRight}</Text>
           </View>
         </MenuItem>
         <MenuSeparator class="h-[1px] bg-border my-1" />
@@ -349,8 +349,8 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
         onSelect={() => runAndClose(() => props.onSort(props.field.key, "ascending"))}
       >
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
-          <ToneIcon name="arrow-up" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-sm text-foreground truncate">{copy().sortAsc}</Text>
+          <ToneIcon name="arrow-up" size={14} class="tint-ink-secondary shrink-0" />
+          <Text class="text-base text-foreground truncate">{copy().sortAsc}</Text>
         </View>
       </MenuItem>
 
@@ -360,8 +360,8 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
         onSelect={() => runAndClose(() => props.onSort(props.field.key, "descending"))}
       >
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
-          <ToneIcon name="arrow-down" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-sm text-foreground truncate">{copy().sortDesc}</Text>
+          <ToneIcon name="arrow-down" size={14} class="tint-ink-secondary shrink-0" />
+          <Text class="text-base text-foreground truncate">{copy().sortDesc}</Text>
         </View>
       </MenuItem>
 
@@ -373,8 +373,8 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
         onSelect={() => runAndClose(() => props.onEditField(props.field))}
       >
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
-          <ToneIcon name="pencil" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-sm text-foreground truncate">{copy().editField}</Text>
+          <ToneIcon name="pencil" size={14} class="tint-ink-secondary shrink-0" />
+          <Text class="text-base text-foreground truncate">{copy().editField}</Text>
         </View>
       </MenuItem>
 
@@ -385,8 +385,8 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
           onSelect={() => runAndClose(() => props.onBatchAiFill?.(props.field))}
         >
           <View class="flex-row items-center gap-2 flex-1 min-w-0">
-            <ToneIcon name="sparkles" size={13} class="tint-cobalt shrink-0" />
-            <Text class="text-sm text-cobalt font-medium truncate">批量 AI 填充</Text>
+            <ToneIcon name="sparkles" size={14} class="tint-cobalt shrink-0" />
+            <Text class="text-base text-cobalt font-medium truncate">批量 AI 填充</Text>
           </View>
         </MenuItem>
       </If>
@@ -398,8 +398,8 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
           onSelect={() => runAndClose(() => props.onToggleFreeze?.(props.field.key))}
         >
           <View class="flex-row items-center gap-2 flex-1 min-w-0">
-            <ToneIcon name="lock" size={13} class="tint-ink-secondary shrink-0" />
-            <Text class="text-sm text-foreground truncate">
+            <ToneIcon name="lock" size={14} class="tint-ink-secondary shrink-0" />
+            <Text class="text-base text-foreground truncate">
               {props.isFrozen ? copy().unfreezeColumn : copy().freezeColumn}
             </Text>
           </View>
@@ -413,8 +413,8 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
         onSelect={() => runAndClose(() => props.onHideColumn(props.field.key))}
       >
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
-          <ToneIcon name="eye-off" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-sm text-foreground truncate">{copy().hideColumn}</Text>
+          <ToneIcon name="eye-off" size={14} class="tint-ink-secondary shrink-0" />
+          <Text class="text-base text-foreground truncate">{copy().hideColumn}</Text>
         </View>
       </MenuItem>
 
@@ -426,8 +426,8 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
           onSelect={() => runAndClose(() => props.onRequestDeleteField(props.field))}
         >
           <View class="flex-row items-center gap-2 flex-1 min-w-0">
-            <ToneIcon name="trash-2" size={13} class="tint-destructive shrink-0" />
-            <Text class="text-sm text-destructive truncate">{copy().deleteColumn}</Text>
+            <ToneIcon name="trash-2" size={14} class="tint-destructive shrink-0" />
+            <Text class="text-base text-destructive truncate">{copy().deleteColumn}</Text>
           </View>
         </MenuItem>
       </If>
@@ -502,7 +502,7 @@ export function HiddenColumnsPopover(props: HiddenColumnsPopoverProps): JSX.Elem
     >
       <View class="gap-1.5" testID="tables-columns-visibility-popover">
         <View class="flex-row items-center justify-between px-1.5 pt-0.5">
-          <Text class="text-xs font-medium text-ink-secondary">
+          <Text class="text-sm font-medium text-ink-secondary">
             {tablesGridCopy().columnsButton}
           </Text>
           <If when={hiddenCount() > 0}>
@@ -515,7 +515,7 @@ export function HiddenColumnsPopover(props: HiddenColumnsPopoverProps): JSX.Elem
                 open.set(false);
               }}
             >
-              <Text class="text-xs font-medium text-foreground">
+              <Text class="text-sm font-medium text-foreground">
                 {tablesGridCopy().showAllColumns}
               </Text>
             </Button>
@@ -544,7 +544,7 @@ export function HiddenColumnsPopover(props: HiddenColumnsPopoverProps): JSX.Elem
                       class="tint-ink-tertiary shrink-0"
                     />
                     <Text
-                      class={`text-sm truncate ${
+                      class={`text-base truncate ${
                         hidden() ? "text-ink-tertiary" : "text-foreground"
                       }`}
                     >

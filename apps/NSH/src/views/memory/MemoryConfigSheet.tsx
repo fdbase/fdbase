@@ -207,7 +207,7 @@ export function MemoryConfigSheet(props: MemoryConfigSheetProps): JSX.Element {
       <View class="gap-4" testID="memory-config-sheet">
         {/* Section 1: Storage & Recall Driver */}
         <View style={G2} class="rounded-[12px] bg-surface border border-border p-3.5 gap-3">
-          <Text class="text-sm font-semibold text-ink-secondary">
+          <Text class="text-base font-semibold text-foreground">
             {t("memory.config.driverLabel")}
           </Text>
           <ToneSegmented
@@ -246,7 +246,7 @@ export function MemoryConfigSheet(props: MemoryConfigSheetProps): JSX.Element {
                     <Button
                       style={{ ...G2, ...MOTION.press }}
                       accessibilityLabel={slug()}
-                      class={`px-2.5 py-1 rounded-full border focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97] ${
+                      class={`min-h-7 px-2.5 py-1 rounded-full border focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97] ${
                         isActive()
                           ? "bg-cobalt/12 border-cobalt/30"
                           : "bg-tint-field border-border hover:bg-tint-strong"
@@ -254,7 +254,7 @@ export function MemoryConfigSheet(props: MemoryConfigSheetProps): JSX.Element {
                       onPress={() => draftStrategySlug.set(slug())}
                     >
                       <Text
-                        class={`text-xs font-mono ${
+                        class={`text-sm font-mono ${
                           isActive() ? "text-cobalt font-medium" : "text-ink-secondary"
                         }`}
                       >
@@ -287,7 +287,7 @@ export function MemoryConfigSheet(props: MemoryConfigSheetProps): JSX.Element {
               onChange={(v) => draftIndexCap.set(v)}
             />
           </View>
-          <Text class="text-xs text-ink-tertiary tabular-nums">
+          <Text class="text-sm text-ink-tertiary tabular-nums">
             {`${MIN_TOKEN_CAP} – ${MAX_TOKEN_CAP} tok`}
           </Text>
         </View>
@@ -299,7 +299,7 @@ export function MemoryConfigSheet(props: MemoryConfigSheetProps): JSX.Element {
           class="rounded-[12px] bg-surface border border-border p-3.5 gap-2.5"
         >
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-sm font-semibold text-ink-secondary">
+            <Text class="text-base font-semibold text-foreground">
               {t("memory.config.optimizerTitle")}
             </Text>
             <ToneBadge
@@ -308,16 +308,16 @@ export function MemoryConfigSheet(props: MemoryConfigSheetProps): JSX.Element {
             />
           </View>
 
-          <Text class="text-xs text-ink-tertiary tabular-nums">
+          <Text class="text-sm text-ink-tertiary tabular-nums">
             {t("memory.budget.hardCapHint", { hardCap: String(props.budget.hotHardCap) })}
           </Text>
-          <Text class="text-xs text-ink-secondary">{t("memory.config.optimizerHint")}</Text>
+          <Text class="text-sm text-ink-secondary">{t("memory.config.optimizerHint")}</Text>
 
           <If
             when={props.budget.topHotEntries.length > 0}
             else={
               <View style={G2} class="rounded-[10px] bg-tint-field px-3 py-2.5">
-                <Text class="text-xs text-ink-secondary">
+                <Text class="text-sm text-ink-secondary">
                   {t("memory.config.optimizerEmpty")}
                 </Text>
               </View>
@@ -331,7 +331,7 @@ export function MemoryConfigSheet(props: MemoryConfigSheetProps): JSX.Element {
                     class="rounded-[10px] bg-tint-field border border-border px-3 py-2 flex-row items-center justify-between gap-2"
                   >
                     <View class="flex-1 min-w-0 gap-1">
-                      <Text class="text-xs text-foreground truncate">
+                      <Text class="text-base text-foreground truncate">
                         {truncatePreview(item().entry)}
                       </Text>
                       <View class="flex-row items-center gap-1.5">
@@ -367,7 +367,7 @@ export function MemoryConfigSheet(props: MemoryConfigSheetProps): JSX.Element {
           testID="memory-config-harness-panel"
           class="rounded-[12px] bg-surface border border-border p-3.5 gap-2.5"
         >
-          <Text class="text-sm font-semibold text-ink-secondary">
+          <Text class="text-base font-semibold text-foreground">
             {t("memory.config.harnessTitle")}
           </Text>
           <View class="gap-2">
@@ -378,10 +378,10 @@ export function MemoryConfigSheet(props: MemoryConfigSheetProps): JSX.Element {
                   class="rounded-[10px] bg-tint-field border border-border px-3 py-2 gap-1"
                 >
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-xs font-medium text-foreground">{spec().name}</Text>
+                    <Text class="text-base font-medium text-foreground">{spec().name}</Text>
                     <ToneBadge label={t(spec().statusKey)} tone={spec().tone} />
                   </View>
-                  <Text class="text-xs text-ink-secondary">{t(spec().descKey)}</Text>
+                  <Text class="text-sm text-ink-secondary">{t(spec().descKey)}</Text>
                 </View>
               )}
             </Each>

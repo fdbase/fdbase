@@ -365,11 +365,11 @@ export function TrustSettingsPane(): JSX.Element {
                 class={`min-h-[52px] px-4 py-3 flex-row items-center justify-between gap-3 flex-wrap ${idx() < folders().length - 1 ? "border-b border-border" : ""}`}
               >
                 <View class="flex-1 min-w-[180px] gap-0.5">
-                  <Text class="text-sm font-medium text-foreground truncate">
+                  <Text class="text-base font-medium text-foreground truncate">
                     {folder().label || folder().path}
                   </Text>
                   <If when={Boolean(folder().label)}>
-                    <Text class="text-xs font-mono text-ink-tertiary truncate">
+                    <Text class="text-sm font-mono text-ink-tertiary truncate">
                       {folder().path}
                     </Text>
                   </If>
@@ -410,7 +410,7 @@ export function TrustSettingsPane(): JSX.Element {
       <View testID="trust-permission-mode-card" style={G2} class="rounded-xl bg-surface p-4 gap-3">
         <View class="flex-row items-center gap-2.5">
           <SettingsRowIconBadge name="shield" />
-          <Text class="text-sm font-semibold text-foreground">
+          <Text class="text-base font-semibold text-foreground">
             {t("settings.permissions.modeLabel")}
           </Text>
         </View>
@@ -425,7 +425,7 @@ export function TrustSettingsPane(): JSX.Element {
 
       {/* Workspace Persistent Permission Whitelist Rules (ZC-12) */}
       <View testID="trust-permission-rules-section" class="gap-2.5">
-        <Text class="text-sm font-semibold text-foreground px-1">
+        <Text class="text-lg font-semibold text-foreground px-1">
           {t("settings.permissions.rulesTitle")}
         </Text>
 
@@ -503,11 +503,11 @@ export function TrustSettingsPane(): JSX.Element {
                   <View class="flex-1 min-w-0 gap-0.5">
                     <View class="flex-row items-center gap-2 flex-wrap">
                       <ToneBadge label={ruleKindLabel(rule().kind)} tone="neutral" />
-                      <Text class="text-sm font-mono font-medium text-foreground">
+                      <Text class="text-base font-mono font-medium text-foreground">
                         {rule().pattern}
                       </Text>
                     </View>
-                    <Text class="text-xs text-ink-tertiary truncate">
+                    <Text class="text-sm text-ink-tertiary truncate">
                       {rule().note
                         ? `${rule().note} · ${rule().workspacePath}`
                         : rule().workspacePath}

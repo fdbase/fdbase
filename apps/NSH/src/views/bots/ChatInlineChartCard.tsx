@@ -170,10 +170,10 @@ export function ChatInlineChartCard(props: ChatInlineChartCardProps): JSX.Elemen
       <If when={Boolean(props.spec.title || props.spec.subtitle)}>
         <View class="gap-0.5">
           <If when={Boolean(props.spec.title)}>
-            <Text class="text-sm font-medium text-foreground">{props.spec.title ?? ""}</Text>
+            <Text class="text-base font-medium text-foreground">{props.spec.title ?? ""}</Text>
           </If>
           <If when={Boolean(props.spec.subtitle)}>
-            <Text class="text-xs text-ink-tertiary">{props.spec.subtitle ?? ""}</Text>
+            <Text class="text-sm text-ink-tertiary">{props.spec.subtitle ?? ""}</Text>
           </If>
         </View>
       </If>
@@ -182,7 +182,7 @@ export function ChatInlineChartCard(props: ChatInlineChartCardProps): JSX.Elemen
         when={rows().length > 0}
         else={
           <View testID={emptyTestID()} class="w-full py-6 items-center justify-center">
-            <Text class="text-xs text-ink-tertiary">
+            <Text class="text-sm text-ink-tertiary">
               {isEn() ? "No chart data available" : "暂无可展示的图表数据"}
             </Text>
           </View>
@@ -233,7 +233,7 @@ export function ChatInlineChartCard(props: ChatInlineChartCardProps): JSX.Elemen
                 testID={props.testID ? `${props.testID}-pie-empty` : "chat-chart-pie-empty"}
                 class="w-full py-6 items-center justify-center"
               >
-                <Text class="text-xs text-ink-tertiary">
+                <Text class="text-sm text-ink-tertiary">
                   {isEn()
                     ? "No positive values available for pie chart"
                     : "暂无大于 0 的有效数据，无法绘制饼图"}
@@ -270,7 +270,7 @@ export function ChatInlineChartCard(props: ChatInlineChartCardProps): JSX.Elemen
                       <View class="flex-row items-center justify-between gap-2">
                         <View class="flex-row items-center gap-2 min-w-0 flex-1">
                           <View class={`w-2.5 h-2.5 rounded-full shrink-0 ${bgClass()}`} />
-                          <Text class="text-xs text-foreground truncate">{d().label}</Text>
+                          <Text class="text-sm text-foreground truncate">{d().label}</Text>
                         </View>
                         <Text class="text-xs font-mono text-ink-secondary tabular-nums shrink-0">
                           {String(d().value)}

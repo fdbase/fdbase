@@ -226,10 +226,10 @@ export function EmbedNodeView(props: EmbedNodeViewProps): JSX.Element {
                   testID="embed-open-full"
                   accessibilityLabel={editorCopy().embedOpenFull}
                   style={MOTION.press}
-                  class="h-7 px-2 rounded-[6px] hover:bg-tint-field flex-row items-center gap-1 shrink-0"
+                  class="min-h-7 px-2.5 py-0.5 rounded-[6px] hover:bg-tint-field flex-row items-center gap-1 shrink-0"
                   onPress={() => props.onOpenFull?.(props.spec)}
                 >
-                  <Text class="text-xs text-ink-secondary">{editorCopy().embedOpenFull}</Text>
+                  <Text class="text-base text-ink-secondary">{editorCopy().embedOpenFull}</Text>
                   <ToneIcon name="external-link" size={12} class="tint-ink-secondary" />
                 </Button>
               </If>
@@ -247,7 +247,7 @@ export function EmbedNodeView(props: EmbedNodeViewProps): JSX.Element {
                         accessibilityLabel={v().name}
                         selected={isActive()}
                         style={MOTION.press}
-                        class={`h-6 px-2 rounded-[6px] items-center justify-center ${
+                        class={`min-h-7 px-2.5 py-0.5 rounded-[6px] items-center justify-center ${
                           isActive()
                             ? "bg-tint-strong border border-outline"
                             : "bg-transparent hover:bg-tint-field"
@@ -258,7 +258,7 @@ export function EmbedNodeView(props: EmbedNodeViewProps): JSX.Element {
                         }}
                       >
                         <Text
-                          class={`text-xs ${
+                          class={`text-base ${
                             isActive() ? "font-medium text-foreground" : "text-ink-secondary"
                           }`}
                         >
@@ -270,14 +270,14 @@ export function EmbedNodeView(props: EmbedNodeViewProps): JSX.Element {
                 </Each>
               </View>
 
-              <View class="flex-row items-center gap-1.5 bg-tint-field border border-input rounded-[7px] px-2 h-7 w-[190px]">
-                <ToneIcon name="search" size={12} class="tint-ink-tertiary" />
+              <View class="flex-row items-center gap-1.5 bg-tint-field border border-input rounded-[7px] px-2.5 min-h-8 py-1 w-[200px]">
+                <ToneIcon name="search" size={13} class="tint-ink-tertiary" />
                 <Input
                   value={tableSearch()}
                   placeholder={editorCopy().embedTableSearchPlaceholder}
                   accessibilityLabel={editorCopy().embedTableSearchPlaceholder}
                   testID="embed-table-search"
-                  class="flex-1 text-xs text-foreground placeholder:text-ink-tertiary bg-transparent"
+                  class="flex-1 text-base text-foreground placeholder:text-ink-tertiary bg-transparent"
                   onCompositionChange={({ composing }) => {
                     searchComposing = composing;
                   }}
@@ -297,7 +297,7 @@ export function EmbedNodeView(props: EmbedNodeViewProps): JSX.Element {
               when={filteredTableRows().length > 0}
               else={
                 <View class="px-4 py-5 items-center justify-center" testID="embed-table-empty">
-                  <Text class="text-xs text-ink-tertiary">
+                  <Text class="text-sm text-ink-tertiary">
                     {tableSearch().trim()
                       ? editorCopy().embedTableNoMatches
                       : editorCopy().embedTableEmpty}
@@ -423,13 +423,13 @@ export function EmbedNodeView(props: EmbedNodeViewProps): JSX.Element {
                       )
                     }
                   >
-                    <Text class="text-xs text-ink-tertiary">
+                    <Text class="text-sm text-ink-tertiary">
                       {editorCopy().embedFileNoPreview}
                     </Text>
                   </If>
                 }
               >
-                <Text class="text-xs text-ink-secondary">{props.fileData?.previewText ?? ""}</Text>
+                <Text class="text-base text-ink-secondary">{props.fileData?.previewText ?? ""}</Text>
               </If>
             </View>
           </View>
@@ -482,7 +482,7 @@ export function EmbedNodeView(props: EmbedNodeViewProps): JSX.Element {
               <If when={Boolean(props.calendarData?.location)}>
                 <View class="flex-row items-center gap-1">
                   <ToneIcon name="map-pin" size={12} class="tint-ink-tertiary" />
-                  <Text class="text-xs text-ink-secondary">
+                  <Text class="text-sm text-ink-secondary">
                     {props.calendarData?.location ?? ""}
                   </Text>
                 </View>
@@ -490,7 +490,7 @@ export function EmbedNodeView(props: EmbedNodeViewProps): JSX.Element {
               <If when={(props.calendarData?.attendees?.length ?? 0) > 0}>
                 <View class="flex-row items-center gap-1">
                   <ToneIcon name="users" size={12} class="tint-ink-tertiary" />
-                  <Text class="text-xs text-ink-secondary">
+                  <Text class="text-sm text-ink-secondary">
                     {(props.calendarData?.attendees ?? []).join(", ")}
                   </Text>
                 </View>
@@ -499,23 +499,23 @@ export function EmbedNodeView(props: EmbedNodeViewProps): JSX.Element {
 
             <If when={Boolean(props.calendarData?.summary)}>
               <View class="rounded-[8px] bg-surface border border-border p-2.5 flex-col gap-1">
-                <Text class="text-xs font-medium text-ink-tertiary">
+                <Text class="text-sm font-medium text-ink-tertiary">
                   {editorCopy().embedMeetingSummary}
                 </Text>
-                <Text class="text-sm text-foreground">{props.calendarData?.summary ?? ""}</Text>
+                <Text class="text-base text-foreground">{props.calendarData?.summary ?? ""}</Text>
               </View>
             </If>
 
             <If when={(props.calendarData?.actionItems?.length ?? 0) > 0}>
               <View class="flex-col gap-1">
-                <Text class="text-xs font-medium text-ink-tertiary">
+                <Text class="text-sm font-medium text-ink-tertiary">
                   {editorCopy().embedActionItems}
                 </Text>
                 <Each of={props.calendarData?.actionItems ?? []} key={(a, i) => `${i}-${a}`}>
                   {(item) => (
                     <View class="flex-row items-center gap-1.5">
                       <ToneIcon name="check-square" size={12} class="tint-ink-secondary" />
-                      <Text class="text-xs text-ink-secondary flex-1">{item()}</Text>
+                      <Text class="text-base text-ink-secondary flex-1">{item()}</Text>
                     </View>
                   )}
                 </Each>
@@ -536,7 +536,7 @@ export function EmbedNodeView(props: EmbedNodeViewProps): JSX.Element {
           <View class="p-3.5 bg-background flex-row items-center justify-between gap-2">
             <View class="flex-row items-center gap-2 min-w-0">
               <ToneIcon name="layers" size={14} class="tint-ink-tertiary" />
-              <Text class="text-xs text-ink-secondary truncate">
+              <Text class="text-sm text-ink-secondary truncate">
                 {props.spec.uri || editorCopy().embedUnsupported}
               </Text>
             </View>

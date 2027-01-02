@@ -31,13 +31,13 @@ export function BotsSseReconnectBanner(props: SseReconnectBannerProps): JSX.Elem
         <View class="rounded-lg bg-surface border border-outline px-3 py-2 flex-row flex-wrap items-center justify-between gap-2">
           <View class="flex-row items-center gap-2 min-w-0 flex-1">
             <View class="w-2 h-2 rounded-full bg-warning shrink-0" />
-            <Text class="text-xs font-medium text-foreground">
+            <Text class="text-base font-medium text-foreground">
               {props.status === "reconnecting"
                 ? t("agent.stream.reconnecting", { attempt: String(Math.max(1, props.attempt)) })
                 : t("agent.stream.disconnected")}
             </Text>
             <If when={props.hasPartialContent}>
-              <Text class="text-xs text-ink-secondary">
+              <Text class="text-sm text-ink-secondary">
                 {t("agent.stream.partialPreserved")}
               </Text>
             </If>
@@ -74,7 +74,7 @@ export function BotsPartialInterruptedBanner(
         <View class="rounded-lg bg-surface border border-border px-3 py-2 flex-row flex-wrap items-center justify-between gap-2">
           <View class="flex-row items-center gap-2 min-w-0 flex-1">
             <ToneIcon name="info" size={14} class="tint-ink-secondary shrink-0" />
-            <Text class="text-xs text-ink-secondary">
+            <Text class="text-base text-ink-secondary">
               {t("agent.stream.partialPreserved")}
             </Text>
           </View>
@@ -188,7 +188,7 @@ export function BotsInlineRecoveryBanner(props: BotsInlineRecoveryBannerProps): 
           <View class="flex-row flex-wrap items-center justify-between gap-2">
             <View class="flex-row items-center gap-2 min-w-0 flex-1">
               <View class="w-2 h-2 rounded-full bg-destructive shrink-0" />
-              <Text class="text-xs font-medium text-foreground tabular-nums">
+              <Text class="text-base font-medium text-foreground tabular-nums">
                 {headline()}
               </Text>
             </View>
@@ -241,7 +241,7 @@ export function BotsInlineRecoveryBanner(props: BotsInlineRecoveryBannerProps): 
           </View>
 
           <If when={Boolean(props.error?.detail)}>
-            <Text class="text-xs text-ink-secondary leading-relaxed">
+            <Text class="text-sm text-ink-secondary leading-relaxed">
               {props.error?.detail ?? ""}
             </Text>
           </If>

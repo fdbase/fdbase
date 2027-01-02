@@ -59,7 +59,7 @@ export function SessionDiagnosticsPane(props: SessionDiagnosticsPaneProps): JSX.
       class="flex-1 bg-background flex-col min-h-0"
     >
       <View class="px-3 py-2 border-b border-border flex-row items-center justify-between gap-2">
-        <Text class="text-xs font-medium text-ink-secondary">{t("settings.diag.title")}</Text>
+        <Text class="text-base font-medium text-ink-secondary">{t("settings.diag.title")}</Text>
         <ToneCopyButton
           text={exportSnapshot}
           label={t("settings.diag.copySnapshot")}
@@ -71,25 +71,25 @@ export function SessionDiagnosticsPane(props: SessionDiagnosticsPaneProps): JSX.
       <Scroll class="flex-1" contentClass="p-3 gap-3">
         <View style={G2} class="rounded-lg bg-surface p-3 gap-2">
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-xs text-ink-secondary">{t("settings.runtime.engine")}</Text>
-            <Text class="text-xs font-medium text-foreground truncate">{props.engineLabel}</Text>
+            <Text class="text-base text-ink-secondary">{t("settings.runtime.engine")}</Text>
+            <Text class="text-sm font-medium text-foreground truncate">{props.engineLabel}</Text>
           </View>
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-xs text-ink-secondary">{t("settings.usage.promptTokens")}</Text>
-            <Text class="text-xs font-mono text-foreground tabular-nums">
+            <Text class="text-base text-ink-secondary">{t("settings.usage.promptTokens")}</Text>
+            <Text class="text-sm font-mono text-foreground tabular-nums">
               {formatCompactTokens(totalPrompt())}
             </Text>
           </View>
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-xs text-ink-secondary">{t("settings.usage.completionTokens")}</Text>
-            <Text class="text-xs font-mono text-foreground tabular-nums">
+            <Text class="text-base text-ink-secondary">{t("settings.usage.completionTokens")}</Text>
+            <Text class="text-sm font-mono text-foreground tabular-nums">
               {formatCompactTokens(totalCompletion())}
             </Text>
           </View>
           <If when={props.contextWindow > 0}>
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-xs text-ink-secondary">{t("agent.context.label")}</Text>
-              <Text class="text-xs font-mono text-foreground tabular-nums">
+              <Text class="text-base text-ink-secondary">{t("agent.context.label")}</Text>
+              <Text class="text-sm font-mono text-foreground tabular-nums">
                 {t("agent.context.usedTokens", {
                   used: formatCompactTokens(props.contextUsedTokens),
                   limit: formatCompactTokens(props.contextWindow),
@@ -99,7 +99,7 @@ export function SessionDiagnosticsPane(props: SessionDiagnosticsPaneProps): JSX.
           </If>
           <If when={cacheHitPct() > 0}>
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-xs text-ink-secondary">Cache Hit</Text>
+              <Text class="text-base text-ink-secondary">Cache Hit</Text>
               <ToneBadge
                 label={`${cacheHitPct()}%`}
                 tone={cacheHitPct() >= 78 ? "success" : "neutral"}
@@ -121,7 +121,7 @@ export function SessionDiagnosticsPane(props: SessionDiagnosticsPaneProps): JSX.
                   }`}
                 >
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-xs font-medium text-foreground tabular-nums">
+                    <Text class="text-base font-medium text-foreground tabular-nums">
                       {`#${metric().turnIndex + 1} · ${metric().model || props.engineLabel}`}
                     </Text>
                     <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
@@ -129,7 +129,7 @@ export function SessionDiagnosticsPane(props: SessionDiagnosticsPaneProps): JSX.
                     </Text>
                   </View>
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-xs font-mono text-ink-secondary tabular-nums">
+                    <Text class="text-sm font-mono text-ink-secondary tabular-nums">
                       {`in ${formatCompactTokens(metric().promptTokens)} · out ${formatCompactTokens(metric().completionTokens)}`}
                     </Text>
                     <If when={metric().toolCallCount > 0}>

@@ -42,7 +42,7 @@ export function ComposerGroupedMentionPopover(
                 <View class="px-2.5 pt-1 pb-0.5">
                   <Text
                     testID={`${props.testIDPrefix}-mention-group-bot`}
-                    class="text-xs font-medium text-ink-tertiary"
+                    class="text-sm font-medium text-ink-tertiary"
                   >
                     {props.isZh ? "AI 同事" : "Bots"}
                   </Text>
@@ -73,7 +73,7 @@ export function ComposerGroupedMentionPopover(
                         {opt().label}
                       </Text>
                     </View>
-                    <Text class="text-xs text-ink-tertiary shrink-0">
+                    <Text class="text-sm text-ink-tertiary shrink-0">
                       {opt().subtitle ?? `@${opt().slug}`}
                     </Text>
                   </Button>
@@ -93,7 +93,7 @@ export function ComposerGroupedMentionPopover(
               <View class="px-2.5 pt-1 pb-0.5">
                 <Text
                   testID={`${props.testIDPrefix}-mention-group-workspace`}
-                  class="text-xs font-medium text-ink-tertiary"
+                  class="text-sm font-medium text-ink-tertiary"
                 >
                   {props.isZh ? "工作区资源" : "Workspace"}
                 </Text>
@@ -123,7 +123,7 @@ export function ComposerGroupedMentionPopover(
                           {opt().label}
                         </Text>
                       </View>
-                      <Text class="text-xs text-ink-tertiary shrink-0 truncate max-w-[200px]">
+                      <Text class="text-sm text-ink-tertiary shrink-0 truncate max-w-[200px]">
                         {opt().subtitle ?? opt().insertText ?? `@${opt().slug}`}
                       </Text>
                     </Button>
@@ -181,12 +181,12 @@ export function ComposerAttachmentChipsStrip(
                     size={14}
                   />
                 </If>
-                <Text class="text-xs text-foreground truncate max-w-[160px]">{att().name}</Text>
+                <Text class="text-sm text-foreground truncate max-w-[180px]">{att().name}</Text>
                 <If when={Boolean(sizeText())}>
                   <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">{sizeText()}</Text>
                 </If>
                 <If when={isUploading()}>
-                  <Text class="text-xs text-ink-secondary shrink-0">
+                  <Text class="text-sm text-ink-secondary shrink-0">
                     {props.isZh ? "上传中…" : "Uploading…"}
                   </Text>
                 </If>

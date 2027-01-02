@@ -77,7 +77,7 @@ export function CalendarDayView(props: CalendarDayViewProps): JSX.Element {
       <View class="flex-1 min-w-0 overflow-hidden">
         <If when={allDayOccs().length > 0}>
           <View class="flex-row items-center gap-2 pb-2.5 mb-1 border-b border-border flex-wrap">
-            <Text class="text-xs text-ink-tertiary pr-1">{t("calendar.allDay")}</Text>
+            <Text class="text-sm text-ink-tertiary pr-1">{t("calendar.allDay")}</Text>
             <Each
               of={allDayOccs()}
               key={(occ) => `day-ad-${occurrenceConflictKey(occ.event_id, occ.starts_at)}`}
@@ -95,7 +95,7 @@ export function CalendarDayView(props: CalendarDayViewProps): JSX.Element {
                     class="rounded-full px-2.5 py-1 bg-surface hover:bg-tint-field flex-row items-center gap-1.5"
                   >
                     <View class={`h-2 w-2 rounded-full shrink-0 ${dotClass()}`} />
-                    <Text class="text-xs font-medium text-foreground">{occ().title}</Text>
+                    <Text class="text-base font-medium text-foreground">{occ().title}</Text>
                   </Button>
                 );
               }}
@@ -169,7 +169,7 @@ export function CalendarDayView(props: CalendarDayViewProps): JSX.Element {
                     );
                   const topPx = () => (item().startMinutes / 60) * HOUR_HEIGHT;
                   const heightPx = () =>
-                    Math.max(32, (item().durationMinutes / 60) * HOUR_HEIGHT - 3);
+                    Math.max(34, (item().durationMinutes / 60) * HOUR_HEIGHT - 3);
                   const widthPct = () => `${100 / item().totalColumns}%` as `${number}%`;
                   const leftPct = () =>
                     `${(item().column * 100) / item().totalColumns}%` as `${number}%`;
@@ -197,7 +197,7 @@ export function CalendarDayView(props: CalendarDayViewProps): JSX.Element {
                         <View class={`h-2 w-2 rounded-full shrink-0 ${dotClass()}`} />
                         <Text
                           style={{ numberOfLines: 1 }}
-                          class="text-sm font-semibold text-foreground truncate flex-1"
+                          class="text-base font-semibold text-foreground truncate flex-1"
                         >
                           {occ().title}
                         </Text>
@@ -208,7 +208,7 @@ export function CalendarDayView(props: CalendarDayViewProps): JSX.Element {
                       <If when={item().durationMinutes >= 45 && Boolean(occ().location)}>
                         <Text
                           style={{ numberOfLines: 1 }}
-                          class="text-xs text-ink-secondary truncate pl-4"
+                          class="text-sm text-ink-secondary truncate pl-4"
                         >
                           {occ().location}
                         </Text>
@@ -230,8 +230,8 @@ export function CalendarDayView(props: CalendarDayViewProps): JSX.Element {
       >
         <View class="flex-row items-center justify-between gap-2">
           <View class="gap-0.5">
-            <Text class="text-base font-semibold text-foreground">{t("calendar.day.summary")}</Text>
-            <Text class="text-xs text-ink-tertiary tabular-nums">
+            <Text class="text-lg font-semibold text-foreground">{t("calendar.day.summary")}</Text>
+            <Text class="text-sm text-ink-tertiary tabular-nums">
               {`${t("calendar.compass.eventsCount", { count: dayOccs().length })} · ${t("calendar.day.busyDuration", { hours: scheduledHours() })}`}
             </Text>
           </View>
@@ -282,7 +282,7 @@ export function CalendarDayView(props: CalendarDayViewProps): JSX.Element {
                       <View class={`h-2 w-2 rounded-full shrink-0 ${dotClass()}`} />
                       <Text
                         style={{ numberOfLines: 1 }}
-                        class="text-sm font-semibold text-foreground truncate flex-1"
+                        class="text-base font-semibold text-foreground truncate flex-1"
                       >
                         {occ().title}
                       </Text>
@@ -293,10 +293,10 @@ export function CalendarDayView(props: CalendarDayViewProps): JSX.Element {
                     <If when={Boolean(calName()) || Boolean(occ().location) || hasConflict()}>
                       <View class="flex-row items-center gap-1.5 flex-wrap pl-4 pt-0.5">
                         <If when={Boolean(calName())}>
-                          <Text class="text-xs text-ink-secondary">{calName()}</Text>
+                          <Text class="text-sm text-ink-secondary">{calName()}</Text>
                         </If>
                         <If when={Boolean(occ().location)}>
-                          <Text class="text-xs text-ink-tertiary truncate">
+                          <Text class="text-sm text-ink-tertiary truncate">
                             {occ().location}
                           </Text>
                         </If>

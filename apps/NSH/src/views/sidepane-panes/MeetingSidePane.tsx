@@ -173,7 +173,7 @@ export function MeetingSidePane(props: MeetingSidePaneProps): JSX.Element {
                   <If when={Boolean(meeting().started_at)}>
                     <View class="flex-row items-center gap-1">
                       <ToneIcon name="clock" size={12} class="tint-ink-tertiary shrink-0" />
-                      <Text class="text-xs text-ink-secondary tabular-nums">
+                      <Text class="text-sm text-ink-secondary tabular-nums">
                         {formatDateTimeBadge(meeting().started_at!)}
                       </Text>
                     </View>
@@ -184,7 +184,7 @@ export function MeetingSidePane(props: MeetingSidePaneProps): JSX.Element {
                   <If when={Boolean(meeting().participants?.length)}>
                     <View class="flex-row items-center gap-1">
                       <ToneIcon name="users" size={12} class="tint-ink-tertiary shrink-0" />
-                      <Text class="text-xs text-ink-secondary">
+                      <Text class="text-sm text-ink-secondary">
                         {(meeting().participants ?? []).join(", ")}
                       </Text>
                     </View>
@@ -269,7 +269,7 @@ export function MeetingSidePane(props: MeetingSidePaneProps): JSX.Element {
                   >
                     <View class="flex-row items-center gap-2">
                       <ToneIcon name="file-text" size={13} class="tint-ink-secondary shrink-0" />
-                      <Text class="text-sm font-medium text-foreground tabular-nums">
+                      <Text class="text-base font-medium text-foreground tabular-nums">
                         {segments().length > 0
                           ? isEn() ? `Transcript (${segments().length} segments)` : `语音转写 (${segments().length} 段)`
                           : isEn() ? "Transcript" : "语音转写"}
@@ -287,7 +287,7 @@ export function MeetingSidePane(props: MeetingSidePaneProps): JSX.Element {
                       <If
                         when={segments().length > 0}
                         else={
-                          <Text class="text-sm text-ink-secondary leading-relaxed">
+                          <Text class="text-base text-ink-secondary leading-relaxed">
                             {detail().transcript_md}
                           </Text>
                         }
@@ -301,7 +301,7 @@ export function MeetingSidePane(props: MeetingSidePaneProps): JSX.Element {
                                   {formatSegmentTime(seg().start_ms)}
                                 </Text>
                               </View>
-                              <Text class="text-sm text-ink-secondary leading-relaxed">{seg().text}</Text>
+                              <Text class="text-base text-ink-secondary leading-relaxed">{seg().text}</Text>
                             </View>
                           )}
                         </Each>

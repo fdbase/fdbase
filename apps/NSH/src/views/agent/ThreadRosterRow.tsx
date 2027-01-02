@@ -187,7 +187,7 @@ export function ThreadRosterRow(props: ThreadRosterRowProps): JSX.Element {
           props.onTogglePin();
         }}
       >
-        <Text class="text-sm text-foreground">
+        <Text class="text-base text-foreground">
           {props.pinned ? t("agent.threads.unpin") : t("agent.threads.pin")}
         </Text>
       </MenuItem>
@@ -197,7 +197,7 @@ export function ThreadRosterRow(props: ThreadRosterRowProps): JSX.Element {
           props.onStartRename();
         }}
       >
-        <Text class="text-sm text-foreground">{t("common.rename")}</Text>
+        <Text class="text-base text-foreground">{t("common.rename")}</Text>
       </MenuItem>
       <MenuSeparator />
       <MenuItem
@@ -207,7 +207,7 @@ export function ThreadRosterRow(props: ThreadRosterRowProps): JSX.Element {
           props.onDelete();
         }}
       >
-        <Text class={`text-sm ${props.running ? "text-ink-tertiary" : "text-destructive"}`}>
+        <Text class={`text-base ${props.running ? "text-ink-tertiary" : "text-destructive"}`}>
           {t("common.delete")}
         </Text>
       </MenuItem>

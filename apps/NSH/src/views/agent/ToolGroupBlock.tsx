@@ -172,7 +172,7 @@ function SingleToolCard(props: {
             <Text class="text-xs font-medium text-ink-tertiary shrink-0">
               {toolCategoryLabel(category())}
             </Text>
-            <Text class="text-xs font-medium text-foreground truncate flex-1">
+            <Text class="text-sm font-medium text-foreground truncate flex-1">
               {headline()}
             </Text>
             <If when={props.step.name && props.step.name !== headline()}>
@@ -342,7 +342,7 @@ function ReadSearchGroupCard(props: {
                         status={step().status}
                         isLive={step().isLive ?? props.isLive}
                       />
-                      <Text class="text-xs text-foreground truncate flex-1">
+                      <Text class="text-sm text-foreground truncate flex-1">
                         {step().summary?.trim() || step().name}
                       </Text>
                     </View>
@@ -376,10 +376,10 @@ function ReadSearchGroupCard(props: {
           expanded.set(next);
           props.expandStore.set(groupKey(), next);
         }}
-        class="self-start max-w-full h-7 px-2.5 rounded-full bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
+        class="self-start max-w-full min-h-7 px-2.5 py-1 rounded-full bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
       >
         <ToolStatusGlyph status={props.block.status} isLive={props.isLive} />
-        <Text class="text-xs font-medium text-ink-secondary tabular-nums truncate">
+        <Text class="text-sm font-medium text-ink-secondary tabular-nums truncate">
           {summaryText()}
         </Text>
         <If when={Boolean(durationLabel())}>
@@ -559,7 +559,7 @@ export function ToolGroupBlock(props: ToolGroupBlockProps): JSX.Element {
               accessibilityState={{ expanded: isTurnExpanded() }}
               style={resolveMotionStyle(AGENT_MOTION.hover)}
               onPress={toggleTurnRollup}
-              class="self-start max-w-full h-7 px-2.5 rounded-full bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
+              class="self-start max-w-full min-h-7 px-2.5 py-1 rounded-full bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
             >
               <ToneIcon
                 name={rollup().hasError ? "alert-circle" : "check"}
@@ -570,7 +570,7 @@ export function ToolGroupBlock(props: ToolGroupBlockProps): JSX.Element {
                 testID={
                   props.testIDPrefix ? `${props.testIDPrefix}-turn-work-label` : undefined
                 }
-                class="text-xs font-medium text-ink-secondary tabular-nums truncate"
+                class="text-sm font-medium text-ink-secondary tabular-nums truncate"
               >
                 {turnRollupLabel()}
               </Text>

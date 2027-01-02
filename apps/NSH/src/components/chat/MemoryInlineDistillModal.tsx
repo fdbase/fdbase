@@ -118,7 +118,7 @@ export function MemoryInlineDistillModal(props: MemoryInlineDistillModalProps): 
     >
       <View class="flex-row items-end gap-3">
         <View class="gap-1 flex-1">
-          <Text class="text-xs font-medium text-ink-secondary">{t("memory.typeLabel")}</Text>
+          <Text class="text-base font-medium text-ink-secondary">{t("memory.typeLabel")}</Text>
           <StyledSelect
             items={categoryOptions()}
             value={category()}
@@ -130,7 +130,7 @@ export function MemoryInlineDistillModal(props: MemoryInlineDistillModalProps): 
           />
         </View>
         <View class="gap-1">
-          <Text class="text-xs font-medium text-ink-secondary">{t("memory.tierLabel")}</Text>
+          <Text class="text-base font-medium text-ink-secondary">{t("memory.tierLabel")}</Text>
           <ToneSegmented
             items={tierOptions()}
             value={tier}

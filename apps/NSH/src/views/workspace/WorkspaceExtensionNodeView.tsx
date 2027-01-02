@@ -49,7 +49,7 @@ export function WorkspaceExtensionNodeView(props: WorkspaceExtensionNodeViewProp
             <If when={breadcrumbs().length > 0} else={
               <View class="flex-row items-center gap-1.5 min-w-0">
                 <WorkspaceNodeIcon node={props.node} selected={true} size={14} />
-                <Text class="text-sm font-medium text-foreground truncate">{props.node.title_cache || t("pages.untitled")}</Text>
+                <Text class="text-base font-medium text-foreground truncate">{props.node.title_cache || t("pages.untitled")}</Text>
               </View>
             }>
               <Each of={breadcrumbs()} key={(crumb) => crumb.id}>
@@ -61,11 +61,11 @@ export function WorkspaceExtensionNodeView(props: WorkspaceExtensionNodeViewProp
                       <If when={!isLast() && Boolean(props.onSelectBreadcrumb)} else={
                         <View class="flex-row items-center gap-1.5 min-w-0">
                           <WorkspaceNodeIcon node={props.node} selected={true} size={13} />
-                          <Text class="text-sm font-medium text-foreground truncate" testID={isLast() ? "extension-node-breadcrumb-title" : undefined}>{crumb().title}</Text>
+                          <Text class="text-base font-medium text-foreground truncate" testID={isLast() ? "extension-node-breadcrumb-title" : undefined}>{crumb().title}</Text>
                         </View>
                       }>
                         <Button style={MOTION.hover} class="px-1.5 py-0.5 rounded-[5px] hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring min-w-0" onPress={() => props.onSelectBreadcrumb?.(crumb().id)}>
-                          <Text class="text-xs text-ink-secondary truncate">{crumb().title}</Text>
+                          <Text class="text-base text-ink-secondary truncate">{crumb().title}</Text>
                         </Button>
                       </If>
                     </View>
@@ -100,7 +100,7 @@ export function WorkspaceExtensionNodeView(props: WorkspaceExtensionNodeViewProp
             </View>
           </View>
 
-          <Text class="text-sm text-ink-secondary leading-relaxed">
+          <Text class="text-base text-ink-secondary leading-relaxed">
             {isEn()
               ? "This workspace node is provided by an extension plugin that does not register a dedicated desktop canvas yet."
               : "此工作区节点由扩展插件提供，当前尚未注册专属桌面画布视图。"}
@@ -108,23 +108,23 @@ export function WorkspaceExtensionNodeView(props: WorkspaceExtensionNodeViewProp
 
           <View class="rounded-[10px] bg-background border border-border px-4 py-3 gap-2.5">
             <View class="flex-row items-center justify-between gap-3">
-              <Text class="text-xs text-ink-tertiary shrink-0">{isEn() ? "Provider Plugin" : "提供插件"}</Text>
-              <Text class="text-xs font-mono text-foreground truncate" testID="extension-node-provider">{props.node.provider_plugin}</Text>
+              <Text class="text-sm text-ink-tertiary shrink-0">{isEn() ? "Provider Plugin" : "提供插件"}</Text>
+              <Text class="text-sm font-mono text-foreground truncate" testID="extension-node-provider">{props.node.provider_plugin}</Text>
             </View>
             <View class="h-[1px] bg-border" />
             <View class="flex-row items-center justify-between gap-3">
-              <Text class="text-xs text-ink-tertiary shrink-0">{isEn() ? "Node Kind" : "节点类型"}</Text>
-              <Text class="text-xs font-mono text-foreground truncate" testID="extension-node-kind">{props.node.node_kind}</Text>
+              <Text class="text-sm text-ink-tertiary shrink-0">{isEn() ? "Node Kind" : "节点类型"}</Text>
+              <Text class="text-sm font-mono text-foreground truncate" testID="extension-node-kind">{props.node.node_kind}</Text>
             </View>
             <View class="h-[1px] bg-border" />
             <View class="flex-row items-center justify-between gap-3">
-              <Text class="text-xs text-ink-tertiary shrink-0">{isEn() ? "Target URI" : "资源地址"}</Text>
-              <Text class="text-xs font-mono text-foreground truncate" testID="extension-node-target-uri">{props.node.target_uri}</Text>
+              <Text class="text-sm text-ink-tertiary shrink-0">{isEn() ? "Target URI" : "资源地址"}</Text>
+              <Text class="text-sm font-mono text-foreground truncate" testID="extension-node-target-uri">{props.node.target_uri}</Text>
             </View>
             <If when={Boolean(editedTime())}>
               <View class="h-[1px] bg-border" />
               <View class="flex-row items-center justify-between gap-3">
-                <Text class="text-xs text-ink-tertiary shrink-0">{isEn() ? "Last Updated" : "最近更新"}</Text>
+                <Text class="text-sm text-ink-tertiary shrink-0">{isEn() ? "Last Updated" : "最近更新"}</Text>
                 <Text class="text-xs text-ink-secondary tabular-nums">{editedTime()}</Text>
               </View>
             </If>

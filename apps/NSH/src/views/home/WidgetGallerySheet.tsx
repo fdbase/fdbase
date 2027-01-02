@@ -365,7 +365,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
               spellCheck={false}
               accessibilityLabel={isZhLocale() ? "搜索组件" : "Search widgets"}
               testID="gallery-search-input"
-              class="w-full text-sm text-foreground placeholder:text-ink-tertiary"
+              class="w-full text-base text-foreground placeholder:text-ink-tertiary"
               onFocus={() => searchFocused.set(true)}
               onBlur={() => searchFocused.set(false)}
               onCompositionChange={({ composing }) => searchComposing.set(composing)}
@@ -464,7 +464,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                       </View>
 
                       <View class="flex-row items-center gap-1.5 flex-wrap">
-                        <Text class="text-xs text-ink-tertiary mr-1">
+                        <Text class="text-sm text-ink-tertiary mr-1">
                           {t("widget.sizeLabel")}
                         </Text>
                         <Each of={sizes} key={(sz) => sz}>
@@ -473,7 +473,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                             return (
                               <Button
                                 style={MOTION.press}
-                                class={`px-2 py-0.5 rounded-[7px] ${
+                                class={`px-2 py-1 rounded-[7px] ${
                                   active
                                     ? "bg-foreground"
                                     : "bg-tint-group hover:bg-tint-field"
@@ -481,7 +481,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                 onPress={() => setSelectedSize(src().source_id, sz())}
                               >
                                 <Text
-                                  class={`text-xs font-medium ${
+                                  class={`text-sm font-medium ${
                                     active ? "text-background" : "text-foreground"
                                   }`}
                                 >
@@ -518,7 +518,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
             <View style={G2} class="rounded-[16px] bg-surface border border-border/60 p-4 gap-3.5">
               {/* Table Selector */}
               <View class="gap-1.5">
-                <Text class="text-sm font-medium text-ink-secondary">
+                <Text class="text-base font-medium text-ink-secondary">
                   {t("widget.tableSelectLabel")}
                 </Text>
                 <View class="flex-row flex-wrap gap-1.5">
@@ -544,7 +544,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                           }}
                         >
                           <Text
-                            class={`text-sm font-medium ${
+                            class={`text-base font-medium ${
                               isSelected ? "text-background" : "text-foreground"
                             }`}
                           >
@@ -568,7 +568,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
 
               {/* Chart Style */}
               <View class="gap-1.5">
-                <Text class="text-sm font-medium text-ink-secondary">
+                <Text class="text-base font-medium text-ink-secondary">
                   {t("widget.tableChartType")}
                 </Text>
                 <ToneSegmented
@@ -585,7 +585,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
 
               {/* Aggregation Operator (always allows count; numeric ops require numeric columns) */}
               <View class="gap-1.5">
-                <Text class="text-sm font-medium text-ink-secondary">
+                <Text class="text-base font-medium text-ink-secondary">
                   {t("widget.tableAggOp")}
                 </Text>
                 <ToneSegmented
@@ -635,7 +635,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                             onPress={() => tableMetricField.set(field().key)}
                           >
                             <Text
-                              class={`text-sm ${
+                              class={`text-base ${
                                 active ? "text-background" : "text-foreground"
                               }`}
                             >
@@ -652,7 +652,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
               {/* Group-by Field (strictly select / multi_select / date / text / boolean) */}
               <If when={groupableFields().length > 0}>
                 <View class="gap-1.5" testID="gallery-table-group-fields">
-                  <Text class="text-sm font-medium text-ink-secondary">
+                  <Text class="text-base font-medium text-ink-secondary">
                     {t("widget.tableGroupBy")}
                   </Text>
                   <View class="flex-row flex-wrap gap-1.5">
@@ -667,7 +667,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                       onPress={() => tableGroupBy.set("")}
                     >
                       <Text
-                        class={`text-sm ${
+                        class={`text-base ${
                           effectiveGroupBy() === "" ? "text-background" : "text-foreground"
                         }`}
                       >
@@ -689,7 +689,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                             onPress={() => tableGroupBy.set(field().key)}
                           >
                             <Text
-                              class={`text-sm ${
+                              class={`text-base ${
                                 active ? "text-background" : "text-foreground"
                               }`}
                             >
@@ -705,7 +705,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
 
               {/* Size Picker */}
               <View class="gap-1.5">
-                <Text class="text-sm font-medium text-ink-secondary">
+                <Text class="text-base font-medium text-ink-secondary">
                   {t("widget.sizeLabel")}
                 </Text>
                 <ToneSegmented
@@ -771,7 +771,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
             <View class="gap-4" testID="gallery-plugin-list">
               <If when={corePluginSources().length > 0}>
                 <View class="gap-2.5">
-                  <Text class="text-xs font-medium text-ink-tertiary px-0.5">
+                  <Text class="text-sm font-medium text-ink-tertiary px-0.5">
                     {t("widget.plugin.coreGroup")}
                   </Text>
                   <Each of={corePluginSources()} key={(item) => item.source_id}>
@@ -864,7 +864,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                           </View>
 
                           <View class="flex-row items-center gap-1.5 flex-wrap">
-                            <Text class="text-xs text-ink-tertiary mr-1">
+                            <Text class="text-sm text-ink-tertiary mr-1">
                               {t("widget.sizeLabel")}
                             </Text>
                             <Each of={sizes} key={(sz) => sz}>
@@ -874,7 +874,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                   <Button
                                     disabled={isDisabled}
                                     style={MOTION.press}
-                                    class={`px-2 py-0.5 rounded-[7px] ${
+                                    class={`px-2 py-1 rounded-[7px] ${
                                       active
                                         ? "bg-foreground"
                                         : "bg-tint-group hover:bg-tint-field"
@@ -884,7 +884,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                     }}
                                   >
                                     <Text
-                                      class={`text-xs font-medium ${
+                                      class={`text-sm font-medium ${
                                         active
                                           ? "text-background"
                                           : isDisabled
@@ -908,7 +908,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
 
               <If when={externalPluginSources().length > 0}>
                 <View class="gap-2.5">
-                  <Text class="text-xs font-medium text-ink-tertiary px-0.5">
+                  <Text class="text-sm font-medium text-ink-tertiary px-0.5">
                     {t("widget.plugin.externalGroup")}
                   </Text>
                   <Each of={externalPluginSources()} key={(item) => item.source_id}>
@@ -1001,7 +1001,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                           </View>
 
                           <View class="flex-row items-center gap-1.5 flex-wrap">
-                            <Text class="text-xs text-ink-tertiary mr-1">
+                            <Text class="text-sm text-ink-tertiary mr-1">
                               {t("widget.sizeLabel")}
                             </Text>
                             <Each of={sizes} key={(sz) => sz}>
@@ -1011,7 +1011,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                   <Button
                                     disabled={isDisabled}
                                     style={MOTION.press}
-                                    class={`px-2 py-0.5 rounded-[7px] ${
+                                    class={`px-2 py-1 rounded-[7px] ${
                                       active
                                         ? "bg-foreground"
                                         : "bg-tint-group hover:bg-tint-field"
@@ -1021,7 +1021,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                     }}
                                   >
                                     <Text
-                                      class={`text-xs font-medium ${
+                                      class={`text-sm font-medium ${
                                         active
                                           ? "text-background"
                                           : isDisabled

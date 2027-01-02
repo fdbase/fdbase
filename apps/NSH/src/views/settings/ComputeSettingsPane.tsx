@@ -382,10 +382,10 @@ export function ComputeSettingsPane(): JSX.Element {
         >
           <ToneIcon name="lock" size={15} class="tint-attention shrink-0" />
           <View class="flex-1 gap-0.5">
-            <Text class="text-sm font-medium text-attention">
+            <Text class="text-base font-medium text-attention">
               {t("settings.scope.edgePolicyLocked")}
             </Text>
-            <Text class="text-xs text-ink-secondary">
+            <Text class="text-sm text-ink-secondary">
               {`${activeServer()?.name ?? ""}: allowComputeNode=${String(!locks().computeLocked)}, allowLocalCli=${String(!locks().localCliLocked)}, allowLocalLlm=${String(!locks().localLlmLocked)}`}
             </Text>
           </View>
@@ -395,7 +395,7 @@ export function ComputeSettingsPane(): JSX.Element {
       <View style={G2} class="rounded-xl bg-surface overflow-hidden">
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-3">
           <View class="flex-row items-center gap-2 flex-wrap">
-            <Text class="text-sm font-medium text-foreground">
+            <Text class="text-base font-medium text-foreground">
               {t("settings.compute.enableLocal")}
             </Text>
             <ToneBadge
@@ -409,7 +409,7 @@ export function ComputeSettingsPane(): JSX.Element {
               tone={status().connected ? "success" : "neutral"}
             />
             <If when={status().bound || status().activeJobs > 0}>
-              <Text class="text-xs text-ink-tertiary tabular-nums">
+              <Text class="text-sm text-ink-tertiary tabular-nums">
                 {t("settings.compute.activeJobs", { count: status().activeJobs })}
               </Text>
             </If>
@@ -435,7 +435,7 @@ export function ComputeSettingsPane(): JSX.Element {
         </View>
 
         <View class="px-4 py-3 border-b border-border gap-2">
-          <Text class="text-xs text-ink-tertiary">{t("settings.compute.capabilities")}</Text>
+          <Text class="text-sm text-ink-tertiary">{t("settings.compute.capabilities")}</Text>
           <View class="flex-row flex-wrap gap-1.5">
             <Each of={ALL_CAPABILITIES} key={(c) => c.id}>
               {(cap) => (
@@ -502,7 +502,7 @@ export function ComputeSettingsPane(): JSX.Element {
         class="rounded-xl bg-surface overflow-hidden"
       >
         <View class="px-4 py-3 border-b border-border flex-row items-center justify-between gap-3">
-          <Text class="text-sm font-semibold text-foreground">{t("settings.network.title")}</Text>
+          <Text class="text-base font-semibold text-foreground">{t("settings.network.title")}</Text>
           <ToneSwitch
             checked={proxyEnabled()}
             accessibilityLabel={t("settings.network.enableProxy")}
@@ -554,7 +554,7 @@ export function ComputeSettingsPane(): JSX.Element {
             />
           </View>
           <View class="flex-row items-center justify-between gap-2 pt-1">
-            <Text class="text-xs text-ink-tertiary flex-1">
+            <Text class="text-sm text-ink-tertiary flex-1">
               {t("settings.network.reconnectNotice")}
             </Text>
             <ToneButton
@@ -572,7 +572,7 @@ export function ComputeSettingsPane(): JSX.Element {
       {/* SSH Remote Nodes */}
       <View class="gap-2">
         <View class="flex-row items-center justify-between px-1">
-          <Text class="text-xs text-ink-tertiary">{t("settings.compute.sshHosts")}</Text>
+          <Text class="text-sm font-medium text-ink-secondary">{t("settings.compute.sshHosts")}</Text>
           <View class="flex-row items-center gap-1.5">
             <ToneButton
               variant="ghost"
@@ -661,10 +661,10 @@ export function ComputeSettingsPane(): JSX.Element {
                   class={`min-h-[48px] px-4 py-2.5 flex-row items-center justify-between gap-2 ${idx() < sshNodes().length - 1 ? "border-b border-border" : ""}`}
                 >
                   <View class="flex-1 min-w-0 gap-0.5">
-                    <Text class="text-sm font-medium text-foreground">
+                    <Text class="text-base font-medium text-foreground">
                       {node().label || node().name}
                     </Text>
-                    <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
+                    <Text class="text-sm font-mono text-ink-tertiary tabular-nums">
                       {`${node().user ? `${node().user}@` : ""}${node().host}:${node().port}`}
                       {node().remoteOs
                         ? ` · ${node().remoteOs}${node().remoteArch ? `/${node().remoteArch}` : ""}`

@@ -135,10 +135,10 @@ export function MemoryHotDocView(props: MemoryHotDocViewProps): JSX.Element {
           <View class="gap-0.5 flex-1 min-w-0">
             <View class="flex-row items-center gap-2 flex-wrap">
               <ToneIcon name="file-text" size={15} class="tint-cobalt" />
-              <Text class="text-base font-semibold text-foreground">{t("memory.hotDoc.title")}</Text>
+              <Text class="text-lg font-semibold text-foreground">{t("memory.hotDoc.title")}</Text>
               <ToneBadge label={budgetStatusLabel()} tone={budgetTone()} />
             </View>
-            <Text class="text-xs text-ink-secondary tabular-nums">
+            <Text class="text-sm text-ink-secondary tabular-nums">
               {t("memory.hotDoc.subtitle", {
                 count: String(hotEntries().length),
                 used: String(budget().hotUsed),
@@ -182,8 +182,8 @@ export function MemoryHotDocView(props: MemoryHotDocViewProps): JSX.Element {
                   {/* Section Heading */}
                   <View class="flex-row items-center justify-between gap-2 pt-1">
                     <View class="flex-row items-center gap-1.5">
-                      <Text class="text-xs font-mono text-ink-tertiary">##</Text>
-                      <Text class="text-base font-semibold text-foreground">{sec().label}</Text>
+                      <Text class="text-sm font-mono text-ink-tertiary">##</Text>
+                      <Text class="text-lg font-semibold text-foreground">{sec().label}</Text>
                       <Text class="text-xs text-ink-tertiary tabular-nums">
                         {`(${sec().items.length})`}
                       </Text>
@@ -225,7 +225,7 @@ export function MemoryHotDocView(props: MemoryHotDocViewProps): JSX.Element {
 
                               <View class="flex-1 min-w-0 gap-1">
                                 <If when={hasSummary()}>
-                                  <Text class="text-sm font-medium text-foreground leading-snug">
+                                  <Text class="text-base font-medium text-foreground leading-snug">
                                     {item().summary_line?.trim() ?? ""}
                                   </Text>
                                 </If>

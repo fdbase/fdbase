@@ -37,7 +37,7 @@
   border-radius: var(--radius-xs);
   background: transparent;
   color: var(--secondary);
-  font-size: var(--conversation);
+  font-size: var(--text-callout);
   font-weight: 500;
   cursor: pointer;
   transition: background-color var(--hover), color var(--hover);
@@ -55,7 +55,7 @@
 
 .ws-block-hint {
   color: var(--tertiary);
-  font-size: var(--conversation);
+  font-size: var(--text-callout);
 }
 
 .ws-slash-wrap {
@@ -87,7 +87,7 @@
 .ws-slash-header {
   padding: var(--space-4) var(--space-8);
   color: var(--tertiary);
-  font-size: var(--conversation);
+  font-size: var(--text-callout);
   font-weight: 500;
 }
 
@@ -127,13 +127,13 @@
 }
 
 .ws-slash-item-title {
-  font-size: var(--conversation);
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--text);
 }
 
 .ws-slash-item-desc {
-  font-size: var(--conversation);
+  font-size: var(--text-callout);
   color: var(--tertiary);
   white-space: nowrap;
   overflow: hidden;
@@ -181,7 +181,7 @@
 }
 
 .ws-callout-title {
-  font-size: var(--conversation);
+  font-size: var(--text-body);
   font-weight: 600;
   color: var(--text);
 }
@@ -266,13 +266,13 @@
 }
 
 .ws-embed-title {
-  font-size: var(--conversation);
+  font-size: var(--text-body);
   font-weight: 600;
   color: var(--text);
 }
 
 .ws-embed-uri {
-  font-size: var(--conversation);
+  font-size: var(--text-caption);
   color: var(--tertiary);
   white-space: nowrap;
   overflow: hidden;
@@ -307,13 +307,13 @@
 }
 
 .ws-create-menu-label {
-  font-size: var(--conversation);
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--text);
 }
 
 .ws-create-menu-desc {
-  font-size: var(--conversation);
+  font-size: var(--text-callout);
   color: var(--tertiary);
 }
 
@@ -350,7 +350,7 @@
   border-radius: var(--radius-xs);
   background: transparent;
   color: var(--secondary);
-  font-size: var(--conversation);
+  font-size: var(--text-body);
   font-weight: 500;
   cursor: pointer;
   transition: background-color var(--hover), color var(--hover);
@@ -387,7 +387,7 @@
   border-radius: var(--radius-xs);
   background: var(--background);
   color: var(--text);
-  font-size: var(--conversation);
+  font-size: var(--text-body);
 }
 
 .ws-filter-row-input:focus-visible {
@@ -420,7 +420,7 @@
   border-radius: var(--radius-xs);
   background: transparent;
   color: var(--secondary);
-  font-size: var(--conversation);
+  font-size: var(--text-body);
   font-weight: 500;
   cursor: pointer;
   transition: background-color var(--hover), color var(--hover);
@@ -463,7 +463,7 @@
   background: var(--background);
   color: var(--text);
   font-family: inherit;
-  font-size: var(--conversation);
+  font-size: var(--text-body);
   line-height: 1.65;
   resize: vertical;
 }

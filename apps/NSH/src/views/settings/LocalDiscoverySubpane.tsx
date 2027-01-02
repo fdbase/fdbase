@@ -102,7 +102,7 @@ export function LocalDiscoverySubpane(props: LocalDiscoverySubpaneProps): JSX.El
       <SettingsGroupCard highlighted={settingsHighlightAnchor() === "local-discovery"}>
         <If when={localServers().length === 0}>
           <View class="px-4 py-4">
-            <Text class="text-xs text-ink-secondary">{t("settings.ai.discovery.empty")}</Text>
+            <Text class="text-sm text-ink-secondary">{t("settings.ai.discovery.empty")}</Text>
           </View>
         </If>
 
@@ -136,7 +136,7 @@ export function LocalDiscoverySubpane(props: LocalDiscoverySubpaneProps): JSX.El
                         kind={srv().protocol}
                         size={28}
                       />
-                      <Text class="text-sm font-medium text-foreground">{srv().engine}</Text>
+                      <Text class="text-base font-medium text-foreground">{srv().engine}</Text>
                       <ToneBadge
                         label={
                           online()
@@ -162,7 +162,7 @@ export function LocalDiscoverySubpane(props: LocalDiscoverySubpaneProps): JSX.El
                       when={previewModels().length > 0}
                       else={
                         <If when={online()}>
-                          <Text class="text-xs text-ink-tertiary">
+                          <Text class="text-sm text-ink-tertiary">
                             {t("settings.ai.discovery.noModels")}
                           </Text>
                         </If>
@@ -171,7 +171,7 @@ export function LocalDiscoverySubpane(props: LocalDiscoverySubpaneProps): JSX.El
                       <View class="flex-row items-center flex-wrap gap-1.5">
                         <Each of={previewModels()} key={(m) => m}>
                           {(label) => (
-                            <Text class="text-xs font-mono text-ink-secondary tabular-nums">
+                            <Text class="text-sm font-mono text-ink-secondary tabular-nums">
                               {label()}
                             </Text>
                           )}

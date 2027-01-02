@@ -619,7 +619,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
     <View testID="bots-triggers-drawer" class="gap-4">
       <If when={props.bots.length > 1}>
         <View class="gap-1.5">
-          <Text class="text-xs font-medium text-ink-secondary">切换同事</Text>
+          <Text class="text-base font-medium text-ink-secondary">切换同事</Text>
           <View class="flex-row flex-wrap gap-1.5">
             <Each of={props.bots} key={(b) => b.id}>
               {(bot) => (
@@ -653,7 +653,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                 preflight().blocked ? "bg-destructive" : "bg-warning"
               }`}
             />
-            <Text class="text-xs font-semibold text-foreground">
+            <Text class="text-base font-semibold text-foreground">
               {preflight().blocked ? "上线预检未通过：缺少可用模型供应商" : "值班上线提醒"}
             </Text>
           </View>
@@ -661,7 +661,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
           <View class="gap-1">
             <Each of={preflight().issues} key={(item) => item.code}>
               {(issue) => (
-                <Text class="text-xs text-ink-secondary leading-relaxed">
+                <Text class="text-sm text-ink-secondary leading-relaxed">
                   {issue().message}
                 </Text>
               )}
@@ -702,7 +702,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
       </If>
 
       <If when={Boolean(preflightBlockNotice())}>
-        <Text testID="bots-triggers-preflight-blocked-msg" class="text-xs text-destructive">
+        <Text testID="bots-triggers-preflight-blocked-msg" class="text-sm text-destructive">
           {preflightBlockNotice() ?? ""}
         </Text>
       </If>
@@ -713,7 +713,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
       >
         <View class="gap-3">
           <View class="flex-row items-center justify-between">
-            <Text class="text-xs font-medium text-ink-secondary">值班触发器</Text>
+            <Text class="text-base font-medium text-ink-secondary">值班触发器</Text>
             <ToneButton
               size="sm"
               variant="secondary"
@@ -730,7 +730,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
               class="rounded-lg border border-border bg-tint-group p-3 gap-3"
             >
               <View class="flex-row items-center justify-between">
-                <Text class="text-xs font-medium text-foreground">
+                <Text class="text-base font-semibold text-foreground">
                   {editingTriggerId() ? "编辑值班触发器" : "新建值班触发器"}
                 </Text>
                 <If when={Boolean(editingTriggerId())}>
@@ -740,7 +740,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
 
               <If when={!editingTriggerId()}>
                 <View class="gap-1.5">
-                  <Text class="text-xs font-medium text-ink-secondary">一键预设</Text>
+                  <Text class="text-base font-medium text-ink-secondary">一键预设</Text>
                   <View class="flex-row flex-wrap gap-1.5">
                     <Each of={BOT_TRIGGER_PRESETS} key={(p) => p.id}>
                       {(preset) => (
@@ -768,7 +768,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
               />
 
               <View class="gap-1.5">
-                <Text class="text-xs font-medium text-ink-secondary">触发方式</Text>
+                <Text class="text-base font-medium text-ink-secondary">触发方式</Text>
                 <View class="flex-row items-center gap-1.5">
                   <Each of={BOT_TRIGGER_KIND_OPTIONS} key={(k) => k}>
                     {(kindOpt) => (
@@ -823,7 +823,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
 
                       <If when={cronCadence() === "every_n_min"}>
                         <View class="flex-row items-center flex-wrap gap-1.5">
-                          <Text class="text-xs text-ink-secondary">间隔：</Text>
+                          <Text class="text-base text-ink-secondary">间隔：</Text>
                           <Each of={INTERVAL_MIN_OPTIONS} key={(n) => String(n)}>
                             {(n) => (
                               <ToneButton
@@ -872,7 +872,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                         }
                       >
                         <View class="flex-row items-center flex-wrap gap-1">
-                          <Text class="text-xs text-ink-secondary">小时：</Text>
+                          <Text class="text-base text-ink-secondary">小时：</Text>
                           <Each of={HOUR_OPTIONS} key={(h) => String(h)}>
                             {(h) => (
                               <ToneButton
@@ -898,7 +898,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
 
                       <If when={cronCadence() !== "every_n_min"}>
                         <View class="flex-row items-center flex-wrap gap-1">
-                          <Text class="text-xs text-ink-secondary">分钟：</Text>
+                          <Text class="text-base text-ink-secondary">分钟：</Text>
                           <Each of={MINUTE_OPTIONS} key={(m) => String(m)}>
                             {(m) => (
                               <ToneButton
@@ -937,7 +937,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                   </If>
 
                   <View class="gap-1.5">
-                    <Text class="text-xs font-medium text-ink-secondary">执行时区（IANA）</Text>
+                    <Text class="text-base font-medium text-ink-secondary">执行时区（IANA）</Text>
                     <View class="flex-row flex-wrap gap-1.5">
                       <Each of={[...TIMEZONE_OPTIONS]} key={(tz) => tz}>
                         {(tz) => (
@@ -961,7 +961,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                       class="rounded-md bg-background px-2.5 py-2 gap-1"
                     >
                       <View class="flex-row items-center justify-between gap-2">
-                        <Text class="text-xs font-medium text-foreground">
+                        <Text class="text-sm font-medium text-foreground">
                           {cronHumanized()}
                         </Text>
                         <Text class="text-xs font-mono text-ink-tertiary">
@@ -992,7 +992,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
               <If when={kindInput() === "event"}>
                 <View class="gap-2">
                   <View class="gap-1.5">
-                    <Text class="text-xs font-medium text-ink-secondary">订阅事件</Text>
+                    <Text class="text-base font-medium text-ink-secondary">订阅事件</Text>
                     <View class="flex-row flex-wrap gap-1.5">
                       <Each of={BOT_TRIGGER_EVENT_OPTIONS} key={(ev) => ev}>
                         {(ev) => (
@@ -1014,7 +1014,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                       testID="bots-trigger-event-template"
                       class="rounded-md bg-background px-2.5 py-2 gap-1.5"
                     >
-                      <Text class="text-xs text-ink-secondary">
+                      <Text class="text-sm text-ink-secondary">
                         {activeEventTemplate()?.description ?? ""}
                       </Text>
                       <View class="flex-row items-center flex-wrap gap-1.5">
@@ -1047,7 +1047,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
 
               {/* Target Delivery Room (thread_id) */}
               <View class="gap-1.5">
-                <Text class="text-xs font-medium text-ink-secondary">汇报投递房间</Text>
+                <Text class="text-base font-medium text-ink-secondary">汇报投递房间</Text>
                 <View class="flex-row flex-wrap gap-1.5">
                   <ToneButton
                     size="sm"
@@ -1084,7 +1084,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
               {/* Heavy SopGraphBuilder demoted out of chat/bots into Workflows sub-view (ADR-0008 §3.2) */}
               <View class="gap-2 border-t border-border pt-2">
                 <View class="flex-row items-center justify-between gap-2">
-                  <Text class="text-xs font-medium text-ink-secondary">
+                  <Text class="text-sm font-medium text-ink-secondary">
                     多步 SOP 流程编排已统一收敛至「自动化工作流」
                   </Text>
                   <ToneButton
@@ -1100,7 +1100,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                     testID="bots-trigger-sop-submit-error"
                     class="rounded-md bg-destructive/12 px-2.5 py-1.5"
                   >
-                    <Text class="text-xs font-medium text-destructive">
+                    <Text class="text-sm font-medium text-destructive">
                       {sopSubmitError() ?? ""}
                     </Text>
                   </View>
@@ -1108,7 +1108,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
               </View>
 
               <View class="flex-row items-center justify-between pt-0.5">
-                <Text class="text-xs font-medium text-ink-secondary">执行前需人工审批</Text>
+                <Text class="text-base font-medium text-ink-secondary">执行前需人工审批</Text>
                 <ToneSwitch
                   size="sm"
                   checked={requireHitlInput()}
@@ -1119,7 +1119,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
               </View>
 
               <View class="flex-row items-center justify-between pt-0.5">
-                <Text class="text-xs font-medium text-ink-secondary">无异常静默完成</Text>
+                <Text class="text-base font-medium text-ink-secondary">无异常静默完成</Text>
                 <ToneSwitch
                   size="sm"
                   checked={quietPassInput()}
@@ -1192,7 +1192,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                             accessibilityLabel={triggerStatusLabel(dotStatus())}
                             class={`h-2 w-2 rounded-full shrink-0 ${triggerStatusDotClass(dotStatus())}`}
                           />
-                          <Text class="text-sm font-medium text-foreground truncate flex-1">
+                          <Text class="text-base font-medium text-foreground truncate flex-1">
                             {trig().name}
                           </Text>
                         </View>
@@ -1207,11 +1207,11 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
 
                       {/* Kind & schedule expression / event label */}
                       <View class="flex-row items-center gap-2 flex-wrap">
-                        <Text class="text-xs font-medium text-ink-secondary shrink-0">
+                        <Text class="text-sm font-medium text-ink-secondary shrink-0">
                           {triggerKindLabel(trig().kind)}
                         </Text>
                         <If when={scheduleHumanized(trig()).length > 0}>
-                          <Text class="text-xs text-ink-secondary shrink-0">
+                          <Text class="text-sm text-ink-secondary shrink-0">
                             {scheduleHumanized(trig())}
                           </Text>
                         </If>
@@ -1221,7 +1221,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                       </View>
 
                       <If when={isSetupWait()}>
-                        <Text class="text-xs text-destructive">
+                        <Text class="text-sm text-destructive">
                           {trig().setup_wait_reason ||
                             "触发器已因鉴权失效暂停，修复凭据后可点击人工重试恢复。"}
                         </Text>
@@ -1229,7 +1229,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
 
                       {/* Target delivery room indicator */}
                       <If when={Boolean(trig().thread_id) || (props.threads?.length ?? 0) > 0}>
-                        <Text class="text-xs text-ink-tertiary truncate">
+                        <Text class="text-sm text-ink-tertiary truncate">
                           {`投递房间：${threadTitleById(trig().thread_id)}`}
                         </Text>
                       </If>
@@ -1243,7 +1243,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                           <Text class="text-xs font-medium text-ink-secondary shrink-0 tabular-nums">
                             {sopSummary()?.badgeLabel ?? ""}
                           </Text>
-                          <Text class="text-xs text-ink-tertiary truncate flex-1">
+                          <Text class="text-sm text-ink-tertiary truncate flex-1">
                             {sopSummary()?.detailText ?? ""}
                           </Text>
                         </View>
@@ -1272,7 +1272,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                       </View>
 
                       <If when={feedback().length > 0}>
-                        <Text class="text-xs text-added">{feedback()}</Text>
+                        <Text class="text-sm text-added">{feedback()}</Text>
                       </If>
 
                       {/* Actions row */}
@@ -1313,9 +1313,9 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                             testID={`bots-trigger-runs-toggle-${trig().id}`}
                             style={resolveMotionStyle(MOTION.hover)}
                             onPress={() => handleToggleRuns(trig().id)}
-                            class="flex-row items-center gap-1 rounded-md px-2 py-1 hover:bg-tint-field"
+                            class="flex-row items-center gap-1 rounded-md px-2 py-1.5 hover:bg-tint-field"
                           >
-                            <Text class="text-xs text-ink-secondary">最近记录</Text>
+                            <Text class="text-base text-ink-secondary">最近记录</Text>
                             <ToneIcon
                               name={isExpanded() ? "chevron-down" : "chevron-right"}
                               size={12}
@@ -1416,12 +1416,12 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                           <If
                             when={!isLoadingRuns()}
                             else={
-                              <Text class="text-xs text-ink-tertiary">正在加载运行记录…</Text>
+                              <Text class="text-sm text-ink-tertiary">正在加载运行记录…</Text>
                             }
                           >
                             <If
                               when={displayRuns().length > 0}
-                              else={<Text class="text-xs text-ink-tertiary">暂无运行记录</Text>}
+                              else={<Text class="text-sm text-ink-tertiary">暂无运行记录</Text>}
                             >
                               <Each of={displayRuns()} key={(r) => r.key}>
                                 {(row) => {
@@ -1448,7 +1448,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                                                 accessibilityLabel={triggerStatusLabel(row().status)}
                                                 class={`h-1.5 w-1.5 rounded-full shrink-0 ${triggerStatusDotClass(row().status)}`}
                                               />
-                                              <Text class="text-xs text-foreground truncate flex-1">
+                                              <Text class="text-sm text-foreground truncate flex-1">
                                                 {row().text}
                                               </Text>
                                             </View>
@@ -1474,7 +1474,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                                             <Text class="text-xs font-medium text-ink-secondary shrink-0">
                                               {triggerSourceLabel(run()!.trigger_source)}
                                             </Text>
-                                            <Text class="text-xs text-foreground truncate flex-1">
+                                            <Text class="text-sm text-foreground truncate flex-1">
                                               {row().text}
                                             </Text>
                                           </View>
@@ -1496,7 +1496,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                                             class="pl-3 pt-1 gap-1.5"
                                           >
                                             <If when={Boolean(run()!.summary)}>
-                                              <Text class="text-xs text-ink-secondary">
+                                              <Text class="text-sm text-ink-secondary">
                                                 {run()!.summary}
                                               </Text>
                                             </If>

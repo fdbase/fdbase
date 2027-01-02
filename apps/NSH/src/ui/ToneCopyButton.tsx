@@ -99,7 +99,7 @@ export function ToneCopyButton(props: ToneCopyButtonProps): JSX.Element {
       style={resolveMotionStyle(MOTION.press)}
       onPress={() => void handlePress()}
       class={`flex-row items-center justify-center gap-1 rounded-sm bg-transparent hover:bg-tint-field active:bg-tint-strong active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring shrink-0 ${
-        isIconOnly() ? "h-7 w-7" : "h-7 px-2"
+        isIconOnly() ? "h-7 w-7" : "min-h-7 px-2"
       } ${props.class ?? ""}`}
     >
       <View style={iconMotion.style} class="w-3.5 h-3.5 items-center justify-center shrink-0">
@@ -112,10 +112,10 @@ export function ToneCopyButton(props: ToneCopyButtonProps): JSX.Element {
       <If when={!isIconOnly()}>
         <View class="relative items-center justify-center">
           {/* Invisible width reservation so Copy <-> Copied never causes horizontal layout shift */}
-          <Text class="text-xs font-medium opacity-0 select-none">{widthLockLabel()}</Text>
+          <Text class="text-base font-medium opacity-0 select-none">{widthLockLabel()}</Text>
           <View class="absolute inset-0 items-center justify-center">
             <Text
-              class={`text-xs font-medium truncate ${copied() ? "text-added" : "text-ink-secondary"}`}
+              class={`text-base font-medium truncate ${copied() ? "text-added" : "text-ink-secondary"}`}
             >
               {displayLabel()}
             </Text>

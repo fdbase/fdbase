@@ -103,7 +103,7 @@
 }
 
 .chat-starter-subtitle {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   line-height: var(--leading-body);
   color: var(--secondary);
 }
@@ -122,7 +122,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--accent-fill);
   color: var(--on-accent);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -144,7 +144,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--text);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -196,7 +196,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--group);
   color: var(--secondary);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   transition: background-color var(--hover), color var(--hover), transform var(--press);
 }
@@ -255,7 +255,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--secondary);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   transition: background-color var(--hover), color var(--hover);
 }
@@ -308,7 +308,7 @@
   border-radius: var(--radius-m);
   background-color: var(--danger-tint);
   color: var(--danger);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
 }
 
 .chat-retry-btn {
@@ -319,7 +319,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--text);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   flex-shrink: 0;
   transition: background-color var(--hover);
@@ -339,7 +339,7 @@
   border-radius: var(--radius-m);
   background-color: var(--group);
   color: var(--attention);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
 }
 
 .chat-approval-banner-left {
@@ -362,7 +362,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--text);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 500;
   flex-shrink: 0;
   transition: background-color var(--hover);
@@ -412,7 +412,7 @@
 }
 
 .chat-meta-author {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 500;
   color: var(--text);
 }
@@ -440,7 +440,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-4);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
   padding: var(--space-2) var(--space-6);
   border-radius: var(--radius-xs);
@@ -495,7 +495,7 @@
   padding: var(--space-6) var(--space-10);
   border-radius: var(--radius-s);
   background-color: var(--field);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
   min-width: 0;
 }
@@ -579,7 +579,7 @@
 .chat-inline-approval-settled-title {
   flex: 1;
   min-width: 0;
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
 }
 
@@ -587,7 +587,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--attention);
 }
 
@@ -678,7 +678,7 @@
 }
 
 .chat-inline-error {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--danger);
 }
 
@@ -701,7 +701,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--danger);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   transition: background-color var(--hover), transform var(--press);
 }
@@ -716,7 +716,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--accent-fill);
   color: var(--on-accent);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -755,7 +755,7 @@
   border: 1px solid var(--outline);
   box-shadow: var(--shadow-m);
   color: var(--text);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -832,7 +832,7 @@
   border-radius: var(--radius-xs);
   background-color: var(--code-background);
   font-family: var(--mono);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--text);
 }
 
@@ -864,7 +864,7 @@
   justify-content: space-between;
   padding: var(--space-6) var(--space-10);
   border-bottom: 1px solid var(--border);
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   color: var(--tertiary);
 }
 
@@ -882,7 +882,7 @@
   padding: var(--space-2) var(--space-6);
   border-radius: var(--radius-xs);
   color: var(--secondary);
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   white-space: nowrap;
   transition: background-color var(--hover), color var(--hover);
 }
@@ -897,7 +897,7 @@
   margin: 0;
   padding: var(--space-10) var(--space-12);
   font-family: var(--mono);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   line-height: 1.55;
   overflow-x: auto;
   color: var(--text);
@@ -915,7 +915,7 @@
   border-radius: var(--radius-s);
   background-color: var(--danger-tint);
   color: var(--danger);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
 }
 
 .composer-error-bar > span {
@@ -931,7 +931,7 @@
   padding: var(--space-6) var(--space-10);
   border-radius: var(--radius-s);
   background-color: var(--group);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
 }
 
@@ -1011,7 +1011,7 @@
   padding: var(--space-8) var(--space-10);
   border-radius: var(--radius-s);
   color: var(--text);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   text-align: left;
   transition: background-color var(--hover);
 }
@@ -1026,7 +1026,7 @@
   max-width: 196px;
   flex-shrink: 0;
   border-radius: var(--radius-pill);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
 }
 
 .composer-cwd-pill {
@@ -1037,7 +1037,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--secondary);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 500;
   white-space: nowrap;
   display: inline-flex;
@@ -1075,7 +1075,7 @@
 
 .composer-cwd-header {
   padding: var(--space-4) var(--space-10);
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   font-weight: 500;
   color: var(--tertiary);
 }
@@ -1118,21 +1118,21 @@
 }
 
 .composer-cwd-option-name {
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--text);
 }
 
 .composer-cwd-option-path {
   font-family: var(--mono);
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   color: var(--tertiary);
 }
 
 .composer-cwd-empty {
   padding: var(--space-10);
   text-align: center;
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--tertiary);
 }
 
@@ -1151,7 +1151,7 @@
   border-radius: var(--radius-s);
   background-color: var(--group);
   color: var(--attention);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
 }
 
 .chat-local-perm-pre {
@@ -1160,7 +1160,7 @@
   border-radius: var(--radius-s);
   background-color: var(--field);
   font-family: var(--mono);
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   line-height: 1.5;
   color: var(--secondary);
   max-height: 160px;
@@ -1264,7 +1264,7 @@
   justify-content: space-between;
   padding: var(--space-8) var(--space-12);
   border-bottom: 1px solid var(--border);
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   font-weight: 500;
   color: var(--tertiary);
 }
@@ -1316,7 +1316,7 @@
 }
 
 .composer-mention-title {
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--text);
   white-space: nowrap;
@@ -1325,7 +1325,7 @@
 }
 
 .composer-mention-excerpt {
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   color: var(--tertiary);
   white-space: nowrap;
   overflow: hidden;
@@ -1335,7 +1335,7 @@
 .composer-mention-empty {
   padding: var(--space-14) var(--space-12);
   text-align: center;
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--tertiary);
 }
 
@@ -1355,7 +1355,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--text);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
 }
 
 .composer-skill-chip {
@@ -1368,7 +1368,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--field-strong);
   color: var(--text);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
 }
 
 .composer-skill-chip-slug {
@@ -1459,7 +1459,7 @@
 
 .composer-slash-cmd {
   font-family: var(--mono);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 600;
   color: var(--text);
   white-space: nowrap;

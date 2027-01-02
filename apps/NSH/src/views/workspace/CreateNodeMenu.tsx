@@ -153,7 +153,7 @@ export function CreateNodeMenu(props: CreateNodeMenuProps): JSX.Element {
           class="px-2.5 pt-1 pb-1.5 mb-0.5 border-b border-border"
           testID="workspace-create-parent-header"
         >
-          <Text class="text-xs text-ink-tertiary truncate">
+          <Text class="text-sm text-ink-tertiary truncate">
             {isEn()
               ? `New inside "${trimmedParent()}"`
               : `在「${trimmedParent()}」下新建`}
@@ -212,7 +212,7 @@ export function CreateNodeMenu(props: CreateNodeMenuProps): JSX.Element {
 
       <If when={!hasAny()}>
         <View class="px-2.5 py-4 items-center">
-          <Text class="text-xs text-ink-tertiary">
+          <Text class="text-sm text-ink-tertiary">
             {isEn() ? "No creation modules enabled" : "当前空间未启用可新建的知识模块"}
           </Text>
         </View>

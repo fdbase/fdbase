@@ -196,7 +196,7 @@ export function ContextUsagePopover(props: ContextUsagePopoverProps): JSX.Elemen
         <TonePopoverContent testID={`${prefix()}-context-popover`} class="w-[296px] gap-2.5 p-1">
           {/* Header */}
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-sm font-medium text-foreground">
+            <Text class="text-base font-medium text-foreground">
               {t("agent.context.usage", { pct: pct() })}
             </Text>
             <Text class="text-xs text-ink-tertiary font-mono tabular-nums">
@@ -225,7 +225,7 @@ export function ContextUsagePopover(props: ContextUsagePopoverProps): JSX.Elemen
                 <View class="flex-row items-center justify-between gap-2">
                   <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
                     <View class={`w-2 h-2 rounded-full shrink-0 ${seg().barClass}`} />
-                    <Text class="text-xs text-ink-secondary truncate">{seg().label}</Text>
+                    <Text class="text-sm text-ink-secondary truncate">{seg().label}</Text>
                   </View>
                   <Text class="text-xs text-ink-tertiary tabular-nums font-mono shrink-0">
                     {`${formatCompactTokens(seg().tokens)} (${seg().pct}%)`}
@@ -242,7 +242,7 @@ export function ContextUsagePopover(props: ContextUsagePopoverProps): JSX.Elemen
               style={G2}
               class="px-2 py-1 rounded-sm bg-tint-field flex-row items-center justify-between gap-2"
             >
-              <Text class="text-xs text-ink-secondary">
+              <Text class="text-sm text-ink-secondary">
                 {composerLocaleText("提示词缓存命中率", "Prompt cache hit rate")}
               </Text>
               <ToneBadge
@@ -261,7 +261,7 @@ export function ContextUsagePopover(props: ContextUsagePopoverProps): JSX.Elemen
                 class={usage()?.tone === "danger" ? "tint-destructive" : "tint-attention"}
               />
               <Text
-                class={`text-xs flex-1 ${
+                class={`text-sm flex-1 ${
                   usage()?.tone === "danger" ? "text-destructive" : "text-attention"
                 }`}
               >
@@ -272,7 +272,7 @@ export function ContextUsagePopover(props: ContextUsagePopoverProps): JSX.Elemen
 
           {/* Honest local compaction behavior note */}
           <If when={Boolean(props.onCompactContext)}>
-            <Text class="text-xs text-ink-tertiary leading-snug">
+            <Text class="text-sm text-ink-tertiary leading-snug">
               {t("agent.context.localSummaryNote")}
             </Text>
           </If>
@@ -293,7 +293,7 @@ export function ContextUsagePopover(props: ContextUsagePopoverProps): JSX.Elemen
                 class="px-2 py-1 rounded-sm bg-transparent hover:bg-tint-field flex-row items-center gap-1"
               >
                 <ToneIcon name="cpu" size={12} class="tint-ink-secondary" />
-                <Text class="text-xs text-ink-secondary">{t("settings.runtime.inspect")}</Text>
+                <Text class="text-base text-ink-secondary">{t("settings.runtime.inspect")}</Text>
               </Button>
             </If>
 

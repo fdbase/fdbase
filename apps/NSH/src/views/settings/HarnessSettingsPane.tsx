@@ -412,7 +412,7 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
             <View class="w-8 h-8 rounded-[8px] bg-tint-field items-center justify-center shrink-0">
               <EngineIcon engineId={card().id} size={17} />
             </View>
-            <Text class="text-sm font-medium text-foreground truncate">{card().displayName}</Text>
+            <Text class="text-base font-medium text-foreground truncate">{card().displayName}</Text>
             <If when={Boolean(versionText())}>
               <Text class="text-xs font-mono tabular-nums text-ink-tertiary shrink-0">
                 {versionText()}
@@ -435,13 +435,13 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
             <If when={card().oauthDetectedButBlocked}>
               <View class="rounded-[8px] bg-warning/12 px-3 py-2 flex-row items-center gap-2">
                 <ToneIcon name="alert-circle" size={14} class="tint-attention shrink-0" />
-                <Text class="text-xs text-attention flex-1">{t("settings.harness.oauthBlockedWarning")}</Text>
+                <Text class="text-sm text-attention flex-1">{t("settings.harness.oauthBlockedWarning")}</Text>
               </View>
             </If>
 
             <If when={Boolean(fixCmd())}>
               <View class="rounded-[8px] bg-code-bg px-3 py-2 flex-row items-center justify-between gap-2">
-                <Text class="text-xs font-mono text-foreground flex-1 truncate">
+                <Text class="text-sm font-mono text-foreground flex-1 truncate">
                   {fixCmd()!.command}
                 </Text>
                 <ToneCopyButton
@@ -455,7 +455,7 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
 
             <If when={Boolean(card().resolvedPath)}>
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-xs text-ink-tertiary">{t("settings.harness.resolvedPathLabel")}</Text>
+                <Text class="text-sm text-ink-tertiary">{t("settings.harness.resolvedPathLabel")}</Text>
                 <SettingsHiddenDetail
                   label={card().binary}
                   value={card().resolvedPath ?? ""}
@@ -544,7 +544,7 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
       {/* Custom Engine Create/Edit Form */}
       <If when={acpFormOpen()}>
         <SettingsGroupCard testID="harness-acp-form" class="p-4 gap-3">
-          <Text class="text-sm font-semibold text-foreground">
+          <Text class="text-base font-semibold text-foreground">
             {editingAcpId() ? t("common.edit") : t("settings.harness.addCustomAcp")}
           </Text>
           <View class="flex-row gap-2">
@@ -556,7 +556,7 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
             <ToneInput label={t("settings.mcp.argsLabel")} value={acpArgs()} placeholder="-y @org/agent-acp" testID="harness-acp-args-input" class="flex-1" onChange={(v) => acpArgs.set(v)} />
           </View>
           <If when={Boolean(acpFormError())}>
-            <Text class="text-xs text-destructive">{acpFormError()}</Text>
+            <Text class="text-sm text-destructive">{acpFormError()}</Text>
           </If>
           <View class="flex-row items-center justify-end gap-2">
             <ToneButton variant="ghost" size="sm" label={t("common.cancel")} onPress={() => acpFormOpen.set(false)} />
@@ -578,7 +578,7 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
       <SettingsGroupCard class="p-4 gap-3">
         <View class="flex-row items-center gap-2.5">
           <SettingsRowIconBadge name="brain" />
-          <Text class="text-sm font-medium text-foreground">{t("settings.harness.ownMemoryTitle")}</Text>
+          <Text class="text-base font-medium text-foreground">{t("settings.harness.ownMemoryTitle")}</Text>
         </View>
         <SettingsOptionCards
           items={ownMemoryItems()}
@@ -602,7 +602,7 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
       >
         <If when={Boolean(inspectError())}>
           <View class="rounded-md bg-destructive/12 px-3 py-2">
-            <Text class="text-xs text-destructive">{inspectError()}</Text>
+            <Text class="text-sm text-destructive">{inspectError()}</Text>
           </View>
         </If>
 
@@ -610,25 +610,25 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
           <View testID="effective-runtime-snapshot" class="gap-4">
             <SettingsGroupCard class="p-3.5 gap-2">
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-xs text-ink-tertiary">{t("settings.runtime.engine")}</Text>
+                <Text class="text-sm text-ink-tertiary">{t("settings.runtime.engine")}</Text>
                 <View class="flex-row items-center gap-1.5">
-                  <Text class="text-xs font-mono font-medium text-foreground">{runtimeSnapshot()!.engine}</Text>
+                  <Text class="text-base font-mono font-medium text-foreground">{runtimeSnapshot()!.engine}</Text>
                   <ToneBadge label={runtimeSnapshot()!.protocol} tone="neutral" />
                 </View>
               </View>
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-xs text-ink-tertiary">{t("settings.runtime.sandbox")}</Text>
-                <Text class="text-xs font-mono text-foreground">{runtimeSnapshot()!.sandboxBackend}</Text>
+                <Text class="text-sm text-ink-tertiary">{t("settings.runtime.sandbox")}</Text>
+                <Text class="text-base font-mono text-foreground">{runtimeSnapshot()!.sandboxBackend}</Text>
               </View>
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-xs text-ink-tertiary">{t("settings.permissions.modeLabel")}</Text>
+                <Text class="text-sm text-ink-tertiary">{t("settings.permissions.modeLabel")}</Text>
                 <ToneBadge
                   label={runtimeSnapshot()!.planMode ? "plan" : runtimeSnapshot()!.permissionMode}
                   tone={runtimeSnapshot()!.permissionMode === "auto" ? "warning" : "accent"}
                 />
               </View>
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-xs text-ink-tertiary">{t("settings.runtime.memoryHub")}</Text>
+                <Text class="text-sm text-ink-tertiary">{t("settings.runtime.memoryHub")}</Text>
                 <ToneBadge
                   label={memoryHubStateLabel(runtimeSnapshot()!.memoryHub.state)}
                   tone={runtimeSnapshot()!.memoryHub.state === "active" ? "success" : "neutral"}
@@ -638,17 +638,17 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
 
             <View class="gap-1.5">
               <View class="flex-row items-center justify-between">
-                <Text class="text-xs font-medium text-ink-secondary">{t("settings.runtime.mountedMcp")}</Text>
-                <Text class="text-xs text-ink-tertiary tabular-nums">
+                <Text class="text-sm font-medium text-ink-secondary">{t("settings.runtime.mountedMcp")}</Text>
+                <Text class="text-sm text-ink-tertiary tabular-nums">
                   {t("settings.runtime.mcpToolsCount", { count: runtimeSnapshot()!.totalMcpTools })}
                 </Text>
               </View>
               <SettingsGroupCard class="p-3 gap-1.5">
-                <If when={runtimeSnapshot()!.mcpServers.length > 0} else={<Text class="text-xs text-ink-tertiary">{t("settings.mcp.empty")}</Text>}>
+                <If when={runtimeSnapshot()!.mcpServers.length > 0} else={<Text class="text-sm text-ink-tertiary">{t("settings.mcp.empty")}</Text>}>
                   <Each of={runtimeSnapshot()!.mcpServers} key={(m) => `${m.source}:${m.name}`}>
                     {(srv) => (
                       <View class="flex-row items-center justify-between gap-2">
-                        <Text class="text-xs font-mono text-foreground truncate">{srv().name}</Text>
+                        <Text class="text-base font-mono text-foreground truncate">{srv().name}</Text>
                         <ToneBadge label={srv().transport} tone="neutral" />
                       </View>
                     )}
@@ -661,7 +661,7 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
               <Each of={Object.entries(runtimeSnapshot()!.effectScopes ?? {})} key={([k]) => k}>
                 {(pair) => (
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-xs font-mono text-foreground">{pair()[0]}</Text>
+                    <Text class="text-sm font-mono text-foreground">{pair()[0]}</Text>
                     <ToneBadge label={formatEffectScopeLabel(pair()[1])} tone={effectScopeTone(pair()[1])} />
                   </View>
                 )}

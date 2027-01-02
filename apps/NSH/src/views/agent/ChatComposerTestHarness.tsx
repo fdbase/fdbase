@@ -177,28 +177,28 @@ function ChatComposerTestHarness() {
             onPress={() => activeDraftKey.set("thread-a")}
             class="px-2.5 py-1 rounded-[8px] bg-tint-field"
           >
-            <Text class="text-xs text-foreground">Thread A</Text>
+            <Text class="text-sm text-foreground">Thread A</Text>
           </Button>
           <Button
             testID="harness-thread-b"
             onPress={() => activeDraftKey.set("thread-b")}
             class="px-2.5 py-1 rounded-[8px] bg-tint-field"
           >
-            <Text class="text-xs text-foreground">Thread B</Text>
+            <Text class="text-sm text-foreground">Thread B</Text>
           </Button>
           <Button
             testID="harness-thread-c"
             onPress={() => activeDraftKey.set("thread-c")}
             class="px-2.5 py-1 rounded-[8px] bg-tint-field"
           >
-            <Text class="text-xs text-foreground">Thread C</Text>
+            <Text class="text-sm text-foreground">Thread C</Text>
           </Button>
           <Button
             testID="harness-toggle-edit-last"
             onPress={() => editLastEnabled.update((v) => !v)}
             class="px-2.5 py-1 rounded-[8px] bg-tint-field"
           >
-            <Text class="text-xs text-foreground">Toggle EditLast</Text>
+            <Text class="text-sm text-foreground">Toggle EditLast</Text>
           </Button>
           <Button
             testID="harness-toggle-streaming"
@@ -209,14 +209,14 @@ function ChatComposerTestHarness() {
             }}
             class="px-2.5 py-1 rounded-[8px] bg-tint-field"
           >
-            <Text class="text-xs text-foreground">Toggle Streaming</Text>
+            <Text class="text-sm text-foreground">Toggle Streaming</Text>
           </Button>
           <Input
             testID="harness-other-input"
             value={otherInputVal()}
             placeholder="other"
             onChange={({ value }) => otherInputVal.set(value)}
-            class="w-[100px] h-7 px-2 rounded-[8px] bg-tint-field text-xs text-foreground"
+            class="w-[100px] h-7 px-2 rounded-[8px] bg-tint-field text-sm text-foreground"
           />
         </View>
 

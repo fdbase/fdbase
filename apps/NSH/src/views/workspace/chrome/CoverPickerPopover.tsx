@@ -125,12 +125,12 @@ export function CoverPickerPopover(props: CoverPickerPopoverProps): JSX.Element 
   };
 
   const tabBtnClass = (selected: boolean) =>
-    `px-2 py-1 rounded-[6px] focus-visible:outline-2 focus-visible:outline-ring ${
+    `min-h-7 px-2.5 py-1 rounded-[6px] items-center justify-center focus-visible:outline-2 focus-visible:outline-ring ${
       selected ? "bg-tint-strong" : "hover:bg-tint-field"
     }`;
 
   const themeChipClass = (selected: boolean) =>
-    `flex-row items-center gap-1 px-2 py-0.5 rounded-[6px] focus-visible:outline-2 focus-visible:outline-ring ${
+    `min-h-7 flex-row items-center gap-1 px-2.5 py-1 rounded-[6px] focus-visible:outline-2 focus-visible:outline-ring ${
       selected ? "bg-tint-strong" : "hover:bg-tint-field"
     }`;
 
@@ -166,7 +166,7 @@ export function CoverPickerPopover(props: CoverPickerPopoverProps): JSX.Element 
               onPress={() => activeTab.set("gallery")}
             >
               <Text
-                class={`text-xs ${
+                class={`text-base ${
                   activeTab() === "gallery" ? "font-medium text-foreground" : "text-ink-secondary"
                 }`}
               >
@@ -182,7 +182,7 @@ export function CoverPickerPopover(props: CoverPickerPopoverProps): JSX.Element 
               onPress={() => activeTab.set("gradient")}
             >
               <Text
-                class={`text-xs ${
+                class={`text-base ${
                   activeTab() === "gradient" ? "font-medium text-foreground" : "text-ink-secondary"
                 }`}
               >
@@ -198,7 +198,7 @@ export function CoverPickerPopover(props: CoverPickerPopoverProps): JSX.Element 
               onPress={() => activeTab.set("custom")}
             >
               <Text
-                class={`text-xs ${
+                class={`text-base ${
                   activeTab() === "custom" ? "font-medium text-foreground" : "text-ink-secondary"
                 }`}
               >
@@ -212,13 +212,13 @@ export function CoverPickerPopover(props: CoverPickerPopoverProps): JSX.Element 
               testID="cover-picker-random-btn"
               accessibilityLabel={chromeCopy().coverRandomBtn}
               style={MOTION.press}
-              class="flex-row items-center gap-1 px-2 py-1 rounded-[6px] hover:bg-tint-field active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring"
+              class="min-h-7 flex-row items-center gap-1 px-2 py-1 rounded-[6px] hover:bg-tint-field active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring"
               onPress={() =>
                 selectAndClose(pickRandomCover(props.currentCoverUrl, "gallery", themeFilter()), 0.5)
               }
             >
               <ToneIcon name="sparkles" size={12} class="tint-ink-secondary" />
-              <Text class="text-xs text-ink-secondary">{chromeCopy().coverRandomBtn}</Text>
+              <Text class="text-sm text-ink-secondary">{chromeCopy().coverRandomBtn}</Text>
             </Button>
 
             <If when={Boolean(props.currentCoverUrl)}>
@@ -226,10 +226,10 @@ export function CoverPickerPopover(props: CoverPickerPopoverProps): JSX.Element 
                 testID="cover-picker-remove-btn"
                 accessibilityLabel={chromeCopy().coverRemoveBtn}
                 style={MOTION.press}
-                class="px-2 py-1 rounded-[6px] hover:bg-tint-field active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring"
+                class="min-h-7 px-2 py-1 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring"
                 onPress={() => selectAndClose(null, 0.5)}
               >
-                <Text class="text-xs text-ink-secondary">{chromeCopy().coverRemoveBtn}</Text>
+                <Text class="text-sm text-ink-secondary">{chromeCopy().coverRemoveBtn}</Text>
               </Button>
             </If>
           </View>
@@ -249,7 +249,7 @@ export function CoverPickerPopover(props: CoverPickerPopoverProps): JSX.Element 
               onPress={() => themeFilter.set("all")}
             >
               <Text
-                class={`text-xs ${
+                class={`text-sm ${
                   themeFilter() === "all" ? "font-medium text-foreground" : "text-ink-tertiary"
                 }`}
               >
@@ -270,7 +270,7 @@ export function CoverPickerPopover(props: CoverPickerPopoverProps): JSX.Element 
                 class={themeFilter() === "light" ? "tint-foreground" : "tint-ink-tertiary"}
               />
               <Text
-                class={`text-xs ${
+                class={`text-sm ${
                   themeFilter() === "light" ? "font-medium text-foreground" : "text-ink-tertiary"
                 }`}
               >
@@ -291,7 +291,7 @@ export function CoverPickerPopover(props: CoverPickerPopoverProps): JSX.Element 
                 class={themeFilter() === "dark" ? "tint-foreground" : "tint-ink-tertiary"}
               />
               <Text
-                class={`text-xs ${
+                class={`text-sm ${
                   themeFilter() === "dark" ? "font-medium text-foreground" : "text-ink-tertiary"
                 }`}
               >
@@ -328,7 +328,7 @@ export function CoverPickerPopover(props: CoverPickerPopoverProps): JSX.Element 
                       />
                     </View>
                     <View class="w-full px-2 py-1 bg-surface flex-row items-center justify-between gap-1">
-                      <Text class="text-xs text-foreground truncate flex-1">
+                      <Text class="text-sm text-foreground truncate flex-1">
                         {chromeCopy()[preset().labelKey]}
                       </Text>
                       <Text
@@ -367,7 +367,7 @@ export function CoverPickerPopover(props: CoverPickerPopoverProps): JSX.Element 
                       class="w-full h-[52px]"
                     />
                     <View class="w-full px-1.5 py-1 bg-surface flex-row items-center justify-between gap-1">
-                      <Text class="text-xs text-foreground truncate flex-1">
+                      <Text class="text-sm text-foreground truncate flex-1">
                         {chromeCopy()[grad().labelKey]}
                       </Text>
                       <Text class="text-xs text-ink-tertiary shrink-0">
@@ -424,10 +424,10 @@ export function CoverPickerPopover(props: CoverPickerPopoverProps): JSX.Element 
             class="px-3 py-2.5 border-t border-border bg-surface/60 gap-2"
           >
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-xs font-medium text-foreground">
+              <Text class="text-sm font-medium text-foreground">
                 {chromeCopy().coverCropLabel}
               </Text>
-              <Text class="text-xs text-ink-tertiary">
+              <Text class="text-sm text-ink-tertiary">
                 {chromeCopy().coverCropDragHint}
               </Text>
             </View>

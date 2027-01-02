@@ -201,7 +201,7 @@ export function SidePaneNewTabLauncher(props: SidePaneNewTabLauncherProps): JSX.
               </If>
               <If when={searchResults().length === 0 && !isUrlLike(query())}>
                 <View class="px-3 py-3 items-center">
-                  <Text class="text-xs text-ink-tertiary">{t("sidepane.newTab.searchEmpty")}</Text>
+                  <Text class="text-sm text-ink-tertiary">{t("sidepane.newTab.searchEmpty")}</Text>
                 </View>
               </If>
             </View>
@@ -212,7 +212,7 @@ export function SidePaneNewTabLauncher(props: SidePaneNewTabLauncherProps): JSX.
         <If when={primaryCards().length > 0 || overflowItems().length > 0}>
           <View testID="sidepane-newtab-open-section" class="gap-2.5">
             <View class="flex-row items-center justify-between">
-              <Text class="text-xs font-medium text-ink-tertiary">
+              <Text class="text-sm font-medium text-ink-tertiary">
                 {t("sidepane.newTab.openSection")}
               </Text>
               <If when={overflowItems().length > 0}>
@@ -286,7 +286,7 @@ export function SidePaneNewTabLauncher(props: SidePaneNewTabLauncherProps): JSX.
         {/* 3. Live Contextual `推荐` Section (completely hidden when empty) */}
         <If when={mergedRecommendations().length > 0}>
           <View testID="sidepane-newtab-recommendations" class="gap-2">
-            <Text class="text-xs font-medium text-ink-tertiary">
+            <Text class="text-sm font-medium text-ink-tertiary">
               {t("sidepane.newTab.recommendedSection")}
             </Text>
             <View class="gap-1.5">

@@ -235,7 +235,7 @@
 
 .tone-sheet-desc {
   margin: 0;
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
 }
 
@@ -302,7 +302,7 @@
   gap: var(--space-8);
   padding: var(--space-6) var(--space-10);
   border-radius: var(--radius-xs);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   line-height: var(--leading-tight);
   color: var(--text);
   text-align: left;
@@ -349,7 +349,7 @@
   color: var(--text);
   border: none;
   border-radius: var(--radius-s);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   line-height: var(--leading-tight);
   text-align: left;
   cursor: pointer;
@@ -447,7 +447,7 @@
   gap: var(--space-8);
   padding: var(--space-6) var(--space-10);
   border-radius: var(--radius-s);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   line-height: var(--leading-tight);
   color: var(--text);
   text-align: left;
@@ -495,12 +495,12 @@
 }
 
 .tone-text--xs {
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   line-height: var(--leading-tight);
 }
 
 .tone-text--sm {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   line-height: var(--leading-tight);
 }
 
@@ -599,7 +599,7 @@
 }
 
 .tone-page-frame-subtitle {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
 }
 

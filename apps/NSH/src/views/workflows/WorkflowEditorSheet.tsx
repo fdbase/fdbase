@@ -287,7 +287,7 @@ function WorkflowEditorSheetInner(props: WorkflowEditorSheetInnerProps): JSX.Ele
             class="rounded-[10px] bg-destructive/10 px-3 py-2 flex-row items-center gap-2"
           >
             <ToneIcon name="alert-circle" size={14} class="tint-destructive shrink-0" />
-            <Text class="text-xs text-destructive flex-1">{formError() ?? ""}</Text>
+            <Text class="text-sm text-destructive flex-1">{formError() ?? ""}</Text>
           </View>
         </If>
 
@@ -308,7 +308,7 @@ function WorkflowEditorSheetInner(props: WorkflowEditorSheetInnerProps): JSX.Ele
             onChange={(val) => descDraft.set(val)}
           />
           <View class="flex-row items-center justify-between pt-0.5">
-            <Text class="text-xs font-medium text-ink-secondary">
+            <Text class="text-base font-medium text-ink-secondary">
               {t("workflows.enabledLabel")}
             </Text>
             <ToneSwitch
@@ -323,7 +323,7 @@ function WorkflowEditorSheetInner(props: WorkflowEditorSheetInnerProps): JSX.Ele
 
         {/* Trigger Configuration */}
         <View class="gap-2.5 pt-2 border-t border-border">
-          <Text class="text-xs font-medium text-ink-secondary">
+          <Text class="text-base font-semibold text-foreground">
             {t("workflows.triggerSectionTitle")}
           </Text>
           <ToneSegmented
@@ -372,7 +372,7 @@ function WorkflowEditorSheetInner(props: WorkflowEditorSheetInnerProps): JSX.Ele
         {/* DAG Steps Editor */}
         <View class="gap-2.5 pt-2 border-t border-border">
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-xs font-medium text-ink-secondary">
+            <Text class="text-base font-semibold text-foreground">
               {t("workflows.stepsSectionTitle", { count: stepsDraft().length })}
             </Text>
             <ToneButton

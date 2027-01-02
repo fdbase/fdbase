@@ -33,7 +33,7 @@ export function WikiLinkPopup(props: WikiLinkPopupProps): JSX.Element {
       class="w-[268px] bg-popover border border-border rounded-[12px] shadow-md overflow-hidden flex-col"
     >
       <View class="px-3 py-1.5 border-b border-border flex-row items-center justify-between gap-2">
-        <Text class="text-xs font-medium text-ink-tertiary">{editorCopy().wikiHeader}</Text>
+        <Text class="text-sm font-medium text-ink-tertiary">{editorCopy().wikiHeader}</Text>
         <If when={Boolean(props.query.trim())}>
           <Text class="text-xs font-mono text-ink-secondary truncate" testID="editor-wikilink-query">
             {`[[${props.query}`}
@@ -45,7 +45,7 @@ export function WikiLinkPopup(props: WikiLinkPopupProps): JSX.Element {
         when={props.candidates.length > 0}
         else={
           <View class="px-3 py-4 items-center justify-center" testID="editor-wikilink-empty">
-            <Text class="text-xs text-ink-tertiary">{editorCopy().wikiEmpty}</Text>
+            <Text class="text-sm text-ink-tertiary">{editorCopy().wikiEmpty}</Text>
           </View>
         }
       >

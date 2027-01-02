@@ -250,7 +250,7 @@ export function HomeView(): JSX.Element {
           >
             <View class="flex-row items-center justify-between gap-3">
               <View class="flex-row items-center gap-2.5 min-w-0">
-                <Text class="text-base font-semibold text-foreground">
+                <Text class="text-lg font-semibold text-foreground">
                   {t("home.checklist.title")}
                 </Text>
                 <Text
@@ -503,7 +503,7 @@ export function HomeView(): JSX.Element {
             }
           />
           <View class="gap-1.5">
-            <Text class="text-sm font-medium text-ink-secondary">
+            <Text class="text-base font-medium text-ink-secondary">
               {isZhLocale() ? "初始布局模板" : "Starter template"}
             </Text>
             <View class="gap-1.5">

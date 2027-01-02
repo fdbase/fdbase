@@ -65,7 +65,7 @@ export function TableInlineNewRowFooter(props: TableInlineNewRowFooterProps): JS
             onPress={activate}
           >
             <ToneIcon name="plus" size={14} class="tint-ink-tertiary" />
-            <Text class="text-sm text-ink-secondary">{tablesGridCopy().newRowLabel}</Text>
+            <Text class="text-base text-ink-secondary">{tablesGridCopy().newRowLabel}</Text>
           </Button>
         }
       >
@@ -83,7 +83,7 @@ export function TableInlineNewRowFooter(props: TableInlineNewRowFooterProps): JS
             submitBehavior="submit"
             placeholder={`${props.primaryFieldName} — ${tablesGridCopy().newRowPlaceholder}`}
             accessibilityLabel={tablesGridCopy().newRowLabel}
-            class="flex-1 text-sm text-foreground placeholder:text-ink-tertiary"
+            class="flex-1 text-base text-foreground placeholder:text-ink-tertiary"
             onCompositionChange={({ composing: isComp }) => composing.set(isComp)}
             onChange={({ value: next }) => value.set(next)}
             onKeyDown={handleKeyDown}
@@ -98,11 +98,11 @@ export function TableInlineNewRowFooter(props: TableInlineNewRowFooterProps): JS
             testID="tables-inline-new-row-submit"
             disabled={props.busy || !value().trim()}
             style={MOTION.press}
-            class="h-6 px-2 rounded-[5px] bg-tint-strong flex-row items-center gap-1 hover:bg-tint-field active:scale-[0.95] disabled:opacity-40"
+            class="min-h-7 px-2 rounded-[5px] bg-tint-strong flex-row items-center gap-1 hover:bg-tint-field active:scale-[0.95] disabled:opacity-40"
             onPress={() => void handleSubmit()}
           >
             <ToneIcon name="check" size={12} class="tint-foreground" />
-            <Text class="text-xs font-medium text-foreground">
+            <Text class="text-sm font-medium text-foreground">
               {tablesGridCopy().newRowEnterHint}
             </Text>
           </Button>

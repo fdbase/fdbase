@@ -108,7 +108,7 @@ export function MeetingDockBar(props: MeetingDockBarProps): JSX.Element {
               >
                 <View class="h-2 w-2 rounded-full bg-destructive" />
               </ToneButton>
-              <Text class="text-xs text-ink-tertiary pr-1">{modeSummary()}</Text>
+              <Text class="text-sm text-ink-tertiary pr-1">{modeSummary()}</Text>
             </View>
           }
         >

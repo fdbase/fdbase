@@ -198,7 +198,7 @@ export function MemoryEntryCard(props: MemoryEntryCardProps): JSX.Element {
           onPress={() => props.onSelect(props.entry)}
         >
           <If when={showSummary()}>
-            <Text class="text-sm font-medium text-ink-secondary">{summaryText()}</Text>
+            <Text class="text-base font-medium text-ink-secondary">{summaryText()}</Text>
           </If>
 
           <Text class="text-base text-foreground leading-relaxed">{props.entry.content}</Text>
@@ -221,14 +221,14 @@ export function MemoryEntryCard(props: MemoryEntryCardProps): JSX.Element {
                 }}
               >
                 <ToneIcon name="link" size={11} class="tint-cobalt" />
-                <Text class="text-xs text-cobalt font-mono truncate max-w-[200px]">
+                <Text class="text-sm text-cobalt font-mono truncate max-w-[220px]">
                   {sourceDisplayLabel()}
                 </Text>
               </Button>
             </If>
 
             <If when={Boolean(props.entry.source) && !fdbSourceUri()}>
-              <Text class="text-xs text-ink-tertiary font-mono truncate max-w-[200px]">
+              <Text class="text-sm text-ink-tertiary font-mono truncate max-w-[220px]">
                 {props.entry.source ?? ""}
               </Text>
             </If>

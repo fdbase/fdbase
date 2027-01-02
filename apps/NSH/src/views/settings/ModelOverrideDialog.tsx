@@ -226,7 +226,7 @@ export function ModelOverrideDialog(props: ModelOverrideDialogProps): JSX.Elemen
         </View>
 
         <View class="flex-row items-center justify-between py-1">
-          <Text class="text-sm text-foreground">{t("settings.providers.overrideEnabled")}</Text>
+          <Text class="text-base text-foreground">{t("settings.providers.overrideEnabled")}</Text>
           <ToneSwitch
             size="sm"
             checked={enabled()}
@@ -244,7 +244,7 @@ export function ModelOverrideDialog(props: ModelOverrideDialogProps): JSX.Elemen
             accessibilityLabel={t("settings.providers.advancedSection")}
             style={resolveMotionStyle(MOTION.press)}
             onPress={() => advancedOpen.update((v) => !v)}
-            class="h-7 px-1 rounded-sm flex-row items-center justify-between hover:bg-tint-field"
+            class="min-h-8 px-1.5 rounded-sm flex-row items-center justify-between hover:bg-tint-field"
           >
             <View class="flex-row items-center gap-1.5">
               <ToneIcon
@@ -252,7 +252,7 @@ export function ModelOverrideDialog(props: ModelOverrideDialogProps): JSX.Elemen
                 size={13}
                 class="tint-ink-tertiary"
               />
-              <Text class="text-xs font-medium text-ink-secondary">
+              <Text class="text-base font-medium text-ink-secondary">
                 {t("settings.providers.advancedSection")}
               </Text>
             </View>
@@ -264,7 +264,7 @@ export function ModelOverrideDialog(props: ModelOverrideDialogProps): JSX.Elemen
           <If when={advancedOpen()}>
             <View style={G2} class="rounded-[12px] bg-surface p-3 gap-3">
               <View class="flex-row items-center justify-between">
-                <Text class="text-sm text-foreground">
+                <Text class="text-base text-foreground">
                   {t("settings.providers.overrideThinking")}
                 </Text>
                 <ToneSwitch
@@ -278,7 +278,7 @@ export function ModelOverrideDialog(props: ModelOverrideDialogProps): JSX.Elemen
               </View>
 
               <View class="flex-row items-center justify-between">
-                <Text class="text-sm text-foreground">
+                <Text class="text-base text-foreground">
                   {t("settings.providers.overrideVision")}
                 </Text>
                 <ToneSwitch
@@ -292,7 +292,7 @@ export function ModelOverrideDialog(props: ModelOverrideDialogProps): JSX.Elemen
               </View>
 
               <View class="flex-row items-center justify-between">
-                <Text class="text-sm text-foreground">
+                <Text class="text-base text-foreground">
                   {t("settings.providers.overrideToolUse")}
                 </Text>
                 <ToneSwitch
@@ -306,7 +306,7 @@ export function ModelOverrideDialog(props: ModelOverrideDialogProps): JSX.Elemen
               </View>
 
               <View class="gap-1.5">
-                <Text class="text-xs font-medium text-ink-secondary">
+                <Text class="text-sm font-medium text-ink-secondary">
                   {t("agent.effort.label")}
                 </Text>
                 <View class="flex-row flex-wrap gap-1.5">
@@ -330,7 +330,7 @@ export function ModelOverrideDialog(props: ModelOverrideDialogProps): JSX.Elemen
 
               <View class="flex-row gap-2.5 items-end">
                 <View class="flex-1 gap-1">
-                  <Text class="text-xs font-medium text-ink-secondary">
+                  <Text class="text-sm font-medium text-ink-secondary">
                     {t("settings.providers.overrideDefaultEffort")}
                   </Text>
                   <StyledSelect
@@ -361,7 +361,7 @@ export function ModelOverrideDialog(props: ModelOverrideDialogProps): JSX.Elemen
                 multiline={true}
                 readonly={props.readOnly}
                 error={extraBodyError()}
-                inputClass="min-h-[68px] font-mono text-xs"
+                inputClass="min-h-[68px] font-mono text-sm"
                 testID="model-override-extra-body"
                 onChange={(v) => {
                   extraBodyText.set(v);
@@ -530,7 +530,7 @@ export function LocalImportDryRunDialog(props: LocalImportDryRunDialogProps): JS
                 <View style={G2} class="rounded-[12px] bg-surface p-3 gap-2">
                   <View class="flex-row items-center justify-between gap-2">
                     <View class="flex-row items-center gap-2 min-w-0">
-                      <Text class="text-sm font-medium text-foreground truncate">
+                      <Text class="text-base font-medium text-foreground truncate">
                         {cand().providerName}
                       </Text>
                       <ToneBadge
@@ -542,14 +542,14 @@ export function LocalImportDryRunDialog(props: LocalImportDryRunDialogProps): JS
                         tone={cand().conflictStatus === "conflict" ? "warning" : "success"}
                       />
                     </View>
-                    <Text class="text-xs text-ink-tertiary tabular-nums">
+                    <Text class="text-sm text-ink-tertiary tabular-nums">
                       {t("settings.import.detectedModelsCount", {
                         count: String(cand().detectedModels.length),
                       })}
                     </Text>
                   </View>
                   <If when={Boolean(cand().secretPreview)}>
-                    <Text class="text-xs font-mono text-ink-tertiary">
+                    <Text class="text-sm font-mono text-ink-tertiary">
                       {t("settings.import.secretPreviewLabel", {
                         preview: cand().secretPreview ?? "",
                       })}
@@ -705,7 +705,7 @@ export function ZeroSecretTemplateDialog(props: ZeroSecretTemplateDialogProps): 
         placeholder='{"schema":"fdbase-config-template.v1","providers":[...]}'
         multiline={true}
         error={parseError()}
-        inputClass="min-h-[88px] font-mono text-xs"
+        inputClass="min-h-[88px] font-mono text-sm"
         testID="template-import-json-input"
         onChange={handleInput}
       />
@@ -720,7 +720,7 @@ export function ZeroSecretTemplateDialog(props: ZeroSecretTemplateDialogProps): 
               return (
                 <View style={G2} class="rounded-[10px] bg-surface p-2.5 flex-row items-center justify-between gap-2">
                   <View class="flex-row items-center gap-2 min-w-0 flex-1">
-                    <Text class="text-xs font-medium text-foreground truncate">
+                    <Text class="text-base font-medium text-foreground truncate">
                       {entry().item.name}
                     </Text>
                     <ToneBadge

@@ -90,12 +90,12 @@ export function TableHierarchyGridView(props: TableHierarchyGridViewProps): JSX.
                 size={12}
                 class="tint-ink-tertiary shrink-0"
               />
-              <Text class="text-xs font-medium text-ink-secondary truncate">{fld().name}</Text>
+              <Text class="text-sm font-medium text-ink-secondary truncate">{fld().name}</Text>
             </View>
           )}
         </Each>
-        <View class="w-[146px] h-full px-2 justify-center shrink-0">
-          <Text class="text-xs font-medium text-ink-tertiary">
+        <View class="w-[156px] h-full px-2 justify-center shrink-0">
+          <Text class="text-sm font-medium text-ink-tertiary">
             {zh() ? "层级操作" : "Hierarchy"}
           </Text>
         </View>
@@ -188,14 +188,14 @@ export function TableHierarchyGridView(props: TableHierarchyGridViewProps): JSX.
               </Each>
 
               {/* Row Hierarchy Actions */}
-              <View class="w-[146px] h-full px-1.5 flex-row items-center gap-1 shrink-0">
+              <View class="w-[156px] h-full px-1.5 flex-row items-center gap-1 shrink-0">
                 <Button
                   testID={`tables-hierarchy-add-child-${rec().id}`}
                   style={MOTION.press}
-                  class="px-1.5 py-0.5 rounded-[5px] bg-tint-field border border-border hover:bg-tint-strong active:scale-[0.95]"
+                  class="px-2 py-1 rounded-[5px] bg-tint-field border border-border hover:bg-tint-strong active:scale-[0.95]"
                   onPress={() => void props.onAddChildRecord(rec())}
                 >
-                  <Text class="text-xs font-medium text-foreground">
+                  <Text class="text-sm font-medium text-foreground">
                     {zh() ? "+ 子记录" : "+ Child"}
                   </Text>
                 </Button>
@@ -203,10 +203,10 @@ export function TableHierarchyGridView(props: TableHierarchyGridViewProps): JSX.
                   <Button
                     testID={`tables-hierarchy-clear-parent-${rec().id}`}
                     style={MOTION.press}
-                    class="px-1.5 py-0.5 rounded-[5px] hover:bg-tint-field active:scale-[0.95]"
+                    class="px-2 py-1 rounded-[5px] hover:bg-tint-field active:scale-[0.95]"
                     onPress={() => void props.onClearParent(rec())}
                   >
-                    <Text class="text-xs text-ink-secondary">
+                    <Text class="text-sm text-ink-secondary">
                       {zh() ? "移出层级" : "Outdent"}
                     </Text>
                   </Button>

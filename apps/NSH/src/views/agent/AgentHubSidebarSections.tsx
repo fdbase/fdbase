@@ -109,7 +109,7 @@ export function AgentHubSidebarSections(props: AgentHubSidebarSectionsProps): JS
       {/* 3. Conditional "后台进行中" Worker Sub-Conversations */}
       <If when={props.workers.length > 0}>
         <View testID="agent-hub-workers-section" class="pt-1.5 border-t border-border gap-0.5">
-          <Text class="px-3 pt-1 pb-0.5 text-xs text-ink-tertiary">
+          <Text class="px-3 pt-1 pb-0.5 text-sm font-medium text-ink-tertiary">
             {isZh() ? "后台进行中" : "Background Workers"}
           </Text>
           <Each of={props.workers} key={(w) => w.conversation.id}>
@@ -151,7 +151,7 @@ export function AgentHubSidebarSections(props: AgentHubSidebarSectionsProps): JS
                     <Text class="text-base text-foreground truncate">
                       {worker().conversation.title}
                     </Text>
-                    <Text class="text-xs text-ink-tertiary truncate">{subtitle()}</Text>
+                    <Text class="text-sm text-ink-tertiary truncate">{subtitle()}</Text>
                   </View>
                   <SingleSemanticDot
                     dot={dot()}
@@ -183,7 +183,7 @@ export function AgentHubSidebarSections(props: AgentHubSidebarSectionsProps): JS
               }`}
             >
               <ToneIcon name="users" size={12} class="tint-ink-secondary shrink-0" />
-              <Text class="text-sm font-medium text-foreground truncate">
+              <Text class="text-base font-medium text-foreground truncate">
                 {isZh() ? "专职岗位" : "Roles"}
               </Text>
             </Button>
@@ -201,7 +201,7 @@ export function AgentHubSidebarSections(props: AgentHubSidebarSectionsProps): JS
               }`}
             >
               <ToneIcon name="workflow" size={12} class="tint-ink-secondary shrink-0" />
-              <Text class="text-sm font-medium text-foreground truncate">
+              <Text class="text-base font-medium text-foreground truncate">
                 {isZh() ? "工作流" : "Workflows"}
               </Text>
             </Button>

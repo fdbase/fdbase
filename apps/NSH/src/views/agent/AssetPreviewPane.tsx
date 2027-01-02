@@ -102,10 +102,10 @@ function AssetTableBody(props: { asset: PreviewAssetItem; prefix: string; isEn: 
     <View testID={`${props.prefix}-table`} class="flex-1 min-h-0 flex-col">
       <Scroll class="flex-1">
         <View class="min-w-full">
-          <View class="h-9 px-3 bg-surface border-b border-border flex-row items-center gap-3">
+          <View class="min-h-9 px-3 py-1.5 bg-surface border-b border-border flex-row items-center gap-3">
             <Each of={props.asset.columns ?? []} key={(col) => col.key}>
               {(col) => (
-                <Text class={`flex-1 min-w-[80px] text-xs font-medium text-ink-secondary truncate ${col().align === "right" ? "text-right" : ""}`}>
+                <Text class={`flex-1 min-w-[80px] text-sm font-medium text-ink-secondary truncate ${col().align === "right" ? "text-right" : ""}`}>
                   {col().label}
                 </Text>
               )}
@@ -113,7 +113,7 @@ function AssetTableBody(props: { asset: PreviewAssetItem; prefix: string; isEn: 
           </View>
           <If when={(props.asset.rows ?? []).length > 0} else={
             <View class="px-3 py-6 items-center">
-              <Text class="text-xs text-ink-tertiary">{props.isEn ? "No rows yet" : "暂无数据行"}</Text>
+              <Text class="text-sm text-ink-tertiary">{props.isEn ? "No rows yet" : "暂无数据行"}</Text>
             </View>
           }>
             <Each of={props.asset.rows ?? []} key={(_, idx) => String(idx)}>
@@ -121,7 +121,7 @@ function AssetTableBody(props: { asset: PreviewAssetItem; prefix: string; isEn: 
                 <View class="min-h-[38px] px-3 py-1.5 border-b border-border flex-row items-center gap-3">
                   <Each of={props.asset.columns ?? []} key={(col) => col.key}>
                     {(col) => (
-                      <Text class={`flex-1 min-w-[80px] text-xs text-foreground truncate tabular-nums ${col().align === "right" ? "text-right" : ""}`}>
+                      <Text class={`flex-1 min-w-[80px] text-base text-foreground truncate tabular-nums ${col().align === "right" ? "text-right" : ""}`}>
                         {formatCellValue(row()[col().key])}
                       </Text>
                     )}
@@ -156,9 +156,9 @@ function AssetCodeBody(props: {
               {props.isEn ? `${lineCount()} lines` : `${lineCount()} 行`}
             </Text>
           </View>
-          <Button testID={`${props.prefix}-code-copy`} accessibilityLabel={props.copyLabel} style={AGENT_MOTION.press} onPress={props.onCopy} class="px-2 py-0.5 rounded-[6px] bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1">
+          <Button testID={`${props.prefix}-code-copy`} accessibilityLabel={props.copyLabel} style={AGENT_MOTION.press} onPress={props.onCopy} class="px-2 py-1 rounded-[6px] bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1">
             <If when={props.copied}><ToneIcon name="check" size={12} class="tint-added" /></If>
-            <Text class={`text-xs font-medium ${props.copied ? "text-added" : "text-ink-secondary"}`}>{props.copyLabel}</Text>
+            <Text class={`text-sm font-medium ${props.copied ? "text-added" : "text-ink-secondary"}`}>{props.copyLabel}</Text>
           </Button>
         </View>
         <View class="px-3 py-2.5">
@@ -314,7 +314,7 @@ function LocalFilePreviewPane(props: {
         <View class="px-3 py-2 border-b border-border flex-row items-center justify-between gap-2">
           <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
             <FileTypeIcon name={props.target?.relPath ?? ""} size={14} />
-            <Text class="text-xs font-mono text-foreground truncate">
+            <Text class="text-base font-mono text-foreground truncate">
               {props.target?.line
                 ? t("agent.diff.openFileAtLine", {
                     path: props.target.relPath,
@@ -330,10 +330,10 @@ function LocalFilePreviewPane(props: {
               accessibilityLabel={t("common.refresh")}
               style={AGENT_MOTION.press}
               onPress={() => manualRefreshNonce.update((n) => n + 1)}
-              class="h-7 px-2 rounded-[6px] bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1"
+              class="min-h-8 px-2.5 py-1 rounded-[6px] bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1"
             >
               <ToneIcon name="refresh-cw" size={12} class="tint-ink-secondary shrink-0" />
-              <Text class="text-xs text-foreground">{t("common.refresh")}</Text>
+              <Text class="text-base text-foreground">{t("common.refresh")}</Text>
             </Button>
             <If when={Boolean(props.hasUncommittedDiff && props.onOpenInDiff && props.target)}>
               <ToneButton
@@ -357,7 +357,7 @@ function LocalFilePreviewPane(props: {
 
         <If when={Boolean(error())}>
           <View class="p-3">
-            <Text class="text-xs text-destructive">{error()}</Text>
+            <Text class="text-sm text-destructive">{error()}</Text>
           </View>
         </If>
 
@@ -401,7 +401,7 @@ function LocalFilePreviewPane(props: {
             </Each>
             <If when={truncated()}>
               <View class="px-3 py-2">
-                <Text class="text-xs text-ink-tertiary">{t("agent.tools.truncatedLog")}</Text>
+                <Text class="text-sm text-ink-tertiary">{t("agent.tools.truncatedLog")}</Text>
               </View>
             </If>
           </Scroll>
@@ -452,21 +452,21 @@ function RichAssetPreviewPane(props: AssetPreviewPaneProps): JSX.Element {
         </View>
         <View class="flex-row items-center gap-1 shrink-0">
           <If when={Boolean(props.asset)}>
-            <Button testID={`${prefix()}-copy`} accessibilityLabel={copyLabel()} style={AGENT_MOTION.press} onPress={() => void handleCopy()} class="h-7 px-2 rounded-[6px] bg-transparent hover:bg-tint-field active:scale-[0.98] flex-row items-center gap-1">
+            <Button testID={`${prefix()}-copy`} accessibilityLabel={copyLabel()} style={AGENT_MOTION.press} onPress={() => void handleCopy()} class="min-h-8 px-2.5 py-1 rounded-[6px] bg-transparent hover:bg-tint-field active:scale-[0.98] flex-row items-center gap-1">
               <ToneIcon name={copied() ? "check" : "copy"} size={12} class={copied() ? "tint-added shrink-0" : "tint-ink-secondary shrink-0"} />
-              <Text class={`text-xs ${copied() ? "text-added font-medium" : "text-ink-secondary"}`}>{copyLabel()}</Text>
+              <Text class={`text-base ${copied() ? "text-added font-medium" : "text-ink-secondary"}`}>{copyLabel()}</Text>
             </Button>
           </If>
           <If when={Boolean(props.asset && props.onOpenInWorkspace)}>
-            <Button testID={`${prefix()}-open-workspace`} accessibilityLabel={openLabel()} style={AGENT_MOTION.press} onPress={() => { if (props.asset) props.onOpenInWorkspace?.(props.asset); }} class="h-7 px-2 rounded-[6px] bg-transparent hover:bg-tint-field active:scale-[0.98] flex-row items-center gap-1">
+            <Button testID={`${prefix()}-open-workspace`} accessibilityLabel={openLabel()} style={AGENT_MOTION.press} onPress={() => { if (props.asset) props.onOpenInWorkspace?.(props.asset); }} class="min-h-8 px-2.5 py-1 rounded-[6px] bg-transparent hover:bg-tint-field active:scale-[0.98] flex-row items-center gap-1">
               <ToneIcon name="external-link" size={12} class="tint-ink-secondary shrink-0" />
-              <Text class="text-xs text-ink-secondary">{openLabel()}</Text>
+              <Text class="text-base text-ink-secondary">{openLabel()}</Text>
             </Button>
           </If>
           <If when={Boolean(props.onRefresh)}>
-            <Button testID={`${prefix()}-refresh`} disabled={Boolean(props.loading)} accessibilityLabel={refreshLabel()} style={AGENT_MOTION.press} onPress={() => props.onRefresh?.()} class="h-7 px-2 rounded-[6px] bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1">
+            <Button testID={`${prefix()}-refresh`} disabled={Boolean(props.loading)} accessibilityLabel={refreshLabel()} style={AGENT_MOTION.press} onPress={() => props.onRefresh?.()} class="min-h-8 px-2.5 py-1 rounded-[6px] bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1">
               <ToneIcon name="refresh-cw" size={12} class="tint-ink-secondary shrink-0" />
-              <Text class="text-xs text-foreground">{refreshLabel()}</Text>
+              <Text class="text-base text-foreground">{refreshLabel()}</Text>
             </Button>
           </If>
         </View>

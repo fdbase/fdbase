@@ -267,10 +267,10 @@ export function ChatMessageRow(props: ChatMessageRowProps): JSX.Element {
                           onPress={() =>
                             props.onOpenFile(link().relPath, link().line, link().endLine)
                           }
-                          class="px-2 py-0.5 rounded-sm bg-tint-field hover:bg-tint-strong flex-row items-center gap-1"
+                          class="px-2 py-1 rounded-sm bg-tint-field hover:bg-tint-strong flex-row items-center gap-1"
                         >
                           <ToneIcon name="file-text" size={11} class="tint-cobalt shrink-0" />
-                          <Text class="text-xs font-mono text-cobalt">
+                          <Text class="text-sm font-mono text-cobalt">
                             {link().line
                               ? t("agent.diff.openFileAtLine", {
                                   path: link().relPath,
@@ -402,10 +402,10 @@ export function ChatMessageRow(props: ChatMessageRowProps): JSX.Element {
                   disabled={props.busy}
                   style={resolveMotionStyle(AGENT_MOTION.press)}
                   onPress={() => void props.onRewind?.(props.message.id)}
-                  class="h-7 px-2 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                  class="min-h-7 px-2 py-0.5 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
                 >
                   <ToneIcon name="rotate-ccw" size={12} class="tint-ink-secondary shrink-0" />
-                  <Text class="text-xs text-ink-secondary">
+                  <Text class="text-sm text-ink-secondary">
                     {resolvedLocale() === "en" ? "Rewind" : "回滚到此"}
                   </Text>
                 </Button>
@@ -417,10 +417,10 @@ export function ChatMessageRow(props: ChatMessageRowProps): JSX.Element {
                   disabled={props.busy}
                   style={resolveMotionStyle(AGENT_MOTION.press)}
                   onPress={handleQuoteFollowUp}
-                  class="h-7 px-2 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                  class="min-h-7 px-2 py-0.5 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
                 >
                   <ToneIcon name="quote" size={12} class="tint-ink-secondary shrink-0" />
-                  <Text class="text-xs text-ink-secondary">{t("agent.quote.followUp")}</Text>
+                  <Text class="text-sm text-ink-secondary">{t("agent.quote.followUp")}</Text>
                 </Button>
               </If>
             </View>

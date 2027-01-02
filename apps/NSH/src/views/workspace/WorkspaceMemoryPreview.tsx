@@ -106,7 +106,7 @@ export function WorkspaceMemoryPreview(props: WorkspaceMemoryPreviewProps): JSX.
             <If when={breadcrumbs().length > 0} else={
               <View class="flex-row items-center gap-1.5 min-w-0">
                 <ToneIcon name="brain" size={14} class="tint-ink-secondary shrink-0" />
-                <Text class="text-sm font-medium text-foreground truncate">{props.node.title_cache}</Text>
+                <Text class="text-base font-medium text-foreground truncate">{props.node.title_cache}</Text>
               </View>
             }>
               <Each of={breadcrumbs()} key={(crumb) => crumb.id}>
@@ -118,11 +118,11 @@ export function WorkspaceMemoryPreview(props: WorkspaceMemoryPreviewProps): JSX.
                       <If when={!isLast() && Boolean(props.onSelectBreadcrumb)} else={
                         <View class="flex-row items-center gap-1 min-w-0">
                           <ToneIcon name={isLast() ? "file-text" : "brain"} size={13} class="tint-ink-secondary shrink-0" />
-                          <Text class="text-sm font-medium text-foreground truncate" testID={isLast() ? "memory-projection-title" : undefined}>{crumb().title}</Text>
+                          <Text class="text-base font-medium text-foreground truncate" testID={isLast() ? "memory-projection-title" : undefined}>{crumb().title}</Text>
                         </View>
                       }>
                         <Button style={MOTION.hover} class="px-1.5 py-0.5 rounded-[5px] hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring min-w-0" onPress={() => props.onSelectBreadcrumb?.(crumb().id)}>
-                          <Text class="text-xs text-ink-secondary truncate">{crumb().title}</Text>
+                          <Text class="text-base text-ink-secondary truncate">{crumb().title}</Text>
                         </Button>
                       </If>
                     </View>
@@ -172,7 +172,7 @@ export function WorkspaceMemoryPreview(props: WorkspaceMemoryPreviewProps): JSX.
                 </View>
                 <Text class="text-sm text-ink-secondary tabular-nums">{subtitleText()}</Text>
                 <View class="flex-row items-center justify-between gap-2 flex-wrap pt-0.5">
-                  <Text class="text-xs text-ink-tertiary">{tWorkspaceMemory("workspace.memoryPreview.readOnlyHint")}</Text>
+                  <Text class="text-sm text-ink-tertiary">{tWorkspaceMemory("workspace.memoryPreview.readOnlyHint")}</Text>
                   <If when={Boolean(editedTime())}>
                     <Text class="text-xs text-ink-tertiary tabular-nums">{t("workspace.ctx.lastEdited", { time: editedTime() })}</Text>
                   </If>

@@ -76,7 +76,7 @@ export function CalendarYearView(props: CalendarYearViewProps): JSX.Element {
                       class="flex-row items-center justify-between rounded-xs px-1 py-0.5 hover:bg-tint-field"
                     >
                       <Text
-                        class={`text-base font-semibold ${
+                        class={`text-lg font-semibold ${
                           isCurrentMonth() ? "text-dot-failed" : "text-foreground"
                         }`}
                       >

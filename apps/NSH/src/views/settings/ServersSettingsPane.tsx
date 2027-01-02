@@ -253,7 +253,7 @@ export function ServersSettingsPane(): JSX.Element {
             <SettingsRowIconBadge name="database" />
             <View class="flex-1 min-w-0 gap-1">
               <View class="flex-row items-center gap-2 flex-wrap">
-                <Text class="text-sm font-medium text-foreground">{t("settings.servers.localPg")}</Text>
+                <Text class="text-base font-medium text-foreground">{t("settings.servers.localPg")}</Text>
                 <ToneBadge label={phaseBadge().label} tone={phaseBadge().tone} />
               </View>
               <If when={Boolean(localServerStatus().url)}>
@@ -306,8 +306,8 @@ export function ServersSettingsPane(): JSX.Element {
 
         <If when={Boolean(localServerStatus().dataDir)}>
           <View class="min-h-[44px] px-4 py-2.5 flex-row items-center justify-between gap-4">
-            <Text class="text-xs text-ink-secondary">{t("settings.servers.dataDir")}</Text>
-            <Text class="text-xs font-mono text-ink-tertiary truncate max-w-[440px]">
+            <Text class="text-sm text-ink-secondary">{t("settings.servers.dataDir")}</Text>
+            <Text class="text-sm font-mono text-ink-tertiary truncate max-w-[440px]">
               {localServerStatus().dataDir}
             </Text>
           </View>
@@ -315,7 +315,7 @@ export function ServersSettingsPane(): JSX.Element {
 
         <If when={Boolean(localServerStatus().error)}>
           <View class="px-4 py-2.5 border-t border-border">
-            <Text class="text-xs text-destructive">{localServerStatus().error}</Text>
+            <Text class="text-sm text-destructive">{localServerStatus().error}</Text>
           </View>
         </If>
       </SettingsGroupCard>
@@ -323,7 +323,7 @@ export function ServersSettingsPane(): JSX.Element {
       {/* Server Profiles Group */}
       <View class="gap-2">
         <View class="flex-row items-center justify-between px-1">
-          <Text class="text-xs text-ink-tertiary">{t("settings.servers.list")}</Text>
+          <Text class="text-sm font-medium text-ink-secondary">{t("settings.servers.list")}</Text>
           <View class="flex-row items-center gap-1.5">
             <ToneButton
               variant="ghost"
@@ -357,7 +357,7 @@ export function ServersSettingsPane(): JSX.Element {
                     <SettingsRowIconBadge name={srv().isLocal ? "server" : "globe"} />
                     <View class="flex-1 min-w-0 gap-1">
                       <View class="flex-row items-center gap-2 flex-wrap">
-                        <Text class="text-sm font-medium text-foreground">{srv().name}</Text>
+                        <Text class="text-base font-medium text-foreground">{srv().name}</Text>
                         <If when={isCurrent()}>
                           <ToneBadge label={t("settings.servers.current")} tone="accent" />
                         </If>
@@ -426,7 +426,7 @@ export function ServersSettingsPane(): JSX.Element {
                 return (
                   <View class="px-4 py-2.5 border-t border-border flex-row items-center justify-between gap-2">
                     <View class="flex-row items-center gap-2 flex-1 min-w-0 flex-wrap">
-                      <Text class="text-xs font-medium text-foreground truncate">
+                      <Text class="text-base font-medium text-foreground truncate">
                         {displayName()}
                       </Text>
                       <SettingsHiddenDetail
@@ -456,7 +456,7 @@ export function ServersSettingsPane(): JSX.Element {
       <If when={certInfo()}>
         {(cert) => (
           <View style={G2} class="rounded-[12px] bg-code-bg p-3 gap-1.5">
-            <Text class="text-xs font-medium text-foreground">SPKI SHA-256</Text>
+            <Text class="text-sm font-medium text-foreground">SPKI SHA-256</Text>
             <View class="flex-row items-center">
               <SettingsHiddenDetail
                 label={t("settings.detail.certFingerprint")}
@@ -465,7 +465,7 @@ export function ServersSettingsPane(): JSX.Element {
                 testID="servers-cert-spki-detail"
               />
             </View>
-            <Text class="text-xs text-ink-tertiary">
+            <Text class="text-sm text-ink-tertiary">
               {`${cert().subject || "—"} · ${cert().issuer || "—"}`}
             </Text>
             <If when={Boolean(cert().validFrom || cert().validTo || cert().notBefore || cert().notAfter)}>

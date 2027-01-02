@@ -83,7 +83,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--accent-fill);
   color: var(--on-accent);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -107,7 +107,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--text);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -131,7 +131,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--danger-fill);
   color: var(--on-danger);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -173,7 +173,7 @@
   border-radius: var(--radius-m);
   background-color: var(--danger-tint);
   color: var(--danger);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -185,7 +185,7 @@
   border-radius: var(--radius-m);
   background-color: var(--group);
   color: var(--text);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -222,7 +222,7 @@
 }
 
 .wf-rail-title {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 600;
   color: var(--secondary);
 }
@@ -233,7 +233,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--text);
-  font-size: var(--badge-text);
+  font-size: var(--text-callout);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -267,7 +267,7 @@
 .wf-rail-search-input {
   flex: 1;
   min-width: 0;
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   color: var(--text);
 }
 
@@ -313,7 +313,7 @@
 }
 
 .wf-rail-item-name {
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 600;
   color: var(--text);
 }
@@ -374,7 +374,7 @@
 
 .wf-canvas-desc {
   margin: 0;
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
 }
 
@@ -390,7 +390,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-8);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   color: var(--secondary);
 }
 
@@ -402,7 +402,7 @@
 }
 
 .wf-switch-hint {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
 }
 
@@ -428,7 +428,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 600;
   color: var(--secondary);
   flex-shrink: 0;
@@ -441,7 +441,7 @@
   border-radius: var(--radius-xs);
   background-color: var(--field);
   font-family: var(--mono);
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   color: var(--secondary);
 }
 
@@ -542,7 +542,7 @@
 }
 
 .wf-step-name {
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 600;
   color: var(--text);
 }
@@ -605,7 +605,7 @@
 }
 
 .wf-step-meta-label {
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   font-weight: 500;
   color: var(--tertiary);
 }
@@ -645,7 +645,7 @@
   background-color: var(--code-background);
   color: var(--secondary);
   font-family: var(--mono);
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   line-height: var(--leading-tight);
   overflow-x: auto;
   max-height: 150px;
@@ -730,7 +730,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--secondary);
-  font-size: var(--badge-text);
+  font-size: var(--text-callout);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -760,7 +760,7 @@
   height: 22px;
   padding: 0 var(--space-8);
   border-radius: var(--radius-pill);
-  font-size: var(--badge-text);
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--secondary);
   transition: background-color var(--hover), color var(--hover);
@@ -902,7 +902,7 @@
   border-radius: var(--radius-s);
   background-color: var(--danger-tint);
   color: var(--danger);
-  font-size: var(--badge-text);
+  font-size: var(--text-callout);
 }
 
 .wf-io-grid {
@@ -963,7 +963,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 600;
   color: var(--secondary);
 }
@@ -990,13 +990,13 @@
 }
 
 .wf-template-title {
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 600;
   color: var(--text);
 }
 
 .wf-template-summary {
-  font-size: var(--badge-text);
+  font-size: var(--text-callout);
   color: var(--tertiary);
 }
 
@@ -1050,20 +1050,20 @@
 }
 
 .wf-label {
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--secondary);
 }
 
 .wf-field-hint {
   margin: 0;
-  font-size: var(--badge-text);
+  font-size: var(--text-callout);
   color: var(--tertiary);
 }
 
 .wf-field-error {
   margin: 0;
-  font-size: var(--badge-text);
+  font-size: var(--text-callout);
   color: var(--danger);
 }
 
@@ -1074,7 +1074,7 @@
   border-radius: var(--radius-s);
   background-color: var(--group);
   color: var(--text);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   transition: background-color var(--hover);
 }
 
@@ -1179,7 +1179,7 @@
 .wf-empty-desc {
   margin: 0;
   max-width: 400px;
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
 }
 

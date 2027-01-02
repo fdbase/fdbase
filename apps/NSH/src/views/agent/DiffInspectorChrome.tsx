@@ -111,7 +111,7 @@ export function DiffRepoBar(props: DiffRepoBarProps): JSX.Element {
     >
       <View class="flex-row items-center gap-2 min-w-0 flex-1">
         <ToneIcon name="git-branch" size={12} class="tint-ink-secondary shrink-0" />
-        <Text class="text-xs font-mono text-foreground truncate">{props.branch || "HEAD"}</Text>
+        <Text class="text-sm font-mono text-foreground truncate">{props.branch || "HEAD"}</Text>
         <Text class="text-xs font-mono text-ink-tertiary tabular-nums shrink-0">
           {`+${props.added} -${props.deleted}`}
         </Text>
@@ -128,10 +128,10 @@ export function DiffRepoBar(props: DiffRepoBarProps): JSX.Element {
             testID="diff-git-actions-trigger"
             accessibilityLabel={isEn() ? "Stage & Commit" : "暂存与提交"}
             style={resolveMotionStyle(AGENT_MOTION.press)}
-            class="h-7 px-2 rounded-md bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1.5 shrink-0"
+            class="min-h-8 px-2.5 py-1 rounded-md bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1.5 shrink-0"
           >
             <ToneIcon name="check-square" size={12} class="tint-ink-secondary shrink-0" />
-            <Text class="text-xs text-foreground tabular-nums">
+            <Text class="text-base text-foreground tabular-nums">
               {props.stagedCount > 0
                 ? isEn() ? `Commit (${props.stagedCount})` : `提交 (${props.stagedCount})`
                 : isEn() ? "Commit / Stage" : "暂存 / 提交"}
@@ -178,7 +178,7 @@ export function DiffRepoBar(props: DiffRepoBarProps): JSX.Element {
               onSubmit={props.onCommit}
             />
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-xs text-ink-tertiary tabular-nums">
+              <Text class="text-sm text-ink-tertiary tabular-nums">
                 {props.stagedCount > 0
                   ? t("agent.diff.stagedSection", { count: props.stagedCount })
                   : isEn() ? "Stage files to commit" : "请先暂存待提交文件"}
@@ -232,11 +232,11 @@ export function DiffFilterBar(props: DiffFilterBarProps): JSX.Element {
                 selected={active()}
                 style={resolveMotionStyle(AGENT_MOTION.hover)}
                 onPress={() => props.onFilterChange(tab().id)}
-                class={`h-6 px-2 rounded-md flex-row items-center gap-1 shrink-0 ${
+                class={`min-h-7 px-2.5 py-0.5 rounded-md flex-row items-center gap-1 shrink-0 ${
                   active() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
                 }`}
               >
-                <Text class={`text-xs ${active() ? "text-foreground font-medium" : "text-ink-secondary"}`}>
+                <Text class={`text-sm ${active() ? "text-foreground font-medium" : "text-ink-secondary"}`}>
                   {tab().label}
                 </Text>
                 <If when={tab().count !== undefined}>
@@ -263,14 +263,14 @@ export function DiffFilterBar(props: DiffFilterBarProps): JSX.Element {
           accessibilityLabel={copyLabel()}
           style={resolveMotionStyle(AGENT_MOTION.press)}
           onPress={props.onCopyPatch}
-          class="h-7 px-2 rounded-md bg-transparent hover:bg-tint-field active:scale-[0.98] flex-row items-center gap-1"
+          class="min-h-8 px-2.5 py-1 rounded-md bg-transparent hover:bg-tint-field active:scale-[0.98] flex-row items-center gap-1"
         >
           <ToneIcon
             name={props.copiedPatch ? "check" : "copy"}
             size={12}
             class={props.copiedPatch ? "tint-added shrink-0" : "tint-ink-secondary shrink-0"}
           />
-          <Text class={`text-xs ${props.copiedPatch ? "text-added font-medium" : "text-ink-secondary"}`}>
+          <Text class={`text-base ${props.copiedPatch ? "text-added font-medium" : "text-ink-secondary"}`}>
             {copyLabel()}
           </Text>
         </Button>
@@ -280,10 +280,10 @@ export function DiffFilterBar(props: DiffFilterBarProps): JSX.Element {
           accessibilityLabel={t("common.refresh")}
           style={resolveMotionStyle(AGENT_MOTION.press)}
           onPress={props.onRefresh}
-          class="h-7 px-2 rounded-md bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1"
+          class="min-h-8 px-2.5 py-1 rounded-md bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1"
         >
           <ToneIcon name="refresh-cw" size={12} class="tint-ink-secondary shrink-0" />
-          <Text class="text-xs text-foreground">{t("common.refresh")}</Text>
+          <Text class="text-base text-foreground">{t("common.refresh")}</Text>
         </Button>
       </View>
     </View>
@@ -312,7 +312,7 @@ export function DiffDecisionFooter(props: DiffDecisionFooterProps): JSX.Element 
         when={props.confirmingReject}
         else={
           <View testID="diff-decision-bar" class="px-3 py-2 flex-row items-center justify-between gap-2">
-            <Text class="text-xs font-mono text-ink-tertiary tabular-nums truncate">
+            <Text class="text-sm font-mono text-ink-tertiary tabular-nums truncate">
               {props.summaryLabel}
             </Text>
             <View class="flex-row items-center gap-2 shrink-0">
@@ -344,7 +344,7 @@ export function DiffDecisionFooter(props: DiffDecisionFooterProps): JSX.Element 
         <View testID="diff-reject-confirm-bar" class="px-3 py-2.5 bg-panel gap-2">
           <View class="flex-row items-center gap-2">
             <ToneIcon name="alert-circle" size={14} class="tint-destructive shrink-0" />
-            <Text class="text-xs text-destructive flex-1">
+            <Text class="text-sm text-destructive flex-1">
               {isEn()
                 ? "Discarding changes permanently reverts uncommitted workspace edits and cannot be undone."
                 : "撤销变更将永久丢弃当前未提交的工作区修改，且无法恢复。"}

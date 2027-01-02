@@ -104,7 +104,7 @@ export function QuickInputPrimitive(props: QuickInputPrimitiveProps): JSX.Elemen
           submitBehavior="submit"
           autoCorrect={false}
           spellCheck={false}
-          class={`flex-1 text-sm ${primaryText()} ${
+          class={`flex-1 text-base ${primaryText()} ${
             props.inverted ? "placeholder:text-background/60" : "placeholder:text-ink-tertiary"
           }`}
           onCompositionChange={({ composing: isComp }) => composing.set(isComp)}
@@ -114,10 +114,10 @@ export function QuickInputPrimitive(props: QuickInputPrimitiveProps): JSX.Elemen
         <Button
           testID="quick-input-submit"
           style={MOTION.press}
-          class={`px-2.5 h-7 rounded-[7px] items-center justify-center shrink-0 ${submitBtnClass()}`}
+          class={`px-2.5 min-h-7 rounded-[7px] items-center justify-center shrink-0 ${submitBtnClass()}`}
           onPress={handleSubmit}
         >
-          <Text class={`text-xs font-medium leading-none ${submitBtnText()}`}>
+          <Text class={`text-base font-medium leading-none ${submitBtnText()}`}>
             {props.spec.submit_label ?? (isZh() ? "提交" : "Submit")}
           </Text>
         </Button>
@@ -125,7 +125,7 @@ export function QuickInputPrimitive(props: QuickInputPrimitiveProps): JSX.Elemen
       <If when={Boolean(props.spec.hint)}>
         <Text
           style={{ numberOfLines: 1 }}
-          class={`text-xs line-clamp-1 truncate ${mutedText()}`}
+          class={`text-sm line-clamp-1 truncate ${mutedText()}`}
         >
           {props.spec.hint ?? ""}
         </Text>
@@ -158,7 +158,7 @@ export function MiniTablePrimitive(props: MiniTablePrimitiveProps): JSX.Element 
         when={hasData()}
         else={
           <View class="flex-1 items-center justify-center py-3">
-            <Text class={`text-xs ${mutedText()}`}>
+            <Text class={`text-sm ${mutedText()}`}>
               {props.spec.empty_text ?? (isZh() ? "暂无表格数据" : "No table data")}
             </Text>
           </View>
@@ -173,7 +173,7 @@ export function MiniTablePrimitive(props: MiniTablePrimitiveProps): JSX.Element 
               {(col, idx) => (
                 <Text
                   style={{ numberOfLines: 1 }}
-                  class={`flex-1 min-w-0 text-xs font-medium line-clamp-1 truncate ${secondaryText()} ${
+                  class={`flex-1 min-w-0 text-sm font-medium line-clamp-1 truncate ${secondaryText()} ${
                     numericFlags()[idx()] ? "text-right" : "text-left"
                   }`}
                 >
@@ -198,7 +198,7 @@ export function MiniTablePrimitive(props: MiniTablePrimitiveProps): JSX.Element 
                       return (
                         <Text
                           style={{ numberOfLines: 1 }}
-                          class={`flex-1 min-w-0 text-sm line-clamp-1 truncate ${primaryText()} ${
+                          class={`flex-1 min-w-0 text-base line-clamp-1 truncate ${primaryText()} ${
                             isNum() ? "text-right tabular-nums font-medium" : "text-left"
                           }`}
                         >
@@ -242,7 +242,7 @@ export function TimelinePrimitive(props: TimelinePrimitiveProps): JSX.Element {
         when={totalNodes() > 0}
         else={
           <View class="flex-1 items-center justify-center py-3">
-            <Text class={`text-xs ${mutedText()}`}>
+            <Text class={`text-sm ${mutedText()}`}>
               {props.spec.empty_text ?? (isZh() ? "暂无时间线记录" : "No timeline events")}
             </Text>
           </View>
@@ -270,7 +270,7 @@ export function TimelinePrimitive(props: TimelinePrimitiveProps): JSX.Element {
                     <View class="flex-row items-baseline justify-between gap-2 min-w-0">
                       <Text
                         style={{ numberOfLines: 1 }}
-                        class={`text-sm font-medium line-clamp-1 truncate flex-1 ${primaryText()}`}
+                        class={`text-base font-medium line-clamp-1 truncate flex-1 ${primaryText()}`}
                       >
                         {node().title}
                       </Text>
@@ -281,7 +281,7 @@ export function TimelinePrimitive(props: TimelinePrimitiveProps): JSX.Element {
                     <If when={Boolean(node().subtitle)}>
                       <Text
                         style={{ numberOfLines: 1 }}
-                        class={`text-xs line-clamp-1 truncate ${secondaryText()}`}
+                        class={`text-sm line-clamp-1 truncate ${secondaryText()}`}
                       >
                         {node().subtitle ?? ""}
                       </Text>

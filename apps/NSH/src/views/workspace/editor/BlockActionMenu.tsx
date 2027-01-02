@@ -49,7 +49,7 @@ export function BlockActionMenu(props: BlockActionMenuProps): JSX.Element {
       class="w-[218px] bg-popover rounded-[12px] overflow-hidden flex-col"
     >
       <View class="px-3 pt-2 pb-1">
-        <Text class="text-xs font-medium text-ink-tertiary">{chromeCopy().blockTurnInto}</Text>
+        <Text class="text-sm font-medium text-ink-tertiary">{chromeCopy().blockTurnInto}</Text>
       </View>
 
       <Scroll class="max-h-[248px]" contentClass="px-1.5 pb-1 gap-0.5">

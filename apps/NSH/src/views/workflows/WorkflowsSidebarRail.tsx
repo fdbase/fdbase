@@ -58,7 +58,7 @@ export function WorkflowsSidebarRail(props: WorkflowsSidebarRailProps): JSX.Elem
       {/* 54px Roster Header */}
       <View class="h-[54px] px-3.5 flex-row items-center justify-between gap-2 shrink-0">
         <View class="flex-row items-center gap-2 min-w-0">
-          <Text class="text-base font-semibold text-foreground truncate">
+          <Text class="text-lg font-semibold text-foreground truncate">
             {t("workflows.title")}
           </Text>
           <Text
@@ -111,14 +111,14 @@ export function WorkflowsSidebarRail(props: WorkflowsSidebarRailProps): JSX.Elem
                   selected={active()}
                   style={resolveMotionStyle(MOTION.press)}
                   onPress={() => props.onTriggerFilterChange(chip().value)}
-                  class={`h-6 px-2 rounded-full items-center justify-center active:scale-[0.97] ${
+                  class={`min-h-7 py-1 px-2.5 rounded-full items-center justify-center active:scale-[0.97] ${
                     active()
                       ? "bg-tint-strong"
                       : "bg-transparent hover:bg-tint-field"
                   }`}
                 >
                   <Text
-                    class={`text-xs ${
+                    class={`text-sm ${
                       active() ? "font-medium text-foreground" : "text-ink-secondary"
                     }`}
                   >

@@ -94,7 +94,7 @@ export function ProviderCloneDeleteDialogs(
           )}
         >
           <View style={G2} class="rounded-[10px] bg-warning/15 px-3 py-2">
-            <Text class="text-xs text-attention">
+            <Text class="text-sm text-attention">
               {`${t("settings.modelRoles.title")}: ${props
                 .referencedRolesForProvider(props.deleteTarget()?.id ?? "")
                 .map((r) => t(`settings.modelRoles.role.${r}` as MessageKey))

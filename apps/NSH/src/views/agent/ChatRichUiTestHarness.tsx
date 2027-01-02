@@ -137,21 +137,21 @@ function ChatRichUiTestHarness() {
             onPress={() => activeTab.set("rich")}
             class="px-2.5 py-1 rounded-md bg-tint-field"
           >
-            <Text class="text-xs text-foreground">Rich</Text>
+            <Text class="text-sm text-foreground">Rich</Text>
           </Button>
           <Button
             testID="harness-tab-preview"
             onPress={() => activeTab.set("preview")}
             class="px-2.5 py-1 rounded-md bg-tint-field"
           >
-            <Text class="text-xs text-foreground">Preview</Text>
+            <Text class="text-sm text-foreground">Preview</Text>
           </Button>
           <Button
             testID="harness-tab-diff"
             onPress={() => activeTab.set("diff")}
             class="px-2.5 py-1 rounded-md bg-tint-field"
           >
-            <Text class="text-xs text-foreground">Diff</Text>
+            <Text class="text-sm text-foreground">Diff</Text>
           </Button>
         </View>
         <Text testID="harness-log" class="text-xs font-mono text-ink-secondary">
@@ -181,7 +181,7 @@ function ChatRichUiTestHarness() {
               onPress={() => actionsDisabled.update((v) => !v)}
               class="px-2 py-0.5 rounded-md bg-tint-field"
             >
-              <Text class="text-xs text-ink-secondary">ToggleDisabled</Text>
+              <Text class="text-sm text-ink-secondary">ToggleDisabled</Text>
             </Button>
           </View>
 
@@ -207,42 +207,42 @@ function ChatRichUiTestHarness() {
               onPress={() => previewMode.set("empty")}
               class="px-2 py-1 rounded-md bg-tint-field"
             >
-              <Text class="text-xs text-foreground">Empty</Text>
+              <Text class="text-sm text-foreground">Empty</Text>
             </Button>
             <Button
               testID="preview-mode-loading"
               onPress={() => previewMode.set("loading")}
               class="px-2 py-1 rounded-md bg-tint-field"
             >
-              <Text class="text-xs text-foreground">Loading</Text>
+              <Text class="text-sm text-foreground">Loading</Text>
             </Button>
             <Button
               testID="preview-mode-error"
               onPress={() => previewMode.set("error")}
               class="px-2 py-1 rounded-md bg-tint-field"
             >
-              <Text class="text-xs text-foreground">Error</Text>
+              <Text class="text-sm text-foreground">Error</Text>
             </Button>
             <Button
               testID="preview-mode-page"
               onPress={() => previewMode.set("page")}
               class="px-2 py-1 rounded-md bg-tint-field"
             >
-              <Text class="text-xs text-foreground">Page</Text>
+              <Text class="text-sm text-foreground">Page</Text>
             </Button>
             <Button
               testID="preview-mode-table"
               onPress={() => previewMode.set("table")}
               class="px-2 py-1 rounded-md bg-tint-field"
             >
-              <Text class="text-xs text-foreground">Table</Text>
+              <Text class="text-sm text-foreground">Table</Text>
             </Button>
             <Button
               testID="preview-mode-code"
               onPress={() => previewMode.set("code")}
               class="px-2 py-1 rounded-md bg-tint-field"
             >
-              <Text class="text-xs text-foreground">Code</Text>
+              <Text class="text-sm text-foreground">Code</Text>
             </Button>
           </View>
 

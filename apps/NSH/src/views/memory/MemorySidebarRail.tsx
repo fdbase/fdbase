@@ -166,7 +166,7 @@ export function MemorySidebarRail(props: MemorySidebarRailProps): JSX.Element {
       <Scroll class="flex-1 min-h-0" contentClass="px-2.5 py-3 gap-4">
         {/* 1. Scope & Tier Navigation */}
         <View class="gap-1">
-          <Text class="px-2 pb-0.5 text-xs font-medium text-ink-tertiary">
+          <Text class="px-2 pb-0.5 text-sm font-medium text-ink-tertiary">
             {t("memory.rail.scope")}
           </Text>
           <Each of={SCOPE_ITEMS} key={(item) => item.id}>
@@ -206,7 +206,7 @@ export function MemorySidebarRail(props: MemorySidebarRailProps): JSX.Element {
                       }
                     />
                     <Text
-                      class={`text-sm truncate ${
+                      class={`text-base truncate ${
                         isHotAccent()
                           ? "font-medium text-cobalt"
                           : active()
@@ -241,7 +241,7 @@ export function MemorySidebarRail(props: MemorySidebarRailProps): JSX.Element {
           class="rounded-[12px] border border-border bg-tint-field/50 px-2.5 py-2.5 gap-2"
         >
           <View class="flex-row items-center justify-between gap-1.5">
-            <Text class="text-xs font-medium text-foreground truncate">
+            <Text class="text-sm font-medium text-foreground truncate">
               {t("memory.budget.title")}
             </Text>
             <ToneBadge
@@ -262,7 +262,7 @@ export function MemorySidebarRail(props: MemorySidebarRailProps): JSX.Element {
               {`${props.budget.hotUsed}/${props.budget.hotCap} tok`}
             </Text>
             <If when={isOverBudget()}>
-              <Text class="text-xs leading-snug text-destructive tabular-nums">
+              <Text class="text-sm leading-snug text-destructive tabular-nums">
                 {t("memory.budget.hardCapHint", {
                   hardCap: String(props.budget.hotHardCap),
                 })}
@@ -273,7 +273,7 @@ export function MemorySidebarRail(props: MemorySidebarRailProps): JSX.Element {
 
         {/* 3. Hierarchical Topic Directory Tree */}
         <View class="gap-1">
-          <Text class="px-2 pb-0.5 text-xs font-medium text-ink-tertiary">
+          <Text class="px-2 pb-0.5 text-sm font-medium text-ink-tertiary">
             {t("memory.rail.topics")}
           </Text>
 
@@ -296,7 +296,7 @@ export function MemorySidebarRail(props: MemorySidebarRailProps): JSX.Element {
                 class={props.topicFilter === null ? "tint-foreground" : "tint-ink-secondary"}
               />
               <Text
-                class={`text-sm truncate ${
+                class={`text-base truncate ${
                   props.topicFilter === null
                     ? "font-medium text-foreground"
                     : "text-ink-secondary"
@@ -363,7 +363,7 @@ export function MemorySidebarRail(props: MemorySidebarRailProps): JSX.Element {
                           class={groupSelected() ? "tint-foreground" : "tint-ink-secondary"}
                         />
                         <Text
-                          class={`text-sm truncate ${
+                          class={`text-base truncate ${
                             groupSelected()
                               ? "font-medium text-foreground"
                               : "text-ink-secondary"
@@ -396,7 +396,7 @@ export function MemorySidebarRail(props: MemorySidebarRailProps): JSX.Element {
                               accessibilityLabel={child().path}
                               style={MOTION.press}
                               onPress={() => props.onSelectTopic(child().path)}
-                              class={`w-full min-h-7 py-1 px-2 flex-row items-center justify-between gap-1.5 rounded-[8px] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring ${
+                              class={`w-full min-h-8 py-1 px-2 flex-row items-center justify-between gap-1.5 rounded-[8px] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring ${
                                 childSelected()
                                   ? "bg-tint-strong"
                                   : "bg-transparent hover:bg-tint-field"
@@ -411,7 +411,7 @@ export function MemorySidebarRail(props: MemorySidebarRailProps): JSX.Element {
                                   }
                                 />
                                 <Text
-                                  class={`text-sm truncate ${
+                                  class={`text-base truncate ${
                                     childSelected()
                                       ? "font-medium text-foreground"
                                       : "text-ink-secondary"
@@ -447,7 +447,7 @@ export function MemorySidebarRail(props: MemorySidebarRailProps): JSX.Element {
               accessibilityLabel={t("memory.rail.uncategorized")}
               style={MOTION.press}
               onPress={() => props.onSelectTopic(UNCATEGORIZED_TOPIC)}
-              class={`w-full min-h-7 py-1 px-2 flex-row items-center justify-between gap-2 rounded-[8px] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring ${
+              class={`w-full min-h-8 py-1 px-2 flex-row items-center justify-between gap-2 rounded-[8px] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring ${
                 props.topicFilter === UNCATEGORIZED_TOPIC
                   ? "bg-tint-strong"
                   : "bg-transparent hover:bg-tint-field"
@@ -464,7 +464,7 @@ export function MemorySidebarRail(props: MemorySidebarRailProps): JSX.Element {
                   }
                 />
                 <Text
-                  class={`text-sm truncate ${
+                  class={`text-base truncate ${
                     props.topicFilter === UNCATEGORIZED_TOPIC
                       ? "font-medium text-foreground"
                       : "text-ink-secondary"
@@ -488,7 +488,7 @@ export function MemorySidebarRail(props: MemorySidebarRailProps): JSX.Element {
 
         {/* 4. Memory Category Quick Filter */}
         <View class="gap-1">
-          <Text class="px-2 pb-0.5 text-xs font-medium text-ink-tertiary">
+          <Text class="px-2 pb-0.5 text-sm font-medium text-ink-tertiary">
             {t("memory.rail.categories")}
           </Text>
           <Each of={CATEGORY_ITEMS} key={(item) => item.category}>
@@ -517,7 +517,7 @@ export function MemorySidebarRail(props: MemorySidebarRailProps): JSX.Element {
                       class={active() ? "tint-foreground" : "tint-ink-secondary"}
                     />
                     <Text
-                      class={`text-sm truncate ${
+                      class={`text-base truncate ${
                         active()
                           ? "font-medium text-foreground"
                           : "text-ink-secondary"
@@ -554,7 +554,7 @@ export function MemorySidebarRail(props: MemorySidebarRailProps): JSX.Element {
           <View class="w-full flex-row items-center justify-between gap-2">
             <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
               <ToneIcon name="lock" size={13} class="tint-ink-secondary shrink-0" />
-              <Text class="text-sm font-medium text-foreground truncate">
+              <Text class="text-base font-medium text-foreground truncate">
                 {driverLabel()}
               </Text>
             </View>

@@ -59,7 +59,7 @@ export function ProviderListSection(props: ProviderListSectionProps): JSX.Elemen
           <Text
             class={
               props.embedded
-                ? "text-xs font-medium text-ink-tertiary px-0.5"
+                ? "text-sm font-medium text-ink-tertiary px-0.5"
                 : "text-2xl font-semibold text-foreground"
             }
           >
@@ -86,10 +86,10 @@ export function ProviderListSection(props: ProviderListSectionProps): JSX.Elemen
                 testID="providers-more-tools-btn"
                 accessibilityLabel={studioText("moreTools")}
                 style={resolveMotionStyle(MOTION.press)}
-                class="h-7 px-2 rounded-sm flex-row items-center gap-1 bg-transparent hover:bg-tint-field active:scale-[0.97]"
+                class="min-h-8 px-2.5 rounded-sm flex-row items-center gap-1.5 bg-transparent hover:bg-tint-field active:scale-[0.97]"
               >
                 <ToneIcon name="more-horizontal" size={14} class="tint-ink-secondary" />
-                <Text class="text-xs text-ink-secondary">{studioText("moreTools")}</Text>
+                <Text class="text-base text-ink-secondary">{studioText("moreTools")}</Text>
               </Button>
             }
           >
@@ -101,10 +101,10 @@ export function ProviderListSection(props: ProviderListSectionProps): JSX.Elemen
                   toolsOpen.set(false);
                   props.onBatchTest();
                 }}
-                class="h-8 px-2.5 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
+                class="min-h-8 px-2.5 py-1 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
               >
                 <ToneIcon name="zap" size={13} class="tint-ink-secondary" />
-                <Text class="text-xs text-foreground">{t("settings.providers.test")}</Text>
+                <Text class="text-base text-foreground">{t("settings.providers.test")}</Text>
               </Button>
               <If when={!isReadOnly()}>
                 <Button
@@ -114,10 +114,10 @@ export function ProviderListSection(props: ProviderListSectionProps): JSX.Elemen
                     toolsOpen.set(false);
                     props.onScanLocal();
                   }}
-                  class="h-8 px-2.5 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
+                  class="min-h-8 px-2.5 py-1 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
                 >
                   <ToneIcon name="search" size={13} class="tint-ink-secondary" />
-                  <Text class="text-xs text-foreground">{t("settings.import.scanLocal")}</Text>
+                  <Text class="text-base text-foreground">{t("settings.import.scanLocal")}</Text>
                 </Button>
                 <Button
                   testID="providers-export-template-btn"
@@ -125,10 +125,10 @@ export function ProviderListSection(props: ProviderListSectionProps): JSX.Elemen
                     toolsOpen.set(false);
                     props.onExportTemplate();
                   }}
-                  class="h-8 px-2.5 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
+                  class="min-h-8 px-2.5 py-1 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
                 >
                   <ToneIcon name="copy" size={13} class="tint-ink-secondary" />
-                  <Text class="text-xs text-foreground">
+                  <Text class="text-base text-foreground">
                     {t("settings.import.exportTemplate")}
                   </Text>
                 </Button>
@@ -138,10 +138,10 @@ export function ProviderListSection(props: ProviderListSectionProps): JSX.Elemen
                     toolsOpen.set(false);
                     props.onOpenImportTemplate();
                   }}
-                  class="h-8 px-2.5 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
+                  class="min-h-8 px-2.5 py-1 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
                 >
                   <ToneIcon name="upload" size={13} class="tint-ink-secondary" />
-                  <Text class="text-xs text-foreground">{t("settings.mcp.importJson")}</Text>
+                  <Text class="text-base text-foreground">{t("settings.mcp.importJson")}</Text>
                 </Button>
               </If>
             </TonePopoverContent>
@@ -161,7 +161,7 @@ export function ProviderListSection(props: ProviderListSectionProps): JSX.Elemen
 
       <If when={Boolean(props.loadError)}>
         <View style={G2} class="rounded-[12px] bg-surface px-4 py-3">
-          <Text class="text-xs text-destructive">{props.loadError ?? ""}</Text>
+          <Text class="text-sm text-destructive">{props.loadError ?? ""}</Text>
         </View>
       </If>
 
@@ -224,7 +224,7 @@ export function ProviderListSection(props: ProviderListSectionProps): JSX.Elemen
                       />
                       <View class="flex-1 min-w-0 gap-0.5 items-start">
                         <View class="flex-row items-center gap-2 flex-wrap">
-                          <Text class="text-sm font-medium text-foreground truncate">
+                          <Text class="text-base font-medium text-foreground truncate">
                             {prov().name}
                           </Text>
                           <If when={prov().is_default}>
@@ -235,10 +235,10 @@ export function ProviderListSection(props: ProviderListSectionProps): JSX.Elemen
                           </If>
                         </View>
                         <View class="flex-row items-center gap-1.5 flex-wrap">
-                          <Text class="text-xs text-ink-tertiary truncate">
+                          <Text class="text-sm text-ink-tertiary truncate">
                             {`${kindLabel(prov().kind)} · ${studioText("modelCount", { count: modelCount() })}`}
                           </Text>
-                          <Text class="text-xs font-mono text-ink-secondary truncate">
+                          <Text class="text-sm font-mono text-ink-secondary truncate">
                             {prov().default_model}
                           </Text>
                         </View>
@@ -301,7 +301,7 @@ export function ProviderListSection(props: ProviderListSectionProps): JSX.Elemen
                           </If>
                         </View>
                         <If when={!probe()!.ok}>
-                          <Text class="text-xs text-destructive truncate">
+                          <Text class="text-sm text-destructive truncate">
                             {probe()!.remediation || probe()!.message}
                           </Text>
                         </If>
@@ -335,7 +335,7 @@ export function ProviderListSection(props: ProviderListSectionProps): JSX.Elemen
               >
                 <ToneIcon name="plus" size={15} class="tint-ink-secondary" />
               </View>
-              <Text class="text-sm font-medium text-ink-secondary">
+              <Text class="text-base font-medium text-ink-secondary">
                 {t("settings.providers.add")}
               </Text>
             </Button>

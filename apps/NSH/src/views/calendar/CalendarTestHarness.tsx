@@ -46,21 +46,21 @@ export function CalendarTestHarness(): JSX.Element {
             onPress={() => dispatchHomeWidgetUri("fdb://default/calendar/event/ev-deep-1")}
             class="px-2 py-0.5 rounded-xs bg-tint-field"
           >
-            <Text class="text-xs text-foreground">deeplink-event</Text>
+            <Text class="text-base text-foreground">deeplink-event</Text>
           </Button>
           <Button
             testID="harness-disable-cal-plugin"
             onPress={() => syncSpacePluginEnabled("default", "core.calendar", false)}
             class="px-2 py-0.5 rounded-xs bg-tint-field"
           >
-            <Text class="text-xs text-foreground">disable-plugin</Text>
+            <Text class="text-base text-foreground">disable-plugin</Text>
           </Button>
           <Button
             testID="harness-enable-cal-plugin"
             onPress={() => syncSpacePluginEnabled("default", "core.calendar", true)}
             class="px-2 py-0.5 rounded-xs bg-tint-field"
           >
-            <Text class="text-xs text-foreground">enable-plugin</Text>
+            <Text class="text-base text-foreground">enable-plugin</Text>
           </Button>
         </View>
         <If when={activeRoute() === "calendar"}>

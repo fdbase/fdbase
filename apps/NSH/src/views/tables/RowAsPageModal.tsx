@@ -335,7 +335,7 @@ export function RowAsPageModal(props: RowAsPageModalProps): JSX.Element {
                 size={13}
                 class="tint-ink-secondary"
               />
-              <Text class="text-xs font-medium text-ink-secondary">
+              <Text class="text-sm font-medium text-ink-secondary">
                 {copy().propertiesSection}
               </Text>
               <Text class="text-xs text-ink-tertiary tabular-nums">
@@ -351,7 +351,7 @@ export function RowAsPageModal(props: RowAsPageModalProps): JSX.Element {
                   class="px-1.5 py-0.5 rounded-[5px] hover:bg-tint-field active:scale-[0.96]"
                   onPress={handleResetPropertyOrder}
                 >
-                  <Text class="text-xs text-ink-secondary">{copy().resetPropertyOrder}</Text>
+                  <Text class="text-sm text-ink-secondary">{copy().resetPropertyOrder}</Text>
                 </Button>
               </If>
               <Text class="text-xs text-ink-tertiary">
@@ -374,7 +374,7 @@ export function RowAsPageModal(props: RowAsPageModalProps): JSX.Element {
                           size={12}
                           class="tint-ink-tertiary shrink-0"
                         />
-                        <Text class="text-xs font-medium text-ink-secondary truncate">
+                        <Text class="text-sm font-medium text-ink-secondary truncate">
                           {field().name}
                         </Text>
                       </View>
@@ -432,7 +432,7 @@ export function RowAsPageModal(props: RowAsPageModalProps): JSX.Element {
 
         {/* Rich Markdown Document Body */}
         <View class="gap-2 pt-2 border-t border-border">
-          <Text class="text-xs font-medium text-ink-tertiary">{t("tables.body")}</Text>
+          <Text class="text-sm font-medium text-ink-tertiary">{t("tables.body")}</Text>
           <View
             style={G2}
             class={`rounded-[12px] bg-surface p-3 ${isFull ? "min-h-[320px]" : "min-h-[180px]"}`}
@@ -453,12 +453,12 @@ export function RowAsPageModal(props: RowAsPageModalProps): JSX.Element {
                 nodes: {
                   "heading[level=1]": "text-xl font-semibold text-foreground",
                   "heading[level=2]": "text-lg font-semibold text-foreground",
-                  paragraph: "text-sm text-foreground",
-                  codeBlock: "bg-code-bg rounded-md p-2.5 font-mono text-xs text-foreground",
+                  paragraph: "text-base text-foreground",
+                  codeBlock: "bg-code-bg rounded-md p-2.5 font-mono text-sm text-foreground",
                 },
                 marks: {
                   bold: "font-semibold text-foreground",
-                  code: "bg-code-bg px-1 rounded-sm font-mono text-xs text-foreground",
+                  code: "bg-code-bg px-1 rounded-sm font-mono text-sm text-foreground",
                   link: "text-cobalt underline",
                 },
               }}
@@ -542,11 +542,11 @@ export function RowAsPageModal(props: RowAsPageModalProps): JSX.Element {
             <View class="h-[46px] shrink-0 flex-row items-center justify-between px-4 border-b border-border gap-2">
               <View class="flex-row items-center gap-2 min-w-0 flex-1">
                 <ToneIcon name="table-2" size={14} class="tint-ink-tertiary shrink-0" />
-                <Text class="text-xs text-ink-secondary truncate">
+                <Text class="text-sm text-ink-secondary truncate">
                   {props.table?.name ?? ""}
                 </Text>
-                <Text class="text-xs text-ink-tertiary">/</Text>
-                <Text class="text-sm font-semibold text-foreground truncate">
+                <Text class="text-sm text-ink-tertiary">/</Text>
+                <Text class="text-base font-semibold text-foreground truncate">
                   {displayTitle()}
                 </Text>
               </View>
@@ -599,12 +599,12 @@ export function RowAsPageModal(props: RowAsPageModalProps): JSX.Element {
               >
                 <ToneIcon name="chevron-left" size={14} class="tint-ink-secondary" />
                 <ToneIcon name="table-2" size={13} class="tint-ink-tertiary" />
-                <Text class="text-xs font-medium text-ink-secondary truncate max-w-[200px]">
+                <Text class="text-base font-medium text-ink-secondary truncate max-w-[200px]">
                   {props.table?.name ?? tablesGridCopy().backToTable}
                 </Text>
               </Button>
-              <Text class="text-xs text-ink-tertiary select-none">/</Text>
-              <Text class="text-xs font-medium text-foreground truncate max-w-[280px]">
+              <Text class="text-sm text-ink-tertiary select-none">/</Text>
+              <Text class="text-base font-medium text-foreground truncate max-w-[280px]">
                 {displayTitle()}
               </Text>
             </View>

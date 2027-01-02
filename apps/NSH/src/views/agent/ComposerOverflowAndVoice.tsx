@@ -53,7 +53,7 @@ export function ComposerOverflowMenu(props: ComposerOverflowMenuProps): JSX.Elem
         </Button>
       }
     >
-      <TonePopoverContent testID={`${props.testIDPrefix}-more-menu`} class="w-[220px] gap-0.5">
+      <TonePopoverContent testID={`${props.testIDPrefix}-more-menu`} class="w-[240px] gap-0.5">
         <If when={props.supportedEffortLevels.length > 0}>
           <Button
             testID={`${props.testIDPrefix}-more-effort`}
@@ -64,8 +64,8 @@ export function ComposerOverflowMenu(props: ComposerOverflowMenuProps): JSX.Elem
             }}
             class="px-2.5 py-1.5 rounded-sm bg-transparent hover:bg-tint-field flex-row items-center justify-between"
           >
-            <Text class="text-sm text-foreground">{t("agent.effort.label")}</Text>
-            <Text class="text-xs text-ink-secondary">{props.effortLabel}</Text>
+            <Text class="text-base text-foreground">{t("agent.effort.label")}</Text>
+            <Text class="text-sm text-ink-secondary">{props.effortLabel}</Text>
           </Button>
         </If>
         <If when={Boolean(props.permissionMode && props.onPermissionModeChange)}>
@@ -80,8 +80,8 @@ export function ComposerOverflowMenu(props: ComposerOverflowMenuProps): JSX.Elem
             }}
             class="px-2.5 py-1.5 rounded-sm bg-transparent hover:bg-tint-field flex-row items-center justify-between"
           >
-            <Text class="text-sm text-foreground">{t("settings.permissions.modeLabel")}</Text>
-            <Text class="text-xs text-ink-secondary">{props.permissionMode ?? ""}</Text>
+            <Text class="text-base text-foreground">{t("settings.permissions.modeLabel")}</Text>
+            <Text class="text-sm text-ink-secondary">{props.permissionMode ?? ""}</Text>
           </Button>
         </If>
         <If when={Boolean(props.onPickAttachment)}>
@@ -94,7 +94,7 @@ export function ComposerOverflowMenu(props: ComposerOverflowMenuProps): JSX.Elem
             }}
             class="px-2.5 py-1.5 rounded-sm bg-transparent hover:bg-tint-field flex-row items-center justify-between"
           >
-            <Text class="text-sm text-foreground">
+            <Text class="text-base text-foreground">
               {composerLocaleText("添加附件", "Add attachment")}
             </Text>
             <ToneIcon name="paperclip" size={12} class="tint-ink-secondary" />
@@ -110,10 +110,10 @@ export function ComposerOverflowMenu(props: ComposerOverflowMenuProps): JSX.Elem
             }}
             class="px-2.5 py-1.5 rounded-sm bg-transparent hover:bg-tint-field flex-row items-center justify-between"
           >
-            <Text class="text-sm text-foreground">
+            <Text class="text-base text-foreground">
               {composerLocaleText("提及对象或资源 (@)", "Mention (@)")}
             </Text>
-            <Text class="text-xs font-mono text-ink-secondary">@</Text>
+            <Text class="text-sm font-mono text-ink-secondary">@</Text>
           </Button>
         </If>
         <If when={Boolean(props.onToggleVoice)}>
@@ -126,7 +126,7 @@ export function ComposerOverflowMenu(props: ComposerOverflowMenuProps): JSX.Elem
             }}
             class="px-2.5 py-1.5 rounded-sm bg-transparent hover:bg-tint-field flex-row items-center justify-between"
           >
-            <Text class="text-sm text-foreground">{t("agent.voiceStartTooltip")}</Text>
+            <Text class="text-base text-foreground">{t("agent.voiceStartTooltip")}</Text>
             <ToneIcon name="mic" size={12} class="tint-ink-secondary" />
           </Button>
         </If>
@@ -140,7 +140,7 @@ export function ComposerOverflowMenu(props: ComposerOverflowMenuProps): JSX.Elem
             }}
             class="px-2.5 py-1.5 rounded-sm bg-transparent hover:bg-tint-field flex-row items-center justify-between"
           >
-            <Text class="text-sm text-foreground">{t("settings.runtime.inspect")}</Text>
+            <Text class="text-base text-foreground">{t("settings.runtime.inspect")}</Text>
             <ToneIcon name="cpu" size={12} class="tint-ink-secondary" />
           </Button>
         </If>
@@ -167,9 +167,9 @@ export function ComposerQuickVoiceCluster(props: {
                 testID={qm().testID}
                 style={resolveMotionStyle(MOTION.press)}
                 onPress={() => props.onPickQuickMention(qm().slug)}
-                class="h-7 px-2 rounded-md bg-transparent hover:bg-tint-field active:scale-[0.98] items-center justify-center shrink-0"
+                class="min-h-8 px-2.5 py-1 rounded-md bg-transparent hover:bg-tint-field active:scale-[0.98] items-center justify-center shrink-0"
               >
-                <Text class="text-xs text-ink-secondary">{qm().label}</Text>
+                <Text class="text-base text-ink-secondary">{qm().label}</Text>
               </Button>
             )}
           </Each>

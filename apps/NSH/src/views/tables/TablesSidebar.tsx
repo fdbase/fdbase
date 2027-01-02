@@ -21,7 +21,7 @@ export function TablesSidebar(props: TablesSidebarProps): JSX.Element {
     <If when={!props.hideSidebar}>
       <View class="w-[272px] bg-sidebar border-r border-border flex-col" testID="tables-sidebar">
         <View class="h-[46px] px-4 flex-row items-center justify-between gap-2 border-b border-outline/40">
-          <Text class="text-base font-semibold text-foreground">{t("tables.title")}</Text>
+          <Text class="text-lg font-semibold text-foreground">{t("tables.title")}</Text>
           <Button
             testID="tables-create-table-btn"
             accessibilityLabel={t("tables.newTable")}
@@ -38,7 +38,7 @@ export function TablesSidebar(props: TablesSidebarProps): JSX.Element {
             when={props.tables().length > 0}
             else={
               <View class="px-3 py-6">
-                <Text class="text-xs text-ink-tertiary">{t("tables.emptyList")}</Text>
+                <Text class="text-sm text-ink-tertiary">{t("tables.emptyList")}</Text>
               </View>
             }
           >

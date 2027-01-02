@@ -47,11 +47,11 @@ export function ToneToastHost(): JSX.Element {
                   class={`h-2 w-2 shrink-0 rounded-full ${SEVERITY_ACCENT[entry().record.severity ?? "neutral"]}`}
                 />
                 <View class="flex-1 min-w-0 gap-0.5">
-                  <Text class="text-sm font-medium text-foreground truncate">
+                  <Text class="text-base font-medium text-foreground truncate">
                     {entry().record.title}
                   </Text>
                   <If when={Boolean(entry().record.description)}>
-                    <Text class="text-xs text-ink-secondary truncate">
+                    <Text class="text-sm text-ink-secondary truncate">
                       {entry().record.description}
                     </Text>
                   </If>

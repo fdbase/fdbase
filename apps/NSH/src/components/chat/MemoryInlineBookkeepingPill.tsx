@@ -39,7 +39,7 @@ export function MemoryInlineBookkeepingPill(
           onPress={() => expanded.update((v) => !v)}
         >
           <View class="w-1.5 h-1.5 rounded-full bg-ink-tertiary shrink-0" />
-          <Text class="text-xs text-ink-tertiary tabular-nums">
+          <Text class="text-sm text-ink-tertiary tabular-nums">
             {t("memory.inline.bookkeepingSummary", { count: String(props.calls.length) })}
           </Text>
           <ToneIcon
@@ -62,7 +62,7 @@ export function MemoryInlineBookkeepingPill(
             <Each of={props.calls} key={(c) => c.id}>
               {(call) => (
                 <View class="flex-row items-center justify-between gap-2">
-                  <Text class="text-xs text-ink-secondary truncate flex-1">
+                  <Text class="text-sm text-ink-secondary truncate flex-1">
                     {call().summary || call().name}
                   </Text>
                   <Text class="text-xs font-mono text-ink-tertiary shrink-0">

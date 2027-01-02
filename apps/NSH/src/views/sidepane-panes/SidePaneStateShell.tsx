@@ -111,7 +111,7 @@ export function SidePaneStateShell(props: SidePaneStateShellProps): JSX.Element 
                       class="h-8 px-2.5 rounded-[6px] bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1"
                     >
                       <ToneIcon name="external-link" size={12} class="tint-ink-secondary shrink-0" />
-                      <Text class="text-sm text-foreground">{props.openLabel}</Text>
+                      <Text class="text-base text-foreground">{props.openLabel}</Text>
                     </Button>
                   </If>
                 </View>

@@ -228,13 +228,13 @@ export function FallbackChainSubpane(props?: FallbackChainSubpaneProps): JSX.Ele
                           label={t("settings.fallback.priority", { n: String(idx() + 1) })}
                           tone="neutral"
                         />
-                        <Text class="text-sm font-medium text-foreground truncate">
+                        <Text class="text-base font-medium text-foreground truncate">
                           {displayTitle()}
                         </Text>
                         <ToneBadge label={badge().label} tone={badge().tone} />
                       </View>
                       <If when={Boolean(prof().model || prof().provider || prof().healthReason)}>
-                        <Text class="text-xs font-mono text-ink-tertiary truncate">
+                        <Text class="text-sm font-mono text-ink-tertiary truncate">
                           {[prof().provider, prof().model, prof().healthReason]
                             .filter(Boolean)
                             .join(" · ")}

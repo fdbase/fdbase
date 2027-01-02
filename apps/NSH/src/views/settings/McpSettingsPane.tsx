@@ -478,7 +478,7 @@ export function McpSettingsPane(props?: { readOnly?: boolean }): JSX.Element {
       {/* Add / Edit Form */}
       <If when={formOpen() && !isReadOnly()}>
         <View testID="mcp-server-form" style={G2} class="rounded-xl bg-surface p-4 gap-3">
-          <Text class="text-sm font-semibold text-foreground">
+          <Text class="text-base font-semibold text-foreground">
             {editingServer() ? t("settings.mcp.editServer") : t("settings.mcp.addServer")}
           </Text>
           <ToneInput label={t("settings.mcp.nameLabel")} value={srvName()} placeholder="github-mcp" testID="mcp-name-input" onChange={(v) => srvName.set(v)} />
@@ -516,7 +516,7 @@ export function McpSettingsPane(props?: { readOnly?: boolean }): JSX.Element {
           <View class="flex-row items-center justify-between gap-3">
             <View class="flex-row items-center gap-2">
               <ToneSwitch checked={srvAllowPrivate()} size="sm" accessibilityLabel={t("settings.mcp.allowPrivate")} onChange={(c) => srvAllowPrivate.set(c)} />
-              <Text class="text-xs text-ink-secondary">{t("settings.mcp.allowPrivate")}</Text>
+              <Text class="text-base text-ink-secondary">{t("settings.mcp.allowPrivate")}</Text>
             </View>
             <View class="flex-row items-center gap-2">
               <ToneButton variant="ghost" size="sm" label={t("common.cancel")} onPress={resetForm} />
@@ -524,7 +524,7 @@ export function McpSettingsPane(props?: { readOnly?: boolean }): JSX.Element {
             </View>
           </View>
           <If when={Boolean(formError())}>
-            <Text class="text-xs text-destructive">{formError()}</Text>
+            <Text class="text-sm text-destructive">{formError()}</Text>
           </If>
         </View>
       </If>
@@ -546,7 +546,7 @@ export function McpSettingsPane(props?: { readOnly?: boolean }): JSX.Element {
                     <View class="flex-row items-start justify-between gap-3">
                       <View class="flex-1 min-w-0 gap-1">
                         <View class="flex-row items-center gap-1.5 flex-wrap">
-                          <Text class="text-sm font-semibold text-foreground">{srv().name}</Text>
+                          <Text class="text-base font-semibold text-foreground">{srv().name}</Text>
                           <ToneBadge label={srv().transport.toUpperCase()} tone="neutral" />
                           <ToneBadge label={health().label} tone={health().tone} />
                           <ToneBadge label={srv().space_id ? t("settings.mcp.scopeSpace") : t("settings.mcp.scopeOrg")} tone="neutral" />
@@ -560,7 +560,7 @@ export function McpSettingsPane(props?: { readOnly?: boolean }): JSX.Element {
                           />
                         </View>
                         <If when={Boolean(srv().last_error)}>
-                          <Text class="text-xs text-destructive">{srv().last_error}</Text>
+                          <Text class="text-sm text-destructive">{srv().last_error}</Text>
                         </If>
                       </View>
                       <View class="flex-row items-center gap-1.5 shrink-0">
@@ -618,7 +618,7 @@ export function McpSettingsPane(props?: { readOnly?: boolean }): JSX.Element {
 
                   <If when={expanded()}>
                     <View class="border-t border-border bg-tint-group/60 px-4 py-3 gap-2">
-                      <If when={tools().length > 0} else={<Text class="text-xs text-ink-tertiary">{t("settings.mcp.toolsEmpty")}</Text>}>
+                      <If when={tools().length > 0} else={<Text class="text-sm text-ink-tertiary">{t("settings.mcp.toolsEmpty")}</Text>}>
                         <Each of={tools()} key={(tool) => tool.name}>
                           {(tool, idx) => {
                             const toolEnabled = () => !disabledSet().has(tool().name);
@@ -631,7 +631,7 @@ export function McpSettingsPane(props?: { readOnly?: boolean }): JSX.Element {
                               >
                                 <View class="flex-1 min-w-0 gap-0.5">
                                   <View class="flex-row items-center gap-1.5 flex-wrap">
-                                    <Text class="text-xs font-mono font-medium text-foreground">{tool().name}</Text>
+                                    <Text class="text-base font-mono font-medium text-foreground">{tool().name}</Text>
                                     <If when={tool().read_only}>
                                       <ToneBadge label={t("settings.mcp.toolReadOnly")} tone="neutral" />
                                     </If>
@@ -641,7 +641,7 @@ export function McpSettingsPane(props?: { readOnly?: boolean }): JSX.Element {
                                     />
                                   </View>
                                   <If when={Boolean(tool().description)}>
-                                    <Text class="text-xs text-ink-secondary">{tool().description}</Text>
+                                    <Text class="text-sm text-ink-secondary">{tool().description}</Text>
                                   </If>
                                   <If when={hasCalls()}>
                                     <View class="flex-row items-center gap-3 pt-0.5 flex-wrap">
@@ -727,7 +727,7 @@ export function McpSettingsPane(props?: { readOnly?: boolean }): JSX.Element {
                 <View testID={`mcp-import-row-${row().entry.name}`} class="rounded-md bg-surface px-3 py-2.5 gap-2">
                   <View class="flex-row items-center justify-between gap-2">
                     <View class="flex-row items-center gap-1.5 min-w-0">
-                      <Text class="text-sm font-medium text-foreground truncate">{row().entry.name}</Text>
+                      <Text class="text-base font-medium text-foreground truncate">{row().entry.name}</Text>
                       <ToneBadge label={row().entry.transport.toUpperCase()} tone="neutral" />
                     </View>
                     <ToneBadge

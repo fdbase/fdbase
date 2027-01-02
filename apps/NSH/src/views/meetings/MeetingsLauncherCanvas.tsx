@@ -221,7 +221,7 @@ export function MeetingsLauncherCanvas(props: MeetingsLauncherCanvasProps): JSX.
               class="rounded-full px-3 py-1.5 hover:bg-tint-field flex-row items-center gap-1.5"
             >
               <ToneIcon name="sliders-horizontal" size={12} class="tint-ink-tertiary" />
-              <Text class="text-xs text-ink-tertiary">{modeSummary()}</Text>
+              <Text class="text-sm text-ink-tertiary">{modeSummary()}</Text>
               <ToneIcon name="chevron-down" size={11} class="tint-ink-tertiary" />
             </Button>
           }

@@ -291,7 +291,19 @@ describe('uiFontSize helper, DOM application, persistence & cross-tab sync', () 
     expect(themeCss).toContain(
       '--badge-text: max(10px, calc(var(--ui-font-size) - 4px));',
     );
-    expect(themeCss).toContain('--conversation: var(--text-caption);');
+    expect(themeCss).toContain('--conversation: var(--ui-font-size);');
+    expect(themeCss).toContain(
+      '--md-heading-1: calc((var(--ui-font-size) + 4px) * var(--md-scale));',
+    );
+    expect(themeCss).toContain(
+      '--md-heading-2: calc((var(--ui-font-size) + 2px) * var(--md-scale));',
+    );
+    expect(themeCss).toContain(
+      '--md-heading-3: calc(var(--ui-font-size) * var(--md-scale));',
+    );
+    expect(themeCss).toContain(
+      '--md-code: calc(max(11px, calc(var(--ui-font-size) - 2px)) * var(--md-scale));',
+    );
     const expectedDarkTertiary = ['#', '8E8E99'].join('');
     const legacyDarkTertiary = ['#', '767680'].join('');
     expect(themeCss).toContain(`--tertiary: ${expectedDarkTertiary};`);

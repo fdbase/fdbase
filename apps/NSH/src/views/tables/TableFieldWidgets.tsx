@@ -137,7 +137,7 @@ export function TableFieldCellBadge(props: TableFieldCellBadgeProps): JSX.Elemen
             <View class="flex-1 flex-row items-center gap-1.5 min-w-0">
               <If when={Boolean(range().start || range().end)}>
                 <ToneIcon name="calendar" size={12} class="tint-ink-tertiary shrink-0" />
-                <Text class="text-xs text-foreground tabular-nums truncate">
+                <Text class="text-base text-foreground tabular-nums truncate">
                   {range().start && range().end
                     ? `${range().start} ~ ${range().end}`
                     : range().start || range().end}
@@ -169,7 +169,7 @@ export function TableFieldCellBadge(props: TableFieldCellBadgeProps): JSX.Elemen
                       {memberInitial(display())}
                     </Text>
                   </View>
-                  <Text class="text-xs text-foreground truncate max-w-[84px]">{display()}</Text>
+                  <Text class="text-sm text-foreground truncate max-w-[96px]">{display()}</Text>
                 </View>
               );
             }}
@@ -196,7 +196,7 @@ export function TableFieldCellBadge(props: TableFieldCellBadgeProps): JSX.Elemen
             {(link) => (
               <View class="flex-row items-center gap-1 px-1.5 py-0.5 rounded-[5px] bg-tint-field border border-border shrink-0">
                 <ToneIcon name="git-branch" size={10} class="tint-ink-tertiary shrink-0" />
-                <Text class="text-xs text-foreground truncate max-w-[100px]">{link().label}</Text>
+                <Text class="text-sm text-foreground truncate max-w-[110px]">{link().label}</Text>
               </View>
             )}
           </Each>
@@ -225,7 +225,7 @@ export function TableFieldCellBadge(props: TableFieldCellBadgeProps): JSX.Elemen
               class="flex-row items-center gap-1 px-2 py-0.5 rounded-[6px] bg-tint-group border border-border/80"
             >
               <ToneIcon name="sigma" size={11} class="tint-ink-secondary shrink-0" />
-              <Text class="text-xs font-medium text-foreground tabular-nums">{display()}</Text>
+              <Text class="text-base font-medium text-foreground tabular-nums">{display()}</Text>
             </View>
           );
         })()}
@@ -258,7 +258,7 @@ export function TableFieldCellBadge(props: TableFieldCellBadgeProps): JSX.Elemen
                 class={res().ok ? "tint-ink-secondary shrink-0" : "tint-destructive shrink-0"}
               />
               <Text
-                class={`text-xs font-medium tabular-nums truncate ${
+                class={`text-base font-medium tabular-nums truncate ${
                   res().ok ? "text-foreground" : "text-destructive"
                 }`}
               >
@@ -497,10 +497,10 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
                 testID={`tables-ms-picker-btn-${props.field.key}`}
                 accessibilityLabel={copy().pickTags}
                 style={MOTION.press}
-                class="h-6 px-2 rounded-[6px] border border-border bg-tint-group hover:bg-tint-field flex-row items-center gap-1 active:scale-[0.96]"
+                class="min-h-7 px-2 py-1 rounded-[6px] border border-border bg-tint-group hover:bg-tint-field flex-row items-center gap-1 active:scale-[0.96]"
               >
-                <ToneIcon name="plus" size={11} class="tint-ink-secondary" />
-                <Text class="text-xs text-ink-secondary">{copy().pickTags}</Text>
+                <ToneIcon name="plus" size={12} class="tint-ink-secondary" />
+                <Text class="text-sm text-ink-secondary">{copy().pickTags}</Text>
               </Button>
             }
           >
@@ -511,7 +511,7 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
                   value={newTagDraft()}
                   placeholder={copy().addTagPlaceholder}
                   submitBehavior="submit"
-                  class="flex-1 h-7 px-2 rounded-[6px] bg-tint-field border border-input text-xs text-foreground placeholder:text-ink-tertiary"
+                  class="flex-1 min-h-8 px-2.5 rounded-[6px] bg-tint-field border border-input text-base text-foreground placeholder:text-ink-tertiary"
                   onCompositionChange={({ composing }) => tagComposing.set(composing)}
                   onChange={({ value }) => newTagDraft.set(value)}
                   onSubmit={() => {
@@ -538,10 +538,10 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
                         testID={`tables-ms-opt-${props.field.key}-${opt()}`}
                         selected={picked()}
                         style={MOTION.press}
-                        class={`px-2 py-0.5 rounded-[6px] flex-row items-center gap-1 active:scale-[0.96] ${tone().badgeClass}`}
+                        class={`px-2 py-1 rounded-[6px] flex-row items-center gap-1 active:scale-[0.96] ${tone().badgeClass}`}
                         onPress={() => toggleTag(opt())}
                       >
-                        <Text class={`text-xs font-medium ${tone().textClass}`}>{opt()}</Text>
+                        <Text class={`text-sm font-medium ${tone().textClass}`}>{opt()}</Text>
                         <If when={picked()}>
                           <ToneIcon name="check" size={10} class="tint-foreground" />
                         </If>
@@ -575,7 +575,7 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
               testID={`tables-daterange-start-${props.field.key}`}
               onChange={(v) => updateDateRange({ start: v })}
             />
-            <Text class="text-xs text-ink-tertiary">~</Text>
+            <Text class="text-sm text-ink-tertiary">~</Text>
             <ToneInput
               class="flex-1"
               value={dateRange().end}
@@ -610,7 +610,7 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
                       {memberInitial(display())}
                     </Text>
                   </View>
-                  <Text class="text-xs text-foreground">{display()}</Text>
+                  <Text class="text-sm text-foreground">{display()}</Text>
                   <Button
                     accessibilityLabel={t("common.delete")}
                     class="h-4 w-4 items-center justify-center rounded-full hover:bg-tint-strong"
@@ -645,10 +645,10 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
                 testID={`tables-member-picker-btn-${props.field.key}`}
                 accessibilityLabel={copy().pickMembers}
                 style={MOTION.press}
-                class="h-6 px-2 rounded-[6px] border border-border bg-tint-group hover:bg-tint-field flex-row items-center gap-1 active:scale-[0.96]"
+                class="min-h-7 px-2 py-1 rounded-[6px] border border-border bg-tint-group hover:bg-tint-field flex-row items-center gap-1 active:scale-[0.96]"
               >
-                <ToneIcon name="users" size={11} class="tint-ink-secondary" />
-                <Text class="text-xs text-ink-secondary">{copy().pickMembers}</Text>
+                <ToneIcon name="users" size={12} class="tint-ink-secondary" />
+                <Text class="text-sm text-ink-secondary">{copy().pickMembers}</Text>
               </Button>
             }
           >
@@ -656,12 +656,12 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
               <Input
                 value={memberSearch()}
                 placeholder={copy().searchMember}
-                class="h-7 px-2 rounded-[6px] bg-tint-field border border-input text-xs text-foreground placeholder:text-ink-tertiary"
+                class="min-h-8 px-2.5 rounded-[6px] bg-tint-field border border-input text-base text-foreground placeholder:text-ink-tertiary"
                 onChange={({ value }) => memberSearch.set(value)}
               />
               <If
                 when={filteredMembers().length > 0}
-                else={<Text class="text-xs text-ink-tertiary px-1 py-2">{copy().noMembers}</Text>}
+                else={<Text class="text-sm text-ink-tertiary px-1 py-2">{copy().noMembers}</Text>}
               >
                 <Scroll class="max-h-[180px]" contentClass="gap-0.5">
                   <Each of={filteredMembers()} key={(m) => m.id}>
@@ -680,11 +680,11 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
                               </Text>
                             </View>
                             <View class="min-w-0 flex-1">
-                              <Text class="text-xs font-medium text-foreground truncate">
+                              <Text class="text-base font-medium text-foreground truncate">
                                 {member().name}
                               </Text>
                               <If when={Boolean(member().email)}>
-                                <Text class="text-xs text-ink-tertiary truncate">
+                                <Text class="text-sm text-ink-tertiary truncate">
                                   {member().email ?? ""}
                                 </Text>
                               </If>
@@ -721,7 +721,7 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
                     onPress={() => props.onOpenRelation?.(link())}
                   >
                     <ToneIcon name="git-branch" size={11} class="tint-ink-tertiary" />
-                    <Text class="text-xs text-foreground">{link().label}</Text>
+                    <Text class="text-sm text-foreground">{link().label}</Text>
                     <ToneIcon name="chevron-right" size={10} class="tint-ink-tertiary" />
                   </Button>
                   <Button
@@ -761,34 +761,34 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
                   testID={`tables-relation-picker-btn-${props.field.key}`}
                   accessibilityLabel={copy().linkRecord}
                   style={MOTION.press}
-                  class="h-6 px-2 rounded-[6px] border border-border bg-tint-group hover:bg-tint-field flex-row items-center gap-1 active:scale-[0.96]"
+                  class="min-h-7 px-2 py-1 rounded-[6px] border border-border bg-tint-group hover:bg-tint-field flex-row items-center gap-1 active:scale-[0.96]"
                 >
-                  <ToneIcon name="plus" size={11} class="tint-ink-secondary" />
-                  <Text class="text-xs text-ink-secondary">{copy().linkRecord}</Text>
+                  <ToneIcon name="plus" size={12} class="tint-ink-secondary" />
+                  <Text class="text-sm text-ink-secondary">{copy().linkRecord}</Text>
                 </Button>
               }
             >
               <View class="gap-1.5" testID={`tables-relation-picker-menu-${props.field.key}`}>
                 <If
                   when={Boolean(targetTable())}
-                  else={<Text class="text-xs text-ink-tertiary p-1">{copy().noTargetTable}</Text>}
+                  else={<Text class="text-sm text-ink-tertiary p-1">{copy().noTargetTable}</Text>}
                 >
                   <View class="flex-row items-center gap-1.5 px-1">
                     <ToneIcon name="table-2" size={12} class="tint-ink-tertiary" />
-                    <Text class="text-xs font-medium text-ink-secondary truncate">
+                    <Text class="text-sm font-medium text-ink-secondary truncate">
                       {targetTable()?.name ?? ""}
                     </Text>
                   </View>
                   <Input
                     value={relationSearch()}
                     placeholder={copy().searchRecords}
-                    class="h-7 px-2 rounded-[6px] bg-tint-field border border-input text-xs text-foreground placeholder:text-ink-tertiary"
+                    class="min-h-8 px-2.5 rounded-[6px] bg-tint-field border border-input text-base text-foreground placeholder:text-ink-tertiary"
                     onChange={({ value }) => relationSearch.set(value)}
                   />
                   <If
                     when={targetTableRecords().length > 0}
                     else={
-                      <Text class="text-xs text-ink-tertiary px-1 py-2">
+                      <Text class="text-sm text-ink-tertiary px-1 py-2">
                         {copy().noRecordsToLink}
                       </Text>
                     }
@@ -803,7 +803,7 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
                               class="w-full flex-row items-center justify-between gap-2 px-2 py-1.5 rounded-[7px] hover:bg-tint-field"
                               onPress={() => toggleRelationRecord(rec())}
                             >
-                              <Text class="text-xs text-foreground truncate flex-1">
+                              <Text class="text-base text-foreground truncate flex-1">
                                 {getRecordTitle(rec(), targetTable()?.fields ?? [])}
                               </Text>
                               <If when={linked()}>
@@ -827,7 +827,7 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
         <View class="flex-row items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] bg-tint-group border border-border/70">
           <View class="flex-row items-center gap-1.5">
             <ToneIcon name="sigma" size={13} class="tint-ink-secondary" />
-            <Text class="text-sm font-semibold text-foreground tabular-nums">
+            <Text class="text-base font-semibold text-foreground tabular-nums">
               {props.computedCellMap?.get(`${props.record.id}:${props.field.key}`)?.display ??
                 evaluateRollupValue(
                   props.record,
@@ -837,7 +837,7 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
                 ).display}
             </Text>
           </View>
-          <Text class="text-xs text-ink-tertiary">{copy().readOnlyRollup}</Text>
+          <Text class="text-sm text-ink-tertiary">{copy().readOnlyRollup}</Text>
         </View>
       </If>
 
@@ -862,14 +862,14 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
                   class={res().ok ? "tint-ink-secondary shrink-0" : "tint-destructive shrink-0"}
                 />
                 <Text
-                  class={`text-sm font-semibold tabular-nums truncate ${
+                  class={`text-base font-semibold tabular-nums truncate ${
                     res().ok ? "text-foreground" : "text-destructive"
                   }`}
                 >
                   {res().display}
                 </Text>
               </View>
-              <Text class="text-xs text-ink-tertiary shrink-0">{copy().readOnlyFormula}</Text>
+              <Text class="text-sm text-ink-tertiary shrink-0">{copy().readOnlyFormula}</Text>
             </View>
           );
         })()}

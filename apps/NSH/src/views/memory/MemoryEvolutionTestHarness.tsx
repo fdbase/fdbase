@@ -229,7 +229,7 @@ function MemoryEvolutionTestHarness() {
             }}
           />
 
-          <Text testID="showcase-dream-decision" class="text-xs font-mono text-ink-secondary">
+          <Text testID="showcase-dream-decision" class="text-sm font-mono text-ink-secondary">
             {lastDreamDecision()}
           </Text>
 
@@ -241,7 +241,7 @@ function MemoryEvolutionTestHarness() {
               testID="showcase-open-distill"
               onPress={() => distillOpen.set(true)}
             />
-            <Text testID="showcase-distill-count" class="text-xs text-ink-secondary">
+            <Text testID="showcase-distill-count" class="text-sm text-ink-secondary">
               {`saved:${distillSavedCount()}`}
             </Text>
           </View>

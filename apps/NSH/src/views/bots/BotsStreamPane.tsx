@@ -374,7 +374,7 @@ function WaitingCollaboratorsRow(): JSX.Element {
         class="px-3 py-1.5 rounded-full bg-tint-field border border-border flex-row items-center gap-2"
       >
         <View class="w-2 h-2 rounded-full bg-warning shrink-0" />
-        <Text class="text-xs text-ink-secondary">同事正在协作处理中…</Text>
+        <Text class="text-sm text-ink-secondary">同事正在协作处理中…</Text>
       </View>
     </View>
   );
@@ -464,7 +464,7 @@ function BotInlineApprovalCard(props: {
                   props.approval.risk_level === "high" ? "bg-destructive" : "bg-warning"
                 }`}
               />
-              <Text class="text-sm font-medium text-foreground truncate">
+              <Text class="text-base font-medium text-foreground truncate">
                 {presentation().title}
               </Text>
               <If when={Boolean(presentation().toolCode)}>
@@ -501,7 +501,7 @@ function BotInlineApprovalCard(props: {
               class="rounded-md bg-destructive/12 border border-destructive/30 px-2.5 py-1.5 flex-row items-center gap-1.5"
             >
               <View class="w-1.5 h-1.5 rounded-full bg-destructive shrink-0" />
-              <Text class="text-xs text-destructive flex-1">
+              <Text class="text-sm text-destructive flex-1">
                 {decisionError() ?? ""}
               </Text>
             </View>
@@ -589,7 +589,7 @@ function BotInlineApprovalCard(props: {
                 : "tint-destructive shrink-0"
             }
           />
-          <Text class="text-xs font-medium text-foreground truncate">
+          <Text class="text-sm font-medium text-foreground truncate">
             {presentation().title}
           </Text>
           <If when={Boolean(presentation().toolCode)}>
@@ -643,7 +643,7 @@ function MentionHighlightText(props: { text: string }): JSX.Element {
               }
             >
               <View class="px-1.5 py-0.5 rounded-full bg-tint-strong border border-border">
-                <Text class="text-xs font-medium text-foreground">
+                <Text class="text-sm font-medium text-foreground">
                   {part().value}
                 </Text>
               </View>
@@ -741,7 +741,7 @@ function BotMessageRow(props: {
                 fallbackName={props.senderLabel}
               />
             </If>
-            <Text class="text-xs font-medium text-ink-secondary">
+            <Text class="text-sm font-medium text-ink-secondary">
               {props.senderLabel}
             </Text>
             <If when={Boolean(props.senderHarnessBadge)}>
@@ -813,7 +813,7 @@ function BotMessageRow(props: {
                       <Each of={parsed()?.mentions ?? []} key={(slug) => slug}>
                         {(slug) => (
                           <View class="px-1.5 py-0.5 rounded-full bg-tint-strong border border-border">
-                            <Text class="text-xs font-medium text-foreground">
+                            <Text class="text-sm font-medium text-foreground">
                               {`@${slug()}`}
                             </Text>
                           </View>
@@ -847,7 +847,7 @@ function BotMessageRow(props: {
                     <View class="flex-1 gap-0.5">
                       <Each of={userQuoteData().quotes} key={(_, idx) => String(idx)}>
                         {(q) => (
-                          <Text class="text-xs text-ink-secondary leading-relaxed">
+                          <Text class="text-sm text-ink-secondary leading-relaxed">
                             {q()}
                           </Text>
                         )}
@@ -914,9 +914,9 @@ function BotMessageRow(props: {
                 disabled={props.sending}
                 style={resolveMotionStyle(AGENT_MOTION.press)}
                 onPress={() => props.onResend?.(props.message)}
-                class="h-7 px-2 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] items-center justify-center"
+                class="min-h-7 px-2 py-0.5 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] items-center justify-center"
               >
-                <Text class="text-xs text-ink-tertiary">
+                <Text class="text-sm text-ink-tertiary">
                   {isUser() ? "重发" : "重新生成"}
                 </Text>
               </Button>
@@ -986,7 +986,7 @@ function BotStreamingRow(props: {
     >
       <View class="flex-row items-center gap-2 px-1">
         <BotAvatarBadge bot={props.bot} fallbackName={props.draft.bot_name} />
-        <Text class="text-xs font-medium text-ink-secondary">
+        <Text class="text-sm font-medium text-ink-secondary">
           {`${props.draft.bot_name} (@${props.draft.bot_slug})`}
         </Text>
         <ToneBadge
@@ -1659,9 +1659,9 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
                               testID={`bots-starter-chip-${idx()}`}
                               style={{ ...G2, ...resolveMotionStyle(AGENT_MOTION.press) }}
                               onPress={() => void handleSend(prompt())}
-                              class="w-full rounded-lg bg-tint-field hover:bg-tint-strong border border-border px-3.5 py-2 flex-row items-center justify-between gap-2 active:scale-[0.99]"
+                              class="w-full rounded-lg bg-tint-field hover:bg-tint-strong border border-border px-3.5 py-2.5 flex-row items-center justify-between gap-2 active:scale-[0.99]"
                             >
-                              <Text class="text-xs text-foreground truncate flex-1">
+                              <Text class="text-base text-foreground truncate flex-1">
                                 {prompt()}
                               </Text>
                               <ToneIcon
@@ -1917,8 +1917,8 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
             style={G2}
             class="rounded-lg bg-tint-group border border-border px-3 py-2 gap-1"
           >
-            <Text class="text-xs font-medium text-ink-secondary">已保留中断前的部分回复</Text>
-            <Text class="text-sm text-foreground leading-relaxed">
+            <Text class="text-sm font-medium text-ink-secondary">已保留中断前的部分回复</Text>
+            <Text class="text-base text-foreground leading-relaxed">
               {props.partialContent ?? ""}
             </Text>
           </View>
@@ -1950,16 +1950,16 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
       >
         <View class="items-center px-5 pb-1">
           <View class="w-full max-w-[780px] flex-row items-center justify-between px-2">
-            <Text class="text-xs text-ink-tertiary tabular-nums">
+            <Text class="text-sm text-ink-tertiary tabular-nums">
               {bt("msg.queued", { count: props.queuedMessages?.length ?? 0 })}
             </Text>
             <Button
               testID="bots-clear-queue-btn"
               style={resolveMotionStyle(AGENT_MOTION.press)}
               onPress={() => props.onClearQueued?.()}
-              class="px-2 py-0.5 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97]"
+              class="px-2 py-1 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97]"
             >
-              <Text class="text-xs font-medium text-ink-secondary">
+              <Text class="text-base font-medium text-ink-secondary">
                 {bt("msg.clearQueue")}
               </Text>
             </Button>
@@ -2039,10 +2039,10 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
         >
           <View class="w-full max-w-[440px] rounded-xl border border-outline bg-panel px-6 py-8 items-center gap-2 shadow-tone-m">
             <ToneIcon name="upload" size={22} class="tint-foreground" />
-            <Text class="text-sm font-medium text-foreground">
+            <Text class="text-base font-medium text-foreground">
               {t("agent.composer.dropFilesHint")}
             </Text>
-            <Text class="text-xs text-ink-secondary">
+            <Text class="text-sm text-ink-secondary">
               {t("agent.composer.attachLimitHint")}
             </Text>
           </View>

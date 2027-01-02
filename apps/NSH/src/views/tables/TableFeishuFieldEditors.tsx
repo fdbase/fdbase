@@ -129,7 +129,7 @@ export function TableFeishuFieldEditor(props: TableFeishuFieldEditorProps): JSX.
       <If when={props.kind === "currency"}>
         <View class="flex-row items-center gap-1.5">
           <View class="h-8 px-2 rounded-[7px] bg-tint-field border border-border items-center justify-center shrink-0">
-            <Text class="text-xs font-semibold text-ink-secondary">
+            <Text class="text-sm font-semibold text-ink-secondary">
               {currencySymbolForCode(props.meta?.currency?.currencyCode)}
             </Text>
           </View>
@@ -160,7 +160,7 @@ export function TableFeishuFieldEditor(props: TableFeishuFieldEditorProps): JSX.
                 <View class="flex-1 h-2.5 rounded-full bg-tint-strong overflow-hidden">
                   <View style={{ width: `${prog().percent}%` }} class="h-full rounded-full bg-cobalt" />
                 </View>
-                <Text class="text-xs font-semibold tabular-nums text-foreground shrink-0">
+                <Text class="text-sm font-semibold tabular-nums text-foreground shrink-0">
                   {prog().label || "0%"}
                 </Text>
               </View>
@@ -282,8 +282,8 @@ export function TableFeishuFieldEditor(props: TableFeishuFieldEditorProps): JSX.
                 <Each of={items()} key={(a, i) => `ed-att-${i}-${a.url}`}>
                   {(att, idx) => (
                     <View class="flex-row items-center gap-1 pl-2 pr-1 py-1 rounded-[6px] bg-tint-field border border-border">
-                      <ToneIcon name="paperclip" size={11} class="tint-ink-secondary shrink-0" />
-                      <Text class="text-xs text-foreground max-w-[140px] truncate">{att().name}</Text>
+                      <ToneIcon name="paperclip" size={12} class="tint-ink-secondary shrink-0" />
+                      <Text class="text-sm text-foreground max-w-[140px] truncate">{att().name}</Text>
                       <Button
                         accessibilityLabel={t("common.delete")}
                         class="h-4 w-4 items-center justify-center rounded-full hover:bg-tint-strong"
@@ -309,13 +309,13 @@ export function TableFeishuFieldEditor(props: TableFeishuFieldEditorProps): JSX.
                 <Input
                   value={attachNameDraft()}
                   placeholder={zh() ? "文件名" : "Name"}
-                  class="w-[96px] h-7 px-2 rounded-[6px] bg-tint-field border border-input text-xs text-foreground placeholder:text-ink-tertiary"
+                  class="w-[96px] min-h-8 px-2 rounded-[6px] bg-tint-field border border-input text-base text-foreground placeholder:text-ink-tertiary"
                   onChange={({ value }) => attachNameDraft.set(value)}
                 />
                 <Input
                   value={attachUrlDraft()}
                   placeholder="https://… / /api/v1/…"
-                  class="flex-1 h-7 px-2 rounded-[6px] bg-tint-field border border-input text-xs text-foreground placeholder:text-ink-tertiary"
+                  class="flex-1 min-h-8 px-2 rounded-[6px] bg-tint-field border border-input text-base text-foreground placeholder:text-ink-tertiary"
                   onChange={({ value }) => attachUrlDraft.set(value)}
                   onSubmit={handleAddAttachmentByUrl}
                 />
@@ -348,7 +348,7 @@ export function TableFeishuFieldEditor(props: TableFeishuFieldEditorProps): JSX.
                       onPress={() => props.onValueChange(props.field.key, stage())}
                     >
                       <Text
-                        class={`text-xs font-medium ${
+                        class={`text-sm font-medium ${
                           active() ? tone().textClass : "text-ink-secondary"
                         }`}
                       >
@@ -382,8 +382,8 @@ export function TableFeishuFieldEditor(props: TableFeishuFieldEditorProps): JSX.
                 <Each of={entries()} key={(g, i) => `ed-grp-${i}-${g.id}`}>
                   {(grp, idx) => (
                     <View class="flex-row items-center gap-1 pl-2 pr-1 py-0.5 rounded-[6px] bg-tint-field border border-border">
-                      <ToneIcon name="users" size={11} class="tint-ink-secondary" />
-                      <Text class="text-xs text-foreground">{grp().name || grp().id}</Text>
+                      <ToneIcon name="users" size={12} class="tint-ink-secondary" />
+                      <Text class="text-sm text-foreground">{grp().name || grp().id}</Text>
                       <Button
                         accessibilityLabel={t("common.delete")}
                         class="h-4 w-4 items-center justify-center rounded-full hover:bg-tint-strong"
@@ -403,7 +403,7 @@ export function TableFeishuFieldEditor(props: TableFeishuFieldEditorProps): JSX.
                   value={groupDraft()}
                   placeholder={zh() ? "输入群组 / 部门名称后按 Enter" : "Add group / team, press Enter"}
                   submitBehavior="submit"
-                  class="flex-1 h-7 px-2 rounded-[6px] bg-tint-field border border-input text-xs text-foreground placeholder:text-ink-tertiary"
+                  class="flex-1 min-h-8 px-2.5 rounded-[6px] bg-tint-field border border-input text-base text-foreground placeholder:text-ink-tertiary"
                   onChange={({ value }) => groupDraft.set(value)}
                   onSubmit={addGroup}
                 />
@@ -426,7 +426,7 @@ export function TableFeishuFieldEditor(props: TableFeishuFieldEditorProps): JSX.
         }
       >
         <View class="flex-row items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] bg-tint-group border border-border/70">
-          <Text class="text-xs font-medium text-foreground truncate">
+          <Text class="text-base font-medium text-foreground truncate">
             {props.kind === "lookup"
               ? parseLookupValues(props.value).join(" · ") || "—"
               : formatSystemFieldDisplay(
@@ -437,7 +437,7 @@ export function TableFeishuFieldEditor(props: TableFeishuFieldEditorProps): JSX.
                   props.spaceMembers,
                 ) || "—"}
           </Text>
-          <Text class="text-xs text-ink-tertiary shrink-0">
+          <Text class="text-sm text-ink-tertiary shrink-0">
             {zh() ? "系统只读" : "Read-only"}
           </Text>
         </View>
@@ -453,7 +453,7 @@ export function TableFeishuFieldEditor(props: TableFeishuFieldEditorProps): JSX.
             busy={busy()}
             onPress={() => void runAction(() => props.onTriggerButton?.(props.record, props.field))}
           />
-          <Text class="text-xs text-ink-tertiary">
+          <Text class="text-sm text-ink-tertiary">
             {props.meta?.button?.actionType ?? "open_url"}
           </Text>
         </View>
@@ -468,7 +468,7 @@ export function TableFeishuFieldEditor(props: TableFeishuFieldEditorProps): JSX.
             onChange={(v) => props.onValueChange(props.field.key, v)}
           />
           <View class="flex-row items-center justify-between">
-            <Text class="text-xs text-ink-tertiary truncate flex-1">
+            <Text class="text-sm text-ink-tertiary truncate flex-1">
               {props.meta?.aiField?.prompt
                 ? `${zh() ? "提示词：" : "Prompt: "}${props.meta.aiField.prompt}`
                 : ""}

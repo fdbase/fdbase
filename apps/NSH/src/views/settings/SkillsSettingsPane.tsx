@@ -312,7 +312,7 @@ export function SkillsSettingsPane(props?: { readOnly?: boolean }): JSX.Element 
       {/* Skill Create / Edit / Scan Form */}
       <If when={editorOpen()}>
         <View testID="skills-editor-form" style={G2} class="rounded-xl bg-surface p-4 gap-3">
-          <Text class="text-sm font-semibold text-foreground">
+          <Text class="text-base font-semibold text-foreground">
             {editingSkill() ? t("settings.skills.editSkill") : t("settings.skills.addSkill")}
           </Text>
 
@@ -393,7 +393,7 @@ export function SkillsSettingsPane(props?: { readOnly?: boolean }): JSX.Element 
                   }
                 />
                 <Text
-                  class={`text-xs font-medium ${
+                  class={`text-sm font-medium ${
                     summarizeScanStatus(scanReport()!) === "safe"
                       ? "text-added"
                       : "text-destructive"
@@ -417,23 +417,23 @@ export function SkillsSettingsPane(props?: { readOnly?: boolean }): JSX.Element 
                           <View class="flex-row items-center justify-between gap-2">
                             <View class="flex-row items-center gap-1.5 flex-wrap">
                               <ToneBadge label={badge().label} tone={badge().tone} />
-                              <Text class="text-xs font-mono font-medium text-foreground">
+                              <Text class="text-sm font-mono font-medium text-foreground">
                                 {finding().rule_id}
                               </Text>
-                              <Text class="text-xs text-ink-tertiary">{finding().category}</Text>
+                              <Text class="text-sm text-ink-tertiary">{finding().category}</Text>
                             </View>
                             <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
                               {`L${finding().line}`}
                             </Text>
                           </View>
-                          <Text class="text-xs text-foreground">{finding().description}</Text>
+                          <Text class="text-base text-foreground">{finding().description}</Text>
                           <If when={Boolean(finding().snippet)}>
-                            <Text class="text-xs font-mono text-ink-secondary bg-code-bg rounded-xs px-2 py-1 truncate">
+                            <Text class="text-sm font-mono text-ink-secondary bg-code-bg rounded-xs px-2 py-1 truncate">
                               {finding().snippet}
                             </Text>
                           </If>
                           <If when={Boolean(finding().remediation)}>
-                            <Text class="text-xs text-ink-tertiary">{finding().remediation}</Text>
+                            <Text class="text-sm text-ink-tertiary">{finding().remediation}</Text>
                           </If>
                         </View>
                       );
@@ -445,7 +445,7 @@ export function SkillsSettingsPane(props?: { readOnly?: boolean }): JSX.Element 
           </If>
 
           <If when={Boolean(formError())}>
-            <Text class="text-xs text-destructive">{formError()}</Text>
+            <Text class="text-sm text-destructive">{formError()}</Text>
           </If>
 
           <View class="flex-row items-center justify-between gap-2 pt-1">
@@ -490,15 +490,15 @@ export function SkillsSettingsPane(props?: { readOnly?: boolean }): JSX.Element 
               >
                 <View class="flex-1 min-w-0 gap-1">
                   <View class="flex-row items-center gap-1.5 flex-wrap">
-                    <Text class="text-sm font-medium text-foreground">{skill().name}</Text>
-                    <Text class="text-xs font-mono text-ink-tertiary">{skill().slug}</Text>
+                    <Text class="text-base font-medium text-foreground">{skill().name}</Text>
+                    <Text class="text-sm font-mono text-ink-tertiary">{skill().slug}</Text>
                     <ToneBadge
                       label={skill().scan_status || "ok"}
                       tone={skill().scan_status === "blocked" ? "danger" : "success"}
                     />
                   </View>
                   <If when={Boolean(skill().description)}>
-                    <Text class="text-xs text-ink-secondary">{skill().description}</Text>
+                    <Text class="text-sm text-ink-secondary">{skill().description}</Text>
                   </If>
                   <If when={(skill().triggers ?? []).length > 0}>
                     <View class="flex-row items-center gap-1 flex-wrap pt-0.5">

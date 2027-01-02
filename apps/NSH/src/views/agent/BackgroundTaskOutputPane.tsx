@@ -113,7 +113,7 @@ export function BackgroundTaskOutputPane(props: BackgroundTaskOutputPaneProps): 
       class="flex-1 bg-background flex-col min-h-0"
     >
       <View class="px-3 py-2 border-b border-border flex-row items-center justify-between gap-2">
-        <Text class="text-xs font-medium text-ink-secondary">
+        <Text class="text-base font-medium text-ink-secondary">
           {t("agent.diff.bgShellsTab")}
         </Text>
         <View class="flex-row items-center gap-1.5">
@@ -162,7 +162,7 @@ export function BackgroundTaskOutputPane(props: BackgroundTaskOutputPaneProps): 
                         item().running ? "bg-warning" : item().exitCode === 0 ? "bg-added" : "bg-destructive"
                       }`}
                     />
-                    <Text class="text-xs font-mono text-foreground max-w-[160px] truncate">
+                    <Text class="text-sm font-mono text-foreground max-w-[190px] truncate">
                       {item().command}
                     </Text>
                   </Button>
@@ -175,10 +175,10 @@ export function BackgroundTaskOutputPane(props: BackgroundTaskOutputPaneProps): 
         <If when={Boolean(activeTask())}>
           <View class="px-3 py-2 border-b border-border flex-row items-center justify-between gap-2">
             <View class="flex-1 min-w-0 gap-0.5">
-              <Text class="text-xs font-mono text-foreground truncate">
+              <Text class="text-base font-mono text-foreground truncate">
                 {activeTask()?.command ?? ""}
               </Text>
-              <Text class="text-xs font-mono text-ink-tertiary truncate">
+              <Text class="text-sm font-mono text-ink-tertiary truncate">
                 {activeTask()?.cwd ?? ""}
               </Text>
             </View>
@@ -208,7 +208,7 @@ export function BackgroundTaskOutputPane(props: BackgroundTaskOutputPaneProps): 
         <Scroll class="flex-1 bg-code-bg" contentClass="p-3 gap-2">
           <If when={Boolean(tail()?.truncated)}>
             <View style={G2} class="rounded-sm bg-tint-field px-2.5 py-1">
-              <Text class="text-xs text-ink-tertiary">{t("agent.tools.truncatedLog")}</Text>
+              <Text class="text-sm text-ink-tertiary">{t("agent.tools.truncatedLog")}</Text>
             </View>
           </If>
           <Text
