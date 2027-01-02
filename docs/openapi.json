@@ -2271,6 +2271,72 @@
         ]
       }
     },
+    "/api/v1/calendar/external/push": {
+      "post": {
+        "tags": [
+          "Calendar"
+        ],
+        "summary": "Idempotently synchronizes locally bridged read-only calendars (`source_kind = 'eventkit_local'`)\nand their window-scoped events into `fdbase-mod-calendar`.",
+        "operationId": "push_external_calendars",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExternalCalendarPushRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "External calendar batch reconciled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalCalendarPushResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid push payload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Space not found or calendar plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/calendar/free-slots": {
       "get": {
         "tags": [
@@ -24939,6 +25005,279 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "ExternalCalendarPushCalendar": {
+        "type": "object",
+        "description": "Local calendar metadata and window-scoped events included in an external push batch.",
+        "required": [
+          "external_calendar_id",
+          "name"
+        ],
+        "properties": {
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExternalCalendarPushEvent"
+            }
+          },
+          "external_calendar_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ExternalCalendarPushCalendarResult": {
+        "type": "object",
+        "description": "Per-calendar reconciliation summary returned by `POST /api/v1/calendar/external/push`.",
+        "required": [
+          "calendar",
+          "external_calendar_id",
+          "created_calendar",
+          "upserted",
+          "unchanged",
+          "soft_deleted",
+          "item_errors"
+        ],
+        "properties": {
+          "calendar": {
+            "$ref": "#/components/schemas/CalendarSummary"
+          },
+          "created_calendar": {
+            "type": "boolean"
+          },
+          "external_calendar_id": {
+            "type": "string"
+          },
+          "item_errors": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "soft_deleted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unchanged": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "upserted": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "ExternalCalendarPushEvent": {
+        "type": "object",
+        "description": "Single event occurrence pushed from a local external calendar bridge.",
+        "required": [
+          "external_uid",
+          "title",
+          "starts_at",
+          "ends_at"
+        ],
+        "properties": {
+          "all_day": {
+            "type": "boolean"
+          },
+          "attendees": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "external_uid": {
+            "type": "string"
+          },
+          "linked_uris": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recurrence_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remote_etag": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rrule": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CalendarEventStatus"
+              }
+            ]
+          },
+          "sync_origin": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "transparency": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CalendarEventTransparency"
+              }
+            ]
+          }
+        }
+      },
+      "ExternalCalendarPushRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/calendar/external/push`.",
+        "required": [
+          "space_id",
+          "window_start",
+          "window_end",
+          "calendars"
+        ],
+        "properties": {
+          "calendars": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExternalCalendarPushCalendar"
+            }
+          },
+          "source_kind": {
+            "$ref": "#/components/schemas/CalendarSourceKind"
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "window_end": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "window_start": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ExternalCalendarPushResponse": {
+        "type": "object",
+        "description": "Aggregate reconciliation summary returned by `POST /api/v1/calendar/external/push`.",
+        "required": [
+          "space_id",
+          "source_kind",
+          "window_start",
+          "window_end",
+          "calendars",
+          "total_upserted",
+          "total_unchanged",
+          "total_soft_deleted",
+          "total_item_errors",
+          "synced_at"
+        ],
+        "properties": {
+          "calendars": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExternalCalendarPushCalendarResult"
+            }
+          },
+          "source_kind": {
+            "$ref": "#/components/schemas/CalendarSourceKind"
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "synced_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "total_item_errors": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total_soft_deleted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total_unchanged": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total_upserted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "window_end": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "window_start": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },

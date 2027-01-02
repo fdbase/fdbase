@@ -20,6 +20,10 @@ use fdbase_proto::dto::calendar::{
     FindFreeSlotsResponse, FreeBusyResponse, ImportIcsRequest, ImportIcsResponse,
     TriggerCalendarSyncResponse, UpdateCalendarEventRequest, UpdateCalendarRequest,
 };
+use fdbase_proto::dto::calendar_external::{
+    ExternalCalendarPushCalendar, ExternalCalendarPushCalendarResult, ExternalCalendarPushEvent,
+    ExternalCalendarPushRequest, ExternalCalendarPushResponse,
+};
 use fdbase_proto::dto::chat::{
     ChatStreamEvent, ConversationSummary, CreateConversationRequest, MessageView,
     SendMessageRequest, TokenUsage, UpdateConversationRequest,
@@ -106,11 +110,11 @@ use crate::routes::workspace_flow::{
 };
 use crate::routes::{
     agent_hub, approvals, audit, auth, bot_triggers, bots, calendar, calendar_density,
-    calendar_sync, canvases, chat, chat_plan, compat, connect, events, ext, ext_catalog, fitout,
-    gateway, kb, local, mcp, meetings, meetings_v2, memory, memory_evolution, oidc, plugins,
-    settings, setup, shares, shares_form, skills, spaces, system, tables, tables_actions,
-    tables_aggregate, tables_projection, tables_views, updater, wire, workflows, workspace,
-    workspace_create, workspace_flow,
+    calendar_external_push, calendar_sync, canvases, chat, chat_plan, compat, connect, events, ext,
+    ext_catalog, fitout, gateway, kb, local, mcp, meetings, meetings_v2, memory, memory_evolution,
+    oidc, plugins, settings, setup, shares, shares_form, skills, spaces, system, tables,
+    tables_actions, tables_aggregate, tables_projection, tables_views, updater, wire, workflows,
+    workspace, workspace_create, workspace_flow,
 };
 use openapi_schemas::ExtraSchemasAddon;
 
@@ -360,6 +364,7 @@ impl Modify for BearerSecurityAddon {
         calendar_sync::trigger_calendar_sync,
         calendar_sync::discover_caldav_calendars,
         calendar_sync::connect_caldav_calendar,
+        calendar_external_push::push_external_calendars,
         calendar::list_events,
         calendar::create_event,
         calendar::get_event,
@@ -645,6 +650,11 @@ impl Modify for BearerSecurityAddon {
         CalDavDiscoveredCalendar,
         CalDavDiscoverResponse,
         CalDavConnectRequest,
+        ExternalCalendarPushEvent,
+        ExternalCalendarPushCalendar,
+        ExternalCalendarPushRequest,
+        ExternalCalendarPushCalendarResult,
+        ExternalCalendarPushResponse,
         EnsureDefaultCalendarRequest,
         CalendarEventTransparency,
         CalendarEventSummary,

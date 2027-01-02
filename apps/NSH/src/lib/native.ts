@@ -21,6 +21,7 @@ import {
   type LocalePacksListResponse,
   type LocalePackUninstallResponse,
 } from "./nativeLocalePackHelpers";
+import { createEventKitHeadlessDefaults, type EventKitCalendarInfo, type EventKitPullWindowResponse, type EventKitRequestAccessResponse, type EventKitStatusResponse } from "./eventkitSync";
 export type { InstalledLocalePackFile, LocalePacksListResponse, LocalePackUninstallResponse };
 import type {
   AddWorkspacePermissionRuleRequest,
@@ -361,6 +362,12 @@ export interface NativeBridge {
   backupVerify(req: BackupVerifyRequest): Promise<BackupVerifyResult>;
   backupRestore(req: BackupRestoreRequest): Promise<RestoreSummary>;
   backupSyncRemote(req: BackupSyncRemoteRequest): Promise<RemoteBackupSyncResult>;
+
+  // P3 macOS EventKit zero-IPC local calendar bridge
+  calendarEventkitStatus(): Promise<EventKitStatusResponse>;
+  calendarEventkitRequestAccess(): Promise<EventKitRequestAccessResponse>;
+  calendarEventkitListCalendars(): Promise<EventKitCalendarInfo[]>;
+  calendarEventkitPullWindow(calendarIds: string[] | null | undefined, startRfc3339: string, endRfc3339: string): Promise<EventKitPullWindowResponse>;
 
   // Streaming EdgeEvent bus (synchronous subscribe returning Stop fn)
   onEvent(listener: (event: EdgeEventEnvelope) => void): () => void;
@@ -903,6 +910,12 @@ const defaultBridge: NativeBridge = {
   backupSyncRemote: (req) =>
     invokeRaw<RemoteBackupSyncResult>("backupSyncRemote", [JSON.stringify(req)]),
 
+  calendarEventkitStatus: () => invokeRaw<EventKitStatusResponse>("calendarEventkitStatus", []),
+  calendarEventkitRequestAccess: () => invokeRaw<EventKitRequestAccessResponse>("calendarEventkitRequestAccess", []),
+  calendarEventkitListCalendars: () => invokeRaw<EventKitCalendarInfo[]>("calendarEventkitListCalendars", []),
+  calendarEventkitPullWindow: (calendarIds, startRfc3339, endRfc3339) =>
+    invokeRaw<EventKitPullWindowResponse>("calendarEventkitPullWindow", [calendarIds ? JSON.stringify(calendarIds) : null, startRfc3339, endRfc3339]),
+
   onEvent: (listener) => {
     const edge = getRawEdge();
     if (typeof edge?.onEvent !== "function") {
@@ -1064,6 +1077,7 @@ function createWaveAHeadlessTestDefaults(): Partial<NativeBridge> {
     ...createSpeechDictationHeadlessDefaults(),
     ...createSshTunnelHeadlessDefaults(),
     ...createLocalePackHeadlessDefaults(),
+    ...createEventKitHeadlessDefaults(),
   };
 }
 

@@ -6,6 +6,7 @@ pub mod audit;
 pub mod auth;
 pub mod bots;
 pub mod calendar;
+pub mod calendar_external;
 pub mod canvases;
 pub mod chat;
 pub mod compat;

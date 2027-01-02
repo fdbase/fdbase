@@ -53,7 +53,7 @@ bundle-macos:
 		cp "$(CURDIR)/assets/fonts/"*.ttf "$$APP_BUNDLE/Contents/Resources/Fonts/"; \
 		/usr/libexec/PlistBuddy -c "Set :ATSApplicationFontsPath Fonts" "$$APP_BUNDLE/Contents/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :ATSApplicationFontsPath string Fonts" "$$APP_BUNDLE/Contents/Info.plist"; \
 	fi; \
-	codesign --force --deep --sign - "$$APP_BUNDLE"; \
+	codesign --force --deep --entitlements entitlements/macos-hardened.entitlements --sign - "$$APP_BUNDLE"; \
 	codesign --verify --deep --strict "$$APP_BUNDLE"
 
 install: bundle-macos
@@ -103,7 +103,7 @@ install-ui:
 		cp "$(CURDIR)/assets/fonts/"*.ttf /Applications/FDBase.app/Contents/Resources/Fonts/; \
 		/usr/libexec/PlistBuddy -c "Set :ATSApplicationFontsPath Fonts" /Applications/FDBase.app/Contents/Info.plist 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :ATSApplicationFontsPath string Fonts" /Applications/FDBase.app/Contents/Info.plist; \
 	fi; \
-	codesign --force --sign - /Applications/FDBase.app; \
+	codesign --force --entitlements entitlements/macos-hardened.entitlements --sign - /Applications/FDBase.app; \
 	codesign --verify --deep --strict /Applications/FDBase.app; \
 	touch /Applications/FDBase.app; \
 	/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/FDBase.app 2>/dev/null || true; \

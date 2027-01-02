@@ -88,6 +88,11 @@ flacenc = { version = "0.5", default-features = false }
 
 # Platform FFI
 libc = "0.2"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDate", "NSError", "NSNotification", "NSObject", "NSOperation", "NSPredicate", "NSString", "NSTimeZone", "NSURL", "block2"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColor", "CGColorSpace"] }
+objc2-event-kit = { version = "0.3.2", default-features = false, features = ["std", "EKCalendar", "EKCalendarItem", "EKEvent", "EKEventStore", "EKObject", "EKParticipant", "EKSource", "EKTypes", "block2", "objc2-core-graphics"] }
+block2 = "0.6"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Security",

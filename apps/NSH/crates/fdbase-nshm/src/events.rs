@@ -133,12 +133,15 @@ pub fn spawn_event_pump(
 ) -> (mpsc::UnboundedReceiver<String>, EventPumpHandle) {
     let (out_tx, out_rx) = mpsc::unbounded_channel();
     let mut rx = events_tx.subscribe();
+    let events_tx_for_observer = events_tx.clone();
     let stopped = Arc::new(AtomicBool::new(false));
     let notify = Arc::new(Notify::new());
     let stop_flag = stopped.clone();
     let stop_notify = notify.clone();
 
     rt.spawn(async move {
+        let _eventkit_observer =
+            crate::eventkit::observe_store_changes(events_tx_for_observer, replay.clone());
         let mut last_seq = after_seq;
         if after_seq > 0 {
             for ev in replay.events_after(after_seq) {

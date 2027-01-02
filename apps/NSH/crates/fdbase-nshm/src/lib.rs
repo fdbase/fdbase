@@ -9,6 +9,7 @@ pub mod audio;
 pub mod audio_export;
 pub mod deep_link;
 pub mod desktop_shell;
+pub mod eventkit;
 pub mod events;
 pub mod file_upload;
 pub mod git_ops;
@@ -344,26 +345,17 @@ impl Edge {
 
     /// Lists all valid installed language pack `.json` plugins in `<data_dir>/plugins/locales/`.
     pub async fn locale_packs_list() -> Result<String, JsError> {
-        let res = with_ctx(capture_nsh_dirs(), crate::locale_packs::list_for_ctx).await?;
-        to_json_string(&res)
+        to_json_string(&with_ctx(capture_nsh_dirs(), crate::locale_packs::list_for_ctx).await?)
     }
-
     /// Validates a `fdbase.locale.pack/v1` JSON payload and atomically installs it on disk.
     pub async fn locale_pack_install_json(raw_json: String) -> Result<String, JsError> {
-        let res = with_ctx(capture_nsh_dirs(), move |ctx| {
-            crate::locale_packs::install_json_for_ctx(ctx, raw_json)
-        })
-        .await?;
-        to_json_string(&res)
+        let f = move |ctx| crate::locale_packs::install_json_for_ctx(ctx, raw_json);
+        to_json_string(&with_ctx(capture_nsh_dirs(), f).await?)
     }
-
     /// Reads an arbitrary user-picked `.json` file (`O_NOFOLLOW`, <= 2 MiB) and installs it on disk.
     pub async fn locale_pack_install_file(source_path: String) -> Result<String, JsError> {
-        let res = with_ctx(capture_nsh_dirs(), move |ctx| {
-            crate::locale_packs::install_file_for_ctx(ctx, source_path)
-        })
-        .await?;
-        to_json_string(&res)
+        let f = move |ctx| crate::locale_packs::install_file_for_ctx(ctx, source_path);
+        to_json_string(&with_ctx(capture_nsh_dirs(), f).await?)
     }
 
     /// Downloads a `fdbase.locale.pack/v1` JSON pack over HTTPS (or loopback HTTP), verifies its
@@ -372,53 +364,32 @@ impl Edge {
         url: String,
         expected_sha256: Option<String>,
     ) -> Result<String, JsError> {
-        let res = with_ctx(capture_nsh_dirs(), move |ctx| {
-            crate::locale_packs::install_url_for_ctx(ctx, url, expected_sha256)
-        })
-        .await?;
-        to_json_string(&res)
+        let f = move |ctx| crate::locale_packs::install_url_for_ctx(ctx, url, expected_sha256);
+        to_json_string(&with_ctx(capture_nsh_dirs(), f).await?)
     }
 
     /// Uninstalls a language pack plugin by locale or plugin ID, enforcing `LAST_LOCALE_GUARD`.
     pub async fn locale_pack_uninstall(locale_or_plugin_id: String) -> Result<String, JsError> {
-        let res = with_ctx(capture_nsh_dirs(), move |ctx| {
-            crate::locale_packs::uninstall_for_ctx(ctx, locale_or_plugin_id)
-        })
-        .await?;
-        to_json_string(&res)
+        let f = move |ctx| crate::locale_packs::uninstall_for_ctx(ctx, locale_or_plugin_id);
+        to_json_string(&with_ctx(capture_nsh_dirs(), f).await?)
     }
 
     /// Opens an external `https://`, `http://`, or `mailto:` URL in the OS default browser/app.
     pub async fn open_external(url: String) -> Result<bool, JsError> {
-        let dirs = capture_nsh_dirs();
-        with_ctx(dirs, move |_ctx| async move {
-            crate::desktop_shell::open_external(&url)
-                .await
-                .map_err(|(c, m)| (c.to_string(), m))
-        })
-        .await
+        let f = move |_| crate::desktop_shell::open_external_owned(url);
+        with_ctx(capture_nsh_dirs(), f).await
     }
 
     /// Reveals an existing local file or folder in macOS Finder / Windows Explorer / Linux FM.
     pub async fn reveal_in_finder(path: String) -> Result<bool, JsError> {
-        let dirs = capture_nsh_dirs();
-        with_ctx(dirs, move |_ctx| async move {
-            crate::desktop_shell::reveal_in_finder(&path)
-                .await
-                .map_err(|(c, m)| (c.to_string(), m))
-        })
-        .await
+        let f = move |_| crate::desktop_shell::reveal_in_finder_owned(path);
+        with_ctx(capture_nsh_dirs(), f).await
     }
 
     /// Opens a safe non-executable local file (PDF, Markdown, Office, image, audio) in OS viewer.
     pub async fn open_local_path(path: String) -> Result<bool, JsError> {
-        let dirs = capture_nsh_dirs();
-        with_ctx(dirs, move |_ctx| async move {
-            crate::desktop_shell::open_local_path(&path)
-                .await
-                .map_err(|(c, m)| (c.to_string(), m))
-        })
-        .await
+        let f = move |_| crate::desktop_shell::open_local_path_owned(path);
+        with_ctx(capture_nsh_dirs(), f).await
     }
 
     /// Uploads a user-selected local file directly from disk to `POST {baseUrl}/api/v1/kb/upload`
@@ -3126,8 +3097,7 @@ impl Edge {
     }
 
     /// Switches the active `zeroclaw_local` MemoryHub driver (`pg17_builtin` | `external_mcp`),
-    /// probes its connectivity, and returns the updated `LocalMemoryDriverStatus` JSON
-    /// (`{ driver, serverId?, serverUrl?, authToken?, spaceId?, endpoint?, pinnedSpkiSha256?, timeoutMs? }`).
+    /// probes its connectivity, and returns the updated `LocalMemoryDriverStatus` JSON.
     pub async fn memory_driver_switch(req_json: String) -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
         let raw: Value = parse_json_arg(&req_json)?;
@@ -3154,6 +3124,30 @@ impl Edge {
         })
         .await?;
         to_json_string(&status)
+    }
+
+    /// Returns macOS EventKit calendar authorization status JSON (`not_determined` | `restricted` | `denied` | `authorized` | `write_only` | `unsupported`).
+    pub async fn calendar_eventkit_status() -> Result<String, JsError> {
+        crate::eventkit::status_json().await
+    }
+
+    /// Requests macOS EventKit full calendar access (macOS 14+ `requestFullAccessToEventsWithCompletion:` with legacy fallback).
+    pub async fn calendar_eventkit_request_access() -> Result<String, JsError> {
+        crate::eventkit::request_access_json().await
+    }
+
+    /// Lists local macOS EventKit event calendars (`calendarIdentifier`, `title`, `colorHex`, `sourceTitle`, `allowsModify`).
+    pub async fn calendar_eventkit_list_calendars() -> Result<String, JsError> {
+        crate::eventkit::list_calendars_json().await
+    }
+
+    /// Pulls EventKit events in `[start_rfc3339, end_rfc3339]` using `calendarItemExternalIdentifier` and `occurrenceDate`.
+    pub async fn calendar_eventkit_pull_window(
+        calendar_ids: Option<String>,
+        start_rfc3339: String,
+        end_rfc3339: String,
+    ) -> Result<String, JsError> {
+        crate::eventkit::pull_window_json(calendar_ids, start_rfc3339, end_rfc3339).await
     }
 
     // ── Unified Streaming Event Bus (`Callback<String>` + `Stop`) ───────────

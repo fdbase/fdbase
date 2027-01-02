@@ -34,6 +34,8 @@
       "ATSApplicationFontsPath": "Fonts",
       "NSMicrophoneUsageDescription": "FDBase uses your microphone for meeting recording and local voice dictation.",
       "NSAudioCaptureUsageDescription": "FDBase captures system audio for dual-track meeting recording when explicitly enabled.",
+      "NSCalendarsFullAccessUsageDescription": "FDBase reads your macOS calendars to aggregate and display local schedules alongside your workspace calendars.",
+      "NSCalendarsUsageDescription": "FDBase reads your macOS calendars to aggregate and display local schedules alongside your workspace calendars.",
       "NSBonjourServices": ["_fdbase._tcp"]
     }
   },

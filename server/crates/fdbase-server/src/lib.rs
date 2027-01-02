@@ -506,6 +506,10 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::calendar_sync::connect_caldav_calendar),
         )
         .route(
+            "/api/v1/calendar/external/push",
+            post(routes::calendar_external_push::push_external_calendars),
+        )
+        .route(
             "/api/v1/calendar/events",
             get(routes::calendar::list_events).post(routes::calendar::create_event),
         )

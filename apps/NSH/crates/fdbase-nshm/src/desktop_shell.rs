@@ -144,6 +144,24 @@ async fn spawn_os_open(args: &[&str]) -> Result<bool, (&'static str, String)> {
     Ok(status.success())
 }
 
+pub async fn open_external_owned(url: String) -> Result<bool, (String, String)> {
+    open_external(&url)
+        .await
+        .map_err(|(c, m)| (c.to_string(), m))
+}
+
+pub async fn reveal_in_finder_owned(path: String) -> Result<bool, (String, String)> {
+    reveal_in_finder(&path)
+        .await
+        .map_err(|(c, m)| (c.to_string(), m))
+}
+
+pub async fn open_local_path_owned(path: String) -> Result<bool, (String, String)> {
+    open_local_path(&path)
+        .await
+        .map_err(|(c, m)| (c.to_string(), m))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
