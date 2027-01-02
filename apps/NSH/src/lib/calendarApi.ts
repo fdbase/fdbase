@@ -8,10 +8,12 @@ import type {
   CalendarSummary,
   CreateCalendarEventRequest,
   CreateCalendarRequest,
+  CreateIcsSubscriptionRequest,
   FindFreeSlotsResponse,
   FreeBusyResponse,
   ImportIcsRequest,
   ImportIcsResponse,
+  TriggerCalendarSyncResponse,
   UpdateCalendarEventRequest,
   UpdateCalendarRequest,
 } from "./calendarTypes";
@@ -62,13 +64,33 @@ export function createCalendarApi(transport: CalendarApiTransport) {
     deleteCalendar: (calendarId: string) =>
       request<void>("DELETE", `/api/v1/calendar/calendars/${encodeURIComponent(calendarId)}`),
 
+    createIcsSubscription: (body: CreateIcsSubscriptionRequest) =>
+      request<CalendarSummary>("POST", "/api/v1/calendar/subscriptions", body),
+
+    triggerCalendarSync: (calendarId: string) =>
+      request<TriggerCalendarSyncResponse>(
+        "POST",
+        `/api/v1/calendar/calendars/${encodeURIComponent(calendarId)}/sync`,
+      ),
+
     listCalendarEvents: async (
-      params: { space_id: string; calendar_id?: string; start?: string; end?: string },
+      params: {
+        space_id: string;
+        calendar_id?: string;
+        calendar_ids?: string[];
+        include_hidden?: boolean;
+        start?: string;
+        end?: string;
+      },
       signal?: AbortSignal,
     ): Promise<CalendarEventSummary[]> => {
       const qs = new URLSearchParams();
       qs.set("space_id", params.space_id);
       if (params.calendar_id) qs.set("calendar_id", params.calendar_id);
+      if (params.calendar_ids && params.calendar_ids.length > 0) {
+        qs.set("calendar_ids", params.calendar_ids.join(","));
+      }
+      if (params.include_hidden) qs.set("include_hidden", "true");
       if (params.start) qs.set("start", params.start);
       if (params.end) qs.set("end", params.end);
       const raw = await request<
@@ -100,7 +122,14 @@ export function createCalendarApi(transport: CalendarApiTransport) {
       request<void>("DELETE", `/api/v1/calendar/events/${encodeURIComponent(eventId)}`),
 
     getCalendarFreeBusy: (
-      params: { space_id: string; start: string; end: string; calendar_id?: string },
+      params: {
+        space_id: string;
+        start: string;
+        end: string;
+        calendar_id?: string;
+        calendar_ids?: string[];
+        include_hidden?: boolean;
+      },
       signal?: AbortSignal,
     ) => {
       const qs = new URLSearchParams();
@@ -108,6 +137,10 @@ export function createCalendarApi(transport: CalendarApiTransport) {
       qs.set("start", params.start);
       qs.set("end", params.end);
       if (params.calendar_id) qs.set("calendar_id", params.calendar_id);
+      if (params.calendar_ids && params.calendar_ids.length > 0) {
+        qs.set("calendar_ids", params.calendar_ids.join(","));
+      }
+      if (params.include_hidden) qs.set("include_hidden", "true");
       return request<FreeBusyResponse>(
         "GET",
         `/api/v1/calendar/freebusy?${qs.toString()}`,
@@ -171,6 +204,8 @@ export function createCalendarApi(transport: CalendarApiTransport) {
         end: string;
         granularity?: CalendarDensityGranularity;
         calendar_id?: string;
+        calendar_ids?: string[];
+        include_hidden?: boolean;
         timezone?: string;
       },
       signal?: AbortSignal,
@@ -181,6 +216,10 @@ export function createCalendarApi(transport: CalendarApiTransport) {
       qs.set("end", params.end);
       if (params.granularity) qs.set("granularity", params.granularity);
       if (params.calendar_id) qs.set("calendar_id", params.calendar_id);
+      if (params.calendar_ids && params.calendar_ids.length > 0) {
+        qs.set("calendar_ids", params.calendar_ids.join(","));
+      }
+      if (params.include_hidden) qs.set("include_hidden", "true");
       if (params.timezone) qs.set("timezone", params.timezone);
       return request<CalendarDensityResponse>(
         "GET",

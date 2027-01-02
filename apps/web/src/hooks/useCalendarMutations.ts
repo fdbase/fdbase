@@ -1,16 +1,20 @@
-import { useCallback, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useState, type Dispatch, type SetStateAction } from 'react';
 import {
   createCalendar,
   createCalendarEvent,
+  createIcsSubscription,
   deleteCalendar,
   deleteCalendarEvent,
   ensureDefaultCalendar as ensureDefaultCalendarApi,
   exportCalendarIcs,
   getCalendarFreeSlots,
   importCalendarIcs,
+  triggerCalendarSync,
   updateCalendar,
   updateCalendarEvent,
+  type CreateIcsSubscriptionRequest,
   type GetFreeSlotsParams,
+  type TriggerCalendarSyncResponse,
 } from '../api/calendar';
 import { humanizeApiError } from '../api/client';
 import type {
@@ -30,6 +34,8 @@ import type { CalendarPhase } from './useCalendar';
 
 export interface UseCalendarMutationsParams {
   spaceId: SpaceId | null;
+  calendars: readonly CalendarSummary[];
+  setCalendars: Dispatch<SetStateAction<CalendarSummary[]>>;
   selectedCalendarId: CalendarId | null;
   setSelectedCalendarId: Dispatch<SetStateAction<CalendarId | null>>;
   setPhase: Dispatch<SetStateAction<CalendarPhase>>;
@@ -43,6 +49,8 @@ export interface UseCalendarMutationsParams {
 
 export function useCalendarMutations({
   spaceId,
+  calendars,
+  setCalendars,
   selectedCalendarId,
   setSelectedCalendarId,
   setPhase,
@@ -50,6 +58,7 @@ export function useCalendarMutations({
   loadData,
   resolveFullEvent,
 }: UseCalendarMutationsParams) {
+  const [syncingCalendarIds, setSyncingCalendarIds] = useState<Set<CalendarId>>(() => new Set());
   const ensureDefaultCalendar = useCallback(async (): Promise<CalendarSummary> => {
     if (!spaceId) {
       throw new Error('请先选择工作空间');
@@ -277,6 +286,54 @@ export function useCalendarMutations({
     [setError, setPhase],
   );
 
+  const handleCreateSubscription = useCallback(
+    async (req: CreateIcsSubscriptionRequest): Promise<CalendarSummary> => {
+      setPhase('saving');
+      setError(null);
+      try { const created = await createIcsSubscription(req); await loadData(); return created; }
+      catch (err) { setError(humanizeApiError(err)); throw err; }
+      finally { setPhase('idle'); }
+    },
+    [loadData, setError, setPhase],
+  );
+
+  const handleTriggerSync = useCallback(
+    async (id: CalendarId): Promise<TriggerCalendarSyncResponse> => {
+      setSyncingCalendarIds((prev) => new Set(prev).add(id));
+      setError(null);
+      try { const res = await triggerCalendarSync(id); await loadData(); return res; }
+      catch (err) { setError(humanizeApiError(err)); throw err; }
+      finally { setSyncingCalendarIds((prev) => { const n = new Set(prev); n.delete(id); return n; }); }
+    },
+    [loadData, setError],
+  );
+
+  const handleToggleVisibility = useCallback(
+    async (id: CalendarId): Promise<void> => {
+      const target = calendars.find((c) => c.id === id);
+      if (!target) return;
+      const cur = target.is_visible !== false;
+      setCalendars((prev) => prev.map((c) => (c.id === id ? { ...c, is_visible: !cur } : c)));
+      setError(null);
+      try { await updateCalendar(id, { is_visible: !cur }); setSelectedCalendarId(null); await loadData(); }
+      catch (err) {
+        setCalendars((prev) => prev.map((c) => (c.id === id ? { ...c, is_visible: cur } : c)));
+        setError(humanizeApiError(err));
+      }
+    },
+    [calendars, loadData, setCalendars, setError, setSelectedCalendarId],
+  );
+
+  const handleShowAllCalendars = useCallback(async (): Promise<void> => {
+    const hidden = calendars.filter((c) => c.is_visible === false);
+    setSelectedCalendarId(null);
+    if (hidden.length === 0) return;
+    setCalendars((prev) => prev.map((c) => ({ ...c, is_visible: true })));
+    setError(null);
+    try { await Promise.all(hidden.map((c) => updateCalendar(c.id, { is_visible: true }))); await loadData(); }
+    catch (err) { setError(humanizeApiError(err)); await loadData(); }
+  }, [calendars, loadData, setCalendars, setError, setSelectedCalendarId]);
+
   const findFreeSlots = useCallback(
     async (
       params: Omit<GetFreeSlotsParams, 'spaceId'>,
@@ -294,6 +351,11 @@ export function useCalendarMutations({
     createCalendar: handleCreateCalendar,
     updateCalendar: handleUpdateCalendar,
     deleteCalendar: handleDeleteCalendar,
+    createSubscription: handleCreateSubscription,
+    triggerSync: handleTriggerSync,
+    syncingCalendarIds,
+    toggleCalendarVisibility: handleToggleVisibility,
+    showAllCalendars: handleShowAllCalendars,
     createEvent: handleCreateEvent,
     updateEvent: handleUpdateEvent,
     excludeOccurrence: handleExcludeOccurrence,

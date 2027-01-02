@@ -78,25 +78,20 @@ export function CalendarEventSheet(props: CalendarEventSheetProps): JSX.Element 
   );
 }
 
-interface InnerProps {
-  calendars: () => CalendarSummary[];
-  editingEvent: CalendarEventSummary | null;
-  occurrenceStartIso?: string | null;
-  draftSeed?: EventDraftSeed | null;
-  onClose: () => void;
-  onCreate: (body: CreateCalendarEventRequest) => Promise<void>;
-  onUpdate: (eventId: string, body: UpdateCalendarEventRequest) => Promise<void>;
-  onDelete: (eventId: string) => Promise<void>;
-}
+type InnerProps = Omit<CalendarEventSheetProps, "open">;
 
 function CalendarEventSheetInner(props: InnerProps): JSX.Element {
   const ev = props.editingEvent;
   const seed = props.draftSeed;
   const calendars = props.calendars();
+  const writable = calendars.filter((c) => !c.read_only);
+  const isReadOnly = Boolean(ev && calendars.find((c) => c.id === ev.calendar_id)?.read_only);
+  const selectableCalendars = () => (ev ? props.calendars() : props.calendars().filter((c) => !c.read_only));
   const defaultCalId =
     ev?.calendar_id ??
-    seed?.calendarId ??
-    calendars.find((c) => c.is_default)?.id ??
+    (seed?.calendarId && writable.some((c) => c.id === seed.calendarId) ? seed.calendarId : undefined) ??
+    writable.find((c) => c.is_default)?.id ??
+    writable[0]?.id ??
     calendars[0]?.id ??
     "";
 
@@ -171,6 +166,7 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
   const parsedLinkedUris = () => parseCommaSeparatedList(linkedUrisText());
 
   const handleSave = async () => {
+    if (isReadOnly) return;
     const trimmedTitle = title().trim();
     if (!trimmedTitle) {
       formError.set(t("calendar.event.titleRequired"));
@@ -233,7 +229,7 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
   };
 
   const handleExcludeThisOccurrence = async () => {
-    if (!ev || !props.occurrenceStartIso) return;
+    if (isReadOnly || !ev || !props.occurrenceStartIso) return;
     const token = ev.all_day ? props.occurrenceStartIso.slice(0, 10) : props.occurrenceStartIso;
     const next = exdates().includes(token) ? exdates() : [...exdates(), token];
     exdates.set(next);
@@ -247,7 +243,7 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
   };
 
   const handleDelete = async () => {
-    if (!ev) return;
+    if (isReadOnly || !ev) return;
     deleting.set(true);
     try {
       await props.onDelete(ev.id);
@@ -290,12 +286,13 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
                 testID="cal-event-delete-btn"
                 variant="danger"
                 size="sm"
+                disabled={isReadOnly}
                 busy={deleting()}
                 label={t("calendar.event.deleteConfirm")}
                 onPress={() => void handleDelete()}
               />
             </If>
-            <If when={Boolean(ev && ev.rrule && props.occurrenceStartIso)}>
+            <If when={Boolean(ev && ev.rrule && props.occurrenceStartIso && !isReadOnly)}>
               <ToneButton
                 testID="cal-event-exclude-occurrence-btn"
                 variant="secondary"
@@ -318,6 +315,7 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
               testID="cal-event-save-btn"
               variant="primary"
               size="sm"
+              disabled={isReadOnly}
               busy={saving()}
               label={ev ? t("common.save") : t("common.create")}
               onPress={() => void handleSave()}
@@ -327,6 +325,12 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
       }
     >
       <View testID="cal-event-sheet" class="gap-3.5">
+        <If when={isReadOnly}>
+          <View testID="cal-event-readonly-banner" class="rounded-md bg-surface px-3 py-2 flex-row items-center gap-2">
+            <ToneIcon name="lock" size={14} class="tint-ink-secondary shrink-0" />
+            <Text class="text-sm text-ink-secondary flex-1">{t("calendar.event.readOnlyNotice")}</Text>
+          </View>
+        </If>
         <If when={Boolean(formError())}>
           <View
             testID="cal-event-error"
@@ -350,14 +354,15 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
         <View class="gap-1.5">
           <Text class="text-base text-ink-secondary">{t("calendar.event.calendar")}</Text>
           <View class="flex-row items-center gap-1.5 flex-wrap">
-            <Each of={props.calendars()} key={(c) => c.id}>
+            <Each of={selectableCalendars()} key={(c) => c.id}>
               {(cal) => {
                 const selected = () => calendarId() === cal().id;
                 return (
                   <Button
                     testID={`cal-event-cal-${cal().id}`}
+                    disabled={isReadOnly}
                     style={{ ...G2, ...MOTION.press }}
-                    onPress={() => calendarId.set(cal().id)}
+                    onPress={() => { if (!isReadOnly) calendarId.set(cal().id); }}
                     class={`min-h-8 py-1 px-2.5 rounded-full flex-row items-center gap-1.5 ${
                       selected()
                         ? "bg-tint-strong border border-outline"

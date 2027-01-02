@@ -1,3 +1,7 @@
+import type {
+  CreateIcsSubscriptionRequest,
+  TriggerCalendarSyncResponse,
+} from '@fdbase/api-client';
 import { apiFetch, apiFetchRaw } from './client';
 import type {
   CalendarDensityGranularity,
@@ -16,6 +20,8 @@ import type {
   UpdateCalendarEventRequest,
   UpdateCalendarRequest,
 } from './types';
+
+export type { CreateIcsSubscriptionRequest, TriggerCalendarSyncResponse };
 
 function buildQuery(
   params: Record<string, string | number | undefined | null>,
@@ -91,9 +97,35 @@ export function deleteCalendar(
   );
 }
 
+export function createIcsSubscription(
+  req: CreateIcsSubscriptionRequest,
+  signal?: AbortSignal,
+): Promise<CalendarSummary> {
+  return apiFetch<CalendarSummary>('/api/v1/calendar/subscriptions', {
+    method: 'POST',
+    body: JSON.stringify(req),
+    signal,
+  });
+}
+
+export function triggerCalendarSync(
+  id: CalendarId,
+  signal?: AbortSignal,
+): Promise<TriggerCalendarSyncResponse> {
+  return apiFetch<TriggerCalendarSyncResponse>(
+    `/api/v1/calendar/calendars/${encodeURIComponent(id)}/sync`,
+    {
+      method: 'POST',
+      signal,
+    },
+  );
+}
+
 export interface ListCalendarEventsParams {
   spaceId: SpaceId;
   calendarId?: CalendarId;
+  calendarIds?: CalendarId[];
+  includeHidden?: boolean;
   start?: string;
   end?: string;
 }
@@ -105,6 +137,10 @@ export function listCalendarEvents(
   const qs = buildQuery({
     space_id: params.spaceId,
     calendar_id: params.calendarId,
+    calendar_ids: params.calendarIds?.length
+      ? params.calendarIds.join(',')
+      : undefined,
+    include_hidden: params.includeHidden ? 'true' : undefined,
     start: params.start,
     end: params.end,
   });
@@ -132,6 +168,8 @@ export interface GetFreeBusyParams {
   start: string;
   end: string;
   calendarId?: CalendarId;
+  calendarIds?: CalendarId[];
+  includeHidden?: boolean;
 }
 
 export function getFreeBusy(
@@ -143,6 +181,10 @@ export function getFreeBusy(
     start: params.start,
     end: params.end,
     calendar_id: params.calendarId,
+    calendar_ids: params.calendarIds?.length
+      ? params.calendarIds.join(',')
+      : undefined,
+    include_hidden: params.includeHidden ? 'true' : undefined,
   });
   return apiFetch<FreeBusyResponse>(`/api/v1/calendar/freebusy${qs}`, {
     method: 'GET',
@@ -251,6 +293,8 @@ export interface GetCalendarDensityParams {
   end: string;
   granularity?: CalendarDensityGranularity;
   calendarId?: CalendarId;
+  calendarIds?: CalendarId[];
+  includeHidden?: boolean;
   timezone?: string;
 }
 
@@ -264,6 +308,10 @@ export function getCalendarDensity(
     end: params.end,
     granularity: params.granularity,
     calendar_id: params.calendarId,
+    calendar_ids: params.calendarIds?.length
+      ? params.calendarIds.join(',')
+      : undefined,
+    include_hidden: params.includeHidden ? 'true' : undefined,
     timezone: params.timezone,
   });
   return apiFetch<CalendarDensityResponse>(`/api/v1/calendar/density${qs}`, {

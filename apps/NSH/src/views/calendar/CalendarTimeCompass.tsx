@@ -19,7 +19,7 @@ import {
 import { Button } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
 import type { CalendarSummary } from "../../lib/types";
-import { G2, MOTION, ToneBadge, ToneIcon, ToneSegmented } from "../../ui";
+import { G2, MOTION, ToneBadge, ToneIcon, ToneSegmented, ToneTooltip } from "../../ui";
 import { CalendarClockDial } from "./CalendarClockDial";
 import {
   buildYearMonthGrids,
@@ -53,6 +53,10 @@ export interface CalendarTimeCompassProps {
   onChangeMode: (mode: CalendarViewMode) => void;
   onToday: () => void;
   onSelectCalendar: (calendarId: string | null) => void;
+  onToggleCalendarVisibility: (calendarId: string) => void;
+  onShowAllCalendars: () => void;
+  onRetrySync: (calendarId: string) => void;
+  syncingCalendarIds?: () => Set<string>;
 }
 
 export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Element {
@@ -412,7 +416,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
           </Text>
         </View>
 
-        {/* 2. Quiet Calendar Filter List */}
+        {/* 2. Quiet Multi-Select Calendar Visibility List */}
         <If when={props.calendars().length > 0}>
           <View testID="cal-filter-bar" class="gap-1 pt-1">
             <Text class="px-2 pb-0.5 text-xs text-ink-tertiary">
@@ -422,56 +426,58 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
             <Button
               testID="cal-filter-all"
               style={MOTION.press}
-              onPress={() => props.onSelectCalendar(null)}
+              onPress={props.onShowAllCalendars}
               class={`w-full min-h-8 py-1 px-2.5 rounded-sm flex-row items-center justify-between gap-2 ${
-                props.selectedCalendarId() === null
+                props.calendars().every((c) => c.is_visible !== false)
                   ? "bg-tint-strong"
                   : "hover:bg-tint-field"
               }`}
             >
               <Text
                 class={`text-sm ${
-                  props.selectedCalendarId() === null
+                  props.calendars().every((c) => c.is_visible !== false)
                     ? "text-foreground"
                     : "text-ink-secondary"
                 }`}
               >
                 {t("calendar.allCalendars")}
               </Text>
-              <If when={props.selectedCalendarId() === null}>
+              <If when={props.calendars().every((c) => c.is_visible !== false)}>
                 <ToneIcon name="check" size={12} class="tint-foreground shrink-0" />
               </If>
             </Button>
 
             <Each of={props.calendars()} key={(cal) => cal.id}>
               {(cal) => {
-                const isSelected = () => props.selectedCalendarId() === cal().id;
+                const isVisible = () => cal().is_visible !== false;
+                const hasSyncError = () => cal().sync_status === "error" || cal().sync_status === "reauth_required";
+                const errorHint = () =>
+                  cal().sync_status === "reauth_required" ? t("calendar.sync.reauthHint") : t("calendar.sync.errorHint");
                 return (
-                  <Button
-                    testID={`cal-filter-${cal().id}`}
-                    style={MOTION.press}
-                    onPress={() => props.onSelectCalendar(isSelected() ? null : cal().id)}
-                    class={`w-full min-h-8 py-1 px-2.5 rounded-sm flex-row items-center justify-between gap-2 ${
-                      isSelected() ? "bg-tint-strong" : "hover:bg-tint-field"
-                    }`}
-                  >
-                    <View class="flex-row items-center gap-2 min-w-0 flex-1">
-                      <View
-                        class={`h-2 w-2 rounded-full shrink-0 ${resolveCalendarDotClass(cal().color)}`}
-                      />
-                      <Text
-                        style={{ numberOfLines: 1 }}
-                        class={`text-sm truncate flex-1 ${
-                          isSelected() ? "text-foreground" : "text-ink-secondary"
-                        }`}
-                      >
+                  <View class="w-full min-h-8 rounded-sm flex-row items-center gap-1 pr-1 hover:bg-tint-field">
+                    <Button
+                      testID={`cal-filter-${cal().id}`} style={MOTION.press}
+                      onPress={() => props.onToggleCalendarVisibility(cal().id)}
+                      class="flex-1 min-h-8 py-1 px-2.5 rounded-sm flex-row items-center gap-2 min-w-0"
+                    >
+                      <View class={`h-2.5 w-2.5 rounded-full shrink-0 ${isVisible() ? resolveCalendarDotClass(cal().color) : "border border-ink-tertiary"}`} />
+                      <Text style={{ numberOfLines: 1 }} class={`text-sm truncate flex-1 ${isVisible() ? "text-foreground" : "text-ink-tertiary"}`}>
                         {cal().name}
                       </Text>
-                    </View>
-                    <If when={cal().is_default}>
-                      <ToneBadge label={t("calendar.mgr.defaultBadge")} tone="neutral" />
+                      <If when={cal().is_default}><ToneBadge label={t("calendar.mgr.defaultBadge")} tone="neutral" /></If>
+                    </Button>
+                    <If when={hasSyncError()}>
+                      <View testID={`cal-sync-error-dot-${cal().id}`} class="h-1.5 w-1.5 rounded-full bg-warning shrink-0" />
+                      <Button
+                        testID={`cal-sync-retry-${cal().id}`} disabled={Boolean(props.syncingCalendarIds?.().has(cal().id))}
+                        accessibilityLabel={t("calendar.sync.retry")} tooltip={<ToneTooltip label={errorHint()} />}
+                        style={MOTION.press} onPress={() => props.onRetrySync(cal().id)}
+                        class="h-6 w-6 rounded-xs items-center justify-center hover:bg-tint-strong shrink-0"
+                      >
+                        <ToneIcon name="refresh-cw" size={11} class="tint-warning" />
+                      </Button>
                     </If>
-                  </Button>
+                  </View>
                 );
               }}
             </Each>

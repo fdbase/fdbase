@@ -8,6 +8,7 @@ import { resolvedLocale, t } from "../../lib/i18n";
 import type { CalendarEventOccurrence, CalendarSummary } from "../../lib/types";
 import { G2, MOTION, ToneIcon } from "../../ui";
 import { monthCellDensityBgClass } from "./calendarHorizonModel";
+import { getDateKeyLunarBadge } from "./calendarLunar";
 import {
   buildMonthGridCells,
   formatTimeHm,
@@ -30,6 +31,7 @@ export interface CalendarMonthGridProps {
   calendars: () => CalendarSummary[];
   occurrences: () => CalendarEventOccurrence[];
   conflictKeys: () => Set<string>;
+  showLunar?: () => boolean;
   onSelectOccurrence: (occ: CalendarEventOccurrence) => void;
   onCreateOnDate: (dateKey: string) => void;
   onOpenDay: (dateKey: string) => void;
@@ -74,6 +76,8 @@ export function CalendarMonthGrid(props: CalendarMonthGridProps): JSX.Element {
                 const visible = () => dayOccs().slice(0, 3);
                 const overflowCount = () => Math.max(0, dayOccs().length - 3);
                 const isHovered = () => hoveredCell() === cell().dateKey;
+                const lunar = () =>
+                  isZh() && (props.showLunar?.() ?? true) ? getDateKeyLunarBadge(cell().dateKey) : null;
 
                 return (
                   <View
@@ -112,6 +116,18 @@ export function CalendarMonthGrid(props: CalendarMonthGridProps): JSX.Element {
                           {String(cell().dayNumber)}
                         </Text>
                       </Button>
+
+                      <If when={Boolean(lunar())}>
+                        <Text
+                          testID={`cal-lunar-${cell().dateKey}`}
+                          style={{ numberOfLines: 1 }}
+                          class={`text-xs truncate flex-1 px-1 ${
+                            lunar()?.kind === "festival" || lunar()?.kind === "term" ? "text-primary" : "text-ink-tertiary"
+                          }`}
+                        >
+                          {lunar()?.label ?? ""}
+                        </Text>
+                      </If>
 
                       <If when={isHovered() || cell().isToday}>
                         <Button

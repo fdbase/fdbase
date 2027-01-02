@@ -4,10 +4,11 @@
  */
 import { cleanup, effect, type JSX, lifecycle, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { t } from "../../lib/i18n";
+import { resolvedLocale, t } from "../../lib/i18n";
 import type { CalendarEventOccurrence, CalendarSummary } from "../../lib/types";
 import { G2, MOTION, ToneBadge, ToneButton, ToneEmpty, ToneIcon } from "../../ui";
 import { layoutDayTimedOccurrences, sumDayScheduledHours } from "./calendarHorizonModel";
+import { getDateKeyLunarBadge } from "./calendarLunar";
 import {
   formatLocalDateKey,
   formatOccurrenceTimeRange,
@@ -34,6 +35,7 @@ export interface CalendarDayViewProps {
   calendars: () => CalendarSummary[];
   occurrences: () => CalendarEventOccurrence[];
   conflictKeys: () => Set<string>;
+  showLunar?: () => boolean;
   onSelectOccurrence: (occ: CalendarEventOccurrence) => void;
   onCreateOnDate: (dateKey: string, hour?: number) => void;
 }
@@ -230,7 +232,11 @@ export function CalendarDayView(props: CalendarDayViewProps): JSX.Element {
       >
         <View class="flex-row items-center justify-between gap-2">
           <View class="gap-0.5">
-            <Text class="text-lg font-medium text-foreground">{t("calendar.day.summary")}</Text>
+            <Text class="text-lg font-medium text-foreground">
+              {resolvedLocale() === "zh-CN" && (props.showLunar?.() ?? true) && getDateKeyLunarBadge(dateKey())
+                ? `${t("calendar.day.summary")} · ${getDateKeyLunarBadge(dateKey())?.label ?? ""}`
+                : t("calendar.day.summary")}
+            </Text>
             <Text class="text-sm text-ink-tertiary tabular-nums">
               {`${t("calendar.compass.eventsCount", { count: dayOccs().length })} · ${t("calendar.day.busyDuration", { hours: scheduledHours() })}`}
             </Text>

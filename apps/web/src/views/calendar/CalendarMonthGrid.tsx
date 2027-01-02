@@ -14,6 +14,7 @@ import {
   resolveCalendarColorVar,
   toDateKey,
 } from './calendarHelpers';
+import { getDateObjLunarBadge } from './calendarLunar';
 
 export interface CalendarMonthGridProps {
   gridDays: readonly Date[];
@@ -22,6 +23,7 @@ export interface CalendarMonthGridProps {
   occurrencesByDay: ReadonlyMap<string, CalendarEventOccurrence[]>;
   conflictingOccurrenceKeys: ReadonlySet<string>;
   calendarsById: ReadonlyMap<CalendarId, CalendarSummary>;
+  showLunar?: boolean;
   onCreateEvent: (day: Date) => void;
   onSelectOccurrence: (occ: CalendarEventOccurrence) => void;
 }
@@ -35,6 +37,7 @@ export function CalendarMonthGrid({
   occurrencesByDay,
   conflictingOccurrenceKeys,
   calendarsById,
+  showLunar = true,
   onCreateEvent,
   onSelectOccurrence,
 }: CalendarMonthGridProps) {
@@ -55,6 +58,7 @@ export function CalendarMonthGrid({
           const dayEvents = occurrencesByDay.get(key) ?? [];
           const visibleEvents = dayEvents.slice(0, MAX_VISIBLE_PILLS);
           const overflowCount = dayEvents.length - visibleEvents.length;
+          const lunarBadge = showLunar ? getDateObjLunarBadge(day) : null;
 
           return (
             <div
@@ -66,6 +70,13 @@ export function CalendarMonthGrid({
                 <span className="cal-day-num tabular-nums">
                   {day.getDate()}
                 </span>
+                {lunarBadge ? (
+                  <span
+                    className={`cal-day-lunar${lunarBadge.kind === 'festival' || lunarBadge.kind === 'term' ? ' is-accent' : ''}`}
+                  >
+                    {lunarBadge.label}
+                  </span>
+                ) : null}
               </div>
               <div className="cal-day-events">
                 {visibleEvents.map((occ) => {

@@ -79,6 +79,8 @@ export function CalendarView(): JSX.Element {
         onOpenManager={() => ctrl.managerOpen.set(true)}
         onOpenIcs={() => ctrl.icsOpen.set(true)}
         onRefresh={() => void ctrl.loadCalendarData(activeSpaceId())}
+        showLunar={ctrl.showLunar}
+        onToggleLunar={() => ctrl.showLunar.update((v) => !v)}
       />
 
       <If when={Boolean(ctrl.loadError())}>
@@ -149,6 +151,10 @@ export function CalendarView(): JSX.Element {
               onChangeMode={handleViewModeChange}
               onToday={() => ctrl.anchorDate.set(new Date())}
               onSelectCalendar={(calId) => ctrl.selectedCalendarId.set(calId)}
+              onToggleCalendarVisibility={(calId) => void ctrl.handleToggleCalendarVisibility(calId)}
+              onShowAllCalendars={() => void ctrl.handleShowAllCalendars()}
+              onRetrySync={(calId) => void ctrl.handleTriggerSync(calId)}
+              syncingCalendarIds={ctrl.syncingCalendarIds}
             />
           </If>
 
@@ -169,6 +175,7 @@ export function CalendarView(): JSX.Element {
                 calendars={ctrl.calendars}
                 occurrences={ctrl.occurrences}
                 conflictKeys={ctrl.conflictKeys}
+                showLunar={ctrl.showLunar}
                 onSelectOccurrence={(occ) => void ctrl.openEventById(occ.event_id, occ.starts_at)}
                 onCreateOnDate={(dateKey) => ctrl.openCreateOnDate(dateKey)}
                 onOpenDay={(dateKey) => ctrl.selectDate(dateKey, "day")}
@@ -181,6 +188,7 @@ export function CalendarView(): JSX.Element {
                 calendars={ctrl.calendars}
                 occurrences={ctrl.occurrences}
                 conflictKeys={ctrl.conflictKeys}
+                showLunar={ctrl.showLunar}
                 onSelectOccurrence={(occ) => void ctrl.openEventById(occ.event_id, occ.starts_at)}
                 onCreateOnDate={(dateKey, hour) => ctrl.openCreateOnDate(dateKey, hour)}
                 onOpenDay={(dateKey) => ctrl.selectDate(dateKey, "day")}
@@ -193,6 +201,7 @@ export function CalendarView(): JSX.Element {
                 calendars={ctrl.calendars}
                 occurrences={ctrl.occurrences}
                 conflictKeys={ctrl.conflictKeys}
+                showLunar={ctrl.showLunar}
                 onSelectOccurrence={(occ) => void ctrl.openEventById(occ.event_id, occ.starts_at)}
                 onCreateOnDate={(dateKey, hour) => ctrl.openCreateOnDate(dateKey, hour)}
               />
@@ -257,10 +266,13 @@ export function CalendarView(): JSX.Element {
         open={ctrl.managerOpen()}
         spaceId={activeSpaceId()}
         calendars={ctrl.calendars}
+        syncingCalendarIds={ctrl.syncingCalendarIds}
         onClose={() => ctrl.managerOpen.set(false)}
         onCreate={ctrl.handleCreateCalendar}
         onUpdate={ctrl.handleUpdateCalendar}
         onDelete={ctrl.handleDeleteCalendar}
+        onCreateSubscription={ctrl.handleCreateSubscription}
+        onTriggerSync={ctrl.handleTriggerSync}
       />
 
       <CalendarIcsDialog

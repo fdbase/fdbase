@@ -4,6 +4,20 @@
 
 export type CalendarEventStatus = "confirmed" | "tentative" | "cancelled";
 export type CalendarEventTransparency = "opaque" | "transparent";
+export type CalendarSourceKind =
+  | "native"
+  | "ics_subscription"
+  | "caldav"
+  | "eventkit_local"
+  | "mcp_external"
+  | "table_projection";
+export type CalendarSyncStatus =
+  | "idle"
+  | "syncing"
+  | "ok"
+  | "error"
+  | "paused"
+  | "reauth_required";
 
 export interface CalendarSummary {
   id: string;
@@ -14,6 +28,14 @@ export interface CalendarSummary {
   color: string;
   timezone: string;
   is_default: boolean;
+  source_kind?: CalendarSourceKind;
+  read_only?: boolean;
+  is_visible?: boolean;
+  sync_status?: CalendarSyncStatus;
+  sync_interval_secs?: number;
+  sync_url?: string | null;
+  last_synced_at?: string | null;
+  last_sync_error?: string | null;
   created_by?: string | null;
   created_at: string;
   updated_at: string;
@@ -32,6 +54,26 @@ export interface UpdateCalendarRequest {
   description?: string;
   color?: string;
   timezone?: string;
+  is_visible?: boolean;
+  sync_interval_secs?: number;
+}
+
+export interface CreateIcsSubscriptionRequest {
+  space_id: string;
+  name: string;
+  description?: string;
+  color?: string;
+  timezone?: string;
+  sync_url: string;
+  fallback_urls?: string[];
+  sync_interval_secs?: number;
+}
+
+export interface TriggerCalendarSyncResponse {
+  calendar_id: string;
+  sync_status: CalendarSyncStatus;
+  queued: boolean;
+  run_after: string;
 }
 
 export interface CalendarEventSummary {
@@ -53,6 +95,9 @@ export interface CalendarEventSummary {
   attendees: string[];
   linked_uris: string[];
   external_uid?: string | null;
+  recurrence_id?: string | null;
+  remote_etag?: string | null;
+  sync_origin?: string | null;
   created_by?: string | null;
   created_at: string;
   updated_at: string;

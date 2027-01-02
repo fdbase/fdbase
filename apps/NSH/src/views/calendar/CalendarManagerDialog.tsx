@@ -7,19 +7,33 @@ import { resolvedLocale, t } from "../../lib/i18n";
 import type {
   CalendarSummary,
   CreateCalendarRequest,
+  CreateIcsSubscriptionRequest,
   UpdateCalendarRequest,
 } from "../../lib/types";
-import { G2, MOTION, ToneBadge, ToneButton, ToneDialog, ToneIcon, ToneInput } from "../../ui";
+import {
+  G2,
+  MOTION,
+  ToneBadge,
+  ToneButton,
+  ToneDialog,
+  ToneIcon,
+  ToneInput,
+  ToneSegmented,
+} from "../../ui";
+import { CalendarSubscriptionTab } from "./CalendarSubscriptionTab";
 import { CALENDAR_COLOR_OPTIONS, resolveCalendarDotClass } from "./calendarModel";
 
 export interface CalendarManagerDialogProps {
   open: boolean;
   spaceId: string;
   calendars: () => CalendarSummary[];
+  syncingCalendarIds?: () => Set<string>;
   onClose: () => void;
   onCreate: (body: CreateCalendarRequest) => Promise<void>;
   onUpdate: (calendarId: string, body: UpdateCalendarRequest) => Promise<void>;
   onDelete: (calendarId: string) => Promise<void>;
+  onCreateSubscription: (body: CreateIcsSubscriptionRequest) => Promise<void>;
+  onTriggerSync: (calendarId: string) => Promise<void>;
 }
 
 export function CalendarManagerDialog(props: CalendarManagerDialogProps): JSX.Element {
@@ -28,32 +42,37 @@ export function CalendarManagerDialog(props: CalendarManagerDialogProps): JSX.El
       <CalendarManagerDialogInner
         spaceId={props.spaceId}
         calendars={props.calendars}
+        syncingCalendarIds={props.syncingCalendarIds}
         onClose={props.onClose}
         onCreate={props.onCreate}
         onUpdate={props.onUpdate}
         onDelete={props.onDelete}
+        onCreateSubscription={props.onCreateSubscription}
+        onTriggerSync={props.onTriggerSync}
       />
     </If>
   );
 }
 
-interface InnerProps {
-  spaceId: string;
-  calendars: () => CalendarSummary[];
-  onClose: () => void;
-  onCreate: (body: CreateCalendarRequest) => Promise<void>;
-  onUpdate: (calendarId: string, body: UpdateCalendarRequest) => Promise<void>;
-  onDelete: (calendarId: string) => Promise<void>;
-}
+type InnerProps = Omit<CalendarManagerDialogProps, "open">;
 
 function CalendarManagerDialogInner(props: InnerProps): JSX.Element {
   const isZh = () => resolvedLocale() === "zh-CN";
+  const activeTab = signal<"local" | "subscriptions">("local");
   const editingId = signal<string | null>(null);
   const name = signal("");
   const description = signal("");
   const timezone = signal("Asia/Shanghai");
   const color = signal(CALENDAR_COLOR_OPTIONS[0].hex);
   const busy = signal(false);
+
+  const localCalendars = () =>
+    props.calendars().filter((c) => !c.source_kind || c.source_kind === "native");
+
+  const tabItems = () => [
+    { value: "local" as const, label: t("calendar.mgr.tabLocal"), testID: "cal-mgr-tab-local" },
+    { value: "subscriptions" as const, label: t("calendar.mgr.tabSubscriptions"), testID: "cal-mgr-tab-subscriptions" },
+  ];
 
   const resetForm = () => {
     editingId.set(null);
@@ -119,9 +138,18 @@ function CalendarManagerDialogInner(props: InnerProps): JSX.Element {
       showCloseButton={true}
       onClose={props.onClose}
     >
-      {/* Existing Calendars List */}
-      <Scroll class="max-h-[200px]" contentClass="gap-1.5">
-        <Each of={props.calendars()} key={(cal) => cal.id}>
+      <ToneSegmented
+        testID="cal-mgr-tabs"
+        size="sm"
+        items={tabItems()}
+        value={activeTab}
+        onChange={(tab) => activeTab.set(tab)}
+      />
+
+      <If when={activeTab() === "local"}>
+        {/* Existing Local Calendars List */}
+        <Scroll class="max-h-[200px]" contentClass="gap-1.5">
+          <Each of={localCalendars()} key={(cal) => cal.id}>
           {(cal) => (
             <View
               testID={`cal-mgr-row-${cal().id}`}
@@ -246,6 +274,18 @@ function CalendarManagerDialogInner(props: InnerProps): JSX.Element {
           />
         </View>
       </View>
+      </If>
+
+      <If when={activeTab() === "subscriptions"}>
+        <CalendarSubscriptionTab
+          spaceId={props.spaceId}
+          calendars={props.calendars}
+          syncingCalendarIds={props.syncingCalendarIds}
+          onCreateSubscription={props.onCreateSubscription}
+          onTriggerSync={props.onTriggerSync}
+          onDelete={props.onDelete}
+        />
+      </If>
     </ToneDialog>
   );
 }

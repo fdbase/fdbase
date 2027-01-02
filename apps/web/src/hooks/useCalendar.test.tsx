@@ -15,6 +15,8 @@ const apiMocks = vi.hoisted(() => ({
   createCalendar: vi.fn(),
   updateCalendar: vi.fn(),
   deleteCalendar: vi.fn(),
+  createIcsSubscription: vi.fn(),
+  triggerCalendarSync: vi.fn(),
   listCalendarEvents: vi.fn(),
   getCalendarEvent: vi.fn(),
   getFreeBusy: vi.fn(),
@@ -37,6 +39,8 @@ vi.mock('../api/calendar', () => ({
   createCalendar: apiMocks.createCalendar,
   updateCalendar: apiMocks.updateCalendar,
   deleteCalendar: apiMocks.deleteCalendar,
+  createIcsSubscription: apiMocks.createIcsSubscription,
+  triggerCalendarSync: apiMocks.triggerCalendarSync,
   listCalendarEvents: apiMocks.listCalendarEvents,
   getCalendarEvent: apiMocks.getCalendarEvent,
   getFreeBusy: apiMocks.getFreeBusy,
@@ -330,5 +334,60 @@ describe('useCalendar', () => {
         name: '默认日历',
       }),
     );
+  });
+
+  it('toggles calendar visibility, resets all calendars, creates subscriptions, triggers sync, and skips read-only default', async () => {
+    const roCal: CalendarSummary = {
+      ...SAMPLE_CALENDAR,
+      id: 'cal-sub-ro',
+      name: '中国法定节假日',
+      is_default: false,
+      source_kind: 'ics_subscription',
+      read_only: true,
+      is_visible: true,
+      sync_status: 'error',
+    };
+    apiMocks.listCalendars.mockResolvedValue([roCal, SAMPLE_CALENDAR]);
+    apiMocks.updateCalendar.mockResolvedValue({ ...roCal, is_visible: false });
+    apiMocks.createIcsSubscription.mockResolvedValue(roCal);
+    apiMocks.triggerCalendarSync.mockResolvedValue({
+      calendar_id: 'cal-sub-ro',
+      sync_status: 'syncing',
+      queued: true,
+      run_after: '2026-04-15T12:00:00Z',
+    });
+
+    let hookValue: ReturnType<typeof useCalendar> | null = null;
+    function Harness() {
+      const cal = useCalendar('space-1');
+      useEffect(() => {
+        hookValue = cal;
+      }, [cal]);
+      return null;
+    }
+
+    await act(async () => {
+      root?.render(<Harness />);
+    });
+
+    expect(hookValue!.defaultCalendarId).toBe('cal-default');
+
+    await act(async () => {
+      await hookValue!.toggleCalendarVisibility('cal-sub-ro');
+    });
+    expect(apiMocks.updateCalendar).toHaveBeenCalledWith('cal-sub-ro', {
+      is_visible: false,
+    });
+
+    await act(async () => {
+      await hookValue!.createSubscription({
+        space_id: 'space-1',
+        name: '节假日',
+        sync_url: 'https://calendars.icloud.com/holidays/us_en.ics',
+      });
+      await hookValue!.triggerSync('cal-sub-ro');
+    });
+    expect(apiMocks.createIcsSubscription).toHaveBeenCalledTimes(1);
+    expect(apiMocks.triggerCalendarSync).toHaveBeenCalledWith('cal-sub-ro');
   });
 });

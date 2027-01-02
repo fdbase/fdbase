@@ -35,6 +35,8 @@ export interface CalendarToolbarProps {
   onOpenManager: () => void;
   onOpenIcs: () => void;
   onRefresh: () => void;
+  showLunar?: () => boolean;
+  onToggleLunar?: () => void;
 }
 
 export function CalendarToolbar(props: CalendarToolbarProps): JSX.Element {
@@ -199,6 +201,25 @@ export function CalendarToolbar(props: CalendarToolbarProps): JSX.Element {
               <ToneIcon name="upload" size={14} class="tint-ink-secondary shrink-0" />
               <Text class="text-base text-foreground">{t("calendar.ics")}</Text>
             </Button>
+
+            <If when={isZh() && Boolean(props.onToggleLunar)}>
+              <Button
+                testID="cal-toggle-lunar-btn"
+                style={MOTION.press}
+                onPress={() => runMenuAction(() => props.onToggleLunar?.())}
+                class="w-full min-h-8 py-1 px-2.5 rounded-sm flex-row items-center justify-between gap-2 hover:bg-tint-field"
+              >
+                <View class="flex-row items-center gap-2 min-w-0 flex-1">
+                  <ToneIcon name="moon" size={14} class="tint-ink-secondary shrink-0" />
+                  <Text class="text-base text-foreground truncate">
+                    {t("calendar.lunar.toggle")}
+                  </Text>
+                </View>
+                <If when={Boolean(props.showLunar?.())}>
+                  <ToneIcon name="check" size={13} class="tint-foreground shrink-0" />
+                </If>
+              </Button>
+            </If>
 
             <View class="h-px bg-border my-1" />
 

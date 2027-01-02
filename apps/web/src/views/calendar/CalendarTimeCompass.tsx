@@ -1,6 +1,7 @@
 import { useMemo, useState, type CSSProperties } from 'react';
-import { Check } from 'lucide-react';
+import { Check, RefreshCw } from 'lucide-react';
 import type { CalendarId, CalendarSummary } from '../../api/types';
+import { ActionTooltip } from '../../primitives';
 import { CalendarClockDial } from './CalendarClockDial';
 import {
   addDaysLocal,
@@ -26,7 +27,6 @@ export interface CalendarTimeCompassProps {
   todayKey: string;
   viewMode: CalendarViewMode;
   calendars: readonly CalendarSummary[];
-  selectedCalendarId: CalendarId | null;
   dailyDensityMap: ReadonlyMap<string, number>;
   hourlyDensityMap: ReadonlyMap<string, number>;
   monthEventCount: number;
@@ -35,7 +35,10 @@ export interface CalendarTimeCompassProps {
   onSelectMonth: (year: number, monthIndex: number) => void;
   onChangeViewMode: (mode: CalendarViewMode) => void;
   onToday: () => void;
-  onSelectCalendar: (id: CalendarId | null) => void;
+  onToggleCalendarVisibility: (id: CalendarId) => void;
+  onShowAllCalendars: () => void;
+  onRetrySync: (id: CalendarId) => void;
+  syncingCalendarIds?: ReadonlySet<CalendarId>;
 }
 
 export function CalendarTimeCompass({
@@ -43,7 +46,6 @@ export function CalendarTimeCompass({
   todayKey,
   viewMode,
   calendars,
-  selectedCalendarId,
   dailyDensityMap,
   hourlyDensityMap,
   monthEventCount,
@@ -52,7 +54,10 @@ export function CalendarTimeCompass({
   onSelectMonth,
   onChangeViewMode,
   onToday,
-  onSelectCalendar,
+  onToggleCalendarVisibility,
+  onShowAllCalendars,
+  onRetrySync,
+  syncingCalendarIds,
 }: CalendarTimeCompassProps) {
   const [hoveredTip, setHoveredTip] = useState<string | null>(null);
   const activeTab: CompassTab = viewMode === 'agenda' ? 'month' : viewMode;
@@ -305,35 +310,39 @@ export function CalendarTimeCompass({
           <span className="cal-compass-section-title">日历</span>
           <button
             type="button"
-            className={`cal-compass-cal-row${selectedCalendarId === null ? ' is-active' : ''}`}
-            onClick={() => onSelectCalendar(null)}
+            className={`cal-compass-cal-row${calendars.every((c) => c.is_visible !== false) ? ' is-active' : ''}`}
+            onClick={onShowAllCalendars}
           >
             <span className="cal-compass-cal-name">全部日历</span>
-            {selectedCalendarId === null ? (
+            {calendars.every((c) => c.is_visible !== false) ? (
               <Check size={12} strokeWidth={2} />
             ) : null}
           </button>
           {calendars.map((cal) => {
-            const isSelected = selectedCalendarId === cal.id;
+            const isVisible = cal.is_visible !== false;
+            const hasSyncError = cal.sync_status === 'error' || cal.sync_status === 'reauth_required';
+            const errTip = cal.sync_status === 'reauth_required' ? '需要重新授权，点击重试' : '同步失败，点击重试';
             return (
-              <button
-                key={cal.id}
-                type="button"
-                className={`cal-compass-cal-row${isSelected ? ' is-active' : ''}`}
-                onClick={() => onSelectCalendar(isSelected ? null : cal.id)}
-              >
-                <span
-                  className="cal-filter-dot"
-                  aria-hidden="true"
-                  style={
-                    {
-                      '--cal-swatch': resolveCalendarColorVar(cal.color),
-                    } as CSSProperties
-                  }
-                />
-                <span className="cal-compass-cal-name">{cal.name}</span>
-                {isSelected ? <Check size={12} strokeWidth={2} /> : null}
-              </button>
+              <div key={cal.id} className="cal-compass-cal-item">
+                <button
+                  type="button" aria-pressed={isVisible}
+                  className={`cal-compass-cal-row${isVisible ? '' : ' is-hidden'}`}
+                  onClick={() => onToggleCalendarVisibility(cal.id)}
+                >
+                  <span className={`cal-filter-dot${isVisible ? '' : ' is-hidden'}`} aria-hidden="true" style={{ '--cal-swatch': resolveCalendarColorVar(cal.color) } as CSSProperties} />
+                  <span className="cal-compass-cal-name">{cal.name}</span>
+                </button>
+                {hasSyncError ? (
+                  <>
+                    <span className="cal-sync-error-dot" aria-label={errTip} />
+                    <ActionTooltip label={errTip}>
+                      <button type="button" className="cal-sync-retry-btn" disabled={Boolean(syncingCalendarIds?.has(cal.id))} aria-label={`重试同步 ${cal.name}`} onClick={() => onRetrySync(cal.id)}>
+                        <RefreshCw size={11} strokeWidth={2} />
+                      </button>
+                    </ActionTooltip>
+                  </>
+                ) : null}
+              </div>
             );
           })}
         </div>

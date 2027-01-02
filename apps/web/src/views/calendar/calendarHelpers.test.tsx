@@ -14,6 +14,11 @@ import {
   resolveCalendarColorVar,
   toggleAllDayInputs,
 } from './calendarHelpers';
+import {
+  getDateLunarBadge,
+  getSolarTermForDate,
+  HOLIDAY_SUBSCRIPTION_PRESETS,
+} from './calendarLunar';
 
 function makeOccurrence(
   overrides: Partial<CalendarEventOccurrence> = {},
@@ -274,6 +279,30 @@ describe('calendarHelpers', () => {
           nativeEvent: { isComposing: false, keyCode: 13 },
         }),
       ).toBe(false);
+    });
+  });
+
+  describe('pure-TS lunar calendar, 24 solar terms & holiday presets', () => {
+    it('computes traditional lunar festivals, solar terms, and lunar first-of-month labels accurately', () => {
+      expect(getDateLunarBadge(2026, 2, 16)?.label).toBe('除夕');
+      expect(getDateLunarBadge(2026, 2, 17)?.label).toBe('春节');
+      expect(getDateLunarBadge(2026, 6, 19)?.label).toBe('端午');
+      expect(getDateLunarBadge(2026, 9, 25)?.label).toBe('中秋');
+      expect(getDateLunarBadge(2027, 2, 6)?.label).toBe('春节');
+      expect(getSolarTermForDate(2026, 4, 5)).toBe('清明');
+      expect(getSolarTermForDate(2026, 12, 22)).toBe('冬至');
+      expect(getDateLunarBadge(2026, 1, 1)?.label).toBe('元旦');
+    });
+
+    it('declares open-standard dual-CDN China holiday and Apple iCloud international presets', () => {
+      const cn = HOLIDAY_SUBSCRIPTION_PRESETS.find((p) => p.id === 'cn-statutory');
+      expect(cn?.syncUrl).toContain('china-holiday-calender');
+      expect(cn?.fallbackUrls.length).toBeGreaterThanOrEqual(2);
+      expect(
+        HOLIDAY_SUBSCRIPTION_PRESETS.some((p) =>
+          p.syncUrl.startsWith('https://calendars.icloud.com/holidays/'),
+        ),
+      ).toBe(true);
     });
   });
 });

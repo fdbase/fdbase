@@ -137,6 +137,8 @@ export function useCalendar(spaceId: SpaceId | null) {
   const [truncated, setTruncated] = useState(false);
   const [phase, setPhase] = useState<CalendarPhase>('initial');
   const [error, setError] = useState<string | null>(null);
+  const [showLunar, setShowLunar] = useState(true);
+  const toggleShowLunar = useCallback(() => setShowLunar((v) => !v), []);
 
   const range = useMemo(
     () => computeCalendarRange(anchorDate, viewMode),
@@ -284,6 +286,8 @@ export function useCalendar(spaceId: SpaceId | null) {
 
   const mutations = useCalendarMutations({
     spaceId,
+    calendars,
+    setCalendars,
     selectedCalendarId,
     setSelectedCalendarId,
     setPhase,
@@ -307,10 +311,9 @@ export function useCalendar(spaceId: SpaceId | null) {
   }, [conflicts]);
 
   const defaultCalendarId = useMemo<CalendarId | null>(() => {
-    if (selectedCalendarId) return selectedCalendarId;
-    return (
-      calendars.find((c) => c.is_default)?.id ?? calendars[0]?.id ?? null
-    );
+    const writable = calendars.filter((c) => !c.read_only);
+    if (selectedCalendarId && writable.some((c) => c.id === selectedCalendarId)) return selectedCalendarId;
+    return writable.find((c) => c.is_default)?.id ?? writable[0]?.id ?? calendars[0]?.id ?? null;
   }, [calendars, selectedCalendarId]);
 
   const density = useCalendarDensity({
@@ -348,6 +351,8 @@ export function useCalendar(spaceId: SpaceId | null) {
     goPrev,
     goNext,
     resolveFullEvent,
+    showLunar,
+    toggleShowLunar,
     ...mutations,
   };
 }

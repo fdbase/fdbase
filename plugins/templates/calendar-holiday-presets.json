@@ -1,0 +1,55 @@
+{
+  "pack_id": "fdbase.template.calendar-holiday-presets",
+  "name": "Calendar Holiday Subscription Presets",
+  "version": "1.0.0",
+  "asset_kind": "template",
+  "requires_plugins": ["core.calendar"],
+  "theme_tokens": {},
+  "config_json": {
+    "locale_names": { "en": "Public Holiday Calendar Presets", "zh-CN": "公共节假日与调休日历预设" },
+    "summary": "Open-standard read-only ICS holiday presets with dual-CDN fallback (NateScarlet/holiday-cn + lanceliao/china-holiday-calender) and Apple iCloud feeds.",
+    "workday_sources": {
+      "cn_statutory": {
+        "source": "NateScarlet/holiday-cn",
+        "license": "MIT",
+        "primary_url": "https://fastly.jsdelivr.net/gh/NateScarlet/holiday-cn@master/{year}.json",
+        "fallback_urls": [
+          "https://cdn.jsdelivr.net/gh/NateScarlet/holiday-cn@master/{year}.json",
+          "https://raw.githubusercontent.com/NateScarlet/holiday-cn/master/{year}.json"
+        ]
+      }
+    },
+    "presets": [
+      {
+        "id": "cn-statutory", "region": "CN", "name": "中国法定节假日与调休", "name_en": "China Statutory Holidays",
+        "color": "#C92A2A", "web_color": "pink", "timezone": "Asia/Shanghai", "sync_interval_secs": 86400,
+        "sync_url": "https://fastly.jsdelivr.net/gh/lanceliao/china-holiday-calender@master/holidayCal.ics",
+        "fallback_urls": [
+          "https://cdn.jsdelivr.net/gh/lanceliao/china-holiday-calender@master/holidayCal.ics",
+          "https://raw.githubusercontent.com/lanceliao/china-holiday-calender/master/holidayCal.ics",
+          "https://calendars.icloud.com/holidays/cn_zh.ics"
+        ]
+      },
+      {
+        "id": "icloud-us", "region": "US", "name": "美国公共节假日", "name_en": "US Public Holidays (iCloud)",
+        "color": "#0066DD", "web_color": "blue", "timezone": "America/New_York", "sync_interval_secs": 86400,
+        "sync_url": "https://calendars.icloud.com/holidays/us_en.ics", "fallback_urls": []
+      },
+      {
+        "id": "icloud-jp", "region": "JP", "name": "日本公共节假日", "name_en": "Japan Public Holidays (iCloud)",
+        "color": "#E07B00", "web_color": "orange", "timezone": "Asia/Tokyo", "sync_interval_secs": 86400,
+        "sync_url": "https://calendars.icloud.com/holidays/jp_ja.ics", "fallback_urls": []
+      },
+      {
+        "id": "icloud-gb", "region": "GB", "name": "英国公共节假日", "name_en": "UK Bank Holidays (iCloud)",
+        "color": "#166B32", "web_color": "green", "timezone": "Europe/London", "sync_interval_secs": 86400,
+        "sync_url": "https://calendars.icloud.com/holidays/gb_en.ics", "fallback_urls": []
+      },
+      {
+        "id": "icloud-hk", "region": "HK", "name": "中国香港节假日", "name_en": "Hong Kong Holidays (iCloud)",
+        "color": "#166B32", "web_color": "teal", "timezone": "Asia/Hong_Kong", "sync_interval_secs": 86400,
+        "sync_url": "https://calendars.icloud.com/holidays/hk_zh.ics", "fallback_urls": []
+      }
+    ]
+  }
+}

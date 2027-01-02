@@ -1,5 +1,6 @@
 import { useEffect, useState, type KeyboardEvent } from 'react';
 import { Plus } from 'lucide-react';
+import type { CreateIcsSubscriptionRequest } from '../../api/calendar';
 import type {
   CalendarId,
   CalendarSummary,
@@ -14,6 +15,7 @@ import {
   CalendarSwatchPicker,
   type EditingCalendarDraft,
 } from './CalendarManageRow';
+import { CalendarSubscriptionTab } from './CalendarSubscriptionTab';
 import { normalizeCalendarColorKey } from './calendarHelpers';
 
 export interface CalendarManageModalProps {
@@ -21,6 +23,7 @@ export interface CalendarManageModalProps {
   spaceId: SpaceId | null;
   calendars: readonly CalendarSummary[];
   busy: boolean;
+  syncingCalendarIds?: ReadonlySet<CalendarId>;
   onClose: () => void;
   onCreateCalendar: (req: CreateCalendarRequest) => Promise<void>;
   onUpdateCalendar: (
@@ -28,6 +31,8 @@ export interface CalendarManageModalProps {
     req: UpdateCalendarRequest,
   ) => Promise<void>;
   onDeleteCalendar: (id: CalendarId) => Promise<void>;
+  onCreateSubscription: (req: CreateIcsSubscriptionRequest) => Promise<void>;
+  onTriggerSync: (id: CalendarId) => Promise<void>;
 }
 
 interface ManageFormState {
@@ -57,18 +62,29 @@ export function CalendarManageModal({
   spaceId,
   calendars,
   busy,
+  syncingCalendarIds,
   onClose,
   onCreateCalendar,
   onUpdateCalendar,
   onDeleteCalendar,
+  onCreateSubscription,
+  onTriggerSync,
 }: CalendarManageModalProps) {
+  const [activeTab, setActiveTab] = useState<'local' | 'subscriptions'>(
+    'local',
+  );
   const [state, setState] = useState<ManageFormState>(createInitialManageState);
 
   useEffect(() => {
     if (open) {
+      setActiveTab('local');
       setState(createInitialManageState());
     }
   }, [open]);
+
+  const localCalendars = calendars.filter(
+    (c) => !c.source_kind || c.source_kind === 'native',
+  );
 
   const handleCreate = async () => {
     if (!spaceId) return;
@@ -141,6 +157,15 @@ export function CalendarManageModal({
       title="管理日历"
     >
       <div className="cal-form">
+        <div className="cal-segmented cal-manage-tabs" role="tablist" aria-label="日历管理分区">
+          <button type="button" role="tab" aria-selected={activeTab === 'local'} className={`cal-segmented-btn${activeTab === 'local' ? ' is-active' : ''}`} onClick={() => setActiveTab('local')}>本地日历</button>
+          <button type="button" role="tab" aria-selected={activeTab === 'subscriptions'} className={`cal-segmented-btn${activeTab === 'subscriptions' ? ' is-active' : ''}`} onClick={() => setActiveTab('subscriptions')}>订阅与同步</button>
+        </div>
+
+        {activeTab === 'subscriptions' ? (
+          <CalendarSubscriptionTab spaceId={spaceId} calendars={calendars} busy={busy} syncingCalendarIds={syncingCalendarIds} onCreateSubscription={onCreateSubscription} onTriggerSync={onTriggerSync} onDeleteCalendar={onDeleteCalendar} />
+        ) : (
+          <>
         {state.formError ? (
           <div className="cal-inline-error" role="alert">
             {state.formError}
@@ -148,7 +173,7 @@ export function CalendarManageModal({
         ) : null}
 
         <div className="cal-manage-list">
-          {calendars.map((cal) => (
+          {localCalendars.map((cal) => (
             <CalendarManageRow
               key={cal.id}
               calendar={cal}
@@ -249,6 +274,8 @@ export function CalendarManageModal({
             <span>创建日历</span>
           </button>
         </div>
+          </>
+        )}
       </div>
     </ModalDialog>
   );

@@ -1,9 +1,11 @@
 import {
   AlertTriangle,
+  Check,
   ChevronLeft,
   ChevronRight,
   Download,
   List,
+  Moon,
   MoreHorizontal,
   PanelLeft,
   Plus,
@@ -140,6 +142,8 @@ export interface CalendarToolbarRightProps {
   onExport: () => void;
   onOpenManage: () => void;
   onCreateEvent: () => void;
+  showLunar?: boolean;
+  onToggleLunar?: () => void;
 }
 
 export function CalendarToolbarRight({
@@ -152,6 +156,8 @@ export function CalendarToolbarRight({
   onExport,
   onOpenManage,
   onCreateEvent,
+  showLunar = true,
+  onToggleLunar,
 }: CalendarToolbarRightProps) {
   return (
     <div className="cal-toolbar-right">
@@ -206,6 +212,13 @@ export function CalendarToolbarRight({
           <Download size={14} strokeWidth={1.75} />
           <span>导出 ICS</span>
         </ActionMenuItem>
+        {onToggleLunar ? (
+          <ActionMenuItem onSelect={onToggleLunar}>
+            <Moon size={14} strokeWidth={1.75} />
+            <span>显示农历与节气</span>
+            {showLunar ? <Check size={13} strokeWidth={2} /> : null}
+          </ActionMenuItem>
+        ) : null}
       </ActionMenu>
     </div>
   );

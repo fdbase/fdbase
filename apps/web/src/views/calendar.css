@@ -353,6 +353,18 @@
   gap: var(--space-4);
 }
 
+.cal-day-lunar {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cal-day-lunar.is-accent {
+  color: var(--secondary);
+}
+
 .cal-day-num {
   width: 24px;
   height: 24px;
@@ -1217,6 +1229,47 @@
 .cal-manage-item-meta {
   font-size: var(--badge-text);
   color: var(--tertiary);
+}
+
+.cal-manage-item-meta.is-error { color: var(--attention); }
+.cal-manage-tabs { align-self: flex-start; }
+
+.cal-readonly-notice,
+.cal-sub-empty {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-s);
+  background-color: var(--group);
+  color: var(--secondary);
+  font-size: var(--text-callout);
+}
+
+.cal-sub-section,
+.cal-sub-preset-list { display: flex; flex-direction: column; gap: var(--space-8); }
+.cal-sub-section { padding-top: var(--space-10); border-top: 1px solid var(--border); }
+
+.cal-sub-preset-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-10);
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-s);
+  background-color: var(--group);
+}
+
+.cal-sub-interval-group { display: flex; align-items: center; gap: var(--space-6); flex-wrap: wrap; }
+
+.cal-sub-badge {
+  margin-left: var(--space-6);
+  padding: var(--space-2) var(--space-6);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--badge-text);
+  font-weight: var(--font-weight-regular);
 }
 
 .cal-manage-item-actions {

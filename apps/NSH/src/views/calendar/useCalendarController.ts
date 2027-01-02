@@ -23,6 +23,7 @@ import type {
   CalendarSummary,
   CreateCalendarEventRequest,
   CreateCalendarRequest,
+  CreateIcsSubscriptionRequest,
   ImportIcsResponse,
   UpdateCalendarEventRequest,
   UpdateCalendarRequest,
@@ -74,6 +75,8 @@ export function useCalendarController() {
   const freeSlotsSheetOpen = signal(false);
   const managerOpen = signal(false);
   const icsOpen = signal(false);
+  const showLunar = signal(true);
+  const syncingCalendarIds = signal<Set<string>>(new Set());
 
   let reqSeq = 0;
   let lastAutoEnsuredSpace: string | null = null;
@@ -262,10 +265,15 @@ export function useCalendarController() {
   };
 
   const openCreateEvent = (seed?: EventDraftSeed) => {
+    const writable = calendars().filter((c) => !c.read_only);
+    const preferredCalId =
+      selectedCalendarId() && writable.some((c) => c.id === selectedCalendarId())
+        ? (selectedCalendarId() ?? undefined)
+        : (writable.find((c) => c.is_default)?.id ?? writable[0]?.id);
     editingEvent.set(null);
     editingOccurrenceStart.set(null);
     draftSeed.set({
-      calendarId: selectedCalendarId() ?? undefined,
+      calendarId: preferredCalId,
       ...seed,
     });
     eventSheetOpen.set(true);
@@ -378,6 +386,54 @@ export function useCalendarController() {
     await loadCalendarData(activeSpaceId());
   };
 
+  const handleToggleCalendarVisibility = async (calendarId: string) => {
+    const target = calendars().find((c) => c.id === calendarId);
+    if (!target) return;
+    const prev = target.is_visible !== false;
+    calendars.update((list) => list.map((c) => (c.id === calendarId ? { ...c, is_visible: !prev } : c)));
+    try {
+      await apiClient.updateCalendar(calendarId, { is_visible: !prev });
+      selectedCalendarId.set(null);
+      await loadCalendarData(activeSpaceId());
+    } catch (err) {
+      calendars.update((list) => list.map((c) => (c.id === calendarId ? { ...c, is_visible: prev } : c)));
+      pushToast({ title: t("calendar.loadFailed"), description: err instanceof Error ? err.message : String(err), severity: "danger" });
+    }
+  };
+
+  const handleShowAllCalendars = async () => {
+    const hidden = calendars().filter((c) => c.is_visible === false);
+    selectedCalendarId.set(null);
+    if (hidden.length === 0) return;
+    calendars.update((list) => list.map((c) => ({ ...c, is_visible: true })));
+    try {
+      await Promise.all(hidden.map((c) => apiClient.updateCalendar(c.id, { is_visible: true })));
+      await loadCalendarData(activeSpaceId());
+    } catch (err) {
+      pushToast({ title: t("calendar.loadFailed"), description: err instanceof Error ? err.message : String(err), severity: "danger" });
+      await loadCalendarData(activeSpaceId());
+    }
+  };
+
+  const handleCreateSubscription = async (body: CreateIcsSubscriptionRequest) => {
+    await apiClient.createIcsSubscription(body);
+    pushToast({ title: t("calendar.sub.created"), severity: "success" });
+    await loadCalendarData(activeSpaceId());
+  };
+
+  const handleTriggerSync = async (calendarId: string) => {
+    syncingCalendarIds.update((prev) => new Set(prev).add(calendarId));
+    try {
+      await apiClient.triggerCalendarSync(calendarId);
+      pushToast({ title: t("calendar.sync.triggered"), severity: "success" });
+      await loadCalendarData(activeSpaceId());
+    } catch (err) {
+      pushToast({ title: t("calendar.loadFailed"), description: err instanceof Error ? err.message : String(err), severity: "danger" });
+    } finally {
+      syncingCalendarIds.update((prev) => { const next = new Set(prev); next.delete(calendarId); return next; });
+    }
+  };
+
   const handleImportIcs = async (
     calendarId: string,
     icsContent: string,
@@ -466,6 +522,8 @@ export function useCalendarController() {
     freeSlotsSheetOpen,
     managerOpen,
     icsOpen,
+    showLunar,
+    syncingCalendarIds,
     loadCalendarData,
     loadFreeSlots,
     openEventById,
@@ -483,6 +541,10 @@ export function useCalendarController() {
     handleCreateCalendar,
     handleUpdateCalendar,
     handleDeleteCalendar,
+    handleToggleCalendarVisibility,
+    handleShowAllCalendars,
+    handleCreateSubscription,
+    handleTriggerSync,
     handleImportIcs,
     handleExportIcs,
   };

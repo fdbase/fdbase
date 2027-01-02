@@ -23,6 +23,11 @@ import {
   occurrenceTouchesDate,
   presetToRrule,
 } from "./calendar/calendarModel";
+import {
+  getDateKeyLunarBadge,
+  getDateLunarBadge,
+  HOLIDAY_SUBSCRIPTION_PRESETS,
+} from "./calendar/calendarLunar";
 
 const DESKTOP_VIEWPORT = { width: 1360, height: 860, locale: "zh-Hans-CN" as const };
 
@@ -675,5 +680,187 @@ describe("CalendarView Native Flagship Flows", () => {
     expect(importedPayloads[0].calendar_id).toBe("cal-default");
     expect(importedPayloads[0].ics_content).toContain("UID:picked-1@fdbase");
     expect(importedPayloads[0].ics_content.startsWith("BEGIN:VCALENDAR")).toBe(true);
+  });
+
+  test("computes lunar festivals, 24 solar terms, and supports multi-select visibility, sync error retry, subscription presets, lunar toggle, and read-only protection", async () => {
+    // 1. Pure lunar & solar term verification (zero external deps)
+    expect(getDateLunarBadge(2026, 2, 17)?.label).toBe("春节");
+    expect(getDateLunarBadge(2026, 2, 16)?.label).toBe("除夕");
+    expect(getDateLunarBadge(2026, 9, 25)?.label).toBe("中秋");
+    expect(getDateLunarBadge(2027, 2, 6)?.label).toBe("春节");
+    expect(getDateKeyLunarBadge("2026-04-05")?.label).toBe("清明");
+    expect(HOLIDAY_SUBSCRIPTION_PRESETS.some((p) => p.id === "cn-statutory" && p.fallbackUrls.length >= 2)).toBe(true);
+
+    const fx = buildMockCalendarFixtures();
+    const roCal: CalendarSummary = {
+      id: "cal-sub-ro",
+      org_id: "org-1",
+      space_id: "default",
+      name: "外部节假日订阅",
+      description: "只读外部源",
+      color: "#C92A2A",
+      timezone: "Asia/Shanghai",
+      is_default: false,
+      source_kind: "ics_subscription",
+      read_only: true,
+      is_visible: true,
+      sync_status: "error",
+      sync_url: "https://example.com/holidays.ics",
+      last_sync_error: "upstream timeout",
+      created_at: "2026-01-03T00:00:00.000Z",
+      updated_at: "2026-01-03T00:00:00.000Z",
+    };
+    let calendarsState: CalendarSummary[] = [
+      { ...fx.calendars[0], source_kind: "native", read_only: false, is_visible: true, sync_status: "idle" },
+      { ...fx.calendars[1], source_kind: "native", read_only: false, is_visible: true, sync_status: "idle" },
+      roCal,
+    ];
+    const roEvent: CalendarEventSummary = {
+      id: "ev-ro-1",
+      calendar_id: "cal-sub-ro",
+      org_id: "org-1",
+      space_id: "default",
+      title: "外部订阅只读日程",
+      description: "不可修改",
+      location: "",
+      starts_at: todayLocalIsoAt(9, 0),
+      ends_at: todayLocalIsoAt(10, 0),
+      all_day: false,
+      timezone: "Asia/Shanghai",
+      rrule: null,
+      status: "confirmed",
+      transparency: "opaque",
+      exdates: [],
+      attendees: [],
+      linked_uris: [],
+      created_at: todayLocalIsoAt(9, 0),
+      updated_at: todayLocalIsoAt(9, 0),
+    };
+    fx.events.set(roEvent.id, roEvent);
+    const allOccs: CalendarEventOccurrence[] = [
+      ...fx.occurrences,
+      {
+        event_id: roEvent.id,
+        calendar_id: roEvent.calendar_id,
+        space_id: "default",
+        title: roEvent.title,
+        location: "",
+        starts_at: roEvent.starts_at,
+        ends_at: roEvent.ends_at,
+        all_day: false,
+        status: "confirmed",
+        is_recurring: false,
+        rrule: null,
+      },
+    ];
+    const visibilityPatches: Array<{ id: string; is_visible?: boolean }> = [];
+    const syncedIds: string[] = [];
+    const createdSubs: Array<Record<string, unknown>> = [];
+
+    const app = await open("./calendar/CalendarTestHarness.tsx", {
+      ...DESKTOP_VIEWPORT,
+      network: {
+        "GET */api/v1/calendar/calendars*": () => jsonResp(calendarsState),
+        "PATCH */api/v1/calendar/calendars/*": (req) => {
+          const id = req.url.split("/calendars/")[1]?.split("?")[0] ?? "";
+          const body = JSON.parse(req.body ?? "{}") as { is_visible?: boolean };
+          visibilityPatches.push({ id, is_visible: body.is_visible });
+          calendarsState = calendarsState.map((c) =>
+            c.id === id && body.is_visible !== undefined ? { ...c, is_visible: body.is_visible } : c,
+          );
+          return jsonResp(calendarsState.find((c) => c.id === id)!);
+        },
+        "POST */api/v1/calendar/calendars/*/sync": (req) => {
+          const id = req.url.split("/calendars/")[1]?.split("/sync")[0] ?? "";
+          syncedIds.push(id);
+          calendarsState = calendarsState.map((c) =>
+            c.id === id ? { ...c, sync_status: "ok", last_sync_error: null } : c,
+          );
+          return jsonResp({ calendar_id: id, sync_status: "syncing", queued: true, run_after: todayLocalIsoAt(12, 0) }, 202);
+        },
+        "POST */api/v1/calendar/subscriptions": (req) => {
+          const body = JSON.parse(req.body ?? "{}") as Record<string, unknown>;
+          createdSubs.push(body);
+          const created: CalendarSummary = {
+            id: `cal-sub-new-${createdSubs.length}`,
+            org_id: "org-1",
+            space_id: "default",
+            name: String(body.name ?? ""),
+            description: String(body.description ?? ""),
+            color: String(body.color ?? "#C92A2A"),
+            timezone: String(body.timezone ?? "Asia/Shanghai"),
+            is_default: false,
+            source_kind: "ics_subscription",
+            read_only: true,
+            is_visible: true,
+            sync_status: "idle",
+            sync_url: String(body.sync_url ?? ""),
+            created_at: todayLocalIsoAt(9, 0),
+            updated_at: todayLocalIsoAt(9, 0),
+          };
+          calendarsState = [...calendarsState, created];
+          return jsonResp(created, 201);
+        },
+        "GET */api/v1/calendar/freebusy*": () => {
+          const visibleIds = new Set(calendarsState.filter((c) => c.is_visible !== false).map((c) => c.id));
+          return jsonResp({
+            space_id: "default",
+            range_start: todayLocalIsoAt(0, 0),
+            range_end: todayLocalIsoAt(23, 59),
+            occurrences: allOccs.filter((o) => visibleIds.has(o.calendar_id)),
+            conflicts: [],
+            truncated: false,
+          });
+        },
+        "GET */api/v1/calendar/events/*": (req) => {
+          const id = req.url.split("/events/")[1]?.split("?")[0] ?? "";
+          const found = fx.events.get(id);
+          return found ? jsonResp(found) : jsonResp({ error: "not found" }, 404);
+        },
+      },
+    });
+
+    await app.waitFor("id:cal-month-grid");
+    // 2. Lunar badge rendered in month grid & toggleable in overflow menu
+    const todayKey = formatLocalDateKey(new Date());
+    await app.waitFor(`id:cal-lunar-${todayKey}`);
+    await app.press("id:cal-more-menu-btn");
+    await app.waitFor("id:cal-toggle-lunar-btn");
+    await app.press("id:cal-toggle-lunar-btn");
+    expect(app.shows(`id:cal-lunar-${todayKey}`)).toBe(false);
+
+    // 3. Error dot shown ONLY on failing calendar, 1-click retry calls POST /sync
+    await app.waitFor("id:cal-sync-error-dot-cal-sub-ro");
+    expect(app.shows("id:cal-sync-error-dot-cal-default")).toBe(false);
+    await app.press("id:cal-sync-retry-cal-sub-ro");
+    expect(syncedIds).toContain("cal-sub-ro");
+
+    // 4. Multi-select visibility toggle & All reset
+    await app.press("id:cal-filter-cal-eng");
+    expect(visibilityPatches.some((p) => p.id === "cal-eng" && p.is_visible === false)).toBe(true);
+    await app.press("id:cal-filter-all");
+    expect(visibilityPatches.some((p) => p.id === "cal-eng" && p.is_visible === true)).toBe(true);
+
+    // 5. Read-only protection: hidden on New Event, disabled with notice on Edit
+    await app.press("id:cal-new-event-btn");
+    await app.waitFor("id:cal-event-sheet");
+    expect(app.shows("id:cal-event-cal-cal-default")).toBe(true);
+    expect(app.shows("id:cal-event-cal-cal-sub-ro")).toBe(false);
+    await app.press("id:cal-event-cancel-btn");
+
+    await app.press("id:cal-occ-ev-ro-1");
+    await app.waitFor("id:cal-event-readonly-banner");
+    expect(app.texts().join(" | ")).toContain("来自外部只读订阅");
+    await app.press("id:cal-event-cancel-btn");
+
+    // 6. Subscriptions tab in CalendarManagerDialog: 1-click holiday preset
+    await app.press("id:cal-more-menu-btn");
+    await app.waitFor("id:cal-manage-calendars-btn");
+    await app.press("id:cal-manage-calendars-btn");
+    await app.waitFor("id:cal-mgr-tab-subscriptions");
+    await app.press("id:cal-mgr-tab-subscriptions");
+    await app.waitFor("id:cal-sub-preset-cn-statutory");
+    await app.press("id:cal-sub-preset-cn-statutory");
+    expect(createdSubs.some((s) => String(s.sync_url).includes("holidayCal.ics"))).toBe(true);
   });
 });

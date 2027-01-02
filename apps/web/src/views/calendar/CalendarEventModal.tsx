@@ -35,6 +35,7 @@ export interface EventModalDraft {
 export interface CalendarEventModalProps {
   draft: EventModalDraft | null;
   calendarOptions: SelectOption[];
+  readOnly?: boolean;
   busy: boolean;
   saving: boolean;
   onClose: () => void;
@@ -118,6 +119,7 @@ function buildInitialForm(draft: EventModalDraft): EventFormState {
 export function CalendarEventModal({
   draft,
   calendarOptions,
+  readOnly = false,
   busy,
   saving,
   onClose,
@@ -196,7 +198,7 @@ export function CalendarEventModal({
   };
 
   const handleSubmit = async () => {
-    if (!draft || !form) return;
+    if (readOnly || !draft || !form) return;
 
     if (
       draft.editingId &&
@@ -300,7 +302,7 @@ export function CalendarEventModal({
   };
 
   const handleConfirmDelete = async () => {
-    if (!draft?.editingId) return;
+    if (readOnly || !draft?.editingId) return;
     try {
       await onDelete(draft.editingId);
       onClose();
@@ -328,11 +330,11 @@ export function CalendarEventModal({
           <div className="cal-dialog-footer-split">
             <div>
               {draft.editingId ? (
-                form.deleteConfirm ? (
+                form.deleteConfirm && !readOnly ? (
                   <button
                     type="button"
                     className="cal-btn-danger"
-                    disabled={busy}
+                    disabled={busy || readOnly}
                     onClick={() => void handleConfirmDelete()}
                   >
                     <Trash2 size={14} strokeWidth={1.75} />
@@ -342,7 +344,7 @@ export function CalendarEventModal({
                   <button
                     type="button"
                     className="cal-btn-secondary"
-                    disabled={busy}
+                    disabled={busy || readOnly}
                     onClick={() => patchForm({ deleteConfirm: true })}
                   >
                     <Trash2 size={14} strokeWidth={1.75} />
@@ -361,17 +363,10 @@ export function CalendarEventModal({
               <button
                 type="button"
                 className={isExcludingOnly ? 'cal-btn-danger' : 'cal-btn-primary'}
-                disabled={
-                  busy ||
-                  (!isExcludingOnly && (!form.title.trim() || !form.calendarId))
-                }
+                disabled={busy || readOnly || (!isExcludingOnly && (!form.title.trim() || !form.calendarId))}
                 onClick={() => void handleSubmit()}
               >
-                {saving
-                  ? '保存中…'
-                  : isExcludingOnly
-                    ? '取消此日实例'
-                    : '保存日程'}
+                {saving ? '保存中…' : isExcludingOnly ? '取消此日实例' : '保存日程'}
               </button>
             </div>
           </div>
@@ -382,6 +377,7 @@ export function CalendarEventModal({
         <CalendarEventFormFields
           form={form}
           calendarOptions={calendarOptions}
+          readOnly={readOnly}
           isRecurringOccurrence={isRecurringOccurrence}
           occurrenceStartsAt={draft.occurrenceStartsAt}
           onPatchForm={patchForm}

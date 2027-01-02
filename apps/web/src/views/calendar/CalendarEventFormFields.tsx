@@ -1,5 +1,5 @@
 import type { KeyboardEvent } from 'react';
-import { Repeat } from 'lucide-react';
+import { Lock, Repeat } from 'lucide-react';
 import type {
   CalendarEventStatus,
   CalendarEventTransparency,
@@ -40,6 +40,7 @@ export interface EventFormState {
 export interface CalendarEventFormFieldsProps {
   form: EventFormState;
   calendarOptions: SelectOption[];
+  readOnly?: boolean;
   isRecurringOccurrence: boolean;
   occurrenceStartsAt: string | null;
   onPatchForm: (patch: Partial<EventFormState>) => void;
@@ -52,6 +53,7 @@ export interface CalendarEventFormFieldsProps {
 export function CalendarEventFormFields({
   form,
   calendarOptions,
+  readOnly = false,
   isRecurringOccurrence,
   occurrenceStartsAt,
   onPatchForm,
@@ -61,10 +63,10 @@ export function CalendarEventFormFields({
   onOpenLinkedUri,
 }: CalendarEventFormFieldsProps) {
   const isExcludingOnly =
-    isRecurringOccurrence && form.scope === 'exclude_occurrence';
+    !readOnly && isRecurringOccurrence && form.scope === 'exclude_occurrence';
 
   const handleTitleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (isImeComposingKeyEvent(event)) return;
+    if (readOnly || isImeComposingKeyEvent(event)) return;
     if (event.key === 'Enter') {
       event.preventDefault();
       onSubmit();
@@ -73,13 +75,20 @@ export function CalendarEventFormFields({
 
   return (
     <div className="cal-form">
+      {readOnly ? (
+        <div className="cal-readonly-notice" role="status">
+          <Lock size={14} strokeWidth={1.75} />
+          <span>来自外部只读订阅，无法直接编辑或删除。</span>
+        </div>
+      ) : null}
+
       {form.validationError ? (
         <div className="cal-inline-error" role="alert">
           {form.validationError}
         </div>
       ) : null}
 
-      {isRecurringOccurrence && occurrenceStartsAt ? (
+      {!readOnly && isRecurringOccurrence && occurrenceStartsAt ? (
         <div
           className="cal-recurring-scope"
           role="radiogroup"
@@ -134,6 +143,7 @@ export function CalendarEventFormFields({
               type="text"
               className="cal-input"
               placeholder="例如：产品周会"
+              disabled={readOnly}
               value={form.title}
               onChange={(e) =>
                 onPatchForm({ title: e.target.value, validationError: null })
@@ -268,6 +278,7 @@ export function CalendarEventFormFields({
               type="text"
               className="cal-input"
               placeholder="会议室或线上链接"
+              disabled={readOnly}
               value={form.location}
               onChange={(e) => onPatchForm({ location: e.target.value })}
             />
@@ -304,6 +315,7 @@ export function CalendarEventFormFields({
             <textarea
               className="cal-textarea"
               placeholder="补充议程或关联上下文"
+              disabled={readOnly}
               value={form.description}
               onChange={(e) => onPatchForm({ description: e.target.value })}
             />

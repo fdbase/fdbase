@@ -47,43 +47,15 @@ export function CalendarView({
 }: CalendarViewProps) {
   const { spaces, activeSpaceId } = useAppWorkspace();
   const { setActiveSpaceId } = useAppActions();
+  const cal = useCalendar(activeSpaceId);
   const {
-    viewMode,
-    setViewMode,
-    anchorDate,
-    setAnchorDate,
-    range,
-    calendars,
-    calendarsById,
-    selectedCalendarId,
-    setSelectedCalendarId,
-    defaultCalendarId,
-    occurrences,
-    conflicts,
-    conflictingOccurrenceKeys,
-    dailyDensityMap,
-    hourlyDensityMap,
-    monthEventCount,
-    todayEventCount,
-    truncated,
-    phase,
-    error,
-    clearError,
-    goToday,
-    goPrev,
-    goNext,
-    resolveFullEvent,
-    ensureDefaultCalendar,
-    createCalendar,
-    updateCalendar,
-    deleteCalendar,
-    createEvent,
-    updateEvent,
-    excludeOccurrence,
-    deleteEvent,
-    importIcs,
-    exportIcs,
-  } = useCalendar(activeSpaceId);
+    viewMode, setViewMode, anchorDate, setAnchorDate, range, calendars, calendarsById,
+    defaultCalendarId, occurrences, conflicts, conflictingOccurrenceKeys, dailyDensityMap,
+    hourlyDensityMap, monthEventCount, todayEventCount, truncated, phase, error, clearError,
+    goToday, goPrev, goNext, resolveFullEvent, ensureDefaultCalendar, createCalendar,
+    updateCalendar, deleteCalendar, createEvent, updateEvent, excludeOccurrence, deleteEvent,
+    importIcs, exportIcs,
+  } = cal;
 
   const [overlay, setOverlay] = useState<OverlayModal>({ kind: 'none' });
   const [compassOpen, setCompassOpen] = useState(true);
@@ -114,6 +86,13 @@ export function CalendarView({
     () => calendars.map((c) => ({ value: c.id, label: c.name })),
     [calendars],
   );
+  const writableCalendarOptions = useMemo(
+    () => calendars.filter((c) => !c.read_only).map((c) => ({ value: c.id, label: c.name })),
+    [calendars],
+  );
+  const activeEventReadOnly =
+    overlay.kind === 'event' &&
+    Boolean(overlay.draft.editingId && calendarsById.get(overlay.draft.calendarId)?.read_only);
 
   const openCreateEvent = useCallback(
     (day?: Date, hour?: number) => {
@@ -237,6 +216,8 @@ export function CalendarView({
           onExport={() => void handleExportCurrent()}
           onOpenManage={() => setOverlay({ kind: 'manage_calendars' })}
           onCreateEvent={() => openCreateEvent()}
+          showLunar={cal.showLunar}
+          onToggleLunar={cal.toggleShowLunar}
         />
       }
     >
@@ -281,7 +262,6 @@ export function CalendarView({
                 todayKey={todayKey}
                 viewMode={viewMode}
                 calendars={calendars}
-                selectedCalendarId={selectedCalendarId}
                 dailyDensityMap={dailyDensityMap}
                 hourlyDensityMap={hourlyDensityMap}
                 monthEventCount={monthEventCount}
@@ -293,7 +273,10 @@ export function CalendarView({
                 onSelectMonth={handleSelectMonth}
                 onChangeViewMode={setViewMode}
                 onToday={goToday}
-                onSelectCalendar={setSelectedCalendarId}
+                onToggleCalendarVisibility={(id) => void cal.toggleCalendarVisibility(id)}
+                onShowAllCalendars={() => void cal.showAllCalendars()}
+                onRetrySync={(id) => void cal.triggerSync(id)}
+                syncingCalendarIds={cal.syncingCalendarIds}
               />
             ) : null}
 
@@ -317,6 +300,7 @@ export function CalendarView({
                   occurrencesByDay={occurrencesByDay}
                   conflictingOccurrenceKeys={conflictingOccurrenceKeys}
                   calendarsById={calendarsById}
+                  showLunar={cal.showLunar}
                   onCreateEvent={(day) => openCreateEvent(day)}
                   onSelectOccurrence={(occ) => void openEditOccurrence(occ)}
                 />
@@ -349,7 +333,8 @@ export function CalendarView({
 
       <CalendarEventModal
         draft={overlay.kind === 'event' ? overlay.draft : null}
-        calendarOptions={calendarOptions}
+        calendarOptions={overlay.kind === 'event' && overlay.draft.editingId ? calendarOptions : writableCalendarOptions}
+        readOnly={activeEventReadOnly}
         busy={busy}
         saving={phase === 'saving'}
         onClose={() => setOverlay({ kind: 'none' })}
@@ -365,16 +350,19 @@ export function CalendarView({
         spaceId={activeSpaceId}
         calendars={calendars}
         busy={busy}
+        syncingCalendarIds={cal.syncingCalendarIds}
         onClose={() => setOverlay({ kind: 'none' })}
         onCreateCalendar={async (req) => { await createCalendar(req); }}
         onUpdateCalendar={async (id, req) => { await updateCalendar(id, req); }}
         onDeleteCalendar={async (id) => { await deleteCalendar(id); }}
+        onCreateSubscription={async (req) => { await cal.createSubscription(req); }}
+        onTriggerSync={async (id) => { await cal.triggerSync(id); }}
       />
 
       <CalendarIcsModal
         open={overlay.kind === 'import_ics'}
         defaultCalendarId={defaultCalendarId ?? ''}
-        calendarOptions={calendarOptions}
+        calendarOptions={writableCalendarOptions}
         busy={busy}
         importing={phase === 'importing'}
         onClose={() => setOverlay({ kind: 'none' })}

@@ -8,6 +8,7 @@ import { resolvedLocale, t } from "../../lib/i18n";
 import type { CalendarEventOccurrence, CalendarSummary } from "../../lib/types";
 import { G2, MOTION, ToneIcon } from "../../ui";
 import { layoutDayTimedOccurrences } from "./calendarHorizonModel";
+import { getDateKeyLunarBadge } from "./calendarLunar";
 import {
   buildWeekDays,
   formatTimeHm,
@@ -35,6 +36,7 @@ export interface CalendarWeekViewProps {
   calendars: () => CalendarSummary[];
   occurrences: () => CalendarEventOccurrence[];
   conflictKeys: () => Set<string>;
+  showLunar?: () => boolean;
   onSelectOccurrence: (occ: CalendarEventOccurrence) => void;
   onCreateOnDate: (dateKey: string, hour?: number) => void;
   onOpenDay: (dateKey: string) => void;
@@ -103,6 +105,11 @@ export function CalendarWeekView(props: CalendarWeekViewProps): JSX.Element {
                     {String(day().dayNumber)}
                   </Text>
                 </View>
+                <If when={isZh() && (props.showLunar?.() ?? true) && Boolean(getDateKeyLunarBadge(day().dateKey))}>
+                  <Text class="text-xs text-ink-tertiary">
+                    {getDateKeyLunarBadge(day().dateKey)?.label ?? ""}
+                  </Text>
+                </If>
               </Button>
             )}
           </Each>
