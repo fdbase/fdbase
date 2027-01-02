@@ -18,10 +18,14 @@ use crate::error::ApiResult;
 use crate::routes::chat::require_chat_conv_access;
 use crate::state::{AppState, RuntimeServices};
 
-type St = State<AppState>;
-type Created<T> = ApiResult<(StatusCode, Json<T>)>;
+#[path = "comm_fusion.rs"]
+mod comm_fusion;
+pub use comm_fusion::*;
 
-fn created<T>(v: T) -> Created<T> {
+pub(super) type St = State<AppState>;
+pub(super) type Created<T> = ApiResult<(StatusCode, Json<T>)>;
+
+pub(super) fn created<T>(v: T) -> Created<T> {
     Ok((StatusCode::CREATED, Json(v)))
 }
 
@@ -37,7 +41,7 @@ pub struct GetThreadQuery {
     pub limit: Option<i64>,
 }
 
-async fn space_comm<'a>(
+pub(super) async fn space_comm<'a>(
     st: &'a AppState,
     p: &Principal,
     sid: SpaceId,
@@ -233,13 +237,18 @@ pub fn router() -> axum::Router<AppState> {
     r!(
         axum::Router::new(),
         "/api/v1/spaces/{space_id}/comm/identities" => get(list_comm_identities).post(create_comm_identity),
+        "/api/v1/spaces/{space_id}/comm/identities/sync-agents" => post(sync_agent_identities),
         "/api/v1/spaces/{space_id}/comm/identities/{identity_id}" => patch(update_comm_identity),
         "/api/v1/spaces/{space_id}/comm/identities/{identity_id}/merge" => post(merge_comm_identities),
         "/api/v1/spaces/{space_id}/comm/identities/{identity_id}/bindings" => post(add_channel_binding),
         "/api/v1/spaces/{space_id}/comm/identities/{identity_id}/bindings/{binding_id}" => del(delete_channel_binding),
+        "/api/v1/spaces/{space_id}/comm/ingest/email" => post(ingest_email),
+        "/api/v1/spaces/{space_id}/comm/ingest/channel" => post(ingest_channel),
         "/api/v1/conversations/{id}/participants" => get(list_participants).post(add_participant),
         "/api/v1/conversations/{id}/participants/read" => post(mark_conversation_read),
         "/api/v1/conversations/{id}/participants/{identity_id}" => del(remove_participant),
+        "/api/v1/conversations/{id}/messages/{message_id}/forward" => post(forward_message),
         "/api/v1/conversations/{id}/threads/{root_message_id}" => get(get_thread).post(post_thread_message),
+        "/api/v1/conversations/{id}/threads/{root_message_id}/ai-draft" => post(draft_thread_reply),
     )
 }

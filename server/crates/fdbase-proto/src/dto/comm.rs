@@ -9,8 +9,8 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::approvals::TrustCeiling;
-use super::chat::MessageView;
-use crate::{AppError, ConversationId, MessageId, OrgId, SpaceId, UserId};
+use super::chat::{ConversationSummary, MessageView};
+use crate::{AppError, ConversationId, DocumentId, MessageId, OrgId, ProviderId, SpaceId, UserId};
 
 macro_rules! comm_str_enum {
     ($name:ident, $label:literal, default => $def:ident, $( $variant:ident => $str:literal ),+ ; empty => $empty_arm:expr) => {
@@ -183,4 +183,110 @@ pub struct CommMessageResponse {
     pub message: MessageView,
     pub effective_ceiling: TrustCeiling,
     pub allow_always_stripped: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct IngestEmailRequest {
+    pub raw_email: String,
+    pub adapter_id: Option<String>,
+    pub conversation_id: Option<ConversationId>,
+    pub source_ceiling: Option<TrustCeiling>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct InboundParticipantDto {
+    pub handle: String,
+    pub display_name: Option<String>,
+    pub role: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct InboundAttachmentDto {
+    pub filename: String,
+    pub content_type: String,
+    pub size_bytes: u64,
+    pub content_id: Option<String>,
+    pub is_inline: bool,
+    pub sha256: Option<String>,
+    pub external_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct IngestChannelMessageRequest {
+    pub adapter_id: String,
+    pub protocol: Option<CommProtocol>,
+    pub external_message_id: String,
+    pub conversation_key: String,
+    pub thread_root_external_id: Option<String>,
+    pub space_kind: Option<CommSpaceKind>,
+    pub sender: InboundParticipantDto,
+    pub participants: Vec<InboundParticipantDto>,
+    pub subject: Option<String>,
+    pub text_body: String,
+    pub html_summary: Option<String>,
+    pub is_folded_bulk: bool,
+    pub attachments: Vec<InboundAttachmentDto>,
+    pub sent_at: Option<DateTime<Utc>>,
+    pub source_ceiling: Option<TrustCeiling>,
+    pub metadata_json: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CommIngestResponse {
+    pub conversation: ConversationSummary,
+    pub message: MessageView,
+    pub sender_identity: CommIdentityView,
+    pub participant_identities: Vec<CommIdentityView>,
+    pub deduplicated: bool,
+    pub effective_ceiling: TrustCeiling,
+    pub allow_always_stripped: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SyncAgentIdentitiesResponse {
+    pub identities: Vec<CommIdentityView>,
+    pub created_count: usize,
+    pub updated_count: usize,
+    pub deactivated_count: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct ForwardMessageRequest {
+    pub target_conversation_id: Option<ConversationId>,
+    pub target_identity_id: Option<Uuid>,
+    pub comment: Option<String>,
+    pub visibility: Option<MessageVisibility>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ForwardMessageResponse {
+    pub target_conversation: ConversationSummary,
+    pub forwarded_message: MessageView,
+    pub source_conversation_id: ConversationId,
+    pub source_message_id: MessageId,
+    pub effective_ceiling: TrustCeiling,
+    pub allow_always_stripped: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct DraftThreadReplyRequest {
+    pub instruction: String,
+    pub agent_identity_id: Option<Uuid>,
+    pub provider_id: Option<ProviderId>,
+    pub model_override: Option<String>,
+    pub referenced_doc_ids: Vec<DocumentId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DraftThreadReplyResponse {
+    pub message: MessageView,
+    pub effective_ceiling: TrustCeiling,
+    pub allow_always_stripped: bool,
+    pub generation_mode: String,
 }

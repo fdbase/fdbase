@@ -145,6 +145,152 @@ pub fn attach_trust_ceiling_metadata(meta: &mut Value, eval: TrustCeilingEvaluat
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContactAiProfileContext {
+    pub identity_id: uuid::Uuid,
+    pub display_name: String,
+    pub kind: CommIdentityKind,
+    pub bio: String,
+    pub ai_profile_json: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentProjectionSpec {
+    pub display_name: String,
+    pub bio: String,
+    pub avatar_url: Option<String>,
+    pub bot_id: Option<uuid::Uuid>,
+    pub plugin_id: Option<String>,
+    pub ai_profile_patch: Value,
+}
+
+fn sanitize_xml_fragment(raw: &str) -> String {
+    raw.trim()
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace(['\r', '\n'], " ")
+}
+
+#[must_use]
+pub fn format_contact_profiles_warm_patch(profiles: &[ContactAiProfileContext]) -> Option<String> {
+    let (mut lines, mut used) = (Vec::new(), 0usize);
+    for p in profiles {
+        let mut parts: Vec<String> = Some(sanitize_xml_fragment(&p.bio))
+            .filter(|b| !b.is_empty())
+            .map(|b| format!("bio={b}"))
+            .into_iter()
+            .collect();
+        if let Some(obj) = p.ai_profile_json.as_object() {
+            let mut keys: Vec<_> = obj.keys().collect();
+            keys.sort();
+            for k in keys {
+                if matches!(
+                    k.as_str(),
+                    "active" | "archived" | "agent_source" | "default_pinned"
+                ) {
+                    continue;
+                }
+                let val = match obj.get(k) {
+                    Some(Value::String(s)) if !s.trim().is_empty() => sanitize_xml_fragment(s),
+                    Some(v) if !v.is_null() && !v.is_string() => {
+                        sanitize_xml_fragment(&v.to_string())
+                    }
+                    _ => continue,
+                };
+                parts.push(format!("{}={val}", sanitize_xml_fragment(k)));
+            }
+        }
+        if parts.is_empty() {
+            continue;
+        }
+        let line = format!(
+            "- {} ({}): {}",
+            sanitize_xml_fragment(&p.display_name),
+            p.kind.as_str(),
+            parts.join("; ")
+        );
+        let len = line.chars().count();
+        if used + len > 2_000 {
+            break;
+        }
+        used += len + 1;
+        lines.push(line);
+    }
+    (!lines.is_empty()).then(|| {
+        format!(
+            "<warm_patch kind=\"contact_profiles\">\n{}\n</warm_patch>",
+            lines.join("\n")
+        )
+    })
+}
+
+#[must_use]
+pub fn extract_held_ceiling_from_metadata(meta: &Value) -> Option<TrustCeiling> {
+    let val = meta
+        .get("trust_ceiling")
+        .and_then(|tc| tc.get("effective_ceiling"))
+        .or_else(|| meta.get("held_ceiling"))?
+        .clone();
+    serde_json::from_value(val).ok()
+}
+
+#[must_use]
+pub fn format_forwarded_message_content(
+    comment: Option<&str>,
+    source: &fdbase_proto::dto::chat::MessageView,
+) -> String {
+    let mut out = comment
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(String::new, |n| format!("{n}\n\n"));
+    out.push_str(&format!(
+        "> [Forwarded from {} ({})]\n",
+        source.author_name.trim(),
+        source.protocol.as_str()
+    ));
+    if let Some(s) = source
+        .metadata_json
+        .get("subject")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        out.push_str(&format!("> Subject: {s}\n"));
+    }
+    for line in source.content.lines() {
+        out.push_str(&format!("> {line}\n"));
+    }
+    out.trim_end().to_string()
+}
+
+#[must_use]
+pub fn build_heuristic_thread_draft(
+    root: &fdbase_proto::dto::chat::MessageView,
+    instruction: &str,
+    profiles: &[ContactAiProfileContext],
+) -> String {
+    let tone = profiles
+        .iter()
+        .find_map(|p| p.ai_profile_json.get("tone").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("professional");
+    let subj = root
+        .metadata_json
+        .get("subject")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("Re: {s}\n\n"))
+        .unwrap_or_default();
+    format!(
+        "[Internal AI Draft — tone: {tone}, review before external send]\n\n{subj}Hi {},\n\nThank you for your message regarding \"{}\".\n\nDraft focus: {}\n\nPlease confirm and edit before sending externally.",
+        root.author_name.trim(),
+        crate::domain::make_preview(&root.content),
+        instruction.trim()
+    )
+}
+
 #[cfg(test)]
 #[path = "comm_test.rs"]
 mod comm_test;

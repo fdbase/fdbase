@@ -1239,6 +1239,7 @@ version = "1.0.0"
 dependencies = [
  "chrono",
  "fdbase-agent-zeroclaw",
+ "fdbase-comm-sync",
  "fdbase-platform",
  "fdbase-proto",
  "serde",

@@ -270,12 +270,15 @@ impl AppState {
         }
         let skills = Arc::new(SkillStore::new(core.db.clone()));
         let fitout = Arc::new(FitoutService::new(core.db.clone()));
-        let chat_bridge = Arc::new(CoreChatBridge::new(
-            Arc::clone(&core),
-            Arc::clone(&tools),
-            Arc::clone(&memory),
-            Arc::clone(&skills),
-        ));
+        let chat_bridge = Arc::new(
+            CoreChatBridge::new(
+                Arc::clone(&core),
+                Arc::clone(&tools),
+                Arc::clone(&memory),
+                Arc::clone(&skills),
+            )
+            .with_chat_service(Arc::clone(&chat)),
+        );
         let id = HostIdentity::load_or_create(&config.data_dir).unwrap_or_else(|err| {
             tracing::error!(error = %err, "identity.json load failed; using ephemeral identity");
             HostIdentity::generate_ephemeral()

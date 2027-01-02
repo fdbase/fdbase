@@ -22,9 +22,9 @@ use crate::domain::{
 use crate::repo_row::row_to_message_view;
 use crate::service::ChatService;
 
-const ID_JSON: &str = "to_jsonb(i) || jsonb_build_object('channel_bindings', COALESCE((SELECT jsonb_agg(to_jsonb(b) ORDER BY b.is_primary DESC, b.created_at ASC) FROM comm_channel_bindings b WHERE b.identity_id = i.id), '[]'::jsonb))";
+pub(crate) const ID_JSON: &str = "to_jsonb(i) || jsonb_build_object('channel_bindings', COALESCE((SELECT jsonb_agg(to_jsonb(b) ORDER BY b.is_primary DESC, b.created_at ASC) FROM comm_channel_bindings b WHERE b.identity_id = i.id), '[]'::jsonb))";
 const PART_PROJ: &str = "to_jsonb(p) || jsonb_build_object('display_name',i.display_name,'identity_kind',i.kind,'avatar_url',i.avatar_url,'user_id',i.user_id,'bot_id',i.bot_id,'plugin_id',i.plugin_id)";
-const MSG_COLS: &str = "id, conversation_id, org_id, space_id, role, author_user_id, author_name, content, reply_to_id, approval_id, status, metadata_json, created_at, sender_identity_id, thread_root_id, protocol, adapter_id, visibility, external_message_id, NULL::TEXT AS reply_author_name, NULL::TEXT AS reply_role, NULL::TEXT AS reply_content";
+pub(crate) const MSG_COLS: &str = "id, conversation_id, org_id, space_id, role, author_user_id, author_name, content, reply_to_id, approval_id, status, metadata_json, created_at, sender_identity_id, thread_root_id, protocol, adapter_id, visibility, external_message_id, NULL::TEXT AS reply_author_name, NULL::TEXT AS reply_role, NULL::TEXT AS reply_content";
 
 pub(crate) fn map_comm_pg_err(ctx: &str, err: sqlx::Error) -> AppError {
     if let sqlx::Error::Database(ref db) = err
@@ -39,7 +39,10 @@ fn dec<T: DeserializeOwned>(ctx: &str, val: Value) -> Result<T, AppError> {
     serde_json::from_value(val).map_err(|e| AppError::Internal(format!("decode {ctx}: {e}")))
 }
 
-fn dec_all<T: DeserializeOwned>(ctx: &str, vals: Vec<Value>) -> Result<Vec<T>, AppError> {
+pub(crate) fn dec_all<T: DeserializeOwned>(
+    ctx: &str,
+    vals: Vec<Value>,
+) -> Result<Vec<T>, AppError> {
     vals.into_iter().map(|v| dec(ctx, v)).collect()
 }
 
@@ -76,17 +79,22 @@ fn check_bio(raw: Option<&str>) -> Result<Option<&str>, AppError> {
     Ok(bio)
 }
 
-async fn commit_tx(tx: sqlx::Transaction<'_, sqlx::Postgres>) -> Result<(), AppError> {
+pub(crate) async fn commit_tx(tx: sqlx::Transaction<'_, sqlx::Postgres>) -> Result<(), AppError> {
     tx.commit().await.map_err(|e| map_comm_pg_err("commit", e))
 }
 
 impl ChatService {
-    async fn begin_tx(&self) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, AppError> {
+    pub(crate) async fn begin_tx(&self) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, AppError> {
         let p = self.db().pool();
         p.begin().await.map_err(|e| map_comm_pg_err("tx", e))
     }
 
-    async fn fetch_id(&self, o: OrgId, s: SpaceId, id: Uuid) -> Result<CommIdentityView, AppError> {
+    pub(crate) async fn fetch_id(
+        &self,
+        o: OrgId,
+        s: SpaceId,
+        id: Uuid,
+    ) -> Result<CommIdentityView, AppError> {
         let q = format!(
             "SELECT {ID_JSON} FROM comm_identities i WHERE i.id=$1 AND i.org_id=$2 AND i.space_id=$3"
         );
@@ -101,7 +109,11 @@ impl ChatService {
         dec("comm_identity", v)
     }
 
-    async fn caller_id(&self, p: &Principal, s: SpaceId) -> Result<CommIdentityView, AppError> {
+    pub(crate) async fn caller_id(
+        &self,
+        p: &Principal,
+        s: SpaceId,
+    ) -> Result<CommIdentityView, AppError> {
         let q = "WITH ins AS (INSERT INTO comm_identities (org_id, space_id, kind, display_name, user_id) VALUES ($1,$2,'internal',$3,$4) ON CONFLICT (space_id, user_id) WHERE user_id IS NOT NULL DO NOTHING RETURNING id) SELECT id FROM ins UNION ALL SELECT id FROM comm_identities WHERE org_id=$1 AND space_id=$2 AND user_id=$4 LIMIT 1";
         let id: Uuid = sqlx::query_scalar(q)
             .bind(p.org_id.as_uuid())
@@ -114,7 +126,7 @@ impl ChatService {
         self.fetch_id(p.org_id, s, id).await
     }
 
-    async fn opt_kind(
+    pub(crate) async fn opt_kind(
         &self,
         o: OrgId,
         s: SpaceId,
@@ -128,7 +140,7 @@ impl ChatService {
         }
     }
 
-    async fn load_thread_root(
+    pub(crate) async fn load_thread_root(
         &self,
         o: OrgId,
         id: ConversationId,
@@ -325,7 +337,7 @@ impl ChatService {
         dec_all("conversation_participant", vals)
     }
 
-    async fn upsert_part(
+    pub(crate) async fn upsert_part(
         &self,
         c: &ConversationSummary,
         iid: Uuid,

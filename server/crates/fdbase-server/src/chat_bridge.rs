@@ -7,8 +7,9 @@ use fdbase_core::gateway::StreamDelta;
 use fdbase_core::prompt::PromptNonce;
 use fdbase_ext::{MemoryHub, SkillStore, ToolAccessLevel, ToolRegistry, ToolScopeCeiling};
 use fdbase_mod_chat::{
-    BoxFuture, ChatApprovalBridge, ChatEventBridge, ChatHistoryMessage, ChatLlmBridge,
+    BoxFuture, ChatApprovalBridge, ChatEventBridge, ChatHistoryMessage, ChatLlmBridge, ChatService,
     ChatToolBridge, LlmStreamChunk, LlmToolCall, LlmTurnMessage, LlmTurnOutput, StreamUsage,
+    format_contact_profiles_warm_patch,
 };
 use fdbase_platform::memory::opening::MAX_WARM_PATCH_ITEMS;
 use fdbase_proto::dto::approvals::{ApprovalSummary, CreateApprovalRequest};
@@ -34,6 +35,7 @@ pub struct CoreChatBridge {
     tools: Arc<ToolRegistry>,
     memory: Arc<MemoryHub>,
     skills: Arc<SkillStore>,
+    chat: Option<Arc<ChatService>>,
     session_nonces: SessionNonceCache,
     session_openings: SessionOpeningCache,
 }
@@ -51,9 +53,16 @@ impl CoreChatBridge {
             tools,
             memory,
             skills,
+            chat: None,
             session_nonces: SessionNonceCache::new(),
             session_openings: SessionOpeningCache::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_chat_service(mut self, chat: Arc<ChatService>) -> Self {
+        self.chat = Some(chat);
+        self
     }
 
     /// Returns the conversation-frozen [`PromptNonce`] for `(conversation_id, compaction_epoch)`.
@@ -198,6 +207,30 @@ fn truncate_skill_excerpt(raw: &str, max_chars: usize) -> String {
     }
 }
 
+async fn merge_contact_warm_patch(
+    chat: Option<&Arc<ChatService>>,
+    org_id: OrgId,
+    cid: ConversationId,
+    mem: Option<String>,
+) -> Option<String> {
+    let contact = match chat {
+        Some(s) => s
+            .load_conversation_contact_profiles(org_id, cid)
+            .await
+            .ok()
+            .and_then(|p| format_contact_profiles_warm_patch(&p)),
+        None => None,
+    };
+    let (m, c) = (
+        mem.filter(|s| !s.trim().is_empty()),
+        contact.filter(|s| !s.trim().is_empty()),
+    );
+    match (m, c) {
+        (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
+        (a, b) => a.or(b),
+    }
+}
+
 impl ChatLlmBridge for CoreChatBridge {
     fn stream_reply<'a>(
         &'a self,
@@ -213,6 +246,7 @@ impl ChatLlmBridge for CoreChatBridge {
         let core = Arc::clone(&self.core);
         let memory = Arc::clone(&self.memory);
         let skills = Arc::clone(&self.skills);
+        let chat = self.chat.clone();
         let session_nonces = self.session_nonces.clone();
         let session_openings = self.session_openings.clone();
         let turn_messages: Vec<LlmTurnMessage> = history
@@ -265,6 +299,13 @@ impl ChatLlmBridge for CoreChatBridge {
                     },
                 )
                 .await;
+            let warm_patch = merge_contact_warm_patch(
+                chat.as_ref(),
+                principal.org_id,
+                conversation_id,
+                warm_patch,
+            )
+            .await;
             let strategy_ref = frozen_strategy_skill
                 .as_ref()
                 .map(|(slug, md)| (slug.as_str(), md.as_str()));
@@ -366,6 +407,7 @@ impl ChatLlmBridge for CoreChatBridge {
         let core = Arc::clone(&self.core);
         let memory = Arc::clone(&self.memory);
         let skills = Arc::clone(&self.skills);
+        let chat = self.chat.clone();
         let session_nonces = self.session_nonces.clone();
         let session_openings = self.session_openings.clone();
         let effective_model = model_override
@@ -413,6 +455,13 @@ impl ChatLlmBridge for CoreChatBridge {
                     },
                 )
                 .await;
+            let warm_patch = merge_contact_warm_patch(
+                chat.as_ref(),
+                principal.org_id,
+                conversation_id,
+                warm_patch,
+            )
+            .await;
             let strategy_ref = frozen_strategy_skill
                 .as_ref()
                 .map(|(slug, md)| (slug.as_str(), md.as_str()));

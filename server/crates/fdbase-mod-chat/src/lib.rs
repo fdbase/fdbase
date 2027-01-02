@@ -31,6 +31,10 @@ pub use bridge::{
     ChatLlmBridge, ChatToolBridge, LlmStreamChunk, LlmToolCall, LlmTurnMessage, LlmTurnOutput,
     MockChatBridges, StreamUsage,
 };
+pub use comm::{
+    AgentProjectionSpec, ContactAiProfileContext, build_heuristic_thread_draft,
+    format_contact_profiles_warm_patch,
+};
 pub use domain::{MAX_MESSAGE_CONTENT_BYTES, validate_message_content};
 pub use fdbase_proto::dto::chat::{
     ChatStreamEvent, ConversationSummary, CreateConversationRequest, MessageView,

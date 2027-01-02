@@ -39,6 +39,8 @@ pub use crate::zeroclaw_adapters::{
     PlanReadOnlyToolBridge, plan_builtin_tool_descriptors, prune_descriptors_for_plan_mode,
 };
 
+#[path = "comm_fusion.rs"]
+pub(crate) mod comm_fusion;
 #[path = "comm_service.rs"]
 pub(crate) mod comm_service;
 #[path = "plan_work.rs"]
