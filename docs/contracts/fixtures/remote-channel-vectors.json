@@ -1,0 +1,143 @@
+{
+  "fdbase_sig": {
+    "authority": "relay.fdbase.com",
+    "body_sha256_hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "body_utf8": "",
+    "canonical_string": "fdbase-sig-v1\nGET\nrelay.fdbase.com\n/v1/relay/device/host-alpha?v=1\n1798848000\nnonce_0123456789abcdef\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "ed25519_pub_b64url": "C0eCPnEJXdWb54rCccV27zifh7ZFYasHz5pOvNAtIEE",
+    "ed25519_pub_hex": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041",
+    "ed25519_seed_hex": "a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0",
+    "header_value": "v=1,pk=C0eCPnEJXdWb54rCccV27zifh7ZFYasHz5pOvNAtIEE,ts=1798848000,nonce=nonce_0123456789abcdef,sig=d3YVRNVLR0WZK1lh0EC3cv1oh2h__QcYeFYamgGARkhWb6LIZ6K45Hzszp5U_do_bq7D4-rhM7aY9M_CKuGACQ",
+    "method": "GET",
+    "nonce": "nonce_0123456789abcdef",
+    "path_and_query": "/v1/relay/device/host-alpha?v=1",
+    "signature_b64url": "d3YVRNVLR0WZK1lh0EC3cv1oh2h__QcYeFYamgGARkhWb6LIZ6K45Hzszp5U_do_bq7D4-rhM7aY9M_CKuGACQ",
+    "signature_hex": "77761544d54b4745992b5961d040b772fd6887687ffd071878561a9a01804648566fa2c867a2b8e47cecce9e54fdda3f6eaec3e3eae133b698f4cfc22ae18009",
+    "timestamp": 1798848000
+  },
+  "mbox": {
+    "aad_hex": "6664626173653a6d626f783a76317c686f73742d616c7068617c6465762d696f732d30317c6d626f785f6e6f6e63655f303030317c313739383834383030307c3836343030",
+    "aad_utf8": "fdbase:mbox:v1|host-alpha|dev-ios-01|mbox_nonce_0001|1798848000|86400",
+    "device_sign_pk_hex": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041",
+    "device_sign_seed_hex": "a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0",
+    "envelope": {
+      "ciphertext": "GZc2FqrJShdKAeBllEL1mPVeOD0T-ggoK-y8ELYTQn_07mtaPEnB_e1M78ZAmoNW3h7XHswgFS_r6JcUhw0qDUfnc7I_Ks3kuqZVUr4ic3b9spU6k7p7SIojDGLKCmVabc5qd2btpnOk0_hGqHwm1-ya6Xa64A_QiY02-x767b-bMOJCJWw0",
+      "client_nonce": "mbox_nonce_0001",
+      "created_at": 1798848000,
+      "device_id": "dev-ios-01",
+      "ephemeral_x25519_pub": "IcMzK2G-antquEYeFVZRsXUBtuB1Muz5q2ZhvVospXU",
+      "host_id": "host-alpha",
+      "ttl_sec": 86400,
+      "version": 1
+    },
+    "ephemeral_dh_pk_hex": "21c3332b61be6a7b6ab8461e155651b17501b6e07532ecf9ab6661bd5a2ca575",
+    "ephemeral_dh_sk_hex": "d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0",
+    "hkdf_info_utf8": "fdbase:mbox:v1:key",
+    "hkdf_salt_layout": "ephemeral_x25519_pub(32B) || host_x25519_pub(32B)",
+    "host_dh_pk_hex": "64b101b1d0be5a8704bd078f9895001fc03e8e9f9522f188dd128d9846d48466",
+    "host_dh_sk_hex": "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60",
+    "plaintext_hex": "7b226b696e64223a22617070726f76616c222c227265715f6964223a226170722d37222c226465636973696f6e223a22616c6c6f77227d",
+    "plaintext_utf8": "{\"kind\":\"approval\",\"req_id\":\"apr-7\",\"decision\":\"allow\"}"
+  },
+  "meta": {
+    "cipher": "AES-256-GCM",
+    "hash": "SHA-256",
+    "min_client_version": "1.0.0",
+    "min_host_version": "1.0.0",
+    "noise_nonce_layout": "4-byte-zero || 8-byte-big-endian-counter",
+    "note": "Deterministic synthetic test vectors only (zero real keys). Shared across Rust, iOS Swift CryptoKit, and Web/NSH WebCrypto.",
+    "prologue_format": "b\"fdbase-e2ee-v1\" || suite_id || route_mode",
+    "protocol_version": 1,
+    "schema_version": 1
+  },
+  "noise_ik": {
+    "handshake_hash_hex": "f64abc0a65c36f928bb4b8784d058efa1f6b86fa96d93f58a67173232782061b",
+    "initiator_ephemeral_pk_hex": "5869aff450549732cbaaed5e5df9b30a6da31cb0e5742bad5ad4a1a768f1a67b",
+    "initiator_ephemeral_sk_hex": "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+    "initiator_static_pk_hex": "07a37cbc142093c8b755dc1b10e86cb426374ad16aa853ed0bdfc0b2b86d1c7c",
+    "initiator_static_sk_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+    "msg1_payload_hex": "6664626173652d68656c6c6f2d7631",
+    "msg1_payload_utf8": "fdbase-hello-v1",
+    "msg1_wire_hex": "5869aff450549732cbaaed5e5df9b30a6da31cb0e5742bad5ad4a1a768f1a67bbeb0a72d563032cfea88c29124d800573170e017427ffe61bf11ab3ee7705d43f893fe38c972826d99a52d72c39884e9fa066ac5b4d5b9af5311bcb267c12cf2c03028bc8cb30ecd62b3e9dedfa242",
+    "msg2_payload_hex": "6664626173652d61636b2d7631",
+    "msg2_payload_utf8": "fdbase-ack-v1",
+    "msg2_wire_hex": "244fe3b963e899dd295baffce248d3530f3a9a7479ba063002680ebfe7adad49d318f509d7a28d9099569dbac63d32d1de966eaf167392336f2d82bbe6",
+    "pattern": "Noise_IK_25519_AESGCM_SHA256",
+    "prologue_hex": "6664626173652d653265652d76314e6f6973655f494b5f32353531395f41455347434d5f53484132353672656c6179",
+    "prologue_utf8": "fdbase-e2ee-v1Noise_IK_25519_AESGCM_SHA256relay",
+    "responder_ephemeral_pk_hex": "244fe3b963e899dd295baffce248d3530f3a9a7479ba063002680ebfe7adad49",
+    "responder_ephemeral_sk_hex": "6162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80",
+    "responder_static_pk_hex": "64b101b1d0be5a8704bd078f9895001fc03e8e9f9522f188dd128d9846d48466",
+    "responder_static_sk_hex": "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60",
+    "route_mode": "relay",
+    "transport_i2r_key_hex": "f64a53bf579e222b4670772162488efa20e40e1eea0cab8618afcbb7826302ba",
+    "transport_messages": [
+      {
+        "ad_hex": "",
+        "ciphertext_hex": "788929526ef315b45045dc63d9c8f2b79fde536c3d5f7070705e5939d3933031cb9044f1284920cd",
+        "direction": "i2r",
+        "nonce_counter": 0,
+        "plaintext_hex": "7b227265715f6964223a312c226f70223a2270696e67227d",
+        "plaintext_utf8": "{\"req_id\":1,\"op\":\"ping\"}"
+      },
+      {
+        "ad_hex": "",
+        "ciphertext_hex": "ae4fc629a0daee53e0dd4a2f50ede26cc7f07a80c754ccff6f75c540f4380d9f0dfc6aa30223",
+        "direction": "r2i",
+        "nonce_counter": 0,
+        "plaintext_hex": "7b227265715f6964223a312c226f6b223a747275657d",
+        "plaintext_utf8": "{\"req_id\":1,\"ok\":true}"
+      },
+      {
+        "ad_hex": "7265713a32",
+        "ciphertext_hex": "4b5dc6dc8629911aa3bd1f43e8265a2bc3900dafa2e7d8ecca3772c9212261c2",
+        "direction": "i2r",
+        "nonce_counter": 1,
+        "plaintext_hex": "617070726f76653a6772616e742d3432",
+        "plaintext_utf8": "approve:grant-42"
+      }
+    ],
+    "transport_r2i_key_hex": "9e74f203005739c1f1fa8ebc48a692148973a5ffd04822c22b2b269ef7a36a18"
+  },
+  "noise_ikpsk2": {
+    "handshake_hash_hex": "d636ecc4ab3edd85aa43ffd9b13f5fac53287d5f6b80e2a9ab2a22e683e89c28",
+    "msg1_wire_hex": "5869aff450549732cbaaed5e5df9b30a6da31cb0e5742bad5ad4a1a768f1a67b1dd82fc9c340c8439dbeb65a20c1d3e65295011bffcf2eaacaee89b6e622dd0c713108802f8ac1aab269d66c698b05ac70210f7e5d51aea758138ab14f0010bd3b11cb1c4401cd",
+    "msg2_wire_hex": "244fe3b963e899dd295baffce248d3530f3a9a7479ba063002680ebfe7adad49be44ac32d1db492309a1e802e5277511bb2c591306",
+    "pattern": "Noise_IKpsk2_25519_AESGCM_SHA256",
+    "prologue_hex": "6664626173652d653265652d76314e6f6973655f494b70736b325f32353531395f41455347434d5f5348413235366469726563745f777373",
+    "psk_hex": "c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0",
+    "route_mode": "direct_wss"
+  },
+  "noise_xx": {
+    "device_sign_pub_hex": "0b47823e71095dd59be78ac271c576ef389f87b64561ab07cf9a4ebcd02d2041",
+    "handshake_hash_hex": "1fc78b3085761ff9a33579a0f990bd6c9170b7fe8feeaaed6f792045e3cb7436",
+    "host_sign_pub_hex": "020bd427446b723424d80d2cad352ba3df3649d0ef8faae0ca7eb25443941b29",
+    "msg1_wire_hex": "5869aff450549732cbaaed5e5df9b30a6da31cb0e5742bad5ad4a1a768f1a67b706169722d696e6974",
+    "msg2_wire_hex": "244fe3b963e899dd295baffce248d3530f3a9a7479ba063002680ebfe7adad4935aa6a8e508b0e5ea84343218663011a2e80eee8c38279f8f6a581a30de7fc7a229e1d524c265878c9b4f0a8d3613b48616b29f04b5968177af65d88cc3af78fce6b504ad6e7588255",
+    "msg3_wire_hex": "5dca9067f7af2b40c82e71d975a7e206f9b9cb3dc86df8d3688bb3a976de1fa19254ea3b27c6164ff8fd7ce4ed9243972a01e042d13b0a4dfb0f2425ca091a413952bdb01607d50f47",
+    "pattern": "Noise_XX_25519_AESGCM_SHA256",
+    "prologue_hex": "6664626173652d653265652d76314e6f6973655f58585f32353531395f41455347434d5f5348413235366469726563745f6c616e",
+    "route_mode": "direct_lan",
+    "sas_6digit": "178721"
+  },
+  "relay_binary_frames": [
+    {
+      "encoded_hex": "100000002a6f70617175652d653265652d636970686572746578742d6279746573",
+      "frame_type_byte": 16,
+      "kind": "data",
+      "link_id": 42,
+      "payload_hex": "6f70617175652d653265652d636970686572746578742d6279746573",
+      "payload_utf8": "opaque-e2ee-ciphertext-bytes",
+      "version": 1
+    },
+    {
+      "encoded_hex": "11000000076e6f6973652d68616e647368616b652d6d7367",
+      "frame_type_byte": 17,
+      "kind": "handshake",
+      "link_id": 7,
+      "payload_hex": "6e6f6973652d68616e647368616b652d6d7367",
+      "payload_utf8": "noise-handshake-msg",
+      "version": 1
+    }
+  ]
+}

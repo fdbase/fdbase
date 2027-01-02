@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/fdbase-proto",
+    "crates/fdbase-connect-proto",
     "crates/fdbase-platform",
     "crates/fdbase-agent-zeroclaw",
     "crates/fdbase-core",
@@ -20,6 +21,7 @@ members = [
     "bins/fdbase-updater-bin",
     "bins/fdbase-cli",
     "bins/fdbase-conformance",
+    "bins/fdbase-relay",
 ]
 
 [workspace.package]
@@ -34,6 +36,7 @@ expect_used = "deny"
 [workspace.dependencies]
 # Internal workspace crates
 fdbase-proto = { path = "crates/fdbase-proto" }
+fdbase-connect-proto = { path = "crates/fdbase-connect-proto" }
 fdbase-platform = { path = "crates/fdbase-platform" }
 fdbase-agent-zeroclaw = { path = "crates/fdbase-agent-zeroclaw" }
 fdbase-core = { path = "crates/fdbase-core" }
@@ -90,7 +93,11 @@ object_store = "0.12"
 argon2 = "0.5"
 aes-gcm = "0.10"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
+hkdf = "0.12"
 jsonwebtoken = { version = "10.3.0", features = ["rust_crypto"] }
+subtle = "2"
+x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
+zeroize = { version = "1", features = ["derive"] }
 
 # HTTP client & static assets
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
