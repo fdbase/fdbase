@@ -27,6 +27,7 @@ import {
   type RemoteSyncFormState,
   type RestoreBackupFormState,
 } from './settings/backupUpdaterTypes';
+import { useLiveUpdaterSync } from './settings/useLiveUpdaterSync';
 
 export type {
   ApplyUpdateFormState,
@@ -152,6 +153,8 @@ export function useSettingsBackupUpdater(
     void loadUpdaterSnapshot(controller.signal);
     return () => controller.abort();
   }, [loadUpdaterSnapshot]);
+
+  useLiveUpdaterSync(setProgress, setReleases, setFeedback);
 
   const selectReleaseForApply = (release: SignedReleaseManifest) => {
     const firstArtifact = release.artifacts[0];

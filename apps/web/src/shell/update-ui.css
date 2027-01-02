@@ -127,3 +127,83 @@
 .update-needed-btn:active {
   transform: scale(0.98);
 }
+
+/* Live ADR-0010 updater.* floating status toast — floating chrome with 1px --outline */
+.updater-live-toast {
+  position: fixed;
+  right: var(--space-20);
+  bottom: var(--space-20);
+  z-index: 55;
+  width: min(360px, calc(100vw - var(--space-32)));
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-10);
+  padding: var(--space-12) var(--space-14);
+  border-radius: var(--radius-l);
+  background-color: var(--panel);
+  border: 1px solid var(--outline);
+  box-shadow: var(--shadow-popover);
+}
+
+.updater-live-toast-dot {
+  width: 8px;
+  height: 8px;
+  margin-top: var(--space-6);
+  flex-shrink: 0;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-fill);
+}
+
+.updater-live-toast-dot.is-warning {
+  background-color: var(--warning);
+}
+
+.updater-live-toast-dot.is-danger {
+  background-color: var(--dot-failed);
+}
+
+.updater-live-toast-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.updater-live-toast-title {
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: 500;
+  color: var(--text);
+  line-height: var(--leading-tight);
+}
+
+.updater-live-toast-detail {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  line-height: var(--leading-body);
+  overflow-wrap: break-word;
+}
+
+.updater-live-toast-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-shrink: 0;
+}
+
+.updater-live-toast-link {
+  height: 24px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-xs);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--secondary);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.updater-live-toast-link:hover {
+  background-color: var(--field);
+  color: var(--text);
+}

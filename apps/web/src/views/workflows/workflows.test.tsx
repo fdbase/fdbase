@@ -1,5 +1,18 @@
-import { describe, expect, it } from 'vitest';
-import type { WorkflowStepSpec } from '../../api/workflows';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  WorkflowDefinitionSummary,
+  WorkflowStepSpec,
+} from '../../api/workflows';
+import { UPDATER_LIFECYCLE_EVENT_TYPES } from '../../api/types';
+import { installMiniDom, type MiniNode } from '../../test/miniDom';
+import {
+  EVENT_TYPE_DESCRIPTIONS,
+  EVENT_TYPE_LABELS,
+  EVENT_TYPE_OPTIONS,
+  UPDATER_WORKFLOW_EVENT_OPTIONS,
+} from './workflowConstants';
 import {
   buildDagLayers,
   buildWebhookCurl,
@@ -11,6 +24,8 @@ import {
 } from './workflowHelpers';
 import { WORKFLOW_STARTER_TEMPLATES } from './workflowTemplates';
 import { validateBuilderDraft } from './workflowValidation';
+import { WorkflowTriggerConfigEditor } from './WorkflowTriggerConfigEditor';
+import { WorkflowTriggerSummaryStrip } from './WorkflowTriggerSummaryStrip';
 
 describe('Workflows domain helpers & validation', () => {
   it('computes topological DAG layers for diamond parallel branches', () => {
@@ -129,5 +144,141 @@ describe('Workflows domain helpers & validation', () => {
     expect(buildWebhookUrl('wf-123')).toContain('/api/v1/workflows/wf-123/webhook');
     expect(buildWebhookCurl('wf-123', true)).toContain('X-Webhook-Secret');
     expect(buildWebhookCurl('wf-123', false)).not.toContain('X-Webhook-Secret');
+  });
+
+  it('exposes all 6 canonical ADR-0010 updater.* lifecycle events with Chinese labels and descriptions', () => {
+    expect(UPDATER_WORKFLOW_EVENT_OPTIONS.map((o) => o.value)).toEqual([
+      ...UPDATER_LIFECYCLE_EVENT_TYPES,
+    ]);
+    const optionValues = new Set(EVENT_TYPE_OPTIONS.map((o) => o.value));
+    for (const eventType of UPDATER_LIFECYCLE_EVENT_TYPES) {
+      expect(optionValues.has(eventType)).toBe(true);
+      expect(EVENT_TYPE_LABELS[eventType]?.trim().length).toBeGreaterThan(0);
+      expect(
+        EVENT_TYPE_DESCRIPTIONS[eventType]?.trim().length,
+      ).toBeGreaterThan(0);
+    }
+  });
+});
+
+function collectText(node: MiniNode): string {
+  if (node.nodeType === 3) return node.nodeValue ?? '';
+  if (node.childNodes.length === 0) return node.textContent ?? '';
+  return node.childNodes.map(collectText).join('');
+}
+
+function findAllNodes(
+  root: MiniNode,
+  predicate: (node: MiniNode) => boolean,
+): MiniNode[] {
+  const out: MiniNode[] = [];
+  const walk = (n: MiniNode) => {
+    if (predicate(n)) out.push(n);
+    for (const child of n.childNodes) walk(child);
+  };
+  walk(root);
+  return out;
+}
+
+function getReactProps(node: MiniNode): Record<string, unknown> {
+  const rec = node as unknown as Record<string, unknown>;
+  const key = Object.keys(rec).find((k) => k.startsWith('__reactProps$'));
+  return key ? (rec[key] as Record<string, unknown>) : {};
+}
+
+describe('Workflow event trigger UI for ADR-0010 updater.* events', () => {
+  let root: Root | null = null;
+  let container: MiniNode | null = null;
+  let teardownDom: (() => void) | null = null;
+
+  beforeEach(() => {
+    const dom = installMiniDom();
+    teardownDom = dom.teardown;
+    container = dom.container as unknown as MiniNode;
+    root = createRoot(dom.container);
+  });
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root?.unmount();
+      });
+      root = null;
+    }
+    container = null;
+    teardownDom?.();
+    teardownDom = null;
+  });
+
+  it('renders updater.* quick-pick presets in WorkflowTriggerConfigEditor and updates trigger JSON cleanly', async () => {
+    const onChangeTriggerConfigText = vi.fn();
+
+    await act(async () => {
+      root!.render(
+        <WorkflowTriggerConfigEditor
+          mode="create"
+          triggerKind="event"
+          triggerConfigText='{"event_type":"updater.available"}'
+          hasWebhookSecret={false}
+          webhookSecretAction="keep"
+          webhookSecretValue=""
+          onChangeTriggerConfigText={onChangeTriggerConfigText}
+          onChangeWebhookSecret={vi.fn()}
+        />,
+      );
+    });
+
+    const presetGroup = findAllNodes(
+      container!,
+      (n) => n.getAttribute('data-updater-event-presets') === 'true',
+    )[0];
+    expect(presetGroup).toBeDefined();
+
+    const presetButtons = findAllNodes(
+      presetGroup,
+      (n) => n.tagName === 'BUTTON',
+    );
+    expect(presetButtons).toHaveLength(6);
+    expect(collectText(container!)).toContain('检测到新版本可用');
+
+    const rolledBackBtn = presetButtons.find((btn) =>
+      collectText(btn).includes('已自动回滚'),
+    );
+    expect(rolledBackBtn).toBeDefined();
+
+    await act(async () => {
+      (getReactProps(rolledBackBtn!).onClick as () => void)();
+    });
+
+    expect(onChangeTriggerConfigText).toHaveBeenCalledTimes(1);
+    expect(
+      JSON.parse(onChangeTriggerConfigText.mock.calls[0][0] as string),
+    ).toEqual({ event_type: 'updater.rolled_back' });
+  });
+
+  it('displays Chinese event label alongside updater.available in WorkflowTriggerSummaryStrip', async () => {
+    const wf = {
+      id: 'wf-updater-1',
+      org_id: 'org-1',
+      space_id: 'space-1',
+      name: '新版通知审批流',
+      description: '',
+      trigger_kind: 'event',
+      trigger_config_json: { event_type: 'updater.available' },
+      steps_json: [],
+      enabled: true,
+      has_webhook_secret: false,
+      created_by: 'user-1',
+      created_at: '2027-01-02T00:00:00Z',
+      updated_at: '2027-01-02T00:00:00Z',
+    } as unknown as WorkflowDefinitionSummary;
+
+    await act(async () => {
+      root!.render(<WorkflowTriggerSummaryStrip workflow={wf} />);
+    });
+
+    const text = collectText(container!);
+    expect(text).toContain('检测到新版本可用');
+    expect(text).toContain('updater.available');
   });
 });

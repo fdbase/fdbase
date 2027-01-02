@@ -5,6 +5,7 @@ import {
   Check,
   Copy,
   Download,
+  Radio,
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
@@ -346,6 +347,24 @@ export function GeneralUpdaterPanel({
               </div>
             </div>
           ) : null}
+
+          <p className="settings-updater-automation-hint">
+            <Radio
+              size={12}
+              strokeWidth={1.75}
+              className="settings-updater-automation-icon"
+              aria-hidden="true"
+            />
+            <span>
+              运维自动化：可在工作流中订阅{' '}
+              <code className="settings-updater-event-code">updater.available</code>
+              {' / '}
+              <code className="settings-updater-event-code">updater.completed</code>
+              {' / '}
+              <code className="settings-updater-event-code">updater.rolled_back</code>{' '}
+              实现通知与审批自动化。
+            </span>
+          </p>
         </div>
 
         <GeneralUpdaterAdvancedDisclosure isAdmin={isAdmin} ops={ops} />

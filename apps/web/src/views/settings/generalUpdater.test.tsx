@@ -7,6 +7,7 @@ import type {
   UpdateProgressSnapshot,
 } from '../../api/types';
 import { installMiniDom, type MiniNode } from '../../test/miniDom';
+import { emitUpdaterLifecycleEvent } from '../../state/updaterLiveBus';
 import {
   formatDateTime,
   formatRelativeDateTime,
@@ -578,5 +579,44 @@ describe('GeneralSettings updater UI: 4 states, channels, Docker guidance, one-c
         writable: true,
       });
     }
+  });
+
+  it('shows concise ADR-0010 workflow automation hint and updates progress live on updater.rolled_back event', async () => {
+    mockState.updateCheck = {
+      current_version: '1.0.0',
+      latest_version: '1.0.0',
+      update_available: false,
+      notes_md: '',
+      channel: 'stable',
+      status: 'up_to_date',
+      checked_at: '2026-05-01T08:10:00Z',
+      deployment_mode: 'binary',
+    };
+
+    await act(async () => {
+      root!.render(<SettingsView section="general" />);
+    });
+
+    const initialText = collectText(container!);
+    expect(initialText).toContain('updater.available');
+    expect(initialText).toContain('updater.completed');
+    expect(initialText).toContain('updater.rolled_back');
+
+    await act(async () => {
+      emitUpdaterLifecycleEvent({
+        type: 'updater.rolled_back',
+        job_id: 'job-99',
+        from_version: '1.2.0',
+        to_version: '1.0.0',
+        reason: 'health probe failed',
+        backup_ref: 'fdbased.bak',
+      });
+      await Promise.resolve();
+    });
+
+    const updatedText = collectText(container!);
+    expect(updatedText).toContain('已自动回滚');
+    expect(updatedText).toContain('已自动回滚至 v1.0.0');
+    expect(updatedText).toContain('health probe failed');
   });
 });

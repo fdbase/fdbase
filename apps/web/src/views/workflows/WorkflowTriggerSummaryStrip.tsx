@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { CalendarClock, Check, Copy, Radio, Terminal, Webhook } from 'lucide-react';
 import type { WorkflowDefinitionSummary } from '../../api/workflows';
+import { EVENT_TYPE_LABELS } from './workflowConstants';
 import {
   asRecord,
   buildWebhookCurl,
@@ -138,6 +139,7 @@ export function WorkflowTriggerSummaryStrip({
         : typeof triggerCfg.event === 'string'
           ? triggerCfg.event
           : '';
+    const eventLabel = eventType ? EVENT_TYPE_LABELS[eventType] : undefined;
 
     return (
       <div className="wf-trigger-strip">
@@ -146,6 +148,9 @@ export function WorkflowTriggerSummaryStrip({
             <Radio size={13} strokeWidth={1.75} />
             <span>监听事件</span>
           </span>
+          {eventLabel ? (
+            <span className="wf-meta-pill">{eventLabel}</span>
+          ) : null}
           <code className="wf-step-key">{eventType || '未指定事件类型'}</code>
           {triggerCfg.filter !== undefined ? (
             <span className="wf-meta-pill">含过滤条件</span>

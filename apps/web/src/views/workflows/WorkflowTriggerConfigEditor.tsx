@@ -2,7 +2,12 @@ import { useState, type KeyboardEvent } from 'react';
 import { Check, Copy } from 'lucide-react';
 import type { WorkflowId, WorkflowTriggerKind } from '../../api/workflows';
 import { Select } from '../../primitives';
-import { CRON_PRESETS, EVENT_TYPE_OPTIONS } from './workflowConstants';
+import {
+  CRON_PRESETS,
+  EVENT_TYPE_DESCRIPTIONS,
+  EVENT_TYPE_OPTIONS,
+  UPDATER_WORKFLOW_EVENT_OPTIONS,
+} from './workflowConstants';
 import {
   asRecord,
   buildWebhookCurl,
@@ -281,6 +286,7 @@ export function WorkflowTriggerConfigEditor({
   const filterVal = cfg.filter;
   const filterText =
     filterVal !== undefined ? formatJsonCompact(filterVal) : '';
+  const eventDescription = EVENT_TYPE_DESCRIPTIONS[eventType];
 
   return (
     <div className="wf-trigger-editor-panel">
@@ -305,16 +311,43 @@ export function WorkflowTriggerConfigEditor({
           <input
             type="text"
             className="wf-input wf-mono-input"
-            placeholder='{"event_type": "tables.row.created", "filter": {}}'
+            placeholder='{"event_type": "updater.available", "filter": {}}'
             value={triggerConfigText}
             onChange={(e) => onChangeTriggerConfigText(e.target.value)}
             onKeyDown={handleGuardEnter}
           />
         </label>
       </div>
+
+      <div className="wf-chip-group" data-updater-event-presets="true">
+        <span className="wf-step-meta-label">系统更新事件</span>
+        {UPDATER_WORKFLOW_EVENT_OPTIONS.map((preset) => (
+          <button
+            key={preset.value}
+            type="button"
+            className={`wf-chip-btn${eventType === preset.value ? ' is-active' : ''}`}
+            title={preset.description}
+            aria-pressed={eventType === preset.value}
+            onClick={() =>
+              patchConfig({
+                event_type: preset.value,
+                event: undefined,
+              })
+            }
+          >
+            {preset.shortLabel}
+          </button>
+        ))}
+      </div>
+
       {!parsed.ok ? (
         <p className="wf-field-error" role="alert">
           {parsed.error}
+        </p>
+      ) : eventDescription ? (
+        <p className="wf-field-hint">
+          {eventDescription}
+          {filterText ? '（已配置事件过滤条件）' : ''}
         </p>
       ) : filterText ? (
         <p className="wf-field-hint">当前已配置事件过滤条件。</p>

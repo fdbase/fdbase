@@ -13,8 +13,13 @@ import type {
   SpaceId,
   SystemEvent,
   UpdateCheckResponse,
+  UpdaterLifecycleEvent,
 } from '../api/types';
 import type { BootState } from './app-store-contexts';
+import {
+  applyUpdaterEventToCheck,
+  emitUpdaterLifecycleEvent,
+} from './updaterLiveBus';
 
 export function upsertById<T extends { id: string }>(list: T[], item: T): T[] {
   const idx = list.findIndex((existing) => existing.id === item.id);
@@ -44,6 +49,7 @@ export interface UseAppSystemEventsParams {
   setConversations: Dispatch<SetStateAction<ConversationSummary[]>>;
   setAttentionDots: Dispatch<SetStateAction<Record<string, AttentionDot>>>;
   setResyncEpoch: Dispatch<SetStateAction<number>>;
+  recordUpdaterEvent: (event: UpdaterLifecycleEvent) => void;
   setPlugins: Dispatch<SetStateAction<PluginSummary[]>>;
   setUpdateCheck: Dispatch<SetStateAction<UpdateCheckResponse | null>>;
   refreshAll: () => Promise<void>;
@@ -65,6 +71,7 @@ export function useAppSystemEvents({
   setConversations,
   setAttentionDots,
   setResyncEpoch,
+  recordUpdaterEvent,
   setPlugins,
   setUpdateCheck,
   refreshAll,
@@ -157,6 +164,27 @@ export function useAppSystemEvents({
           }));
           void refreshUpdates();
           break;
+        case 'updater.available':
+        case 'updater.downloading':
+        case 'updater.verified':
+        case 'updater.completed':
+        case 'updater.rolled_back':
+        case 'updater.failed': {
+          recordUpdaterEvent(ev);
+          setUpdateCheck((prev) =>
+            applyUpdaterEventToCheck(prev, ev, versionLabel),
+          );
+          emitUpdaterLifecycleEvent(ev);
+          if (
+            ev.type === 'updater.available' ||
+            ev.type === 'updater.completed' ||
+            ev.type === 'updater.rolled_back' ||
+            ev.type === 'updater.failed'
+          ) {
+            void refreshUpdates();
+          }
+          break;
+        }
         case 'heartbeat':
           break;
       }
@@ -172,6 +200,7 @@ export function useAppSystemEvents({
     activeSpaceIdRef,
     bootState,
     lastEventRevRef,
+    recordUpdaterEvent,
     refreshAll,
     refreshSpaces,
     refreshUpdates,

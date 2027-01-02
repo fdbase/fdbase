@@ -1097,6 +1097,30 @@
   border-top: none;
 }
 
+.settings-updater-automation-hint {
+  margin: 0;
+  padding-top: var(--space-8);
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-6);
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+  line-height: var(--leading-body);
+}
+
+.settings-updater-automation-icon {
+  flex-shrink: 0;
+  transform: translateY(1px);
+  color: var(--tertiary);
+}
+
+.settings-updater-event-code {
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
 /* ZC-28 Provider presets, URL preview, smart paste, fetched models & diagnostic bar */
 .settings-test-result {
   flex-wrap: wrap;

@@ -20,6 +20,7 @@ import {
 } from './shell/AgentHubSidebarSections';
 import { NavRail, type NavDotKind, type NavSection } from './shell/NavRail';
 import { SplitCard } from './shell/SplitCard';
+import { UpdaterLiveToast } from './shell/UpdaterLiveToast';
 import { WhatsNewSheet } from './shell/WhatsNewSheet';
 import {
   SidePaneAppFrame,
@@ -995,6 +996,13 @@ function WorkspaceApp() {
           }
           updateCheck={updateCheck}
           onRefreshCheck={refreshUpdates}
+        />
+
+        <UpdaterLiveToast
+          showSettingsAction={
+            !(effectiveSection === 'settings' && activeSettingsSection === 'general')
+          }
+          onOpenUpdaterSettings={() => handleSelectSettingsSection('general')}
         />
         </div>
       </SidePaneProvider>

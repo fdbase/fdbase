@@ -9,6 +9,7 @@ import {
   type ThemePackId,
   type ThemePreference,
 } from '../../state/app-store';
+import { subscribeUpdaterLifecycleEvents } from '../../state/updaterLiveBus';
 import {
   formatVersionTag,
   localizeUpdaterMessage,
@@ -71,6 +72,19 @@ export function useSettingsGeneral(isAdmin: boolean) {
     void loadAll(controller.signal);
     return () => controller.abort();
   }, [loadAll]);
+
+  useEffect(() => {
+    return subscribeUpdaterLifecycleEvents((event) => {
+      if (
+        event.type === 'updater.available' ||
+        event.type === 'updater.completed' ||
+        event.type === 'updater.rolled_back' ||
+        event.type === 'updater.failed'
+      ) {
+        setLiveCheck(null);
+      }
+    });
+  }, []);
 
   const updateFormField = useCallback(
     (field: keyof GeneralFormState, value: string) => {

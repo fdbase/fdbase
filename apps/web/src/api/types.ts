@@ -11,6 +11,7 @@ import type {
   ToolExecutionOutput,
 } from '@fdbase/api-client';
 import type { ApprovalSummary, ConversationSummary } from './adr0008Types';
+import type { UpdaterLifecycleEvent } from './updaterTypes';
 export type {
   ApprovalSummary, ConversationKind, ConversationSummary,
   ExecutorTargetDto, PluginListResponse, PluginSummary,
@@ -286,6 +287,7 @@ export type SystemEvent =
       rev?: number;
       version: string;
     }
+  | UpdaterLifecycleEvent
   | {
       type: 'heartbeat';
       rev?: number;

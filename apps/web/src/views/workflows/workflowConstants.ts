@@ -68,13 +68,98 @@ export const CONDITION_OP_OPTIONS = [
   { value: 'regex', label: '模式匹配 · regex' },
 ];
 
+export interface WorkflowEventTypePreset {
+  value: string;
+  label: string;
+  shortLabel: string;
+  description: string;
+}
+
+/**
+ * ADR-0010 §2.2 canonical read-only updater lifecycle events subscribable by
+ * `WorkflowTriggerKind = 'event'` for notification, HITL approval, and
+ * scheduled maintenance-window upgrade automation.
+ */
+export const UPDATER_WORKFLOW_EVENT_OPTIONS: ReadonlyArray<WorkflowEventTypePreset> =
+  [
+    {
+      value: 'updater.available',
+      label: '检测到新版本可用 · updater.available',
+      shortLabel: '新版本可用',
+      description:
+        '检测到新版本可用（验签通过且存在更高版本），适合推送更新摘要并发起 HITL 升级审批。',
+    },
+    {
+      value: 'updater.downloading',
+      label: '开始下载更新包 · updater.downloading',
+      shortLabel: '开始下载',
+      description: '开始下载或拉取目标版本制品，适合同步运维进度看板。',
+    },
+    {
+      value: 'updater.verified',
+      label: '更新包验签通过 · updater.verified',
+      shortLabel: '验签通过',
+      description:
+        '制品 SHA-256 与 Ed25519 校验通过，适合记录合规审计或等待维护窗口切换。',
+    },
+    {
+      value: 'updater.completed',
+      label: '升级完成 · updater.completed',
+      shortLabel: '升级完成',
+      description: '升级完成且健康探活通过，适合回传升级成功战报与变更摘要。',
+    },
+    {
+      value: 'updater.rolled_back',
+      label: '升级失败已自动回滚 · updater.rolled_back',
+      shortLabel: '已自动回滚',
+      description:
+        '升级失败已自动回滚至备份版本，适合触发 P1 告警值守并锁定自动重试。',
+    },
+    {
+      value: 'updater.failed',
+      label: '更新检查或执行异常 · updater.failed',
+      shortLabel: '更新异常',
+      description:
+        '更新检查或执行异常（源不可达、验签拒收或预检阻塞），适合告警排查。',
+    },
+  ];
+
 export const EVENT_TYPE_OPTIONS = [
   { value: 'tables.row.created', label: '多维表新增行 · tables.row.created' },
   { value: 'tables.row.updated', label: '多维表更新行 · tables.row.updated' },
   { value: 'workspace.doc.updated', label: '知识库文档更新 · workspace.doc.updated' },
   { value: 'meetings.completed', label: '会议纪要完成 · meetings.completed' },
+  ...UPDATER_WORKFLOW_EVENT_OPTIONS.map(({ value, label }) => ({
+    value,
+    label,
+  })),
   { value: '*', label: '全部空间事件 · *' },
 ];
+
+export const EVENT_TYPE_LABELS: Readonly<Record<string, string>> = {
+  'tables.row.created': '多维表新增行',
+  'tables.row.updated': '多维表更新行',
+  'workspace.doc.updated': '知识库文档更新',
+  'meetings.completed': '会议纪要完成',
+  '*': '全部空间事件',
+  ...Object.fromEntries(
+    UPDATER_WORKFLOW_EVENT_OPTIONS.map((item) => [
+      item.value,
+      item.label.split(' · ')[0] ?? item.shortLabel,
+    ]),
+  ),
+};
+
+export const EVENT_TYPE_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  'tables.row.created': '空间内任意多维表新增记录时触发，可配合 filter 匹配目标表。',
+  'tables.row.updated': '空间内多维表记录字段变更时触发。',
+  'workspace.doc.updated': '知识库文档内容保存或更新时触发。',
+  'meetings.completed': '会议纪要转写与摘要生成完成时触发。',
+  '*': '订阅当前空间全部事件，建议配合 filter 或条件节点精准分流。',
+  ...Object.fromEntries(
+    UPDATER_WORKFLOW_EVENT_OPTIONS.map((item) => [item.value, item.description]),
+  ),
+};
 
 export const CRON_PRESETS = [
   { label: '每小时整点', cron: '0 * * * *' },

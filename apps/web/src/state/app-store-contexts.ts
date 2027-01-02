@@ -18,9 +18,11 @@ import type {
   SpaceSummary,
   ToolDescriptor,
   UpdateCheckResponse,
+  UpdaterLifecycleEvent,
   UserSummary,
   VersionInfo,
 } from '../api/types';
+import type { UpdaterLiveNotice } from './updaterLiveBus';
 
 export type BootState =
   | 'loading'
@@ -74,9 +76,12 @@ export interface AppApprovalsContextValue {
   pendingApprovalCount: number;
 }
 
-/** High-frequency realtime SSE resync epoch ticks. */
+/** High-frequency realtime SSE resync & updater lifecycle ticks. */
 export interface AppRealtimeContextValue {
   resyncEpoch: number;
+  updaterEventEpoch: number;
+  latestUpdaterEvent: UpdaterLifecycleEvent | null;
+  updaterNotice: UpdaterLiveNotice | null;
 }
 
 /** Referentially stable imperative actions across all domains. */
@@ -99,6 +104,7 @@ export interface AppActionsContextValue {
   refreshApprovals: () => Promise<void>;
   clearConversationPendingApproval: (conversationId: string) => void;
   refreshUpdates: () => Promise<void>;
+  dismissUpdaterNotice: () => void;
   refreshWorkspaces: () => Promise<void>;
   retryLocalWorkspace: () => Promise<void>;
   switchToWorkspace: (serverId: string) => Promise<boolean>;

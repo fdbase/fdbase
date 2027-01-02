@@ -1,47 +1,21 @@
 import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
+  useCallback, useEffect, useMemo, useRef, useState, type ReactNode,
 } from 'react';
 import {
-  apiClient,
-  clearStoredToken,
-  closeAllActiveEventStreams,
-  getStoredToken,
-  refreshDesktopApiBaseUrl,
-  setStoredToken,
+  apiClient, clearStoredToken, closeAllActiveEventStreams,
+  getStoredToken, refreshDesktopApiBaseUrl, setStoredToken,
 } from '../api/client';
 import {
-  desktopBridge,
-  isEmbeddedDesktopMode,
-  type WorkspaceServerEntry,
+  desktopBridge, isEmbeddedDesktopMode, type WorkspaceServerEntry,
 } from '../api/desktopBridge';
 import {
-  checkUpdates,
-  listApprovals,
-  listConversations,
-  listSpaces,
-  listTools,
-  logout,
+  checkUpdates, listApprovals, listConversations, listSpaces, listTools, logout,
 } from '../api/endpoints';
 import type {
-  ApprovalSummary,
-  AttentionDot,
-  AuthResponse,
-  ConversationSummary,
-  OrgSummary,
-  PluginSummary,
-  SetupInitResponse,
-  SetupStatusResponse,
-  SpaceId,
-  SpaceSummary,
-  ToolDescriptor,
-  UpdateCheckResponse,
-  UserSummary,
-  VersionInfo,
+  ApprovalSummary, AttentionDot, AuthResponse, ConversationSummary,
+  OrgSummary, PluginSummary, SetupInitResponse, SetupStatusResponse,
+  SpaceId, SpaceSummary, ToolDescriptor, UpdateCheckResponse,
+  UserSummary, VersionInfo,
 } from '../api/types';
 import {
   createDefaultEnabledCorePlugins,
@@ -75,6 +49,7 @@ import {
   useAppSystemEvents,
 } from './useAppSystemEvents';
 import { useAppTheme } from './useAppTheme';
+import { useUpdaterLiveState } from './useUpdaterLiveState';
 
 /* eslint-disable react-refresh/only-export-components -- Store module exports provider + domain hooks. */
 export {
@@ -132,9 +107,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     Record<string, AttentionDot>
   >({});
   const [resyncEpoch, setResyncEpoch] = useState<number>(0);
-  const [updateCheck, setUpdateCheck] = useState<UpdateCheckResponse | null>(
-    null,
-  );
+  const [updateCheck, setUpdateCheck] = useState<UpdateCheckResponse | null>(null);
+  const {
+    updaterEventEpoch, latestUpdaterEvent, updaterNotice,
+    recordUpdaterEvent, dismissUpdaterNotice, resetUpdaterLiveState,
+  } = useUpdaterLiveState();
 
   const lastEventRevRef = useRef<number>(0);
   const activeSpaceIdRef = useRef<SpaceId | null>(null);
@@ -321,8 +298,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setApprovals([]);
     setAttentionDots({});
     setResyncEpoch(0);
+    resetUpdaterLiveState();
     setUpdateCheck(null);
-  }, []);
+  }, [resetUpdaterLiveState]);
 
   const retryLocalWorkspace = useCallback(async () => {
     setBootError(null);
@@ -386,6 +364,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setConversations,
     setAttentionDots,
     setResyncEpoch,
+    recordUpdaterEvent,
     setPlugins,
     setUpdateCheck,
     refreshAll,
@@ -525,8 +504,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const realtimeValue = useMemo<AppRealtimeContextValue>(
-    () => ({ resyncEpoch }),
-    [resyncEpoch],
+    () => ({ resyncEpoch, updaterEventEpoch, latestUpdaterEvent, updaterNotice }),
+    [resyncEpoch, updaterEventEpoch, latestUpdaterEvent, updaterNotice],
   );
 
   const actionsValue = useMemo<AppActionsContextValue>(
@@ -544,6 +523,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshApprovals,
       clearConversationPendingApproval,
       refreshUpdates,
+      dismissUpdaterNotice,
       refreshWorkspaces,
       retryLocalWorkspace,
       switchToWorkspace,
@@ -556,6 +536,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       clearConversationPendingApproval,
       completeLogin,
       completeSetup,
+      dismissUpdaterNotice,
       openTeamServerLauncher,
       refreshAll,
       refreshApprovals,
