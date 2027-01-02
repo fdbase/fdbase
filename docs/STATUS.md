@@ -24,6 +24,7 @@ description: L3 运行态短快照；查看当前正式版本基线、主线推�
 ## 下一阶段关注重点
 
 - **长稳体验与实机回归**：推进 macOS NSH + Web + iOS 三端联动实机联调、签名公证流水线演练、工作区真机视觉复核与记忆演进长期压测。
+- **插件平台 v3 与标杆扩展规划（[ADR-0013](adr/0013-vscode-grade-plugin-platform-and-grill-extension.md) / [PLUGIN_PLATFORM_V3_TASKS.md](PLUGIN_PLATFORM_V3_TASKS.md)）**：已落盘 VSCode 级规范化插件体系（双层依赖图、`contributes`/`when`、懒激活、Host APIs、全端统一 `ToneIR v2`）与独立动态问询插件 `fdbase.grill` 融合蓝图，待按 P0–P3b 分切片推进。
 
 ## 常用本地校验命令速查
 

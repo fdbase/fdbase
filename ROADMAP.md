@@ -4,7 +4,7 @@ description: 规划功能、核对已交付基线、确认多端边界或做架�
 
 # FDBase 长期架构与演进总路线图（`ROADMAP.md` · L1）
 
-> **导航**：[文档总览（docs/README.md）](docs/README.md) · [决策流水表（docs/DECISIONS.md）](docs/DECISIONS.md) · [当前状态快照（docs/STATUS.md）](docs/STATUS.md) · [ADR-0001 桌面与插件收敛](docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md) · [ADR-0002 工作区与插件宪法](docs/adr/0002-unified-workspace-and-plugin-constitution.md) · [ADR-0003 NSH 原生桌面](docs/adr/0003-nsh-native-desktop-architecture.md) · [ADR-0004 主页画布](docs/adr/0004-composable-widget-canvas-and-home.md) · [ADR-0005 统一工作区](docs/adr/0005-unified-knowledge-workspace-and-resource-plugins.md) · [ADR-0006 记忆中枢](docs/adr/0006-memory-hub-tiered-architecture-and-harness-isolation.md) · [ADR-0007 内置 ZeroClaw](docs/adr/0007-builtin-zeroclaw-default-agent.md) · [ADR-0008 统一 AI 中枢与父子插件](docs/adr/0008-unified-agent-hub-and-parent-child-plugins.md)
+> **导航**：[文档总览（docs/README.md）](docs/README.md) · [决策流水表（docs/DECISIONS.md）](docs/DECISIONS.md) · [当前状态快照（docs/STATUS.md）](docs/STATUS.md) · [ADR-0001 桌面与插件收敛](docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md) · [ADR-0002 工作区与插件宪法](docs/adr/0002-unified-workspace-and-plugin-constitution.md) · [ADR-0003 NSH 原生桌面](docs/adr/0003-nsh-native-desktop-architecture.md) · [ADR-0004 主页画布](docs/adr/0004-composable-widget-canvas-and-home.md) · [ADR-0005 统一工作区](docs/adr/0005-unified-knowledge-workspace-and-resource-plugins.md) · [ADR-0006 记忆中枢](docs/adr/0006-memory-hub-tiered-architecture-and-harness-isolation.md) · [ADR-0007 内置 ZeroClaw](docs/adr/0007-builtin-zeroclaw-default-agent.md) · [ADR-0008 统一 AI 中枢与父子插件](docs/adr/0008-unified-agent-hub-and-parent-child-plugins.md) · [ADR-0013 VSCode 级插件平台 v3](docs/adr/0013-vscode-grade-plugin-platform-and-grill-extension.md)
 > **文档定位**：`fdbase`（`github.com/fdbase/fdbase`）的长期架构总纲（SSOT）。`v1.0.0` 已完成 6 合 1 纯 Rust Monorepo 统一交付，后续所有演进均基于本仓主干持续推进。
 > **核心理念**：**极简不可变 Rust 微核 × Obsidian 分层插件模型（可开关 Core Plugins + 隔离 Community Plugins）× Tone UI 像素级工作台 × 持续热更新管道。**
 
@@ -179,3 +179,12 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态只维护 **1 
 - [ ] **Phase 1 · 内核骨架、SAS 安全加固与局域网/SSH 闭环**：修复 `setup_sas.rs` 4 项安全漏洞并落库 PG17 `authorized_devices` / `host_identity_binding`；落地实例级父子插件 `core.connect`、`connect.lan`（`_fdbase._tcp` mDNS）、`connect.tailscale`、`FDBASE_OFFLINE_ONLY=1`、Headless CLI（`claim`/`pair`/`devices`）、`RouteRacer.swift` 校验升级与 NSH `connect.ssh`（OpenSSH `-L` 隧道）。
 - [ ] **Phase 2 · Noise E2EE、独立中继与官方可卸载插件**：落地 Apache-2.0 协议库 `fdbase-connect-proto`（`Noise_IK_25519_AESGCM_SHA256` / `AES-256-GCM` + 三端纯 WebCrypto 黄金向量 + 版本地板）、独立轻量二进制 `server/bins/fdbase-relay`（零 PG17、WS Binary + `drop-link` 背压 + 多区 VPS Home Relay）、`apps/web` 薄 `Transport` 抽象与静态远程壳、开源客户端插件 `connect.cloud`（安装即休眠、可卸载、可覆写 `relay_url`）与 `connect.self_relay`、`docs/contracts/connect-hub-api.md` 契约。
 - [ ] **Phase 3 · 离线闭环、社区连接插件与统一论坛生态**：落地 24h 每包临时 X25519 加密离线信箱、APNs `sealed`（NSE 专属子密钥 / BFU 兜底）与 Web Push 双层零知识、Agent 远端审批连续性（`Ask Fallback` / TOCTOU / 防休眠锁）、`ManifestV2` G3 `ConnectTransport` 能力槽与 `ext.connect.cloudflare-tunnel` 示例，以及 Logto OIDC + Discourse SSO 社区论坛打通。
+
+---
+
+## 9. 下一阶段演进：VSCode 级插件平台 v3 与动态问询标杆融合（[ADR-0013](docs/adr/0013-vscode-grade-plugin-platform-and-grill-extension.md) · [任务手册](docs/PLUGIN_PLATFORM_V3_TASKS.md)）
+
+- [ ] **P0 · 底座清债与单源合龙**：抽离 `server/crates/fdbase-ext-schema` 根治 Server 与 `fdbase-plugin-sdk` 清单漂移；扩展 `PluginService` 支持 `ext.*` 统一启停并将 `package.rs` / `registry.rs` 接入真实装卸与热重载端点；对齐三端槽位字典与 Wire v2 双边 RPC。
+- [ ] **P1 · VSCode 核心编排层与标准化 Host APIs（P1a / P1b）**：落地 `ManifestV3` 双层依赖图（`depends_on` 强依赖 + `optional_depends_on` 软增强 + `extension_pack` + `engines`）、`contributes` 声明式贡献点、零脚本 `when` 上下文条件求值器与 `activation_events` 按需懒激活；补齐 `host.llm`（复用 PG17 Gateway + Prefix Cache）、`host.storage`（`plugin_kv` + `AppSchema` 只读 SQL 沙箱）、`host.secrets`（Vault 注入）与 `host.locks`（PG17 租约）。
+- [ ] **P2 · 全端统一 `ToneIR v2` 与匿名公网桥（P2a / P2b）**：以 iOS `ToneIR` 为母本升格为 NSH / Web / iOS 唯一 G1 声明式 UI 协议（新增 `InquiryBlocks` 追问原语与 `emit`/HITL 闭环），抽离独立 `packages/ui-bridge` 加载 `.fdbpkg` G2 画布；落地 `host.public_routes` 匿名免登路由与四层托管限流/脱敏防线。
+- [ ] **P3 · `fdbase.grill` 独立标杆插件融合（P3a / P3b）**：坚守 [DECISIONS.md #21](docs/DECISIONS.md) 不扩编主仓 Core Plugins，将动态结构化问询作为独立一等插件（强依赖 `core.agent`，软依赖 `core.workspace`/`core.tables`/`core.connect`）先以 `mcp` 快速闭环、再升级为原生 `ManifestV3` 标杆插件端到端压测整套体系。
