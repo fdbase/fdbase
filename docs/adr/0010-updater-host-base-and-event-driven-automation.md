@@ -82,7 +82,7 @@ description: 软件更新器「L1 宿主底座（90%，不插件化）× 配置�
 | 桌面端独立 `desktop-manifest.json` 验签、下载与 `.app` 原子替包/`.bak` 回滚 | L1 宿主底座（90%） | 强绑定 macOS Bundle 与本地 `0600`/`0700` 进程交接 | [mod.rs](../../apps/NSH/crates/fdbase-nshm/src/updater/mod.rs)、[macos_handoff.rs](../../apps/NSH/crates/fdbase-nshm/src/updater/macos_handoff.rs)、[types.rs](../../apps/NSH/crates/fdbase-nshm/src/updater/types.rs) |
 | `stable`/`beta` 双通道、诚实四态 DTO 与设置页交互展示 | L1 宿主底座 + 配置（90%/10% 交界） | 跨端语义单一真源，杜绝无源假绿灯 | [updater.rs (DTO)](../../server/crates/fdbase-proto/src/dto/updater.rs)、[settings.rs](../../server/crates/fdbase-core/src/settings.rs)、[GeneralUpdaterPanel.tsx](../../apps/web/src/views/settings/GeneralUpdaterPanel.tsx)、[UpdaterSection.tsx](../../apps/NSH/src/views/settings/UpdaterSection.tsx) |
 | 自定义更新源镜像、内网 Fit-Out 源与多公钥轮换/吊销 | 配置层（10%） | 零代码变更切换信任根与分发镜像 | [settings.rs](../../server/crates/fdbase-core/src/settings.rs)（`update_manifest_url`）、[crypto.rs](../../server/crates/fdbase-updater/src/crypto.rs)（`KeyRing`） |
-| 新版通知、HITL 审批、维护窗口定时升级、战报推送 | 现有扩展生态（10%） | 第三方通道与审批策略千人千面，不污染微核 | 待补齐事件广播钩子后由 `core.agent.workflows` / `core.agent.bots` / MCP / Webhook 订阅 |
+| 新版通知、HITL 审批、维护窗口定时升级、战报推送 | 现有扩展生态（10%） | 第三方通道与审批策略千人千面，不污染微核 | [events.rs (proto)](../../server/crates/fdbase-proto/src/dto/events.rs)（`SystemEvent::Updater*`）、[events.rs (updater)](../../server/crates/fdbase-updater/src/events.rs)（`UpdaterEventHub`）、[workflow_scheduler.rs](../../server/crates/fdbase-server/src/workflow_scheduler.rs)、[updaterLiveBus.ts](../../apps/web/src/state/updaterLiveBus.ts)、[workflowConstants.ts](../../apps/web/src/views/workflows/workflowConstants.ts) |
 
 ### 3.2 宿主底座与事件扩展交互图
 
@@ -136,7 +136,7 @@ flowchart LR
 | L1 服务端更新底座（`fdbase-updater` + `fdbase-updater-bin` + `/api/v1/updater/*`） | **已落地** | 含 pre-parse Ed25519 验签、`KeyRing` 轮换/吊销、防降级 `seq` / `expires_at`、SHA-256 校验、升级前 `pg_dump`、单二进制原子 swap、`/healthz` 自动回滚、Docker 只读护栏与 PG17 台账 |
 | NSH 桌面端双轨更新器（`fdbase-nshm::updater`） | **已落地** | 含独立 `desktop-manifest.json` 验签、fail-closed SHA-256、honest `Unconfigured`、`<data_dir>/updater-state.json` 持久化与 `apply-update.sh`（`.app` 原子替换 + `.bak` 回滚） |
 | 双通道（`stable`/`beta`）、诚实四态与配置化 `manifest_url` | **已落地** | 服务端 `UpdateCheckResponse::status` 与 Web/NSH 设置页已完成统一收口 |
-| 6 项只读生命周期事件发射钩子（`updater.*`）接入 Workflow / Webhook 总线 | **待后续切片落地** | 宿主侧待补发标准只读事件至统一事件总线，供 `core.agent.workflows` / `core.agent.bots` / Webhook 订阅；严禁反向赋予事件订阅方绕过鉴权与验签的权限 |
+| 6 项只读生命周期事件发射钩子（`updater.*`）接入 Workflow / Webhook 总线与桌面配置层 | **已落地** | 服务端通过 [events.rs (proto)](../../server/crates/fdbase-proto/src/dto/events.rs)（`SystemEvent::Updater*`）、[events.rs (updater)](../../server/crates/fdbase-updater/src/events.rs)（`UpdaterEventHub`）与 [workflow_scheduler.rs](../../server/crates/fdbase-server/src/workflow_scheduler.rs) 发射并派发 6 项脱敏只读生命周期事件至 SSE 与 `core.agent.workflows`；Web 端落地 [updaterLiveBus.ts](../../apps/web/src/state/updaterLiveBus.ts) 实时 SSE 订阅与 [workflowConstants.ts](../../apps/web/src/views/workflows/workflowConstants.ts) Workflow 事件预设；NSH 桌面端落地 [updater/events.rs](../../apps/NSH/crates/fdbase-nshm/src/updater/events.rs) 标准 `EdgeEvent`、`NotPublished` 404 诚实状态 UX 与 [UpdaterSourceConfigPanel.tsx](../../apps/NSH/src/views/settings/UpdaterSourceConfigPanel.tsx)（[config.rs](../../apps/NSH/crates/fdbase-nshm/src/updater/config.rs)）自定义更新源/公钥配置层；严禁事件订阅方绕过鉴权与验签 |
 
 ### 5.2 架构一致性验收红线
 
