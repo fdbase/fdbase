@@ -2,10 +2,10 @@
  * LocalePackDetailSection — Humanistic cultural postcard banner + specimen & coverage preview
  * rendered inside `PluginDetailView` for G0 declarative Language Pack plugins.
  *
- * Each official language pack opens with a cohesive minimalist architectural postcard
- * (Beijing Temple of Heaven, London Big Ben, Taipei 101, Mount Fuji & Torii, Seoul Gyeongbokgung
- * & Namsan Tower) paired with the local greeting, while third-party/community packs render a
- * matching clean editorial specimen card.
+ * Each official language pack opens with a cohesive, politically and religiously neutral
+ * cultural heritage postcard (Hall of Prayer eaves, Classical Library colonnade, Jiangnan
+ * Garden moon gate, Mount Fuji still lake, Celadon vase & pine) paired with the local greeting,
+ * while third-party/community packs render a matching clean editorial specimen card.
  */
 import { Image, type ImageAsset, type JSX, Text, View } from "nsh";
 import postcardEn from "../../../assets/illustrations/locale-postcard-en.jpg";
@@ -33,28 +33,28 @@ interface CulturalPostcardMeta {
 const CULTURAL_POSTCARDS: Readonly<Record<string, CulturalPostcardMeta>> = {
   "zh-cn": {
     image: postcardZhCn,
-    landmarkZh: "北京 · 天坛祈年殿",
-    landmarkEn: "Beijing · Temple of Heaven",
+    landmarkZh: "祈年飞檐 · 丹檐松影",
+    landmarkEn: "Hall of Prayer · Timber Eaves",
   },
   en: {
     image: postcardEn,
-    landmarkZh: "伦敦 · 大本钟与泰晤士河",
-    landmarkEn: "London · Big Ben & Thames",
+    landmarkZh: "古典书阁 · 拱廊晨光",
+    landmarkEn: "Classical Library · Colonnade",
   },
   "zh-tw": {
     image: postcardZhTw,
-    landmarkZh: "台北 · 台北 101 与象山",
-    landmarkEn: "Taipei · Taipei 101 & Xiangshan",
+    landmarkZh: "江南园林 · 月洞翠竹",
+    landmarkEn: "Jiangnan Garden · Moon Gate",
   },
   ja: {
     image: postcardJa,
-    landmarkZh: "日本 · 富士山与水中鸟居",
-    landmarkEn: "Japan · Mount Fuji & Torii",
+    landmarkZh: "富士雪顶 · 静湖淡樱",
+    landmarkEn: "Mount Fuji · Still Lake & Blossoms",
   },
   ko: {
     image: postcardKo,
-    landmarkZh: "首尔 · 景福宫与南山塔",
-    landmarkEn: "Seoul · Gyeongbokgung & Namsan",
+    landmarkZh: "青瓷松月 · 远山云岚",
+    landmarkEn: "Celadon Vase · Pine & Moon",
   },
 };
 
