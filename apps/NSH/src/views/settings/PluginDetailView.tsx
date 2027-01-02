@@ -3,11 +3,13 @@
  * (Core parent, Core child, Third-party extension, Theme pack, and Language pack).
  *
  * Editorial Anatomy:
- * 1. True Full-Bleed Top Cover (`h-[224px]`) for all 16 official plugins with crisp
- *    bookbinding hairline seam (`border-b border-border`), dark-mode calm veil on bright
- *    covers, floating translucent Back/Breadcrumb pill, optional Hot Reload pill, and
- *    bottom-right artistic colophon caption (serene `h-[96px]` surface band for 3rd-party).
- * 2. Overlapping Stamp Icon (`-mt-[36px]`, `zIndex: 10`) anchoring cover to reading page.
+ * 1. Top Header Band with crisp bookbinding hairline seam (`border-b border-border`):
+ *    - 5 Official Language Packs: `h-[224px]` full-bleed cultural postcard cover, dark-mode
+ *      calm veil, floating translucent Back/Breadcrumb & Hot Reload pills, and bottom-right
+ *      cultural colophon caption.
+ *    - Theme Packs: `h-[132px]` quiet, theme-faithful matte surface band (no illustration).
+ *    - Core Modules & Extensions: `h-[112px]` serene `bg-surface` matte band.
+ * 2. Overlapping Stamp Icon (`-mt-[36px]`, `zIndex: 10`) anchoring band to reading page.
  * 3. Centered Book-Column (`max-w-[720px]`) with Title, ONE primary action + quiet
  *    Permissions ghost link, and single refined editorial metadata line.
  * 4. Frameless, Breathable Narrative: About & highlights, Locale book-quote specimen or
@@ -30,7 +32,12 @@ import {
 import { PluginIcon, ToneBadge, ToneButton, ToneIcon } from "../../ui";
 import { AGENT_MOTION, G2 } from "../agent/motionPresets";
 import { LocalePackDetailSection } from "./LocalePackDetailSection";
-import { pickPluginCoverCaption, resolvePluginCover } from "./pluginCovers";
+import {
+  pickPluginCoverCaption,
+  resolveHeaderPillPalette,
+  resolvePluginCover,
+  resolvePluginHeaderBand,
+} from "./pluginCovers";
 import { PluginDetailColophon, PluginDetailPermissionModal } from "./PluginDetailColophon";
 import { PluginDetailConfigSection } from "./PluginDetailConfigSection";
 import { PluginStoreCard } from "./PluginStoreCard";
@@ -74,9 +81,11 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
 
   const cover = () => resolvePluginCover(props.item);
   const hasCover = () => cover() !== null;
+  const headerBand = () => resolvePluginHeaderBand(props.item);
   const isDarkScheme = () => colorScheme() === "dark";
   const isDarkCover = () => cover()?.tone === "dark";
-  const useDarkGlassPill = () => (hasCover() ? isDarkCover() : isDarkScheme());
+  const useDarkGlassPill = () =>
+    hasCover() ? isDarkCover() : headerBand().forceDarkControls || isDarkScheme();
 
   const parentPlugin = () => resolveParentPlugin(props.item, props.allItems);
   const childPlugins = () => resolveChildPlugins(props.item, props.allItems);
@@ -94,36 +103,22 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
     return undefined;
   };
 
-  // Translucent floating glass styling tuned for warm/cool watercolor vs obsidian-dark covers
-  const pillSurfaceStyle = () =>
-    useDarkGlassPill()
-      ? {
-          backgroundColor: "rgba(18, 20, 26, 0.68)",
-          borderColor: "rgba(255, 255, 255, 0.14)",
-        }
-      : {
-          backgroundColor: "rgba(255, 253, 249, 0.78)",
-          borderColor: "rgba(30, 34, 43, 0.10)",
-        };
+  const pill = () =>
+    resolveHeaderPillPalette({
+      hasCover: hasCover(),
+      useDarkControls: useDarkGlassPill(),
+      isDarkScheme: isDarkScheme(),
+    });
 
-  const pillInkColor = () => (useDarkGlassPill() ? "#F2F2F5" : "#1E222B");
-  const pillMutedInkColor = () =>
-    useDarkGlassPill() ? "rgba(242, 242, 245, 0.72)" : "rgba(30, 34, 43, 0.64)";
-  const pillDividerColor = () =>
-    useDarkGlassPill() ? "rgba(242, 242, 245, 0.36)" : "rgba(30, 34, 43, 0.32)";
-  const pillIconTintClass = () =>
-    useDarkGlassPill()
-      ? isDarkScheme()
-        ? "tint-foreground"
-        : "tint-background"
-      : isDarkScheme()
-        ? "tint-background"
-        : "tint-foreground";
-  const pillBtnHoverClass = () =>
-    useDarkGlassPill() ? "hover:bg-white/15" : "hover:bg-black/5";
+  const coverBandStyle = () => {
+    if (hasCover()) return undefined;
+    const band = headerBand();
+    const bg = isDarkScheme() ? band.darkBg : band.lightBg;
+    return bg ? { backgroundColor: bg } : undefined;
+  };
 
   const coverFrameClass = () => {
-    const heightClass = hasCover() ? "h-[224px]" : "h-[96px]";
+    const heightClass = hasCover() ? "h-[224px]" : headerBand().heightClass;
     const edgeClass = props.fullBleed
       ? "border-b border-border"
       : "rounded-[14px] border border-border";
@@ -132,8 +127,12 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
 
   return (
     <View testID="plugin-detail-view" class="w-full">
-      {/* 1. Full-Bleed Watercolor Cover (16 official plugins) or Serene Quiet Band (3rd-party) */}
-      <View testID="plugin-detail-cover" class={coverFrameClass()}>
+      {/* 1. Full-Bleed Postcard Cover (5 official locales) or Quiet Matte Band (Themes/Core/Ext) */}
+      <View
+        testID="plugin-detail-cover"
+        style={coverBandStyle()}
+        class={coverFrameClass()}
+      >
         <If when={hasCover()}>
           <Image
             src={cover()!.image}
@@ -168,7 +167,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
         <View
           style={{
             ...G2,
-            ...pillSurfaceStyle(),
+            ...pill().surfaceStyle,
             position: "absolute",
             top: 14,
             left: 16,
@@ -182,10 +181,10 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             accessibilityLabel={t("settings.plugins.action.backToStore")}
             style={AGENT_MOTION.hover}
             onPress={() => props.onBack()}
-            class={`flex-row items-center gap-1 px-1.5 h-6 rounded-full bg-transparent shrink-0 ${pillBtnHoverClass()}`}
+            class={`flex-row items-center gap-1 px-1.5 h-6 rounded-full bg-transparent shrink-0 ${pill().btnHoverClass}`}
           >
-            <ToneIcon name="chevron-left" size={14} class={pillIconTintClass()} />
-            <Text style={{ color: pillInkColor() }} class="text-sm">
+            <ToneIcon name="chevron-left" size={14} class={pill().iconTintClass} />
+            <Text style={{ color: pill().inkColor }} class="text-sm">
               {parentPlugin()
                 ? isZh()
                   ? "返回上级"
@@ -198,12 +197,12 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             when={parentPlugin() !== null}
             else={
               <View class="flex-row items-center gap-1.5 pr-1.5 min-w-0">
-                <Text style={{ color: pillDividerColor() }} class="text-xs">
+                <Text style={{ color: pill().dividerColor }} class="text-xs">
                   /
                 </Text>
                 <Text
                   testID="plugin-detail-breadcrumb-group"
-                  style={{ color: pillMutedInkColor() }}
+                  style={{ color: pill().mutedInkColor }}
                   class="text-sm truncate"
                 >
                   {categoryBreadcrumbLabel(props.item.kind)}
@@ -212,19 +211,19 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             }
           >
             <View class="flex-row items-center gap-1 pr-1.5 min-w-0">
-              <Text style={{ color: pillDividerColor() }} class="text-xs">
+              <Text style={{ color: pill().dividerColor }} class="text-xs">
                 /
               </Text>
               <Button
                 testID="plugin-detail-breadcrumb-root"
                 onPress={() => props.onBackToRoot()}
-                class={`px-1.5 h-6 rounded-full items-center justify-center bg-transparent shrink-0 ${pillBtnHoverClass()}`}
+                class={`px-1.5 h-6 rounded-full items-center justify-center bg-transparent shrink-0 ${pill().btnHoverClass}`}
               >
-                <Text style={{ color: pillMutedInkColor() }} class="text-sm">
+                <Text style={{ color: pill().mutedInkColor }} class="text-sm">
                   {t("settings.plugins.storeTitle")}
                 </Text>
               </Button>
-              <Text style={{ color: pillDividerColor() }} class="text-xs">
+              <Text style={{ color: pill().dividerColor }} class="text-xs">
                 /
               </Text>
               <Button
@@ -233,16 +232,16 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                   const p = parentPlugin();
                   if (p) props.onSelectPlugin(p);
                 }}
-                class={`px-1.5 h-6 rounded-full items-center justify-center bg-transparent shrink-0 ${pillBtnHoverClass()}`}
+                class={`px-1.5 h-6 rounded-full items-center justify-center bg-transparent shrink-0 ${pill().btnHoverClass}`}
               >
-                <Text style={{ color: pillMutedInkColor() }} class="text-sm truncate">
+                <Text style={{ color: pill().mutedInkColor }} class="text-sm truncate">
                   {parentPlugin()?.title ?? ""}
                 </Text>
               </Button>
-              <Text style={{ color: pillDividerColor() }} class="text-xs">
+              <Text style={{ color: pill().dividerColor }} class="text-xs">
                 /
               </Text>
-              <Text style={{ color: pillInkColor() }} class="text-sm truncate">
+              <Text style={{ color: pill().inkColor }} class="text-sm truncate">
                 {props.item.title}
               </Text>
             </View>
@@ -262,12 +261,12 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
           >
             <If when={Boolean(props.hotReloadStatus)}>
               <View
-                style={{ ...G2, ...pillSurfaceStyle() }}
+                style={{ ...G2, ...pill().surfaceStyle }}
                 class="h-8 px-2.5 rounded-full border items-center justify-center"
               >
                 <Text
                   testID="plugin-detail-hot-reload-status"
-                  style={{ color: pillMutedInkColor() }}
+                  style={{ color: pill().mutedInkColor }}
                   class="text-xs font-mono"
                 >
                   {props.hotReloadStatus}
@@ -278,11 +277,11 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
               testID="plugin-detail-hot-reload-btn"
               disabled={Boolean(props.hotReloading)}
               accessibilityLabel={isZh() ? "热重载" : "Hot Reload"}
-              style={{ ...G2, ...pillSurfaceStyle(), ...AGENT_MOTION.hover }}
+              style={{ ...G2, ...pill().surfaceStyle, ...AGENT_MOTION.hover }}
               onPress={() => props.onHotReload?.()}
-              class={`h-8 px-3 rounded-full border items-center justify-center ${pillBtnHoverClass()}`}
+              class={`h-8 px-3 rounded-full border items-center justify-center ${pill().btnHoverClass}`}
             >
-              <Text style={{ color: pillInkColor() }} class="text-xs">
+              <Text style={{ color: pill().inkColor }} class="text-xs">
                 {props.hotReloading
                   ? isZh()
                     ? "重载中…"

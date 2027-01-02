@@ -1,25 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
   <defs>
-    <linearGradient id="bg" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFDF9"/>
-      <stop offset="100%" stop-color="#EFECE4"/>
+    <linearGradient id="bg-core-workflows" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FAF9F6"/>
+      <stop offset="100%" stop-color="#F1EFEA"/>
     </linearGradient>
   </defs>
-  <rect width="48" height="48" rx="11" fill="url(#bg)"/>
-  <rect x="0.75" y="0.75" width="46.5" height="46.5" rx="10.25" stroke="#D8D3C8" stroke-width="1.2"/>
-  <!-- Winding Garden Stream (Qu Shui Liu Shang) with Stepped Stones & 3 Lantern Nodes -->
-  <!-- Stepped Garden Stones Flanking Stream Bends -->
-  <rect x="10.6" y="19.6" width="7.4" height="3.8" rx="1.9" fill="#EAE4D8" stroke="#6E7785" stroke-width="1.4"/>
-  <rect x="30" y="24.6" width="7.4" height="3.8" rx="1.9" fill="#EAE4D8" stroke="#6E7785" stroke-width="1.4"/>
-  <!-- Graceful Meandering S-Curve Stream Bed -->
-  <path d="M12.2 13.8C22.8 11.4 35.6 13.8 34.2 19.6C32.8 25.2 15.2 22.8 13.8 28.4C12.4 34.2 25.2 36.6 35.8 34.2" stroke="#D9E4DF" stroke-width="6.4" stroke-linecap="round"/>
-  <!-- Crisp Ink-Sage Water Current Line -->
-  <path d="M12.2 13.8C22.8 11.4 35.6 13.8 34.2 19.6C32.8 25.2 15.2 22.8 13.8 28.4C12.4 34.2 25.2 36.6 35.8 34.2" stroke="#4B7568" stroke-width="1.8" stroke-linecap="round"/>
-  <!-- Three Clean Floating Cup / Lantern Nodes -->
-  <circle cx="15.2" cy="13.5" r="2.9" fill="#FFFDF9" stroke="#242934" stroke-width="1.7"/>
-  <circle cx="15.2" cy="13.5" r="1.15" fill="#4B7568"/>
-  <circle cx="24" cy="24" r="3.4" fill="#C97A34" stroke="#242934" stroke-width="1.6"/>
-  <circle cx="24" cy="24" r="1.2" fill="#FFFDF9"/>
-  <circle cx="32.8" cy="34.5" r="2.9" fill="#FFFDF9" stroke="#242934" stroke-width="1.7"/>
-  <circle cx="32.8" cy="34.5" r="1.15" fill="#242934"/>
+  <rect width="48" height="48" rx="11" fill="url(#bg-core-workflows)"/>
+  <rect x="0.5" y="0.5" width="47" height="47" rx="10.5" stroke="#E2DFD7" stroke-width="1"/>
+  <path d="M18.2 24C25.2 24 22.8 17.2 29.8 17.2M18.2 24C25.2 24 22.8 30.8 29.8 30.8" stroke="#181A20" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="13" y="21.4" width="5.2" height="5.2" rx="1.6" fill="#181A20" fill-opacity="0.08" stroke="#181A20" stroke-width="1.85"/>
+  <rect x="29.8" y="14.6" width="5.2" height="5.2" rx="1.6" fill="#181A20" fill-opacity="0.08" stroke="#181A20" stroke-width="1.85"/>
+  <rect x="29.8" y="28.2" width="5.2" height="5.2" rx="1.6" fill="#181A20" fill-opacity="0.08" stroke="#181A20" stroke-width="1.85"/>
 </svg>

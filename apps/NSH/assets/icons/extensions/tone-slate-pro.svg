@@ -1,25 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
   <defs>
-    <linearGradient id="bg" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#F4F7FA"/>
-      <stop offset="100%" stop-color="#DFE6EE"/>
+    <linearGradient id="bg-tone-slate-pro" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F1F4F8"/>
+      <stop offset="100%" stop-color="#E3E9F0"/>
     </linearGradient>
   </defs>
-  <rect width="48" height="48" rx="11" fill="url(#bg)"/>
-  <rect x="0.75" y="0.75" width="46.5" height="46.5" rx="10.25" stroke="#C4CFDC" stroke-width="1.2"/>
-  <!-- Cool Mist-Slate Mountain Ridges, Stylized Blue-Pine Branch & Calm Indigo Accent -->
-  <!-- Calm Indigo Moon / Mist Disc -->
-  <circle cx="15.2" cy="14.6" r="4.4" fill="#B8C8DC" fill-opacity="0.45"/>
-  <circle cx="15.2" cy="14.6" r="2.3" fill="#3A5A80"/>
-  <!-- Stylized Blue-Pine Branch -->
-  <path d="M37.4 15.2C33.4 15.2 29.8 14.5 25.8 16.4" stroke="#242934" stroke-width="1.55" stroke-linecap="round"/>
-  <path d="M33.2 14.8L31.4 12.2M33.2 14.8L33.5 11.8M33.2 14.8L35.4 12.6" stroke="#3B6678" stroke-width="1.35" stroke-linecap="round"/>
-  <path d="M28.2 15.5L26 13M28.2 15.5L28.1 12.3M28.2 15.5L30.3 13.2" stroke="#3B6678" stroke-width="1.35" stroke-linecap="round"/>
-  <!-- Distant Misty Slate Mountain Ridge -->
-  <path d="M9.5 34.4L17 23.6C17.9 22.3 19.8 22.3 20.7 23.6L25.6 30.2L29.8 25C30.7 23.8 32.5 23.8 33.4 25L38.5 34.4H9.5Z" fill="#B8C6D6"/>
-  <!-- Foreground Deep Slate Mountain Ridge -->
-  <path d="M9.5 34.4L15.2 27.6C16.1 26.5 17.8 26.6 18.7 27.7L22.2 32L27.4 24.4C28.4 22.9 30.6 22.9 31.6 24.4L38.5 34.4H9.5Z" fill="#3B4E66"/>
-  <!-- Mist Baseline & Quiet Water Reflection -->
-  <path d="M10.5 34.6H37.5" stroke="#242934" stroke-width="1.5" stroke-linecap="round"/>
-  <path d="M15.2 37.4H32.8" stroke="#7E91A8" stroke-width="1.35" stroke-linecap="round"/>
+  <rect width="48" height="48" rx="11" fill="url(#bg-tone-slate-pro)"/>
+  <rect x="0.5" y="0.5" width="47" height="47" rx="10.5" stroke="#CCD6E2" stroke-width="1"/>
+  <path d="M16.7 15H20.5V33H16.7C14.93 33 13.5 31.57 13.5 29.8V18.2C13.5 16.43 14.93 15 16.7 15Z" fill="#243447" fill-opacity="0.09"/>
+  <rect x="13.5" y="15" width="21" height="18" rx="3.2" stroke="#243447" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M20.5 15V33" stroke="#243447" stroke-width="1.85" stroke-linecap="round"/>
+  <path d="M24 21.5H31M24 26.5H29" stroke="#243447" stroke-opacity="0.65" stroke-width="1.7" stroke-linecap="round"/>
 </svg>

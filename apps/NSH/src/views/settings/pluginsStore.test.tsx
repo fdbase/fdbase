@@ -57,8 +57,11 @@ import {
 } from "./McpSettingsPane";
 import {
   OFFICIAL_PLUGIN_COVERS,
+  OFFICIAL_THEME_HEADER_BANDS,
   pickPluginCoverCaption,
+  resolveHeaderPillPalette,
   resolvePluginCover,
+  resolvePluginHeaderBand,
 } from "./pluginCovers";
 import {
   groupSkillFindingsBySeverity,
@@ -231,10 +234,11 @@ describe("Plugin Marketplace icon coverage & strict Plugin Contract merge", () =
     expect(Boolean(PLUGIN_ICON_ASSETS["core-harness"])).toBe(true);
   });
 
-  test("resolves all 16 official humanistic watercolor covers across locales, core modules, and theme packs", () => {
-    expect(Object.keys(OFFICIAL_PLUGIN_COVERS).length).toBe(16);
+  test("resolves only the 5 official language pack postcard covers and provides serene matte header bands for themes, core modules, and extensions", () => {
+    expect(Object.keys(OFFICIAL_PLUGIN_COVERS).length).toBe(5);
+    expect(Object.keys(OFFICIAL_THEME_HEADER_BANDS).length).toBe(3);
 
-    // 5 official language packs
+    // 5 official language packs keep their cultural postcard covers
     expect(resolvePluginCover("fdbase.locale.zh-cn")?.key).toBe("zh-cn");
     expect(resolvePluginCover("locale-en")?.key).toBe("en");
     expect(resolvePluginCover({ localePack: { locale: "zh-TW" } })?.key).toBe("zh-tw");
@@ -244,24 +248,69 @@ describe("Plugin Marketplace icon coverage & strict Plugin Contract merge", () =
     expect(pickPluginCoverCaption(OFFICIAL_PLUGIN_COVERS["zh-tw"], "zh-TW")).toBe("江南园林 · 月洞翠竹");
     expect(pickPluginCoverCaption(OFFICIAL_PLUGIN_COVERS["zh-tw"], "en")).toBe("Jiangnan Garden · Moon Gate");
 
-    // 8 official core plugins (including core.agent.harness sub-capability)
+    // Official core modules return null for photo covers and use the serene surface matte band
     for (const core of CORE_PLUGIN_META) {
-      const cover = resolvePluginCover({ id: core.id, moduleId: core.moduleId });
-      expect(cover?.key).toBe(core.id);
-      expect(cover?.tone).toBe("warm");
-      expect(Boolean(cover?.image)).toBe(true);
+      expect(resolvePluginCover({ id: core.id, moduleId: core.moduleId })).toBeNull();
+      const band = resolvePluginHeaderBand({ id: core.id, moduleId: core.moduleId, kind: "core" });
+      expect(band.kind).toBe("surface");
+      expect(band.heightClass).toBe("h-[112px]");
+      expect(band.lightBg).toBeNull();
+      expect(band.darkBg).toBeNull();
+      expect(band.forceDarkControls).toBe(false);
     }
-    expect(resolvePluginCover("core.agent.harness")?.key).toBe("core.harness");
-    expect(resolvePluginCover("core.harness")?.captionZh).toBe("星象浑仪 · 铜枢机巧");
+    expect(resolvePluginCover("core.agent.harness")).toBeNull();
+    expect(resolvePluginCover("core.harness")).toBeNull();
 
-    // 3 official theme packs with distinct tones
-    expect(resolvePluginCover("fdbase.theme.tone-paper-light")?.tone).toBe("warm");
-    expect(resolvePluginCover("tone-obsidian-dark")?.tone).toBe("dark");
-    expect(resolvePluginCover("tone-slate-pro")?.tone).toBe("cool");
+    // Official theme packs return null for photo covers and resolve theme-faithful matte bands
+    expect(resolvePluginCover("fdbase.theme.tone-paper-light")).toBeNull();
+    expect(resolvePluginCover("tone-obsidian-dark")).toBeNull();
+    expect(resolvePluginCover("tone-slate-pro")).toBeNull();
 
-    // Third-party / unknown plugins gracefully return null
+    const paperBand = resolvePluginHeaderBand("fdbase.theme.tone-paper-light");
+    expect(paperBand.key).toBe("tone-paper-light");
+    expect(paperBand.kind).toBe("theme");
+    expect(paperBand.heightClass).toBe("h-[132px]");
+    expect(paperBand.lightBg).toBe("#F5F4F0");
+    expect(paperBand.darkBg).toBe("#17181D");
+    expect(paperBand.forceDarkControls).toBe(false);
+
+    const obsidianBand = resolvePluginHeaderBand({
+      id: "fdbase.theme.tone-obsidian-dark",
+      slug: "tone-obsidian-dark",
+      kind: "theme",
+    });
+    expect(obsidianBand.key).toBe("tone-obsidian-dark");
+    expect(obsidianBand.heightClass).toBe("h-[132px]");
+    expect(obsidianBand.lightBg).toBe("#16181E");
+    expect(obsidianBand.darkBg).toBe("#16181E");
+    expect(obsidianBand.forceDarkControls).toBe(true);
+
+    const slateBand = resolvePluginHeaderBand("tone-slate-pro");
+    expect(slateBand.key).toBe("tone-slate-pro");
+    expect(slateBand.heightClass).toBe("h-[132px]");
+    expect(slateBand.lightBg).toBe("#E9EEF4");
+    expect(slateBand.darkBg).toBe("#18202B");
+    expect(slateBand.forceDarkControls).toBe(false);
+
+    // Custom theme pack gracefully uses theme height on semantic surface
+    const customThemeBand = resolvePluginHeaderBand({ id: "community.theme.nord", kind: "theme" });
+    expect(customThemeBand.kind).toBe("theme");
+    expect(customThemeBand.heightClass).toBe("h-[132px]");
+    expect(customThemeBand.lightBg).toBeNull();
+
+    // Third-party / unknown plugins return null for covers and use serene surface band
     expect(resolvePluginCover("ext-custom-linter")).toBeNull();
     expect(resolvePluginCover("community.locale.fr")).toBeNull();
+    expect(resolvePluginHeaderBand("ext-custom-linter").kind).toBe("surface");
+
+    // Obsidian Dark matte band keeps top floating controls legible in light ink even in light mode
+    const obsidianPillLightMode = resolveHeaderPillPalette({
+      hasCover: false,
+      useDarkControls: obsidianBand.forceDarkControls,
+      isDarkScheme: false,
+    });
+    expect(obsidianPillLightMode.inkColor).toBe("#F2F2F5");
+    expect(obsidianPillLightMode.iconTintClass).toBe("tint-background");
   });
 
   test("includes only installable plugins (core, sidecar, theme, locale) and strictly excludes templates, harnesses, MCP, and skills", () => {
@@ -609,6 +658,10 @@ describe("Unified VS Code-Style Plugin Marketplace & Recursive Detail Page (head
     await app.press("id:plugins-tab-core");
     await app.press("id:plugin-card-open-core.chat");
     await app.waitFor("id:plugin-detail-view");
+    await app.waitFor("id:plugin-detail-cover");
+    await app.waitFor("id:plugin-detail-icon-stamp");
+    expect(app.shows("id:plugin-detail-cover-caption")).toBe(false);
+    expect(app.shows("id:plugin-detail-locale-landmark")).toBe(false);
     await app.waitFor("id:plugin-detail-children");
     await app.waitFor("id:plugin-detail-config");
     await app.waitFor("id:plugin-card-core.workflows");
@@ -664,8 +717,11 @@ describe("Unified VS Code-Style Plugin Marketplace & Recursive Detail Page (head
     await app.press("id:plugin-install-tone-obsidian-dark");
     await app.waitFor("id:plugin-uninstall-tone-obsidian-dark");
 
-    // Open tone-obsidian-dark detail view -> inspect palette preview & activate inside Config section
+    // Open tone-obsidian-dark detail view -> matte theme header band, stamp icon, palette preview & activate inside Config section
     await app.press("id:plugin-card-open-tone-obsidian-dark");
+    await app.waitFor("id:plugin-detail-cover");
+    await app.waitFor("id:plugin-detail-icon-stamp");
+    expect(app.shows("id:plugin-detail-cover-caption")).toBe(false);
     await app.waitFor("id:plugin-detail-palette");
     await app.waitFor("id:plugin-detail-apply-theme-btn");
     await app.press("id:plugin-detail-apply-theme-btn");

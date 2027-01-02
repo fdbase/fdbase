@@ -1,25 +1,16 @@
 /**
- * pluginCovers — Static asset imports and canonical resolver for all 16 official
- * FDBase Plugin Marketplace editorial covers (East Asian ink-and-wash watercolor on
- * Xuan paper, 1200×675 optimized JPEGs).
+ * pluginCovers — Static asset imports and canonical resolvers for FDBase Plugin
+ * Marketplace detail page headers.
  *
- * Covers are mapped across all 3 official plugin families:
- * - Official Language Packs (5): zh-cn, en, zh-tw, ja, ko
- * - Official Core Plugins (8): chat, workspace, tables, calendar, meetings, workflows, bots, harness
- * - Official Theme Packs (3): tone-paper-light, tone-obsidian-dark, tone-slate-pro
+ * Visual Hierarchy:
+ * - Official Language Packs (5): full-bleed humanistic cultural postcard covers
+ *   (`locale-postcard-*.jpg`, `h-[224px]`) with bilingual colophon captions.
+ * - Official Theme Packs (3): quiet, theme-faithful matte header bands (`h-[132px]`)
+ *   without landscape illustrations (`tone-paper-light`, `tone-obsidian-dark`, `tone-slate-pro`).
+ * - Core Modules, Extensions & Community Language Packs: serene `bg-surface` matte
+ *   header band (`h-[112px]`) bridging cleanly into the Notion-style book page below.
  */
 import type { ImageAsset } from "nsh";
-import coverCoreBots from "../../../assets/illustrations/cover-core-bots.jpg";
-import coverCoreCalendar from "../../../assets/illustrations/cover-core-calendar.jpg";
-import coverCoreChat from "../../../assets/illustrations/cover-core-chat.jpg";
-import coverCoreHarness from "../../../assets/illustrations/cover-core-harness.jpg";
-import coverCoreMeetings from "../../../assets/illustrations/cover-core-meetings.jpg";
-import coverCoreTables from "../../../assets/illustrations/cover-core-tables.jpg";
-import coverCoreWorkflows from "../../../assets/illustrations/cover-core-workflows.jpg";
-import coverCoreWorkspace from "../../../assets/illustrations/cover-core-workspace.jpg";
-import coverThemeObsidianDark from "../../../assets/illustrations/cover-theme-obsidian-dark.jpg";
-import coverThemePaperLight from "../../../assets/illustrations/cover-theme-paper-light.jpg";
-import coverThemeSlatePro from "../../../assets/illustrations/cover-theme-slate-pro.jpg";
 import localePostcardEn from "../../../assets/illustrations/locale-postcard-en.jpg";
 import localePostcardJa from "../../../assets/illustrations/locale-postcard-ja.jpg";
 import localePostcardKo from "../../../assets/illustrations/locale-postcard-ko.jpg";
@@ -28,33 +19,18 @@ import localePostcardZhTw from "../../../assets/illustrations/locale-postcard-zh
 
 export type PluginCoverTone = "warm" | "dark" | "cool";
 
-export type OfficialPluginCoverKey =
-  | "zh-cn"
-  | "en"
-  | "zh-tw"
-  | "ja"
-  | "ko"
-  | "core.chat"
-  | "core.workspace"
-  | "core.tables"
-  | "core.calendar"
-  | "core.meetings"
-  | "core.workflows"
-  | "core.bots"
-  | "core.harness"
-  | "tone-paper-light"
-  | "tone-obsidian-dark"
-  | "tone-slate-pro";
+export type OfficialLocaleCoverKey = "zh-cn" | "en" | "zh-tw" | "ja" | "ko";
+export type OfficialPluginCoverKey = OfficialLocaleCoverKey;
 
 export interface PluginCoverMeta {
-  readonly key: OfficialPluginCoverKey;
+  readonly key: OfficialLocaleCoverKey;
   readonly image: ImageAsset;
   readonly captionZh: string;
   readonly captionEn: string;
   readonly tone: PluginCoverTone;
 }
 
-export const OFFICIAL_PLUGIN_COVERS: Readonly<Record<OfficialPluginCoverKey, PluginCoverMeta>> = {
+export const OFFICIAL_PLUGIN_COVERS: Readonly<Record<OfficialLocaleCoverKey, PluginCoverMeta>> = {
   "zh-cn": {
     key: "zh-cn",
     image: localePostcardZhCn,
@@ -90,101 +66,9 @@ export const OFFICIAL_PLUGIN_COVERS: Readonly<Record<OfficialPluginCoverKey, Plu
     captionEn: "Celadon Vase · Pine & Moon",
     tone: "warm",
   },
-  "core.chat": {
-    key: "core.chat",
-    image: coverCoreChat,
-    captionZh: "竹窗夜话 · 清茶素笺",
-    captionEn: "Bamboo Window · Evening Tea",
-    tone: "warm",
-  },
-  "core.workspace": {
-    key: "core.workspace",
-    image: coverCoreWorkspace,
-    captionZh: "藏书画卷 · 案头书阁",
-    captionEn: "Scholar's Archive · Morning Light",
-    tone: "warm",
-  },
-  "core.tables": {
-    key: "core.tables",
-    image: coverCoreTables,
-    captionZh: "算筹格律 · 墨尺规矩",
-    captionEn: "Bamboo Slips · Cabinet of Order",
-    tone: "warm",
-  },
-  "core.calendar": {
-    key: "core.calendar",
-    image: coverCoreCalendar,
-    captionZh: "日晷节气 · 四时流转",
-    captionEn: "Garden Sundial · Passing Seasons",
-    tone: "warm",
-  },
-  "core.meetings": {
-    key: "core.meetings",
-    image: coverCoreMeetings,
-    captionZh: "圆亭雅集 · 屏风清议",
-    captionEn: "Lakeside Pavilion · Quiet Council",
-    tone: "warm",
-  },
-  "core.workflows": {
-    key: "core.workflows",
-    image: coverCoreWorkflows,
-    captionZh: "曲水流觞 · 叠石引泉",
-    captionEn: "Winding Stream · Garden Flow",
-    tone: "warm",
-  },
-  "core.bots": {
-    key: "core.bots",
-    image: coverCoreBots,
-    captionZh: "匠人雅室 · 印章文房",
-    captionEn: "Artisan's Studio · Carved Seals",
-    tone: "warm",
-  },
-  "core.harness": {
-    key: "core.harness",
-    image: coverCoreHarness,
-    captionZh: "星象浑仪 · 铜枢机巧",
-    captionEn: "Armillary Sphere · Local Compute",
-    tone: "warm",
-  },
-  "tone-paper-light": {
-    key: "tone-paper-light",
-    image: coverThemePaperLight,
-    captionZh: "宣纸晨光 · 素雪微尘",
-    captionEn: "Handmade Paper · Morning Light",
-    tone: "warm",
-  },
-  "tone-obsidian-dark": {
-    key: "tone-obsidian-dark",
-    image: coverThemeObsidianDark,
-    captionZh: "徽墨夜色 · 静水星灯",
-    captionEn: "Huizhou Ink Night · Warm Lantern",
-    tone: "dark",
-  },
-  "tone-slate-pro": {
-    key: "tone-slate-pro",
-    image: coverThemeSlatePro,
-    captionZh: "青石松岚 · 远岫烟青",
-    captionEn: "Blue-Slate Pavilion · Mountain Mist",
-    tone: "cool",
-  },
 };
 
-const CORE_MODULE_COVER_MAP: Readonly<Record<string, OfficialPluginCoverKey>> = {
-  chat: "core.chat",
-  agent: "core.chat",
-  workspace: "core.workspace",
-  tables: "core.tables",
-  calendar: "core.calendar",
-  meetings: "core.meetings",
-  workflows: "core.workflows",
-  "agent.workflows": "core.workflows",
-  bots: "core.bots",
-  "agent.bots": "core.bots",
-  harness: "core.harness",
-  "agent.harness": "core.harness",
-};
-
-const LOCALE_COVER_KEYS: Readonly<Record<string, OfficialPluginCoverKey>> = {
+const LOCALE_COVER_KEYS: Readonly<Record<string, OfficialLocaleCoverKey>> = {
   "zh-cn": "zh-cn",
   en: "en",
   "zh-tw": "zh-tw",
@@ -192,13 +76,13 @@ const LOCALE_COVER_KEYS: Readonly<Record<string, OfficialPluginCoverKey>> = {
   ko: "ko",
 };
 
-function normalizeCoverKey(raw: string | null | undefined): OfficialPluginCoverKey | null {
+function normalizeCoverKey(raw: string | null | undefined): OfficialLocaleCoverKey | null {
   if (!raw) return null;
   let norm = raw.trim().toLowerCase();
   if (!norm) return null;
 
   if (Object.prototype.hasOwnProperty.call(OFFICIAL_PLUGIN_COVERS, norm)) {
-    return norm as OfficialPluginCoverKey;
+    return norm as OfficialLocaleCoverKey;
   }
 
   if (norm.startsWith("fdbase.locale.")) {
@@ -207,20 +91,6 @@ function normalizeCoverKey(raw: string | null | undefined): OfficialPluginCoverK
   } else if (norm.startsWith("locale-")) {
     norm = norm.slice("locale-".length);
     if (LOCALE_COVER_KEYS[norm]) return LOCALE_COVER_KEYS[norm];
-  } else if (norm.startsWith("fdbase.theme.")) {
-    norm = norm.slice("fdbase.theme.".length);
-    if (Object.prototype.hasOwnProperty.call(OFFICIAL_PLUGIN_COVERS, norm)) {
-      return norm as OfficialPluginCoverKey;
-    }
-  }
-
-  if (norm.startsWith("core.") || norm.startsWith("core-") || norm.startsWith("core_")) {
-    const mod = norm.slice(5);
-    if (CORE_MODULE_COVER_MAP[mod]) return CORE_MODULE_COVER_MAP[mod];
-  }
-
-  if (CORE_MODULE_COVER_MAP[norm]) {
-    return CORE_MODULE_COVER_MAP[norm];
   }
 
   return null;
@@ -232,9 +102,14 @@ export interface PluginCoverLookup {
   moduleId?: string | null;
   localeId?: string | null;
   localePack?: { locale?: string | null } | null;
+  kind?: string | null;
 }
 
-/** Resolves any official plugin identifier to its editorial watercolor cover metadata, or null for third-party plugins. */
+/**
+ * Resolves the 5 official Language Packs to their humanistic cultural postcard covers.
+ * Core modules, Theme packs, third-party extensions, and community locales return `null`
+ * and render with `resolvePluginHeaderBand()` instead.
+ */
 export function resolvePluginCover(
   input: string | PluginCoverLookup | null | undefined,
 ): PluginCoverMeta | null {
@@ -248,8 +123,7 @@ export function resolvePluginCover(
     normalizeCoverKey(input.localeId) ??
     normalizeCoverKey(input.localePack?.locale) ??
     normalizeCoverKey(input.id) ??
-    normalizeCoverKey(input.slug) ??
-    normalizeCoverKey(input.moduleId);
+    normalizeCoverKey(input.slug);
 
   return key ? OFFICIAL_PLUGIN_COVERS[key] : null;
 }
@@ -257,4 +131,149 @@ export function resolvePluginCover(
 export function pickPluginCoverCaption(cover: PluginCoverMeta, locale: string): string {
   const norm = locale.trim().toLowerCase();
   return norm.startsWith("zh") ? cover.captionZh : cover.captionEn;
+}
+
+export type OfficialThemeBandKey =
+  | "tone-paper-light"
+  | "tone-obsidian-dark"
+  | "tone-slate-pro";
+
+export type PluginHeaderBandKind = "theme" | "surface";
+
+export interface PluginHeaderBand {
+  readonly key: OfficialThemeBandKey | "theme-default" | "surface";
+  readonly kind: PluginHeaderBandKind;
+  readonly heightClass: "h-[132px]" | "h-[112px]";
+  /** Static matte background in light mode, or `null` to use semantic `bg-surface`. */
+  readonly lightBg: string | null;
+  /** Static matte background in dark mode, or `null` to use semantic `bg-surface`. */
+  readonly darkBg: string | null;
+  /** True when the matte band remains dark across modes and requires light floating controls. */
+  readonly forceDarkControls: boolean;
+}
+
+export const OFFICIAL_THEME_HEADER_BANDS: Readonly<
+  Record<OfficialThemeBandKey, PluginHeaderBand>
+> = {
+  "tone-paper-light": {
+    key: "tone-paper-light",
+    kind: "theme",
+    heightClass: "h-[132px]",
+    lightBg: "#F5F4F0",
+    darkBg: "#17181D",
+    forceDarkControls: false,
+  },
+  "tone-obsidian-dark": {
+    key: "tone-obsidian-dark",
+    kind: "theme",
+    heightClass: "h-[132px]",
+    lightBg: "#16181E",
+    darkBg: "#16181E",
+    forceDarkControls: true,
+  },
+  "tone-slate-pro": {
+    key: "tone-slate-pro",
+    kind: "theme",
+    heightClass: "h-[132px]",
+    lightBg: "#E9EEF4",
+    darkBg: "#18202B",
+    forceDarkControls: false,
+  },
+};
+
+const DEFAULT_THEME_HEADER_BAND: PluginHeaderBand = {
+  key: "theme-default",
+  kind: "theme",
+  heightClass: "h-[132px]",
+  lightBg: null,
+  darkBg: null,
+  forceDarkControls: false,
+};
+
+const DEFAULT_SURFACE_HEADER_BAND: PluginHeaderBand = {
+  key: "surface",
+  kind: "surface",
+  heightClass: "h-[112px]",
+  lightBg: null,
+  darkBg: null,
+  forceDarkControls: false,
+};
+
+function normalizeThemeBandKey(raw: string | null | undefined): OfficialThemeBandKey | null {
+  if (!raw) return null;
+  let norm = raw.trim().toLowerCase();
+  if (!norm) return null;
+  if (norm.startsWith("fdbase.theme.")) {
+    norm = norm.slice("fdbase.theme.".length);
+  }
+  if (Object.prototype.hasOwnProperty.call(OFFICIAL_THEME_HEADER_BANDS, norm)) {
+    return norm as OfficialThemeBandKey;
+  }
+  return null;
+}
+
+/**
+ * Resolves the quiet matte header band for non-photo plugins:
+ * - Official Theme packs receive theme-faithful matte surfaces (`h-[132px]`).
+ * - Core modules, extensions, and community locales receive serene `bg-surface` (`h-[112px]`).
+ */
+export function resolvePluginHeaderBand(
+  input: string | PluginCoverLookup | null | undefined,
+): PluginHeaderBand {
+  if (!input) return DEFAULT_SURFACE_HEADER_BAND;
+  if (typeof input === "string") {
+    const themeKey = normalizeThemeBandKey(input);
+    return themeKey ? OFFICIAL_THEME_HEADER_BANDS[themeKey] : DEFAULT_SURFACE_HEADER_BAND;
+  }
+
+  const themeKey = normalizeThemeBandKey(input.slug) ?? normalizeThemeBandKey(input.id);
+  if (themeKey) return OFFICIAL_THEME_HEADER_BANDS[themeKey];
+
+  if (input.kind === "theme") {
+    return DEFAULT_THEME_HEADER_BAND;
+  }
+  return DEFAULT_SURFACE_HEADER_BAND;
+}
+
+export interface HeaderPillPalette {
+  readonly surfaceStyle: { readonly backgroundColor: string; readonly borderColor: string };
+  readonly inkColor: string;
+  readonly mutedInkColor: string;
+  readonly dividerColor: string;
+  readonly iconTintClass: string;
+  readonly btnHoverClass: string;
+}
+
+/**
+ * Resolves legible translucent glass pill tokens for top Back/Breadcrumb & Hot Reload
+ * controls across postcard covers, light matte bands, and dark matte bands (e.g. Obsidian Dark).
+ */
+export function resolveHeaderPillPalette(opts: {
+  hasCover: boolean;
+  useDarkControls: boolean;
+  isDarkScheme: boolean;
+}): HeaderPillPalette {
+  const { hasCover, useDarkControls, isDarkScheme } = opts;
+  return {
+    surfaceStyle: useDarkControls
+      ? {
+          backgroundColor: hasCover ? "rgba(18, 20, 26, 0.68)" : "rgba(255, 255, 255, 0.08)",
+          borderColor: "rgba(255, 255, 255, 0.14)",
+        }
+      : {
+          backgroundColor: "rgba(255, 253, 249, 0.78)",
+          borderColor: "rgba(30, 34, 43, 0.10)",
+        },
+    inkColor: useDarkControls ? "#F2F2F5" : "#1E222B",
+    mutedInkColor: useDarkControls ? "rgba(242, 242, 245, 0.72)" : "rgba(30, 34, 43, 0.64)",
+    dividerColor: useDarkControls ? "rgba(242, 242, 245, 0.36)" : "rgba(30, 34, 43, 0.32)",
+    iconTintClass: useDarkControls
+      ? isDarkScheme
+        ? "tint-foreground"
+        : "tint-background"
+      : isDarkScheme
+        ? "tint-background"
+        : "tint-foreground",
+    btnHoverClass: useDarkControls ? "hover:bg-white/15" : "hover:bg-black/5",
+  };
 }

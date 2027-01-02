@@ -1,29 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
   <defs>
-    <linearGradient id="bg" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFDF9"/>
-      <stop offset="100%" stop-color="#EFECE4"/>
+    <linearGradient id="bg-tone-paper-light" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FAF9F6"/>
+      <stop offset="100%" stop-color="#F1EFEA"/>
     </linearGradient>
   </defs>
-  <rect width="48" height="48" rx="11" fill="url(#bg)"/>
-  <rect x="0.75" y="0.75" width="46.5" height="46.5" rx="10.25" stroke="#D8D3C8" stroke-width="1.2"/>
-  <!-- Warm Sunlit Xuan Paper Sheets with Deckle Edges & Plum Blossom Sprig -->
-  <!-- Back Layered Deckle-Edge Sheet -->
-  <path d="M16.8 15.8H35.2V35.6C32.4 36.3 29.2 35.3 26 36C22.8 36.6 19.6 35.5 16.8 36.1V15.8Z" fill="#EAE4D8" stroke="#9C9486" stroke-width="1.35" stroke-linejoin="round"/>
-  <!-- Front Sunlit Xuan Paper Card -->
-  <path d="M12.2 12H30.6V32.4C27.6 33.1 24.4 32.1 21.4 32.7C18.2 33.3 15.2 32.3 12.2 32.8V12Z" fill="#FFFDF9" stroke="#242934" stroke-width="1.6" stroke-linejoin="round"/>
-  <!-- Warm Morning Sun Disc -->
-  <circle cx="17.8" cy="17.2" r="4.1" fill="#EBDAC0" fill-opacity="0.62"/>
-  <circle cx="17.8" cy="17.2" r="2.1" fill="#C98F32"/>
-  <!-- Subtle Laid Paper Fiber Lines -->
-  <path d="M15.6 26.2H24.2M15.6 29.2H21.4" stroke="#C8C0B2" stroke-width="1.15" stroke-linecap="round"/>
-  <!-- Delicate Ink Plum Blossom Sprig -->
-  <path d="M36.5 28.4C32.2 25.8 27.6 23.6 21.2 21.4" stroke="#242934" stroke-width="1.5" stroke-linecap="round"/>
-  <path d="M29.8 24.6C30.8 22.6 32.2 21 33.8 19.8" stroke="#242934" stroke-width="1.3" stroke-linecap="round"/>
-  <!-- Pale Plum Blossoms -->
-  <circle cx="26.2" cy="22.8" r="2.3" fill="#C97A8A"/>
-  <circle cx="26.2" cy="22.8" r="0.75" fill="#FFFDF9"/>
-  <circle cx="32.4" cy="20.4" r="1.85" fill="#C97A8A" fill-opacity="0.88"/>
-  <circle cx="32.4" cy="20.4" r="0.6" fill="#FFFDF9"/>
-  <circle cx="21.4" cy="21.2" r="1.35" fill="#C97A8A" fill-opacity="0.68"/>
+  <rect width="48" height="48" rx="11" fill="url(#bg-tone-paper-light)"/>
+  <rect x="0.5" y="0.5" width="47" height="47" rx="10.5" stroke="#E2DFD7" stroke-width="1"/>
+  <circle cx="24" cy="24" r="4.4" fill="#181A20" fill-opacity="0.06" stroke="#181A20" stroke-width="1.85"/>
+  <path d="M24 13.8V16.2M24 31.8V34.2M13.8 24H16.2M31.8 24H34.2M16.79 16.79L18.48 18.48M29.52 29.52L31.21 31.21M31.21 16.79L29.52 18.48M18.48 29.52L16.79 31.21" stroke="#181A20" stroke-width="1.85" stroke-linecap="round"/>
 </svg>
