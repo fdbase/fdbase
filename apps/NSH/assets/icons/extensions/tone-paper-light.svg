@@ -1,13 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
   <defs>
     <linearGradient id="bg" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="100%" stop-color="#ECEEF2"/>
+      <stop offset="0%" stop-color="#FFFDF8"/>
+      <stop offset="100%" stop-color="#ECE7DC"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="24" y1="16" x2="24" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#C2640A"/>
     </linearGradient>
   </defs>
   <rect width="48" height="48" rx="11" fill="url(#bg)"/>
-  <rect x="0.75" y="0.75" width="46.5" height="46.5" rx="10.25" stroke="#D4D7DF" stroke-width="1.2"/>
-  <rect x="11" y="12" width="9" height="24" rx="2.5" fill="#18181B"/>
-  <rect x="23" y="12" width="14" height="10.5" rx="2.5" fill="#D4D7DF"/>
-  <rect x="23" y="25.5" width="14" height="10.5" rx="2.5" fill="#E4E6EC"/>
+  <rect x="0.75" y="0.75" width="46.5" height="46.5" rx="10.25" stroke="#D7D0C1" stroke-width="1.2"/>
+  <circle cx="24" cy="24" r="10.5" fill="#F59E0B" fill-opacity="0.16"/>
+  <circle cx="24" cy="24" r="6.5" fill="url(#sun)"/>
+  <path d="M24 11V14M24 34V37M11 24H14M34 24H37M14.8 14.8L16.9 16.9M31.1 31.1L33.2 33.2M33.2 14.8L31.1 16.9M16.9 31.1L14.8 33.2" stroke="#D97706" stroke-width="2.3" stroke-linecap="round"/>
 </svg>

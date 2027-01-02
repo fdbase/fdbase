@@ -1,11 +1,13 @@
 /**
- * PluginIcon — Unified App Store icon renderer for FDBase plugins, templates, themes,
- * built-in core modules, and local CLI Agent Harnesses.
+ * PluginIcon — Unified App Store icon renderer for all FDBase plugins (Core modules,
+ * Extensions, Theme packs, Language packs, and Engine adapters).
  *
- * Resolution order:
- * 1. Exact 48×48 SVG asset for all 7 built-in Core modules & 7 official Registry entries.
- * 2. Official brand mark via `<EngineIcon />` inside a matching G² App icon container for CLI Harnesses.
- * 3. Category-aware `<ToneIcon />` fallback inside a rounded App icon container (never bare text).
+ * Every plugin shares the exact same 48×48 Apple double-layer glass-gradient App icon
+ * visual language (`rx=11`, top-to-bottom luxury gradient, 1.2px specular glass rim):
+ * 1. Exact 48×48 vector SVG asset for Core modules & Theme packs.
+ * 2. Matching 48×48 glass-gradient locale SVG base + crisp native white script glyph
+ *    for all official & third-party Language packs (zero flat gray boxes).
+ * 3. Category-aware `<ToneIcon />` fallback inside a matching rounded App icon container.
  */
 import { Image, type ImageAsset, type JSX, Text, View, type ViewStyle } from "nsh";
 import coreBotsSvg from "../../assets/icons/extensions/core-bots.svg";
@@ -19,6 +21,12 @@ import coreWorkspaceSvg from "../../assets/icons/extensions/core-workspace.svg";
 import crmPipelineSvg from "../../assets/icons/extensions/crm-pipeline.svg";
 import financeApprovalSvg from "../../assets/icons/extensions/finance-approval.svg";
 import kbWikiOpsSvg from "../../assets/icons/extensions/kb-wiki-ops.svg";
+import localeCommunitySvg from "../../assets/icons/extensions/locale-community.svg";
+import localeEnSvg from "../../assets/icons/extensions/locale-en.svg";
+import localeJaSvg from "../../assets/icons/extensions/locale-ja.svg";
+import localeKoSvg from "../../assets/icons/extensions/locale-ko.svg";
+import localeZhCnSvg from "../../assets/icons/extensions/locale-zh-cn.svg";
+import localeZhTwSvg from "../../assets/icons/extensions/locale-zh-tw.svg";
 import projectSprintSvg from "../../assets/icons/extensions/project-sprint.svg";
 import toneObsidianDarkSvg from "../../assets/icons/extensions/tone-obsidian-dark.svg";
 import tonePaperLightSvg from "../../assets/icons/extensions/tone-paper-light.svg";
@@ -62,6 +70,14 @@ export const PLUGIN_ICON_ASSETS: Record<PluginIconKey, ImageAsset> = {
   "core-workflows": coreWorkflowsSvg,
   "core-bots": coreBotsSvg,
   "core-harness": coreHarnessSvg,
+};
+
+const LOCALE_BADGE_ASSETS: Record<string, ImageAsset> = {
+  "zh-cn": localeZhCnSvg,
+  en: localeEnSvg,
+  "zh-tw": localeZhTwSvg,
+  ja: localeJaSvg,
+  ko: localeKoSvg,
 };
 
 const CORE_MODULE_ICON_MAP: Record<string, PluginIconKey> = {
@@ -119,6 +135,22 @@ function normalizeCandidate(raw: string | null | undefined): PluginIconKey | nul
   }
 
   return null;
+}
+
+function resolveLocaleBadgeAsset(
+  id?: string | null,
+  slug?: string | null,
+): ImageAsset {
+  const candidates = [slug, id]
+    .filter((v): v is string => Boolean(v))
+    .map((v) => v.trim().toLowerCase());
+  for (const raw of candidates) {
+    let key = raw;
+    if (key.startsWith("fdbase.locale.")) key = key.slice("fdbase.locale.".length);
+    else if (key.startsWith("locale-")) key = key.slice("locale-".length);
+    if (LOCALE_BADGE_ASSETS[key]) return LOCALE_BADGE_ASSETS[key];
+  }
+  return localeCommunitySvg;
 }
 
 /** Resolves any plugin `id`, `slug`, `moduleId`, or `iconKey` to a dedicated 48×48 SVG asset key. */
@@ -194,6 +226,7 @@ export function PluginIcon(props: PluginIconProps): JSX.Element {
     const candidate = props.id ?? props.slug ?? props.moduleId ?? "";
     return resolveEngineIconKey(candidate);
   };
+  const localeAsset = () => resolveLocaleBadgeAsset(props.id, props.slug);
 
   return (
     <If
@@ -217,18 +250,25 @@ export function PluginIcon(props: PluginIconProps): JSX.Element {
                 </View>
               }
             >
+              {/* Unified 48×48 glass-gradient locale App icon base + crisp centered white glyph */}
               <View
                 style={{ ...G2, ...(props.style ?? {}), width: spec().box, height: spec().box }}
-                class={`${spec().radiusClass} border items-center justify-center shrink-0 ${
-                  props.active
-                    ? "bg-foreground border-foreground"
-                    : "bg-tint-field border-border"
-                } ${props.class ?? ""}`}
+                class={`${spec().radiusClass} overflow-hidden relative items-center justify-center shrink-0 ${props.class ?? ""}`}
               >
+                <Image
+                  src={localeAsset()}
+                  style={{
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    width: spec().box,
+                    height: spec().box,
+                  }}
+                  class="object-contain"
+                />
                 <Text
-                  class={`${spec().glyphClass} font-medium ${
-                    props.active ? "text-background" : "text-foreground"
-                  }`}
+                  style={{ color: "#FFFFFF" }}
+                  class={`${spec().glyphClass} font-semibold relative z-10`}
                 >
                   {props.glyph}
                 </Text>
