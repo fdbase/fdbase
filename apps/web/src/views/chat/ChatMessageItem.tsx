@@ -1,5 +1,5 @@
 import { memo, useCallback, useRef, useState, type KeyboardEvent } from 'react';
-import { Check, CornerUpLeft, FileText, MessageSquareQuote, Pencil, RotateCcw, Undo2, X } from 'lucide-react';
+import { Check, CornerUpLeft, FileText, MessageSquareQuote, MessagesSquare, Pencil, RotateCcw, Undo2, X } from 'lucide-react';
 import { createImeCompositionGuard } from '../../lib/ime';
 import type {
   ApprovalId, ApprovalSummary, ConversationSummary, DocumentCitation, DocumentId, MessageId, MessageView,
@@ -10,7 +10,7 @@ import {
   MemoryMessageSaveSlot,
 } from '../../components/chat/MemoryChatSlotBridge';
 import { partitionToolSteps } from '../../components/chat/memoryInlineHelpers';
-import { CodyncAvatar } from '../../components/codync-avatar';
+import { CommAvatar, CommChannelGlyph } from '../../shell/CommAvatar';
 import {
   extractCitations,
   extractPersistedThinking,
@@ -47,6 +47,7 @@ export interface ChatMessageItemProps {
   readonly isAnyStreaming: boolean;
   readonly canRegenerate: boolean;
   readonly onQuote: (target: QuoteTarget) => void;
+  readonly onOpenThread?: (message: MessageView) => void;
   readonly onEditAndResend: (messageId: MessageId, nextContent: string) => void;
   readonly onRewind?: (messageId: MessageId) => void;
   readonly onRegenerate: (assistantMessageId: MessageId) => void;
@@ -64,7 +65,7 @@ export interface ChatMessageItemProps {
 export const ChatMessageItem = memo(function ChatMessageItem({
   message: msg, conversation, showTimeDivider, quotedMsg, linkedApproval,
   liveToolSteps, liveThinking, decidingId, decideError, isAnyStreaming,
-  canRegenerate, onQuote, onEditAndResend, onRewind, onRegenerate, onDecideApproval,
+  canRegenerate, onQuote, onOpenThread, onEditAndResend, onRewind, onRegenerate, onDecideApproval,
   onJumpToApprovals, onArtifactAction, onOpenFdbUri, onOpenCitation, onOpenSplitPane,
   onNavigateFdbUri, onOpenDocument, onNavigateSection,
 }: ChatMessageItemProps) {
@@ -72,6 +73,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
   const editImeGuardRef = useRef(createImeCompositionGuard());
 
   const isUser = msg.role === 'user';
+  const isInternalOnly = msg.visibility === 'internal_only';
   const msgCitations = extractCitations(msg.metadata_json);
   const persistedSteps = extractPersistedToolSteps(msg.metadata_json);
   const persistedThinking = extractPersistedThinking(msg.metadata_json);
@@ -133,6 +135,14 @@ export const ChatMessageItem = memo(function ChatMessageItem({
     }
   };
 
+  const handleQuoteSelf = () =>
+    onQuote({ messageId: msg.id, author: senderName, excerpt: msg.content.replace(/\s+/g, ' ').slice(0, 90) });
+  const threadBtn = onOpenThread ? (
+    <button type="button" className="chat-quote-btn" data-open-thread-btn={msg.id} aria-label="展开子话题讨论" onClick={() => onOpenThread(msg)}>
+      <MessagesSquare size={12} strokeWidth={1.75} /><span>讨论</span>
+    </button>
+  ) : null;
+
   return (
     <div className="chat-turn-group" data-history-row="">
       {showTimeDivider ? (
@@ -167,64 +177,31 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                     <span>回滚到此</span>
                   </button>
                 ) : null}
-                <button
-                  type="button"
-                  className="chat-quote-btn"
-                  onClick={() =>
-                    onQuote({
-                      messageId: msg.id,
-                      author: senderName,
-                      excerpt: msg.content.replace(/\s+/g, ' ').slice(0, 90),
-                    })
-                  }
-                >
-                  <CornerUpLeft size={12} strokeWidth={1.75} />
-                  <span>引用</span>
+                <button type="button" className="chat-quote-btn" onClick={handleQuoteSelf}>
+                  <CornerUpLeft size={12} strokeWidth={1.75} /><span>引用</span>
                 </button>
+                {threadBtn}
               </>
             ) : null}
-            <MemoryMessageSaveSlot
-              spaceId={conversation.space_id}
-              conversationId={conversation.id}
-              messageId={msg.id}
-              content={msg.content}
-            />
-            <span className="chat-meta-time tabular-nums">
-              {formatMessageTime(msg.created_at)}
-            </span>
+            <MemoryMessageSaveSlot spaceId={conversation.space_id} conversationId={conversation.id} messageId={msg.id} content={msg.content} />
+            <span className="chat-meta-time tabular-nums">{formatMessageTime(msg.created_at)}</span>
+            <CommChannelGlyph protocol={msg.protocol} adapterId={msg.adapter_id} />
           </div>
         ) : (
           <div className="chat-meta is-agent-meta">
-            <CodyncAvatar
-              seed={senderName || conversation.id}
-              size="sm"
-              variant="bot"
-            />
+            <CommAvatar kind="agent" seed={senderName || conversation.id} label={senderName} size="sm" thinking={msg.status === 'streaming'} />
             <span className="chat-meta-author">{senderName}</span>
-            <span className="chat-meta-time tabular-nums">
-              {formatMessageTime(msg.created_at)}
-            </span>
-            {msg.status === 'cancelled' ? (
-              <span className="chat-meta-tag">已停止</span>
-            ) : null}
-            {msg.status === 'failed' ? (
-              <span className="chat-meta-tag is-failed">失败</span>
-            ) : null}
+            <span className="chat-meta-time tabular-nums">{formatMessageTime(msg.created_at)}</span>
+            <CommChannelGlyph protocol={msg.protocol} adapterId={msg.adapter_id} />
+            {msg.status === 'cancelled' ? <span className="chat-meta-tag">已停止</span> : null}
+            {msg.status === 'failed' ? <span className="chat-meta-tag is-failed">失败</span> : null}
             {msg.content.trim().length > 0 ? (
-              <button
-                type="button"
-                className="chat-quote-btn"
-                onClick={() =>
-                  onQuote({
-                    messageId: msg.id,
-                    author: senderName,
-                    excerpt: msg.content.replace(/\s+/g, ' ').slice(0, 90),
-                  })
-                }
-              >
-                <CornerUpLeft size={12} strokeWidth={1.75} />
-                <span>引用</span>
-              </button>
+              <>
+                <button type="button" className="chat-quote-btn" onClick={handleQuoteSelf}>
+                  <CornerUpLeft size={12} strokeWidth={1.75} /><span>引用</span>
+                </button>
+                {threadBtn}
+              </>
             ) : null}
             {canRegenerate && msg.status !== 'streaming' ? (
               <button
@@ -252,7 +229,10 @@ export const ChatMessageItem = memo(function ChatMessageItem({
           </div>
         )}
 
-        <div className={`chat-bubble ${isUser ? 'is-user' : 'is-agent'}`}>
+        <div
+          className={`chat-bubble ${isUser ? 'is-user' : 'is-agent'}${isInternalOnly ? ' is-internal-only' : ''}`}
+          data-message-visibility={msg.visibility ?? 'public'}
+        >
           {quotedMsg ? (
             <div className="chat-quote-block">
               <MessageSquareQuote

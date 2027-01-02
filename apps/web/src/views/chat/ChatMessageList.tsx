@@ -65,6 +65,7 @@ export interface ChatMessageListProps {
   readonly onLoadOlderHistory?: () => void;
   readonly onPickStarter: (prompt: string) => void;
   readonly onQuote: (target: QuoteTarget) => void;
+  readonly onOpenThread?: (message: MessageView) => void;
   readonly onQuoteSelection?: (payload: SelectionQuotePayload) => void;
   readonly onEditAndResend: (messageId: MessageId, nextContent: string) => void;
   readonly onRewind?: (messageId: MessageId) => void;
@@ -94,7 +95,7 @@ export function ChatMessageList({
   compactionDividers, localTurns, unattachedApprovals, messageById, approvalById,
   streamedToolTraces, streamedThinking, decidingId, decideErrors, diffDecisions,
   isAnyStreaming, showScrollBottom, onStreamScroll, onScrollToBottom, onRetryLoad,
-  onLoadOlderHistory, onPickStarter, onQuote, onQuoteSelection, onEditAndResend,
+  onLoadOlderHistory, onPickStarter, onQuote, onOpenThread, onQuoteSelection, onEditAndResend,
   onRewind, onRegenerate, onDecideApproval, onRespondLocalPermission, onJumpToApprovals,
   onArtifactAction, onOpenFdbUri, onOpenCitation, onOpenSplitPane, onNavigateFdbUri,
   onOpenDocument, onNavigateSection,
@@ -294,6 +295,7 @@ export function ChatMessageList({
                       isAnyStreaming={isAnyStreaming}
                       canRegenerate={msg.role === 'assistant' && hasPrecedingUser}
                       onQuote={onQuote}
+                      onOpenThread={onOpenThread}
                       onEditAndResend={onEditAndResend}
                       onRewind={onRewind}
                       onRegenerate={onRegenerate}

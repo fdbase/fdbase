@@ -1,79 +1,29 @@
-import { useEffect, useMemo, useRef, type KeyboardEvent, type ReactNode } from 'react';
-import {
-  Check,
-  Folder,
-  Laptop,
-  ListFilter,
-  MessageSquare,
-  MoreHorizontal,
-  Pencil,
-  Plus,
-  Search,
-  Trash2,
-} from 'lucide-react';
-import { normalizeAgentDot } from '../api/agentHub';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Check, ListFilter, MessageSquare, Plus, Search } from 'lucide-react';
+import { updateConversation } from '../api/endpoints';
 import type {
-  AttentionDot,
-  ConversationId,
-  ConversationSummary,
-  SpaceId,
-  SpaceSummary,
-  UpdateCheckResponse,
+  AttentionDot, CommIdentityView, ConversationId, ConversationSummary, SpaceId, SpaceSummary, UpdateCheckResponse,
 } from '../api/types';
 import { SPACE_SWATCH_VARS, useSplitCard } from '../hooks/useSplitCard';
 import { Popover } from '../primitives';
-import { stripMarkdownPreview } from '../views/chat/approvalCopy';
-import { DotMatrixAvatar } from './DotMatrixAvatar';
+import { CommContactCard } from './CommContactCard';
+import { CommContactsSection } from './CommContactsSection';
+import { CommMessagesSection } from './CommMessagesSection';
+import { CommParticipantsDialog } from './CommParticipantsDialog';
+import { CommTopicsSection } from './CommTopicsSection';
 import { SplitCardDialogs } from './SplitCardDialogs';
 import { UpdateNeededCard } from './UpdateNeededCard';
 import './split-card.css';
+import './comm-hub.css';
 
-function isImeComposing(event: KeyboardEvent): boolean {
-  return event.nativeEvent.isComposing || event.keyCode === 229;
-}
+const COMM_SUB_TABS = [
+  { id: 'messages', label: '消息' },
+  { id: 'topics', label: '话题' },
+  { id: 'contacts', label: '联系人' },
+] as const;
+type CommSubTab = (typeof COMM_SUB_TABS)[number]['id'];
 
-function formatRosterTime(iso: string | null | undefined): string {
-  if (!iso) return '';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-  const now = new Date();
-  const sameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
-
-  const hh = String(date.getHours()).padStart(2, '0');
-  const mm = String(date.getMinutes()).padStart(2, '0');
-  if (sameDay) {
-    return `${hh}:${mm}`;
-  }
-  const mo = String(date.getMonth() + 1).padStart(2, '0');
-  const dd = String(date.getDate()).padStart(2, '0');
-  return `${mo}-${dd}`;
-}
-
-type RowDotKind = 'needs-you' | 'failed' | 'unread';
-
-function resolveRowDot(
-  conv: ConversationSummary,
-  attentionDot?: AttentionDot,
-): RowDotKind | null {
-  const serverDot = normalizeAgentDot(conv.attention_dot);
-  if (
-    serverDot === 'needs_you' ||
-    conv.pending_approval_count > 0 ||
-    attentionDot === 'pending_approval'
-  ) {
-    return 'needs-you';
-  }
-  if (serverDot === 'failed' || attentionDot === 'failed') {
-    return 'failed';
-  }
-  if (serverDot === 'unread' || attentionDot === 'unread') {
-    return 'unread';
-  }
-  return null;
-}
+const isImeComposing = (e: KeyboardEvent) => e.nativeEvent.isComposing || e.keyCode === 229;
 
 export interface SplitCardProps {
   showRoster?: boolean;
@@ -135,12 +85,24 @@ export function SplitCard({
   agentHubFooter,
   mainContent,
 }: SplitCardProps) {
+  const [commTab, setCommTab] = useState<CommSubTab>('messages');
+  const [convOverrides, setConvOverrides] = useState<Record<string, Partial<ConversationSummary>>>({});
+  const [participantsTarget, setParticipantsTarget] = useState<ConversationSummary | null>(null);
+  const [selectedIdentity, setSelectedIdentity] = useState<CommIdentityView | null>(null);
+  const [spaceIdentities, setSpaceIdentities] = useState<CommIdentityView[]>([]);
+  const [contactsRefreshSeq, setContactsRefreshSeq] = useState(0);
+
+  const mergedConversations = useMemo(() => {
+    if (Object.keys(convOverrides).length === 0) return conversations;
+    return conversations.map((c) => (convOverrides[c.id] ? { ...c, ...convOverrides[c.id] } : c));
+  }, [convOverrides, conversations]);
+
   const regularConversations = useMemo(
     () =>
       hiddenConversationIds && hiddenConversationIds.size > 0
-        ? conversations.filter((c) => !hiddenConversationIds.has(c.id))
-        : conversations,
-    [conversations, hiddenConversationIds],
+        ? mergedConversations.filter((c) => !hiddenConversationIds.has(c.id))
+        : mergedConversations,
+    [mergedConversations, hiddenConversationIds],
   );
   const {
     rosterWidth,
@@ -196,6 +158,30 @@ export function SplitCard({
       searchInputRef.current?.focus();
     }
   }, [searchFocusTrigger, searchInputRef, searchOpen, toggleSearch]);
+
+  const activeCommSpaceId = useMemo<SpaceId | null>(() => {
+    if (filterSpaceId) return filterSpaceId;
+    const matched = selectedConversationId ? conversations.find((c) => c.id === selectedConversationId) : null;
+    return matched?.space_id ?? spaces.find((s) => s.is_default)?.id ?? spaces[0]?.id ?? null;
+  }, [conversations, filterSpaceId, selectedConversationId, spaces]);
+
+  const patchConvFlag = useCallback(
+    async (conv: ConversationSummary, patch: Partial<ConversationSummary>) => {
+      setConvOverrides((prev) => ({ ...prev, [conv.id]: { ...prev[conv.id], ...patch } }));
+      try {
+        const updated = await updateConversation(conv.id, patch);
+        setConvOverrides((prev) => ({ ...prev, [conv.id]: updated }));
+        onConversationUpdated?.(updated);
+      } catch {
+        setConvOverrides((prev) => {
+          const next = { ...prev };
+          delete next[conv.id];
+          return next;
+        });
+      }
+    },
+    [onConversationUpdated],
+  );
 
   const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (isImeComposing(event)) return;
@@ -345,6 +331,17 @@ export function SplitCard({
               </div>
             </div>
 
+            <div className="comm-subnav" role="tablist" aria-label="沟通二级导航">
+              {COMM_SUB_TABS.map((tab) => (
+                <button
+                  key={tab.id} type="button" role="tab" aria-selected={commTab === tab.id}
+                  className={`comm-subnav-tab${commTab === tab.id ? ' is-active' : ''}`}
+                  data-comm-subtab={tab.id}
+                  onClick={() => { setCommTab(tab.id); if (tab.id !== 'contacts') setSelectedIdentity(null); }}
+                >{tab.label}</button>
+              ))}
+            </div>
+
             {searchOpen ? (
               <div className="roster-search-wrap">
                 <input
@@ -364,171 +361,61 @@ export function SplitCard({
             ) : null}
 
             <div className="roster-scroll">
-              {agentHubTop}
-
-              {updateCheck?.update_available &&
-              !updateDismissed &&
-              onOpenWhatsNew ? (
-                <div className="roster-update-slot">
-                  <UpdateNeededCard
-                    updateCheck={updateCheck}
-                    onOpenWhatsNew={onOpenWhatsNew}
-                    onDismiss={onDismissUpdate}
-                  />
-                </div>
-              ) : null}
-
-              {groupedSpaces.length === 0 ? (
-                <div className="roster-empty">
-                  {regularConversations.length === 0
-                    ? '暂无普通对话，点击右上角 + 新建'
-                    : '没有匹配的对话'}
-                </div>
-              ) : (
-                groupedSpaces.map((group) => (
-                  <section key={group.id} className="roster-group">
-                    <div className="roster-group-header">
-                      <span className="roster-group-label">
-                        {isLocalWorkspace ? (
-                          <Laptop
-                            size={13}
-                            strokeWidth={1.75}
-                            className="roster-group-icon"
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <Folder
-                            size={13}
-                            strokeWidth={1.75}
-                            className="roster-group-icon"
-                            aria-hidden="true"
-                          />
-                        )}
-                        <span className="roster-group-name">{group.name}</span>
-                      </span>
+              {commTab === 'messages' ? (
+                <>
+                  {agentHubTop}
+                  {updateCheck?.update_available && !updateDismissed && onOpenWhatsNew ? (
+                    <div className="roster-update-slot">
+                      <UpdateNeededCard updateCheck={updateCheck} onOpenWhatsNew={onOpenWhatsNew} onDismiss={onDismissUpdate} />
                     </div>
-
-                    {group.items.map((conv) => {
-                      const isSelected = conv.id === selectedConversationId;
-                      const timeLabel = formatRosterTime(
-                        conv.last_message_at ?? conv.updated_at,
-                      );
-                      const rowDot = resolveRowDot(
-                        conv,
-                        attentionDots?.[conv.id],
-                      );
-                      const rowMenuOpen =
-                        popover.kind === 'row_menu' &&
-                        popover.conversationId === conv.id;
-
-                      return (
-                        <div
-                          key={conv.id}
-                          className={`roster-item-wrap${isSelected ? ' is-selected' : ''}`}
-                        >
-                          <button
-                            type="button"
-                            className="roster-item"
-                            onClick={() => onSelectConversation?.(conv.id)}
-                            aria-current={isSelected ? 'true' : undefined}
-                          >
-                            <DotMatrixAvatar
-                              seed={conv.agent_name || conv.title || conv.id}
-                              size="md"
-                            />
-
-                            <span className="roster-item-body">
-                              <span className="roster-item-top">
-                                <span className="roster-item-title">
-                                  {conv.title || '未命名对话'}
-                                </span>
-                                {timeLabel ? (
-                                  <span className="roster-item-time tabular-nums">
-                                    {timeLabel}
-                                  </span>
-                                ) : null}
-                              </span>
-
-                              <span className="roster-item-summary">
-                                {stripMarkdownPreview(
-                                  conv.last_message_preview,
-                                ) || '等待输入消息…'}
-                              </span>
-                            </span>
-
-                            {rowDot ? (
-                              <span
-                                className="roster-item-trail"
-                                aria-hidden="true"
-                              >
-                                <span
-                                  className={`notification-dot ${rowDot}`}
-                                />
-                              </span>
-                            ) : null}
-                          </button>
-
-                          <Popover.Root
-                            open={rowMenuOpen}
-                            onOpenChange={(open) =>
-                              setRowMenuOpen(conv.id, open)
-                            }
-                          >
-                            <Popover.Trigger
-                              className="roster-item-more-btn"
-                              aria-label={`${conv.title || '对话'} 更多操作`}
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <MoreHorizontal size={14} strokeWidth={1.75} />
-                            </Popover.Trigger>
-                            <Popover.Portal>
-                              <Popover.Positioner
-                                side="bottom"
-                                align="end"
-                                sideOffset={4}
-                              >
-                                <Popover.Popup className="roster-row-menu">
-                                  <button
-                                    type="button"
-                                    className="roster-row-menu-item"
-                                    onClick={() => openRenameDialog(conv)}
-                                  >
-                                    <Pencil size={13} strokeWidth={1.75} />
-                                    <span>重命名</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="roster-row-menu-item is-danger"
-                                    onClick={() => openDeleteDialog(conv)}
-                                  >
-                                    <Trash2 size={13} strokeWidth={1.75} />
-                                    <span>删除对话</span>
-                                  </button>
-                                </Popover.Popup>
-                              </Popover.Positioner>
-                            </Popover.Portal>
-                          </Popover.Root>
-                        </div>
-                      );
-                    })}
-                  </section>
-                ))
+                  ) : null}
+                  <CommMessagesSection
+                    groupedSpaces={groupedSpaces} totalRegularCount={regularConversations.length}
+                    isLocalWorkspace={isLocalWorkspace} selectedConversationId={selectedConversationId}
+                    attentionDots={attentionDots} popover={popover} onSetRowMenuOpen={setRowMenuOpen}
+                    onSelectConversation={onSelectConversation}
+                    onTogglePinned={(c) => void patchConvFlag(c, { pinned: !c.pinned })}
+                    onToggleFolded={(c) => void patchConvFlag(c, { muted_folded: !c.muted_folded, ...(!c.muted_folded ? { pinned: false } : {}) })}
+                    onManageParticipants={setParticipantsTarget} onRenameConversation={openRenameDialog} onDeleteConversation={openDeleteDialog}
+                  />
+                </>
+              ) : commTab === 'topics' ? (
+                <CommTopicsSection
+                  spaces={spaces} conversations={mergedConversations} filterSpaceId={filterSpaceId}
+                  searchQuery={searchQuery} selectedConversationId={selectedConversationId}
+                  onSelectConversation={onSelectConversation} onTopicCreated={onConversationCreated} onManageParticipants={setParticipantsTarget}
+                />
+              ) : (
+                <CommContactsSection
+                  spaceId={activeCommSpaceId} searchQuery={searchQuery} selectedIdentityId={selectedIdentity?.id ?? null}
+                  refreshSeq={contactsRefreshSeq} onSelectIdentity={setSelectedIdentity} onIdentitiesLoaded={setSpaceIdentities}
+                />
               )}
             </div>
             {agentHubFooter}
           </aside>
 
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="调整会话列表宽度"
-            className={`roster-resize-handle${isResizing ? ' col-resizing' : ''}`}
-            onPointerDown={handleResizePointerDown}
-          />
+          <div role="separator" aria-orientation="vertical" aria-label="调整会话列表宽度" className={`roster-resize-handle${isResizing ? ' col-resizing' : ''}`} onPointerDown={handleResizePointerDown} />
         </>
       ) : null}
 
       <main className="main-canvas-column">{mainContent}</main>
+
+      {renderRoster && commTab === 'contacts' && selectedIdentity ? (
+        <CommContactCard
+          identity={selectedIdentity} allIdentities={spaceIdentities} onClose={() => setSelectedIdentity(null)}
+          onIdentityUpdated={(u) => { setSelectedIdentity(u); setSpaceIdentities((p) => p.map((i) => (i.id === u.id ? u : i))); }}
+          onIdentityMerged={(m, removedId) => {
+            setSelectedIdentity(m);
+            setSpaceIdentities((p) => p.filter((i) => i.id !== removedId).map((i) => (i.id === m.id ? m : i)));
+            setContactsRefreshSeq((p) => p + 1);
+          }}
+          onStartDirectMessage={(created) => {
+            setSelectedIdentity(null); setCommTab('messages'); onConversationCreated?.(created); onSelectConversation?.(created.id);
+          }}
+        />
+      ) : null}
+      <CommParticipantsDialog conversation={participantsTarget} onClose={() => setParticipantsTarget(null)} />
 
       <SplitCardDialogs
         dialog={dialog}

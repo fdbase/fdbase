@@ -1,0 +1,95 @@
+/* ADR-0012 Unified Communication Hub & Thread Drawer — theme.css tokens only.
+   Zero text tags, zero gradients, zero tinted plates; Fill OR border never both. */
+
+.comm-subnav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-4); padding: 0 var(--space-12) var(--space-8); flex-shrink: 0; }
+.comm-subnav-tab { height: 28px; padding: 0 var(--space-6); border-radius: var(--radius-s); background-color: transparent; color: var(--secondary); font-size: var(--text-callout); display: inline-flex; align-items: center; justify-content: center; transition: background-color var(--hover), color var(--hover); }
+.comm-subnav-tab:hover { background-color: var(--field); color: var(--text); }
+.comm-subnav-tab.is-active { background-color: var(--field-strong); color: var(--text); }
+
+/* Implicit Avatar Shapes: human=rounded-rect, agent=circle+breathe, group=3x3, topic=# on --field */
+.comm-avatar { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; overflow: hidden; user-select: none; color: var(--secondary); background-color: var(--field); }
+.comm-avatar.is-sm { width: 20px; height: 20px; }
+.comm-avatar.is-md { width: 30px; height: 30px; }
+.comm-avatar.is-lg { width: 44px; height: 44px; }
+.comm-avatar.is-human { border-radius: var(--radius-xs); color: var(--text); }
+.comm-avatar.is-human.is-lg { border-radius: var(--radius-s); }
+.comm-avatar.is-agent { border-radius: 50%; background-color: var(--group); }
+.comm-avatar.is-agent.is-thinking { animation: comm-ai-breathe 2s var(--ease) infinite; }
+.comm-avatar.is-group { border-radius: var(--radius-xs); padding: var(--space-4); }
+.comm-avatar.is-topic { border-radius: var(--radius-xs); background-color: var(--field); color: var(--secondary); }
+
+@keyframes comm-ai-breathe {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.62; transform: scale(0.96); }
+}
+
+.comm-avatar-grid { width: 100%; height: 100%; display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); gap: var(--space-2); }
+.comm-avatar-grid-cell { border-radius: 50%; background-color: var(--field-strong); }
+.comm-avatar-grid-cell.is-strong { background-color: var(--secondary); }
+.comm-avatar-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.comm-avatar-initial { font-size: var(--text-caption); font-weight: var(--font-weight-medium); line-height: 1; }
+.comm-avatar.is-lg .comm-avatar-initial { font-size: var(--text-title3); }
+.comm-avatar-agent-dots { width: 100%; height: 100%; padding: var(--space-4); }
+.comm-channel-glyph { display: inline-flex; align-items: center; justify-content: center; color: var(--tertiary); flex-shrink: 0; line-height: 0; }
+
+/* Messages, Topics & Contacts List Chrome */
+.comm-section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-8); padding: var(--space-4) var(--space-8) var(--space-6); font-size: var(--text-caption); color: var(--tertiary); }
+.comm-section-action { height: 24px; padding: 0 var(--space-8); border-radius: var(--radius-pill); background-color: var(--field); color: var(--secondary); font-size: var(--text-caption); display: inline-flex; align-items: center; gap: var(--space-4); transition: background-color var(--hover), color var(--hover); }
+.comm-section-action:hover { background-color: var(--field-strong); color: var(--text); }
+.comm-folded-toggle { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: var(--space-8); padding: var(--space-8); border-radius: var(--radius-m); background-color: transparent; color: var(--secondary); font-size: var(--text-callout); transition: background-color var(--hover), color var(--hover); }
+.comm-folded-toggle:hover { background-color: var(--field); color: var(--text); }
+.comm-folded-toggle-left { display: inline-flex; align-items: center; gap: var(--space-8); min-width: 0; }
+.comm-pin-mark { color: var(--tertiary); flex-shrink: 0; }
+.comm-row-meta-right, .comm-contact-channels { display: inline-flex; align-items: center; gap: var(--space-4); flex-shrink: 0; }
+
+/* Shared Right Drawer Shell (Contact Card & Thread Drawer) */
+.comm-contact-card, .thread-drawer { width: 344px; flex-shrink: 0; height: 100%; background-color: var(--surface); border-left: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+.comm-contact-card-header, .thread-drawer-header { height: var(--roster-header-height); flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: var(--space-8); padding: 0 var(--space-14) 0 var(--space-16); border-bottom: 1px solid var(--border); }
+.comm-contact-card-heading, .thread-drawer-title { margin: 0; font-size: var(--text-body); font-weight: var(--font-weight-medium); color: var(--text); }
+.comm-contact-card-body, .thread-drawer-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-16); display: flex; flex-direction: column; gap: var(--space-14); }
+.comm-contact-hero { display: flex; align-items: center; gap: var(--space-12); }
+.comm-contact-hero-info, .comm-binding-text, .comm-participant-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.comm-contact-hero-name { margin: 0; font-size: var(--text-title3); font-weight: var(--font-weight-medium); color: var(--text); }
+.comm-contact-hero-bio { margin: 0; font-size: var(--text-callout); color: var(--secondary); }
+.comm-contact-section, .comm-inline-form { display: flex; flex-direction: column; gap: var(--space-8); }
+.comm-contact-section-title { margin: 0; font-size: var(--text-caption); color: var(--tertiary); }
+.comm-binding-list, .comm-participant-list { display: flex; flex-direction: column; gap: var(--space-6); }
+.comm-binding-row, .comm-participant-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-8); padding: var(--space-8) var(--space-10); border-radius: var(--radius-s); background-color: var(--group); }
+.comm-binding-main, .comm-participant-main { display: inline-flex; align-items: center; gap: var(--space-8); min-width: 0; flex: 1; }
+.comm-binding-handle, .comm-participant-name { font-size: var(--text-body); color: var(--text); }
+.comm-binding-sub, .comm-participant-role, .thread-drawer-count, .thread-entry-time { font-size: var(--text-caption); color: var(--tertiary); }
+.comm-inline-row { display: flex; align-items: center; gap: var(--space-8); }
+.comm-inline-status { font-size: var(--text-caption); color: var(--secondary); }
+.comm-json-textarea { width: 100%; min-height: 88px; padding: var(--space-8) var(--space-10); border-radius: var(--radius-s); border: 1px solid var(--stroke-strong); background-color: transparent; color: var(--text); font-family: var(--mono); font-size: var(--text-caption); line-height: var(--leading-body); resize: vertical; transition: border-color var(--hover); }
+.comm-json-textarea:focus { border-color: var(--focus); }
+.comm-icon-btn, .thread-drawer-close { width: 26px; height: 26px; border-radius: var(--radius-xs); display: inline-flex; align-items: center; justify-content: center; color: var(--secondary); background-color: transparent; flex-shrink: 0; transition: background-color var(--hover), color var(--hover); }
+.comm-icon-btn:hover:not(:disabled), .thread-drawer-close:hover { background-color: var(--field); color: var(--text); }
+.comm-icon-btn.is-danger:hover:not(:disabled) { background-color: var(--danger-tint); color: var(--danger); }
+
+/* Internal-only dashed boundary & Thread Composer */
+.chat-bubble.is-internal-only, .thread-entry-bubble.is-internal-only { background-color: transparent; border: 1px dashed var(--outline); }
+.thread-drawer-title-row { display: inline-flex; align-items: baseline; gap: var(--space-8); min-width: 0; }
+.thread-drawer-divider { height: 1px; background-color: var(--border); }
+.thread-drawer-hint { font-size: var(--text-callout); color: var(--tertiary); padding: var(--space-6) 0; }
+.thread-reply-list { display: flex; flex-direction: column; gap: var(--space-12); }
+.thread-entry { display: flex; flex-direction: column; gap: var(--space-6); }
+.thread-entry-meta { display: inline-flex; align-items: center; gap: var(--space-6); font-size: var(--text-caption); color: var(--tertiary); }
+.thread-entry-author { color: var(--secondary); }
+.thread-entry-bubble { padding: var(--space-10) var(--space-12); border-radius: var(--radius-m); background-color: var(--group); color: var(--text); }
+.thread-entry-text { margin: 0; font-size: var(--text-body); line-height: var(--leading-body); white-space: pre-wrap; overflow-wrap: break-word; }
+.thread-composer-form { flex-shrink: 0; padding: var(--space-10) var(--space-14) var(--space-14); border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: var(--space-8); }
+.thread-visibility-switch { display: inline-flex; align-items: center; gap: var(--space-4); }
+.thread-vis-btn { height: 26px; padding: 0 var(--space-10); border-radius: var(--radius-pill); background-color: transparent; color: var(--secondary); font-size: var(--text-caption); display: inline-flex; align-items: center; gap: var(--space-4); transition: background-color var(--hover), color var(--hover); }
+.thread-vis-btn:hover { background-color: var(--field); color: var(--text); }
+.thread-vis-btn.is-active { background-color: var(--field-strong); color: var(--text); }
+.thread-composer-box { display: flex; align-items: flex-end; gap: var(--space-8); padding: var(--space-8) var(--space-10); border-radius: var(--radius-l); border: 1px solid var(--outline); background-color: var(--composer-fill); transition: border-color var(--hover); }
+.thread-composer-box.is-internal-only { border-style: dashed; background-color: transparent; }
+.thread-composer-box:focus-within { border-color: var(--focus); }
+.thread-composer-input { flex: 1; min-width: 0; border: 0; outline: 0; background-color: transparent; color: var(--text); font-size: var(--text-body); line-height: var(--leading-body); resize: none; }
+.thread-composer-input::placeholder { color: var(--tertiary); }
+.thread-composer-send { width: 28px; height: 28px; border-radius: var(--radius-pill); background-color: var(--accent-fill); color: var(--on-accent); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; transition: opacity var(--hover), transform var(--press); }
+.thread-composer-send:disabled { opacity: 0.4; }
+
+@media (prefers-reduced-motion: reduce) {
+  .comm-avatar.is-agent.is-thinking { animation: none; }
+}

@@ -17,6 +17,8 @@ export type {
   ExecutorTargetDto, PluginListResponse, PluginSummary,
 } from './adr0008Types';
 
+export type * from './comm';
+
 export type {
   ApiTokenSummary, ApplyUpdateOutcome, ApplyUpdateResponse,
   ApprovalDecision, ApprovalId, ApprovalRiskLevel, ApprovalStatus,

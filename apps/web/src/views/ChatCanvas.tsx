@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import { humanizeApiError } from '../api/client';
 import type {
-  ApprovalId, ConversationId, ConversationSummary, DocumentId, MessageId, TableId,
+  ApprovalId, ConversationId, ConversationSummary, DocumentId, MessageId, MessageView, TableId,
 } from '../api/types';
 import type { QueuedComposerMessage } from '../hooks/streamCoalescer';
 import { useChatCanvas } from '../hooks/useChatCanvas';
@@ -13,6 +13,7 @@ import { ChatComposerPanel } from './chat/ChatComposerPanel';
 import { ChatEmptyState } from './chat/ChatEmptyState';
 import { ChatMessageList } from './chat/ChatMessageList';
 import { ChatSessionSidebar } from './chat/ChatSessionSidebar';
+import { ChatThreadDrawer } from './chat/ChatThreadDrawer';
 import { sharedComposerHistoryStore } from './chat/composerHistoryStore';
 import { ChatDropzoneOverlay } from './chat/SelectionReferenceChip';
 import type { LocalRunPermissionItem } from './chat-local-harness';
@@ -52,6 +53,7 @@ export function LiveChatCanvas({
   const pendingSteerContextRef = useRef('');
   const [submitPhase, setSubmitPhase] = useState<'idle' | 'submitting'>('idle');
   const [stoppedPrompt, setStoppedPrompt] = useState<string | null>(null);
+  const [activeThreadRoot, setActiveThreadRoot] = useState<MessageView | null>(null);
 
   const chat = useChatCanvas(conversation, {
     onLocalSlashCommand: (action) => {
@@ -81,7 +83,7 @@ export function LiveChatCanvas({
     onReasoningEffortChange: chat.setReasoningEffort, onPermissionModeChange: extras.setPermissionMode,
   });
 
-  useEffect(() => { pendingSteerRef.current = false; pendingSteerContextRef.current = ''; setStoppedPrompt(null); }, [conversation?.id]);
+  useEffect(() => { pendingSteerRef.current = false; pendingSteerContextRef.current = ''; setStoppedPrompt(null); setActiveThreadRoot(null); }, [conversation?.id]);
 
   const handleQueueMessage = useCallback(() => {
     const extraBlocks = combineComposerContextBlocks(
@@ -272,6 +274,7 @@ export function LiveChatCanvas({
           onStreamScroll={chat.handleStreamScroll} onScrollToBottom={handleScrollToBottomSmooth}
           onRetryLoad={handleRetryLoad} onLoadOlderHistory={handleLoadOlderHistory}
           onPickStarter={session.fillComposerDraft} onQuote={chat.handleQuoteMessage}
+          onOpenThread={setActiveThreadRoot}
           onQuoteSelection={extras.addSelectionQuote} onEditAndResend={handleEditAndResend}
           onRewind={handleRewindMessage} onRegenerate={handleRegenerate}
           onDecideApproval={handleDecideApproval} onRespondLocalPermission={handleRespondLocalPermission}
@@ -374,6 +377,14 @@ export function LiveChatCanvas({
           onStop={handleStopWithRecall}
         />
       </div>
+
+      {activeThreadRoot ? (
+        <ChatThreadDrawer
+          conversationId={conversation.id}
+          rootMessage={activeThreadRoot}
+          onClose={() => setActiveThreadRoot(null)}
+        />
+      ) : null}
 
       {!sidePane ? (
         <ChatArtifactSplitPane artifact={session.splitPaneArtifact} diffDecisions={session.diffDecisions} onDecideDiff={session.handleDecideDiff} onOpenDocument={onOpenDocument} onOpenTable={onOpenTable} onClose={() => session.setSplitPaneArtifact(null)} />
