@@ -64,6 +64,21 @@ export const VENDORED_UPSTREAM_PREFIXES = Object.freeze([
 const FORBIDDEN_SQLITE_CRATES = new Set(['rusqlite', 'libsqlite3-sys', 'sqlx-sqlite']);
 const SQLX_SQLITE_FEATURE_RE = /^sqlite(?:[-_].*)?$/i;
 const LOCK_INERT_SQLX_SQLITE_PARENTS = new Set(['sqlx', 'sqlx-macros-core']);
+const FORBIDDEN_AWS_LC_CRATES = new Set(['aws-lc-rs', 'aws-lc-sys', 'aws-lc-fips-sys']);
+const AWS_LC_FEATURE_RE = /(?:^|[-_/:])aws[-_]lc(?:[-_/]|$)/i;
+const FORBIDDEN_COPYLEFT_CALENDAR_CRATES = new Map([
+  ['fast-dav-rs', 'LGPL-3.0'],
+  ['pimsync', 'EUPL-1.2'],
+  ['vstorage', 'EUPL-1.2'],
+  ['stalwart', 'AGPL-3.0'],
+]);
+const FORBIDDEN_COPYLEFT_GIT_RULES = Object.freeze([
+  { re: /\bstalwartlabs\/(?:stalwart|calcard)\b|[:/]stalwart(?:\.git)?(?:[/?#]|$)/i, label: 'stalwart', license: 'AGPL-3.0' },
+  { re: /[:/]fast-dav-rs(?:\.git)?(?:[/?#]|$)/i, label: 'fast-dav-rs', license: 'LGPL-3.0' },
+  { re: /[:/](?:pimsync|vstorage)(?:\.git)?(?:[/?#]|$)/i, label: 'pimsync/vstorage', license: 'EUPL-1.2' },
+  { re: /\bridafkih\/keeper\.sh\b/i, label: 'keeper.sh', license: 'AGPL-3.0' },
+  { re: /\bcalcom\/cal\.com\b/i, label: 'cal.com', license: 'AGPL-3.0' },
+]);
 
 function isVendoredUpstreamPath(relPath) {
   const p = toPosix(relPath);
@@ -506,152 +521,111 @@ export function checkNoCrossModDep(relPath, content) {
   return findings;
 }
 
-function stripTomlComment(line) {
-  let quote = null;
-  let escaped = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (quote === '"' && ch === '\\') {
-      escaped = true;
-      continue;
-    }
-    if (quote) {
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === '#') return line.slice(0, i);
-  }
-  return line;
+function normalizeCrateName(name) {
+  return name.trim().toLowerCase().replace(/_/g, '-');
 }
 
-function countUnquotedDelims(text, openChar, closeChar) {
-  let delta = 0;
+function isCargoManifestSkipped(p) {
+  return /^(?:.*\/)?(?:docs\/archive|target)\//.test(p);
+}
+
+function scanTomlUnquoted(text, onChar) {
   let quote = null;
   let escaped = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (quote === '"' && ch === '\\') {
-      escaped = true;
-      continue;
-    }
-    if (quote) {
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === openChar) delta += 1;
-    else if (ch === closeChar) delta -= 1;
+    if (escaped) { escaped = false; continue; }
+    if (quote === '"' && ch === '\\') { escaped = true; continue; }
+    if (quote) { if (ch === quote) quote = null; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (onChar(ch, i) === false) break;
   }
+}
+
+function stripTomlComment(line) {
+  let cut = line.length;
+  scanTomlUnquoted(line, (ch, i) => { if (ch === '#') { cut = i; return false; } });
+  return line.slice(0, cut);
+}
+
+function countUnquotedDelims(text, openChar, closeChar) {
+  let delta = 0;
+  scanTomlUnquoted(text, (ch) => { if (ch === openChar) delta += 1; else if (ch === closeChar) delta -= 1; });
   return delta;
 }
 
-function isDepsSectionName(name) {
-  return (
-    name === 'dependencies' ||
-    name === 'dev-dependencies' ||
-    name === 'build-dependencies' ||
-    name === 'workspace.dependencies' ||
-    name.endsWith('.dependencies') ||
-    name.endsWith('.dev-dependencies') ||
-    name.endsWith('.build-dependencies')
-  );
+function extractBracketSlice(text, startDepth) {
+  let depth = startDepth;
+  let end = text.length;
+  scanTomlUnquoted(text, (ch, i) => {
+    if (ch === '[') depth += 1;
+    else if (ch === ']' && (depth -= 1) <= 0) { end = i; depth = 0; return false; }
+  });
+  return { slice: text.slice(0, end), nextDepth: depth };
 }
 
-function extractDepsSubtableDep(name) {
-  const m =
-    /^(?:(?:workspace|target\.[^.]+)\.)?(?:dev-|build-)?dependencies\.([A-Za-z0-9_-]+)$/.exec(
-      name,
-    );
-  return m ? m[1] : null;
+function formatLockParents(parentsByDep, name) {
+  const parents = [...(parentsByDep.get(name) ?? [])];
+  return parents.length > 0 ? ` (referenced by: ${parents.join(', ')})` : '';
 }
 
-function sqliteViolation(file, line, detail) {
-  return {
-    rule: 'no-sqlite-dep',
-    file,
-    line,
-    message: `${detail} FDBase enforces PostgreSQL 17 single-engine SSOT with zero SQLite / libsqlite3 (see AGENTS.md and docs/adr/0007-builtin-zeroclaw-default-agent.md). Fix: remove rusqlite/libsqlite3-sys/sqlx-sqlite and any sqlx "sqlite" feature, persist state via PG17 or in-memory adapters, and verify with "cargo tree | grep -i sqlite".`,
-  };
-}
+const DEPS_SECTION_RE = /^(?:(?:workspace|target\.(?:'[^']*'|"[^"]*"|[^.]+))\.)?(?:dev-|build-)?dependencies$|^patch\.(?:'[^']*'|"[^"]*"|[^.]+)$/;
+const DEPS_SUBTABLE_RE = /^(?:(?:(?:workspace|target\.(?:'[^']*'|"[^"]*"|[^.]+))\.)?(?:dev-|build-)?dependencies|patch\.(?:'[^']*'|"[^"]*"|[^.]+))\.([A-Za-z0-9_-]+)$/;
 
-function checkNoSqliteDepCargoToml(p, content) {
-  const findings = [];
+function scanCargoToml(content) {
+  const deps = [];
+  const featureRefs = [];
   const lines = content.split(/\r?\n/);
-
   let sectionKind = 'other'; // 'deps' | 'deps-subtable' | 'features' | 'other'
-  let subtableDep = null;
-  let subtableIsSqlx = false;
-  let inSubtableFeaturesArray = false;
-  let subtableBracketDepth = 0;
-
-  // Multi-line inline dependency tracking for `sqlx = { ... }` or `alias = { package = "sqlx", ... }`
-  let inlineDepActive = false;
-  let inlineDepIsSqlx = false;
+  let activeDep = null;
   let inlineBraceDepth = 0;
-  let inlineFeaturesArray = false;
-  let inlineBracketDepth = 0;
+  let featDepth = 0;
 
-  const inspectFeaturesTokens = (text, lineNum) => {
-    for (const m of text.matchAll(/["']([^"']+)["']/g)) {
-      if (SQLX_SQLITE_FEATURE_RE.test(m[1])) {
-        findings.push(
-          sqliteViolation(
-            p,
-            lineNum,
-            `Forbidden sqlx SQLite feature "${m[1]}" enabled in "${p}".`,
-          ),
-        );
-      }
+  const pushFeatures = (dep, text, lineNum, startDepth) => {
+    const { slice, nextDepth } = extractBracketSlice(text, startDepth);
+    for (const m of slice.matchAll(/["']([^"']+)["']/g)) {
+      dep.features.push({ token: m[1].trim(), line: lineNum });
+    }
+    return nextDepth;
+  };
+
+  const inspectDepProps = (dep, text, lineNum) => {
+    const pkgMatch = /\bpackage\s*=\s*["']([^"']+)["']/.exec(text);
+    if (pkgMatch) { dep.pkg = pkgMatch[1].trim(); dep.pkgLine = lineNum; }
+    const gitMatch = /\bgit\s*=\s*["']([^"']+)["']/.exec(text);
+    if (gitMatch) { dep.git = gitMatch[1].trim(); dep.gitLine = lineNum; }
+    if (featDepth > 0) {
+      featDepth = pushFeatures(dep, text, lineNum, featDepth);
+    } else {
+      const featMatch = /\bfeatures\s*=\s*\[(.*)$/.exec(text);
+      if (featMatch) featDepth = pushFeatures(dep, featMatch[1], lineNum, 1);
     }
   };
 
   for (let i = 0; i < lines.length; i++) {
     const code = stripTomlComment(lines[i]).trim();
     if (!code) continue;
+    const lineNum = i + 1;
 
+    if (/^\[\[.*\]\]$/.test(code)) {
+      sectionKind = 'other'; activeDep = null; inlineBraceDepth = 0; featDepth = 0;
+      continue;
+    }
     const sectionMatch = /^\[([^\]]+)\]$/.exec(code);
     if (sectionMatch) {
       const name = sectionMatch[1].trim();
-      inlineDepActive = false;
-      inlineDepIsSqlx = false;
-      inlineBraceDepth = 0;
-      inlineFeaturesArray = false;
-      inlineBracketDepth = 0;
-      inSubtableFeaturesArray = false;
-      subtableBracketDepth = 0;
-      subtableDep = null;
-      subtableIsSqlx = false;
-
-      if (isDepsSectionName(name)) {
+      activeDep = null; inlineBraceDepth = 0; featDepth = 0;
+      if (DEPS_SECTION_RE.test(name)) {
         sectionKind = 'deps';
       } else if (name === 'features') {
         sectionKind = 'features';
       } else {
-        const dep = extractDepsSubtableDep(name);
-        if (dep) {
+        const subMatch = DEPS_SUBTABLE_RE.exec(name);
+        if (subMatch) {
           sectionKind = 'deps-subtable';
-          subtableDep = dep;
-          subtableIsSqlx = dep === 'sqlx';
-          if (FORBIDDEN_SQLITE_CRATES.has(dep)) {
-            findings.push(
-              sqliteViolation(p, i + 1, `Forbidden SQLite dependency "[${name}]" in "${p}".`),
-            );
-          }
+          const subDep = subMatch[1];
+          activeDep = { depKey: subDep, pkg: subDep, line: lineNum, pkgLine: lineNum, git: null, gitLine: lineNum, section: name, isSubtable: true, features: [] };
+          deps.push(activeDep);
         } else {
           sectionKind = 'other';
         }
@@ -660,154 +634,43 @@ function checkNoSqliteDepCargoToml(p, content) {
     }
 
     if (sectionKind === 'features') {
-      const featRefs = code.matchAll(/["']([^"']+)["']/g);
-      for (const m of featRefs) {
-        const token = m[1].trim();
-        if (
-          /^sqlx\??\/sqlite(?:[-_].*)?$/i.test(token) ||
-          /^(?:dep:)?(?:rusqlite|libsqlite3-sys|sqlx-sqlite)(?:\/.*)?$/i.test(token)
-        ) {
-          findings.push(
-            sqliteViolation(
-              p,
-              i + 1,
-              `Forbidden SQLite feature reference "${token}" in [features] of "${p}".`,
-            ),
-          );
-        }
+      const rhs = code.includes('=') ? code.slice(code.indexOf('=') + 1) : code;
+      for (const m of rhs.matchAll(/["']([^"']+)["']/g)) {
+        featureRefs.push({ token: m[1].trim(), line: lineNum });
       }
       continue;
     }
 
-    if (sectionKind === 'deps-subtable') {
-      const pkgMatch = /^package\s*=\s*["']([^"']+)["']/.exec(code);
-      if (pkgMatch) {
-        if (FORBIDDEN_SQLITE_CRATES.has(pkgMatch[1])) {
-          findings.push(
-            sqliteViolation(
-              p,
-              i + 1,
-              `Forbidden SQLite dependency package "${pkgMatch[1]}" (aliased as "${subtableDep}") in "${p}".`,
-            ),
-          );
-        } else if (pkgMatch[1] === 'sqlx') {
-          subtableIsSqlx = true;
-        }
-      }
-      if (subtableIsSqlx) {
-        const featStart = /^features\s*=\s*(.*)$/.exec(code);
-        if (featStart) {
-          const rhs = featStart[1];
-          inspectFeaturesTokens(rhs, i + 1);
-          subtableBracketDepth = countUnquotedDelims(rhs, '[', ']');
-          inSubtableFeaturesArray = subtableBracketDepth > 0;
-        } else if (inSubtableFeaturesArray) {
-          inspectFeaturesTokens(code, i + 1);
-          subtableBracketDepth += countUnquotedDelims(code, '[', ']');
-          if (subtableBracketDepth <= 0) {
-            inSubtableFeaturesArray = false;
-            subtableBracketDepth = 0;
-          }
-        }
-      }
+    if (sectionKind === 'deps-subtable' && activeDep) {
+      inspectDepProps(activeDep, code, lineNum);
       continue;
     }
 
     if (sectionKind === 'deps') {
-      if (!inlineDepActive) {
-        const kv = /^([A-Za-z0-9_-]+)\s*=\s*(.*)$/.exec(code);
-        if (!kv) continue;
-        const depKey = kv[1];
-        const rhs = kv[2];
-
-        if (FORBIDDEN_SQLITE_CRATES.has(depKey)) {
-          findings.push(
-            sqliteViolation(p, i + 1, `Forbidden SQLite dependency "${depKey}" in "${p}".`),
-          );
-        }
-
-        const pkgAlias = /\bpackage\s*=\s*["']([^"']+)["']/.exec(rhs);
-        if (pkgAlias && FORBIDDEN_SQLITE_CRATES.has(pkgAlias[1])) {
-          findings.push(
-            sqliteViolation(
-              p,
-              i + 1,
-              `Forbidden SQLite dependency package "${pkgAlias[1]}" (aliased as "${depKey}") in "${p}".`,
-            ),
-          );
-        }
-
-        const isSqlx = depKey === 'sqlx' || pkgAlias?.[1] === 'sqlx';
-        const braceDelta = countUnquotedDelims(rhs, '{', '}');
-        if (braceDelta > 0) {
-          inlineDepActive = true;
-          inlineDepIsSqlx = isSqlx;
-          inlineBraceDepth = braceDelta;
-          inlineFeaturesArray = false;
-          inlineBracketDepth = 0;
-        }
-
-        if (isSqlx) {
-          const featMatch = /\bfeatures\s*=\s*(\[.*)/.exec(rhs);
-          if (featMatch) {
-            inspectFeaturesTokens(featMatch[1], i + 1);
-            const bDelta = countUnquotedDelims(featMatch[1], '[', ']');
-            if (bDelta > 0) {
-              inlineFeaturesArray = true;
-              inlineBracketDepth = bDelta;
-            }
-          }
+      if (!activeDep) {
+        const dotted = /^([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\s*=\s*(.*)$/.exec(code);
+        const kv = dotted ? null : /^([A-Za-z0-9_-]+)\s*=\s*(.*)$/.exec(code);
+        if (!dotted && !kv) continue;
+        const depKey = dotted ? dotted[1] : kv[1];
+        const propText = dotted ? `${dotted[2]} = ${dotted[3]}` : kv[2];
+        const dep = { depKey, pkg: depKey, line: lineNum, pkgLine: lineNum, git: null, gitLine: lineNum, section: 'dependencies', isSubtable: false, features: [] };
+        deps.push(dep);
+        inspectDepProps(dep, propText, lineNum);
+        const braceDelta = countUnquotedDelims(propText, '{', '}');
+        if (braceDelta > 0 || featDepth > 0) {
+          activeDep = dep;
+          inlineBraceDepth = Math.max(0, braceDelta);
         }
       } else {
-        const pkgAlias = /\bpackage\s*=\s*["']([^"']+)["']/.exec(code);
-        if (pkgAlias) {
-          if (FORBIDDEN_SQLITE_CRATES.has(pkgAlias[1])) {
-            findings.push(
-              sqliteViolation(
-                p,
-                i + 1,
-                `Forbidden SQLite dependency package "${pkgAlias[1]}" in "${p}".`,
-              ),
-            );
-          } else if (pkgAlias[1] === 'sqlx') {
-            inlineDepIsSqlx = true;
-          }
-        }
-
-        if (inlineDepIsSqlx) {
-          if (!inlineFeaturesArray) {
-            const featMatch = /\bfeatures\s*=\s*(\[.*)/.exec(code);
-            if (featMatch) {
-              inspectFeaturesTokens(featMatch[1], i + 1);
-              const bDelta = countUnquotedDelims(featMatch[1], '[', ']');
-              if (bDelta > 0) {
-                inlineFeaturesArray = true;
-                inlineBracketDepth = bDelta;
-              }
-            }
-          } else {
-            inspectFeaturesTokens(code, i + 1);
-            inlineBracketDepth += countUnquotedDelims(code, '[', ']');
-            if (inlineBracketDepth <= 0) {
-              inlineFeaturesArray = false;
-              inlineBracketDepth = 0;
-            }
-          }
-        }
-
+        inspectDepProps(activeDep, code, lineNum);
         inlineBraceDepth += countUnquotedDelims(code, '{', '}');
-        if (inlineBraceDepth <= 0) {
-          inlineDepActive = false;
-          inlineDepIsSqlx = false;
-          inlineBraceDepth = 0;
-          inlineFeaturesArray = false;
-          inlineBracketDepth = 0;
+        if (inlineBraceDepth <= 0 && featDepth <= 0) {
+          activeDep = null; inlineBraceDepth = 0; featDepth = 0;
         }
       }
     }
   }
-
-  return findings;
+  return { deps, featureRefs };
 }
 
 function parseCargoLockPackages(content) {
@@ -820,111 +683,214 @@ function parseCargoLockPackages(content) {
     const trimmed = lines[i].trim();
     if (trimmed === '[[package]]') {
       if (current) packages.push(current);
-      current = { name: '', line: i + 1, deps: [] };
+      current = { name: '', line: i + 1, source: '', sourceLine: i + 1, deps: [] };
       inDepsArray = false;
       continue;
     }
     if (!current) continue;
-    if (trimmed.startsWith('[')) {
-      inDepsArray = false;
-      continue;
-    }
+    if (trimmed.startsWith('[')) { inDepsArray = false; continue; }
     const nameMatch = /^name\s*=\s*"([^"]+)"/.exec(trimmed);
-    if (nameMatch && !current.name) {
-      current.name = nameMatch[1];
-      current.line = i + 1;
-      continue;
-    }
+    if (nameMatch && !current.name) { current.name = nameMatch[1]; current.line = i + 1; continue; }
+    const sourceMatch = /^source\s*=\s*"([^"]+)"/.exec(trimmed);
+    if (sourceMatch && !current.source) { current.source = sourceMatch[1]; current.sourceLine = i + 1; continue; }
     if (/^dependencies\s*=\s*\[/.test(trimmed)) {
       inDepsArray = true;
-      for (const m of trimmed.matchAll(/"([^"]+)"/g)) {
-        current.deps.push(m[1].split(/\s+/)[0]);
-      }
+      for (const m of trimmed.matchAll(/"([^"]+)"/g)) current.deps.push(m[1].split(/\s+/)[0]);
       if (trimmed.includes(']')) inDepsArray = false;
       continue;
     }
     if (inDepsArray) {
-      for (const m of trimmed.matchAll(/"([^"]+)"/g)) {
-        current.deps.push(m[1].split(/\s+/)[0]);
-      }
+      for (const m of trimmed.matchAll(/"([^"]+)"/g)) current.deps.push(m[1].split(/\s+/)[0]);
       if (trimmed.includes(']')) inDepsArray = false;
     }
   }
   if (current) packages.push(current);
-  return packages;
-}
-
-function checkNoSqliteDepCargoLock(p, content) {
-  const packages = parseCargoLockPackages(content);
   /** @type {Map<string, Set<string>>} */
   const parentsByDep = new Map();
-
   for (const pkg of packages) {
     for (const dep of pkg.deps) {
       if (!parentsByDep.has(dep)) parentsByDep.set(dep, new Set());
       parentsByDep.get(dep).add(pkg.name);
     }
   }
+  return { packages, parentsByDep };
+}
 
+function parseCargoFile(relPath, content) {
+  const p = toPosix(relPath);
+  if (isCargoManifestSkipped(p)) return null;
+  const base = path.basename(p);
+  if (base === 'Cargo.toml') return { kind: 'toml', p, ...scanCargoToml(content) };
+  if (base === 'Cargo.lock') return { kind: 'lock', p, ...parseCargoLockPackages(content) };
+  return null;
+}
+
+const sqliteViolation = (file, line, detail) => ({
+  rule: 'no-sqlite-dep', file, line,
+  message: `${detail} FDBase enforces PostgreSQL 17 single-engine SSOT with zero SQLite / libsqlite3 (see AGENTS.md and docs/adr/0007-builtin-zeroclaw-default-agent.md). Fix: remove rusqlite/libsqlite3-sys/sqlx-sqlite and any sqlx "sqlite" feature, persist state via PG17 or in-memory adapters, and verify with "cargo tree | grep -i sqlite".`,
+});
+
+export function checkNoSqliteDep(relPath, content, parsed = null) {
+  const info = parsed ?? parseCargoFile(relPath, content);
+  if (!info) return [];
+  const { p } = info;
+  const findings = [];
+
+  if (info.kind === 'toml') {
+    for (const dep of info.deps) {
+      const normKey = normalizeCrateName(dep.depKey);
+      const normPkg = normalizeCrateName(dep.pkg);
+      if (FORBIDDEN_SQLITE_CRATES.has(normKey)) {
+        const label = dep.isSubtable ? `[${dep.section}]` : dep.depKey;
+        findings.push(sqliteViolation(p, dep.line, `Forbidden SQLite dependency "${label}" in "${p}".`));
+      } else if (normPkg !== normKey && FORBIDDEN_SQLITE_CRATES.has(normPkg)) {
+        findings.push(sqliteViolation(p, dep.pkgLine, `Forbidden SQLite dependency package "${dep.pkg}" (aliased as "${dep.depKey}") in "${p}".`));
+      }
+      if (normKey === 'sqlx' || normPkg === 'sqlx') {
+        for (const f of dep.features) {
+          if (SQLX_SQLITE_FEATURE_RE.test(f.token)) {
+            findings.push(sqliteViolation(p, f.line, `Forbidden sqlx SQLite feature "${f.token}" enabled in "${p}".`));
+          }
+        }
+      }
+    }
+    for (const ref of info.featureRefs) {
+      if (
+        /^sqlx\??\/sqlite(?:[-_].*)?$/i.test(ref.token) ||
+        /^(?:dep:)?(?:rusqlite|libsqlite3[-_]sys|sqlx[-_]sqlite)(?:\/.*)?$/i.test(ref.token)
+      ) {
+        findings.push(sqliteViolation(p, ref.line, `Forbidden SQLite feature reference "${ref.token}" in [features] of "${p}".`));
+      }
+    }
+    return findings;
+  }
+
+  const { packages, parentsByDep } = info;
   const sqlxSqliteParents = [...(parentsByDep.get('sqlx-sqlite') ?? [])];
   const isInertSqlxSqlite =
     sqlxSqliteParents.length > 0 &&
     sqlxSqliteParents.every((parent) => LOCK_INERT_SQLX_SQLITE_PARENTS.has(parent));
 
-  const findings = [];
   for (const pkg of packages) {
     if (pkg.name === 'rusqlite') {
-      findings.push(
-        sqliteViolation(p, pkg.line, `Forbidden SQLite crate "rusqlite" locked in "${p}".`),
-      );
-      continue;
-    }
-    if (pkg.name === 'sqlx-sqlite') {
+      findings.push(sqliteViolation(p, pkg.line, `Forbidden SQLite crate "rusqlite" locked in "${p}".`));
+    } else if (pkg.name === 'sqlx-sqlite') {
       if (!isInertSqlxSqlite) {
-        const who = sqlxSqliteParents.length > 0 ? ` (referenced by: ${sqlxSqliteParents.join(', ')})` : '';
-        findings.push(
-          sqliteViolation(p, pkg.line, `Forbidden SQLite crate "sqlx-sqlite" locked in "${p}"${who}.`),
-        );
+        findings.push(sqliteViolation(p, pkg.line, `Forbidden SQLite crate "sqlx-sqlite" locked in "${p}"${formatLockParents(parentsByDep, 'sqlx-sqlite')}.`));
       }
-      continue;
-    }
-    if (pkg.name === 'libsqlite3-sys') {
+    } else if (pkg.name === 'libsqlite3-sys') {
       const parents = [...(parentsByDep.get('libsqlite3-sys') ?? [])];
-      const onlyInertSqlx =
-        isInertSqlxSqlite && parents.length > 0 && parents.every((parent) => parent === 'sqlx-sqlite');
+      const onlyInertSqlx = isInertSqlxSqlite && parents.length > 0 && parents.every((parent) => parent === 'sqlx-sqlite');
       if (!onlyInertSqlx) {
-        const who = parents.length > 0 ? ` (referenced by: ${parents.join(', ')})` : '';
-        findings.push(
-          sqliteViolation(
-            p,
-            pkg.line,
-            `Forbidden SQLite C-binding crate "libsqlite3-sys" locked in "${p}"${who}.`,
-          ),
-        );
+        findings.push(sqliteViolation(p, pkg.line, `Forbidden SQLite C-binding crate "libsqlite3-sys" locked in "${p}"${formatLockParents(parentsByDep, 'libsqlite3-sys')}.`));
       }
     }
   }
   return findings;
 }
 
-export function checkNoSqliteDep(relPath, content) {
-  const p = toPosix(relPath);
-  if (
-    p.startsWith('docs/archive/') ||
-    p.includes('/docs/archive/') ||
-    p.startsWith('target/') ||
-    p.includes('/target/')
-  ) {
-    return [];
+const awsLcViolation = (file, line, detail) => ({
+  rule: 'no-aws-lc-rs-dep', file, line,
+  message: `${detail} FDBase standardizes TLS on rustls + ring with zero aws-lc-rs / aws-lc-sys (see docs/adr/0011-multi-source-calendar-sync-and-open-standards.md). Fix: use rustls + ring, disable hyper-rustls default features (default-features = false, features = ["ring", "http1", "http2", "tls12", "webpki-tokio"]) and hickory-resolver defaults, and verify "cargo tree -i aws-lc-rs" returns empty.`,
+});
+
+export function checkNoAwsLcRsDep(relPath, content, parsed = null) {
+  const info = parsed ?? parseCargoFile(relPath, content);
+  if (!info) return [];
+  const { p } = info;
+  const findings = [];
+
+  if (info.kind === 'toml') {
+    for (const dep of info.deps) {
+      const normKey = normalizeCrateName(dep.depKey);
+      const normPkg = normalizeCrateName(dep.pkg);
+      if (FORBIDDEN_AWS_LC_CRATES.has(normKey)) {
+        const label = dep.isSubtable ? `[${dep.section}]` : dep.depKey;
+        findings.push(awsLcViolation(p, dep.line, `Forbidden aws-lc dependency "${label}" in "${p}".`));
+      } else if (normPkg !== normKey && FORBIDDEN_AWS_LC_CRATES.has(normPkg)) {
+        findings.push(awsLcViolation(p, dep.pkgLine, `Forbidden aws-lc dependency package "${dep.pkg}" (aliased as "${dep.depKey}") in "${p}".`));
+      }
+      for (const f of dep.features) {
+        if (AWS_LC_FEATURE_RE.test(f.token)) {
+          findings.push(awsLcViolation(p, f.line, `Forbidden aws-lc feature "${f.token}" enabled on "${dep.pkg}" in "${p}".`));
+        }
+      }
+    }
+    for (const ref of info.featureRefs) {
+      if (AWS_LC_FEATURE_RE.test(ref.token)) {
+        findings.push(awsLcViolation(p, ref.line, `Forbidden aws-lc feature reference "${ref.token}" in [features] of "${p}".`));
+      }
+    }
+    return findings;
   }
-  const base = path.basename(p);
-  if (base === 'Cargo.toml') {
-    return checkNoSqliteDepCargoToml(p, content);
+
+  for (const pkg of info.packages) {
+    if (FORBIDDEN_AWS_LC_CRATES.has(normalizeCrateName(pkg.name))) {
+      findings.push(awsLcViolation(p, pkg.line, `Forbidden aws-lc crate "${pkg.name}" locked in "${p}"${formatLockParents(info.parentsByDep, pkg.name)}.`));
+    }
   }
-  if (base === 'Cargo.lock') {
-    return checkNoSqliteDepCargoLock(p, content);
+  return findings;
+}
+
+function matchForbiddenCopyleftCrate(rawName) {
+  const norm = normalizeCrateName(rawName);
+  return FORBIDDEN_COPYLEFT_CALENDAR_CRATES.get(norm) ?? (norm.startsWith('stalwart-') ? 'AGPL-3.0' : null);
+}
+
+function matchForbiddenCopyleftGit(url) {
+  return FORBIDDEN_COPYLEFT_GIT_RULES.find((r) => r.re.test(url)) ?? null;
+}
+
+const copyleftCalendarViolation = (file, line, detail) => ({
+  rule: 'no-copyleft-calendar-crates', file, line,
+  message: `${detail} ADR-0011 forbids copyleft (LGPL-3.0 / EUPL-1.2 / AGPL-3.0) calendar/DAV dependencies in FDBase (see docs/adr/0011-multi-source-calendar-sync-and-open-standards.md). Fix: replace with permissive alternatives — use "libdav" (ISC) for CalDAV and pinned "calcard-next" (MIT/Apache-2.0, behind an internal adapter) for ICS parsing.`,
+});
+
+export function checkNoCopyleftCalendarCrates(relPath, content, parsed = null) {
+  const info = parsed ?? parseCargoFile(relPath, content);
+  if (!info) return [];
+  const { p } = info;
+  const findings = [];
+
+  if (info.kind === 'toml') {
+    for (const dep of info.deps) {
+      const keyLic = matchForbiddenCopyleftCrate(dep.depKey);
+      const pkgLic = dep.pkg !== dep.depKey ? matchForbiddenCopyleftCrate(dep.pkg) : null;
+      if (keyLic) {
+        const label = dep.isSubtable ? `[${dep.section}]` : dep.depKey;
+        findings.push(copyleftCalendarViolation(p, dep.line, `Forbidden copyleft dependency "${label}" (${keyLic}) in "${p}".`));
+      } else if (pkgLic) {
+        findings.push(copyleftCalendarViolation(p, dep.pkgLine, `Forbidden copyleft dependency package "${dep.pkg}" (${pkgLic}, aliased as "${dep.depKey}") in "${p}".`));
+      } else if (dep.git) {
+        const gitHit = matchForbiddenCopyleftGit(dep.git);
+        if (gitHit) {
+          findings.push(copyleftCalendarViolation(p, dep.gitLine, `Forbidden copyleft git dependency "${dep.pkg}" from "${dep.git}" (${gitHit.label}, ${gitHit.license}) in "${p}".`));
+        }
+      }
+    }
+    for (const ref of info.featureRefs) {
+      const m = /^(?:dep:)?([A-Za-z0-9_-]+)(?:\??\/.*)?$/.exec(ref.token);
+      const lic = m ? matchForbiddenCopyleftCrate(m[1]) : null;
+      if (lic) {
+        findings.push(copyleftCalendarViolation(p, ref.line, `Forbidden copyleft feature reference "${ref.token}" (${lic}) in [features] of "${p}".`));
+      }
+    }
+    return findings;
   }
-  return [];
+
+  for (const pkg of info.packages) {
+    const who = formatLockParents(info.parentsByDep, pkg.name);
+    const lic = matchForbiddenCopyleftCrate(pkg.name);
+    if (lic) {
+      findings.push(copyleftCalendarViolation(p, pkg.line, `Forbidden copyleft crate "${pkg.name}" (${lic}) locked in "${p}"${who}.`));
+    } else if (pkg.source && pkg.source.startsWith('git+')) {
+      const gitHit = matchForbiddenCopyleftGit(pkg.source);
+      if (gitHit) {
+        findings.push(copyleftCalendarViolation(p, pkg.sourceLine || pkg.line, `Forbidden copyleft git crate "${pkg.name}" from "${pkg.source}" (${gitHit.label}, ${gitHit.license}) locked in "${p}"${who}.`));
+      }
+    }
+  }
+  return findings;
 }
 
 export function checkAllowNeedsReason(relPath, content) {
@@ -2150,7 +2116,15 @@ export function lintRepo({
     findings.push(...checkNoTransitionAll(relPath, content));
     findings.push(...checkNoNativeDialogs(relPath, content));
     findings.push(...checkNoCrossModDep(relPath, content));
-    findings.push(...checkNoSqliteDep(relPath, content));
+    const baseName = path.basename(relPath);
+    if (baseName === 'Cargo.toml' || baseName === 'Cargo.lock') {
+      const parsedCargo = parseCargoFile(relPath, content);
+      findings.push(
+        ...checkNoSqliteDep(relPath, content, parsedCargo),
+        ...checkNoAwsLcRsDep(relPath, content, parsedCargo),
+        ...checkNoCopyleftCalendarCrates(relPath, content, parsedCargo),
+      );
+    }
     findings.push(...checkAllowNeedsReason(relPath, content));
     findings.push(...checkDocBudget(relPath, content));
     findings.push(...checkBrokenMdLinks(relPath, content, rootDir));

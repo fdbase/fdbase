@@ -14,7 +14,9 @@ import {
   checkDisableNeedsReason,
   checkDocBudget,
   checkNoArchiveBacklink,
+  checkNoAwsLcRsDep,
   checkNoBidiUnicode,
+  checkNoCopyleftCalendarCrates,
   checkNoCrossModDep,
   checkNoEmptyCatch,
   checkNoFixedSleep,
@@ -1206,6 +1208,228 @@ test('repo-lint enforces NSH font-weight guardrails (no-nsh-font-bold, no-nsh-te
         ['apps/NSH/src/views/Violations.tsx', 'no-nsh-xs-semibold', 6],
         ['apps/NSH/src/views/Violations.tsx', 'no-nsh-xs-semibold', 8],
       ],
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('no-aws-lc-rs-dep blocks aws-lc-rs, aws-lc-sys, and aws-lc features in Cargo.toml & Cargo.lock', () => {
+  const badToml = `
+[package]
+name = "fdbase-calendar-sync"
+description = "Clean TLS (zero aws-lc-rs)."
+
+[dependencies]
+aws-lc-rs = "1.12"
+aliased = { package = "aws-lc-sys", version = "0.25" }
+rustls = { version = "0.23", features = [
+    "aws_lc_rs",
+    "tls12",
+] }
+
+[dependencies.aws-lc-fips-sys]
+version = "0.13"
+
+[features]
+bad-tls = ["hyper-rustls/aws-lc-rs", "dep:aws-lc-rs"]
+`;
+  const hits = checkNoAwsLcRsDep('server/crates/fdbase-calendar-sync/Cargo.toml', badToml);
+  assert.equal(hits.length, 6, `expected 6 findings, got: ${JSON.stringify(hits)}`);
+  for (const h of hits) {
+    assert.equal(h.rule, 'no-aws-lc-rs-dep');
+    assert.match(h.message, /rustls \+ ring/i);
+    assert.match(h.message, /hyper-rustls/);
+    assert.match(h.message, /Fix:/);
+  }
+
+  const okToml = `
+[package]
+name = "fdbase-calendar-sync"
+description = "Zero aws-lc-rs, rustls + ring only."
+
+# TLS & Cryptography (explicitly ring provider, NO aws-lc-rs)
+[workspace.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["ring", "http1", "http2", "tls12", "webpki-tokio"] }
+`;
+  assert.equal(checkNoAwsLcRsDep('server/Cargo.toml', okToml).length, 0);
+  assert.equal(checkNoAwsLcRsDep('docs/archive/old/Cargo.toml', badToml).length, 0);
+  assert.equal(checkNoAwsLcRsDep('server/target/debug/Cargo.toml', badToml).length, 0);
+
+  const badLock = `
+[[package]]
+name = "hyper-rustls"
+version = "0.27.11"
+dependencies = [
+ "aws-lc-rs",
+]
+
+[[package]]
+name = "aws-lc-rs"
+version = "1.12.0"
+dependencies = [
+ "aws-lc-sys",
+]
+
+[[package]]
+name = "aws-lc-sys"
+version = "0.25.0"
+`;
+  const lockHits = checkNoAwsLcRsDep('server/Cargo.lock', badLock);
+  assert.equal(lockHits.length, 2);
+  assert.ok(lockHits.every((h) => h.rule === 'no-aws-lc-rs-dep'));
+  assert.match(lockHits[0].message, /referenced by: hyper-rustls/);
+  assert.match(lockHits[1].message, /referenced by: aws-lc-rs/);
+
+  const okLock = `
+[[package]]
+name = "hyper-rustls"
+version = "0.27.11"
+dependencies = [
+ "rustls",
+]
+
+[[package]]
+name = "ring"
+version = "0.17.14"
+`;
+  assert.equal(checkNoAwsLcRsDep('apps/NSH/Cargo.lock', okLock).length, 0);
+});
+
+test('no-copyleft-calendar-crates blocks fast-dav-rs, pimsync, vstorage, and stalwart deps in Cargo.toml & Cargo.lock', () => {
+  const badToml = `
+[package]
+name = "fdbase-calendar-sync"
+description = "Clean-room engine; never use fast-dav-rs, pimsync, vstorage, or stalwart."
+
+[dependencies]
+fast-dav-rs = "0.5"
+my-sync = { package = "pimsync", version = "0.1" }
+calcard = {
+    git = "https://github.com/stalwartlabs/stalwart",
+    rev = "deadbeef",
+}
+
+[dependencies.vstorage]
+version = "0.2"
+
+[patch.crates-io]
+calcard-alt = { git = "https://github.com/stalwartlabs/calcard.git" }
+
+[features]
+bad = ["dep:fast-dav-rs", "stalwart/jmap"]
+`;
+  const hits = checkNoCopyleftCalendarCrates('server/crates/fdbase-calendar-sync/Cargo.toml', badToml);
+  assert.equal(hits.length, 7, `expected 7 findings, got: ${JSON.stringify(hits)}`);
+  for (const h of hits) {
+    assert.equal(h.rule, 'no-copyleft-calendar-crates');
+    assert.match(h.message, /libdav/);
+    assert.match(h.message, /calcard-next/);
+    assert.match(h.message, /Fix:/);
+  }
+  assert.match(hits[0].message, /LGPL-3\.0/);
+  assert.match(hits[1].message, /EUPL-1\.2/);
+  assert.match(hits[2].message, /AGPL-3\.0/);
+
+  const okToml = `
+[package]
+name = "fdbase-calendar-sync"
+description = "No fast-dav-rs, no pimsync, no stalwart."
+
+# Permissive ADR-0011 stack only (not fast-dav-rs / pimsync / vstorage / stalwart)
+[dependencies]
+libdav = "0.11"
+calcard-next = "=0.3.1"
+calcard-fork = { package = "calcard-next", git = "https://github.com/EvanCarroll/calcard-next", rev = "abc123" }
+rrule = "0.14"
+tyme4rs = "1.5"
+`;
+  assert.equal(checkNoCopyleftCalendarCrates('server/crates/fdbase-calendar-sync/Cargo.toml', okToml).length, 0);
+  assert.equal(checkNoCopyleftCalendarCrates('docs/archive/old/Cargo.toml', badToml).length, 0);
+
+  const badLock = `
+[[package]]
+name = "fdbase-calendar-sync"
+version = "0.1.0"
+dependencies = [
+ "fast-dav-rs",
+ "vstorage",
+ "calcard",
+]
+
+[[package]]
+name = "fast-dav-rs"
+version = "0.5.0"
+
+[[package]]
+name = "vstorage"
+version = "0.2.0"
+
+[[package]]
+name = "calcard"
+version = "0.3.0"
+source = "git+https://github.com/stalwartlabs/stalwart?rev=deadbeef#deadbeef"
+`;
+  const lockHits = checkNoCopyleftCalendarCrates('server/Cargo.lock', badLock);
+  assert.equal(lockHits.length, 3, `expected 3 lock findings, got: ${JSON.stringify(lockHits)}`);
+  assert.ok(lockHits.every((h) => h.rule === 'no-copyleft-calendar-crates'));
+  assert.match(lockHits[0].message, /fast-dav-rs.*LGPL-3\.0/);
+  assert.match(lockHits[1].message, /vstorage.*EUPL-1\.2/);
+  assert.match(lockHits[2].message, /stalwart.*AGPL-3\.0/);
+
+  const okLock = `
+[[package]]
+name = "libdav"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "calcard-next"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+`;
+  assert.equal(checkNoCopyleftCalendarCrates('plugins/Cargo.lock', okLock).length, 0);
+});
+
+test('lintRepo wires no-aws-lc-rs-dep and no-copyleft-calendar-crates across server, NSH, and plugins manifests', () => {
+  const dir = makeTempDir();
+  try {
+    writeFile(
+      dir,
+      'server/Cargo.toml',
+      '[workspace.dependencies]\naws-lc-rs = "1.12"\n',
+    );
+    writeFile(
+      dir,
+      'apps/NSH/Cargo.lock',
+      '[[package]]\nname = "aws-lc-sys"\nversion = "0.25.0"\n',
+    );
+    writeFile(
+      dir,
+      'plugins/Cargo.toml',
+      '[dependencies]\nfast-dav-rs = "0.5"\n',
+    );
+    writeFile(
+      dir,
+      'server/crates/fdbase-calendar-sync/Cargo.toml',
+      '[dependencies]\ncalcard = { git = "https://github.com/stalwartlabs/stalwart" }\n',
+    );
+
+    const findings = lintRepo({ rootDir: dir, staged: false });
+    const awsHits = findings.filter((f) => f.rule === 'no-aws-lc-rs-dep');
+    const copyleftHits = findings.filter((f) => f.rule === 'no-copyleft-calendar-crates');
+
+    assert.equal(awsHits.length, 2, `expected 2 aws-lc findings, got: ${JSON.stringify(awsHits)}`);
+    assert.deepEqual(
+      awsHits.map((h) => h.file).sort(),
+      ['apps/NSH/Cargo.lock', 'server/Cargo.toml'],
+    );
+
+    assert.equal(copyleftHits.length, 2, `expected 2 copyleft findings, got: ${JSON.stringify(copyleftHits)}`);
+    assert.deepEqual(
+      copyleftHits.map((h) => h.file).sort(),
+      ['plugins/Cargo.toml', 'server/crates/fdbase-calendar-sync/Cargo.toml'],
     );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
