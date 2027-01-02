@@ -13,6 +13,7 @@ base64.workspace = true
 chrono.workspace = true
 curve25519-dalek = { version = "4", default-features = false }
 ed25519-dalek.workspace = true
+fdbase-connect-proto.workspace = true
 fdbase-platform.workspace = true
 fdbase-proto.workspace = true
 futures-util.workspace = true

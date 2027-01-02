@@ -3428,6 +3428,41 @@
         ]
       }
     },
+    "/api/v1/connect/channel": {
+      "get": {
+        "tags": [
+          "Connect"
+        ],
+        "operationId": "connect_channel_ws",
+        "parameters": [
+          {
+            "name": "route_mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "E2EE channel"
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        }
+      }
+    },
     "/api/v1/connect/devices": {
       "get": {
         "tags": [

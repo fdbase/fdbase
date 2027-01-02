@@ -18,6 +18,7 @@ chrono.workspace = true
 ed25519-dalek.workspace = true
 fdbase-agent-zeroclaw.workspace = true
 fdbase-calendar-sync.workspace = true
+fdbase-connect-proto.workspace = true
 fdbase-core.workspace = true
 fdbase-ext.workspace = true
 fdbase-mod-bots.workspace = true
@@ -40,15 +41,17 @@ serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
+tokio-tungstenite.workspace = true
 tokio-util.workspace = true
 tower.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
+url.workspace = true
 utoipa.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 fdbase-platform = { workspace = true, features = ["test-helpers"] }
+fdbase-relay = { path = "../../bins/fdbase-relay" }
 jsonwebtoken.workspace = true
 reqwest.workspace = true
-tokio-tungstenite = "0.26"

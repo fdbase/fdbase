@@ -13,9 +13,12 @@ pub mod canvas_service;
 pub mod chat_bridge;
 mod chat_bridge_session;
 pub mod compat_state;
+pub mod connect_channel;
+pub mod connect_relay_client;
 pub mod error;
 pub mod middleware;
 pub mod openapi;
+pub mod remote_approval;
 pub mod routes;
 pub mod search;
 mod spa;
@@ -56,8 +59,16 @@ pub use bot_trigger_scheduler::{
 pub use calendar_sync_worker::{
     CalendarSyncWorkerConfig, run_single_calendar_sync_tick, spawn_calendar_sync_worker,
 };
+pub use connect_channel::{ConnectChannelHub, DeviceAuthRecord};
+pub use connect_relay_client::{
+    PulseClockMonitor, RelayClientConfig, RelayHostClient, spawn_connect_relay_supervisor,
+};
 pub use error::{ApiError, ApiResult};
 pub use openapi::{ApiDoc, openapi_spec};
+pub use remote_approval::{
+    ApprovalResolution, AskFallbackPolicy, AskTimeoutOutcome, RemoteApprovalGuard,
+    RemoteApprovalRequest,
+};
 pub use state::{AppState, CoreChatBridge, GatewayBotReplyExecutor, RuntimeServices, ServerState};
 pub use workflow_executor::ServerWorkflowStepExecutor;
 pub use workflow_scheduler::{

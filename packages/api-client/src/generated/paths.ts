@@ -46,6 +46,7 @@ export interface OpenApiPaths {
   '/api/v1/chat/work-capsule': { get: { query: { space_id: SpaceId }; response: WorkCapsuleResponse } };
   '/api/v1/compute-nodes/heartbeat': { post: { body: ComputeNodeHeartbeatRequest; response: ComputeNodeHeartbeatResponse } };
   '/api/v1/compute-nodes/{slug}/ws': { get: { pathParams: { slug: string }; query?: { token?: string | null }; response: void } };
+  '/api/v1/connect/channel': { get: { query?: { route_mode?: string | null }; response: void } };
   '/api/v1/connect/devices': { get: { response: AuthorizedDeviceListResponse } };
   '/api/v1/connect/devices/{id}/exit': { post: { pathParams: { id: string }; body: DeviceExitRequest; response: DeviceExitResponse } };
   '/api/v1/connect/drivers/{id}': { put: { pathParams: { id: string }; body: UpdateConnectDriverRequest; response: ConnectDriverView } };

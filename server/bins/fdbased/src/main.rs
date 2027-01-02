@@ -25,7 +25,10 @@ use fdbase_platform::blob::{BlobStore, BlobStoreConfig};
 use fdbase_platform::db::{DbPool, check_min_compatible_version};
 use fdbase_platform::vault::{MASTER_KEY_FILENAME, MasterVault};
 use fdbase_proto::{AppError, VersionInfo};
-use fdbase_server::{AppState, BotTriggerSchedulerConfig, spawn_bot_trigger_scheduler};
+use fdbase_server::{
+    AppState, BotTriggerSchedulerConfig, spawn_bot_trigger_scheduler,
+    spawn_connect_relay_supervisor,
+};
 use fdbase_updater::UpdaterService;
 use serde::Serialize;
 use sqlx::Row;
@@ -128,12 +131,16 @@ fn default_health_url() -> String {
 
 pub(crate) struct BackgroundWorkers {
     pub bot_trigger_scheduler: Option<tokio::task::JoinHandle<()>>,
+    pub connect_relay_supervisor: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl BackgroundWorkers {
     pub(crate) async fn join(self) {
         if let Some(scheduler) = self.bot_trigger_scheduler {
             let _ = scheduler.await;
+        }
+        if let Some(relay) = self.connect_relay_supervisor {
+            let _ = relay.await;
         }
     }
 
@@ -235,6 +242,13 @@ pub(crate) async fn bootstrap_server_state(
         spawn_bot_trigger_scheduler(
             Arc::clone(svc),
             BotTriggerSchedulerConfig::from_env(),
+            scheduler_shutdown.clone(),
+        )
+    });
+    let connect_relay_supervisor = state.services.as_ref().and_then(|svc| {
+        spawn_connect_relay_supervisor(
+            Arc::clone(&state.connect_hub),
+            Arc::clone(&svc.connect),
             scheduler_shutdown,
         )
     });
@@ -243,6 +257,7 @@ pub(crate) async fn bootstrap_server_state(
         state,
         BackgroundWorkers {
             bot_trigger_scheduler,
+            connect_relay_supervisor,
         },
     ))
 }

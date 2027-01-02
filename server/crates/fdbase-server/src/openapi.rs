@@ -275,6 +275,7 @@ impl Modify for BearerSecurityAddon {
         settings::update_settings,
         plugins::list_plugins,
         plugins::update_plugin_state,
+        connect::connect_channel_ws,
         connect::get_connect_status,
         connect::update_connect_driver,
         connect::list_connect_devices,

@@ -9,6 +9,7 @@ use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use chrono::{Duration, Utc};
 use curve25519_dalek::montgomery::MontgomeryPoint;
 use ed25519_dalek::SigningKey;
+use fdbase_connect_proto::{DhKeypair, SigningKeypair, SigningPublicKey};
 use fdbase_platform::{IDENTITY_FILENAME, db::DbPool, netsec::is_imds_or_link_local_ip};
 use fdbase_proto::{AppError, Principal, Role, dto::connect::*, sync::LockExt};
 use rand::{RngCore, rngs::OsRng};
@@ -104,6 +105,21 @@ impl HostIdentity {
         id.host_pub_sha256 = host_sha(&id.sign_public_b64, &id.kx_public_b64);
         Ok(id)
     }
+
+    pub fn signing_keypair(&self) -> Result<SigningKeypair, AppError> {
+        Ok(SigningKeypair::from_seed(dec32(&self.sign_private_b64)?))
+    }
+    pub fn dh_keypair(&self) -> Result<DhKeypair, AppError> {
+        Ok(DhKeypair::from_secret_bytes(dec32(&self.kx_private_b64)?))
+    }
+}
+
+pub fn parse_device_signing_pubkey(raw: &str) -> Result<SigningPublicKey, AppError> {
+    let b = raw.trim().strip_prefix("ed25519:").unwrap_or(raw.trim());
+    SigningPublicKey::from_b64url(b).or_else(|_| {
+        let k = fdbase_connect_proto::encode_b64url(&dec32(b)?);
+        SigningPublicKey::from_b64url(&k).map_err(|e| AppError::BadRequest(e.to_string()))
+    })
 }
 
 pub async fn reconcile_identity_binding(
@@ -420,6 +436,80 @@ impl ConnectService {
             urls,
             expires_at,
         })
+    }
+
+    pub async fn verify_device_authorized(
+        &self,
+        pk: &SigningPublicKey,
+    ) -> Result<AuthorizedDeviceView, AppError> {
+        let (u, s) = (pk.to_b64url(), B64.encode(pk.0));
+        let keys = [
+            u.clone(),
+            s.clone(),
+            format!("ed25519:{u}"),
+            format!("ed25519:{s}"),
+        ];
+        let sql = "SELECT row_to_json(d) FROM authorized_devices d WHERE device_pubkey = ANY($1) ORDER BY updated_at DESC LIMIT 1";
+        let (val,): (Value,) = sqlx::query_as(sql)
+            .bind(&keys[..])
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(ei)?
+            .ok_or_else(|| AppError::Forbidden("unauthorized".into()))?;
+        let d: AuthorizedDeviceView = serde_json::from_value(val).map_err(ei)?;
+        if d.revoked_at.is_some()
+            || !d.device_key_retained
+            || d.lease_until.is_some_and(|e| e <= Utc::now())
+        {
+            return Err(AppError::Forbidden("revoked or expired".into()));
+        }
+        Ok(d)
+    }
+
+    pub async fn list_active_device_pubkeys_b64url(&self) -> Result<Vec<String>, AppError> {
+        let sql = "SELECT device_pubkey FROM authorized_devices WHERE revoked_at IS NULL AND device_key_retained = TRUE AND (lease_until IS NULL OR lease_until > NOW())";
+        let rows: Vec<(String,)> = sqlx::query_as(sql)
+            .fetch_all(self.db.pool())
+            .await
+            .map_err(ei)?;
+        let mut out: Vec<String> = rows
+            .into_iter()
+            .filter_map(|(r,)| parse_device_signing_pubkey(&r).ok().map(|k| k.to_b64url()))
+            .collect();
+        out.sort();
+        out.dedup();
+        Ok(out)
+    }
+
+    pub async fn active_relay_target(&self) -> Result<Option<(String, Option<String>)>, AppError> {
+        if self.offline_only || self.reconcile_binding().await?.is_some() {
+            return Ok(None);
+        }
+        let rows: Vec<(String, bool, bool, Value)> = sqlx::query_as(
+            "SELECT driver_id,installed,enabled,config_json FROM connect_driver_states",
+        )
+        .fetch_all(self.db.pool())
+        .await
+        .map_err(ei)?;
+        let st: DriverStateMap = rows
+            .into_iter()
+            .map(|(k, i, e, c)| (k, (i, e, c)))
+            .collect();
+        if !st.get(CORE_CONNECT_PLUGIN_ID).is_none_or(|r| r.1) {
+            return Ok(None);
+        }
+        let pick = |id, def: Option<&str>| {
+            let (true, true, c) = st.get(id)? else {
+                return None;
+            };
+            if id == CONNECT_DRIVER_CLOUD && !c["claimed"].as_bool().unwrap_or(false) {
+                return None;
+            }
+            let u = cfg_str(c, "relay_url").or(def)?;
+            Some((u.to_string(), cfg_str(c, "relay_token").map(str::to_string)))
+        };
+        Ok(pick(CONNECT_DRIVER_SELF_RELAY, None)
+            .or_else(|| pick(CONNECT_DRIVER_CLOUD, Some("wss://relay.fdbase.com"))))
     }
 }
 

@@ -36,6 +36,7 @@ pub use crate::chat_bridge::{
 
 use crate::canvas_service::{CanvasService, CanvasServiceDeps};
 use crate::compat_state::CompatRuntimeState;
+use crate::connect_channel::ConnectChannelHub;
 use crate::routes::setup_sas::SasGrantStore;
 use crate::search::build_default_search_hub;
 use crate::tools::{
@@ -121,6 +122,7 @@ pub struct AppState {
     pub web_dist_dir: PathBuf,
     pub services: Option<Arc<RuntimeServices>>,
     pub compat: Arc<CompatRuntimeState>,
+    pub connect_hub: Arc<ConnectChannelHub>,
     pub tracker: TaskTracker,
     pub shutdown: CancellationToken,
     /// Optional per-run CSPRNG bootstrap token enabling `POST /api/v1/local/bootstrap-session`
@@ -137,11 +139,24 @@ impl AppState {
     /// Creates a lightweight stateless `AppState` suitable for health/version/OpenAPI checks and unit tests.
     #[must_use]
     pub fn stateless(config: PlatformConfig) -> Self {
+        let id = if config.data_dir.join("identity.json").is_file() {
+            HostIdentity::load_or_create(&config.data_dir)
+                .unwrap_or_else(|_| HostIdentity::generate_ephemeral())
+        } else {
+            HostIdentity::generate_ephemeral()
+        };
+        let connect_hub = Arc::new(ConnectChannelHub::new(
+            id,
+            EventBus::new(),
+            config.offline_only,
+            None,
+        ));
         Self {
             config,
             web_dist_dir: resolve_default_web_dist_dir(),
             services: None,
             compat: Arc::new(CompatRuntimeState::new()),
+            connect_hub,
             tracker: TaskTracker::new(),
             shutdown: CancellationToken::new(),
             local_bootstrap_token: None,
@@ -270,9 +285,15 @@ impl AppState {
         ));
         let connect = Arc::new(ConnectService::new(
             core.db.clone(),
-            id,
+            id.clone(),
             &config.bind_addr,
             config.offline_only,
+        ));
+        let connect_hub = Arc::new(ConnectChannelHub::new(
+            id,
+            core.events.clone(),
+            config.offline_only,
+            Some(Arc::clone(&connect)),
         ));
         let services = Arc::new(RuntimeServices {
             core,
@@ -304,6 +325,7 @@ impl AppState {
             web_dist_dir: resolve_default_web_dist_dir(),
             services: Some(services),
             compat,
+            connect_hub,
             tracker: TaskTracker::new(),
             shutdown,
             local_bootstrap_token: None,

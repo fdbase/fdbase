@@ -593,13 +593,26 @@ pub async fn sas_approve(
         && let Some(d) = store.get_device(ok.device_id)
     {
         let (dn, pk) = (d.device_name.as_str(), d.device_pubkey_b64.as_str());
-        let f = svc.connect.register_authorized_device(
-            d.device_id,
-            &principal,
-            (dn, "mobile", pk, "sas"),
-            Some(grant_id),
-        );
-        f.await?;
+        let dev = svc
+            .connect
+            .register_authorized_device(
+                d.device_id,
+                &principal,
+                (dn, "mobile", pk, "sas"),
+                Some(grant_id),
+            )
+            .await?;
+        if let Ok(device_sign_pub) = fdbase_core::connect::parse_device_signing_pubkey(pk) {
+            state
+                .connect_hub
+                .register_device(crate::connect_channel::DeviceAuthRecord {
+                    device_id: dev.device_id,
+                    device_sign_pub,
+                    scopes: dev.scopes,
+                    lease_until: dev.lease_until,
+                    revoked_at: None,
+                });
+        }
     }
     Ok(Json(ok))
 }
