@@ -105,7 +105,7 @@ object_store = "0.12"
 # Cryptography & auth
 argon2 = "0.5"
 aes-gcm = "0.10"
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = { version = "3", features = ["rand_core"] }
 hkdf = "0.12"
 jsonwebtoken = { version = "10.3.0", features = ["rust_crypto"] }
 subtle = "2"
