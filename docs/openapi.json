@@ -6034,6 +6034,72 @@
         ]
       }
     },
+    "/api/v1/extensions/install": {
+      "post": {
+        "tags": [
+          "Extensions"
+        ],
+        "summary": "Installs or upgrades an external extension from a `.fdbpkg` archive, TUF-Lite signed\nregistry snapshot, or validated local dev/MCP manifest.",
+        "operationId": "install_extension",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InstallExtensionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Installed extension metadata and extracted file list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallExtensionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid package, manifest, or checksum",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (owner/admin required or signature check failed)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/extensions/reload": {
       "post": {
         "tags": [
@@ -6082,6 +6148,73 @@
           },
           "403": {
             "description": "Forbidden (owner or admin role required)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/extensions/{id}": {
+      "delete": {
+        "tags": [
+          "Extensions"
+        ],
+        "summary": "Uninstalls an external extension by ID or slug, disconnecting any active Wire session and\ncleaning extracted package artifacts and `plugin_states` toggles.",
+        "operationId": "uninstall_extension",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Installed extension ID or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Extension uninstalled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UninstallExtensionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (owner/admin required)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Installed extension not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -9756,7 +9889,7 @@
         "tags": [
           "Plugins"
         ],
-        "summary": "Updates an organization-level Core Plugin toggle or per-space override.",
+        "summary": "Updates an organization-level plugin toggle or per-space override (`core.*` or installed `ext.*`).",
         "operationId": "update_plugin_state",
         "requestBody": {
           "content": {
@@ -9770,7 +9903,94 @@
         },
         "responses": {
           "200": {
-            "description": "Updated Core Plugin summary",
+            "description": "Updated plugin summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginSummary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid plugin update request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown plugin or space not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/plugins/{id}": {
+      "patch": {
+        "tags": [
+          "Plugins"
+        ],
+        "summary": "Updates an organization-level or space-level plugin toggle by path ID (supports both\nbuilt-in `core.*` plugins and installed `ext.*` extensions).",
+        "operationId": "update_plugin_state_by_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Plugin identifier or slug (`core.*` or installed `ext.*`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePluginStateByIdRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated plugin summary",
             "content": {
               "application/json": {
                 "schema": {
@@ -28349,6 +28569,187 @@
           }
         }
       },
+      "InstallExtensionRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/extensions/install`.",
+        "properties": {
+          "expected_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "install_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_seen_seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "manifest": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ManifestV2"
+              }
+            ]
+          },
+          "package_base64": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "package_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "public_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "registry_index_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "registry_public_keys": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "registry_sig_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "registry_snapshot_base64": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "registry_snapshot_sig_b64": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "signature_b64": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "signature_key_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "InstallExtensionResponse": {
+        "type": "object",
+        "description": "Response payload for `POST /api/v1/extensions/install`.",
+        "required": [
+          "extension",
+          "extracted_files"
+        ],
+        "properties": {
+          "extension": {
+            "$ref": "#/components/schemas/InstalledExtensionRecord"
+          },
+          "extracted_files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "InstalledExtensionRecord": {
+        "type": "object",
+        "description": "Installed external extension record persisted in PG17 `installed_extensions`.",
+        "required": [
+          "id",
+          "slug",
+          "version",
+          "manifest_schema_version",
+          "manifest",
+          "source_kind",
+          "installed_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "install_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "installed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/ManifestV2"
+          },
+          "manifest_schema_version": {
+            "type": "string"
+          },
+          "package_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "signature_key_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slug": {
+            "type": "string"
+          },
+          "source_kind": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
       "InvokeMcpToolRequest": {
         "type": "object",
         "description": "Request payload to invoke a discovered tool on an MCP server.",
@@ -28669,7 +29070,7 @@
               "string",
               "null"
             ],
-            "description": "Optional ADR-0008 parent plugin ID (depth <= 2; must target a top-level container plugin\nsuch as `core.workspace` or `core.agent` / `core.chat`, never self or another child)."
+            "description": "Optional ADR-0008 parent plugin ID (depth <= 2; must target a top-level container plugin\nsuch as `core.workspace`, `core.agent` / `core.chat`, or `core.connect`)."
           },
           "permissions": {
             "$ref": "#/components/schemas/PermissionsSpec"
@@ -31153,7 +31554,7 @@
       },
       "NetworkPolicy": {
         "type": "string",
-        "description": "Outbound network egress policy declared inside [`crate::manifest::PermissionsSpec`].",
+        "description": "Outbound network egress policy declared inside [`PermissionsSpec`].",
         "enum": [
           "none",
           "allowlist",
@@ -31717,7 +32118,7 @@
       },
       "PluginCapabilitySlot": {
         "type": "string",
-        "description": "Five canonical plugin capability slots defined by ADR-0002 §4.",
+        "description": "Canonical plugin capability slots defined by ADR-0002 §4 and ADR-0009.",
         "enum": [
           "data",
           "tools",
@@ -36425,6 +36826,34 @@
           }
         }
       },
+      "UninstallExtensionResponse": {
+        "type": "object",
+        "description": "Response payload for `DELETE /api/v1/extensions/{id}`.",
+        "required": [
+          "id",
+          "slug",
+          "uninstalled",
+          "disconnected_wire",
+          "removed_files"
+        ],
+        "properties": {
+          "disconnected_wire": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "removed_files": {
+            "type": "boolean"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "uninstalled": {
+            "type": "boolean"
+          }
+        }
+      },
       "UpdateBotHarnessBindingRequest": {
         "type": "object",
         "description": "Request payload for setting or clearing a bot's local harness binding.",
@@ -37480,6 +37909,28 @@
           "rolled_back",
           "failed"
         ]
+      },
+      "UpdatePluginStateByIdRequest": {
+        "type": "object",
+        "description": "Request payload for `PATCH /api/v1/plugins/{id}` (core or installed `ext.*` plugin).",
+        "properties": {
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "space_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SpaceId"
+              }
+            ]
+          }
+        }
       },
       "UpdatePluginStateRequest": {
         "type": "object",

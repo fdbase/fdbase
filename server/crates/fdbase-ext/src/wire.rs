@@ -15,6 +15,9 @@ use crate::manifest::ManifestV2;
 use crate::tools::{BoxFuture, ToolHandler, ToolRegistry};
 pub use crate::wire_types::*;
 
+#[path = "wire_reload.rs"]
+mod wire_reload;
+
 /// Default timeout for remote Wire v2 RPC calls (`tool.invoke`, `http.invoke`, `channel.outbound`).
 pub const DEFAULT_WIRE_TOOL_TIMEOUT_SECS: u64 = 30;
 /// Hard ceiling for a single Wire v2 WebSocket frame / message (16 MiB).
@@ -363,6 +366,10 @@ impl WireHub {
                 self.handle_health(session_plugin_id.as_deref(), frame)
                     .await,
             ),
+            Some("plugin.dev_reload") => Some(
+                self.handle_dev_reload(session_plugin_id.as_deref(), frame)
+                    .await,
+            ),
             Some("rpc.cancel") => Some(
                 self.handle_rpc_cancel(session_plugin_id.as_deref(), frame)
                     .await,
@@ -523,31 +530,15 @@ impl WireHub {
             );
         }
 
-        let mut registered_tools: Vec<String> = Vec::with_capacity(tools_to_register.len());
-        for mut descriptor in tools_to_register {
-            descriptor.module_id = module_id.clone();
-            let tool_name = descriptor.name.trim().to_string();
-            descriptor.name = tool_name.clone();
-
-            let proxy = Arc::new(WireToolProxy {
-                descriptor,
-                outbound_tx: outbound_tx.clone(),
-                pending: Arc::clone(&pending),
-                timeout: self.tool_timeout,
-            });
-            if let Err(err) = self.tools.register(proxy) {
-                // Roll back previously registered tools in LIFO order.
-                for prev in registered_tools.iter().rev() {
-                    let _ = self.tools.unregister(prev);
-                }
-                return WireFrame::err_result(
-                    frame.id,
-                    -32000,
-                    format!("failed registering tool '{tool_name}': {err}"),
-                );
-            }
-            registered_tools.push(tool_name);
-        }
+        let registered_tools = match self.register_plugin_tools(
+            &module_id,
+            tools_to_register,
+            outbound_tx,
+            &pending,
+        ) {
+            Ok(names) => names,
+            Err(err) => return WireFrame::err_result(frame.id, -32000, err.to_string()),
+        };
 
         let now = Utc::now();
         let info = WirePluginInfo {
@@ -770,6 +761,37 @@ impl WireHub {
                 error: None,
             }),
         )
+    }
+
+    fn register_plugin_tools(
+        &self,
+        module_id: &str,
+        descriptors: Vec<ToolDescriptor>,
+        outbound_tx: &mpsc::Sender<WireFrame>,
+        pending: &PendingMap,
+    ) -> Result<Vec<String>, AppError> {
+        let mut names: Vec<String> = Vec::with_capacity(descriptors.len());
+        for mut desc in descriptors {
+            desc.module_id = module_id.to_string();
+            let tool_name = desc.name.trim().to_string();
+            desc.name = tool_name.clone();
+            let proxy = Arc::new(WireToolProxy {
+                descriptor: desc,
+                outbound_tx: outbound_tx.clone(),
+                pending: Arc::clone(pending),
+                timeout: self.tool_timeout,
+            });
+            if let Err(err) = self.tools.register(proxy) {
+                for prev in names.iter().rev() {
+                    let _ = self.tools.unregister(prev);
+                }
+                return Err(AppError::Conflict(format!(
+                    "failed registering tool '{tool_name}': {err}"
+                )));
+            }
+            names.push(tool_name);
+        }
+        Ok(names)
     }
 
     async fn handle_response_frame(&self, session_plugin_id: Option<&str>, frame: WireFrame) {

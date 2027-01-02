@@ -3,15 +3,15 @@
 //! Wire v2 Sidecars, MCP servers, Space `SKILL.md` capsules, and Agent Harness profiles under
 //! one ADR-0002 identity model with G3 RBAC filtering.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use axum::extract::{Query, State};
-use axum::routing::{get, post};
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
-use fdbase_ext::{ManifestV2, WirePluginInfo};
+use fdbase_ext::{FDBPKG_MANIFEST_FILENAME, ManifestV2, WirePluginInfo};
 use fdbase_proto::dto::ext_catalog::{UnifiedExtensionCatalogResponse, UnifiedExtensionEntry};
 use fdbase_proto::dto::mcp::McpTransport;
 use fdbase_proto::dto::plugins::{
@@ -27,6 +27,10 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::auth::AuthPrincipal;
 use crate::error::ApiResult;
+use crate::extension_installer::{
+    InstallExtensionRequest, InstallExtensionResponse, InstalledExtensionRecord,
+    UninstallExtensionResponse,
+};
 use crate::state::AppState;
 
 /// Query parameters for `GET /api/v1/extensions/catalog`.
@@ -60,11 +64,68 @@ pub struct ReloadExtensionsResponse {
     pub reloaded_at: DateTime<Utc>,
 }
 
-/// Mounts unified extension catalog and local dev hot-reload routes.
+/// Mounts unified extension catalog, install/uninstall, and local dev hot-reload routes.
 pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/extensions/catalog", get(list_extension_catalog))
+        .route("/api/v1/extensions/install", post(install_extension))
+        .route("/api/v1/extensions/{id}", delete(uninstall_extension))
         .route("/api/v1/extensions/reload", post(reload_extensions))
+}
+
+/// Installs or upgrades an external extension from a `.fdbpkg` archive, TUF-Lite signed
+/// registry snapshot, or validated local dev/MCP manifest.
+#[utoipa::path(
+    post,
+    path = "/api/v1/extensions/install",
+    tag = "Extensions",
+    security(("bearer_auth" = [])),
+    request_body = InstallExtensionRequest,
+    responses(
+        (status = 200, description = "Installed extension metadata and extracted file list", body = InstallExtensionResponse),
+        (status = 400, description = "Invalid package, manifest, or checksum", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 403, description = "Forbidden (owner/admin required or signature check failed)", body = ErrorBody)
+    )
+)]
+pub async fn install_extension(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Json(req): Json<InstallExtensionRequest>,
+) -> ApiResult<Json<InstallExtensionResponse>> {
+    let services = state.require_services()?;
+    let res = services.extensions.install(&principal, req).await?;
+    Ok(Json(res))
+}
+
+/// Uninstalls an external extension by ID or slug, disconnecting any active Wire session and
+/// cleaning extracted package artifacts and `plugin_states` toggles.
+#[utoipa::path(
+    delete,
+    path = "/api/v1/extensions/{id}",
+    tag = "Extensions",
+    security(("bearer_auth" = [])),
+    params(
+        ("id" = String, Path, description = "Installed extension ID or slug")
+    ),
+    responses(
+        (status = 200, description = "Extension uninstalled", body = UninstallExtensionResponse),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 403, description = "Forbidden (owner/admin required)", body = ErrorBody),
+        (status = 404, description = "Installed extension not found", body = ErrorBody)
+    )
+)]
+pub async fn uninstall_extension(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    AxumPath(id): AxumPath<String>,
+) -> ApiResult<Json<UninstallExtensionResponse>> {
+    let services = state.require_services()?;
+    let res = services
+        .extensions
+        .uninstall(&principal, &id, &services.wire)
+        .await?;
+    Ok(Json(res))
 }
 
 /// Lists all extensions (built-in Core Plugins, connected Wire v2 sidecars, MCP servers,
@@ -115,10 +176,52 @@ pub async fn list_extension_catalog(
     // 2. Built-in fallback Agent (`agent.react-builtin`) + Agent Harness profiles (`G3`)
     items.extend(default_agent_and_harness_entries());
 
-    // 3. Connected Wire v2 Sidecars (`driver: sidecar` or manifest-declared driver/grade)
+    // 3. Connected Wire v2 Sidecars & Installed Extensions (`installed_extensions` + `plugin_states`)
     let wire_plugins = services.wire.list_plugins_with_manifests().await;
+    let installed_extensions = services.extensions.list_installed().await?;
+    let installed_by_key: HashMap<&str, &InstalledExtensionRecord> = installed_extensions
+        .iter()
+        .flat_map(|rec| [(rec.id.as_str(), rec), (rec.slug.as_str(), rec)])
+        .collect();
+    let mut emitted_installed: HashSet<String> = HashSet::new();
+
     for (info, manifest) in wire_plugins {
-        items.push(map_wire_plugin(info, manifest.as_ref()));
+        let installed_rec = installed_by_key.get(info.plugin_id.as_str()).copied();
+        let lookup_id = installed_rec
+            .map(|r| r.id.as_str())
+            .unwrap_or(info.plugin_id.as_str());
+        if let Some(rec) = installed_rec {
+            emitted_installed.insert(rec.id.clone());
+        }
+        let enabled = services
+            .core
+            .plugins
+            .is_plugin_enabled(principal.org_id, query.space_id, lookup_id)
+            .await?;
+        let effective_manifest = manifest
+            .as_ref()
+            .or_else(|| installed_rec.map(|r| &r.manifest));
+        let mut entry = map_wire_plugin(info, effective_manifest);
+        if let Some(rec) = installed_rec {
+            entry.id = rec.id.clone();
+        }
+        entry.enabled = enabled;
+        if !enabled {
+            entry.status = "disabled".to_string();
+        }
+        items.push(entry);
+    }
+
+    for rec in &installed_extensions {
+        if emitted_installed.contains(&rec.id) {
+            continue;
+        }
+        let enabled = services
+            .core
+            .plugins
+            .is_plugin_enabled(principal.org_id, query.space_id, &rec.id)
+            .await?;
+        items.push(map_installed_extension(rec, enabled));
     }
 
     // 4. Space/Org MCP Servers (`driver: mcp`, `grade: G0`)
@@ -247,13 +350,40 @@ pub async fn reload_extensions(
             .await?;
     }
 
+    let synced_manifests = services
+        .extensions
+        .sync_local_manifests(Some(principal.user_id))
+        .await?;
     let local_manifests = scan_local_extension_manifests(&state.config.data_dir);
+    let synced_by_key: HashMap<&str, &ManifestV2> = synced_manifests
+        .iter()
+        .flat_map(|m| [(m.id.as_str(), m), (m.slug.as_str(), m)])
+        .collect();
     let core_plugins = services
         .core
         .plugins
         .list_plugins(&principal, req.space_id)
         .await?;
     let wire_plugins = services.wire.list_plugins_with_manifests().await;
+    let mut wire_notified = 0usize;
+    for (info, _) in &wire_plugins {
+        let matched = synced_by_key.get(info.plugin_id.as_str()).copied();
+        match services
+            .wire
+            .notify_dev_reload(&info.plugin_id, matched)
+            .await
+        {
+            Ok(_) => wire_notified += 1,
+            Err(err) => {
+                tracing::debug!(
+                    plugin_id = %info.plugin_id,
+                    error = format!("{err:#}"),
+                    "wire sidecar did not acknowledge plugin.dev_reload"
+                );
+            }
+        }
+    }
+    let installed_extensions = services.extensions.list_installed().await?;
     let mcp_servers = services
         .mcp
         .list_servers(principal.org_id, req.space_id)
@@ -274,6 +404,16 @@ pub async fn reload_extensions(
     for manifest_id in &local_manifests {
         active_set.insert(manifest_id.clone());
     }
+    for rec in &installed_extensions {
+        if services
+            .core
+            .plugins
+            .is_plugin_enabled(principal.org_id, req.space_id, &rec.id)
+            .await?
+        {
+            active_set.insert(rec.id.clone());
+        }
+    }
     for plugin in &core_plugins.plugins {
         if plugin.enabled {
             active_set.insert(plugin.id.clone());
@@ -282,12 +422,12 @@ pub async fn reload_extensions(
 
     let catalog_count = core_plugins.plugins.len()
         + default_agent_and_harness_entries().len()
-        + wire_plugins.len()
+        + wire_plugins.len().max(installed_extensions.len())
         + mcp_servers.len()
         + skills.len();
     let active_plugins: Vec<String> = active_set.into_iter().collect();
     let reloaded = if req.dev_only {
-        healthy_wire_count + local_manifests.len()
+        healthy_wire_count + local_manifests.len() + wire_notified
     } else {
         active_plugins.len()
     };
@@ -344,7 +484,7 @@ fn scan_local_extension_manifests(data_dir: &Path) -> Vec<String> {
                 continue;
             }
             let fallback_id = entry.file_name().to_string_lossy().to_string();
-            for manifest_name in ["manifest.json", "plugin.json"] {
+            for manifest_name in [FDBPKG_MANIFEST_FILENAME, "manifest.json", "plugin.json"] {
                 let manifest_path = path.join(manifest_name);
                 let Ok(raw) = fs::read(&manifest_path) else {
                     continue;
@@ -445,6 +585,47 @@ fn map_core_plugin(plugin: PluginSummary) -> UnifiedExtensionEntry {
         },
         source: "core".to_string(),
         network_policy: network_policy.to_string(),
+    }
+}
+
+fn map_installed_extension(rec: &InstalledExtensionRecord, enabled: bool) -> UnifiedExtensionEntry {
+    let m = &rec.manifest;
+    let name = m
+        .name
+        .get("en")
+        .or_else(|| m.name.values().next())
+        .cloned()
+        .unwrap_or_else(|| rec.id.clone());
+    let description = m
+        .description
+        .as_ref()
+        .and_then(|d| d.get("en").or_else(|| d.values().next()).cloned())
+        .unwrap_or_else(|| format!("Installed extension ({})", rec.version));
+    let capabilities = if !m.capability_slots.is_empty() {
+        m.capability_slots
+            .iter()
+            .map(|c| c.as_str().to_string())
+            .collect()
+    } else {
+        normalize_legacy_capabilities(&m.capabilities)
+    };
+    UnifiedExtensionEntry {
+        id: rec.id.clone(),
+        name,
+        description,
+        grade: m.effective_grade().as_str().to_string(),
+        driver: m.effective_driver().as_str().to_string(),
+        capabilities,
+        ui_slots: m.ui_slots.iter().map(|s| s.as_str().to_string()).collect(),
+        widgets: m.widgets.clone(),
+        enabled,
+        status: if enabled {
+            "available".to_string()
+        } else {
+            "disabled".to_string()
+        },
+        source: rec.source_kind.clone(),
+        network_policy: m.effective_network_policy().as_str().to_string(),
     }
 }
 

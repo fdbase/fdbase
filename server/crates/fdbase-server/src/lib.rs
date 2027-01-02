@@ -16,6 +16,7 @@ pub mod compat_state;
 pub mod connect_channel;
 pub mod connect_relay_client;
 pub mod error;
+pub mod extension_installer;
 pub mod middleware;
 pub mod openapi;
 pub mod remote_approval;
@@ -348,6 +349,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/plugins",
             get(routes::plugins::list_plugins).patch(routes::plugins::update_plugin_state),
+        )
+        .route(
+            "/api/v1/plugins/{id}",
+            patch(routes::plugins::update_plugin_state_by_id),
         )
         // Chat & streaming + Unified Agent Hub (ADR-0008) + Communication Hub (ADR-0012)
         .merge(routes::chat::router())

@@ -37,6 +37,7 @@ pub use crate::chat_bridge::{
 use crate::canvas_service::{CanvasService, CanvasServiceDeps};
 use crate::compat_state::CompatRuntimeState;
 use crate::connect_channel::ConnectChannelHub;
+use crate::extension_installer::ExtensionInstallerService;
 use crate::routes::setup_sas::SasGrantStore;
 use crate::search::build_default_search_hub;
 use crate::tools::{
@@ -79,6 +80,7 @@ pub struct RuntimeServices {
     pub modules: Arc<ModuleRegistry>,
     pub tools: Arc<ToolRegistry>,
     pub wire: Arc<WireHub>,
+    pub extensions: Arc<ExtensionInstallerService>,
     pub mcp: Arc<McpService>,
     pub memory: Arc<MemoryHub>,
     pub memory_dreamer: Arc<MemoryDreamerRepo>,
@@ -245,6 +247,11 @@ impl AppState {
             }
         };
         let wire = Arc::new(WireHub::new(Arc::clone(&tools)));
+        let extensions = Arc::new(ExtensionInstallerService::new(
+            core.db.clone(),
+            config.data_dir.clone(),
+            core.audit.clone(),
+        ));
         let canvases = Arc::new(CanvasService::new(CanvasServiceDeps {
             db: core.db.clone(),
             core: Arc::clone(&core),
@@ -313,6 +320,7 @@ impl AppState {
             modules,
             tools,
             wire,
+            extensions,
             mcp,
             memory,
             memory_dreamer,

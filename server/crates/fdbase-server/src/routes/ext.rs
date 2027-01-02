@@ -64,7 +64,21 @@ pub async fn list_tools(
         .plugins
         .enabled_module_ids(principal.org_id, query.space_id)
         .await?;
+    let mut disabled_wire_modules = std::collections::HashSet::new();
+    for (info, _) in services.wire.list_plugins_with_manifests().await {
+        if !services
+            .core
+            .plugins
+            .is_plugin_enabled(principal.org_id, query.space_id, &info.plugin_id)
+            .await?
+        {
+            disabled_wire_modules.insert(format!("wire:{}", info.plugin_id));
+        }
+    }
     let descriptors = services.tools.list_descriptors_filtered(|module_id| {
+        if disabled_wire_modules.contains(module_id) {
+            return false;
+        }
         plugin_id_for_module(module_id).is_none() || enabled_modules.contains(module_id)
     });
     Ok(Json(descriptors))

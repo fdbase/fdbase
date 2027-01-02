@@ -129,6 +129,11 @@ pub async fn invoke_plugin_http(
         .into());
     }
     let services = state.require_services()?;
+    services
+        .core
+        .plugins
+        .require_plugin_enabled(principal.org_id, None, &plugin_id)
+        .await?;
     let res = services.wire.invoke_http(&plugin_id, req).await?;
     Ok(Json(res))
 }

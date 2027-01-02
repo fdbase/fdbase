@@ -24,6 +24,11 @@ use sqlx::Row;
 use crate::audit::AuditService;
 use crate::spaces::SpaceService;
 
+#[path = "plugins_ext.rs"]
+mod plugins_ext;
+
+use plugins_ext::{build_extension_summary, eval_parent_enabled};
+
 struct CorePluginSpec {
     id: &'static str,
     module_id: &'static str,
@@ -218,13 +223,29 @@ impl PluginService {
         req: UpdatePluginStateRequest,
     ) -> Result<PluginSummary, AppError> {
         let plugin_id = req.plugin_id.trim();
-        let spec = find_core_plugin(plugin_id)
-            .ok_or_else(|| AppError::NotFound(format!("unknown plugin '{plugin_id}'")))?;
-        let aliases: Vec<&str> = core_plugin_aliases(spec.id).to_vec();
+        let (canonical_id, aliases, core_spec, ext_meta) =
+            if let Some(spec) = find_core_plugin(plugin_id) {
+                (
+                    spec.id.to_string(),
+                    core_plugin_aliases(spec.id)
+                        .iter()
+                        .map(|s| (*s).to_string())
+                        .collect::<Vec<_>>(),
+                    Some(spec),
+                    None,
+                )
+            } else {
+                let ext = self
+                    .find_installed_extension(plugin_id)
+                    .await?
+                    .ok_or_else(|| AppError::NotFound(format!("unknown plugin '{plugin_id}'")))?;
+                let id = ext.id.clone();
+                (id.clone(), vec![id], None, Some(ext))
+            };
         let non_canonical_aliases: Vec<&str> = aliases
             .iter()
-            .copied()
-            .filter(|&alias| alias != spec.id)
+            .map(String::as_str)
+            .filter(|&alias| alias != canonical_id.as_str())
             .collect();
 
         match (req.space_id, req.enabled) {
@@ -256,7 +277,7 @@ impl PluginService {
                     "#,
                 )
                 .bind(principal.org_id.as_uuid())
-                .bind(spec.id)
+                .bind(&canonical_id)
                 .bind(enabled)
                 .bind(principal.user_id.as_uuid())
                 .execute(self.db.pool())
@@ -317,7 +338,7 @@ impl PluginService {
                 )
                 .bind(principal.org_id.as_uuid())
                 .bind(sid.as_uuid())
-                .bind(spec.id)
+                .bind(&canonical_id)
                 .bind(enabled)
                 .bind(principal.user_id.as_uuid())
                 .execute(self.db.pool())
@@ -349,7 +370,13 @@ impl PluginService {
 
         let (org_states, space_states) =
             self.load_state_maps(principal.org_id, req.space_id).await?;
-        let summary = build_summary(spec, &org_states, &space_states);
+        let summary = if let Some(spec) = core_spec {
+            build_summary(spec, &org_states, &space_states)
+        } else if let Some(ext) = ext_meta {
+            build_extension_summary(ext, &org_states, &space_states)
+        } else {
+            return Err(AppError::NotFound(format!("unknown plugin '{plugin_id}'")));
+        };
 
         self.audit
             .record(
@@ -358,9 +385,9 @@ impl PluginService {
                 Some(principal.user_id),
                 "plugin.state.updated",
                 "plugin",
-                Some(spec.id),
+                Some(&canonical_id),
                 json!({
-                    "plugin_id": spec.id,
+                    "plugin_id": canonical_id,
                     "parent_id": summary.parent_id,
                     "space_id": req.space_id,
                     "requested_enabled": req.enabled,
@@ -426,9 +453,22 @@ impl PluginService {
         if let Some(spec) = find_core_plugin(plugin_id) {
             return Ok(build_summary(spec, &org_states, &space_states).effective_enabled);
         }
-        let org_enabled = org_states.get(plugin_id).is_none_or(|r| r.enabled);
-        let space_enabled = space_states.get(plugin_id).is_none_or(|r| r.enabled);
-        Ok(org_enabled && space_enabled)
+        let installed = self.find_installed_extension(plugin_id).await?;
+        let (canonical_id, slug_opt, parent_opt) = match installed {
+            Some(ext) => (ext.id, Some(ext.slug), ext.parent_plugin),
+            None => (plugin_id.to_string(), None, None),
+        };
+        let lookup_enabled = |map: &HashMap<String, StoredPluginState>| -> bool {
+            map.get(&canonical_id)
+                .or_else(|| slug_opt.as_deref().and_then(|s| map.get(s)))
+                .or_else(|| map.get(plugin_id))
+                .is_none_or(|r| r.enabled)
+        };
+        let self_enabled = lookup_enabled(&org_states) && lookup_enabled(&space_states);
+        let parent_enabled = parent_opt
+            .as_deref()
+            .is_none_or(|parent_id| eval_parent_enabled(parent_id, &org_states, &space_states));
+        Ok(parent_enabled && self_enabled)
     }
 
     /// Returns whether `module_id` (`"chat"`, `"agent"`, `"bots"`, `"workspace"`, `"kb"`,
@@ -516,18 +556,18 @@ impl PluginService {
 
         let mut per_space: HashMap<SpaceId, HashMap<String, StoredPluginState>> = HashMap::new();
         for row in rows {
-            let sid: uuid::Uuid = row.try_get("space_id").map_err(|err| {
-                AppError::Internal(format!("failed reading plugin_states.space_id: {err}"))
-            })?;
-            let row_plugin_id: String = row.try_get("plugin_id").map_err(|err| {
-                AppError::Internal(format!("failed reading plugin_states.plugin_id: {err}"))
-            })?;
-            let enabled: bool = row.try_get("enabled").map_err(|err| {
-                AppError::Internal(format!("failed reading plugin_states.enabled: {err}"))
-            })?;
-            let updated_at: DateTime<Utc> = row.try_get("updated_at").map_err(|err| {
-                AppError::Internal(format!("failed reading plugin_states.updated_at: {err}"))
-            })?;
+            let sid: uuid::Uuid = row
+                .try_get("space_id")
+                .map_err(|e| AppError::Internal(format!("read space_id: {e}")))?;
+            let row_plugin_id: String = row
+                .try_get("plugin_id")
+                .map_err(|e| AppError::Internal(format!("read plugin_id: {e}")))?;
+            let enabled: bool = row
+                .try_get("enabled")
+                .map_err(|e| AppError::Internal(format!("read enabled: {e}")))?;
+            let updated_at: DateTime<Utc> = row
+                .try_get("updated_at")
+                .map_err(|e| AppError::Internal(format!("read updated_at: {e}")))?;
 
             let space_entry = per_space.entry(SpaceId::from_uuid(sid)).or_default();
             insert_normalized_state(space_entry, &row_plugin_id, enabled, updated_at);
@@ -567,18 +607,18 @@ impl PluginService {
 
         let mut per_space: HashMap<SpaceId, HashMap<String, StoredPluginState>> = HashMap::new();
         for row in rows {
-            let sid: uuid::Uuid = row.try_get("space_id").map_err(|err| {
-                AppError::Internal(format!("failed reading plugin_states.space_id: {err}"))
-            })?;
-            let plugin_id: String = row.try_get("plugin_id").map_err(|err| {
-                AppError::Internal(format!("failed reading plugin_states.plugin_id: {err}"))
-            })?;
-            let enabled: bool = row.try_get("enabled").map_err(|err| {
-                AppError::Internal(format!("failed reading plugin_states.enabled: {err}"))
-            })?;
-            let updated_at: DateTime<Utc> = row.try_get("updated_at").map_err(|err| {
-                AppError::Internal(format!("failed reading plugin_states.updated_at: {err}"))
-            })?;
+            let sid: uuid::Uuid = row
+                .try_get("space_id")
+                .map_err(|e| AppError::Internal(format!("read space_id: {e}")))?;
+            let plugin_id: String = row
+                .try_get("plugin_id")
+                .map_err(|e| AppError::Internal(format!("read plugin_id: {e}")))?;
+            let enabled: bool = row
+                .try_get("enabled")
+                .map_err(|e| AppError::Internal(format!("read enabled: {e}")))?;
+            let updated_at: DateTime<Utc> = row
+                .try_get("updated_at")
+                .map_err(|e| AppError::Internal(format!("read updated_at: {e}")))?;
 
             let space_entry = per_space.entry(SpaceId::from_uuid(sid)).or_default();
             insert_normalized_state(space_entry, &plugin_id, enabled, updated_at);
@@ -627,18 +667,18 @@ impl PluginService {
         let mut org_map = HashMap::new();
         let mut space_map = HashMap::new();
         for row in rows {
-            let row_space: Option<uuid::Uuid> = row.try_get("space_id").map_err(|err| {
-                AppError::Internal(format!("failed reading plugin_states.space_id: {err}"))
-            })?;
-            let plugin_id: String = row.try_get("plugin_id").map_err(|err| {
-                AppError::Internal(format!("failed reading plugin_states.plugin_id: {err}"))
-            })?;
-            let enabled: bool = row.try_get("enabled").map_err(|err| {
-                AppError::Internal(format!("failed reading plugin_states.enabled: {err}"))
-            })?;
-            let updated_at: DateTime<Utc> = row.try_get("updated_at").map_err(|err| {
-                AppError::Internal(format!("failed reading plugin_states.updated_at: {err}"))
-            })?;
+            let row_space: Option<uuid::Uuid> = row
+                .try_get("space_id")
+                .map_err(|e| AppError::Internal(format!("read space_id: {e}")))?;
+            let plugin_id: String = row
+                .try_get("plugin_id")
+                .map_err(|e| AppError::Internal(format!("read plugin_id: {e}")))?;
+            let enabled: bool = row
+                .try_get("enabled")
+                .map_err(|e| AppError::Internal(format!("read enabled: {e}")))?;
+            let updated_at: DateTime<Utc> = row
+                .try_get("updated_at")
+                .map_err(|e| AppError::Internal(format!("read updated_at: {e}")))?;
 
             if row_space.is_some() {
                 insert_normalized_state(&mut space_map, &plugin_id, enabled, updated_at);

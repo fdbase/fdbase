@@ -191,6 +191,10 @@ struct SortRuleSchema {
     dir: SortDirSchema,
 }
 
+use crate::extension_installer::{
+    InstallExtensionRequest, InstallExtensionResponse, InstalledExtensionRecord,
+    UninstallExtensionResponse,
+};
 use crate::routes::chat::{
     AutoTitleRequest, ChatAttachmentInput, ChatAttachmentKindDto, ChatMessageSearchHitDto,
     CompactionRecordDto, EditMessageAndResendRequest, RegenerateMessageRequest,
@@ -218,6 +222,7 @@ use crate::routes::memory_evolution::{
     TriggerDreamRunRequest, TriggerDreamRunResponse, UpdateMemoryPolicyRequest,
     UpdatePreferenceOptInRequest, UserCrossSpacePreferenceConfigView,
 };
+use crate::routes::plugins::UpdatePluginStateByIdRequest;
 use crate::routes::setup::{
     BootstrapSetupTemplatesRequest, BootstrapSetupTemplatesResponse, BootstrappedPresetBot,
     DetectedLocalProviderInput, ImportLocalProvidersRequest, ImportLocalProvidersResponse,
@@ -541,6 +546,12 @@ use crate::routes::updater::{
     DeviceExitMode,
     DeviceExitRequest,
     DeviceExitResponse,
+    // Extension Lifecycle & Unified Plugin Switch (ADR-0013 P0-2)
+    UpdatePluginStateByIdRequest,
+    InstalledExtensionRecord,
+    InstallExtensionRequest,
+    InstallExtensionResponse,
+    UninstallExtensionResponse,
 )))]
 struct ExtraSchemasDoc;
 

@@ -186,6 +186,7 @@ fn arch_workspace_layer_boundaries() {
 
     // Guard against vacuous passes if crate names change unexpectedly.
     for required in [
+        "fdbase-ext-schema",
         "fdbase-proto",
         "fdbase-platform",
         "fdbase-core",
@@ -208,12 +209,23 @@ fn arch_workspace_layer_boundaries() {
     for pkg in packages.values() {
         let name = pkg.name.as_str();
 
-        // L0: fdbase-proto must have ZERO workspace-internal normal dependencies.
-        if name == "fdbase-proto" {
+        // L0 leaf: fdbase-ext-schema must have ZERO workspace-internal normal dependencies.
+        if name == "fdbase-ext-schema" {
             for dep in &pkg.normal_ws_deps {
                 violations.push(format!(
-                    "[L0 violation] `fdbase-proto` must have zero workspace normal dependencies, but depends on `{dep}`"
+                    "[L0 violation] `fdbase-ext-schema` must have zero workspace normal dependencies, but depends on `{dep}`"
                 ));
+            }
+        }
+
+        // L0: fdbase-proto may ONLY depend on L0 leaf `fdbase-ext-schema` in normal workspace deps.
+        if name == "fdbase-proto" {
+            for dep in &pkg.normal_ws_deps {
+                if dep != "fdbase-ext-schema" {
+                    violations.push(format!(
+                        "[L0 violation] `fdbase-proto` may only depend on `fdbase-ext-schema`, but depends on `{dep}`"
+                    ));
+                }
             }
         }
 
