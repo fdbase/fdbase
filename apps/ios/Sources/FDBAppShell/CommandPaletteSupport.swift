@@ -91,72 +91,81 @@ public struct CommandPaletteEntry: Identifiable, Sendable, Equatable, Hashable {
     public static var defaultQuickActions: [CommandPaletteEntry] {
         [
             CommandPaletteEntry(
+                id: "action:hub",
+                title: "前往主页",
+                subtitle: "回到工作区主页与近期沟通动态",
+                systemImage: "square.grid.2x2",
+                categoryLabel: "导航",
+                action: .switchTab(.hub),
+                keywords: ["home", "hub", "主页", "指挥中心", "沟通", "对话"]
+            ),
+            CommandPaletteEntry(
                 id: "action:new_chat",
-                title: "新建工作区对话",
-                subtitle: "在指挥中心立即发起新会话",
+                title: "新建沟通",
+                subtitle: "在主页立即发起新沟通对话",
                 systemImage: "plus.bubble",
                 categoryLabel: "快捷操作",
                 action: .createNewConversation,
-                keywords: ["chat", "new", "对话", "新建"],
+                keywords: ["chat", "new", "communication", "沟通", "对话", "新建", "指挥中心"],
                 shortcutHint: "⌘N"
             ),
             CommandPaletteEntry(
                 id: "action:voice_start",
-                title: "开始随手录音",
+                title: "开始会议录音",
                 subtitle: "启动防打断本地分段会议录音",
                 systemImage: "mic.fill",
                 categoryLabel: "快捷操作",
                 action: .startVoiceCapture,
-                keywords: ["voice", "mic", "meeting", "录音", "会议"]
+                keywords: ["voice", "mic", "meeting", "录音", "会议", "随手录音"]
             ),
             CommandPaletteEntry(
                 id: "action:kb",
-                title: "打开资料库",
-                subtitle: "浏览空间目录树、治理文档与全文检索",
+                title: "打开知识",
+                subtitle: "浏览空间知识库、资料库目录树与文档检索",
                 systemImage: "books.vertical",
                 categoryLabel: "模块",
                 action: .openWorkspaceModule(.kb()),
-                keywords: ["kb", "docs", "资料库", "知识库", "文档"]
+                keywords: ["kb", "docs", "workspace", "知识", "知识库", "资料库", "文档"]
             ),
             CommandPaletteEntry(
                 id: "action:tables",
-                title: "打开多维表",
+                title: "打开表格",
                 subtitle: "切换卡片与紧凑表格并录入业务记录",
                 systemImage: "tablecells",
                 categoryLabel: "模块",
                 action: .openWorkspaceModule(.tables()),
-                keywords: ["tables", "table", "grid", "多维表", "表格"]
+                keywords: ["tables", "table", "grid", "表格", "多维表", "多维表格"]
             ),
             CommandPaletteEntry(
                 id: "action:calendar",
-                title: "打开日程",
+                title: "打开日历",
                 subtitle: "查看团队日程安排、忙闲时段与预约会议",
                 systemImage: "calendar",
                 categoryLabel: "模块",
                 action: .openWorkspaceModule(.calendar()),
-                keywords: ["calendar", "schedule", "freebusy", "日程", "忙闲", "日历"]
+                keywords: ["calendar", "schedule", "freebusy", "日历", "日程", "忙闲"]
             ),
             CommandPaletteEntry(
                 id: "action:bots",
-                title: "打开智能体频道",
-                subtitle: "查看团队智能体值班状态与多智能体群聊频道",
+                title: "打开沟通频道",
+                subtitle: "查看智能体频道与团队沟通协作",
                 systemImage: "person.2.wave.2",
                 categoryLabel: "模块",
                 action: .openWorkspaceModule(.bots()),
-                keywords: ["bots", "bot", "duty", "channel", "智能体", "值班", "频道", "群聊"]
+                keywords: ["bots", "bot", "duty", "channel", "沟通", "对话", "智能体", "值班", "频道", "群聊"]
             ),
             CommandPaletteEntry(
                 id: "action:memory",
-                title: "打开记忆核验",
+                title: "打开记忆",
                 subtitle: "检索热层核心记忆与冷层主题笔记，支持左滑遗忘",
                 systemImage: "brain.head.profile",
                 categoryLabel: "模块",
                 action: .openWorkspaceModule(.memory()),
-                keywords: ["memory", "recall", "forget", "记忆", "核验", "遗忘", "笔记"]
+                keywords: ["memory", "recall", "forget", "记忆", "记忆核验", "核验", "遗忘", "笔记"]
             ),
             CommandPaletteEntry(
                 id: "action:approvals",
-                title: "查看待办审批",
+                title: "查看审批",
                 subtitle: "前往人工审批队列核验请求",
                 systemImage: "checkmark.square",
                 categoryLabel: "导航",
@@ -165,21 +174,21 @@ public struct CommandPaletteEntry: Identifiable, Sendable, Equatable, Hashable {
             ),
             CommandPaletteEntry(
                 id: "action:spaces",
-                title: "浏览工作区空间",
+                title: "浏览空间",
                 subtitle: "查阅团队空间文件与知识库",
                 systemImage: "folder",
                 categoryLabel: "导航",
                 action: .switchTab(.spaces),
-                keywords: ["spaces", "files", "空间", "文件"]
+                keywords: ["spaces", "files", "workspace", "空间", "知识", "知识库", "文件"]
             ),
             CommandPaletteEntry(
                 id: "action:settings",
-                title: "打开工作区设置",
-                subtitle: "管理外观模式、会话与多工作区切换",
+                title: "打开设置",
+                subtitle: "管理外观模式、插件与多工作区切换",
                 systemImage: "slider.horizontal.3",
                 categoryLabel: "导航",
                 action: .switchTab(.settings),
-                keywords: ["settings", "theme", "设置", "主题"]
+                keywords: ["settings", "theme", "plugins", "设置", "主题", "插件", "插件市场"]
             ),
         ]
     }

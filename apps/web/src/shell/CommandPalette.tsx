@@ -230,10 +230,18 @@ export function CommandPalette({
       ...(isPluginEnabled('core.chat')
         ? [
             {
+              id: 'action-chat',
+              title: '打开沟通',
+              subtitle: '进入统一沟通中枢与会话列表',
+              keywords: 'chat agent communication hub 沟通 对话 ai 中枢 会话',
+              icon: <MessageSquare size={15} strokeWidth={1.75} />,
+              run: () => onNavigate?.('chat'),
+            },
+            {
               id: 'action-new-chat',
               title: '新建对话',
-              subtitle: '在当前空间发起新会话',
-              keywords: 'new chat conversation 新建 对话 会话',
+              subtitle: '在当前空间发起新沟通会话',
+              keywords: 'new chat conversation communication 新建 沟通 对话 会话',
               icon: <Plus size={15} strokeWidth={1.75} />,
               run: () => {
                 onCreateConversation?.();
@@ -251,22 +259,17 @@ export function CommandPalette({
           pendingApprovalCount > 0 ? `${pendingApprovalCount} 待审批` : undefined,
         hasAttention: pendingApprovalCount > 0,
         icon: <ShieldCheck size={15} strokeWidth={1.75} />,
-        run: () => {
-          onNavigate?.('approvals');
-        },
+        run: () => onNavigate?.('approvals'),
       },
       ...(isPluginEnabled('core.workspace')
         ? [
             {
               id: 'action-kb',
-              title: '打开知识工作区',
+              title: '打开知识',
               subtitle: '目录树、Markdown 文档与基础文件',
-              keywords:
-                'workspace kb knowledge base docs files 知识工作区 知识库 文档 文件',
+              keywords: 'workspace kb knowledge base docs files 知识 知识库 知识工作区 文档 文件',
               icon: <BookOpen size={15} strokeWidth={1.75} />,
-              run: () => {
-                onNavigate?.('kb');
-              },
+              run: () => onNavigate?.('kb'),
             },
           ]
         : []),
@@ -274,14 +277,11 @@ export function CommandPalette({
         ? [
             {
               id: 'action-tables',
-              title: '打开多维表格',
+              title: '打开表格',
               subtitle: '结构化数据表与记录',
-              keywords:
-                'tables spreadsheet database grid crm 多维表格 数据表 多维表 表格',
+              keywords: 'tables spreadsheet database grid crm 表格 多维表格 数据表 多维表',
               icon: <Table2 size={15} strokeWidth={1.75} />,
-              run: () => {
-                onNavigate?.('tables');
-              },
+              run: () => onNavigate?.('tables'),
             },
           ]
         : []),
@@ -289,13 +289,11 @@ export function CommandPalette({
         ? [
             {
               id: 'action-calendar',
-              title: '打开日程日历',
+              title: '打开日历',
               subtitle: '查看日程安排与时间表',
-              keywords: 'calendar schedule 日程 日历 排期',
+              keywords: 'calendar schedule 日历 日程 日程日历 排期',
               icon: <CalendarDays size={15} strokeWidth={1.75} />,
-              run: () => {
-                onNavigate?.('calendar');
-              },
+              run: () => onNavigate?.('calendar'),
             },
           ]
         : []),
@@ -303,13 +301,11 @@ export function CommandPalette({
         ? [
             {
               id: 'action-meetings',
-              title: '打开会议录音与纪要',
+              title: '打开会议',
               subtitle: '录音转写、会议总结与待办提取',
-              keywords: 'meetings notes minutes 会议 纪要 录音',
+              keywords: 'meetings notes minutes 会议 会议录音 纪要 录音',
               icon: <Mic size={15} strokeWidth={1.75} />,
-              run: () => {
-                onNavigate?.('meetings');
-              },
+              run: () => onNavigate?.('meetings'),
             },
           ]
         : []),
@@ -321,21 +317,17 @@ export function CommandPalette({
               subtitle: '编排自动化流程与审批检查点',
               keywords: 'workflows automation 工作流 工作流引擎 自动化 流程',
               icon: <Workflow size={15} strokeWidth={1.75} />,
-              run: () => {
-                onNavigate?.('workflows');
-              },
+              run: () => onNavigate?.('workflows'),
             },
           ]
         : []),
       {
         id: 'action-extensions',
-        title: '打开扩展中心',
+        title: '打开插件',
         subtitle: '浏览、安装与按空间启停插件能力',
-        keywords: 'extensions plugins marketplace 扩展 插件 中心',
+        keywords: 'extensions plugins marketplace store 插件 插件市场 扩展 扩展中心 中心',
         icon: <Blocks size={15} strokeWidth={1.75} />,
-        run: () => {
-          onNavigate?.('extensions');
-        },
+        run: () => onNavigate?.('extensions'),
       },
       {
         id: 'action-settings',
@@ -343,22 +335,17 @@ export function CommandPalette({
         subtitle: '空间、成员、模型与更新',
         keywords: 'settings preferences 设置 系统 模型 更新',
         icon: <Settings size={15} strokeWidth={1.75} />,
-        run: () => {
-          onNavigate?.('settings');
-        },
+        run: () => onNavigate?.('settings'),
       },
       ...(onOpenMemoryInspector
         ? [
             {
               id: 'action-memory-hub',
-              title: '打开空间记忆',
+              title: '打开记忆',
               subtitle: '查看与管理空间记忆',
-              keywords:
-                'memory memoryhub recall forget skill mcp 记忆 空间记忆 召回 遗忘 溯源',
+              keywords: 'memory memoryhub recall forget skill mcp 记忆 空间记忆 召回 遗忘 溯源',
               icon: <Brain size={15} strokeWidth={1.75} />,
-              run: () => {
-                onOpenMemoryInspector();
-              },
+              run: () => onOpenMemoryInspector(),
             },
           ]
         : []),
@@ -674,7 +661,7 @@ export function CommandPalette({
               type="text"
               className="cmd-palette-input"
               value={query}
-              placeholder="全局搜索对话、知识工作区、多维表格或快捷操作…"
+              placeholder="全局搜索沟通、知识、表格或快捷操作…"
               onChange={(e) => {
                 setQuery(e.target.value);
                 setActiveIndex(0);

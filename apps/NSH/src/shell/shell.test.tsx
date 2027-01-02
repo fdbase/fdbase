@@ -18,6 +18,7 @@ import {
   inspectorOpen,
 } from "../lib/store";
 import { parseCommandPaletteQuery } from "./CommandPalette";
+import { buildNavItems } from "./commandPaletteNav";
 import {
   clearDesktopNotificationStateForTest,
   dispatchDesktopNotification,
@@ -100,13 +101,14 @@ test("commits input text cleanly through ToneInput", async () => {
 
 test("cycles sidebar through expanded (icon+label), rail (icon-only), and hidden states", async () => {
   const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
-  // Default expanded: consolidated Knowledge Workspace label visible, legacy split labels absent
-  expect(app.texts()).toContain("知识库");
-  expect(app.texts()).toContain("记忆");
-  expect(app.texts()).toContain("会议");
-  expect(app.texts()).toContain("插件市场");
+  // Default expanded: ADR-0012 strict two-char primary nav labels visible, legacy split labels absent
+  for (const label of ["主页", "沟通", "插件", "知识", "记忆", "日历", "会议"]) {
+    expect(app.texts()).toContain(label);
+    expect([...label].length).toBe(2);
+  }
   expect(app.texts()).not.toContain("审批");
   expect(app.texts()).not.toContain("数据表");
+  expect(app.texts()).not.toContain("插件市场");
 
   // Frameless 3-column invariants: fixed-anchor toggles + bottom-left utility buttons + no standalone Settings in Sidebar
   expect(app.shows("id:fixed-left-toggle-anchor")).toBe(true);
@@ -117,7 +119,7 @@ test("cycles sidebar through expanded (icon+label), rail (icon-only), and hidden
 
   // 1st click -> rail (icon-only); fixed anchors stay mounted & rail top has no history arrows
   await app.press("id:toggle-sidebar");
-  expect(app.texts()).not.toContain("知识库");
+  expect(app.texts()).not.toContain("知识");
   expect(app.shows("id:fixed-left-toggle-anchor")).toBe(true);
   expect(app.shows("id:fixed-right-toggle-anchor")).toBe(true);
   expect(app.shows("id:nav-back")).toBe(false);
@@ -126,13 +128,13 @@ test("cycles sidebar through expanded (icon+label), rail (icon-only), and hidden
 
   // 2nd click -> hidden; fixed anchors still mounted
   await app.press("id:toggle-sidebar");
-  expect(app.texts()).not.toContain("知识库");
+  expect(app.texts()).not.toContain("知识");
   expect(app.shows("id:fixed-left-toggle-anchor")).toBe(true);
   expect(app.shows("id:fixed-right-toggle-anchor")).toBe(true);
 
   // 3rd click -> back to expanded
   await app.press("id:toggle-sidebar");
-  await app.waitFor("text:知识库");
+  await app.waitFor("text:知识");
 });
 
 test("renders Undo toast button via JS action map and triggers callback", async () => {
@@ -600,23 +602,38 @@ describe("ZC-08 / ZC-17 / ZC-27 / ZC-33 Shell Unit & Integration Tests", () => {
     expect(app.texts().some((line) => line.includes('"settingsSection":"approvals"'))).toBe(true);
   });
 
+  test("CommandPalette navigation preserves legacy search aliases alongside two-char primary nav terms", () => {
+    const items = buildNavItems();
+    const byId = new Map(items.map((item) => [item.id, item]));
+
+    expect(byId.get("nav:agent")?.keywords).toContain("沟通");
+    expect(byId.get("nav:agent")?.keywords).toContain("对话");
+    expect(byId.get("nav:plugins")?.keywords).toContain("插件");
+    expect(byId.get("nav:plugins")?.keywords).toContain("插件市场");
+    expect(byId.get("nav:workspace")?.keywords).toContain("知识");
+    expect(byId.get("nav:workspace")?.keywords).toContain("知识库");
+    expect(byId.get("nav:home")?.keywords).toContain("主页");
+    expect(byId.get("nav:memory")?.keywords).toContain("记忆");
+    expect(byId.get("nav:meetings")?.keywords).toContain("会议");
+  });
+
   test("reordering sidebar keeps all nav items visible and clickable without blanking out", async () => {
     const app = await open("./ShellTestHarness.tsx", { ...DESKTOP_VIEWPORT, platform: "macos" });
-    expect(app.texts()).toContain("对话");
+    expect(app.texts()).toContain("沟通");
     expect(app.texts()).toContain("记忆");
     expect(app.texts()).toContain("查找");
     expect(app.texts()).toContain("通知");
     expect(app.shows("id:nav-user-menu")).toBe(true);
     expect(app.shows("id:nav-settings")).toBe(false);
 
-    // Drag "记忆" directly onto "对话" via real pointer drag gesture
+    // Drag "记忆" directly onto "沟通" via real pointer drag gesture
     await app.drag("id:nav-memory", "id:nav-agent");
     await app.waitFor("text:navOrder:memory,agent,home,workspace,calendar,meetings,plugins|custom:yes");
     // Dragging must not accidentally navigate to the dragged route
     expect(app.texts()).toContain("route:home");
 
     // All nav items + bottom-left utility buttons must stay rendered and interactive after switching to custom order
-    for (const label of ["对话", "主页", "知识库", "记忆", "日历", "会议", "插件市场", "查找", "通知"]) {
+    for (const label of ["沟通", "主页", "知识", "记忆", "日历", "会议", "插件", "查找", "通知"]) {
       expect(app.texts()).toContain(label);
     }
     await app.wait(80);
@@ -629,7 +646,7 @@ describe("ZC-08 / ZC-17 / ZC-27 / ZC-33 Shell Unit & Integration Tests", () => {
     await app.press("id:nav-reset-order-memory");
     await app.waitFor("text:navOrder:agent,home,workspace,memory,calendar,meetings,plugins|custom:no");
 
-    for (const label of ["对话", "主页", "知识库", "记忆", "日历", "会议", "插件市场", "查找", "通知"]) {
+    for (const label of ["沟通", "主页", "知识", "记忆", "日历", "会议", "插件", "查找", "通知"]) {
       expect(app.texts()).toContain(label);
     }
     await app.press("id:nav-agent");

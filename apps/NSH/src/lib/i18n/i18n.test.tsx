@@ -482,7 +482,13 @@ test("switches locale reactively, interpolates params, and maps legacy persisted
     setLocalePreference("zh-CN", false);
     expect(resolvedLocale()).toBe("zh-CN");
     expect(resolvedBcp47()).toBe("zh-CN");
-    expect(t("nav.workspace")).toBe("知识库");
+    expect(t("nav.home")).toBe("主页");
+    expect(t("nav.agent")).toBe("沟通");
+    expect(t("nav.plugins")).toBe("插件");
+    expect(t("nav.workspace")).toBe("知识");
+    expect(t("nav.memory")).toBe("记忆");
+    expect(t("nav.calendar")).toBe("日历");
+    expect(t("nav.meetings")).toBe("会议");
     expect(t("nav.pages")).toBe("文档");
     expect(t("settings.plugins.enabledSummary", { enabled: 3, total: 15 })).toBe("已启用 3 / 15");
 
@@ -510,14 +516,16 @@ test("follows device locale in headless UI and updates Shell live between en and
   });
   expect(appEn.texts()).toContain("Knowledge");
   expect(appEn.texts()).toContain("Memory");
-  expect(appEn.texts()).not.toContain("知识库");
+  expect(appEn.texts()).not.toContain("知识");
 
   const appZh = await open("../../shell/ShellTestHarness.tsx", {
     width: 1280,
     height: 800,
     locale: "zh-Hans-CN",
   });
-  expect(appZh.texts()).toContain("知识库");
+  expect(appZh.texts()).toContain("沟通");
+  expect(appZh.texts()).toContain("插件");
+  expect(appZh.texts()).toContain("知识");
   expect(appZh.texts()).toContain("记忆");
 });
 

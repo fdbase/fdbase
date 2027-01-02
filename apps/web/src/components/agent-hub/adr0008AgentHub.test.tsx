@@ -217,7 +217,10 @@ describe('ADR-0008 Web Frontend (Parent-Child Plugins, Unified AI Hub, 5-Constit
 
     const buttons = findNodes(container, (n) => n.tagName === 'BUTTON');
     const ariaLabels = buttons.map((b) => (b.attributes as Map<string, string> | undefined)?.get('aria-label') ?? '');
-    expect(ariaLabels).toContain('AI 中枢');
+    expect(ariaLabels).toContain('沟通');
+    expect(ariaLabels).toContain('知识');
+    expect(ariaLabels).toContain('表格');
+    expect(ariaLabels).not.toContain('AI 中枢');
     expect(ariaLabels).not.toContain('多 Bot 协作');
     expect(ariaLabels).not.toContain('工作流引擎');
   });

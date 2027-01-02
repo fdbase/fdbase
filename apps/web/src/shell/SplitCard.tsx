@@ -214,7 +214,7 @@ export function SplitCard({
           <aside
             className="roster-column"
             style={{ width: `${rosterWidth}px` }}
-            aria-label="AI 中枢导航"
+            aria-label="沟通导航"
           >
             <div className="roster-header">
               <div className="roster-title-row">
@@ -224,7 +224,7 @@ export function SplitCard({
                   className="roster-title-icon"
                   aria-hidden="true"
                 />
-                <h1 className="roster-title">AI 中枢</h1>
+                <h1 className="roster-title">沟通</h1>
               </div>
               <div className="roster-actions">
                 <Popover.Root

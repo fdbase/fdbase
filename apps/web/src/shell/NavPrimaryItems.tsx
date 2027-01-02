@@ -51,20 +51,20 @@ export function NavPrimaryItems({
         const meta =
           key === 'chat'
             ? {
-                label: 'AI 中枢',
+                label: '沟通',
                 active: isAgentHubActive,
                 icon: <MessageSquare size={19} strokeWidth={1.75} />,
                 dot: chatDot,
               }
             : key === 'kb'
               ? {
-                  label: '知识工作区',
+                  label: '知识',
                   active: activeSection === 'kb',
                   icon: <BookOpen size={19} strokeWidth={1.75} />,
                   dot: null,
                 }
               : {
-                  label: '多维表格',
+                  label: '表格',
                   active: activeSection === 'tables',
                   icon: <Table2 size={19} strokeWidth={1.75} />,
                   dot: null,

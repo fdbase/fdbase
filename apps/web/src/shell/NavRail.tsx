@@ -114,20 +114,20 @@ export function NavRail({
     if (isEnabled('core.calendar')) {
       items.push({
         section: 'calendar',
-        label: '日程日历',
+        label: '日历',
         icon: <CalendarDays size={15} strokeWidth={1.75} />,
       });
     }
     if (isEnabled('core.meetings')) {
       items.push({
         section: 'meetings',
-        label: '会议录音与纪要',
+        label: '会议',
         icon: <Mic size={15} strokeWidth={1.75} />,
       });
     }
     items.push({
       section: 'extensions',
-      label: '扩展中心',
+      label: '插件',
       icon: <Blocks size={15} strokeWidth={1.75} />,
     });
     return items;

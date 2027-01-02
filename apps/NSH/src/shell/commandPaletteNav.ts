@@ -29,7 +29,7 @@ export function buildNavItems(): CommandItem[] {
       group: t("cmd.group.nav"),
       shortcut: getRouteShortcutCombo("workspace"),
       checked: cur === "workspace" || cur === "pages" || cur === "tables" || cur === "files",
-      keywords: ["workspace", "knowledge", "kb", "知识库", "文档", "数据表", "文件"],
+      keywords: ["workspace", "knowledge", "kb", "知识", "知识库", "文档", "数据表", "文件"],
     },
     {
       id: "nav:pages",
@@ -63,7 +63,7 @@ export function buildNavItems(): CommandItem[] {
       group: t("cmd.group.nav"),
       shortcut: getRouteShortcutCombo("agent"),
       checked: cur === "agent" && (activeRouteParams().agentSubMode ?? "chat") === "chat",
-      keywords: ["agent", "chat", "terminal", "diff", "对话", "总管"],
+      keywords: ["agent", "chat", "communication", "terminal", "diff", "沟通", "对话", "消息", "联系人", "话题", "总管"],
     },
     ...(isSpacePluginEnabled("core.bots")
       ? [
@@ -121,7 +121,7 @@ export function buildNavItems(): CommandItem[] {
       group: t("cmd.group.nav"),
       shortcut: getRouteShortcutCombo("plugins"),
       checked: cur === "plugins",
-      keywords: ["plugins", "marketplace", "store", "插件市场", "商店"],
+      keywords: ["plugins", "marketplace", "store", "插件", "插件市场", "商店"],
     },
     {
       id: "nav:settings",

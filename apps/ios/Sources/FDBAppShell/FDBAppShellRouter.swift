@@ -17,7 +17,7 @@ public enum FDBMainTab: String, Sendable, CaseIterable, Hashable {
 
     public var title: String {
         switch self {
-        case .hub: return "指挥中心"
+        case .hub: return "主页"
         case .approvals: return "审批"
         case .spaces: return "空间"
         case .settings: return "设置"

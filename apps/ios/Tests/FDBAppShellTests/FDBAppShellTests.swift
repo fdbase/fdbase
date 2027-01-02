@@ -608,4 +608,25 @@ struct FDBAppShellTests {
         #expect(router.activeWorkspaceModule == nil)
         #expect(router.selectedTab == .hub)
     }
+
+    @MainActor
+    @Test("ADR-0012 converges primary tabs to strict two-char Chinese titles and retains legacy command palette keywords")
+    func twoCharMainTabsAndLegacyCommandPaletteKeywords() {
+        #expect(FDBMainTab.hub.title == "主页")
+        #expect(FDBMainTab.approvals.title == "审批")
+        #expect(FDBMainTab.spaces.title == "空间")
+        #expect(FDBMainTab.settings.title == "设置")
+        for tab in FDBMainTab.allCases {
+            #expect(tab.title.count == 2)
+        }
+
+        let actions = CommandPaletteEntry.defaultQuickActions
+        #expect(actions.contains { $0.id == "action:hub" && $0.matches(query: "主页") && $0.matches(query: "指挥中心") })
+        #expect(actions.contains { $0.id == "action:new_chat" && $0.matches(query: "沟通") && $0.matches(query: "对话") })
+        #expect(actions.contains { $0.id == "action:kb" && $0.matches(query: "知识") && $0.matches(query: "知识库") && $0.matches(query: "资料库") })
+        #expect(actions.contains { $0.id == "action:memory" && $0.matches(query: "记忆") })
+        #expect(actions.contains { $0.id == "action:calendar" && $0.matches(query: "日历") && $0.matches(query: "日程") })
+        #expect(actions.contains { $0.id == "action:voice_start" && $0.matches(query: "会议") })
+        #expect(actions.contains { $0.id == "action:settings" && $0.matches(query: "插件") && $0.matches(query: "插件市场") })
+    }
 }

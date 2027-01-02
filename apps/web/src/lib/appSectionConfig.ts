@@ -62,23 +62,23 @@ export function resolveSectionContextTitle(
 ): string {
   switch (effectiveSection) {
     case 'chat':
-      return selectedConversationTitle || 'AI 中枢';
+      return selectedConversationTitle || '沟通';
     case 'approvals':
       return '系统设置 · 审批记录';
     case 'bots':
-      return 'AI 中枢 · 专职岗位';
+      return '沟通 · 专职岗位';
     case 'kb':
-      return '知识工作区';
+      return '知识';
     case 'tables':
-      return '多维表格';
+      return '表格';
     case 'calendar':
-      return '日程日历';
+      return '日历';
     case 'meetings':
-      return '会议录音与纪要';
+      return '会议';
     case 'workflows':
-      return 'AI 中枢 · 自动化与工作流';
+      return '沟通 · 自动化与工作流';
     case 'extensions':
-      return '扩展中心';
+      return '插件';
     default:
       return '系统设置';
   }
