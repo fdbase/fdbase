@@ -273,8 +273,8 @@ describe("Plugin Marketplace icon coverage & catalog merge", () => {
   });
 });
 
-describe("Plugin Marketplace UI & Detail Page (headless)", () => {
-  test("renders 9 business sections, orthogonal tabs, preserved groups when filtering, manage mode, search, and detail breadcrumbs", async () => {
+describe("Plugin Marketplace App Store UI & Detail Page (headless)", () => {
+  test("renders 2-row App Store header, Discover editorial home, dedicated channels, installed view, search, and detail breadcrumbs", async () => {
     const app = await open("./PluginsStoreTestHarness.tsx", {
       width: 1280,
       height: 860,
@@ -283,29 +283,32 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     });
 
     await app.waitFor("id:plugins-store-pane");
-    await app.waitFor("id:plugins-section-ai_agents");
-    await app.waitFor("id:plugins-section-knowledge_docs");
-    await app.waitFor("id:plugins-section-data_extraction");
-    await app.waitFor("id:plugins-section-team_collab");
-    await app.waitFor("id:plugins-section-integration_auto");
-    await app.waitFor("id:plugins-section-dev_tools");
-    await app.waitFor("id:plugins-section-local_engines");
+    await app.waitFor("id:plugins-store-header");
+    await app.waitFor("id:plugins-discover-view");
+    await app.waitFor("id:plugins-discover-hero");
     await app.waitFor("id:plugins-section-templates");
     await app.waitFor("id:plugins-section-themes");
+    await app.waitFor("id:plugins-section-core-discover");
+    await app.waitFor("id:plugins-section-ecosystem-discover");
 
+    // 2-row clean header: no "全部" tab and no redundant 3rd quick-links row
     expect(app.texts()).toContain("插件市场");
-    expect(app.texts()).toContain("AI 与智能体");
-    expect(app.texts()).toContain("知识与文档");
-    expect(app.texts()).toContain("数据与提取");
-    expect(app.texts()).toContain("日程与协作");
-    expect(app.texts()).toContain("集成与自动化");
-    expect(app.texts()).toContain("开发者工具");
-    expect(app.texts()).toContain("本机 CLI 引擎");
+    expect(app.texts()).toContain("探索");
+    expect(app.texts()).toContain("核心模块");
+    expect(app.texts()).toContain("扩展与技能");
     expect(app.texts()).toContain("场景模板");
     expect(app.texts()).toContain("外观主题");
-    expect(app.texts()).toContain("Custom Sidecar Linter");
+    expect(app.texts()).toContain("本机引擎");
+    expect(app.texts()).toContain("已安装");
+    expect(app.texts()).not.toContain("全部");
+    expect(app.texts()).not.toContain("核心父子插件容器");
+
+    // Editorial Hero & Shelves content
+    expect(app.texts()).toContain("一键搭建 AI 协作空间");
+    expect(app.texts()).toContain("连接 MCP 与本机算力");
     expect(app.texts()).toContain("CRM 销售商机管道");
     expect(app.texts()).toContain("Tone 纸白浅色");
+    expect(app.texts()).toContain("Custom Sidecar Linter");
 
     // List cards must NOT render developer text noise
     expect(app.texts()).not.toContain("开发者：FDBase 官方");
@@ -314,99 +317,99 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     await app.press("id:plugin-open-route-core.workspace");
     await app.waitFor("text:route:workspace");
 
-    // Orthogonal Capsule Tab: Templates (only templates, not themes or core)
-    await app.press("id:plugins-tab-template");
+    // Shelf "See All ›" navigates to dedicated Templates channel
+    await app.press("id:plugins-see-all-templates");
     await app.waitFor("id:plugins-section-templates");
     expect(app.texts()).toContain("CRM 销售商机管道");
     expect(app.texts()).not.toContain("Tone 纸白浅色");
     expect(app.texts()).not.toContain("统一知识库工作区");
 
-    // Orthogonal Capsule Tab: Themes (only themes, not templates)
+    // Channel Tab: Themes renders miniature preview cards only
     await app.press("id:plugins-tab-theme");
     await app.waitFor("id:plugins-section-themes");
     expect(app.texts()).toContain("Tone 纸白浅色");
     expect(app.texts()).not.toContain("CRM 销售商机管道");
-    expect(app.texts()).not.toContain("统一知识库工作区");
 
-    // Capsule Tab: Core Modules preserves all 5 active core business group sections (never flattened)
+    // Channel Tab: Core Modules shows deduplicated parent-child hierarchy
     await app.press("id:plugins-tab-core");
-    await app.waitFor("id:plugins-section-ai_agents");
-    await app.waitFor("id:plugins-section-knowledge_docs");
-    await app.waitFor("id:plugins-section-data_extraction");
-    await app.waitFor("id:plugins-section-team_collab");
-    await app.waitFor("id:plugins-section-integration_auto");
+    await app.waitFor("id:plugins-channel-core");
+    await app.waitFor("id:plugins-parent-child-hierarchy");
+    expect(app.texts()).toContain("统一知识库工作区");
     expect(app.texts()).not.toContain("CRM 销售商机管道");
     expect(app.texts()).not.toContain("Tone 纸白浅色");
-    expect(app.texts()).not.toContain("Claude Code");
 
-    // Toggle "插件管理" mode filters out disabled & uninstalled items and hides template/theme tabs
-    await app.press("id:plugins-manage-toggle");
-    await app.waitFor("text:返回市场");
-    expect(app.texts()).not.toContain("CRM 销售商机管道");
-    expect(app.texts()).not.toContain("自动化工作流");
+    // Channel Tab: Extensions & Skills shows empty states for MCP/Skills + Sidecar list
+    await app.press("id:plugins-tab-extensions");
+    await app.waitFor("id:plugins-channel-extensions");
+    await app.waitFor("id:plugins-section-mcp");
+    await app.waitFor("id:plugins-section-skills");
+    await app.waitFor("id:plugins-section-dev_tools");
+    expect(app.texts()).toContain("Custom Sidecar Linter");
+
+    // Channel Tab: Installed filters to active/installed items only
+    await app.press("id:plugins-tab-installed");
+    await app.waitFor("id:plugins-channel-installed");
     expect(app.texts()).toContain("统一知识库工作区");
+    expect(app.texts()).not.toContain("CRM 销售商机管道");
 
-    // Switch back to Marketplace mode
-    await app.press("id:plugins-manage-toggle");
-    await app.waitFor("text:插件管理");
-    await app.waitFor("id:plugins-section-templates");
-    await app.waitFor("id:plugins-section-themes");
+    // Switch back to Discover Home
+    await app.press("id:plugins-tab-discover");
+    await app.waitFor("id:plugins-discover-view");
 
-    // Open Core module detail view and verify fine-grained breadcrumb & developer
-    await app.press("id:plugin-more-core.workspace");
+    // Open Core module detail view by clicking card body directly
+    await app.press("id:plugin-card-open-core.workspace");
     await app.waitFor("id:plugin-detail-view");
     await app.waitFor("id:plugin-detail-breadcrumb-group");
     await app.waitFor("id:plugin-detail-developer");
     expect(app.texts()).toContain("知识与文档");
     expect(app.texts()).toContain("FDBase 官方");
 
-    // Return to Marketplace Home
+    // Return to Discover Home
     await app.press("id:plugin-detail-back");
-    await app.waitFor("id:plugins-section-ai_agents");
+    await app.waitFor("id:plugins-discover-view");
 
-    // Open Local CLI Harness detail view and verify breadcrumb (本机 CLI 引擎), developer (Anthropic) & Open CTA
-    await app.press("id:plugin-more-harness:claude");
+    // Open Local CLI Harness detail view from Local Engines channel
+    await app.press("id:plugins-tab-harness");
+    await app.waitFor("id:plugins-section-local_engines");
+    await app.press("id:plugin-card-open-harness:claude");
     await app.waitFor("id:plugin-detail-view");
     expect(app.texts()).toContain("本机 CLI 引擎");
     expect(app.texts()).toContain("Anthropic");
     await app.press("id:plugin-detail-open-btn");
     await app.waitFor("text:route:agent");
     await app.press("id:plugin-detail-back");
-    await app.waitFor("id:plugins-section-ai_agents");
 
-    // Open Theme detail view and verify breadcrumb (外观主题) & palette preview
+    // Open Theme detail view from Discover
+    await app.press("id:plugins-tab-discover");
     await app.press("id:plugin-card-open-tone-paper-light");
     await app.waitFor("id:plugin-detail-palette");
     expect(app.texts()).toContain("外观主题");
     expect(app.texts()).toContain("--background");
     await app.press("id:plugin-detail-back");
-    await app.waitFor("id:plugins-section-ai_agents");
 
-    // Open Template detail view and verify breadcrumb (场景模板) & data models
+    // Open Template detail view from Discover
     await app.press("id:plugin-card-open-crm-pipeline");
     await app.waitFor("id:plugin-detail-models");
     expect(app.texts()).toContain("场景模板");
     expect(app.texts()).toContain("accounts");
     await app.press("id:plugin-detail-back");
-    await app.waitFor("id:plugins-section-ai_agents");
 
-    // Toggle a built-in core module switch
+    // Global cross-channel search finds workflows grouped under integration_auto & supports toggle
+    await app.type("id:plugins-store-search", "自动化工作流");
+    await app.waitFor("id:plugins-search-results");
+    await app.waitFor("id:plugins-section-integration_auto");
+    await app.waitFor("id:plugin-card-core.workflows");
     await app.press("id:plugin-switch-core.workflows");
     await app.waitFor("text:已启用「自动化工作流」");
 
-    // Filter by search query (still grouped under integration_auto)
-    await app.type("id:plugins-store-search", "自动化工作流");
-    await app.waitFor("id:plugins-section-integration_auto");
-    await app.waitFor("id:plugin-card-core.workflows");
-    expect(app.texts()).toContain("自动化工作流");
-
     // Verify detail breadcrumb shows 集成与自动化
-    await app.press("id:plugin-more-core.workflows");
+    await app.press("id:plugin-card-open-core.workflows");
     await app.waitFor("id:plugin-detail-view");
     expect(app.texts()).toContain("集成与自动化");
 
-    // Return and verify direct navigation links to MCP / Skills / Harness settings sections
+    // Return and verify advanced MCP settings link tucked inside ··· overflow menu
     await app.press("id:plugin-detail-back");
+    await app.press("id:plugins-more-btn");
     await app.waitFor("id:plugins-link-mcp");
     await app.press("id:plugins-link-mcp");
     await app.waitFor("text:route:settings");
@@ -421,13 +424,15 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
       network: buildStoreNetwork(),
     });
 
-    await app.waitFor("id:plugin-switch-core.workspace");
-    await app.waitFor("id:plugin-switch-core.workflows");
+    await app.waitFor("id:plugins-tab-core");
+    await app.press("id:plugins-tab-core");
+    await app.waitFor("id:plugin-parent-switch-core.workspace");
+    await app.waitFor("id:plugin-child-switch-core.workflows");
 
-    const onThumbStyle = app.viewStyle("id:plugin-switch-core.workspace-thumb");
-    const offThumbStyle = app.viewStyle("id:plugin-switch-core.workflows-thumb");
-    const onA11y = app.accessibility("id:plugin-switch-core.workspace");
-    const offA11y = app.accessibility("id:plugin-switch-core.workflows");
+    const onThumbStyle = app.viewStyle("id:plugin-parent-switch-core.workspace-thumb");
+    const offThumbStyle = app.viewStyle("id:plugin-child-switch-core.workflows-thumb");
+    const onA11y = app.accessibility("id:plugin-parent-switch-core.workspace");
+    const offA11y = app.accessibility("id:plugin-child-switch-core.workflows");
     expect(onA11y?.checked).toBe("true");
     expect(offA11y?.checked).toBe("false");
     // In dark mode: checked track is light primary (#f2f2f5ff), so thumb MUST be dark obsidian (#070708ff),
@@ -436,7 +441,7 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     expect(offThumbStyle?.backgroundColor).toBe("#ffffffff");
   });
 
-  test("supports ManifestV2 permission review modal and local dev hot-reload (P2-3)", async () => {
+  test("supports ManifestV2 permission review modal and local dev hot-reload inside overflow menu (P2-3)", async () => {
     const app = await open("./PluginsStoreTestHarness.tsx", {
       width: 1280,
       height: 860,
@@ -449,11 +454,6 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
 
     await app.waitFor("id:plugins-store-pane");
 
-    // Trigger local dev hot-reload button and verify status indicator updates
-    await app.press("id:plugins-hot-reload-btn");
-    await app.waitFor("id:plugins-hot-reload-status");
-    await app.waitFor("text:本地开发插件已完成热重载");
-
     // Open Sidecar detail page and open ManifestV2 Sandbox Permission Review modal
     await app.press("id:plugin-card-open-ext-custom-linter");
     await app.waitFor("id:plugin-detail-view");
@@ -465,6 +465,14 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     await app.waitFor("id:plugin-perm-slots");
     expect(app.texts()).toContain("权限审查 · Custom Sidecar Linter");
     await app.press("id:plugin-permission-cancel-btn");
+    await app.press("id:plugin-detail-back");
+
+    // Open ··· overflow menu and trigger local dev hot-reload
+    await app.press("id:plugins-more-btn");
+    await app.waitFor("id:plugins-hot-reload-btn");
+    await app.press("id:plugins-hot-reload-btn");
+    await app.waitFor("id:plugins-hot-reload-status");
+    await app.waitFor("text:本地开发插件已完成热重载");
   });
 
   test("supports full MCP server lifecycle: preset creation, tool sync, detail playground invoke, and confirmed deletion", async () => {
@@ -531,9 +539,9 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     await app.press("id:mcp-preset-linear");
     await app.press("id:mcp-submit-btn");
 
-    // Card and dynamic MCP tab appear in marketplace
+    // Switch to Extensions & Skills channel -> created MCP card appears
+    await app.press("id:plugins-tab-extensions");
     await app.waitFor("id:plugin-card-mcp.srv-linear-1");
-    await app.waitFor("id:plugins-tab-mcp");
     expect(app.texts()).toContain("Linear");
 
     // Open detail view and verify McpInspectorSection & Tool Playground invocation
@@ -546,11 +554,11 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     await app.waitFor("id:mcp-playground-output");
     expect(app.texts().some((t) => t.includes("ENG-42"))).toBe(true);
 
-    // Confirm deletion via ToneDialog and return to marketplace
+    // Confirm deletion via ToneDialog and return to extensions channel
     await app.press("id:mcp-delete-btn");
     await app.waitFor("id:mcp-delete-dialog");
     await app.press("id:mcp-delete-confirm-btn");
-    await app.waitFor("id:plugins-section-ai_agents");
+    await app.waitFor("id:plugins-channel-extensions");
     expect(app.texts()).not.toContain("Linear");
   });
 
@@ -596,10 +604,10 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     await app.waitFor("id:skill-scan-report");
     expect(app.texts()).toContain("安全扫描通过，未检出高危规则命中。");
 
-    // Submit creation -> card & dynamic Skill tab appear
+    // Submit creation -> card appears inside Extensions & Skills channel
     await app.press("id:skill-submit-btn");
+    await app.press("id:plugins-tab-extensions");
     await app.waitFor("id:plugin-card-skill.pr-reviewer");
-    await app.waitFor("id:plugins-tab-skill");
 
     // Enter detail view -> verify triggers, live rescan, and delete confirmation
     await app.press("id:plugin-card-open-skill.pr-reviewer");
@@ -614,11 +622,11 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     await app.press("id:skill-delete-btn");
     await app.waitFor("id:skill-delete-dialog");
     await app.press("id:skill-delete-confirm-btn");
-    await app.waitFor("id:plugins-section-ai_agents");
+    await app.waitFor("id:plugins-channel-extensions");
     expect(app.texts()).not.toContain("PR 代码审查官");
   });
 
-  test("supports one-click template deploy, Tone theme switch, starter bundle assembly, and dynamic 7 core count", async () => {
+  test("supports one-click template deploy, Tone theme switch, hero starter bundle assembly, and dynamic 7 core count", async () => {
     const app = await open("./PluginsStoreTestHarness.tsx", {
       width: 1280,
       height: 860,
@@ -646,25 +654,25 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     await app.waitFor("id:plugins-store-pane");
     await app.waitFor("id:plugins-starter-bundles");
 
-    // One-click deploy template directly from marketplace card
+    // One-click deploy template directly from Discover shelf
     await app.waitFor("id:plugin-deploy-crm-pipeline");
     await app.press("id:plugin-deploy-crm-pipeline");
     await app.waitFor("text:已在当前空间部署模板「CRM 销售商机管道」");
     await app.waitFor("id:plugin-open-route-crm-pipeline");
 
-    // One-click apply Tone theme directly from marketplace card
+    // One-click apply Tone theme directly from Discover miniature swatch card
     await app.waitFor("id:plugin-apply-theme-tone-obsidian-dark");
     await app.press("id:plugin-apply-theme-tone-obsidian-dark");
     await app.waitFor("text:theme:tone-obsidian-dark");
     await app.waitFor("id:plugin-theme-active-tone-obsidian-dark");
 
-    // One-click apply AI Starter Bundle (enables disabled core.calendar + deploys kb-wiki-ops)
+    // One-click apply AI Starter Bundle directly from Hero Card
     await app.waitFor("id:starter-bundle-apply-team-knowledge-ops");
     await app.press("id:starter-bundle-apply-team-knowledge-ops");
     await app.waitFor("text:已装配方案「团队知识与会议中枢」（启用 1 个模块，部署 1 个模板）");
 
-    // Verify dynamic 7 core count in Source Popover
-    await app.press("id:plugins-source-btn");
+    // Verify dynamic 7 core count in ··· Overflow Popover
+    await app.press("id:plugins-more-btn");
     await app.waitFor("id:plugins-source-core-count");
     expect(app.texts().some((t) => t.endsWith("/ 7"))).toBe(true);
   });

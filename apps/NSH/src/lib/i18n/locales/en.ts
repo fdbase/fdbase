@@ -1,5 +1,6 @@
 import { agentExtraEn } from "./agentExtra";
 import { calendarEn } from "./calendarEn";
+import { pluginStoreRedesignEn } from "./pluginStoreRedesign";
 import { settingsRedesignEn } from "./settingsRedesign";
 import { sidePaneEn } from "../../../shell/sidepane/sidePaneLocale";
 import { workflowsEn } from "./workflowsEn";
@@ -1078,13 +1079,6 @@ export const en: MessageCatalog = {
   "settings.plugins.clearFilters": "Clear filters",
   "settings.plugins.emptyFiltered": "No matching plugins",
   "settings.plugins.emptyFilteredDesc": "Try a different keyword or switch categories to browse all core modules and official extensions.",
-  "settings.plugins.tab.all": "All",
-  "settings.plugins.tab.allEnabled": "All Active",
-  "settings.plugins.tab.core": "Modules",
-  "settings.plugins.tab.plugin": "Extensions",
-  "settings.plugins.tab.template": "Templates",
-  "settings.plugins.tab.theme": "Themes",
-  "settings.plugins.tab.harness": "Local Engines",
   "settings.plugins.group.aiAgents": "AI & Agents",
   "settings.plugins.group.knowledgeDocs": "Knowledge & Docs",
   "settings.plugins.group.dataExtraction": "Data & Extraction",
@@ -2163,5 +2157,5 @@ export const en: MessageCatalog = {
   "home.checklist.stepChat": "Start your first AI conversation",
   "home.checklist.stepChatCta": "Start Chat",
   "home.checklist.progress": "{done} / {total} completed",
-  ...agentExtraEn, ...calendarEn, ...workflowsEn, ...sidePaneEn, ...settingsRedesignEn,
+  ...agentExtraEn, ...calendarEn, ...workflowsEn, ...sidePaneEn, ...settingsRedesignEn, ...pluginStoreRedesignEn,
 };

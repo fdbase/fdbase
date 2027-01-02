@@ -1,23 +1,26 @@
 /**
- * PluginStoreCard — ZCode-style borderless 2-column hover row for a single marketplace item.
+ * PluginStoreCard — App Store-inspired borderless 2-column hover row for a single marketplace item.
  *
  * Visual discipline:
  * - Default state: transparent background, zero border (`bg-transparent rounded-[12px] px-3 py-2.5`).
  * - Hover state: soft rounded tint surface (`hover:bg-tint-field`).
- * - Left interactive `<Button>` wraps the 40×40 saturated `<PluginIcon size="md" />` + strictly 2 lines
- *   (title + optional 6px health dot + single-line truncated tagline; zero developer text noise).
- * - Right sibling action slot holds optional `打开` button, `···` detail trigger, and kind-aware
- *   `<ToneSwitch />`, one-click deploy/apply button, or compact status — zero nested Buttons.
+ * - Clicking the whole left body opens the detail page — zero redundant per-row `···` buttons.
+ * - Right sibling action slot keeps a single crisp action tailored to `mode`:
+ *   - `discover` (default): Open / Enable / Deploy / Apply / Get pill button (switches for MCP/Skills).
+ *   - `manage`: high-contrast `<ToneSwitch />` + optional quiet `Open` button.
+ *
+ * Strictly obeys NSH fine-grained reactivity (never destructures `props`, zero nested Buttons).
  */
 import { type JSX, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
 import type { StorePluginItem } from "../../lib/pluginCatalog";
-import { PluginIcon, ToneIcon, ToneSwitch } from "../../ui";
+import { PluginIcon, ToneSwitch } from "../../ui";
 import { AGENT_MOTION } from "../agent/motionPresets";
 
 export interface PluginStoreCardProps {
   item: StorePluginItem;
+  mode?: "discover" | "manage";
   busy?: boolean;
   onSelect: (item: StorePluginItem) => void;
   onToggle?: (item: StorePluginItem, enabled: boolean) => void;
@@ -27,15 +30,24 @@ export interface PluginStoreCardProps {
 }
 
 export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
+  const isManageMode = () => props.mode === "manage";
   const isInheritedOff = () => Boolean(props.item.inheritedDisabled);
   const effectiveOn = () => props.item.effectiveEnabled ?? props.item.enabled;
   const switchChecked = () => props.item.selfEnabled ?? props.item.enabled;
   const canOpenWorkspace = () => Boolean(effectiveOn() && props.item.openRoute);
   const hasHealthWarning = () => Boolean(props.item.healthWarning);
+  const modelCount = () => props.item.dataModels?.length ?? 0;
   const healthDotClass = () =>
     props.item.mcpServer?.circuit_open_until
       ? "w-1.5 h-1.5 rounded-full shrink-0 bg-warning"
       : "w-1.5 h-1.5 rounded-full shrink-0 bg-destructive";
+
+  const showSwitch = () => {
+    if (!props.item.toggleable) return false;
+    if (isManageMode()) return true;
+    // In Discover / browse channels, MCP & Skills keep inline switches; Core uses a single pill CTA.
+    return props.item.kind === "mcp" || props.item.kind === "skill";
+  };
 
   return (
     <View
@@ -67,9 +79,14 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
             <If when={hasHealthWarning()}>
               <View class={healthDotClass()} />
             </If>
+            <If when={props.item.kind === "template" && modelCount() > 0}>
+              <Text class="text-xs text-ink-tertiary shrink-0 tabular-nums">
+                {t("settings.plugins.templateTablesCount", { count: modelCount() })}
+              </Text>
+            </If>
             <If when={isInheritedOff()}>
               <Text class="text-xs text-ink-tertiary shrink-0">
-                {resolvedLocale() === "zh-CN" ? "随父插件停用" : "Inherited off"}
+                {resolvedLocale() === "zh-CN" ? "随父模块停用" : "Inherited off"}
               </Text>
             </If>
           </View>
@@ -79,31 +96,60 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
         </View>
       </Button>
 
-      <View class="shrink-0 flex-row items-center gap-1.5">
-        <If when={canOpenWorkspace()}>
-          <Button
-            testID={`plugin-open-route-${props.item.slug}`}
-            accessibilityLabel={`${t("common.open")} ${props.item.title}`}
-            style={AGENT_MOTION.hover}
-            onPress={() => props.onOpenRoute?.(props.item)}
-            class="min-h-7 px-2.5 py-0.5 rounded-[7px] bg-tint-field hover:bg-tint-strong items-center justify-center"
+      <View class="shrink-0 flex-row items-center gap-2">
+        {/* Core module in Discover mode: single clean Open / Enable pill */}
+        <If when={props.item.kind === "core" && !showSwitch()}>
+          <If
+            when={effectiveOn()}
+            else={
+              <Button
+                testID={`plugin-enable-${props.item.slug}`}
+                accessibilityLabel={`${t("settings.plugins.action.enable")} ${props.item.title}`}
+                disabled={Boolean(props.busy) || isInheritedOff()}
+                style={AGENT_MOTION.hover}
+                onPress={() => props.onToggle?.(props.item, true)}
+                class="min-h-7 px-3 py-0.5 rounded-full bg-tint-field hover:bg-tint-strong items-center justify-center"
+              >
+                <Text class="text-xs font-medium text-foreground">
+                  {t("settings.plugins.action.get")}
+                </Text>
+              </Button>
+            }
           >
-            <Text class="text-sm font-medium text-foreground">{t("common.open")}</Text>
-          </Button>
+            <If
+              when={Boolean(props.item.openRoute)}
+              else={
+                <Text class="text-xs font-medium text-ink-tertiary px-1.5">
+                  {t("settings.plugins.status.enabled")}
+                </Text>
+              }
+            >
+              <Button
+                testID={`plugin-open-route-${props.item.slug}`}
+                accessibilityLabel={`${t("common.open")} ${props.item.title}`}
+                style={AGENT_MOTION.hover}
+                onPress={() => props.onOpenRoute?.(props.item)}
+                class="min-h-7 px-3 py-0.5 rounded-full bg-tint-field hover:bg-tint-strong items-center justify-center"
+              >
+                <Text class="text-xs font-medium text-foreground">{t("common.open")}</Text>
+              </Button>
+            </If>
+          </If>
         </If>
 
-        <Button
-          testID={`plugin-more-${props.item.slug}`}
-          accessibilityLabel={t("settings.plugins.action.detailsA11y", { name: props.item.title })}
-          style={AGENT_MOTION.hover}
-          onPress={() => props.onSelect(props.item)}
-          class="h-7 w-7 rounded-[7px] bg-transparent hover:bg-tint-strong items-center justify-center"
-        >
-          <ToneIcon name="more-horizontal" size={15} class="tint-ink-tertiary" />
-        </Button>
-
-        {/* Toggleable items: Core modules, MCP servers, Space AI Skills */}
-        <If when={props.item.toggleable}>
+        {/* Manage mode or MCP/Skill: optional quiet Open + ToneSwitch */}
+        <If when={showSwitch()}>
+          <If when={canOpenWorkspace()}>
+            <Button
+              testID={`plugin-open-route-${props.item.slug}`}
+              accessibilityLabel={`${t("common.open")} ${props.item.title}`}
+              style={AGENT_MOTION.hover}
+              onPress={() => props.onOpenRoute?.(props.item)}
+              class="min-h-7 px-2.5 py-0.5 rounded-full bg-tint-field hover:bg-tint-strong items-center justify-center"
+            >
+              <Text class="text-xs font-medium text-foreground">{t("common.open")}</Text>
+            </Button>
+          </If>
           <ToneSwitch
             size="sm"
             checked={switchChecked()}
@@ -114,7 +160,20 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
           />
         </If>
 
-        {/* Declarative Template: one-click deploy or quiet deployed indicator */}
+        {/* Local CLI Harness: single Open pill */}
+        <If when={props.item.kind === "harness" && canOpenWorkspace()}>
+          <Button
+            testID={`plugin-open-route-${props.item.slug}`}
+            accessibilityLabel={`${t("common.open")} ${props.item.title}`}
+            style={AGENT_MOTION.hover}
+            onPress={() => props.onOpenRoute?.(props.item)}
+            class="min-h-7 px-3 py-0.5 rounded-full bg-tint-field hover:bg-tint-strong items-center justify-center"
+          >
+            <Text class="text-xs font-medium text-foreground">{t("common.open")}</Text>
+          </Button>
+        </If>
+
+        {/* Declarative Template: single Deploy / Open / Deployed pill */}
         <If when={!props.item.toggleable && props.item.kind === "template"}>
           <If
             when={props.item.status === "installed"}
@@ -125,9 +184,9 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
                 disabled={Boolean(props.busy)}
                 style={AGENT_MOTION.hover}
                 onPress={() => props.onDeployTemplate?.(props.item)}
-                class="min-h-7 px-2.5 py-0.5 rounded-[7px] bg-tint-field hover:bg-tint-strong items-center justify-center"
+                class="min-h-7 px-3 py-0.5 rounded-full bg-tint-field hover:bg-tint-strong items-center justify-center"
               >
-                <Text class="text-sm font-medium text-foreground">
+                <Text class="text-xs font-medium text-foreground">
                   {props.busy
                     ? t("settings.plugins.action.deploying")
                     : t("settings.plugins.action.deploy")}
@@ -135,13 +194,28 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
               </Button>
             }
           >
-            <Text class="text-sm text-ink-tertiary px-1">
-              {t("settings.plugins.action.deployed")}
-            </Text>
+            <If
+              when={Boolean(props.item.openRoute)}
+              else={
+                <Text class="text-xs font-medium text-ink-tertiary px-1.5">
+                  {t("settings.plugins.action.deployed")}
+                </Text>
+              }
+            >
+              <Button
+                testID={`plugin-open-route-${props.item.slug}`}
+                accessibilityLabel={`${t("common.open")} ${props.item.title}`}
+                style={AGENT_MOTION.hover}
+                onPress={() => props.onOpenRoute?.(props.item)}
+                class="min-h-7 px-3 py-0.5 rounded-full bg-tint-field hover:bg-tint-strong items-center justify-center"
+              >
+                <Text class="text-xs font-medium text-foreground">{t("common.open")}</Text>
+              </Button>
+            </If>
           </If>
         </If>
 
-        {/* Tone Theme: one-click apply or quiet active indicator */}
+        {/* Tone Theme (fallback row when shown in search results) */}
         <If when={!props.item.toggleable && props.item.kind === "theme"}>
           <If
             when={Boolean(props.item.isActiveTheme)}
@@ -151,9 +225,9 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
                 accessibilityLabel={`${t("settings.plugins.action.applyTheme")} ${props.item.title}`}
                 style={AGENT_MOTION.hover}
                 onPress={() => props.onApplyTheme?.(props.item)}
-                class="min-h-7 px-2.5 py-0.5 rounded-[7px] bg-tint-field hover:bg-tint-strong items-center justify-center"
+                class="min-h-7 px-3 py-0.5 rounded-full bg-tint-field hover:bg-tint-strong items-center justify-center"
               >
-                <Text class="text-sm font-medium text-foreground">
+                <Text class="text-xs font-medium text-foreground">
                   {t("settings.plugins.action.applyTheme")}
                 </Text>
               </Button>
@@ -161,14 +235,14 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
           >
             <Text
               testID={`plugin-theme-active-${props.item.slug}`}
-              class="text-sm font-medium text-ink-secondary px-1"
+              class="text-xs font-medium text-ink-secondary px-1.5"
             >
               {t("settings.plugins.action.activeTheme")}
             </Text>
           </If>
         </If>
 
-        {/* Sidecar Plugin: preserve Get / Connected switch behavior */}
+        {/* Sidecar Plugin: Get / Connected */}
         <If when={!props.item.toggleable && props.item.kind === "plugin"}>
           <If
             when={props.item.status === "connected"}
@@ -178,22 +252,20 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
                 accessibilityLabel={`${t("settings.plugins.action.get")} ${props.item.title}`}
                 style={AGENT_MOTION.hover}
                 onPress={() => props.onSelect(props.item)}
-                class="min-h-7 px-2.5 py-0.5 rounded-[7px] bg-tint-field hover:bg-tint-strong items-center justify-center"
+                class="min-h-7 px-3 py-0.5 rounded-full bg-tint-field hover:bg-tint-strong items-center justify-center"
               >
-                <Text class="text-sm font-medium text-foreground">
+                <Text class="text-xs font-medium text-foreground">
                   {t("settings.plugins.action.get")}
                 </Text>
               </Button>
             }
           >
-            <ToneSwitch
-              size="sm"
-              checked={true}
-              disabled={true}
+            <Text
               testID={`plugin-connected-${props.item.slug}`}
-              accessibilityLabel={t("settings.plugins.status.connected")}
-              onChange={() => undefined}
-            />
+              class="text-xs font-medium text-ink-secondary px-1.5"
+            >
+              {t("settings.plugins.status.connected")}
+            </Text>
           </If>
         </If>
       </View>

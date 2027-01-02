@@ -183,6 +183,8 @@ describe("ADR-0008 Slice 1 — Parent-Child Plugin Hierarchy & Cascade", () => {
       },
     });
 
+    await app.waitFor("id:plugins-tab-core");
+    await app.press("id:plugins-tab-core");
     await app.waitFor("id:plugins-parent-child-hierarchy");
     await app.waitFor("id:plugin-parent-group-core.chat");
     await app.waitFor("id:plugin-parent-group-core.workspace");

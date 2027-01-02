@@ -1,5 +1,6 @@
 import { agentExtraZhCN } from "./agentExtra";
 import { calendarZhCN } from "./calendarZhCN";
+import { pluginStoreRedesignZhCN } from "./pluginStoreRedesign";
 import { settingsRedesignZhCN } from "./settingsRedesign";
 import { sidePaneZhCN } from "../../../shell/sidepane/sidePaneLocale";
 import { workflowsZhCN } from "./workflowsZhCN";
@@ -1077,13 +1078,6 @@ export const zhCN = {
   "settings.plugins.clearFilters": "清空筛选",
   "settings.plugins.emptyFiltered": "未找到匹配的插件",
   "settings.plugins.emptyFilteredDesc": "尝试更换关键词或切换分类，浏览全部内置模块与官方扩展。",
-  "settings.plugins.tab.all": "全部",
-  "settings.plugins.tab.allEnabled": "全部已启用",
-  "settings.plugins.tab.core": "空间模块",
-  "settings.plugins.tab.plugin": "扩展插件",
-  "settings.plugins.tab.template": "场景模板",
-  "settings.plugins.tab.theme": "外观主题",
-  "settings.plugins.tab.harness": "本机引擎",
   "settings.plugins.group.aiAgents": "AI 与智能体",
   "settings.plugins.group.knowledgeDocs": "知识与文档",
   "settings.plugins.group.dataExtraction": "数据与提取",
@@ -2162,7 +2156,7 @@ export const zhCN = {
   "home.checklist.stepChat": "发起第一条 AI 对话",
   "home.checklist.stepChatCta": "开始对话",
   "home.checklist.progress": "已完成 {done} / {total}",
-  ...agentExtraZhCN, ...calendarZhCN, ...workflowsZhCN, ...sidePaneZhCN, ...settingsRedesignZhCN,
+  ...agentExtraZhCN, ...calendarZhCN, ...workflowsZhCN, ...sidePaneZhCN, ...settingsRedesignZhCN, ...pluginStoreRedesignZhCN,
 } as const;
 
 export type MessageKey = keyof typeof zhCN;
