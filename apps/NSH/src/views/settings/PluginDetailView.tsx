@@ -5,7 +5,7 @@
  * Editorial Anatomy:
  * 1. Top Header Band with crisp bookbinding hairline seam (`border-b border-border`):
  *    - 5 Official Language Packs: `h-[224px]` full-bleed cultural postcard cover, dark-mode
- *      calm veil, floating translucent Back/Breadcrumb & Hot Reload pills, and bottom-right
+ *      calm veil, floating translucent Back/Breadcrumb pill, and bottom-right
  *      cultural colophon caption.
  *    - Theme Packs: `h-[132px]` quiet, theme-faithful matte surface band (no illustration).
  *    - Core Modules & Extensions: `h-[112px]` serene `bg-surface` matte band.
@@ -55,9 +55,6 @@ export interface PluginDetailViewProps {
   onInstall: (item: StorePluginItem) => void;
   onUninstall: (item: StorePluginItem) => void;
   onOpenRoute?: (item: StorePluginItem) => void;
-  onHotReload?: () => void;
-  hotReloading?: boolean;
-  hotReloadStatus?: string;
   onApplyTheme?: (item: StorePluginItem) => void;
   onApplyLocale?: (item: StorePluginItem) => void;
 }
@@ -172,7 +169,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             top: 14,
             left: 16,
             zIndex: 15,
-            maxWidth: "70%",
+            maxWidth: "85%",
           }}
           class="flex-row items-center gap-1 h-8 px-2 rounded-full border"
         >
@@ -247,52 +244,6 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             </View>
           </If>
         </View>
-
-        {/* Top-Right Compact Hot Reload Glass Pill (only when onHotReload is provided) */}
-        <If when={Boolean(props.onHotReload)}>
-          <View
-            style={{
-              position: "absolute",
-              top: 14,
-              right: 16,
-              zIndex: 15,
-            }}
-            class="flex-row items-center gap-2"
-          >
-            <If when={Boolean(props.hotReloadStatus)}>
-              <View
-                style={{ ...G2, ...pill().surfaceStyle }}
-                class="h-8 px-2.5 rounded-full border items-center justify-center"
-              >
-                <Text
-                  testID="plugin-detail-hot-reload-status"
-                  style={{ color: pill().mutedInkColor }}
-                  class="text-xs font-mono"
-                >
-                  {props.hotReloadStatus}
-                </Text>
-              </View>
-            </If>
-            <Button
-              testID="plugin-detail-hot-reload-btn"
-              disabled={Boolean(props.hotReloading)}
-              accessibilityLabel={isZh() ? "热重载" : "Hot Reload"}
-              style={{ ...G2, ...pill().surfaceStyle, ...AGENT_MOTION.hover }}
-              onPress={() => props.onHotReload?.()}
-              class={`h-8 px-3 rounded-full border items-center justify-center ${pill().btnHoverClass}`}
-            >
-              <Text style={{ color: pill().inkColor }} class="text-xs">
-                {props.hotReloading
-                  ? isZh()
-                    ? "重载中…"
-                    : "Reloading…"
-                  : isZh()
-                    ? "热重载"
-                    : "Hot Reload"}
-              </Text>
-            </Button>
-          </View>
-        </If>
 
         {/* Bottom-Right Whisper-Quiet Artistic Colophon Caption */}
         <If when={hasCover()}>

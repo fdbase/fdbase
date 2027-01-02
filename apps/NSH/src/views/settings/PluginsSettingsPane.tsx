@@ -555,9 +555,6 @@ export function PluginsSettingsPane(props: PluginsSettingsPaneProps): JSX.Elemen
           onInstall={(item) => void handleInstall(item)}
           onUninstall={(item) => void handleUninstall(item)}
           onOpenRoute={handleOpenRoute}
-          onHotReload={() => void handleHotReload()}
-          hotReloading={hotReloading()}
-          hotReloadStatus={hotReloadStatus()}
           onApplyTheme={handleApplyTheme}
           onApplyLocale={(item) => void localeActions.apply(item)}
         />
