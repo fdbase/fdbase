@@ -1,0 +1,19 @@
+[package]
+name = "fdbase-comm-sync"
+version.workspace = true
+edition.workspace = true
+license = "Apache-2.0"
+description = "Pure-protocol Sans-I/O communication channel adapter contract and RFC 5322/MIME email conversational cleaner for FDBase (ADR-0012)."
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+chrono.workspace = true
+fdbase-proto.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true

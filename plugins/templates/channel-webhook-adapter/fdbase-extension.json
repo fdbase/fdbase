@@ -1,0 +1,54 @@
+{
+  "schemaVersion": "fdbase.ext/v2",
+  "id": "ext.channel-webhook-adapter",
+  "slug": "channel-webhook-adapter",
+  "version": "0.1.0",
+  "name": { "en": "Generic Webhook Channel Adapter", "zh-CN": "通用 Webhook 通道适配器样板" },
+  "description": {
+    "en": "Vendor-neutral ManifestV2 template bridging external webhooks into FDBase ChannelAdapter under low-trust source_ceiling, Vault secrets, egress allowlist, and HITL guardrails.",
+    "zh-CN": "零第三方绑定的 ManifestV2 通道适配器样板，将外部 Webhook 映射至 ChannelAdapter 窄腰，强制落盘低信任 source_ceiling、Vault 密钥与人工审批护栏。"
+  },
+  "license": "Apache-2.0",
+  "grade": "G1",
+  "driver": "sidecar",
+  "capabilitySlots": ["tools", "ui"],
+  "uiSlots": ["chat_artifact", "inspector"],
+  "runtime": { "tier": "sidecar", "transport": "http_webhook", "healthcheck": "/healthz", "rpcTimeoutSec": 20 },
+  "permissions": {
+    "requiredRole": "admin",
+    "scopes": ["channel.inbound", "channel.outbound"],
+    "egressDomains": ["hooks.example.com"],
+    "read": ["fdb://<space>/chat/*"],
+    "writeViaHitl": ["fdb://<space>/chat/outbound/*"],
+    "network": "allowlist"
+  },
+  "vaultSecrets": [
+    { "key": "CHANNEL_WEBHOOK_SIGNING_SECRET", "label": "Inbound Webhook HMAC Signing Secret", "required": true },
+    { "key": "CHANNEL_OUTBOUND_BEARER_TOKEN", "label": "Outbound Channel Bearer Token", "required": false }
+  ],
+  "events": { "subscribes": ["channel.outbound.approved"], "emits": ["channel.inbound.received"] },
+  "publicRoutes": ["/webhooks/channel/inbound"],
+  "resources": { "cpuMillis": 500, "memoryMib": 128, "maxPids": 32, "idleTimeoutSec": 300 },
+  "capabilities": ["channel", "tools"],
+  "tools": [
+    {
+      "name": "channel_webhook_inspect",
+      "module_id": "ext.channel-webhook-adapter",
+      "description": "Inspect sync cursor, egress allowlist, and source_ceiling policy (read-only).",
+      "risk_level": "read_only",
+      "parameters_schema": { "type": "object", "properties": { "conversation_key": { "type": "string" } }, "additionalProperties": false }
+    },
+    {
+      "name": "channel_webhook_send_reply",
+      "module_id": "ext.channel-webhook-adapter",
+      "description": "Deliver an HITL-approved public reply via webhook (blocks internal_only).",
+      "risk_level": "write_requires_approval",
+      "parameters_schema": {
+        "type": "object",
+        "properties": { "conversation_key": { "type": "string" }, "idempotency_key": { "type": "string" }, "text_body": { "type": "string" }, "reply_to_external_id": { "type": "string" } },
+        "required": ["conversation_key", "idempotency_key", "text_body"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

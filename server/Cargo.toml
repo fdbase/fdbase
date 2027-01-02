@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/fdbase-proto",
     "crates/fdbase-connect-proto",
+    "crates/fdbase-comm-sync",
     "crates/fdbase-platform",
     "crates/fdbase-calendar-sync",
     "crates/fdbase-agent-zeroclaw",
