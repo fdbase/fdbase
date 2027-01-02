@@ -1,0 +1,58 @@
+{
+  "schema_version": "fdbase.ext/v2",
+  "id": "ext.connect.cloudflare-tunnel",
+  "slug": "cloudflare-tunnel-connect",
+  "version": "1.0.0",
+  "name": {
+    "en": "Cloudflare Tunnel Connect Transport",
+    "zh-CN": "Cloudflare Tunnel 远程连接驱动"
+  },
+  "description": {
+    "en": "Zero-trust Apache-2.0 G3 Sidecar reference plugin implementing ADR-0009 ConnectTransport over Cloudflare Tunnel. Receives only L1's ciphertext E2EE socket and advertises allowlisted public wss:// routes with zero client app changes.",
+    "zh-CN": "零信任 Apache-2.0 G3 Sidecar 参考插件，实现 ADR-0009 ConnectTransport 能力槽；仅接入 L1 密文 E2EE 通道并上报受白名单约束的公网 wss:// 路由，三端客户端零改动直连。"
+  },
+  "license": "Apache-2.0",
+  "parent_plugin": "core.connect",
+  "grade": "G3",
+  "driver": "sidecar",
+  "capability_slots": [
+    "connect_transport"
+  ],
+  "capabilities": [
+    "connect_transport"
+  ],
+  "runtime": {
+    "tier": "sidecar",
+    "transport": "unix_socket",
+    "rpc_timeout_sec": 30
+  },
+  "permissions": {
+    "required_role": "admin",
+    "network": "allowlist",
+    "egress_domains": [
+      "*.trycloudflare.com",
+      "*.argotunnel.com",
+      "api.cloudflare.com"
+    ]
+  },
+  "vault_secrets": [
+    {
+      "key": "CLOUDFLARE_TUNNEL_TOKEN",
+      "label": "Cloudflare Named Tunnel Token",
+      "required": false,
+      "description": "Optional token for a persistent Cloudflare Named Tunnel; omit to use an ephemeral Quick Tunnel (*.trycloudflare.com)."
+    },
+    {
+      "key": "CLOUDFLARE_PUBLIC_HOSTNAME",
+      "label": "Custom Tunnel Hostname",
+      "required": false,
+      "description": "Optional public hostname (e.g. connect.example.com) mapped to a Named Tunnel; must also be permitted in permissions.egress_domains."
+    }
+  ],
+  "resources": {
+    "cpu_millis": 500,
+    "memory_mib": 128,
+    "max_pids": 16,
+    "idle_timeout_sec": 0
+  }
+}

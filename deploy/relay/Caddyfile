@@ -1,0 +1,41 @@
+# Caddy v2 TLS Reverse Proxy for Self-Hosted `fdbase-relay`
+# ==============================================================================
+# Key invariants:
+#   1. Automatic HTTPS (Let's Encrypt / ZeroSSL) for {$FDBASE_RELAY_DOMAIN}.
+#   2. Upstream explicitly pinned to HTTP/1.1 (`versions 1.1`) so WebSocket
+#      `Upgrade` / `Connection` handshakes never fail due to HTTP/2 downgrade.
+#   3. Long 300s read/write timeouts cleanly cover `fdbase-relay`'s 25s ping /
+#      10s pong heartbeat without premature proxy disconnects.
+#   4. Original `Host` header is preserved verbatim for `FDBase-Sig` verification.
+# ==============================================================================
+
+{
+	admin off
+}
+
+{$FDBASE_RELAY_DOMAIN:relay.example.com} {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		-Server
+	}
+
+	reverse_proxy 127.0.0.1:8788 {
+		# Disable buffering for low-latency E2EE binary frames.
+		flush_interval -1
+
+		# Force HTTP/1.1 to upstream so WebSocket upgrade is never broken by H2.
+		transport http {
+			versions 1.1
+			read_timeout 300s
+			write_timeout 300s
+			keepalive 90s
+		}
+
+		# Preserve Host verbatim so `FDBase-Sig` authority verification succeeds.
+		header_up Host {host}
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+}

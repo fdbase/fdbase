@@ -1,0 +1,43 @@
+# Bare-metal Linux systemd unit for standalone `fdbase-relay` (Apache-2.0, zero PG17).
+# Place secrets in /etc/fdbase/relay.env (chmod 0600, owned by root:fdbase-relay):
+#   FDBASE_RELAY_TOKEN=<64-hex-secret>
+#   FDBASE_RELAY_PUBLIC_URL=wss://relay.example.com
+[Unit]
+Description=FDBase Blind E2EE WebSocket Relay (fdbase-relay)
+Documentation=https://github.com/fdbase/fdbase
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fdbase-relay
+Group=fdbase-relay
+Environment=FDBASE_RELAY_ID=fdbase-relay-self
+Environment=FDBASE_RELAY_MAX_LINKS=16
+Environment=RUST_LOG=info
+EnvironmentFile=-/etc/fdbase/relay.env
+ExecStart=/usr/local/bin/fdbase-relay --bind 127.0.0.1:8788 --relay-id ${FDBASE_RELAY_ID} --max-links-per-host ${FDBASE_RELAY_MAX_LINKS}
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=15s
+KillSignal=SIGINT
+LimitNOFILE=65536
+
+# Strict sandboxing (stateless, zero disk writes needed)
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target
