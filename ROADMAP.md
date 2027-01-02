@@ -171,3 +171,11 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态只维护 **1 
 - [x] **P2-3 · 插件开发样板与工程去债（已完成）**
   - 落地社区插件脚手架 `plugins/templates/starter-plugin` 与 `plugins/scripts/scaffold-plugin.sh`（基于 `fdbase-plugin-sdk` + ManifestV2 校验 + 本地热重载验证）；
   - Web 大视图持续瘦身：`apps/web/src/views/ChatCanvas.tsx` 已拆薄至 **<= 400 行**红线内；`Z-05` 真实 LLM `summarize()` 压缩与 `Z-06` `zeroclaw_local/` 12 子模块拆分及 `fdbased` Release 体积基线固化全部完成。
+
+---
+
+## 8. 下一阶段演进：远程连接中枢与可插拔传输（[ADR-0009](docs/adr/0009-remote-connect-and-pluggable-transports.md)）
+
+- [ ] **Phase 1 · 内核骨架、SAS 安全加固与局域网/SSH 闭环**：修复 `setup_sas.rs` 4 项安全漏洞并落库 PG17 `authorized_devices` / `host_identity_binding`；落地实例级父子插件 `core.connect`、`connect.lan`（`_fdbase._tcp` mDNS）、`connect.tailscale`、`FDBASE_OFFLINE_ONLY=1`、Headless CLI（`claim`/`pair`/`devices`）、`RouteRacer.swift` 校验升级与 NSH `connect.ssh`（OpenSSH `-L` 隧道）。
+- [ ] **Phase 2 · Noise E2EE、独立中继与官方可卸载插件**：落地 Apache-2.0 协议库 `fdbase-connect-proto`（`Noise_IK_25519_AESGCM_SHA256` / `AES-256-GCM` + 三端纯 WebCrypto 黄金向量 + 版本地板）、独立轻量二进制 `server/bins/fdbase-relay`（零 PG17、WS Binary + `drop-link` 背压 + 多区 VPS Home Relay）、`apps/web` 薄 `Transport` 抽象与静态远程壳、开源客户端插件 `connect.cloud`（安装即休眠、可卸载、可覆写 `relay_url`）与 `connect.self_relay`、`docs/contracts/connect-hub-api.md` 契约。
+- [ ] **Phase 3 · 离线闭环、社区连接插件与统一论坛生态**：落地 24h 每包临时 X25519 加密离线信箱、APNs `sealed`（NSE 专属子密钥 / BFU 兜底）与 Web Push 双层零知识、Agent 远端审批连续性（`Ask Fallback` / TOCTOU / 防休眠锁）、`ManifestV2` G3 `ConnectTransport` 能力槽与 `ext.connect.cloudflare-tunnel` 示例，以及 Logto OIDC + Discourse SSO 社区论坛打通。
