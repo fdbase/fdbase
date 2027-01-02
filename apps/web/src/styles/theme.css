@@ -140,7 +140,7 @@ html[data-theme='light'] {
   /* Text scaling — anchored on --ui-font-size (12–20px, default 14px); never mutates html root font-size */
   --ui-font-size: 14px;
   --scale: 1;
-  --conversation: var(--text-caption);
+  --conversation: var(--ui-font-size);
   --md-scale: var(--scale);
   --badge-text: max(10px, calc(var(--ui-font-size) - 4px));
 
@@ -157,10 +157,10 @@ html[data-theme='light'] {
   --layout: 0.3s var(--spring);
   --edge-size: 48px;
 
-  /* Typography — Tone CJK Local font stack */
-  --font: 'Tone CJK Local', -apple-system, BlinkMacSystemFont, 'PingFang SC',
-    'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', system-ui, sans-serif;
-  --mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, 'DejaVu Sans Mono', monospace;
+  /* Typography — Tone UI Self-Hosted Bilingual Font Stack (default: MiSans VF) */
+  --font: 'Tone CJK Punct Web', 'Tone Sans', 'Tone CJK Sans', 'Inter Variable', 'MiSans VF', 'MiSans',
+    -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', sans-serif;
+  --mono: 'Tone Mono', 'IBM Plex Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, 'DejaVu Sans Mono', monospace;
   --font-sans: var(--font);
   --font-mono: var(--mono);
   --leading-body: 1.55;
@@ -200,10 +200,10 @@ html[data-theme='dark'] {
 /* Markdown headings and code scale — dynamically derived from --ui-font-size & --md-scale. */
 :root,
 .conversation {
-  --md-heading-1: calc((var(--ui-font-size) + 1px) * var(--md-scale));
-  --md-heading-2: calc(max(11px, calc(var(--ui-font-size) - 1px)) * var(--md-scale));
-  --md-heading-3: calc(max(10px, calc(var(--ui-font-size) - 3px)) * var(--md-scale));
-  --md-code: calc(max(10px, calc(var(--ui-font-size) - 4px)) * var(--md-scale));
+  --md-heading-1: calc((var(--ui-font-size) + 4px) * var(--md-scale));
+  --md-heading-2: calc((var(--ui-font-size) + 2px) * var(--md-scale));
+  --md-heading-3: calc(var(--ui-font-size) * var(--md-scale));
+  --md-code: calc(max(11px, calc(var(--ui-font-size) - 2px)) * var(--md-scale));
 }
 
 /* What lies on a black stage, in either theme. */
@@ -592,7 +592,7 @@ a {
 .tone-menu-search-input {
   flex: 1;
   min-width: 0;
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   line-height: var(--leading-tight);
   color: var(--text);
 }

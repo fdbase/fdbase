@@ -18,8 +18,11 @@ import {
   resolveSansFontFamily,
   resolveTerminalLineHeight,
   sanitizeTypographyPrefs,
+  sanitizeUiFontPreset,
+  UI_FONT_PRESET_OPTIONS,
   UI_FONT_SIZE_MAX,
   UI_FONT_SIZE_MIN,
+  type UiFontPreset,
 } from "./typography";
 
 const DESKTOP_VIEWPORT = { width: 1280, height: 960, locale: "zh-Hans-CN" as const };
@@ -71,7 +74,7 @@ describe("Runtime typography engine", () => {
     });
     expect(UI_FONT_SIZE_MIN).toBe(12);
     expect(UI_FONT_SIZE_MAX).toBe(20);
-    expect(sanitized.sansFamily).toBe("bundled");
+    expect(sanitized.sansFamily).toBe("misans");
     expect(sanitized.monoFamily).toBe("system");
     expect(sanitized.uiFontSize).toBe(20);
     expect(sanitized.uiFontWeight).toBe(450);
@@ -193,13 +196,47 @@ describe("Runtime typography engine", () => {
     expect(() => applyTypographyTheme(custom)).not.toThrow();
     expect(() => applyTypographyTheme(DEFAULT_TYPOGRAPHY)).not.toThrow();
   });
+
+  test("resolves all 5 Tone UI font presets and transparently migrates legacy bundled -> misans", () => {
+    expect(UI_FONT_PRESET_OPTIONS.map((o) => o.value)).toEqual([
+      "misans",
+      "harmony",
+      "oppo",
+      "system",
+      "mono",
+    ]);
+
+    // Legacy "bundled" migrates transparently to "misans"
+    expect(sanitizeUiFontPreset("bundled")).toBe("misans");
+    const migrated = sanitizeTypographyPrefs({ sansFamily: "bundled" });
+    expect(migrated.sansFamily).toBe("misans");
+    expect(isDefaultTypography(migrated)).toBe(true);
+    expect(resolveSansFontFamily("bundled")).toBe(resolveSansFontFamily("misans"));
+
+    const expectedSubstrings: Record<UiFontPreset, string> = {
+      misans: "'MiSans VF'",
+      harmony: "'HarmonyOS Sans SC'",
+      oppo: "'OPPO Sans 4.0'",
+      system: "'PingFang SC'",
+      mono: "'IBM Plex Mono'",
+    };
+
+    for (const preset of ["misans", "harmony", "oppo", "system", "mono"] as const) {
+      const sanitized = sanitizeTypographyPrefs({ sansFamily: preset });
+      expect(sanitized.sansFamily).toBe(preset);
+      const stack = resolveSansFontFamily(preset);
+      expect(stack).toContain(expectedSubstrings[preset]);
+      const built = buildRuntimeTheme(sanitized);
+      expect(built.cssVars.theme?.["font-sans"]).toBe(stack);
+    }
+  });
 });
 
 describe("AppearanceSettingsPane typography controls", () => {
   test("updates font size, body/heading weights, line-height live and resets to defaults", async () => {
     const app = await open("../views/settings/AppearanceTestHarness.tsx", DESKTOP_VIEWPORT);
 
-    expect(app.texts()).toContain("size:14|bw:400|hw:500|lh:normal|sans:bundled");
+    expect(app.texts()).toContain("size:14|bw:400|hw:500|lh:normal|sans:misans");
     const initialProbe = app.spanStyle("text:probe-normal");
     const initialPreviewBody = app.spanStyle(
       "text:清晰克制的字号与可变字重，让中英文混排与长文档阅读始终舒适。Typography adapts live across views.",
@@ -209,13 +246,21 @@ describe("AppearanceSettingsPane typography controls", () => {
     expect(initialPreviewBody.fontSize).toBe(14);
     expect(initialPreviewBody.fontWeight).toBe(400);
 
+    // Switch between Tone UI CJK font presets (HarmonyOS Sans, OPPO Sans 4.0)
+    await app.press("id:typography-sans-opt-harmony");
+    await app.waitFor("text:size:14|bw:400|hw:500|lh:normal|sans:harmony");
+    await app.press("id:typography-sans-opt-oppo");
+    await app.waitFor("text:size:14|bw:400|hw:500|lh:normal|sans:oppo");
+    await app.press("id:typography-sans-opt-misans");
+    await app.waitFor("text:size:14|bw:400|hw:500|lh:normal|sans:misans");
+
     // Bump UI font size (+1 -> 15px), body weight (+50 -> 450), heading weight (+50 -> 550), line-height -> relaxed
     await app.press("id:typography-ui-size-slider-inc");
     await app.press("id:typography-body-weight-slider-inc");
     await app.press("id:typography-heading-weight-slider-inc");
     await app.press("id:typography-lh-relaxed");
 
-    await app.waitFor("text:size:15|bw:450|hw:550|lh:relaxed|sans:bundled");
+    await app.waitFor("text:size:15|bw:450|hw:550|lh:relaxed|sans:misans");
 
     const updatedProbe = app.spanStyle("text:probe-normal");
     const updatedSemibold = app.spanStyle("text:probe-semibold");
@@ -235,7 +280,7 @@ describe("AppearanceSettingsPane typography controls", () => {
     // Reset button appears when customized and restores defaults
     await app.waitFor("id:typography-reset-btn");
     await app.press("id:typography-reset-btn");
-    await app.waitFor("text:size:14|bw:400|hw:500|lh:normal|sans:bundled");
+    await app.waitFor("text:size:14|bw:400|hw:500|lh:normal|sans:misans");
 
     const resetProbe = app.spanStyle("text:probe-normal");
     expect(resetProbe.fontSize).toBe(14);

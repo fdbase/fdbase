@@ -435,10 +435,21 @@ describe('SettingsView redesign: sidebar, split sections, search jump & back-to-
 
     const themeRadios = findAllNodes(
       container!,
-      (n) => n.getAttribute('role') === 'radio',
+      (n) =>
+        n.getAttribute('role') === 'radio' &&
+        (n.getAttribute('class') ?? '').includes('settings-option-card'),
     );
     // 3 cards for device theme + 3 cards for org default theme
     expect(themeRadios).toHaveLength(6);
+
+    const fontPresetRadios = findAllNodes(
+      container!,
+      (n) =>
+        n.getAttribute('role') === 'radio' &&
+        (n.getAttribute('class') ?? '').includes('settings-font-family-card'),
+    );
+    // 4 self-hosted Tone UI font preset cards (MiSans VF, HarmonyOS Sans, OPPO Sans 4.0, System Native)
+    expect(fontPresetRadios).toHaveLength(4);
 
     const previewImgs = findAllNodes(
       container!,

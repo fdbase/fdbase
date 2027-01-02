@@ -8,9 +8,56 @@
 import { setTheme, type Theme } from "nsh";
 import baseThemeJson from "../../theme.json";
 
-export type UiFontPreset = "bundled" | "system" | "mono";
+export type UiFontPreset = "misans" | "harmony" | "oppo" | "system" | "mono";
 export type MonoFontPreset = "bundled" | "system";
 export type LineHeightPreset = "compact" | "normal" | "relaxed" | "loose";
+
+export type UiFontPresetLabelKey =
+  | "settings.typography.sans.misans"
+  | "settings.typography.sans.harmony"
+  | "settings.typography.sans.oppo"
+  | "settings.typography.sans.system"
+  | "settings.typography.sans.mono";
+
+export interface UiFontPresetOption {
+  readonly value: UiFontPreset;
+  readonly labelKey: UiFontPresetLabelKey;
+  readonly glyph: string;
+  readonly testID: string;
+}
+
+export const UI_FONT_PRESET_OPTIONS: readonly UiFontPresetOption[] = [
+  {
+    value: "misans",
+    labelKey: "settings.typography.sans.misans",
+    glyph: "Aa",
+    testID: "typography-sans-opt-misans",
+  },
+  {
+    value: "harmony",
+    labelKey: "settings.typography.sans.harmony",
+    glyph: "Aa",
+    testID: "typography-sans-opt-harmony",
+  },
+  {
+    value: "oppo",
+    labelKey: "settings.typography.sans.oppo",
+    glyph: "Aa",
+    testID: "typography-sans-opt-oppo",
+  },
+  {
+    value: "system",
+    labelKey: "settings.typography.sans.system",
+    glyph: "Aa",
+    testID: "typography-sans-opt-system",
+  },
+  {
+    value: "mono",
+    labelKey: "settings.typography.sans.mono",
+    glyph: "Aa",
+    testID: "typography-sans-opt-mono",
+  },
+];
 
 export interface TypographyPrefs {
   sansFamily: UiFontPreset;
@@ -24,7 +71,7 @@ export interface TypographyPrefs {
 }
 
 export const DEFAULT_TYPOGRAPHY: TypographyPrefs = {
-  sansFamily: "bundled",
+  sansFamily: "misans",
   monoFamily: "bundled",
   uiFontSize: 14,
   uiFontWeight: 400,
@@ -53,9 +100,13 @@ export const LINE_HEIGHT_MULTIPLIERS: Record<LineHeightPreset, number> = {
 };
 
 const SANS_FONT_STACKS: Record<UiFontPreset, string> = {
-  bundled:
-    "'Inter Variable', 'MiSans VF', -apple-system, 'PingFang SC', 'Hiragino Sans GB', sans-serif",
-  system: "-apple-system, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', sans-serif",
+  misans:
+    "'Inter Variable', 'MiSans VF', 'MiSans', -apple-system, 'PingFang SC', 'Hiragino Sans GB', sans-serif",
+  harmony:
+    "'Inter Variable', 'HarmonyOS Sans SC', 'HarmonyOS Sans', -apple-system, 'PingFang SC', 'Hiragino Sans GB', sans-serif",
+  oppo: "'Inter Variable', 'OPPO Sans 4.0', 'OPPO Sans', -apple-system, 'PingFang SC', 'Hiragino Sans GB', sans-serif",
+  system:
+    "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', sans-serif",
   mono: "'IBM Plex Mono', 'MiSans VF', 'SF Mono', Menlo, monospace",
 };
 
@@ -99,7 +150,13 @@ function clampStepped(raw: unknown, fallback: number, min: number, max: number, 
 }
 
 function isUiFontPreset(v: unknown): v is UiFontPreset {
-  return v === "bundled" || v === "system" || v === "mono";
+  return v === "misans" || v === "harmony" || v === "oppo" || v === "system" || v === "mono";
+}
+
+/** Normalizes raw UI font preset input, transparently migrating legacy `"bundled"` → `"misans"`. */
+export function sanitizeUiFontPreset(v: unknown): UiFontPreset {
+  if (v === "bundled") return "misans";
+  return isUiFontPreset(v) ? v : DEFAULT_TYPOGRAPHY.sansFamily;
 }
 
 function isMonoFontPreset(v: unknown): v is MonoFontPreset {
@@ -116,7 +173,7 @@ export function sanitizeTypographyPrefs(raw: unknown): TypographyPrefs {
   }
   const obj = raw as Record<string, unknown>;
   return {
-    sansFamily: isUiFontPreset(obj.sansFamily) ? obj.sansFamily : DEFAULT_TYPOGRAPHY.sansFamily,
+    sansFamily: sanitizeUiFontPreset(obj.sansFamily),
     monoFamily: isMonoFontPreset(obj.monoFamily) ? obj.monoFamily : DEFAULT_TYPOGRAPHY.monoFamily,
     uiFontSize: clampInt(obj.uiFontSize, DEFAULT_TYPOGRAPHY.uiFontSize, UI_FONT_SIZE_MIN, UI_FONT_SIZE_MAX),
     uiFontWeight: clampStepped(
@@ -162,8 +219,9 @@ export function isDefaultTypography(prefs: TypographyPrefs): boolean {
   );
 }
 
-export function resolveSansFontFamily(preset: UiFontPreset): string {
-  return SANS_FONT_STACKS[preset] ?? SANS_FONT_STACKS.bundled;
+export function resolveSansFontFamily(preset: UiFontPreset | "bundled"): string {
+  const normalized: UiFontPreset = preset === "bundled" ? "misans" : preset;
+  return SANS_FONT_STACKS[normalized] ?? SANS_FONT_STACKS.misans;
 }
 
 export function resolveMonoFontFamily(preset: MonoFontPreset): string {

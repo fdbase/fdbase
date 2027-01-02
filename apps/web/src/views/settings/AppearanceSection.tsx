@@ -1,8 +1,9 @@
-import { Minus, Monitor, Moon, Palette, Plus, RotateCcw, Sun, Type } from 'lucide-react';
+import { Check, Minus, Monitor, Moon, Palette, Plus, RotateCcw, Sun, Type } from 'lucide-react';
 import { useSettingsGeneral } from '../../hooks/useSettings';
 import { guardFormImeEnter } from '../../lib/ime';
 import { UI_FONT_SIZE_PRESETS, UI_FONT_SIZE_STEP } from '../../lib/uiFontSize';
 import type { ThemePreference } from '../../state/app-store';
+import { useUiFontPreset } from '../../state/useUiFontPreset';
 import { useUiFontSize } from '../../state/useUiFontSize';
 import { SettingsPageHeader } from './SettingsPageHeader';
 import {
@@ -39,6 +40,13 @@ export function AppearanceSection({ isAdmin }: { isAdmin: boolean }) {
   const { theme, setTheme, settings, form, phase, feedback, updateFormField, handleSaveSettings } =
     useSettingsGeneral(isAdmin);
   const {
+    uiFontPreset,
+    setUiFontPreset,
+    resetUiFontPreset,
+    isDefault: isDefaultFontPreset,
+    options: fontPresetOptions,
+  } = useUiFontPreset();
+  const {
     uiFontSize,
     setUiFontSize,
     resetUiFontSize,
@@ -47,6 +55,9 @@ export function AppearanceSection({ isAdmin }: { isAdmin: boolean }) {
     max: maxFontSize,
     defaultSize: defaultFontSize,
   } = useUiFontSize();
+  const activeFontPresetOption =
+    fontPresetOptions.find((option) => option.value === uiFontPreset) ??
+    fontPresetOptions[0];
   const isLoading = phase === 'loading';
   const isSaving = phase === 'saving';
   const orgTheme = (form.defaultTheme || 'system') as ThemePreference;
@@ -76,6 +87,78 @@ export function AppearanceSection({ isAdmin }: { isAdmin: boolean }) {
             onChange={setTheme}
             columns={3}
           />
+        </div>
+      </div>
+
+      <div className="settings-card" data-settings-anchor="appearance-font-preset">
+        <div className="settings-row-stack">
+          <div className="settings-row-top">
+            <div className="settings-row-title-wrap">
+              <SettingsRowIcon>
+                <Type size={15} strokeWidth={1.75} />
+              </SettingsRowIcon>
+              <span className="settings-row-title">字体方案</span>
+              <span className="settings-mono-badge" data-testid="ui-font-preset-value">
+                {activeFontPresetOption.label}
+                {isDefaultFontPreset ? ' · 默认' : ''}
+              </span>
+            </div>
+            <div className="settings-row-actions">
+              <button
+                type="button"
+                className="settings-action-btn"
+                onClick={resetUiFontPreset}
+                disabled={isDefaultFontPreset}
+                aria-label="恢复默认字体方案"
+              >
+                <RotateCcw size={13} strokeWidth={1.75} />
+                恢复默认
+              </button>
+            </div>
+          </div>
+
+          <div
+            className="settings-font-family-grid"
+            role="radiogroup"
+            aria-label="字体方案"
+          >
+            {fontPresetOptions.map((option) => {
+              const selected = uiFontPreset === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  data-testid={`ui-font-preset-${option.value}`}
+                  className={`settings-font-family-card${selected ? ' is-active' : ''}`}
+                  onClick={() => setUiFontPreset(option.value)}
+                >
+                  <span
+                    className="settings-font-family-specimen"
+                    style={{ fontFamily: option.fontStack }}
+                    aria-hidden="true"
+                  >
+                    {option.specimen}
+                  </span>
+                  <span className="settings-font-family-copy">
+                    <span className="settings-font-family-label">
+                      {option.label}
+                    </span>
+                    <span className="settings-font-family-sub">
+                      {option.subtitle}
+                    </span>
+                  </span>
+                  <span
+                    className={`settings-option-card-check${selected ? ' is-active' : ''}`}
+                    aria-hidden="true"
+                  >
+                    {selected ? <Check size={12} strokeWidth={2.5} /> : null}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
