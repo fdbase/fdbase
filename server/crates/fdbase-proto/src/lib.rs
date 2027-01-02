@@ -14,9 +14,11 @@ pub use dto::bots::{
 };
 pub use dto::calendar::{
     CalendarConflict, CalendarEventOccurrence, CalendarEventSummary, CalendarEventTransparency,
-    CalendarFreeSlot, CalendarSummary, CreateCalendarEventRequest, CreateCalendarRequest,
+    CalendarFreeSlot, CalendarSourceKind, CalendarSummary, CalendarSyncStatus,
+    CreateCalendarEventRequest, CreateCalendarRequest, CreateIcsSubscriptionRequest,
     EnsureDefaultCalendarRequest, FindFreeSlotsResponse, FreeBusyResponse, ImportIcsRequest,
-    ImportIcsResponse, UpdateCalendarEventRequest, UpdateCalendarRequest,
+    ImportIcsResponse, TriggerCalendarSyncResponse, UpdateCalendarEventRequest,
+    UpdateCalendarRequest,
 };
 pub use dto::compat::{
     ClientCapabilitiesResponse, ComputeNodeHeartbeatRequest, ComputeNodeHeartbeatResponse,

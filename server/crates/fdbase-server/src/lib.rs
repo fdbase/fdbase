@@ -8,6 +8,7 @@ pub mod bot_tools;
 mod bot_tools_node;
 mod bot_tools_tables;
 pub mod bot_trigger_scheduler;
+pub mod calendar_sync_worker;
 pub mod canvas_service;
 pub mod chat_bridge;
 mod chat_bridge_session;
@@ -51,6 +52,9 @@ pub use bot_team_worker::{
 pub use bot_trigger_scheduler::{
     BotTriggerSchedulerConfig, fire_bot_event_triggers_async, run_single_bot_trigger_tick,
     spawn_bot_trigger_scheduler,
+};
+pub use calendar_sync_worker::{
+    CalendarSyncWorkerConfig, run_single_calendar_sync_tick, spawn_calendar_sync_worker,
 };
 pub use error::{ApiError, ApiResult};
 pub use openapi::{ApiDoc, openapi_spec};
@@ -475,6 +479,14 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::calendar::export_ics),
         )
         .route(
+            "/api/v1/calendar/calendars/{id}/sync",
+            post(routes::calendar_sync::trigger_calendar_sync),
+        )
+        .route(
+            "/api/v1/calendar/subscriptions",
+            post(routes::calendar_sync::create_ics_subscription),
+        )
+        .route(
             "/api/v1/calendar/events",
             get(routes::calendar::list_events).post(routes::calendar::create_event),
         )
@@ -703,6 +715,18 @@ pub async fn serve_with_listener(state: AppState, listener: TcpListener) -> Resu
                 sched_services,
                 sched_config,
                 sched_shutdown,
+            )
+            .await;
+        });
+
+        let cal_services = std::sync::Arc::clone(services);
+        let cal_shutdown = shutdown.child_token();
+        let cal_config = calendar_sync_worker::CalendarSyncWorkerConfig::from_env();
+        state.tracker.spawn(async move {
+            calendar_sync_worker::run_calendar_sync_worker_loop(
+                cal_services,
+                cal_config,
+                cal_shutdown,
             )
             .await;
         });

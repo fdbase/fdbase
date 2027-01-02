@@ -14,9 +14,10 @@ use fdbase_proto::dto::auth::{
 use fdbase_proto::dto::calendar::{
     CalendarConflict, CalendarDensityBucket, CalendarDensityGranularity, CalendarDensityResponse,
     CalendarEventOccurrence, CalendarEventSummary, CalendarEventTransparency, CalendarFreeSlot,
-    CalendarSummary, CreateCalendarEventRequest, CreateCalendarRequest,
-    EnsureDefaultCalendarRequest, FindFreeSlotsResponse, FreeBusyResponse, ImportIcsRequest,
-    ImportIcsResponse, UpdateCalendarEventRequest, UpdateCalendarRequest,
+    CalendarSourceKind, CalendarSummary, CalendarSyncStatus, CreateCalendarEventRequest,
+    CreateCalendarRequest, CreateIcsSubscriptionRequest, EnsureDefaultCalendarRequest,
+    FindFreeSlotsResponse, FreeBusyResponse, ImportIcsRequest, ImportIcsResponse,
+    TriggerCalendarSyncResponse, UpdateCalendarEventRequest, UpdateCalendarRequest,
 };
 use fdbase_proto::dto::chat::{
     ChatStreamEvent, ConversationSummary, CreateConversationRequest, MessageView,
@@ -103,12 +104,12 @@ use crate::routes::workspace_flow::{
     WorkspaceKnowledgeFlowResponse,
 };
 use crate::routes::{
-    agent_hub, approvals, audit, auth, bot_triggers, bots, calendar, calendar_density, canvases,
-    chat, chat_plan, compat, connect, events, ext, ext_catalog, fitout, gateway, kb, local, mcp,
-    meetings, meetings_v2, memory, memory_evolution, oidc, plugins, settings, setup, shares,
-    shares_form, skills, spaces, system, tables, tables_actions, tables_aggregate,
-    tables_projection, tables_views, updater, wire, workflows, workspace, workspace_create,
-    workspace_flow,
+    agent_hub, approvals, audit, auth, bot_triggers, bots, calendar, calendar_density,
+    calendar_sync, canvases, chat, chat_plan, compat, connect, events, ext, ext_catalog, fitout,
+    gateway, kb, local, mcp, meetings, meetings_v2, memory, memory_evolution, oidc, plugins,
+    settings, setup, shares, shares_form, skills, spaces, system, tables, tables_actions,
+    tables_aggregate, tables_projection, tables_views, updater, wire, workflows, workspace,
+    workspace_create, workspace_flow,
 };
 use openapi_schemas::ExtraSchemasAddon;
 
@@ -353,6 +354,8 @@ impl Modify for BearerSecurityAddon {
         calendar::update_calendar,
         calendar::delete_calendar,
         calendar::export_ics,
+        calendar_sync::create_ics_subscription,
+        calendar_sync::trigger_calendar_sync,
         calendar::list_events,
         calendar::create_event,
         calendar::get_event,
@@ -627,9 +630,13 @@ impl Modify for BearerSecurityAddon {
         PublicFormSubmitRequest,
         PublicFormSubmitResponse,
         // Team Calendar & ICS
+        CalendarSourceKind,
+        CalendarSyncStatus,
         CalendarSummary,
         CreateCalendarRequest,
         UpdateCalendarRequest,
+        CreateIcsSubscriptionRequest,
+        TriggerCalendarSyncResponse,
         EnsureDefaultCalendarRequest,
         CalendarEventTransparency,
         CalendarEventSummary,

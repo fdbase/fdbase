@@ -11,6 +11,7 @@ workspace = true
 calcard-next.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
+fdbase-calendar-sync.workspace = true
 fdbase-platform.workspace = true
 fdbase-proto.workspace = true
 rrule.workspace = true

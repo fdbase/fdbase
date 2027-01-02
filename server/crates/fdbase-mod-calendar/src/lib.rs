@@ -12,6 +12,8 @@ mod repo_events;
 pub mod rrule;
 mod rrule_expand;
 pub mod service;
+mod service_ics;
+pub mod sync_store;
 
 pub use density::{
     ComputedDensity, MAX_DAY_DENSITY_WINDOW_DAYS, MAX_HOUR_DENSITY_WINDOW_DAYS,
@@ -20,20 +22,23 @@ pub use density::{
 pub use fdbase_proto::dto::calendar::{
     CalendarConflict, CalendarDensityBucket, CalendarDensityGranularity, CalendarDensityResponse,
     CalendarEventOccurrence, CalendarEventSummary, CalendarEventTransparency, CalendarFreeSlot,
-    CalendarSummary, CreateCalendarEventRequest, CreateCalendarRequest,
-    EnsureDefaultCalendarRequest, FindFreeSlotsResponse, FreeBusyResponse, ImportIcsRequest,
-    ImportIcsResponse, UpdateCalendarEventRequest, UpdateCalendarRequest,
+    CalendarSourceKind, CalendarSummary, CalendarSyncStatus, CreateCalendarEventRequest,
+    CreateCalendarRequest, CreateIcsSubscriptionRequest, EnsureDefaultCalendarRequest,
+    FindFreeSlotsResponse, FreeBusyResponse, ImportIcsRequest, ImportIcsResponse,
+    TriggerCalendarSyncResponse, UpdateCalendarEventRequest, UpdateCalendarRequest,
 };
 pub use ics::{
     ParsedIcsEvent, escape_ics_text, export_calendar_ics, fold_ics_line, parse_ics_events,
-    prepare_import_events_for_persistence,
+    prepare_import_events_for_persistence, prepare_import_events_with_recurrence_column,
 };
+pub use repo::CalendarScope;
 pub use rrule::{
     ByDaySpec, ParsedRrule, RruleFreq, compute_free_slots, detect_conflicts,
     expand_event_occurrences, expand_event_occurrences_bounded,
     expand_event_occurrences_with_rdates_bounded, parse_rrule, validate_rrule,
 };
 pub use service::CalendarService;
+pub use sync_store::{ClaimedCalendarSyncJob, MANUAL_SYNC_DEBOUNCE_SECS, PgCalendarSyncStore};
 
 use fdbase_proto::{FdbModule, ModuleMeta};
 
@@ -216,6 +221,8 @@ mod tests {
                     description: None,
                     color: None,
                     timezone: Some("Asia/Shanghai".to_string()),
+                    is_visible: None,
+                    sync_interval_secs: None,
                 },
             )
             .await?;

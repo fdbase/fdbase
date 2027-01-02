@@ -88,13 +88,19 @@ pub fn export_calendar_ics(calendar: &CalendarSummary, events: &[CalendarEventSu
             .map(str::to_string)
             .unwrap_or_else(|| format!("{}@fdbase.local", event.id));
         let (base_uid, embedded_rid) = split_recurrence_uid(&raw_uid);
+        let effective_rid = event
+            .recurrence_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .or(embedded_rid);
         lines.push(format!("UID:{}", escape_ics_text(base_uid)));
         lines.push(format!(
             "DTSTAMP:{}",
             event.updated_at.format("%Y%m%dT%H%M%SZ")
         ));
 
-        if let Some(rid) = embedded_rid
+        if let Some(rid) = effective_rid
             && let Some(rid_line) = format_recurrence_id_line(rid)
         {
             lines.push(rid_line);
@@ -300,6 +306,62 @@ pub fn prepare_import_events_for_persistence(events: Vec<ParsedIcsEvent>) -> Vec
     out
 }
 
+/// Normalizes a batch of parsed ICS events for persistence using the dedicated `0050`
+/// `recurrence_id` column and `(calendar_id, external_uid, COALESCE(recurrence_id, ''))` index.
+///
+/// Deduplicates `(external_uid, recurrence_id)` keeping the highest `SEQUENCE`, merges override
+/// recurrence stamps into the matching master event's `exdates`, and strips `rrule` on overrides.
+#[must_use]
+pub fn prepare_import_events_with_recurrence_column(
+    events: Vec<ParsedIcsEvent>,
+) -> Vec<ParsedIcsEvent> {
+    let mut deduped: Vec<ParsedIcsEvent> = Vec::with_capacity(events.len());
+    let mut key_to_idx: HashMap<(String, Option<String>), usize> = HashMap::new();
+
+    for ev in events {
+        if let Some(uid) = ev.external_uid.as_ref() {
+            let key = (uid.clone(), ev.recurrence_id.clone());
+            if let Some(&existing_idx) = key_to_idx.get(&key) {
+                let existing_seq = deduped[existing_idx].sequence.unwrap_or(0);
+                let incoming_seq = ev.sequence.unwrap_or(0);
+                if incoming_seq >= existing_seq {
+                    deduped[existing_idx] = ev;
+                }
+                continue;
+            }
+            key_to_idx.insert(key, deduped.len());
+        }
+        deduped.push(ev);
+    }
+
+    let mut overrides_by_uid: HashMap<String, Vec<String>> = HashMap::new();
+    for ev in &deduped {
+        if let (Some(uid), Some(rid)) = (ev.external_uid.as_ref(), ev.recurrence_id.as_ref()) {
+            overrides_by_uid
+                .entry(uid.clone())
+                .or_default()
+                .push(rid.clone());
+        }
+    }
+
+    for ev in &mut deduped {
+        if let Some(uid) = ev.external_uid.as_ref()
+            && ev.recurrence_id.is_none()
+            && let Some(rids) = overrides_by_uid.get(uid)
+        {
+            let mut merged: BTreeSet<String> = ev.exdates.iter().cloned().collect();
+            for rid in rids {
+                merged.insert(rid.clone());
+            }
+            ev.exdates = merged.into_iter().collect();
+        } else if ev.recurrence_id.is_some() {
+            ev.rrule = None;
+        }
+    }
+
+    deduped
+}
+
 fn split_recurrence_uid(uid: &str) -> (&str, Option<&str>) {
     match uid.split_once(RECURRENCE_UID_MARKER) {
         Some((base, rid)) if !base.is_empty() && !rid.is_empty() => (base, Some(rid)),
@@ -435,6 +497,14 @@ mod tests {
             color: "accent".to_string(),
             timezone: "Asia/Shanghai".to_string(),
             is_default: true,
+            source_kind: fdbase_proto::CalendarSourceKind::Native,
+            read_only: false,
+            is_visible: true,
+            sync_status: fdbase_proto::CalendarSyncStatus::Idle,
+            sync_interval_secs: 900,
+            sync_url: None,
+            last_synced_at: None,
+            last_sync_error: None,
             created_by: None,
             created_at: now,
             updated_at: now,
@@ -465,6 +535,9 @@ mod tests {
                 "https://docs.fdbase.local/calendar".to_string(),
             ],
             external_uid: Some("arch-review-001@fdbase.local".to_string()),
+            recurrence_id: None,
+            remote_etag: None,
+            sync_origin: None,
             created_by: None,
             created_at: now,
             updated_at: now,
@@ -489,6 +562,9 @@ mod tests {
             attendees: Vec::new(),
             linked_uris: Vec::new(),
             external_uid: Some("release-day@fdbase.local".to_string()),
+            recurrence_id: None,
+            remote_etag: None,
+            sync_origin: None,
             created_by: None,
             created_at: now,
             updated_at: now,
@@ -584,6 +660,14 @@ END:VCALENDAR\r\n";
             color: "accent".to_string(),
             timezone: "Asia/Shanghai".to_string(),
             is_default: true,
+            source_kind: fdbase_proto::CalendarSourceKind::Native,
+            read_only: false,
+            is_visible: true,
+            sync_status: fdbase_proto::CalendarSyncStatus::Idle,
+            sync_interval_secs: 900,
+            sync_url: None,
+            last_synced_at: None,
+            last_sync_error: None,
             created_by: None,
             created_at: now,
             updated_at: now,
@@ -607,6 +691,9 @@ END:VCALENDAR\r\n";
             attendees: Vec::new(),
             linked_uris: Vec::new(),
             external_uid: None,
+            recurrence_id: None,
+            remote_etag: None,
+            sync_origin: None,
             created_by: None,
             created_at: now,
             updated_at: now,
@@ -858,6 +945,14 @@ END:VCALENDAR\r\n";
             color: "accent".to_string(),
             timezone: "America/New_York".to_string(),
             is_default: true,
+            source_kind: fdbase_proto::CalendarSourceKind::Native,
+            read_only: false,
+            is_visible: true,
+            sync_status: fdbase_proto::CalendarSyncStatus::Idle,
+            sync_interval_secs: 900,
+            sync_url: None,
+            last_synced_at: None,
+            last_sync_error: None,
             created_by: None,
             created_at: now,
             updated_at: now,
@@ -881,6 +976,9 @@ END:VCALENDAR\r\n";
             attendees: Vec::new(),
             linked_uris: Vec::new(),
             external_uid: Some("ny-standup@example.com".to_string()),
+            recurrence_id: None,
+            remote_etag: None,
+            sync_origin: None,
             created_by: None,
             created_at: now,
             updated_at: now,
@@ -906,6 +1004,9 @@ END:VCALENDAR\r\n";
             external_uid: Some(
                 "ny-standup@example.com#recurrence:2026-03-08T13:00:00Z".to_string(),
             ),
+            recurrence_id: None,
+            remote_etag: None,
+            sync_origin: None,
             created_by: None,
             created_at: now,
             updated_at: now,

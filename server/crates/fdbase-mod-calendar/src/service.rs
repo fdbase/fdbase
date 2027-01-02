@@ -1,14 +1,14 @@
 //! PostgreSQL 17 backed Calendar service: calendar CRUD, event CRUD, RRULE expansion,
 //! free/busy conflict detection, free-slot finder, transactional RFC 5545 ICS import/export,
-//! and full-text search with defense-in-depth Space RBAC.
+//! read-only guards, multi-calendar visibility filtering, and full-text search with Space RBAC.
 
 use chrono::{DateTime, Utc};
 use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::calendar::{
     CalendarDensityGranularity, CalendarDensityResponse, CalendarEventOccurrence,
     CalendarEventSummary, CalendarEventTransparency, CalendarSummary, CreateCalendarEventRequest,
-    CreateCalendarRequest, FindFreeSlotsResponse, FreeBusyResponse, ImportIcsRequest,
-    ImportIcsResponse, UpdateCalendarEventRequest, UpdateCalendarRequest,
+    CreateCalendarRequest, FindFreeSlotsResponse, FreeBusyResponse, UpdateCalendarEventRequest,
+    UpdateCalendarRequest,
 };
 use fdbase_proto::{
     AppError, CalendarEventId, CalendarEventStatus, CalendarId, Principal, Role, SpaceId,
@@ -22,45 +22,35 @@ use crate::domain::{
     validate_event_description, validate_event_location, validate_event_title, validate_exdates,
     validate_linked_uris, validate_time_range, validate_timezone,
 };
-use crate::ics::{export_calendar_ics, parse_ics_events, prepare_import_events_for_persistence};
 use crate::repo::{
-    CalendarRepo, InsertCalendarParams, InsertEventParams, ListEventsParams,
+    CalendarRepo, CalendarScope, InsertCalendarParams, InsertEventParams, ListEventsParams,
     ListExpansionCandidatesParams, SearchEventsParams, UpdateCalendarParams, UpdateEventParams,
 };
-use crate::repo_events::{insert_event_with_executor, upsert_event_by_external_uid_with_executor};
 use crate::rrule::{
     compute_free_slots, detect_conflicts, expand_event_occurrences_bounded, validate_rrule,
 };
+use crate::sync_store::PgCalendarSyncStore;
 
-struct ValidatedImportEvent {
-    title: String,
-    description: String,
-    location: String,
-    starts_at: DateTime<Utc>,
-    ends_at: DateTime<Utc>,
-    all_day: bool,
-    timezone: String,
-    rrule: Option<String>,
-    status: CalendarEventStatus,
-    transparency: CalendarEventTransparency,
-    exdates: Vec<String>,
-    attendees: Vec<String>,
-    linked_uris: Vec<String>,
-    external_uid: Option<String>,
-}
+/// Minimum allowed background sync interval in seconds (matches PG17 CHECK constraint).
+pub const MIN_SYNC_INTERVAL_SECS: i32 = 60;
+/// Maximum allowed background sync interval in seconds (7 days).
+pub const MAX_SYNC_INTERVAL_SECS: i32 = 7 * 86_400;
 
 /// PostgreSQL 17 Calendar service enforcing strict `org_id` + `space_id` tenant & RBAC isolation.
 #[derive(Debug, Clone)]
 pub struct CalendarService {
-    repo: CalendarRepo,
+    pub(crate) repo: CalendarRepo,
+    pub(crate) sync_store: PgCalendarSyncStore,
 }
 
 impl CalendarService {
     /// Creates a new `CalendarService` backed by PostgreSQL 17.
     #[must_use]
-    pub const fn new(db: DbPool) -> Self {
+    pub fn new(db: DbPool) -> Self {
+        let sync_store = PgCalendarSyncStore::new(db.clone());
         Self {
             repo: CalendarRepo::new(db),
+            sync_store,
         }
     }
 
@@ -68,6 +58,12 @@ impl CalendarService {
     #[must_use]
     pub const fn db(&self) -> &DbPool {
         self.repo.db()
+    }
+
+    /// Returns a reference to the PG17 [`PgCalendarSyncStore`].
+    #[must_use]
+    pub const fn sync_store(&self) -> &PgCalendarSyncStore {
+        &self.sync_store
     }
 
     // ========================================================================
@@ -168,7 +164,7 @@ impl CalendarService {
             .await
     }
 
-    /// Partially updates a calendar's metadata.
+    /// Partially updates a calendar's metadata (including `is_visible` and `sync_interval_secs`).
     pub async fn update_calendar(
         &self,
         principal: &Principal,
@@ -193,6 +189,11 @@ impl CalendarService {
             Some(raw) => validate_timezone(Some(&raw))?,
             None => existing.timezone,
         };
+        let is_visible = req.is_visible.unwrap_or(existing.is_visible);
+        let sync_interval_secs = match req.sync_interval_secs {
+            Some(secs) => validate_sync_interval_secs(secs)?,
+            None => existing.sync_interval_secs,
+        };
 
         let is_org_admin = is_org_admin(principal);
         self.repo
@@ -203,13 +204,15 @@ impl CalendarService {
                 description: &description,
                 color: &color,
                 timezone: &timezone,
+                is_visible,
+                sync_interval_secs,
                 is_org_admin,
                 user_id: principal.user_id,
             })
             .await
     }
 
-    /// Deletes a non-default calendar and cascades deletion to its events.
+    /// Deletes a non-default calendar and cascades deletion to its events and sync jobs.
     pub async fn delete_calendar(
         &self,
         principal: &Principal,
@@ -246,6 +249,20 @@ impl CalendarService {
         range_start: Option<DateTime<Utc>>,
         range_end: Option<DateTime<Utc>>,
     ) -> Result<Vec<CalendarEventSummary>, AppError> {
+        let scope = CalendarScope::resolve(calendar_id, None, false);
+        self.list_events_scoped(principal, space_id, scope, range_start, range_end)
+            .await
+    }
+
+    /// Lists raw persisted events with multi-calendar visibility [`CalendarScope`].
+    pub async fn list_events_scoped(
+        &self,
+        principal: &Principal,
+        space_id: SpaceId,
+        scope: CalendarScope,
+        range_start: Option<DateTime<Utc>>,
+        range_end: Option<DateTime<Utc>>,
+    ) -> Result<Vec<CalendarEventSummary>, AppError> {
         if let (Some(start), Some(end)) = (range_start, range_end) {
             validate_time_range(start, end)?;
         }
@@ -254,7 +271,7 @@ impl CalendarService {
             .list_events(ListEventsParams {
                 org_id: principal.org_id,
                 space_id,
-                calendar_id,
+                scope,
                 range_start,
                 range_end,
                 is_org_admin,
@@ -275,14 +292,14 @@ impl CalendarService {
             .await
     }
 
-    /// Creates a new calendar event after validating time range, RRULE, exdates, transparency,
-    /// attendees, and linked URIs.
+    /// Creates a new calendar event after enforcing read-only calendar guards and validating fields.
     pub async fn create_event(
         &self,
         principal: &Principal,
         req: CreateCalendarEventRequest,
     ) -> Result<CalendarEventSummary, AppError> {
         let calendar = self.get_calendar(principal, req.calendar_id).await?;
+        ensure_calendar_writable(&calendar)?;
 
         let title = validate_event_title(&req.title)?;
         let description = validate_event_description(req.description.as_deref().unwrap_or(""))?;
@@ -320,14 +337,14 @@ impl CalendarService {
             attendees: &attendees,
             linked_uris: &linked_uris,
             external_uid: None,
+            recurrence_id: None,
             created_by: principal.user_id,
         };
 
         self.repo.insert_event(&params).await
     }
 
-    /// Partially updates a calendar event, supporting moving `calendar_id` within the same space
-    /// and validating all modified fields.
+    /// Partially updates a calendar event, enforcing read-only guards on both source and target calendars.
     pub async fn update_event(
         &self,
         principal: &Principal,
@@ -335,6 +352,8 @@ impl CalendarService {
         req: UpdateCalendarEventRequest,
     ) -> Result<CalendarEventSummary, AppError> {
         let existing = self.get_event(principal, event_id).await?;
+        let source_cal = self.get_calendar(principal, existing.calendar_id).await?;
+        ensure_calendar_writable(&source_cal)?;
 
         let calendar_id = match req.calendar_id {
             Some(target_cal_id) if target_cal_id != existing.calendar_id => {
@@ -345,6 +364,7 @@ impl CalendarService {
                         "target calendar must belong to the same space".into(),
                     ));
                 }
+                ensure_calendar_writable(&target_cal)?;
                 target_cal.id
             }
             _ => existing.calendar_id,
@@ -416,12 +436,16 @@ impl CalendarService {
         self.repo.update_event(&params).await
     }
 
-    /// Deletes a calendar event strictly scoped to `principal.org_id` and space membership.
+    /// Deletes a calendar event after verifying its owning calendar is writable.
     pub async fn delete_event(
         &self,
         principal: &Principal,
         event_id: CalendarEventId,
     ) -> Result<(), AppError> {
+        let existing = self.get_event(principal, event_id).await?;
+        let calendar = self.get_calendar(principal, existing.calendar_id).await?;
+        ensure_calendar_writable(&calendar)?;
+
         let is_org_admin = is_org_admin(principal);
         self.repo
             .delete_event(principal.org_id, event_id, is_org_admin, principal.user_id)
@@ -441,6 +465,20 @@ impl CalendarService {
         range_start: DateTime<Utc>,
         range_end: DateTime<Utc>,
     ) -> Result<FreeBusyResponse, AppError> {
+        let scope = CalendarScope::resolve(calendar_id, None, false);
+        self.freebusy_and_conflicts_scoped(principal, space_id, scope, range_start, range_end)
+            .await
+    }
+
+    /// Expands recurring and single events with multi-calendar visibility [`CalendarScope`].
+    pub async fn freebusy_and_conflicts_scoped(
+        &self,
+        principal: &Principal,
+        space_id: SpaceId,
+        scope: CalendarScope,
+        range_start: DateTime<Utc>,
+        range_end: DateTime<Utc>,
+    ) -> Result<FreeBusyResponse, AppError> {
         validate_time_range(range_start, range_end)?;
 
         let is_org_admin = is_org_admin(principal);
@@ -449,7 +487,7 @@ impl CalendarService {
             .list_candidate_events_for_expansion(ListExpansionCandidatesParams {
                 org_id: principal.org_id,
                 space_id,
-                calendar_id,
+                scope,
                 range_start,
                 range_end,
                 is_org_admin,
@@ -461,7 +499,6 @@ impl CalendarService {
         for event in &candidates {
             let remaining = MAX_TOTAL_OCCURRENCES.saturating_sub(occurrences.len());
             if remaining == 0 {
-                // Check if this remaining event would produce at least one occurrence.
                 let (probe, _) =
                     expand_event_occurrences_bounded(event, range_start, range_end, 1)?;
                 if !probe.is_empty() {
@@ -514,6 +551,38 @@ impl CalendarService {
         work_end_hour: u8,
         max_results: usize,
     ) -> Result<FindFreeSlotsResponse, AppError> {
+        let scope = CalendarScope::resolve(calendar_id, None, false);
+        self.find_free_slots_scoped(
+            principal,
+            space_id,
+            scope,
+            range_start,
+            range_end,
+            duration_minutes,
+            timezone,
+            work_start_hour,
+            work_end_hour,
+            max_results,
+        )
+        .await
+    }
+
+    /// Finds available working-hour free slots with multi-calendar visibility [`CalendarScope`].
+    #[allow(clippy::too_many_arguments)]
+    // reason: mirrors HTTP / tool free-slot scheduling parameters with multi-calendar scope
+    pub async fn find_free_slots_scoped(
+        &self,
+        principal: &Principal,
+        space_id: SpaceId,
+        scope: CalendarScope,
+        range_start: DateTime<Utc>,
+        range_end: DateTime<Utc>,
+        duration_minutes: u32,
+        timezone: Option<&str>,
+        work_start_hour: u8,
+        work_end_hour: u8,
+        max_results: usize,
+    ) -> Result<FindFreeSlotsResponse, AppError> {
         validate_time_range(range_start, range_end)?;
         if !(1..=1_440).contains(&duration_minutes) {
             return Err(AppError::BadRequest(
@@ -531,26 +600,13 @@ impl CalendarService {
             ));
         }
 
-        let resolved_tz_name = if let Some(tz_raw) = timezone.filter(|s| !s.trim().is_empty()) {
-            validate_timezone(Some(tz_raw))?
-        } else if let Some(cal_id) = calendar_id {
-            let cal = self.get_calendar(principal, cal_id).await?;
-            if cal.space_id != space_id {
-                return Err(AppError::Forbidden(format!(
-                    "calendar '{cal_id}' does not belong to space '{space_id}'"
-                )));
-            }
-            cal.timezone
-        } else {
-            let cals = self.list_calendars(principal, space_id).await?;
-            cals.first()
-                .map(|c| c.timezone.clone())
-                .unwrap_or_else(|| DEFAULT_TIMEZONE.to_string())
-        };
+        let resolved_tz_name = self
+            .resolve_query_timezone(principal, space_id, &scope, timezone)
+            .await?;
         let tz = parse_timezone(&resolved_tz_name)?;
 
         let fb = self
-            .freebusy_and_conflicts(principal, space_id, calendar_id, range_start, range_end)
+            .freebusy_and_conflicts_scoped(principal, space_id, scope, range_start, range_end)
             .await?;
         let slots = compute_free_slots(
             &fb.occurrences,
@@ -571,8 +627,7 @@ impl CalendarService {
         })
     }
 
-    /// Aggregates expanded event density into sparse daily or hourly buckets for heatmaps
-    /// and external schedule-rhythm consumers.
+    /// Aggregates expanded event density into sparse daily or hourly buckets.
     #[allow(clippy::too_many_arguments)]
     // reason: mirrors HTTP / tool calendar density query parameters
     pub async fn compute_density(
@@ -585,28 +640,41 @@ impl CalendarService {
         granularity: CalendarDensityGranularity,
         timezone: Option<&str>,
     ) -> Result<CalendarDensityResponse, AppError> {
+        let scope = CalendarScope::resolve(calendar_id, None, false);
+        self.compute_density_scoped(
+            principal,
+            space_id,
+            scope,
+            range_start,
+            range_end,
+            granularity,
+            timezone,
+        )
+        .await
+    }
+
+    /// Aggregates expanded event density with multi-calendar visibility [`CalendarScope`].
+    #[allow(clippy::too_many_arguments)]
+    // reason: mirrors HTTP / tool calendar density query parameters with multi-calendar scope
+    pub async fn compute_density_scoped(
+        &self,
+        principal: &Principal,
+        space_id: SpaceId,
+        scope: CalendarScope,
+        range_start: DateTime<Utc>,
+        range_end: DateTime<Utc>,
+        granularity: CalendarDensityGranularity,
+        timezone: Option<&str>,
+    ) -> Result<CalendarDensityResponse, AppError> {
         validate_density_window(range_start, range_end, granularity)?;
 
-        let resolved_tz_name = if let Some(tz_raw) = timezone.filter(|s| !s.trim().is_empty()) {
-            validate_timezone(Some(tz_raw))?
-        } else if let Some(cal_id) = calendar_id {
-            let cal = self.get_calendar(principal, cal_id).await?;
-            if cal.space_id != space_id {
-                return Err(AppError::Forbidden(format!(
-                    "calendar '{cal_id}' does not belong to space '{space_id}'"
-                )));
-            }
-            cal.timezone
-        } else {
-            let cals = self.list_calendars(principal, space_id).await?;
-            cals.first()
-                .map(|c| c.timezone.clone())
-                .unwrap_or_else(|| DEFAULT_TIMEZONE.to_string())
-        };
+        let resolved_tz_name = self
+            .resolve_query_timezone(principal, space_id, &scope, timezone)
+            .await?;
         let tz = parse_timezone(&resolved_tz_name)?;
 
         let fb = self
-            .freebusy_and_conflicts(principal, space_id, calendar_id, range_start, range_end)
+            .freebusy_and_conflicts_scoped(principal, space_id, scope, range_start, range_end)
             .await?;
         let computed =
             compute_density_buckets(&fb.occurrences, range_start, range_end, tz, granularity);
@@ -624,142 +692,30 @@ impl CalendarService {
         })
     }
 
-    // ========================================================================
-    // ICS Import & Export
-    // ========================================================================
-
-    /// Transactionally imports an RFC 5545 `.ics` document into `req.calendar_id`,
-    /// validating all events up front before writing and upserting by `(calendar_id, external_uid)`.
-    pub async fn import_ics(
+    async fn resolve_query_timezone(
         &self,
         principal: &Principal,
-        req: ImportIcsRequest,
-    ) -> Result<ImportIcsResponse, AppError> {
-        let calendar = self.get_calendar(principal, req.calendar_id).await?;
-        let parsed_events =
-            prepare_import_events_for_persistence(parse_ics_events(&req.ics_content)?);
-
-        // Pre-validate every parsed event before starting any SQL write.
-        let mut validated = Vec::with_capacity(parsed_events.len());
-        for parsed in parsed_events {
-            let title = validate_event_title(&parsed.title)?;
-            let description = validate_event_description(&parsed.description)?;
-            let location = validate_event_location(&parsed.location)?;
-            validate_time_range(parsed.starts_at, parsed.ends_at)?;
-            let timezone = match validate_timezone(Some(&parsed.timezone)) {
-                Ok(tz) => tz,
-                Err(_) => {
-                    tracing::warn!(
-                        raw_timezone = %parsed.timezone,
-                        fallback_timezone = %calendar.timezone,
-                        "unrecognized imported event timezone, falling back to calendar timezone"
-                    );
-                    calendar.timezone.clone()
-                }
-            };
-            let rrule = match parsed.rrule.as_deref() {
-                Some(raw) if !raw.trim().is_empty() => Some(validate_rrule(raw)?),
-                _ => None,
-            };
-            let exdates = validate_exdates(parsed.exdates)?;
-            let attendees = validate_attendees(parsed.attendees)?;
-            let linked_uris = validate_linked_uris(parsed.linked_uris)?;
-
-            validated.push(ValidatedImportEvent {
-                title,
-                description,
-                location,
-                starts_at: parsed.starts_at,
-                ends_at: parsed.ends_at,
-                all_day: parsed.all_day,
-                timezone,
-                rrule,
-                status: parsed.status,
-                transparency: parsed.transparency,
-                exdates,
-                attendees,
-                linked_uris,
-                external_uid: parsed.external_uid,
-            });
+        space_id: SpaceId,
+        scope: &CalendarScope,
+        timezone: Option<&str>,
+    ) -> Result<String, AppError> {
+        if let Some(tz_raw) = timezone.filter(|s| !s.trim().is_empty()) {
+            return validate_timezone(Some(tz_raw));
         }
-
-        let mut tx =
-            self.repo.db().pool().begin().await.map_err(|err| {
-                AppError::Internal(format!("failed starting ICS import tx: {err}"))
-            })?;
-
-        let mut imported_count = 0usize;
-        let mut updated_count = 0usize;
-        let mut events = Vec::with_capacity(validated.len());
-
-        for item in &validated {
-            let params = InsertEventParams {
-                calendar_id: calendar.id,
-                org_id: principal.org_id,
-                space_id: calendar.space_id,
-                title: &item.title,
-                description: &item.description,
-                location: &item.location,
-                starts_at: item.starts_at,
-                ends_at: item.ends_at,
-                all_day: item.all_day,
-                timezone: &item.timezone,
-                rrule: item.rrule.as_deref(),
-                status: item.status,
-                transparency: item.transparency,
-                exdates: &item.exdates,
-                attendees: &item.attendees,
-                linked_uris: &item.linked_uris,
-                external_uid: item.external_uid.as_deref(),
-                created_by: principal.user_id,
-            };
-
-            if params.external_uid.is_some() {
-                let (summary, was_inserted) =
-                    upsert_event_by_external_uid_with_executor(&mut *tx, &params).await?;
-                if was_inserted {
-                    imported_count += 1;
-                } else {
-                    updated_count += 1;
-                }
-                events.push(summary);
-            } else {
-                let summary = insert_event_with_executor(&mut *tx, &params).await?;
-                imported_count += 1;
-                events.push(summary);
+        if let CalendarScope::Single(cal_id) = scope {
+            let cal = self.get_calendar(principal, *cal_id).await?;
+            if cal.space_id != space_id {
+                return Err(AppError::Forbidden(format!(
+                    "calendar '{cal_id}' does not belong to space '{space_id}'"
+                )));
             }
+            return Ok(cal.timezone);
         }
-
-        tx.commit()
-            .await
-            .map_err(|err| AppError::Internal(format!("failed committing ICS import tx: {err}")))?;
-
-        Ok(ImportIcsResponse {
-            imported_count,
-            updated_count,
-            events,
-        })
-    }
-
-    /// Exports a calendar and its events (bounded to 5,000) as RFC 5545 `.ics` text.
-    pub async fn export_ics(
-        &self,
-        principal: &Principal,
-        calendar_id: CalendarId,
-    ) -> Result<(CalendarSummary, String), AppError> {
-        let calendar = self.get_calendar(principal, calendar_id).await?;
-        let is_org_admin = is_org_admin(principal);
-        let events = self
-            .repo
-            .list_events_for_calendar_export(
-                principal.org_id,
-                calendar_id,
-                is_org_admin,
-                principal.user_id,
-            )
-            .await?;
-        let ics = export_calendar_ics(&calendar, &events);
-        Ok((calendar, ics))
+        let cals = self.list_calendars(principal, space_id).await?;
+        Ok(cals
+            .first()
+            .map(|c| c.timezone.clone())
+            .unwrap_or_else(|| DEFAULT_TIMEZONE.to_string()))
     }
 
     // ========================================================================
@@ -793,6 +749,107 @@ impl CalendarService {
     }
 }
 
-const fn is_org_admin(principal: &Principal) -> bool {
+pub(crate) const fn is_org_admin(principal: &Principal) -> bool {
     matches!(principal.role, Role::Owner | Role::Admin)
+}
+
+pub(crate) fn validate_sync_interval_secs(secs: i32) -> Result<i32, AppError> {
+    if !(MIN_SYNC_INTERVAL_SECS..=MAX_SYNC_INTERVAL_SECS).contains(&secs) {
+        return Err(AppError::BadRequest(format!(
+            "sync_interval_secs must be between {MIN_SYNC_INTERVAL_SECS} and {MAX_SYNC_INTERVAL_SECS}"
+        )));
+    }
+    Ok(secs)
+}
+
+pub(crate) fn ensure_calendar_writable(calendar: &CalendarSummary) -> Result<(), AppError> {
+    if calendar.read_only {
+        return Err(AppError::Forbidden(format!(
+            "calendar '{}' ({}) is read-only and cannot be modified directly",
+            calendar.name, calendar.source_kind
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+    use fdbase_proto::dto::calendar::{CalendarSourceKind, CalendarSyncStatus};
+    use fdbase_proto::{CalendarId, OrgId, SpaceId};
+
+    use super::*;
+
+    fn sample_calendar(read_only: bool, source_kind: CalendarSourceKind) -> CalendarSummary {
+        let now = Utc::now();
+        CalendarSummary {
+            id: CalendarId::new(),
+            org_id: OrgId::new(),
+            space_id: SpaceId::new(),
+            name: "Holidays".to_string(),
+            description: String::new(),
+            color: "accent".to_string(),
+            timezone: "UTC".to_string(),
+            is_default: false,
+            source_kind,
+            read_only,
+            is_visible: true,
+            sync_status: CalendarSyncStatus::Ok,
+            sync_interval_secs: 900,
+            sync_url: Some("https://example.com/holidays.ics".to_string()),
+            last_synced_at: None,
+            last_sync_error: None,
+            created_by: None,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[test]
+    fn read_only_guard_rejects_mutations_with_forbidden() {
+        let ro = sample_calendar(true, CalendarSourceKind::IcsSubscription);
+        assert!(matches!(
+            ensure_calendar_writable(&ro),
+            Err(AppError::Forbidden(_))
+        ));
+
+        let rw = sample_calendar(false, CalendarSourceKind::Native);
+        assert!(ensure_calendar_writable(&rw).is_ok());
+    }
+
+    #[test]
+    fn sync_interval_validation_enforces_bounds() {
+        assert!(matches!(
+            validate_sync_interval_secs(59),
+            Err(AppError::BadRequest(_))
+        ));
+        assert_eq!(validate_sync_interval_secs(60).ok(), Some(60));
+        assert_eq!(validate_sync_interval_secs(900).ok(), Some(900));
+        assert!(matches!(
+            validate_sync_interval_secs(MAX_SYNC_INTERVAL_SECS + 1),
+            Err(AppError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn calendar_scope_resolve_preserves_legacy_calendar_id_precedence() {
+        let a = CalendarId::new();
+        let b = CalendarId::new();
+        assert_eq!(
+            CalendarScope::resolve(Some(a), Some(vec![b]), true),
+            CalendarScope::Single(a)
+        );
+        assert_eq!(
+            CalendarScope::resolve(None, Some(vec![a, b]), false),
+            CalendarScope::Multiple(vec![a, b])
+        );
+        assert_eq!(
+            CalendarScope::resolve(None, None, false),
+            CalendarScope::VisibleOnly
+        );
+        assert_eq!(
+            CalendarScope::resolve(None, None, true),
+            CalendarScope::AllInSpace
+        );
+    }
 }

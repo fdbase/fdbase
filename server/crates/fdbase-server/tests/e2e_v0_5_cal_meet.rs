@@ -1390,6 +1390,8 @@ async fn calendar_and_meetings_cross_space_rbac_and_cross_org_isolation()
             description: None,
             color: None,
             timezone: None,
+            is_visible: None,
+            sync_interval_secs: None,
         }),
     )
     .await?;

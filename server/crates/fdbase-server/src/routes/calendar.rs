@@ -18,7 +18,9 @@ use utoipa::IntoParams;
 
 use crate::auth::AuthPrincipal;
 use crate::error::ApiResult;
+use crate::routes::calendar_sync::parse_calendar_ids;
 use crate::state::AppState;
+use fdbase_mod_calendar::CalendarScope;
 
 /// Query parameters for `GET /api/v1/calendar/calendars`.
 #[derive(Debug, Deserialize, IntoParams)]
@@ -32,8 +34,12 @@ pub struct ListCalendarsQuery {
 pub struct ListCalendarEventsQuery {
     /// Target space ID whose events should be listed.
     pub space_id: SpaceId,
-    /// Optional calendar ID filter.
+    /// Optional single calendar ID filter (takes precedence over `calendar_ids` and `is_visible`).
     pub calendar_id: Option<CalendarId>,
+    /// Optional comma-separated list of calendar UUIDs for multi-calendar filtering.
+    pub calendar_ids: Option<String>,
+    /// Include calendars marked `is_visible = false` when no explicit calendar filter is set.
+    pub include_hidden: Option<bool>,
     /// Optional inclusive range start (RFC 3339).
     pub start: Option<DateTime<Utc>>,
     /// Optional exclusive range end (RFC 3339).
@@ -49,8 +55,12 @@ pub struct FreeBusyQuery {
     pub start: DateTime<Utc>,
     /// Range end timestamp (RFC 3339).
     pub end: DateTime<Utc>,
-    /// Optional calendar ID filter.
+    /// Optional single calendar ID filter.
     pub calendar_id: Option<CalendarId>,
+    /// Optional comma-separated list of calendar UUIDs for multi-calendar filtering.
+    pub calendar_ids: Option<String>,
+    /// Include calendars marked `is_visible = false` when no explicit calendar filter is set.
+    pub include_hidden: Option<bool>,
 }
 
 /// Query parameters for `GET /api/v1/calendar/free-slots`.
@@ -64,8 +74,12 @@ pub struct FindFreeSlotsQuery {
     pub end: DateTime<Utc>,
     /// Desired slot duration in minutes (default 30).
     pub duration_minutes: Option<u32>,
-    /// Optional calendar ID filter.
+    /// Optional single calendar ID filter.
     pub calendar_id: Option<CalendarId>,
+    /// Optional comma-separated list of calendar UUIDs for multi-calendar filtering.
+    pub calendar_ids: Option<String>,
+    /// Include calendars marked `is_visible = false` when no explicit calendar filter is set.
+    pub include_hidden: Option<bool>,
     /// Optional IANA timezone or UTC offset (defaults to target/default calendar timezone).
     pub timezone: Option<String>,
     /// Working day start hour in 0..24 (default 9).
@@ -413,15 +427,15 @@ pub async fn list_events(
         .spaces
         .require_space_access(&principal, query.space_id, SpaceRole::Viewer)
         .await?;
+    let parsed_ids = parse_calendar_ids(query.calendar_ids.as_deref())?;
+    let scope = CalendarScope::resolve(
+        query.calendar_id,
+        parsed_ids,
+        query.include_hidden.unwrap_or(false),
+    );
     let events = services
         .calendar
-        .list_events(
-            &principal,
-            query.space_id,
-            query.calendar_id,
-            query.start,
-            query.end,
-        )
+        .list_events_scoped(&principal, query.space_id, scope, query.start, query.end)
         .await?;
     Ok(Json(events))
 }
@@ -669,15 +683,15 @@ pub async fn freebusy(
         .spaces
         .require_space_access(&principal, query.space_id, SpaceRole::Viewer)
         .await?;
+    let parsed_ids = parse_calendar_ids(query.calendar_ids.as_deref())?;
+    let scope = CalendarScope::resolve(
+        query.calendar_id,
+        parsed_ids,
+        query.include_hidden.unwrap_or(false),
+    );
     let report = services
         .calendar
-        .freebusy_and_conflicts(
-            &principal,
-            query.space_id,
-            query.calendar_id,
-            query.start,
-            query.end,
-        )
+        .freebusy_and_conflicts_scoped(&principal, query.space_id, scope, query.start, query.end)
         .await?;
     Ok(Json(report))
 }
@@ -712,12 +726,18 @@ pub async fn find_free_slots(
         .spaces
         .require_space_access(&principal, query.space_id, SpaceRole::Viewer)
         .await?;
+    let parsed_ids = parse_calendar_ids(query.calendar_ids.as_deref())?;
+    let scope = CalendarScope::resolve(
+        query.calendar_id,
+        parsed_ids,
+        query.include_hidden.unwrap_or(false),
+    );
     let report = services
         .calendar
-        .find_free_slots(
+        .find_free_slots_scoped(
             &principal,
             query.space_id,
-            query.calendar_id,
+            scope,
             query.start,
             query.end,
             query.duration_minutes.unwrap_or(30),

@@ -1,0 +1,26 @@
+[package]
+name = "fdbase-calendar-sync"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+calcard-next.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+fdbase-platform.workspace = true
+fdbase-proto.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true

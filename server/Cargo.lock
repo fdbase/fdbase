@@ -997,6 +997,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "fdbase-calendar-sync"
+version = "1.0.0"
+dependencies = [
+ "calcard-next",
+ "chrono",
+ "chrono-tz",
+ "fdbase-platform",
+ "fdbase-proto",
+ "futures-util",
+ "hex",
+ "rand 0.8.8",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "fdbase-cli"
 version = "1.0.0"
 dependencies = [
@@ -1125,6 +1147,7 @@ dependencies = [
  "calcard-next",
  "chrono",
  "chrono-tz",
+ "fdbase-calendar-sync",
  "fdbase-platform",
  "fdbase-proto",
  "rrule",
@@ -1302,6 +1325,7 @@ dependencies = [
  "chrono",
  "ed25519-dalek",
  "fdbase-agent-zeroclaw",
+ "fdbase-calendar-sync",
  "fdbase-core",
  "fdbase-ext",
  "fdbase-mod-bots",

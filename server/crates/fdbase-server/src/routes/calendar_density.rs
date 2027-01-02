@@ -11,7 +11,9 @@ use utoipa::IntoParams;
 
 use crate::auth::AuthPrincipal;
 use crate::error::ApiResult;
+use crate::routes::calendar_sync::parse_calendar_ids;
 use crate::state::AppState;
+use fdbase_mod_calendar::CalendarScope;
 
 /// Query parameters for `GET /api/v1/calendar/density`.
 #[derive(Debug, Deserialize, IntoParams)]
@@ -24,8 +26,12 @@ pub struct CalendarDensityQuery {
     pub end: DateTime<Utc>,
     /// Aggregation granularity (`day` or `hour`, default `day`).
     pub granularity: Option<CalendarDensityGranularity>,
-    /// Optional calendar ID filter.
+    /// Optional single calendar ID filter.
     pub calendar_id: Option<CalendarId>,
+    /// Optional comma-separated list of calendar UUIDs for multi-calendar filtering.
+    pub calendar_ids: Option<String>,
+    /// Include calendars marked `is_visible = false` when no explicit calendar filter is set.
+    pub include_hidden: Option<bool>,
     /// Optional IANA timezone or fixed UTC offset (e.g. `Asia/Shanghai`, `+08:00`).
     pub timezone: Option<String>,
 }
@@ -62,12 +68,18 @@ pub async fn get_density(
         .require_space_access(&principal, query.space_id, SpaceRole::Viewer)
         .await?;
 
+    let parsed_ids = parse_calendar_ids(query.calendar_ids.as_deref())?;
+    let scope = CalendarScope::resolve(
+        query.calendar_id,
+        parsed_ids,
+        query.include_hidden.unwrap_or(false),
+    );
     let density = services
         .calendar
-        .compute_density(
+        .compute_density_scoped(
             &principal,
             query.space_id,
-            query.calendar_id,
+            scope,
             query.start,
             query.end,
             query.granularity.unwrap_or_default(),

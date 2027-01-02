@@ -61,6 +61,130 @@ where
     Deserialize::deserialize(deserializer).map(Some)
 }
 
+/// Source origin of a calendar in multi-source aggregation (ADR-0011).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CalendarSourceKind {
+    /// First-party FDBase native calendar stored directly in PG17.
+    #[default]
+    Native,
+    /// Read-only HTTP(S) / WebCal ICS URL subscription.
+    IcsSubscription,
+    /// Open-standard CalDAV calendar (iCloud, Fastmail, Nextcloud, Lark/DingTalk CalDAV).
+    Caldav,
+    /// macOS EventKit local bridge read-only calendar.
+    EventkitLocal,
+    /// External third-party calendar bridged via MCP / external plugin.
+    McpExternal,
+    /// Read-only projection from a structured multi-dimensional table view.
+    TableProjection,
+}
+
+impl CalendarSourceKind {
+    /// Returns the canonical snake_case database representation.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::IcsSubscription => "ics_subscription",
+            Self::Caldav => "caldav",
+            Self::EventkitLocal => "eventkit_local",
+            Self::McpExternal => "mcp_external",
+            Self::TableProjection => "table_projection",
+        }
+    }
+}
+
+impl fmt::Display for CalendarSourceKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for CalendarSourceKind {
+    type Err = AppError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "native" => Ok(Self::Native),
+            "ics_subscription" => Ok(Self::IcsSubscription),
+            "caldav" => Ok(Self::Caldav),
+            "eventkit_local" => Ok(Self::EventkitLocal),
+            "mcp_external" => Ok(Self::McpExternal),
+            "table_projection" => Ok(Self::TableProjection),
+            other => Err(AppError::BadRequest(format!(
+                "invalid CalendarSourceKind value '{other}'"
+            ))),
+        }
+    }
+}
+
+/// Synchronization lifecycle state of an external or subscribed calendar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CalendarSyncStatus {
+    /// Never synced yet or native calendar without background sync.
+    #[default]
+    Idle,
+    /// Sync job is actively running under a PG17 lease.
+    Syncing,
+    /// Most recent sync completed successfully.
+    Ok,
+    /// Most recent sync failed (stale snapshot retained via stale-while-error).
+    Error,
+    /// Background sync is paused by the user.
+    Paused,
+    /// Upstream rejected credentials; user re-authentication is required.
+    ReauthRequired,
+}
+
+impl CalendarSyncStatus {
+    /// Returns the canonical snake_case database representation.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Syncing => "syncing",
+            Self::Ok => "ok",
+            Self::Error => "error",
+            Self::Paused => "paused",
+            Self::ReauthRequired => "reauth_required",
+        }
+    }
+}
+
+impl fmt::Display for CalendarSyncStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for CalendarSyncStatus {
+    type Err = AppError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "idle" => Ok(Self::Idle),
+            "syncing" => Ok(Self::Syncing),
+            "ok" => Ok(Self::Ok),
+            "error" => Ok(Self::Error),
+            "paused" => Ok(Self::Paused),
+            "reauth_required" => Ok(Self::ReauthRequired),
+            other => Err(AppError::BadRequest(format!(
+                "invalid CalendarSyncStatus value '{other}'"
+            ))),
+        }
+    }
+}
+
+const fn default_is_visible() -> bool {
+    true
+}
+
+const fn default_sync_interval_secs() -> i32 {
+    900
+}
+
 /// Summary view of a calendar within a space.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CalendarSummary {
@@ -72,6 +196,22 @@ pub struct CalendarSummary {
     pub color: String,
     pub timezone: String,
     pub is_default: bool,
+    #[serde(default)]
+    pub source_kind: CalendarSourceKind,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default = "default_is_visible")]
+    pub is_visible: bool,
+    #[serde(default)]
+    pub sync_status: CalendarSyncStatus,
+    #[serde(default = "default_sync_interval_secs")]
+    pub sync_interval_secs: i32,
+    #[serde(default)]
+    pub sync_url: Option<String>,
+    #[serde(default)]
+    pub last_synced_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub last_sync_error: Option<String>,
     pub created_by: Option<UserId>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -94,6 +234,34 @@ pub struct UpdateCalendarRequest {
     pub description: Option<String>,
     pub color: Option<String>,
     pub timezone: Option<String>,
+    #[serde(default)]
+    pub is_visible: Option<bool>,
+    #[serde(default)]
+    pub sync_interval_secs: Option<i32>,
+}
+
+/// Request payload to subscribe to an external HTTP(S) or WebCal `.ics` calendar URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CreateIcsSubscriptionRequest {
+    pub space_id: SpaceId,
+    pub name: String,
+    pub description: Option<String>,
+    pub color: Option<String>,
+    pub timezone: Option<String>,
+    pub sync_url: String,
+    #[serde(default)]
+    pub fallback_urls: Vec<String>,
+    #[serde(default)]
+    pub sync_interval_secs: Option<i32>,
+}
+
+/// Response returned when a manual calendar sync is enqueued or folded via debounce.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct TriggerCalendarSyncResponse {
+    pub calendar_id: CalendarId,
+    pub sync_status: CalendarSyncStatus,
+    pub queued: bool,
+    pub run_after: DateTime<Utc>,
 }
 
 /// Summary view of a persisted calendar event.
@@ -119,6 +287,12 @@ pub struct CalendarEventSummary {
     pub attendees: Vec<String>,
     pub linked_uris: Vec<String>,
     pub external_uid: Option<String>,
+    #[serde(default)]
+    pub recurrence_id: Option<String>,
+    #[serde(default)]
+    pub remote_etag: Option<String>,
+    #[serde(default)]
+    pub sync_origin: Option<String>,
     pub created_by: Option<UserId>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
