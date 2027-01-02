@@ -238,7 +238,7 @@ export function CalendarClockDial({
           <circle cx={cx} cy={cy} r="3.5" className="cal-clock-pinion" />
           <circle cx={cx} cy={cy} r="1.2" className="cal-clock-pinion-hole" />
 
-          {/* 6. Orbital satellite photon (60s continuous orbit + signal pulse on today, docked on historical days) */}
+          {/* 6. Sweep second hand + orbital satellite photon & stardust wake (60s continuous orbit on today, docked on historical days) */}
           {isViewingToday ? (
             <g
               key={orbitSyncEpoch}
@@ -249,6 +249,32 @@ export function CalendarClockDial({
               }}
             >
               <circle
+                cx={cx + rOrbit * Math.sin((-12 * Math.PI) / 180)}
+                cy={cy - rOrbit * Math.cos((-12 * Math.PI) / 180)}
+                r="1.2"
+                className="cal-clock-wake-3"
+              />
+              <circle
+                cx={cx + rOrbit * Math.sin((-7.5 * Math.PI) / 180)}
+                cy={cy - rOrbit * Math.cos((-7.5 * Math.PI) / 180)}
+                r="1.8"
+                className="cal-clock-wake-2"
+              />
+              <circle
+                cx={cx + rOrbit * Math.sin((-3.5 * Math.PI) / 180)}
+                cy={cy - rOrbit * Math.cos((-3.5 * Math.PI) / 180)}
+                r="2.4"
+                className="cal-clock-wake-1"
+              />
+              <line
+                x1={cx}
+                y1={cy + 15}
+                x2={cx}
+                y2={cy - rOrbit}
+                strokeLinecap="round"
+                className="cal-clock-second-hand"
+              />
+              <circle
                 cx={cx}
                 cy={cy - rOrbit}
                 r="4.5"
@@ -257,6 +283,8 @@ export function CalendarClockDial({
               />
               <circle cx={cx} cy={cy - rOrbit} r="3.2" className="cal-clock-gem" />
               <circle cx={cx} cy={cy - rOrbit} r="1.2" className="cal-clock-gem-core" />
+              <circle cx={cx} cy={cy} r="2.2" className="cal-clock-gem" />
+              <circle cx={cx} cy={cy} r="0.8" className="cal-clock-gem-core" />
             </g>
           ) : lastActiveHour !== null ? (
             <g
@@ -265,6 +293,14 @@ export function CalendarClockDial({
                 transformOrigin: `${cx}px ${cy}px`,
               }}
             >
+              <line
+                x1={cx}
+                y1={cy + 10}
+                x2={cx}
+                y2={cy - rOrbit}
+                strokeLinecap="round"
+                className="cal-clock-second-hand is-docked"
+              />
               <circle cx={cx} cy={cy - rOrbit} r="2.8" className="cal-clock-gem" />
               <circle cx={cx} cy={cy - rOrbit} r="1" className="cal-clock-gem-core" />
             </g>

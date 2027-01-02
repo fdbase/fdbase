@@ -14,6 +14,30 @@ export const R_TICK_IN_CARDINAL = 56;
 export const R_GEM = 73;
 export const HOUR_HAND_LEN = 31;
 export const MINUTE_HAND_LEN = 46;
+export const SECOND_TAIL_LEN = 14;
+
+export interface WakeParticle {
+  key: string;
+  x: number;
+  y: number;
+  size: number;
+  opacityClass: string;
+}
+
+export const SATELLITE_WAKE_PARTICLES: readonly WakeParticle[] = [
+  { angleDeg: -3.8, size: 4.2, opacityClass: "bg-dot-failed/70" },
+  { angleDeg: -7.8, size: 3.2, opacityClass: "bg-dot-failed/45" },
+  { angleDeg: -12.2, size: 2.2, opacityClass: "bg-dot-failed/22" },
+].map((p, idx) => {
+  const rad = (p.angleDeg * Math.PI) / 180;
+  return {
+    key: `wake-${idx}`,
+    x: CX + R_ORBIT * Math.sin(rad),
+    y: CY - R_ORBIT * Math.cos(rad),
+    size: p.size,
+    opacityClass: p.opacityClass,
+  };
+});
 
 export const CLOCK_POSITIONS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] as const;
 

@@ -434,6 +434,30 @@
   fill: var(--surface);
 }
 
+.cal-clock-second-hand {
+  stroke: var(--dot-failed);
+  stroke-width: 1.3px;
+}
+
+.cal-clock-second-hand.is-docked {
+  opacity: 0.45;
+}
+
+.cal-clock-wake-1 {
+  fill: var(--dot-failed);
+  opacity: 0.72;
+}
+
+.cal-clock-wake-2 {
+  fill: var(--dot-failed);
+  opacity: 0.45;
+}
+
+.cal-clock-wake-3 {
+  fill: var(--dot-failed);
+  opacity: 0.22;
+}
+
 @keyframes cal-horizon-zoom {
   0% {
     opacity: 0;

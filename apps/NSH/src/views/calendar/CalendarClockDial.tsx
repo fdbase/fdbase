@@ -35,6 +35,8 @@ import {
   readExactHourDeg,
   readExactMinuteDeg,
   readExactSecondDeg,
+  SATELLITE_WAKE_PARTICLES,
+  SECOND_TAIL_LEN,
 } from "./calendarClockGeometry";
 import { formatLocalDateKey, pad2 } from "./calendarModel";
 
@@ -348,14 +350,43 @@ export function CalendarClockDial(props: CalendarClockDialProps): JSX.Element {
           <View style={{ width: 2.6, height: 2.6, borderRadius: 1.3 }} class="bg-surface" />
         </View>
 
-        {/* 6. Orbital Satellite Photon — 60s continuous GPU linear orbit on today */}
+        {/* 6. Sweep Second Hand + Orbital Satellite Photon & Stardust Wake — 60s continuous GPU linear orbit */}
         <If when={isToday()}>
           <View testID="cal-clock-photon-orbit" style={{ ...pivotLayer, transform: [{ rotate: `${staticPhotonDeg() ?? 0}deg` }] }}>
             <View style={{ ...pivotLayer, ...orbitMotion.style }}>
+              {/* 3 tapering stardust wake particles trailing behind the satellite along the outer orbit */}
+              {SATELLITE_WAKE_PARTICLES.map((p) => (
+                <View
+                  style={{
+                    position: "absolute",
+                    left: p.x - p.size / 2,
+                    top: p.y - p.size / 2,
+                    width: p.size,
+                    height: p.size,
+                    borderRadius: p.size / 2,
+                  }}
+                  class={p.opacityClass}
+                />
+              ))}
+              {/* Slender ember sweep second hand with counterweight tail through dial center */}
+              <View
+                testID="cal-clock-second-hand"
+                style={{
+                  position: "absolute",
+                  left: CX - 0.6,
+                  top: CY - R_ORBIT,
+                  width: 1.2,
+                  height: R_ORBIT + SECOND_TAIL_LEN,
+                  borderRadius: 0.6,
+                }}
+                class="bg-dot-failed"
+              />
+              {/* Soft signal-ring halo pulsing around the orbital photon */}
               <View
                 style={{ position: "absolute", left: CX - 5, top: CY - R_ORBIT - 5, width: 10, height: 10, borderRadius: 5, ...photonPulseMotion.style }}
                 class="bg-primary/45"
               />
+              {/* Core ember satellite photon at second-hand tip */}
               <View
                 testID="cal-clock-photon"
                 style={{ position: "absolute", left: CX - 3.6, top: CY - R_ORBIT - 3.6, width: 7.2, height: 7.2, borderRadius: 3.6 }}
@@ -363,13 +394,32 @@ export function CalendarClockDial(props: CalendarClockDialProps): JSX.Element {
               >
                 <View style={{ width: 2.6, height: 2.6, borderRadius: 1.3 }} class="bg-primary-foreground" />
               </View>
+              {/* Ember second-hand center pinion cap */}
+              <View
+                style={{ position: "absolute", left: CX - 2.2, top: CY - 2.2, width: 4.4, height: 4.4, borderRadius: 2.2 }}
+                class="bg-dot-failed items-center justify-center"
+              >
+                <View style={{ width: 1.6, height: 1.6, borderRadius: 0.8 }} class="bg-primary-foreground" />
+              </View>
             </View>
           </View>
         </If>
 
-        {/* Docked Satellite Photon for historical days */}
+        {/* Docked Second Hand & Satellite Photon for historical days */}
         <If when={!isToday() && staticPhotonDeg() !== null}>
           <View style={{ ...pivotLayer, transform: [{ rotate: `${staticPhotonDeg() ?? 0}deg` }] }}>
+            <View
+              testID="cal-clock-second-hand"
+              style={{
+                position: "absolute",
+                left: CX - 0.55,
+                top: CY - R_ORBIT,
+                width: 1.1,
+                height: R_ORBIT + SECOND_TAIL_LEN - 4,
+                borderRadius: 0.55,
+              }}
+              class="bg-dot-failed/45"
+            />
             <View
               testID="cal-clock-photon"
               style={{ position: "absolute", left: CX - 3.1, top: CY - R_ORBIT - 3.1, width: 6.2, height: 6.2, borderRadius: 3.1 }}

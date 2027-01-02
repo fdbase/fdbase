@@ -404,6 +404,7 @@ describe("CalendarView Native Flagship Flows", () => {
     await app.waitFor("id:cal-day-view");
     await app.waitFor("id:cal-clock-dial");
     await app.waitFor("id:cal-clock-photon-orbit");
+    await app.waitFor("id:cal-clock-second-hand");
     await app.waitFor("id:cal-clock-photon");
     await app.waitFor("id:cal-day-list-occ-ev-conflict-2");
 
