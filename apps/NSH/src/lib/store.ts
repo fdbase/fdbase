@@ -27,9 +27,18 @@ export {
 export * from "./store/botEvents";
 export {
   connectionState,
+  createPulseWakeDetector,
+  lastPulseWakeEvent,
+  PULSE_CHECK_INTERVAL_MS,
+  PULSE_WAKE_JUMP_THRESHOLD_MS,
+  type PulseWakeDetector,
+  type PulseWakeDetectorOptions,
+  type PulseWakeEvent,
   showReconnectBanner,
   sseConnectionState,
   sseOffline,
+  startConnectionPulseMonitor,
+  stopConnectionPulseMonitor,
   updateConnectionState,
 } from "./store/connection";
 export { flushPendingDeepLink, openDeepLink } from "./store/deepLinks";

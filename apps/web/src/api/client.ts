@@ -56,11 +56,8 @@ import type {
   UpdateSkillRequest,
   WirePluginInfo,
 } from './types';
-import {
-  getLocalInstanceStatus,
-  getWorkbenchContext,
-  isEmbeddedDesktopMode,
-} from './desktopBridge';
+import { getLocalInstanceStatus, getWorkbenchContext, isEmbeddedDesktopMode } from './desktopBridge';
+import { getActiveTransport, registerSameOriginTransportDelegates } from './transport';
 
 const TOKEN_STORAGE_KEY = 'fdbase_token';
 const DEFAULT_DESKTOP_API_BASE_URL = 'http://127.0.0.1:8080';
@@ -322,7 +319,7 @@ async function parseErrorResponse(res: Response): Promise<ApiRequestError> {
   }
 }
 
-export async function apiFetchRaw(
+async function sameOriginApiFetchRaw(
   path: string,
   init?: ApiFetchOptions,
 ): Promise<Response> {
@@ -333,22 +330,14 @@ export async function apiFetchRaw(
 
   if (!skipAuth && !headers.has('Authorization')) {
     const token = getStoredToken();
-    if (token) {
-      headers.set('Authorization', `Bearer ${token}`);
-    }
+    if (token) headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const res = await fetch(resolveApiUrl(path), {
-    ...rest,
-    headers,
-  });
+  const res = await fetch(resolveApiUrl(path), { ...rest, headers });
 
   if (!res.ok) {
     const apiErr = await parseErrorResponse(res);
-    if (
-      res.status === 401 &&
-      !shouldSuppressUnauthorized(path, { skipUnauthorizedHandler })
-    ) {
+    if (res.status === 401 && !shouldSuppressUnauthorized(path, { skipUnauthorizedHandler })) {
       notifyUnauthorized();
     }
     throw apiErr;
@@ -356,6 +345,8 @@ export async function apiFetchRaw(
 
   return res;
 }
+
+export function apiFetchRaw(path: string, init?: ApiFetchOptions): Promise<Response> { return getActiveTransport().request(path, init); }
 
 export async function apiFetch<T>(
   path: string,
@@ -626,7 +617,7 @@ function parseSystemSseFrame(
   return { data, lastEventId, eventName };
 }
 
-export function subscribeSystemEvents(
+function sameOriginSubscribeSystemEvents(
   token: string,
   onEvent: (ev: SystemEvent) => void,
   options?: SubscribeSystemEventsOptions | (() => void),
@@ -1021,9 +1012,16 @@ export function subscribeSystemEvents(
 
   activeEventStreams.add(dispose);
   connect();
-
   return dispose;
 }
+
+registerSameOriginTransportDelegates({ request: sameOriginApiFetchRaw, subscribeEvents: sameOriginSubscribeSystemEvents });
+
+export function subscribeSystemEvents(
+  token: string,
+  onEvent: (ev: SystemEvent) => void,
+  options?: SubscribeSystemEventsOptions | (() => void),
+): () => void { return getActiveTransport().subscribeEvents(token, onEvent, options); }
 
 export function listPlugins(
   spaceId?: string,

@@ -21,6 +21,7 @@ import type { CertInfo, LanService, ServerProbeResult, ServerProfile } from "../
 import { ToneBadge, ToneButton, ToneDialog, ToneInput } from "../../ui";
 import { animateAgentLayout, G2 } from "../agent/motionPresets";
 import { BackupAndSyncSection } from "./BackupAndSyncSection";
+import { RemoteConnectSettingsPane } from "./RemoteConnectSettingsPane";
 import {
   SettingsGroupCard,
   SettingsPageHeader,
@@ -588,6 +589,8 @@ export function ServersSettingsPane(): JSX.Element {
           </View>
         </SettingsGroupCard>
       </If>
+
+      <RemoteConnectSettingsPane />
 
       <BackupAndSyncSection />
 

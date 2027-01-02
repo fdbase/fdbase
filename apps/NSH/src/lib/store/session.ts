@@ -29,9 +29,14 @@ import {
   spaces,
   updateLocalServerOrigin,
 } from "./authServer";
+import {
+  startConnectionPulseMonitor,
+  stopConnectionPulseMonitor,
+} from "./connection";
 import { flushPendingDeepLink } from "./deepLinks";
 import {
   dispatchEdgeEvent,
+  reconnectSystemEventsNow,
   registerOidcAuthHydrateHandler,
   restartSystemEventStream,
   stopSystemEventStream,
@@ -271,12 +276,17 @@ export function initAppSession(): () => void {
     bootError.set(err instanceof Error ? err.message : String(err));
   }
 
+  const stopPulse = startConnectionPulseMonitor(() => {
+    reconnectSystemEventsNow();
+  });
+
   void (async () => {
     const prefs = await restorePersistedPreferences();
     await hydrateServersAndBootstrap(prefs.activeServerId ?? undefined);
   })();
 
   return () => {
+    stopPulse();
     stopEdge();
     stopSystemEventStream();
     cleanupToastTimer();
@@ -465,6 +475,7 @@ export async function disconnectRemoteServer(): Promise<void> {
  * Bounded to 3s so quitting the desktop window never hangs.
  */
 export async function prepareAppShutdown(): Promise<void> {
+  stopConnectionPulseMonitor();
   stopSystemEventStream();
   await Promise.race([
     (async () => {
