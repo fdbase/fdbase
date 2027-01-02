@@ -19,7 +19,7 @@ import {
 import { Button } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
 import type { CalendarSummary } from "../../lib/types";
-import { G2, MOTION, ToneBadge, ToneIcon } from "../../ui";
+import { G2, MOTION, ToneBadge, ToneIcon, ToneSegmented } from "../../ui";
 import { CalendarClockDial } from "./CalendarClockDial";
 import {
   buildYearMonthGrids,
@@ -50,6 +50,7 @@ export interface CalendarTimeCompassProps {
   todayEventCount: () => number;
   onSelectDate: (dateKey: string, nextMode?: CalendarViewMode) => void;
   onSelectMonth: (year: number, monthIndex: number) => void;
+  onChangeMode: (mode: CalendarViewMode) => void;
   onToday: () => void;
   onSelectCalendar: (calendarId: string | null) => void;
 }
@@ -108,14 +109,29 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
       today: props.todayEventCount(),
     });
 
+  const modeItems = () => [
+    { value: "year" as CalendarViewMode, label: t("calendar.view.year"), testID: "cal-mode-year" },
+    { value: "month" as CalendarViewMode, label: t("calendar.view.month"), testID: "cal-mode-month" },
+    { value: "week" as CalendarViewMode, label: t("calendar.view.week"), testID: "cal-mode-week" },
+    { value: "day" as CalendarViewMode, label: t("calendar.view.day"), testID: "cal-mode-day" },
+  ];
+
   return (
     <View
       testID="cal-time-compass"
       class="w-[244px] shrink-0 flex-col pr-3.5 border-r border-border overflow-hidden"
     >
       <Scroll class="flex-1" contentClass="gap-3 pb-4">
-        {/* 1. Pure 4-Dimensional Time Horizon Canvas + Quiet Bottom Caption */}
-        <View class="gap-1.5">
+        {/* 1. Primary Year / Month / Week / Day Scale Switcher + Time Horizon Canvas + Quiet Caption */}
+        <View class="gap-2">
+          <ToneSegmented
+            testID="cal-view-mode"
+            size="sm"
+            items={modeItems()}
+            value={props.viewMode}
+            onChange={props.onChangeMode}
+          />
+
           <View
             testID="cal-compass-canvas"
             style={G2}

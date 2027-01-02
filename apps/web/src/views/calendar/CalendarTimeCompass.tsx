@@ -33,6 +33,7 @@ export interface CalendarTimeCompassProps {
   todayEventCount: number;
   onSelectDate: (day: Date, nextMode?: CalendarViewMode) => void;
   onSelectMonth: (year: number, monthIndex: number) => void;
+  onChangeViewMode: (mode: CalendarViewMode) => void;
   onToday: () => void;
   onSelectCalendar: (id: CalendarId | null) => void;
 }
@@ -49,6 +50,7 @@ export function CalendarTimeCompass({
   todayEventCount,
   onSelectDate,
   onSelectMonth,
+  onChangeViewMode,
   onToday,
   onSelectCalendar,
 }: CalendarTimeCompassProps) {
@@ -94,6 +96,28 @@ export function CalendarTimeCompass({
   return (
     <aside className="cal-compass" aria-label="时间罗盘">
       <div className="cal-compass-block">
+        <div className="cal-compass-tabs" role="tablist" aria-label="日历视图">
+          {(
+            [
+              ['year', '年'],
+              ['month', '月'],
+              ['week', '周'],
+              ['day', '日'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === id}
+              className={`cal-compass-tab${activeTab === id ? ' is-active' : ''}`}
+              onClick={() => onChangeViewMode(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
         <div className="cal-compass-canvas">
           <div key={activeTab} className="cal-horizon-stage">
             {activeTab === 'year' ? (

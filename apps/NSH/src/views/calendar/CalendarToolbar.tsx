@@ -105,14 +105,16 @@ export function CalendarToolbar(props: CalendarToolbarProps): JSX.Element {
         </View>
       </View>
 
-      {/* Right: 4-Scale Segmented Switcher + Conditional Conflict + Primary New + Overflow Menu */}
+      {/* Right: Fallback Scale Switcher (only when left compass is collapsed) + Conflict + New + Overflow */}
       <View class="flex-row items-center gap-2 shrink-0">
-        <ToneSegmented
-          testID="cal-view-mode"
-          items={modeItems()}
-          value={props.viewMode}
-          onChange={props.onViewModeChange}
-        />
+        <If when={!props.compassOpen()}>
+          <ToneSegmented
+            testID="cal-view-mode"
+            items={modeItems()}
+            value={props.viewMode}
+            onChange={props.onViewModeChange}
+          />
+        </If>
 
         <If when={props.conflictCount() > 0}>
           <Button

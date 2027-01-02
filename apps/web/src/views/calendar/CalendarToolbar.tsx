@@ -131,6 +131,7 @@ export function CalendarToolbarLeft({
 }
 
 export interface CalendarToolbarRightProps {
+  compassOpen: boolean;
   viewMode: CalendarViewMode;
   onChangeViewMode: (mode: CalendarViewMode) => void;
   hasDefaultCalendar: boolean;
@@ -142,6 +143,7 @@ export interface CalendarToolbarRightProps {
 }
 
 export function CalendarToolbarRight({
+  compassOpen,
   viewMode,
   onChangeViewMode,
   hasDefaultCalendar,
@@ -153,20 +155,22 @@ export function CalendarToolbarRight({
 }: CalendarToolbarRightProps) {
   return (
     <div className="cal-toolbar-right">
-      <div className="cal-segmented" role="tablist" aria-label="日历视图">
-        {VIEW_TABS.map((tab) => (
-          <button
-            key={tab.mode}
-            type="button"
-            role="tab"
-            aria-selected={viewMode === tab.mode}
-            className={`cal-segmented-btn${viewMode === tab.mode ? ' is-active' : ''}`}
-            onClick={() => onChangeViewMode(tab.mode)}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
+      {!compassOpen ? (
+        <div className="cal-segmented" role="tablist" aria-label="日历视图">
+          {VIEW_TABS.map((tab) => (
+            <button
+              key={tab.mode}
+              type="button"
+              role="tab"
+              aria-selected={viewMode === tab.mode}
+              className={`cal-segmented-btn${viewMode === tab.mode ? ' is-active' : ''}`}
+              onClick={() => onChangeViewMode(tab.mode)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
 
       <button
         type="button"

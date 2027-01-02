@@ -43,7 +43,35 @@
 .cal-compass-block {
   display: flex;
   flex-direction: column;
-  gap: var(--space-6);
+  gap: var(--space-8);
+}
+
+.cal-compass-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: var(--space-2);
+  border-radius: var(--radius-s);
+  background-color: var(--surface);
+  gap: var(--space-2);
+}
+
+.cal-compass-tab {
+  height: 28px;
+  border-radius: var(--radius-xs);
+  font-size: var(--text-callout);
+  font-weight: 500;
+  color: var(--secondary);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.cal-compass-tab:hover {
+  color: var(--text);
+}
+
+.cal-compass-tab.is-active {
+  background-color: var(--chip-on);
+  color: var(--text);
+  box-shadow: var(--chip-shadow);
 }
 
 .cal-compass-canvas {

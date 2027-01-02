@@ -228,6 +228,7 @@ export function CalendarView({
       }
       actions={
         <CalendarToolbarRight
+          compassOpen={compassOpen}
           viewMode={viewMode}
           onChangeViewMode={setViewMode}
           hasDefaultCalendar={Boolean(defaultCalendarId)}
@@ -290,6 +291,7 @@ export function CalendarView({
                   if (nextMode) setViewMode(nextMode);
                 }}
                 onSelectMonth={handleSelectMonth}
+                onChangeViewMode={setViewMode}
                 onToday={goToday}
                 onSelectCalendar={setSelectedCalendarId}
               />

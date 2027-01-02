@@ -146,6 +146,7 @@ export function CalendarView(): JSX.Element {
               todayEventCount={ctrl.todayEventCount}
               onSelectDate={ctrl.selectDate}
               onSelectMonth={ctrl.selectMonth}
+              onChangeMode={handleViewModeChange}
               onToday={() => ctrl.anchorDate.set(new Date())}
               onSelectCalendar={(calId) => ctrl.selectedCalendarId.set(calId)}
             />
