@@ -2468,6 +2468,7 @@
     "settings.plugins.locale.coverage": "词条完整度 {percent}%",
     "settings.plugins.locale.entriesCount": "{count} 条词条",
     "settings.plugins.tab.all": "全部",
+    "settings.plugins.tab.recommended": "推荐",
     "settings.plugins.tab.allEnabled": "全部已启用",
     "settings.plugins.tab.discover": "探索",
     "settings.plugins.tab.core": "核心模块",

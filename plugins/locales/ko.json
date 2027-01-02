@@ -2464,6 +2464,7 @@
     "settings.plugins.locale.coverage": "번역률 {percent}%",
     "settings.plugins.locale.entriesCount": "문자열 {count}개",
     "settings.plugins.tab.all": "전체",
+    "settings.plugins.tab.recommended": "추천",
     "settings.plugins.tab.allEnabled": "활성 전체",
     "settings.plugins.tab.discover": "탐색",
     "settings.plugins.tab.core": "핵심 모듈",

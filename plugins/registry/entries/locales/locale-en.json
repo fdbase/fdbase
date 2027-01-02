@@ -28,8 +28,8 @@
   "artifacts": {
     "localeJson": {
       "url": "https://github.com/fdbase/fdbase/raw/main/plugins/locales/en.json",
-      "sha256": "be56ba4014ff4be826c12bb2b560da17a8e99dc3c14f1770beaf3192eca079a0",
-      "sizeBytes": 139264,
+      "sha256": "a081b18fbd9e76a79d060b5035cb2b3508c8953dd818928b346692058bdf3114",
+      "sizeBytes": 140651,
       "maxSizeBytes": 16777216
     }
   }

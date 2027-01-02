@@ -4,7 +4,7 @@
  * Mounted both as the top-level `PluginsView` (`⌘7`) and inside Settings → Plugins.
  * Enforces ONE consistent mental model across every category tab:
  * - Only installable/uninstallable plugins belong here (`core`, `plugin`, `theme`, `locale`).
- * - Every tab (`All`, `Core Modules`, `Extensions`, `Themes`, `Language Packs`, `Installed`)
+ * - Every tab (`Recommended`, `Core Modules`, `Extensions`, `Themes`, `Language Packs`, `Installed`)
  *   and search results render the EXACT same 2-column `PluginStoreCard` grid.
  * - Clicking any plugin (parent, child, extension, theme, language pack) opens the same
  *   `PluginDetailView`; parent plugins recursively list their child plugins using the same
@@ -54,6 +54,36 @@ import { PluginPermissionDialog } from "./PluginPermissionDialog";
 import { PluginStoreCard } from "./PluginStoreCard";
 import { PluginStoreHeader, type PluginStoreTab } from "./PluginStoreHeader";
 
+const RECOMMENDED_THEME_SLUGS: readonly StoreThemeSlug[] = [
+  "tone-obsidian-dark",
+  "tone-slate-pro",
+];
+const RECOMMENDED_EXTENSION_CAP = 4;
+
+/**
+ * Curates the default "Recommended" tab feed:
+ * - All top-level Core suites (`core.chat`, `core.workspace`)
+ * - Up to 4 featured third-party `plugin` extensions
+ * - Featured official themes (`tone-obsidian-dark`, `tone-slate-pro`) for visual variety
+ * Excludes `locale` packs so users explore language packs in their dedicated tab.
+ */
+export function selectRecommendedPlugins(
+  topLevel: readonly StorePluginItem[],
+): StorePluginItem[] {
+  const cores = topLevel.filter((item) => item.kind === "core");
+  const extensions = topLevel
+    .filter((item) => item.kind === "plugin")
+    .slice(0, RECOMMENDED_EXTENSION_CAP);
+  const themes: StorePluginItem[] = [];
+  for (const slug of RECOMMENDED_THEME_SLUGS) {
+    const match = topLevel.find(
+      (item) => item.kind === "theme" && (item.slug === slug || item.id === `fdbase.theme.${slug}`),
+    );
+    if (match) themes.push(match);
+  }
+  return [...cores, ...extensions, ...themes];
+}
+
 export interface PluginsSettingsPaneProps {
   /** True when mounted edge-to-edge in top-level `PluginsView`; false when embedded inside Settings. */
   fullBleed?: boolean;
@@ -67,7 +97,7 @@ export function PluginsSettingsPane(props: PluginsSettingsPaneProps): JSX.Elemen
     const anchor = activeRouteParams().anchor;
     if (anchor === "theme") return "theme";
     if (anchor === "locale") return "locale";
-    return "all";
+    return "recommended";
   });
   const searchDraft = signal("");
   const searchQuery = signal("");
@@ -128,35 +158,19 @@ export function PluginsSettingsPane(props: PluginsSettingsPaneProps): JSX.Elemen
 
   const isSearching = computed(() => searchQuery().trim().length > 0);
 
+  const recommendedItems = computed<StorePluginItem[]>(() =>
+    selectRecommendedPlugins(topLevelItems()),
+  );
+
   const visibleItems = computed<StorePluginItem[]>(() => {
     const q = searchQuery().trim().toLowerCase();
     if (q) {
       return allStoreItems().filter((item) => item.searchHaystack.includes(q));
     }
     const tab = activeTab();
-    if (tab === "all") return topLevelItems();
+    if (tab === "recommended") return recommendedItems();
     if (tab === "installed") return installedTopLevelItems();
     return topLevelItems().filter((item) => item.kind === tab);
-  });
-
-  const sectionTitle = computed<string>(() => {
-    if (isSearching()) {
-      return isZh() ? "搜索结果" : "Search Results";
-    }
-    switch (activeTab()) {
-      case "all":
-        return isZh() ? "全部插件" : "All Plugins";
-      case "core":
-        return t("settings.plugins.tab.core");
-      case "plugin":
-        return t("settings.plugins.tab.plugin");
-      case "theme":
-        return t("settings.plugins.tab.theme");
-      case "locale":
-        return t("settings.plugins.tab.locale");
-      case "installed":
-        return t("settings.plugins.tab.installed");
-    }
   });
 
   let loadSeq = 0;
@@ -455,21 +469,26 @@ export function PluginsSettingsPane(props: PluginsSettingsPaneProps): JSX.Elemen
                 onImportLocale={() => void localeActions.importFromFile()}
               />
 
-              {/* Unified Section Heading + Single 2-Column Card Grid */}
+              {/* Search Results Heading (only shown while searching) + Single 2-Column Card Grid */}
               <View
                 testID={isSearching() ? "plugins-search-results" : `plugins-channel-${activeTab()}`}
                 class="gap-3"
               >
-                <View class="flex-row items-baseline justify-between gap-2">
-                  <View class="flex-row items-baseline gap-2">
-                    <Text class="text-base font-medium text-foreground">
-                      {sectionTitle()}
-                    </Text>
-                    <Text class="text-sm text-ink-tertiary tabular-nums">
-                      {visibleItems().length}
-                    </Text>
+                <If when={isSearching()}>
+                  <View
+                    testID="plugins-search-heading"
+                    class="flex-row items-baseline justify-between gap-2"
+                  >
+                    <View class="flex-row items-baseline gap-2">
+                      <Text class="text-base font-medium text-foreground">
+                        {isZh() ? "搜索结果" : "Search Results"}
+                      </Text>
+                      <Text class="text-sm text-ink-tertiary tabular-nums">
+                        {visibleItems().length}
+                      </Text>
+                    </View>
                   </View>
-                </View>
+                </If>
 
                 <If
                   when={visibleItems().length > 0}
@@ -490,15 +509,15 @@ export function PluginsSettingsPane(props: PluginsSettingsPaneProps): JSX.Elemen
                       actionLabel={
                         isSearching()
                           ? t("settings.plugins.clearFilters")
-                          : activeTab() !== "all"
-                            ? t("settings.plugins.tab.all")
+                          : activeTab() !== "recommended"
+                            ? t("settings.plugins.tab.recommended")
                             : undefined
                       }
                       onAction={
                         isSearching()
                           ? clearSearch
-                          : activeTab() !== "all"
-                            ? () => selectTab("all")
+                          : activeTab() !== "recommended"
+                            ? () => selectTab("recommended")
                             : undefined
                       }
                     />

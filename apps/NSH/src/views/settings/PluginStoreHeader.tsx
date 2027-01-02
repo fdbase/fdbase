@@ -3,7 +3,7 @@
  *
  * Row 1: Title (left) + compact search input + `···` overflow menu (refresh, hot-reload, import
  *        language pack, registry metadata).
- * Row 2: Unified category filter rail (`All`, `Core Modules`, `Extensions`, `Themes`, `Language Packs`)
+ * Row 2: Unified category filter rail (`Recommended`, `Core Modules`, `Extensions`, `Themes`, `Language Packs`)
  *        + subtle divider + `Installed N` pill on the right.
  *
  * Strictly obeys NSH fine-grained reactivity (never destructures `props`).
@@ -13,7 +13,7 @@ import { Button } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
 import { MOTION, ToneIcon, ToneInput, TonePopover } from "../../ui";
 
-export type PluginStoreTab = "all" | "core" | "plugin" | "theme" | "locale" | "installed";
+export type PluginStoreTab = "recommended" | "core" | "plugin" | "theme" | "locale" | "installed";
 
 export interface PluginStoreHeaderProps {
   activeTab: PluginStoreTab;
@@ -44,7 +44,7 @@ export function PluginStoreHeader(props: PluginStoreHeaderProps): JSX.Element {
   const isZh = () => resolvedLocale() === "zh-CN";
 
   const channelTabs = (): ChannelTabItem[] => [
-    { value: "all", label: t("settings.plugins.tab.all") },
+    { value: "recommended", label: t("settings.plugins.tab.recommended") },
     { value: "core", label: t("settings.plugins.tab.core") },
     { value: "plugin", label: t("settings.plugins.tab.plugin") },
     { value: "theme", label: t("settings.plugins.tab.theme") },

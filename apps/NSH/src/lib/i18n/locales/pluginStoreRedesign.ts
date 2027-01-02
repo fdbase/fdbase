@@ -5,6 +5,7 @@
  */
 export const pluginStoreRedesignZhCN = {
   "settings.plugins.tab.all": "全部",
+  "settings.plugins.tab.recommended": "推荐",
   "settings.plugins.tab.allEnabled": "全部已启用",
   "settings.plugins.tab.discover": "探索",
   "settings.plugins.tab.core": "核心模块",
@@ -43,6 +44,7 @@ export const pluginStoreRedesignZhCN = {
 
 export const pluginStoreRedesignEn: Record<keyof typeof pluginStoreRedesignZhCN, string> = {
   "settings.plugins.tab.all": "All",
+  "settings.plugins.tab.recommended": "Recommended",
   "settings.plugins.tab.allEnabled": "All Active",
   "settings.plugins.tab.discover": "Discover",
   "settings.plugins.tab.core": "Core Modules",

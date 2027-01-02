@@ -63,6 +63,7 @@ import {
   resolvePluginCover,
   resolvePluginHeaderBand,
 } from "./pluginCovers";
+import { selectRecommendedPlugins } from "./PluginsSettingsPane";
 import {
   groupSkillFindingsBySeverity,
   parseSkillTriggers,
@@ -595,7 +596,60 @@ describe("Plugin Marketplace icon coverage & strict Plugin Contract merge", () =
 });
 
 describe("Unified VS Code-Style Plugin Marketplace & Recursive Detail Page (headless)", () => {
-  test("renders one uniform card facade across All, Core, Extensions, Themes, Language Packs, Installed, Search, and recursive parent-child detail views", async () => {
+  test("curates Recommended feed with core suites, extensions, and featured themes while excluding locale packs", () => {
+    const items = mergePluginStoreCatalog({
+      backendPlugins: [
+        {
+          id: "core.chat",
+          module_id: "chat",
+          name: "AI Chat",
+          description: "Chat",
+          driver: "builtin",
+          enabled: true,
+        },
+        {
+          id: "core.workspace",
+          module_id: "workspace",
+          name: "Knowledge Workspace",
+          description: "Workspace",
+          driver: "builtin",
+          enabled: true,
+        },
+      ],
+      extensionCatalog: [
+        {
+          id: "ext-custom-linter",
+          name: "Custom Sidecar Linter",
+          description: "Third-party sidecar",
+          grade: "G1",
+          driver: "sidecar",
+          capabilities: ["tools"],
+          ui_slots: [],
+          enabled: true,
+          status: "connected",
+          source: "wire",
+          network_policy: "none",
+        },
+      ],
+      activeThemeSlug: "tone-paper-light",
+      installedThemes: ["tone-paper-light"],
+      locale: "zh-CN",
+    });
+
+    const topLevel = items.filter((item) => !item.parentId);
+    const recommended = selectRecommendedPlugins(topLevel);
+    expect(recommended.map((item) => item.slug)).toEqual([
+      "core.chat",
+      "core.workspace",
+      "ext-custom-linter",
+      "tone-obsidian-dark",
+      "tone-slate-pro",
+    ]);
+    expect(recommended.some((item) => item.kind === "locale")).toBe(false);
+    expect(recommended.some((item) => item.slug === "tone-paper-light")).toBe(false);
+  });
+
+  test("renders one uniform card facade across Recommended, Core, Extensions, Themes, Language Packs, Installed, Search, and recursive parent-child detail views", async () => {
     const app = await open("./PluginsStoreTestHarness.tsx", {
       width: 1280,
       height: 860,
@@ -605,17 +659,23 @@ describe("Unified VS Code-Style Plugin Marketplace & Recursive Detail Page (head
 
     await app.waitFor("id:plugins-store-pane");
     await app.waitFor("id:plugins-store-header");
-    await app.waitFor("id:plugins-channel-all");
+    await app.waitFor("id:plugins-channel-recommended");
     await app.waitFor("id:plugins-unified-grid");
 
-    // Minimal VS Code-style filter rail: only real installable plugin categories
+    // Minimal VS Code-style filter rail: Recommended + real installable plugin categories
     expect(app.texts()).toContain("插件市场");
-    expect(app.texts()).toContain("全部");
+    expect(app.texts()).toContain("推荐");
+    expect(app.texts()).not.toContain("全部");
     expect(app.texts()).toContain("核心模块");
     expect(app.texts()).toContain("扩展插件");
     expect(app.texts()).toContain("外观主题");
     expect(app.texts()).toContain("语言包");
     expect(app.texts()).toContain("已安装");
+
+    // Redundant category heading row is omitted when not searching
+    expect(app.shows("id:plugins-search-heading")).toBe(false);
+    expect(app.texts()).not.toContain("全部插件");
+    expect(app.texts()).not.toContain("搜索结果");
 
     // Strictly excluded non-plugins and editorial clutter never appear
     expect(app.texts()).not.toContain("探索");
@@ -625,32 +685,41 @@ describe("Unified VS Code-Style Plugin Marketplace & Recursive Detail Page (head
     expect(app.texts()).not.toContain("CRM 销售商机管道");
     expect(app.texts()).not.toContain("一键搭建 AI 协作空间");
 
-    // All top-level categories use the exact same card facade with Install / Uninstall buttons
+    // Recommended tab curates core suites + extensions + featured official themes, excluding locale packs
     await app.waitFor("id:plugin-card-core.chat");
     await app.waitFor("id:plugin-card-core.workspace");
     await app.waitFor("id:plugin-card-ext-custom-linter");
-    await app.waitFor("id:plugin-card-tone-paper-light");
+    await app.waitFor("id:plugin-card-tone-obsidian-dark");
+    await app.waitFor("id:plugin-card-tone-slate-pro");
     await app.waitFor("id:plugin-uninstall-core.workspace");
     await app.waitFor("id:plugin-install-tone-obsidian-dark");
+    expect(app.shows("id:plugin-card-tone-paper-light")).toBe(false);
+    expect(app.shows("id:plugin-card-locale-zh-cn")).toBe(false);
+    expect(app.shows("id:plugin-card-locale-ja")).toBe(false);
 
-    // Switching tabs keeps the exact same unified grid and card style
+    // Switching tabs keeps the exact same unified grid and omits redundant category headings
     await app.press("id:plugins-tab-core");
     await app.waitFor("id:plugins-channel-core");
     await app.waitFor("id:plugins-unified-grid");
+    expect(app.shows("id:plugins-search-heading")).toBe(false);
+    expect(app.texts().filter((txt) => txt === "核心模块").length).toBe(1);
     expect(app.texts()).toContain("统一知识库工作区");
     expect(app.texts()).not.toContain("Tone 纸白浅色");
 
     await app.press("id:plugins-tab-plugin");
     await app.waitFor("id:plugins-channel-plugin");
+    expect(app.shows("id:plugins-search-heading")).toBe(false);
     await app.waitFor("id:plugin-card-ext-custom-linter");
 
     await app.press("id:plugins-tab-theme");
     await app.waitFor("id:plugins-channel-theme");
+    expect(app.shows("id:plugins-search-heading")).toBe(false);
     await app.waitFor("id:plugin-card-tone-paper-light");
     await app.waitFor("id:plugin-install-tone-obsidian-dark");
 
     await app.press("id:plugins-tab-installed");
     await app.waitFor("id:plugins-channel-installed");
+    expect(app.shows("id:plugins-search-heading")).toBe(false);
     expect(app.texts()).toContain("统一知识库工作区");
     expect(app.texts()).not.toContain("Tone 黑曜深色");
 
@@ -685,11 +754,14 @@ describe("Unified VS Code-Style Plugin Marketplace & Recursive Detail Page (head
     await app.press("id:plugin-detail-back");
     await app.waitFor("id:plugins-channel-core");
 
-    // Search discovers child plugins directly with the exact same card facade
+    // Search discovers child plugins directly and displays the Search Results heading
     await app.type("id:plugins-store-search", "自动化工作流");
     await app.waitFor("id:plugins-search-results");
+    await app.waitFor("id:plugins-search-heading");
+    expect(app.texts()).toContain("搜索结果");
     await app.waitFor("id:plugin-card-core.workflows");
     await app.press("id:plugins-store-search-clear");
+    expect(app.shows("id:plugins-search-heading")).toBe(false);
 
     // Core plugin detail configuration allows opening workbench route
     await app.press("id:plugin-card-open-core.workspace");

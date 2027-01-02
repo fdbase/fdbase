@@ -2464,6 +2464,7 @@
     "settings.plugins.locale.coverage": "{percent}% translated",
     "settings.plugins.locale.entriesCount": "{count} strings",
     "settings.plugins.tab.all": "All",
+    "settings.plugins.tab.recommended": "Recommended",
     "settings.plugins.tab.allEnabled": "All Active",
     "settings.plugins.tab.discover": "Discover",
     "settings.plugins.tab.core": "Core Modules",

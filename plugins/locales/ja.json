@@ -2464,6 +2464,7 @@
     "settings.plugins.locale.coverage": "翻訳率 {percent}%",
     "settings.plugins.locale.entriesCount": "{count} 項目",
     "settings.plugins.tab.all": "すべて",
+    "settings.plugins.tab.recommended": "おすすめ",
     "settings.plugins.tab.allEnabled": "有効のみ",
     "settings.plugins.tab.discover": "見つける",
     "settings.plugins.tab.core": "コアモジュール",
