@@ -83,6 +83,7 @@ pub enum PluginCapabilitySlot {
     Agent,
     Memory,
     Ui,
+    ConnectTransport,
 }
 
 impl PluginCapabilitySlot {
@@ -95,6 +96,7 @@ impl PluginCapabilitySlot {
             Self::Agent => "agent",
             Self::Memory => "memory",
             Self::Ui => "ui",
+            Self::ConnectTransport => "connect_transport",
         }
     }
 }
@@ -235,6 +237,19 @@ pub fn validate_constitution(manifest: &ManifestV2) -> Result<(), AppError> {
         ));
     }
 
+    if manifest
+        .capability_slots
+        .contains(&PluginCapabilitySlot::ConnectTransport)
+        && driver != PluginDriver::Builtin
+        && (manifest.grade != Some(PluginGrade::G3)
+            || manifest.parent_plugin.as_deref()
+                != Some(fdbase_proto::dto::connect::CORE_CONNECT_PLUGIN_ID))
+    {
+        return Err(AppError::BadRequest(
+            "third-party connect_transport requires grade G3 and parent core.connect".into(),
+        ));
+    }
+
     if manifest.grade == Some(PluginGrade::G3) {
         let role = manifest.permissions.required_role.as_deref().map(str::trim);
         if !matches!(role, Some("admin" | "owner")) {
@@ -296,6 +311,9 @@ pub fn validate_parent_plugin(
     }
 
     if parent.starts_with("core.") {
+        if parent == fdbase_proto::dto::connect::CORE_CONNECT_PLUGIN_ID {
+            return Ok(());
+        }
         if module_id_for_plugin(parent).is_none() {
             return Err(AppError::BadRequest(format!(
                 "parent_plugin references unknown core plugin '{parent}'"

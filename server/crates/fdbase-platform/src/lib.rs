@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8080";
 pub const DEFAULT_DATA_DIR: &str = "./data";
 pub const DEFAULT_BLOB_BACKEND: &str = "local";
+/// Filename for the local host identity keypair stored in `data_dir` (excluded from backups).
+pub const IDENTITY_FILENAME: &str = "identity.json";
 
 /// Supported object-storage backend modes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +48,8 @@ pub struct PlatformConfig {
     pub data_dir: PathBuf,
     pub blob_backend: BlobBackend,
     pub cors_origins: Vec<String>,
+    #[serde(default)]
+    pub offline_only: bool,
 }
 
 impl PlatformConfig {
@@ -79,6 +83,12 @@ impl PlatformConfig {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        let offline_only = lookup("FDBASE_OFFLINE_ONLY").is_some_and(|raw| {
+            matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        });
 
         Ok(Self {
             database_url,
@@ -86,6 +96,7 @@ impl PlatformConfig {
             data_dir,
             blob_backend,
             cors_origins,
+            offline_only,
         })
     }
 }

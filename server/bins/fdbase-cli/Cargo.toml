@@ -15,6 +15,7 @@ fdbase-server.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 fdbase-platform = { workspace = true, features = ["test-helpers"] }

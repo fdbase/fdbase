@@ -75,6 +75,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/openapi.json", get(routes::system::openapi_json))
         // Setup wizard (public) & 60-second onboarding
         .merge(routes::setup::router())
+        // Remote Connect (ADR-0009 instance-scoped core.connect, drivers, devices, pairing & SAS)
+        .merge(routes::connect::router())
         // Local desktop zero-config bootstrap & portable encrypted backup/restore/sync
         .route(
             "/api/v1/local/bootstrap-session",

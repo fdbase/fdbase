@@ -1,5 +1,6 @@
 //! FDBase administration & OpenAPI contract CLI (`fdbase-cli`).
 
+mod connect_cmd;
 mod ops_cmd;
 
 use std::fs;
@@ -10,6 +11,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 use fdbase_proto::{AppError, VersionInfo};
 
+use crate::connect_cmd::ConnectArgs;
 use crate::ops_cmd::{BackupArgs, MigrateCommand, OpsCommand, RestoreArgs};
 
 #[derive(Debug, Parser)]
@@ -49,6 +51,8 @@ enum Command {
         #[command(subcommand)]
         command: OpsCommand,
     },
+    /// Headless remote connect management (`status`, `pair`, `claim`, `devices`).
+    Connect(ConnectArgs),
 }
 
 #[tokio::main]
@@ -127,6 +131,7 @@ async fn run(cli: Cli) -> Result<(), AppError> {
         Command::Backup(args) => ops_cmd::run_backup(args).await,
         Command::Restore(args) => ops_cmd::run_restore(args).await,
         Command::Ops { command } => ops_cmd::run_ops(command).await,
+        Command::Connect(args) => connect_cmd::run_connect(args).await,
     }
 }
 

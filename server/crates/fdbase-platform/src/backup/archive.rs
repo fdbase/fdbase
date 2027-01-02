@@ -100,7 +100,10 @@ fn copy_blobs_recursive(
     entries.sort();
 
     for path in entries {
-        if path.file_name().and_then(|n| n.to_str()) == Some(MASTER_KEY_FILENAME) {
+        if matches!(
+            path.file_name().and_then(|n| n.to_str()),
+            Some(MASTER_KEY_FILENAME) | Some(crate::IDENTITY_FILENAME)
+        ) {
             continue;
         }
         let meta = fs::symlink_metadata(&path).map_err(|err| {

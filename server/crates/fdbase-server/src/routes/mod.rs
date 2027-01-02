@@ -14,6 +14,7 @@ pub mod chat;
 pub mod chat_p02;
 pub mod chat_plan;
 pub mod compat;
+pub mod connect;
 pub mod events;
 pub mod ext;
 pub mod ext_catalog;

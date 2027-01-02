@@ -632,12 +632,35 @@ mod tests {
         (status, bytes)
     }
 
+    fn kp(b: u8) -> (ed25519_dalek::SigningKey, String) {
+        let k = ed25519_dalek::SigningKey::from_bytes(&[b; 32]);
+        let p = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            k.verifying_key().to_bytes(),
+        );
+        (k, format!("ed25519:{p}"))
+    }
+    fn pop(k: &ed25519_dalek::SigningKey, c: &SasCommitResponse, pk: &str, n: &str) -> String {
+        let m = format!(
+            "fdbase:sas:pop:v1:{}:{}:{pk}:{n}:{}",
+            c.host_sign_pub_b64, c.grant_id, c.host_nonce_hex
+        );
+        base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            ed25519_dalek::Signer::sign(k, m.as_bytes()).to_bytes(),
+        )
+    }
+    fn sas(c: &SasCommitResponse, pk: &str, n: &str) -> String {
+        derive_sas_code(&c.host_sign_pub_b64, pk, c.grant_id, n, &c.host_nonce_hex)
+    }
+
     #[tokio::test]
     async fn sas_commit_then_reveal_happy_path_approves_and_derives_6_digits() {
         let app = setup_sas_router().with_state(AppState::stateless(
             PlatformConfig::from_lookup(|_| None).unwrap(),
         ));
-        let pk = "ed25519:ZmRiYXNlLWRldmljZS1wdWJrZXktMQ==";
+        let (sk, pk_s) = kp(0x21);
+        let pk = pk_s.as_str();
         let nonce = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
 
         let (st1, b1) = post_json(
@@ -652,7 +675,7 @@ mod tests {
         .await;
         assert_eq!(st1, StatusCode::CREATED);
         let c: SasCommitResponse = serde_json::from_slice(&b1).unwrap();
-        let expected = derive_sas_code(pk, nonce, &c.host_nonce_hex);
+        let expected = sas(&c, pk, nonce);
         assert_eq!(expected.len(), 6);
 
         let (st2, b2) = post_json(
@@ -661,6 +684,7 @@ mod tests {
             SasRevealRequest {
                 device_pubkey_b64: pk.into(),
                 device_nonce_hex: nonce.into(),
+                pop_signature_b64: pop(&sk, &c, pk, nonce),
             },
         )
         .await;
@@ -698,8 +722,9 @@ mod tests {
         let app = setup_sas_router().with_state(AppState::stateless(
             PlatformConfig::from_lookup(|_| None).unwrap(),
         ));
-        let real_pk = "ed25519:cmVhbC1wdWJrZXk=";
-        let evil_pk = "ed25519:ZXZpbC1taXRtLXB1YmtleQ==";
+        let (real_sk, r_s) = kp(0x22);
+        let (_, e_s) = kp(0x23);
+        let (real_pk, evil_pk) = (r_s.as_str(), e_s.as_str());
         let nonce = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
         // Approve before reveal -> 409
@@ -728,6 +753,7 @@ mod tests {
             SasRevealRequest {
                 device_pubkey_b64: evil_pk.into(),
                 device_nonce_hex: nonce.into(),
+                pop_signature_b64: String::new(),
             },
         )
         .await;
@@ -747,6 +773,7 @@ mod tests {
                 SasRevealRequest {
                     device_pubkey_b64: real_pk.into(),
                     device_nonce_hex: nonce.into(),
+                    pop_signature_b64: pop(&real_sk, &c2, real_pk, nonce),
                 },
             )
             .unwrap();
@@ -754,7 +781,7 @@ mod tests {
             &app,
             &format!("/api/v1/setup/sas/{}/approve", c2.grant_id),
             SasApproveRequest {
-                sas_code: derive_sas_code(real_pk, nonce, &c2.host_nonce_hex),
+                sas_code: sas(&c2, real_pk, nonce),
                 expected_device_pubkey_b64: evil_pk.into(),
             },
         )
@@ -765,7 +792,8 @@ mod tests {
     #[test]
     fn daily_logout_retains_device_key_while_full_revoke_disconnects_sse_immediately() {
         let (store, owner) = (SasGrantStore::new(), test_owner());
-        let pk = "ed25519:ZGV2aWNlLWtleS1saWZlY3ljbGU=";
+        let (sk, pk_s) = kp(0x24);
+        let pk = pk_s.as_str();
         let nonce = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef";
         let c = store
             .commit(SasCommitRequest {
@@ -780,6 +808,7 @@ mod tests {
                 SasRevealRequest {
                     device_pubkey_b64: pk.into(),
                     device_nonce_hex: nonce.into(),
+                    pop_signature_b64: pop(&sk, &c, pk, nonce),
                 },
             )
             .unwrap();
@@ -788,7 +817,7 @@ mod tests {
                 &owner,
                 c.grant_id,
                 SasApproveRequest {
-                    sas_code: derive_sas_code(pk, nonce, &c.host_nonce_hex),
+                    sas_code: sas(&c, pk, nonce),
                     expected_device_pubkey_b64: pk.into(),
                 },
             )

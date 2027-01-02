@@ -1,6 +1,7 @@
 // AUTO-GENERATED from docs/openapi.json — DO NOT EDIT MANUALLY.
 // OpenAPI 3.1.0 (v1.0.0). Regenerate via: node tools/generate-api-client.mjs
 /** Request payload submitted by an anonymous viewer to unlock a passcode-protected share link. */ export interface AccessPublicShareRequest { limit?: number | null; offset?: number | null; passcode?: string | null }
+export interface AdvertisedRouteView { direct: boolean; driver_id: string; kind: ConnectRouteKind; priority: number; url: string }
 /** Canonical single-dot priority order (`needs_you` > `failed` > `unread`, ADR-0008 §5.2). */ export type AgentDotPriority = 'unread' | 'failed' | 'needs_you';
 /** Compact Work Capsule summary embedded on the Space Supervisor response. */ export interface AgentWorkCapsuleDto { active_task_title?: string | null; headline: string; pending_approvals: number; queued_count: number; running_count: number; undelivered_reports: number }
 /** Single filter predicate for table aggregation. */ export interface AggregateFilter { field: string; op: AggregateFilterOp; value: unknown }
@@ -28,6 +29,8 @@
 /** Visual attention indicator attached to realtime events for notification dots. */ export type AttentionDot = 'none' | 'unread' | 'pending_approval' | 'failed';
 /** Immutable audit log entry. */ export interface AuditLogEntry { action: string; actor_user_id?: UserId | null; created_at: string; detail_json: unknown; id: number; ip_addr?: string | null; org_id: OrgId; space_id?: SpaceId | null; target_id?: string | null; target_type: string }
 /** Authenticated session response containing bearer token and user/org summaries. */ export interface AuthResponse { expires_at: string; org: OrgSummary; token: string; user: UserSummary }
+export interface AuthorizedDeviceListResponse { devices: AuthorizedDeviceView[] }
+export interface AuthorizedDeviceView { created_at: string; device_id: string; device_key_fingerprint: string; device_key_retained: boolean; device_name: string; device_pubkey: string; grant_id?: string | null; lease_until?: string | null; org_id: OrgId; owner_user_id: UserId; platform: string; revoked_at?: string | null; scopes: DeviceScope[]; session_active: boolean; source: string; updated_at: string }
 /** Request payload for `POST /api/v1/conversations/{id}/auto-title`. */ export interface AutoTitleRequest { force?: boolean }
 /** Metadata entry for a single portable blob stored inside an encrypted backup archive. */ export interface BackupBlobEntry { key: string; sha256: string; size_bytes: number }
 /** Mode for `POST /api/v1/local/backups/verify-or-restore`. */ export type BackupRestoreMode = 'verify_only' | 'restore';
@@ -81,6 +84,11 @@ export interface BootstrappedPresetBot { bindings_applied: number; bot: BotSumma
 /** Structured long-context compaction divider & summary review payload. */ export interface CompactionRecordDto { anchor_message_id?: MessageId | null; compacted_count: number; created_at: string; redaction_count?: number | null; summary: string; tokens_after?: number | null; tokens_before?: number | null }
 /** Heartbeat payload submitted by a local/remote compute node (`POST /api/v1/compute-nodes/heartbeat`). */ export interface ComputeNodeHeartbeatRequest { active_slots?: number; capabilities?: string[]; kind?: string | null; max_slots?: number; name?: string | null; protocol_version?: string | null; slug: string }
 /** Server acknowledgement returned for a compute node heartbeat. */ export interface ComputeNodeHeartbeatResponse { heartbeat_interval_secs: number; org_id: OrgId; protocol_version: string; server_time: string; slug: string; status: string }
+export type ConnectDriverRuntimeState = 'active' | 'dormant' | 'disabled' | 'uninstalled' | 'offline_locked' | 'recovery_locked';
+export interface ConnectDriverView { advertised_routes: AdvertisedRouteView[]; config: unknown; dormant: boolean; effective_enabled: boolean; id: string; installed: boolean; parent_id?: string | null; runtime_state: ConnectDriverRuntimeState; self_enabled: boolean; uninstallable: boolean }
+export interface ConnectPairResponse { expires_at: string; pair_id: string; short_code: string; uri: string; urls: string[] }
+export type ConnectRouteKind = 'tailscale' | 'lan' | 'direct_wss' | 'relay';
+export interface ConnectStatusResponse { dormant: boolean; drivers: ConnectDriverView[]; host_id: string; host_sign_pub_b64: string; identity_recovery_required: boolean; netcheck: unknown; offline_only: boolean; outbound_endpoints: unknown[]; parent_enabled: boolean }
 /** Strongly-typed conversation identifier. */ export type ConversationId = string;
 /** Structural role of a conversation inside the unified `core.agent` hub (ADR-0008). */ export type ConversationKind = 'standard' | 'supervisor' | 'worker' | 'automation';
 /** Response returned by `GET /api/v1/conversations/{id}/plan`. */ export interface ConversationPlanResponse { conversation_id: ConversationId; plan?: ChatPlanVersionDto | null }
@@ -118,6 +126,10 @@ export interface BootstrappedPresetBot { bindings_applied: number; bot: BotSumma
 /** Request payload to approve or reject a pending HITL approval. */ export interface DecideApprovalRequest { decision: ApprovalDecision; note?: string | null }
 /** Response returned after soft-archiving a workspace node. */ export interface DeleteWorkspaceNodeResponse { deleted: boolean }
 export interface DetectedLocalProviderInput { api_key?: string | null; base_url: string; default_model: string; is_default?: boolean | null; kind: ProviderKind; models?: string[] | null; name: string; source_tool: string }
+/** Distinguishes daily sign-out (retains device key) vs full revocation (destroys key + cuts SSE). */ export type DeviceExitMode = 'daily_logout' | 'full_revoke';
+export interface DeviceExitRequest { mode: DeviceExitMode }
+export interface DeviceExitResponse { device_id: string; device_key_retained: boolean; mode: DeviceExitMode; requires_re_pair: boolean; session_cleared: boolean; sse_disconnected: boolean }
+export type DeviceScope = 'read' | 'chat' | 'approve' | 'admin.pairing';
 /** Single isolated worker task specification submitted to supervisor dispatch. */ export interface DispatchSupervisorWorkerTask { bot_id?: string | null; executor?: ExecutorTargetDto | null; prompt: string; title: string }
 /** Request payload for `POST /api/v1/spaces/{space_id}/agent/supervisor/dispatch`. */ export interface DispatchSupervisorWorkersRequest { batch_id?: string | null; tasks: DispatchSupervisorWorkerTask[] }
 /** Response returned by `POST /api/v1/spaces/{space_id}/agent/supervisor/dispatch`. */ export interface DispatchSupervisorWorkersResponse { batch_id: string; space_id: SpaceId; supervisor_conversation_id: ConversationId; workers: WorkerConversationSummary[] }
@@ -272,7 +284,7 @@ export type KnowledgeFlowStatus = 'pending_approval' | 'completed';
 /** Role, capability scope, and outbound network egress policy for an extension. */ export interface PermissionsSpec { egress_domains?: string[]; network?: NetworkPolicy | null; read?: string[]; required_role?: string | null; scopes?: string[]; write_via_hitl?: string[] }
 /** PostgreSQL storage isolation mode granted to an extension. */ export type PgIsolationMode = 'none' | 'module_namespace' | 'app_schema' | 'separate_db';
 /** Lifecycle status of a persisted `/plan` version. */ export type PlanStatusDto = 'open' | 'proposed' | 'approved' | 'superseded' | 'archived';
-/** Five canonical plugin capability slots defined by ADR-0002 §4. */ export type PluginCapabilitySlot = 'data' | 'tools' | 'agent' | 'memory' | 'ui';
+/** Five canonical plugin capability slots defined by ADR-0002 §4. */ export type PluginCapabilitySlot = 'data' | 'tools' | 'agent' | 'memory' | 'ui' | 'connect_transport';
 /** Runtime carrier/driver executing a plugin under ADR-0002 §4. */ export type PluginDriver = 'skill' | 'mcp' | 'harness' | 'sidecar' | 'wasm' | 'builtin';
 /** Four-tier plugin freedom and stability grade defined by ADR-0002 §5. */ export type PluginGrade = 'G0' | 'G1' | 'G2' | 'G3';
 /** Response listing effective plugin states for an organization or a specific space. */ export interface PluginListResponse { plugins: PluginSummary[]; space_id?: SpaceId | null }
@@ -410,6 +422,7 @@ export interface SummaryPageProposal { embed_block: string; outline_markdown: st
 /** Request payload to update calendar metadata. */ export interface UpdateCalendarRequest { color?: string | null; description?: string | null; name?: string | null; timezone?: string | null }
 /** Request body for `PUT /api/v1/canvases/{canvas_id}`. */ export interface UpdateCanvasRequest { expected_revision?: number | null; layout: CanvasLayout; publish_space_default?: boolean | null; title?: string | null }
 /** Result of checking the configured update channel for a newer release. */ export interface UpdateCheckResponse { channel: string; checked_at?: string | null; current_version: string; deployment_mode?: string; latest_version?: string | null; message?: string | null; notes_md: string; published_at?: string | null; source_url?: string | null; status?: string; update_available: boolean }
+export interface UpdateConnectDriverRequest { config?: unknown; enabled?: boolean | null; uninstall?: boolean | null }
 /** Request payload to update conversation metadata or model overrides. */ export interface UpdateConversationRequest { model_override?: string | null; provider_id?: ProviderId | null; title?: string | null }
 /** Request payload to update a document's title, folder placement, or markdown body. */ export interface UpdateDocumentRequest { content_md?: string | null; expected_version?: number | null; folder_id?: FolderId | null; title?: string | null }
 /** Request payload to update an existing field's label, constraints, options, order, or width. */ export interface UpdateFieldRequest { field_type?: FieldType | null; name?: string | null; options_json?: unknown; position?: number | null; required?: boolean | null; width_px?: number | null }

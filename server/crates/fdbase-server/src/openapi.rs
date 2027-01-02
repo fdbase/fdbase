@@ -104,10 +104,11 @@ use crate::routes::workspace_flow::{
 };
 use crate::routes::{
     agent_hub, approvals, audit, auth, bot_triggers, bots, calendar, calendar_density, canvases,
-    chat, chat_plan, compat, events, ext, ext_catalog, fitout, gateway, kb, local, mcp, meetings,
-    meetings_v2, memory, memory_evolution, oidc, plugins, settings, setup, shares, shares_form,
-    skills, spaces, system, tables, tables_actions, tables_aggregate, tables_projection,
-    tables_views, updater, wire, workflows, workspace, workspace_create, workspace_flow,
+    chat, chat_plan, compat, connect, events, ext, ext_catalog, fitout, gateway, kb, local, mcp,
+    meetings, meetings_v2, memory, memory_evolution, oidc, plugins, settings, setup, shares,
+    shares_form, skills, spaces, system, tables, tables_actions, tables_aggregate,
+    tables_projection, tables_views, updater, wire, workflows, workspace, workspace_create,
+    workspace_flow,
 };
 use openapi_schemas::ExtraSchemasAddon;
 
@@ -273,6 +274,11 @@ impl Modify for BearerSecurityAddon {
         settings::update_settings,
         plugins::list_plugins,
         plugins::update_plugin_state,
+        connect::get_connect_status,
+        connect::update_connect_driver,
+        connect::list_connect_devices,
+        connect::exit_connect_device,
+        connect::create_connect_pair,
         chat::list_conversations,
         chat::create_conversation,
         chat::get_conversation,

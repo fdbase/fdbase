@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use fdbase_core::CoreServices;
+use fdbase_core::connect::{ConnectService, HostIdentity};
 use fdbase_core::events::EventBus;
 use fdbase_ext::{
     FitoutService, McpService, MemoryHub, ModuleRegistry, SearchHub, SkillStore, ToolRegistry,
@@ -35,6 +36,7 @@ pub use crate::chat_bridge::{
 
 use crate::canvas_service::{CanvasService, CanvasServiceDeps};
 use crate::compat_state::CompatRuntimeState;
+use crate::routes::setup_sas::SasGrantStore;
 use crate::search::build_default_search_hub;
 use crate::tools::{
     build_default_tool_registry, register_canvas_tools, register_node_dispatch_tools,
@@ -83,6 +85,8 @@ pub struct RuntimeServices {
     pub search: Arc<SearchHub>,
     pub blobs: BlobStore,
     pub chat_bridge: Arc<CoreChatBridge>,
+    pub connect: Arc<ConnectService>,
+    pub sas_store: Arc<SasGrantStore>,
 }
 
 impl std::fmt::Debug for RuntimeServices {
@@ -257,6 +261,19 @@ impl AppState {
             Arc::clone(&memory),
             Arc::clone(&skills),
         ));
+        let id = HostIdentity::load_or_create(&config.data_dir).unwrap_or_else(|err| {
+            tracing::error!(error = %err, "identity.json load failed; using ephemeral identity");
+            HostIdentity::generate_ephemeral()
+        });
+        let sas_store = Arc::new(SasGrantStore::with_host_sign_pub(
+            id.sign_public_b64.clone(),
+        ));
+        let connect = Arc::new(ConnectService::new(
+            core.db.clone(),
+            id,
+            &config.bind_addr,
+            config.offline_only,
+        ));
         let services = Arc::new(RuntimeServices {
             core,
             chat,
@@ -279,6 +296,8 @@ impl AppState {
             search,
             blobs,
             chat_bridge,
+            connect,
+            sas_store,
         });
         Self {
             config,

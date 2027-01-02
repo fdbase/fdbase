@@ -15,6 +15,7 @@ embed-web = []
 axum.workspace = true
 base64.workspace = true
 chrono.workspace = true
+ed25519-dalek.workspace = true
 fdbase-agent-zeroclaw.workspace = true
 fdbase-core.workspace = true
 fdbase-ext.workspace = true

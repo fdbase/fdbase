@@ -3188,6 +3188,179 @@
         ]
       }
     },
+    "/api/v1/connect/devices": {
+      "get": {
+        "tags": [
+          "Connect"
+        ],
+        "operationId": "list_connect_devices",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizedDeviceListResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/connect/devices/{id}/exit": {
+      "post": {
+        "tags": [
+          "Connect"
+        ],
+        "operationId": "exit_connect_device",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceExitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceExitResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/connect/drivers/{id}": {
+      "put": {
+        "tags": [
+          "Connect"
+        ],
+        "operationId": "update_connect_driver",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateConnectDriverRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectDriverView"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/connect/pair": {
+      "post": {
+        "tags": [
+          "Connect"
+        ],
+        "operationId": "create_connect_pair",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectPairResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/connect/status": {
+      "get": {
+        "tags": [
+          "Connect"
+        ],
+        "operationId": "get_connect_status",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectStatusResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/conversations": {
       "get": {
         "tags": [
@@ -18646,6 +18819,35 @@
           }
         }
       },
+      "AdvertisedRouteView": {
+        "type": "object",
+        "required": [
+          "driver_id",
+          "kind",
+          "url",
+          "priority",
+          "direct"
+        ],
+        "properties": {
+          "direct": {
+            "type": "boolean"
+          },
+          "driver_id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ConnectRouteKind"
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
       "AgentDotPriority": {
         "type": "string",
         "description": "Canonical single-dot priority order (`needs_you` > `failed` > `unread`, ADR-0008 §5.2).",
@@ -19311,6 +19513,106 @@
           },
           "user": {
             "$ref": "#/components/schemas/UserSummary"
+          }
+        }
+      },
+      "AuthorizedDeviceListResponse": {
+        "type": "object",
+        "required": [
+          "devices"
+        ],
+        "properties": {
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuthorizedDeviceView"
+            }
+          }
+        }
+      },
+      "AuthorizedDeviceView": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "org_id",
+          "owner_user_id",
+          "device_name",
+          "platform",
+          "device_pubkey",
+          "device_key_fingerprint",
+          "source",
+          "scopes",
+          "session_active",
+          "device_key_retained",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "device_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "device_key_fingerprint": {
+            "type": "string"
+          },
+          "device_key_retained": {
+            "type": "boolean"
+          },
+          "device_name": {
+            "type": "string"
+          },
+          "device_pubkey": {
+            "type": "string"
+          },
+          "grant_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "lease_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "org_id": {
+            "$ref": "#/components/schemas/OrgId"
+          },
+          "owner_user_id": {
+            "$ref": "#/components/schemas/UserId"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "revoked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeviceScope"
+            }
+          },
+          "session_active": {
+            "type": "boolean"
+          },
+          "source": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -21489,6 +21791,153 @@
           }
         }
       },
+      "ConnectDriverRuntimeState": {
+        "type": "string",
+        "enum": [
+          "active",
+          "dormant",
+          "disabled",
+          "uninstalled",
+          "offline_locked",
+          "recovery_locked"
+        ]
+      },
+      "ConnectDriverView": {
+        "type": "object",
+        "required": [
+          "id",
+          "uninstallable",
+          "installed",
+          "self_enabled",
+          "effective_enabled",
+          "dormant",
+          "runtime_state",
+          "config",
+          "advertised_routes"
+        ],
+        "properties": {
+          "advertised_routes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdvertisedRouteView"
+            }
+          },
+          "config": {},
+          "dormant": {
+            "type": "boolean"
+          },
+          "effective_enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runtime_state": {
+            "$ref": "#/components/schemas/ConnectDriverRuntimeState"
+          },
+          "self_enabled": {
+            "type": "boolean"
+          },
+          "uninstallable": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ConnectPairResponse": {
+        "type": "object",
+        "required": [
+          "pair_id",
+          "uri",
+          "short_code",
+          "urls",
+          "expires_at"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "pair_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "short_code": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          },
+          "urls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ConnectRouteKind": {
+        "type": "string",
+        "enum": [
+          "tailscale",
+          "lan",
+          "direct_wss",
+          "relay"
+        ]
+      },
+      "ConnectStatusResponse": {
+        "type": "object",
+        "required": [
+          "host_id",
+          "host_sign_pub_b64",
+          "identity_recovery_required",
+          "offline_only",
+          "dormant",
+          "parent_enabled",
+          "drivers",
+          "outbound_endpoints",
+          "netcheck"
+        ],
+        "properties": {
+          "dormant": {
+            "type": "boolean"
+          },
+          "drivers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConnectDriverView"
+            }
+          },
+          "host_id": {
+            "type": "string"
+          },
+          "host_sign_pub_b64": {
+            "type": "string"
+          },
+          "identity_recovery_required": {
+            "type": "boolean"
+          },
+          "netcheck": {},
+          "offline_only": {
+            "type": "boolean"
+          },
+          "outbound_endpoints": {
+            "type": "array",
+            "items": {}
+          },
+          "parent_enabled": {
+            "type": "boolean"
+          }
+        }
+      },
       "ConversationId": {
         "type": "string",
         "format": "uuid",
@@ -23110,6 +23559,66 @@
             "type": "string"
           }
         }
+      },
+      "DeviceExitMode": {
+        "type": "string",
+        "description": "Distinguishes daily sign-out (retains device key) vs full revocation (destroys key + cuts SSE).",
+        "enum": [
+          "daily_logout",
+          "full_revoke"
+        ]
+      },
+      "DeviceExitRequest": {
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/DeviceExitMode"
+          }
+        }
+      },
+      "DeviceExitResponse": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "mode",
+          "session_cleared",
+          "device_key_retained",
+          "sse_disconnected",
+          "requires_re_pair"
+        ],
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "device_key_retained": {
+            "type": "boolean"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/DeviceExitMode"
+          },
+          "requires_re_pair": {
+            "type": "boolean"
+          },
+          "session_cleared": {
+            "type": "boolean"
+          },
+          "sse_disconnected": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DeviceScope": {
+        "type": "string",
+        "enum": [
+          "read",
+          "chat",
+          "approve",
+          "admin.pairing"
+        ]
       },
       "DispatchSupervisorWorkerTask": {
         "type": "object",
@@ -28038,7 +28547,8 @@
           "tools",
           "agent",
           "memory",
-          "ui"
+          "ui",
+          "connect_transport"
         ]
       },
       "PluginDriver": {
@@ -32898,6 +33408,26 @@
           },
           "update_available": {
             "type": "boolean"
+          }
+        }
+      },
+      "UpdateConnectDriverRequest": {
+        "type": "object",
+        "properties": {
+          "config": {},
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "uninstall": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
           }
         }
       },

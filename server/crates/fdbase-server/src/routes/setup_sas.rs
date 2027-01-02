@@ -5,10 +5,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use base64::Engine;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use chrono::{DateTime, Duration, Utc};
+use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use fdbase_core::auth::AuthService;
 use fdbase_proto::sync::LockExt;
 use fdbase_proto::{AppError, OrgId, Principal, Role, UserId};
@@ -24,6 +27,8 @@ use crate::state::AppState;
 
 pub const SAS_CHALLENGE_TTL_SECS: i64 = 180;
 const MAX_ACTIVE_SAS_GRANTS: usize = 2048;
+pub const MAX_SAS_COMMITS_PER_SOURCE_WINDOW: usize = 5;
+pub const SAS_RATE_LIMIT_WINDOW_SECS: i64 = 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct OnboardingDutyBotPreset {
@@ -102,6 +107,7 @@ pub struct SasCommitRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct SasCommitResponse {
     pub grant_id: Uuid,
+    pub host_sign_pub_b64: String,
     pub host_nonce_hex: String,
     pub state: SasGrantState,
     pub expires_at: DateTime<Utc>,
@@ -111,6 +117,7 @@ pub struct SasCommitResponse {
 pub struct SasRevealRequest {
     pub device_pubkey_b64: String,
     pub device_nonce_hex: String,
+    pub pop_signature_b64: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -153,6 +160,7 @@ struct SasGrantRecord {
     device_name: String,
     device_pubkey_b64: String,
     commitment_hex: String,
+    host_sign_pub_b64: String,
     host_nonce_hex: String,
     sas_code: Option<String>,
     state: SasGrantState,
@@ -173,6 +181,18 @@ pub struct AuthorizedDeviceRecord {
     pub revoked_at: Option<DateTime<Utc>>,
 }
 
+pub fn parse_ed25519_pubkey(raw: &str) -> Result<VerifyingKey, AppError> {
+    let b64 = raw.trim().strip_prefix("ed25519:").unwrap_or(raw.trim());
+    let dec = STANDARD
+        .decode(b64)
+        .or_else(|_| URL_SAFE_NO_PAD.decode(b64))
+        .map_err(|_| AppError::BadRequest("invalid device_pubkey_b64".into()))?;
+    let b: [u8; 32] = dec
+        .try_into()
+        .map_err(|_| AppError::BadRequest("32B Ed25519 required".into()))?;
+    VerifyingKey::from_bytes(&b).map_err(|_| AppError::BadRequest("invalid Ed25519 key".into()))
+}
+
 #[must_use]
 pub fn compute_sas_commitment(device_pubkey_b64: &str, device_nonce_hex: &str) -> String {
     let payload = format!(
@@ -185,13 +205,17 @@ pub fn compute_sas_commitment(device_pubkey_b64: &str, device_nonce_hex: &str) -
 
 #[must_use]
 pub fn derive_sas_code(
+    host_sign_pub_b64: &str,
     device_pubkey_b64: &str,
+    grant_id: Uuid,
     device_nonce_hex: &str,
     host_nonce_hex: &str,
 ) -> String {
     let payload = format!(
-        "fdbase:sas:code:v1:{}:{}:{}",
+        "fdbase:sas:code:v2:{}:{}:{}:{}:{}",
+        host_sign_pub_b64.trim(),
         device_pubkey_b64.trim(),
+        grant_id,
         device_nonce_hex.trim().to_ascii_lowercase(),
         host_nonce_hex.trim().to_ascii_lowercase()
     );
@@ -219,17 +243,52 @@ fn random_nonce_hex(byte_len: usize) -> String {
 /// Thread-safe Commit-then-Reveal SAS & device lifecycle store using `LockExt::locked()`.
 #[derive(Debug, Default)]
 pub struct SasGrantStore {
+    host_sign_pub_b64: String,
     grants: Mutex<HashMap<Uuid, SasGrantRecord>>,
     devices: Mutex<HashMap<Uuid, AuthorizedDeviceRecord>>,
+    source_commits: Mutex<HashMap<String, Vec<DateTime<Utc>>>>,
 }
 
 impl SasGrantStore {
-    #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        let k = SigningKey::generate(&mut rand::rngs::OsRng);
+        Self::with_host_sign_pub(STANDARD.encode(k.verifying_key().to_bytes()))
+    }
+
+    pub fn with_host_sign_pub(host_sign_pub_b64: String) -> Self {
+        Self {
+            host_sign_pub_b64,
+            ..Self::default()
+        }
     }
 
     pub fn commit(&self, req: SasCommitRequest) -> Result<SasCommitResponse, AppError> {
+        self.commit_from_source("default", req)
+    }
+
+    pub fn commit_from_source(
+        &self,
+        source_key: &str,
+        req: SasCommitRequest,
+    ) -> Result<SasCommitResponse, AppError> {
+        let now = Utc::now();
+        {
+            let k = match source_key.trim() {
+                "" => "anon",
+                s => s,
+            };
+            let cut = now - Duration::seconds(SAS_RATE_LIMIT_WINDOW_SECS);
+            let mut src = self.source_commits.locked();
+            src.retain(|_, v| {
+                v.retain(|&t| t > cut);
+                !v.is_empty()
+            });
+            let b = src.entry(k.into()).or_default();
+            if b.len() >= MAX_SAS_COMMITS_PER_SOURCE_WINDOW {
+                return Err(AppError::RateLimited("too many SAS commits".into()));
+            }
+            b.push(now);
+        }
         let (device_name, pubkey) = (req.device_name.trim(), req.device_pubkey_b64.trim());
         let commitment = req.commitment_hex.trim().to_ascii_lowercase();
         if device_name.is_empty() || pubkey.is_empty() {
@@ -237,12 +296,12 @@ impl SasGrantStore {
                 "device_name and device_pubkey_b64 required".into(),
             ));
         }
+        let _ = parse_ed25519_pubkey(pubkey)?;
         if commitment.len() != 64 || !commitment.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(AppError::BadRequest(
                 "commitment_hex must be 64-char SHA-256 hex".into(),
             ));
         }
-        let now = Utc::now();
         let expires_at = now + Duration::seconds(SAS_CHALLENGE_TTL_SECS);
         let grant_id = Uuid::new_v4();
         let host_nonce_hex = random_nonce_hex(32);
@@ -258,6 +317,7 @@ impl SasGrantStore {
                 device_name: device_name.into(),
                 device_pubkey_b64: pubkey.into(),
                 commitment_hex: commitment,
+                host_sign_pub_b64: self.host_sign_pub_b64.clone(),
                 host_nonce_hex: host_nonce_hex.clone(),
                 sas_code: None,
                 state: SasGrantState::Committed,
@@ -266,6 +326,7 @@ impl SasGrantStore {
         );
         Ok(SasCommitResponse {
             grant_id,
+            host_sign_pub_b64: self.host_sign_pub_b64.clone(),
             host_nonce_hex,
             state: SasGrantState::Committed,
             expires_at,
@@ -299,13 +360,37 @@ impl SasGrantStore {
                 "device public key tampered during SAS reveal".into(),
             ));
         }
+        let vk =
+            parse_ed25519_pubkey(pubkey).inspect_err(|_| rec.state = SasGrantState::Aborted)?;
         if !ct_eq(&compute_sas_commitment(pubkey, &nonce), &rec.commitment_hex) {
             rec.state = SasGrantState::Aborted;
             return Err(AppError::Conflict(
                 "SAS commitment mismatch during reveal".into(),
             ));
         }
-        let sas_code = derive_sas_code(pubkey, &nonce, &rec.host_nonce_hex);
+        let sig_s = req.pop_signature_b64.trim();
+        let raw = STANDARD
+            .decode(sig_s)
+            .or_else(|_| URL_SAFE_NO_PAD.decode(sig_s));
+        let sig_b: Option<[u8; 64]> = raw.ok().and_then(|v| v.try_into().ok());
+        let pop_msg = format!(
+            "fdbase:sas:pop:v1:{}:{grant_id}:{pubkey}:{nonce}:{}",
+            rec.host_sign_pub_b64, rec.host_nonce_hex
+        );
+        if sig_b.is_none_or(|b| {
+            vk.verify_strict(pop_msg.as_bytes(), &Signature::from_bytes(&b))
+                .is_err()
+        }) {
+            rec.state = SasGrantState::Aborted;
+            return Err(AppError::Unauthorized("SAS PoP verification failed".into()));
+        }
+        let sas_code = derive_sas_code(
+            &rec.host_sign_pub_b64,
+            pubkey,
+            grant_id,
+            &nonce,
+            &rec.host_nonce_hex,
+        );
         rec.sas_code = Some(sas_code);
         rec.state = SasGrantState::Revealed;
         Ok(SasRevealResponse {
@@ -340,15 +425,21 @@ impl SasGrantStore {
                 &rec.device_pubkey_b64,
             ) {
                 rec.state = SasGrantState::Aborted;
+                rec.sas_code = None;
                 return Err(AppError::Conflict(
                     "device public key tampered before approval".into(),
                 ));
             }
             let Some(ref expected) = rec.sas_code else {
+                rec.state = SasGrantState::Aborted;
                 return Err(AppError::Conflict("SAS code missing before reveal".into()));
             };
             if !ct_eq(req.sas_code.trim(), expected) {
-                return Err(AppError::Conflict("6-digit SAS code mismatch".into()));
+                rec.state = SasGrantState::Aborted;
+                rec.sas_code = None;
+                return Err(AppError::Conflict(
+                    "6-digit SAS code mismatch; grant aborted".into(),
+                ));
             }
             rec.state = SasGrantState::Approved;
             (rec.device_name.clone(), rec.device_pubkey_b64.clone())
@@ -441,6 +532,11 @@ impl SasGrantStore {
     }
 
     #[must_use]
+    pub fn grant_state(&self, grant_id: Uuid) -> Option<SasGrantState> {
+        self.grants.locked().get(&grant_id).map(|g| g.state)
+    }
+
+    #[must_use]
     pub fn get_device(&self, device_id: Uuid) -> Option<AuthorizedDeviceRecord> {
         self.devices.locked().get(&device_id).cloned()
     }
@@ -457,38 +553,65 @@ pub async fn setup_onboarding_presets() -> Json<OnboardingPresetsResponse> {
     Json(builtin_onboarding_presets())
 }
 
+fn sas_store(s: &AppState) -> Arc<SasGrantStore> {
+    s.services
+        .as_ref()
+        .map_or_else(global_sas_store, |v| Arc::clone(&v.sas_store))
+}
+
 pub async fn sas_commit(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<SasCommitRequest>,
 ) -> ApiResult<(StatusCode, Json<SasCommitResponse>)> {
-    Ok((StatusCode::CREATED, Json(global_sas_store().commit(req)?)))
+    let h = headers
+        .get("x-forwarded-for")
+        .or_else(|| headers.get("x-real-ip"));
+    let raw = h.and_then(|v| v.to_str().ok()).unwrap_or("local");
+    let src = raw.split(',').next().unwrap_or("local").trim();
+    let res = sas_store(&state).commit_from_source(src, req)?;
+    Ok((StatusCode::CREATED, Json(res)))
 }
 
 pub async fn sas_reveal(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Path(grant_id): Path<Uuid>,
     Json(req): Json<SasRevealRequest>,
 ) -> ApiResult<Json<SasRevealResponse>> {
-    Ok(Json(global_sas_store().reveal(grant_id, req)?))
+    Ok(Json(sas_store(&state).reveal(grant_id, req)?))
 }
 
 pub async fn sas_approve(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     AuthPrincipal(principal): AuthPrincipal,
     Path(grant_id): Path<Uuid>,
     Json(req): Json<SasApproveRequest>,
 ) -> ApiResult<Json<SasApproveResponse>> {
-    Ok(Json(global_sas_store().approve(&principal, grant_id, req)?))
+    let store = sas_store(&state);
+    let ok = store.approve(&principal, grant_id, req)?;
+    if let Some(svc) = state.services.as_ref()
+        && let Some(d) = store.get_device(ok.device_id)
+    {
+        let (dn, pk) = (d.device_name.as_str(), d.device_pubkey_b64.as_str());
+        let f = svc.connect.register_authorized_device(
+            d.device_id,
+            &principal,
+            (dn, "mobile", pk, "sas"),
+            Some(grant_id),
+        );
+        f.await?;
+    }
+    Ok(Json(ok))
 }
 
 pub async fn device_exit(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     AuthPrincipal(principal): AuthPrincipal,
     Path(device_id): Path<Uuid>,
     Json(req): Json<DeviceExitRequest>,
 ) -> ApiResult<Json<DeviceExitResponse>> {
     Ok(Json(
-        global_sas_store().exit_device(&principal, device_id, req.mode)?,
+        sas_store(&state).exit_device(&principal, device_id, req.mode)?,
     ))
 }
 

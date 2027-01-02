@@ -43,6 +43,11 @@ use fdbase_proto::dto::compat::{
     ShellBootstrapResponse, WebTicketCreateResponse, WebTicketRedeemRequest,
     WebTicketRedeemResponse,
 };
+use fdbase_proto::dto::connect::{
+    AdvertisedRouteView, AuthorizedDeviceListResponse, AuthorizedDeviceView,
+    ConnectDriverRuntimeState, ConnectDriverView, ConnectPairResponse, ConnectRouteKind,
+    ConnectStatusResponse, DeviceScope, UpdateConnectDriverRequest,
+};
 use fdbase_proto::dto::events::{AttentionDot, SequencedEvent, SystemEvent};
 use fdbase_proto::dto::ext::{
     GlobalSearchHit, GlobalSearchResponse, ToolDescriptor, ToolExecutionOutput, ToolInvocation,
@@ -209,6 +214,7 @@ use crate::routes::setup::{
     ImportedProviderResult, PresetBotPermissionBinding, PresetBotTemplate,
     PresetBotTriggerTemplate, SetupTemplatesResponse,
 };
+use crate::routes::setup_sas::{DeviceExitMode, DeviceExitRequest, DeviceExitResponse};
 use crate::routes::updater::{
     ApplyUpdateRequest, ApplyUpdateResponse, VerifyManifestRequest, VerifyManifestResponse,
 };
@@ -484,6 +490,20 @@ use crate::routes::updater::{
     WebTicketRedeemResponse,
     ComputeNodeHeartbeatRequest,
     ComputeNodeHeartbeatResponse,
+    // Remote Connect (ADR-0009) & SAS Pairing
+    DeviceScope,
+    ConnectDriverRuntimeState,
+    ConnectRouteKind,
+    AdvertisedRouteView,
+    ConnectDriverView,
+    ConnectStatusResponse,
+    UpdateConnectDriverRequest,
+    AuthorizedDeviceView,
+    AuthorizedDeviceListResponse,
+    ConnectPairResponse,
+    DeviceExitMode,
+    DeviceExitRequest,
+    DeviceExitResponse,
 )))]
 struct ExtraSchemasDoc;
 

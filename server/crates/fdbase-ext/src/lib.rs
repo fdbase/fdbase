@@ -2,6 +2,7 @@
 //! canonical `fdb://` URI parsing, agent tool registry, global cross-module search hub,
 //! sandboxed Wasmtime execution host, and Wire v2 JSON-RPC 2.0 external plugin hub.
 
+pub mod connect_driver;
 pub mod fitout;
 pub mod manifest;
 pub mod manifest_constitution;
@@ -32,6 +33,10 @@ use std::sync::Arc;
 use fdbase_proto::{AppError, FdbModule, ModuleMeta, Principal, SpaceId};
 use tokio_util::sync::CancellationToken;
 
+pub use connect_driver::{
+    ConnectDriver, ConnectDriverContext, ConnectDriverStatus, RouteChangeStream,
+    validate_advertised_routes,
+};
 pub use fitout::{FitoutService, MAX_FITOUT_LIST_LIMIT};
 pub use manifest::{
     EventHooksSpec, MANIFEST_SCHEMA_VERSION_V2, MAX_PUBLIC_ROUTES, ManifestV2, NetworkPolicy,

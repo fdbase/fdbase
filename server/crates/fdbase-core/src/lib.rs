@@ -4,6 +4,7 @@ pub mod approvals;
 pub mod audit;
 pub mod auth;
 mod auth_local;
+pub mod connect;
 pub mod events;
 pub mod gateway;
 pub mod oidc;

@@ -223,6 +223,14 @@ pub(crate) async fn bootstrap_server_state(
     )
     .with_local_bootstrap_token(local_bootstrap_token);
 
+    if let Some(svc) = state.services.as_ref() {
+        match svc.connect.reconcile_binding().await {
+            Ok(Some(exp)) => tracing::warn!(expected = %exp, "identity mismatch; recovery locked"),
+            Ok(None) => {}
+            Err(err) => tracing::error!(error = %err, "host_identity_binding reconcile failed"),
+        }
+    }
+
     let bot_trigger_scheduler = state.services.as_ref().map(|svc| {
         spawn_bot_trigger_scheduler(
             Arc::clone(svc),
@@ -809,6 +817,7 @@ mod tests {
             data_dir: PathBuf::from("./data"),
             blob_backend: BlobBackend::Local,
             cors_origins: Vec::new(),
+            offline_only: false,
         };
         let err = require_database_url(&missing_cfg);
         assert!(matches!(err, Err(AppError::Config(ref msg)) if msg.contains("DATABASE_URL")));

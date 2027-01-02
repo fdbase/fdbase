@@ -970,6 +970,7 @@ dependencies = [
  "reqwest",
  "serde_json",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -1015,6 +1016,8 @@ dependencies = [
  "argon2",
  "base64 0.22.1",
  "chrono",
+ "curve25519-dalek 4.1.4",
+ "ed25519-dalek",
  "fdbase-platform",
  "fdbase-proto",
  "futures-util",
@@ -1054,6 +1057,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "url",
  "utoipa",
  "uuid",
  "wasmtime",
@@ -1257,6 +1261,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "ed25519-dalek",
  "fdbase-agent-zeroclaw",
  "fdbase-core",
  "fdbase-ext",

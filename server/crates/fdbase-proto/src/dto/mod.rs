@@ -9,6 +9,7 @@ pub mod calendar;
 pub mod canvases;
 pub mod chat;
 pub mod compat;
+pub mod connect;
 pub mod events;
 pub mod ext;
 pub mod ext_catalog;
