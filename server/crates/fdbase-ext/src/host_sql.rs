@@ -24,7 +24,8 @@ pub const HARD_SANDBOX_TIMEOUT_MS: u32 = 15_000;
 const FORBID_KW: &str = "insert update delete drop alter create truncate grant revoke copy \
     execute prepare deallocate vacuum analyze cluster lock set reset show do call begin commit \
     rollback savepoint merge reindex refresh listen notify load import into returning discard \
-    security owner extension procedure function trigger recursive lateral only explain";
+    security owner extension procedure function trigger recursive lateral only explain table \
+    xmltable";
 const FORBID_ID: &str = "information_schema dblink dblink_connect dblink_connect_u dblink_exec \
     dblink_open dblink_send_query lo_import lo_export lo_get lo_put lo_unlink lo_open lo_create \
     lo_from_bytea current_setting set_config inet_server_addr inet_client_addr version \

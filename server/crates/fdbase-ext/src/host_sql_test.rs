@@ -106,6 +106,11 @@ fn blocks_cross_space_schema_escape_system_catalogs_and_unsafe_functions() {
         "SELECT * FROM surveys, users",
         "SELECT * FROM surveys WHERE id IN (SELECT id FROM spaces)",
         "SELECT * FROM ONLY surveys",
+        // PostgreSQL TABLE shorthand bypass vectors (#45)
+        "SELECT * FROM (TABLE other_schema.secrets) AS x",
+        "SELECT * FROM surveys UNION TABLE other_schema.secrets",
+        "SELECT * FROM surveys WHERE id IN (TABLE other_schema.secrets)",
+        "TABLE surveys",
         // User CTE attempting to shadow allowlisted table name
         "WITH surveys AS (SELECT 1) SELECT * FROM surveys",
         // Dangerous PostgreSQL functions
@@ -123,8 +128,8 @@ fn blocks_cross_space_schema_escape_system_catalogs_and_unsafe_functions() {
     for sql in escape_cases {
         let res = rewrite_scoped_readonly_sql(&cfg, sql);
         assert!(
-            res.is_err(),
-            "expected sandbox to reject escape/unsafe SQL: {sql}"
+            matches!(res, Err(AppError::Forbidden(_))),
+            "expected sandbox to return Forbidden for escape/unsafe SQL: {sql}, got: {res:?}"
         );
     }
 }
