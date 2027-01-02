@@ -820,6 +820,9 @@ describe("Unified VS Code-Style Plugin Marketplace & Recursive Detail Page (head
     await app.waitFor("id:plugin-detail-view");
     await app.waitFor("id:plugin-detail-cover");
     await app.waitFor("id:plugin-detail-icon-stamp");
+    await app.waitFor("id:plugin-detail-aura-mood");
+    await app.waitFor("id:plugin-detail-showcase");
+    await app.waitFor("id:plugin-detail-highlights");
     expect(app.shows("id:plugin-detail-cover-caption")).toBe(false);
     expect(app.shows("id:plugin-detail-locale-landmark")).toBe(false);
     await app.waitFor("id:plugin-detail-children");
@@ -932,8 +935,8 @@ describe("Unified VS Code-Style Plugin Marketplace & Recursive Detail Page (head
 
   test("supports uniform HTTPS Language Pack install, detail-page activation, uninstall & re-install of zh-CN/en, active fallback, and last-locale guard", async () => {
     const app = await open("./PluginsStoreTestHarness.tsx", {
-      width: 1280,
-      height: 860,
+      width: 1440,
+      height: 980,
       locale: "zh-Hans-CN",
       network: buildStoreNetwork(
         makeLocaleDownloadStubs({

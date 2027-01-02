@@ -206,8 +206,8 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
       "zh-CN": "AI 对话工作台，支持工具调用与审批协作。",
     },
     summary: {
-      en: "Core conversational workbench supporting multi-turn SSE streaming, grounded tool execution, human-in-the-loop approval cards, and space-scoped context boundaries.",
-      "zh-CN": "提供低延迟 SSE 流式对话、结构化工具调用、人工审批卡片与空间级上下文边界，确保公开群聊与私密知识不越权泄漏。",
+      en: "A calm, responsive AI workbench for everyday thinking and action—stream answers smoothly, invoke tools with clarity, and confirm sensitive changes before they ever touch your data.",
+      "zh-CN": "为你打造的日常 AI 思考与协作工作台：流畅对话、清晰调用工具，在每次关键写入前把决定权交回你手中，同时让公开协作与私密笔记天然分界。",
     },
     highlights: [
       { en: "Real-time SSE streaming with resumable message history", "zh-CN": "原生 SSE 流式输出与可中断/续传对话历史" },
@@ -235,8 +235,8 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
       "zh-CN": "统一文档与文件知识库，支持双链与全文检索。",
     },
     summary: {
-      en: "Unified Knowledge Workspace (ADR-0005) managing workspace_nodes hierarchy, rich Markdown pages with WikiLinks, file uploads, and workspace_node / editor_embed UI slots while keeping underlying data isolated in PG17.",
-      "zh-CN": "统一知识工作区插件（ADR-0005），内置树形导航、富文本/Markdown 文档、基础文件查看与上传及 workspace_node / editor_embed 受控槽位；卸载时仅移除工作台入口，底层文档与表数据零丢失。",
+      en: "A quiet digital study where rich documents, multidimensional tables, and reference files live together in one connected tree—always searchable, always yours.",
+      "zh-CN": "一座安静的数字书房：把富文本文档、多维表与资料文件收拢进同一棵清晰的知识树，用双向链接串起灵感，随时轻装启停而不丢任何数据。",
     },
     highlights: [
       { en: "Single mixed-nesting tree for Markdown pages, multidimensional tables, and files", "zh-CN": "Markdown 文档、多维表格与文件混排嵌套于同一棵工作区树" },
@@ -264,8 +264,8 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
       "zh-CN": "结构化多维业务表，支持表格、看板、画廊与日历视图。",
     },
     summary: {
-      en: "Build structured operational trackers with Grid, Kanban, Gallery, and Calendar views, Row-as-Page Markdown notes, and role-aware OSP/PSP field masking.",
-      "zh-CN": "面向业务运营的结构化多维数据表，支持表格、看板、画廊与日历四视图，每条记录均可展开为独立 Markdown 详情页。",
+      en: "Turn complex operations into clear, living views—switch seamlessly between Grid, Kanban, Gallery, and Calendar, and open any row as a full note page whenever you need room to think.",
+      "zh-CN": "把繁杂业务理成清晰有序的活视图：在表格、看板、画廊与日历之间自由切换，点开任意一行就是一页完整的故事与上下文。",
     },
     highlights: [
       { en: "Grid, Kanban, Gallery & Calendar views over one typed schema", "zh-CN": "同一强类型表结构无缝切换表格、看板、画廊与日历视图" },
@@ -292,8 +292,8 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
       "zh-CN": "日程排期、截止日期追踪与关键节点提醒。",
     },
     summary: {
-      en: "Coordinate personal and team schedules alongside table due dates, contract renewals, and statutory P0 deadlines with timely desktop notifications.",
-      "zh-CN": "汇总个人日程、多维表截止日期、合同续签与关键交付节点，并提供桌面端前置提醒。",
+      en: "Keep your week serene and predictable—gather personal schedules, project deadlines, and important renewals into one calm timeline with gentle advance reminders.",
+      "zh-CN": "让每一周都从容有节拍：把个人日程、业务表截止日与重要交付节点汇成一条清爽时间线，在关键时刻提前轻声提醒。",
     },
     highlights: [
       { en: "Aggregates schedules and table date columns in one timeline", "zh-CN": "聚合日程安排与多维表日期字段，统一视图追踪关键节点" },
@@ -320,8 +320,8 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
       "zh-CN": "本地会议录音、语音转写与结构化纪要沉淀。",
     },
     summary: {
-      en: "Capture local meetings with explicit consent banners, transcribe audio into structured minutes and action items, and sync outcomes into space knowledge.",
-      "zh-CN": "通过合规明示横幅采集会议音频，自动生成结构化纪要与待办事项，并按空间权限沉淀至知识库与记忆中心。",
+      en: "Stay present in every conversation while FDBase captures audio transparently on your device, distilling clear minutes, decisions, and action items straight into your workspace.",
+      "zh-CN": "让你全心投入每一次交流：在清晰可见的授权提示下完成本地录制，散会即得结构化纪要、核心结论与行动项，自然沉淀到你的知识库。",
     },
     highlights: [
       { en: "Explicit-consent local audio capture with zero silent recording", "zh-CN": "遵循 PIPL 合规红线，仅在明确授权下采集，杜绝静默录音" },
@@ -348,8 +348,8 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
       "zh-CN": "事件驱动自动化流程与人工审批门禁。",
     },
     summary: {
-      en: "Orchestrate multi-step automations triggered by table changes, webhooks, or schedules, with auditable execution traces and mandatory human approval gates.",
-      "zh-CN": "基于表格变更、Webhook 或定时触发编排多步自动化流程，内置全链路执行追踪与高风险节点人工审批门禁。",
+      en: "Let routine work run quietly in the background—trigger multi-step flows from table changes or schedules, with human approval pauses whenever an action truly matters.",
+      "zh-CN": "把重复琐事交给安静运转的流程：由数据变更、定时计划或外部事件自动触发，并在关键节点贴心暂停等待你的确认。",
     },
     highlights: [
       { en: "Deterministic DAG execution with retry & idempotency keys", "zh-CN": "确定性 DAG 执行引擎，支持幂等键与失败重试" },
@@ -371,25 +371,25 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
     marketGroup: "ai_agents",
     openRoute: "agent",
     defaultEnabled: true,
-    title: { en: "Multi-Agent & Bots", "zh-CN": "多智能体与机器人" },
+    title: { en: "Agent Teams", "zh-CN": "智能体团队" },
     tagline: {
-      en: "Role-specialized space bots and multi-agent delegation.",
-      "zh-CN": "按角色定制空间机器人与多智能体协同。",
+      en: "Role-specialized space agents and multi-agent collaboration.",
+      "zh-CN": "按角色定制空间智能体与多角色协同。",
     },
     summary: {
-      en: "Configure dedicated domain bots per space with tailored instructions, allowed tool scopes, model fallback profiles, and @mention delegation.",
-      "zh-CN": "为不同业务空间配置专属角色机器人，支持独立系统指令、工具白名单、模型容灾回退与 @提及协同委派。",
+      en: "Assemble a dedicated team of domain specialists tailored to each space—each with its own guidance, trusted tools, and smooth handoff between cloud models and local engines.",
+      "zh-CN": "为每个空间组建各司其职的专属智囊团：独立定制角色性格、工具边界与容灾模型链路，@一下即可默契协同。",
     },
     highlights: [
-      { en: "Per-space bot roster with tailored personas and tool scopes", "zh-CN": "按空间维护专属机器人矩阵，独立配置角色指令与工具范围" },
-      { en: "Seamless switching between Space Bots and Local CLI Harnesses", "zh-CN": "在 Agent 工作台内无缝切换空间机器人与本机 CLI 引擎" },
+      { en: "Per-space agent roster with tailored personas and tool scopes", "zh-CN": "按空间维护专属智能体团队，独立配置角色指令与工具范围" },
+      { en: "Seamless switching between Space Agents and Local CLI Harnesses", "zh-CN": "在工作台内无缝切换空间智能体与本机 CLI 引擎" },
       { en: "Automatic model fallback and usage limit observability", "zh-CN": "内置模型容灾回退链与 Token 用量可观测性" },
     ],
     capabilities: ["agent", "tools", "memory"],
     uiSlots: ["agent-workbench", "home-view"],
     securityNote: {
-      en: "Bots only inherit the invoking user's space ACLs and explicit tool grants.",
-      "zh-CN": "机器人仅继承当前调用者的空间权限，绝不越权提权访问。",
+      en: "Agents only inherit the invoking user's space ACLs and explicit tool grants.",
+      "zh-CN": "智能体仅继承当前调用者的空间权限，绝不越权提权访问。",
     },
   },
 ];
@@ -410,8 +410,8 @@ export const OFFICIAL_REGISTRY_ENTRIES: readonly OfficialRegistryEntry[] = [
       "zh-CN": "纸白浅色外观，清晰克制的日常阅读体验。",
     },
     summary: {
-      en: "Pure-JSON OKLCH Tone UI v1.3 light theme built on warm paper surfaces, high-contrast ink hierarchy, and zero CSS/JS injection. Applies instantaneously per workspace.",
-      "zh-CN": "纯 JSON OKLCH Tone UI v1.3 浅色主题：采用实底纸白层次与高对比度墨阶，严格零 JS/CSS 注入，安装后可随时在详情页或外观设置中切换。",
+      en: "A serene paper-white light palette inspired by fine editorial print—gentle surfaces, crisp ink contrast, and instant switching with zero visual fatigue.",
+      "zh-CN": "灵感源自静谧纸页的浅色外观：柔和清晰的层次过渡与克制墨阶，长时间阅读与写作依然轻松舒适，一点即刻切换。",
     },
     egressPolicy: {
       en: "Pure JSON OKLCH tokens — zero JavaScript, zero CSS injection, zero egress.",
@@ -446,8 +446,8 @@ export const OFFICIAL_REGISTRY_ENTRIES: readonly OfficialRegistryEntry[] = [
       "zh-CN": "黑曜深色外观，低眩光夜间专注体验。",
     },
     summary: {
-      en: "Pure-JSON OKLCH Tone UI v1.3 dark theme with monotonic obsidian surface elevation, crisp WCAG AA contrast, and zero neon glare.",
-      "zh-CN": "纯 JSON OKLCH Tone UI v1.3 深色主题：单调递升黑曜表面层次、WCAG AA 对比度与零眩光夜间阅读体验。",
+      en: "Deep obsidian surfaces crafted for calm, late-night focus—crisp legibility without harsh neon glare, keeping your eyes rested through long sessions.",
+      "zh-CN": "专为深夜专注打磨的黑曜深色外观：层层递进的深邃暗面与清晰克制的留白对比，柔和护眼、告别刺眼炫光。",
     },
     egressPolicy: {
       en: "Pure JSON OKLCH tokens — zero JavaScript, zero CSS injection, zero egress.",
@@ -482,8 +482,8 @@ export const OFFICIAL_REGISTRY_ENTRIES: readonly OfficialRegistryEntry[] = [
       "zh-CN": "专业石板外观，适合高密度表格与审批工作台。",
     },
     summary: {
-      en: "Pure-JSON OKLCH Tone UI v1.3 enterprise slate theme tuned for high-density operational tables, approvals, and executive cockpits.",
-      "zh-CN": "纯 JSON OKLCH Tone UI v1.3 专业石板主题：专为高密度业务多维表、审批工作台与经营驾驶舱调校。",
+      en: "A poised, cool slate palette tailored for dense tables, financial reviews, and approval cockpits—calm authority in every glance.",
+      "zh-CN": "沉稳利落的冷调石板外观：为多维数据表、审批流与复杂经营工作台精心调校，一眼扫去井然有序。",
     },
     egressPolicy: {
       en: "Pure JSON OKLCH tokens — zero JavaScript, zero CSS injection, zero egress.",

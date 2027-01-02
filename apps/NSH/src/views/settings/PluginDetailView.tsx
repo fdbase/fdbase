@@ -1,23 +1,24 @@
 /**
- * PluginDetailView — Serene Notion-style Editorial Book Page for every plugin kind
- * (Core parent, Core child, Third-party extension, Theme pack, and Language pack).
+ * PluginDetailView — Editorial Apple Store × Craft book-page detail experience for every
+ * plugin kind (Core parent, Core child, Third-party extension, Theme pack, Language pack).
  *
- * Editorial Anatomy:
- * 1. Top Header Band with crisp bookbinding hairline seam (`border-b border-border`):
- *    - 5 Official Language Packs: `h-[224px]` full-bleed cultural postcard cover, dark-mode
- *      calm veil, floating translucent Back/Breadcrumb pill, and bottom-right
- *      cultural colophon caption.
- *    - Theme Packs: `h-[132px]` quiet, theme-faithful matte surface band (no illustration).
- *    - Core Modules & Extensions: `h-[112px]` serene `bg-surface` matte band.
- * 2. Overlapping Stamp Icon (`-mt-[36px]`, `zIndex: 10`) anchoring band to reading page.
- * 3. Centered Book-Column (`max-w-[720px]`) with Title, ONE primary action + quiet
- *    Permissions ghost link, and single refined editorial metadata line.
- * 4. Frameless, Breathable Narrative: About & highlights, Locale book-quote specimen or
- *    Theme palette swatches, Included Sub-Plugins, Configuration (only when installed /
- *    relevant), and a dignified small-type Book Colophon at the bottom.
+ * Visual & Emotional Anatomy:
+ * 1. Ambient Header Band with crisp bookbinding hairline seam (`border-b border-border`):
+ *    - 5 Official Language Packs: `h-[224px]` full-bleed cultural postcard cover + colophon.
+ *    - Theme Packs: `h-[132px]` quiet theme-faithful matte band.
+ *    - Core Modules & Extensions: `h-[136px]` serene `bg-surface` overlaid with a translucent
+ *      Apple-style ambient radial aura SVG and whispering mood tag.
+ * 2. Overlapping Stamp Icon (`-mt-[36px]`, `zIndex: 10`) anchoring header to reading column.
+ * 3. Focused Action Header: Title, concise tagline, minimal metadata line, and direct
+ *    primary CTA (`Open` / `Apply Theme` / `Use Now` / `Install`) + quiet `Uninstall`.
+ * 4. Visual-First Story Flow: Natural overview prose, pure-native miniature product stage
+ *    (`PluginDetailShowcase`), iconic 3-column Bento capability cards (`PluginDetailHighlights`),
+ *    Locale book-quote specimen or Theme palette swatches, Included Sub-Plugins, iconic
+ *    Configuration rows (`PluginDetailConfigSection`), and a whisper-quiet single-line Book
+ *    Colophon (`PluginDetailColophon`).
  *
  * Strictly obeys NSH fine-grained reactivity (never destructures `props`, zero nested Buttons)
- * and the Two-Tier Weight Charter (zero `font-semibold`/`font-bold`).
+ * and the Strict Two-Tier UI Weight Charter (Regular 400 + Medium 500 only).
  */
 import { colorScheme, Image, type JSX, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
@@ -35,11 +36,14 @@ import { LocalePackDetailSection } from "./LocalePackDetailSection";
 import {
   pickPluginCoverCaption,
   resolveHeaderPillPalette,
+  resolvePluginAura,
   resolvePluginCover,
   resolvePluginHeaderBand,
 } from "./pluginCovers";
 import { PluginDetailColophon, PluginDetailPermissionModal } from "./PluginDetailColophon";
 import { PluginDetailConfigSection } from "./PluginDetailConfigSection";
+import { PluginDetailHighlights } from "./PluginDetailHighlights";
+import { PluginDetailShowcase } from "./PluginDetailShowcase";
 import { PluginStoreCard } from "./PluginStoreCard";
 
 export interface PluginDetailViewProps {
@@ -78,6 +82,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
 
   const cover = () => resolvePluginCover(props.item);
   const hasCover = () => cover() !== null;
+  const aura = () => (hasCover() ? null : resolvePluginAura(props.item));
   const headerBand = () => resolvePluginHeaderBand(props.item);
   const isDarkScheme = () => colorScheme() === "dark";
   const isDarkCover = () => cover()?.tone === "dark";
@@ -90,6 +95,31 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
   const isInheritedOff = () => Boolean(props.item.inheritedDisabled);
   const isActivePack = () =>
     Boolean(props.item.isActiveTheme || props.item.localePack?.isActive);
+  const showHeaderPermissionsBtn = () => props.item.kind === "plugin";
+
+  const canOpenDirectly = () =>
+    Boolean(
+      props.item.installed &&
+        !isInheritedOff() &&
+        props.item.kind === "core" &&
+        props.item.openRoute &&
+        props.onOpenRoute,
+    );
+  const canApplyThemeDirectly = () =>
+    Boolean(
+      props.item.installed &&
+        props.item.kind === "theme" &&
+        !props.item.isActiveTheme &&
+        props.onApplyTheme,
+    );
+  const canApplyLocaleDirectly = () =>
+    Boolean(
+      props.item.installed &&
+        props.item.kind === "locale" &&
+        props.item.localePack &&
+        !props.item.localePack.isActive &&
+        props.onApplyLocale,
+    );
 
   const uninstallGuardTooltip = (): string | undefined => {
     if (props.item.canUninstall) return undefined;
@@ -115,7 +145,11 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
   };
 
   const coverFrameClass = () => {
-    const heightClass = hasCover() ? "h-[224px]" : headerBand().heightClass;
+    const heightClass = hasCover()
+      ? "h-[224px]"
+      : aura() !== null
+        ? "h-[136px]"
+        : headerBand().heightClass;
     const edgeClass = props.fullBleed
       ? "border-b border-border"
       : "rounded-[14px] border border-border";
@@ -124,7 +158,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
 
   return (
     <View testID="plugin-detail-view" class="w-full">
-      {/* 1. Full-Bleed Postcard Cover (5 official locales) or Quiet Matte Band (Themes/Core/Ext) */}
+      {/* 1. Full-Bleed Postcard Cover (5 official locales), Ambient Aura Band (Core/Ext), or Theme Matte Band */}
       <View
         testID="plugin-detail-cover"
         style={coverBandStyle()}
@@ -143,7 +177,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             }}
           />
 
-          {/* Restful uniform dark-mode veil on bright covers (zero gradient clash) */}
+          {/* Restful uniform dark-mode veil on bright covers */}
           <If when={isDarkScheme() && !isDarkCover()}>
             <View
               testID="plugin-detail-cover-dark-veil"
@@ -158,6 +192,22 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
               }}
             />
           </If>
+        </If>
+
+        {/* Translucent Apple-Style Ambient Aura SVG Overlay (Core & Extensions) */}
+        <If when={!hasCover() && aura() !== null}>
+          <Image
+            src={aura()!.image}
+            style={{
+              position: "absolute",
+              top: 0,
+              left: 0,
+              width: "100%",
+              height: "100%",
+              objectFit: "cover",
+              pointerEvents: "none",
+            }}
+          />
         </If>
 
         {/* Top-Left Translucent Glass Pill: Back + Breadcrumb */}
@@ -245,9 +295,10 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
           </If>
         </View>
 
-        {/* Bottom-Right Whisper-Quiet Artistic Colophon Caption */}
+        {/* Bottom-Right Whisper-Quiet Artistic Colophon Caption (Official Language Packs Only) */}
         <If when={hasCover()}>
           <View
+            testID="plugin-detail-locale-landmark"
             style={{
               position: "absolute",
               bottom: 12,
@@ -261,28 +312,51 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                 : "rgba(30, 34, 43, 0.08)",
               pointerEvents: "none",
             }}
-            class="px-2.5 py-0.5 rounded-full border"
+            class="px-2.5 py-1 rounded-full border"
           >
             <Text
-              testID={
-                props.item.kind === "locale"
-                  ? "plugin-detail-locale-landmark"
-                  : "plugin-detail-cover-caption"
-              }
+              testID="plugin-detail-cover-caption"
               style={{
-                color: isDarkCover()
-                  ? "rgba(242, 242, 245, 0.84)"
-                  : "rgba(30, 34, 43, 0.72)",
+                color: isDarkCover() ? "rgba(242, 242, 245, 0.80)" : "rgba(30, 34, 43, 0.68)",
               }}
-              class="text-xs tracking-wide"
+              class="text-xs"
             >
               {pickPluginCoverCaption(cover()!, resolvedLocale())}
             </Text>
           </View>
         </If>
+
+        {/* Bottom-Right Whispering Emotional Mood Pill (Core & Extensions) */}
+        <If when={!hasCover() && aura() !== null}>
+          <View
+            testID="plugin-detail-aura-mood"
+            style={{
+              position: "absolute",
+              bottom: 12,
+              right: 16,
+              zIndex: 10,
+              backgroundColor: isDarkScheme()
+                ? "rgba(255, 255, 255, 0.06)"
+                : "rgba(255, 255, 255, 0.72)",
+              borderColor: isDarkScheme()
+                ? "rgba(255, 255, 255, 0.10)"
+                : "rgba(30, 34, 43, 0.08)",
+              pointerEvents: "none",
+            }}
+            class="px-2.5 py-1 rounded-full border flex-row items-center gap-1.5"
+          >
+            <View
+              style={{ backgroundColor: aura()!.accentHex }}
+              class="w-1.5 h-1.5 rounded-full"
+            />
+            <Text class="text-xs text-ink-secondary">
+              {isZh() ? aura()!.moodZh : aura()!.moodEn}
+            </Text>
+          </View>
+        </If>
       </View>
 
-      {/* 2. Centered Book-Column Reading Flow */}
+      {/* 2. Centered Editorial Book Column (`max-w-[720px]`) */}
       <View
         class={
           props.fullBleed
@@ -290,13 +364,13 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             : "max-w-[720px] w-full self-center px-6 pb-12"
         }
       >
-        {/* Notion Overlapping Stamp Icon anchoring cover seam to crisp reading page */}
+        {/* Overlapping Stamp Icon anchoring cover seam to crisp reading page */}
         <View
           testID="plugin-detail-icon-stamp"
           style={{ marginTop: -36, zIndex: 10 }}
           class="self-start mb-3"
         >
-          <View style={G2} class="p-1.5 rounded-[16px] bg-background border border-border">
+          <View style={G2} class="p-1.5 rounded-[18px] bg-background border border-border">
             <PluginIcon
               id={props.item.id}
               slug={props.item.slug}
@@ -310,7 +384,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
           </View>
         </View>
 
-        {/* 3. Title, Refined Metadata Line & Single Primary Action Row */}
+        {/* 3. Title, Minimal Metadata Line & Direct Action Cluster */}
         <View class="flex-row items-start justify-between gap-5">
           <View class="flex-1 min-w-0 gap-1.5">
             <View class="flex-row items-center gap-2 flex-wrap">
@@ -332,50 +406,83 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
               {props.item.tagline}
             </Text>
 
-            {/* Single Refined Editorial Metadata Line (replaces bulky 4-column Specs Box) */}
+            {/* Clean Editorial Metadata Line (stripped of repetitive technical jargon) */}
             <View
               testID="plugin-detail-developer"
-              class="flex-row items-center gap-1.5 flex-wrap pt-1"
+              class="flex-row items-center gap-1.5 flex-wrap pt-0.5"
             >
-              <Text testID="plugin-detail-spec-developer" class="text-sm text-ink-tertiary">
+              <Text testID="plugin-detail-spec-developer" class="text-xs text-ink-tertiary">
                 {props.item.developer}
               </Text>
-              <Text class="text-sm text-ink-tertiary">·</Text>
-              <Text class="text-sm text-ink-tertiary tabular-nums">
+              <Text class="text-xs text-ink-tertiary">·</Text>
+              <Text class="text-xs text-ink-tertiary tabular-nums">
                 {props.item.version}
               </Text>
-              <Text class="text-sm text-ink-tertiary">·</Text>
-              <Text class="text-sm text-ink-tertiary">
+              <Text class="text-xs text-ink-tertiary">·</Text>
+              <Text class="text-xs text-ink-tertiary">
                 {props.item.runtimeLabel}
               </Text>
-              <Text class="text-sm text-ink-tertiary">·</Text>
-              <Text class="text-sm text-ink-tertiary">
-                {props.item.securityLabel}
-              </Text>
+              <If when={props.item.kind === "plugin"}>
+                <Text class="text-xs text-ink-tertiary">·</Text>
+                <Text class="text-xs text-ink-tertiary">
+                  {props.item.securityLabel}
+                </Text>
+              </If>
               <If when={Boolean(props.item.localePack)}>
-                <Text class="text-sm text-ink-tertiary">·</Text>
-                <Text class="text-sm text-ink-tertiary tabular-nums">
+                <Text class="text-xs text-ink-tertiary">·</Text>
+                <Text class="text-xs text-ink-tertiary tabular-nums">
                   {isZh()
                     ? `${props.item.localePack!.entriesCount.toLocaleString("en-US")} 词条`
                     : `${props.item.localePack!.entriesCount.toLocaleString("en-US")} strings`}
                 </Text>
-                <Text class="text-sm text-ink-tertiary">·</Text>
-                <Text class="text-sm text-ink-tertiary tabular-nums">
+                <Text class="text-xs text-ink-tertiary">·</Text>
+                <Text class="text-xs text-ink-tertiary tabular-nums">
                   {formatPackageBytes(props.item.localePack!.sizeBytes)}
                 </Text>
               </If>
             </View>
           </View>
 
-          {/* Right Action Cluster: Quiet Ghost Permissions + ONE Primary Action Button */}
-          <View class="shrink-0 flex-row items-center gap-1.5 pt-0.5">
-            <ToneButton
-              variant="ghost"
-              size="sm"
-              testID="plugin-detail-permissions-btn"
-              label={isZh() ? "权限审查" : "Permissions"}
-              onPress={() => permDialogOpen.set(true)}
-            />
+          {/* Right Action Cluster: Direct Primary Action (Open / Apply / Install) + Quiet Secondary */}
+          <View class="shrink-0 flex-row items-center gap-2 pt-0.5">
+            <If when={showHeaderPermissionsBtn()}>
+              <ToneButton
+                variant="ghost"
+                size="sm"
+                testID="plugin-detail-permissions-btn"
+                label={isZh() ? "权限审查" : "Permissions"}
+                onPress={() => permDialogOpen.set(true)}
+              />
+            </If>
+
+            <If when={canOpenDirectly()}>
+              <ToneButton
+                variant="primary"
+                testID="plugin-detail-open-btn"
+                label={t("common.open")}
+                onPress={() => props.onOpenRoute?.(props.item)}
+              />
+            </If>
+
+            <If when={canApplyThemeDirectly()}>
+              <ToneButton
+                variant="primary"
+                testID="plugin-detail-apply-theme-btn"
+                label={t("settings.plugins.action.applyTheme")}
+                onPress={() => props.onApplyTheme?.(props.item)}
+              />
+            </If>
+
+            <If when={canApplyLocaleDirectly()}>
+              <ToneButton
+                variant="primary"
+                testID="plugin-detail-apply-locale-btn"
+                busy={Boolean(props.busy)}
+                disabled={Boolean(props.busy)}
+                label={t("settings.plugins.locale.useNow")}
+                onPress={() => props.onApplyLocale?.(props.item)}
+              />
+            </If>
 
             <If
               when={props.item.installed}
@@ -410,50 +517,36 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
           </View>
         </View>
 
-        {/* 4. Frameless Book Narrative: About / Overview, Highlights, Locale Specimen, Theme Palette */}
-        <View class="mt-6 pt-5 border-t border-border gap-3.5">
-          <Text class="text-base font-medium text-foreground">
-            {t("settings.plugins.detail.overview")}
-          </Text>
+        {/* 4. Visual-First Editorial Story: Warm Overview, Mini Product Stage & Iconic Bento Cards */}
+        <View class="mt-6 pt-5 border-t border-border gap-4">
           <Text class="text-base text-foreground/85 leading-relaxed">
             {props.item.summary}
           </Text>
 
-          <If when={Boolean(props.item.highlights && props.item.highlights.length > 0)}>
-            <View class="gap-2.5 pt-1">
-              <Each of={props.item.highlights ?? []} key={(h) => h}>
-                {(bullet) => (
-                  <View class="flex-row items-start gap-2.5">
-                    <View class="pt-1">
-                      <ToneIcon name="check" size={13} class="tint-ink-tertiary" />
-                    </View>
-                    <Text class="flex-1 text-base text-foreground/85 leading-relaxed">
-                      {bullet()}
-                    </Text>
-                  </View>
-                )}
-              </Each>
-            </View>
-          </If>
+          {/* Pure-Native Miniature Product Stage (Core Modules & Theme Packs) */}
+          <PluginDetailShowcase item={props.item} />
+
+          {/* Iconic 3-Column Bento Capability Cards */}
+          <PluginDetailHighlights item={props.item} />
 
           {/* Locale Pack Editorial Book-Quote Specimen */}
           <If when={props.item.kind === "locale" && Boolean(props.item.localePack)}>
             <LocalePackDetailSection pack={props.item.localePack!} />
           </If>
 
-          {/* Theme Palette Specimen Swatches (unconditional preview directly on the open page) */}
+          {/* Theme Palette Specimen Swatches */}
           <If
             when={
               props.item.kind === "theme" &&
               Boolean(props.item.paletteSwatches && props.item.paletteSwatches.length > 0)
             }
           >
-            <View testID="plugin-detail-palette" class="flex-row gap-3 pt-2">
+            <View testID="plugin-detail-palette" class="flex-row gap-3 pt-1">
               <Each of={props.item.paletteSwatches ?? []} key={(s) => s.token}>
                 {(swatch) => (
                   <View class="flex-1 min-w-0 gap-1.5">
                     <View
-                      style={{ ...G2, backgroundColor: swatch().hex, height: 40 }}
+                      style={{ ...G2, backgroundColor: swatch().hex, height: 36 }}
                       class="w-full rounded-[8px] border border-border"
                     />
                     <View class="gap-0.5">
@@ -469,7 +562,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
           </If>
         </View>
 
-        {/* 5. Included Sub-Plugins (frameless list with subtle dividers reusing PluginStoreCard) */}
+        {/* 5. Included Sub-Plugins */}
         <If when={childPlugins().length > 0}>
           <View testID="plugin-detail-children" class="mt-6 pt-5 border-t border-border gap-3">
             <View class="flex-row items-baseline justify-between gap-2">
@@ -510,20 +603,19 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
           </View>
         </If>
 
-        {/* 6. Configuration Section (only when installed / parent guard / sidecar CLI command) */}
+        {/* 6. Iconic Configuration Section (only real actionable settings — zero filler rows) */}
         <PluginDetailConfigSection
           item={props.item}
           parentPlugin={parentPlugin()}
-          busy={props.busy}
           onSelectPlugin={props.onSelectPlugin}
-          onInstall={props.onInstall}
-          onOpenRoute={props.onOpenRoute}
-          onApplyTheme={props.onApplyTheme}
-          onApplyLocale={props.onApplyLocale}
         />
 
-        {/* 7. Quiet Book Colophon (书尾版权页) */}
-        <PluginDetailColophon item={props.item} />
+        {/* 7. Whisper-Quiet Book Colophon */}
+        <PluginDetailColophon
+          item={props.item}
+          showPermissionsTrigger={!showHeaderPermissionsBtn()}
+          onOpenPermissions={() => permDialogOpen.set(true)}
+        />
       </View>
 
       {/* Sandbox Permission Review Modal */}

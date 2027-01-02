@@ -1,140 +1,149 @@
 /**
- * PluginDetailColophon — Quiet small-type Book Colophon (书尾版权页) anchored at the
- * bottom of `PluginDetailView`, uniting security notes, declarative pack schema & package
- * metrics, source repository URLs, Ed25519 signatures, and SHA-256 digests without competing
- * with the primary reading flow above.
+ * PluginDetailColophon — Whisper-quiet Book Colophon (书尾落款) anchored at the bottom of
+ * `PluginDetailView`.
+ *
+ * - Built-in Core modules & Theme packs: refined single-line footer with quiet ID, version,
+ *   and an unobtrusive `Permissions & Security ›` button (eliminating repetitive boilerplate).
+ * - Official Language Packs & Third-Party Extensions: compact verifiable supply-chain
+ *   credentials (repository URL, Ed25519 signature, SHA-256 digest, local pack path).
  *
  * Strictly obeys NSH fine-grained reactivity (never destructures `props`) and the
  * Two-Tier Weight Charter (zero `font-semibold`/`font-bold`, zero weighted `text-ink-tertiary`).
  */
 import { type JSX, Text, View } from "nsh";
+import { Button } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
 import { formatPackageBytes, type StorePluginItem } from "../../lib/pluginCatalog";
-import { ToneBadge, ToneButton, ToneDialog } from "../../ui";
+import { ToneBadge, ToneButton, ToneDialog, ToneIcon } from "../../ui";
+import { AGENT_MOTION } from "../agent/motionPresets";
 import { SettingsHiddenDetail } from "./SettingsVisualCards";
 
 export interface PluginDetailColophonProps {
   item: StorePluginItem;
+  showPermissionsTrigger?: boolean;
+  onOpenPermissions?: () => void;
 }
 
 export function PluginDetailColophon(props: PluginDetailColophonProps): JSX.Element {
   const isZh = () => resolvedLocale().toLowerCase().startsWith("zh");
   const localePack = () => (props.item.kind === "locale" ? props.item.localePack ?? null : null);
   const supplyChain = () => props.item.supplyChain ?? null;
+  const hasSupplyDetails = () => localePack() !== null || supplyChain() !== null;
 
   return (
-    <View testID="plugin-detail-colophon" class="mt-8 pt-6 border-t border-border gap-4">
-      <Text class="text-xs text-ink-tertiary">
-        {isZh() ? "版权与供应链信息" : "Colophon & Supply Chain"}
-      </Text>
-
-      <If when={Boolean(props.item.securityNote)}>
-        <Text class="text-sm text-ink-secondary leading-relaxed">
-          {props.item.securityNote}
-        </Text>
-      </If>
-
-      <View class="gap-2">
-        <View class="flex-row items-center justify-between gap-4">
-          <Text class="text-xs text-ink-tertiary">Plugin ID</Text>
-          <Text class="text-xs font-mono text-ink-secondary">
-            {localePack()?.pluginId ?? props.item.id}
-          </Text>
-        </View>
-
-        <If when={localePack() !== null}>
-          <View class="flex-row items-center justify-between gap-4">
-            <Text class="text-xs text-ink-tertiary">BCP 47</Text>
-            <Text class="text-xs font-mono text-ink-secondary">
-              {localePack()!.bcp47}
-            </Text>
-          </View>
-          <View class="flex-row items-center justify-between gap-4">
-            <Text class="text-xs text-ink-tertiary">Schema</Text>
-            <Text class="text-xs font-mono text-ink-secondary">
-              fdbase.locale.pack/v1
-            </Text>
-          </View>
-          <View class="flex-row items-center justify-between gap-4">
-            <Text class="text-xs text-ink-tertiary">
-              {t("settings.plugins.detail.packageSize")}
-            </Text>
-            <Text class="text-xs font-mono text-ink-secondary tabular-nums">
-              {formatPackageBytes(localePack()!.sizeBytes)}
-            </Text>
-          </View>
-
-          <If when={Boolean(localePack()!.downloadUrl)}>
+    <View testID="plugin-detail-colophon" class="mt-8 pt-5 border-t border-border gap-3">
+      {/* Compact Verifiable Supply-Chain Details (only for downloadable packages / packs) */}
+      <If when={hasSupplyDetails()}>
+        <View class="gap-2 pb-2">
+          <If when={localePack() !== null}>
+            <View class="flex-row items-center justify-between gap-4">
+              <Text class="text-xs text-ink-tertiary">BCP 47</Text>
+              <Text class="text-xs font-mono text-ink-secondary">
+                {localePack()!.bcp47}
+              </Text>
+            </View>
             <View class="flex-row items-center justify-between gap-4">
               <Text class="text-xs text-ink-tertiary">
-                {isZh() ? "官方仓库源" : "Repository URL"}
+                {t("settings.plugins.detail.packageSize")}
               </Text>
-              <SettingsHiddenDetail
-                testID="plugin-detail-locale-source-url"
-                label={isZh() ? "官方 HTTPS 源" : "Official HTTPS Source"}
-                value={localePack()!.downloadUrl ?? ""}
-                icon="globe"
-              />
+              <Text class="text-xs font-mono text-ink-secondary tabular-nums">
+                {formatPackageBytes(localePack()!.sizeBytes)}
+              </Text>
             </View>
+
+            <If when={Boolean(localePack()!.downloadUrl)}>
+              <View class="flex-row items-center justify-between gap-4">
+                <Text class="text-xs text-ink-tertiary">
+                  {isZh() ? "官方仓库源" : "Repository URL"}
+                </Text>
+                <SettingsHiddenDetail
+                  testID="plugin-detail-locale-source-url"
+                  label={isZh() ? "官方 HTTPS 源" : "Official HTTPS Source"}
+                  value={localePack()!.downloadUrl ?? ""}
+                  icon="globe"
+                />
+              </View>
+            </If>
+
+            <If when={Boolean(localePack()!.sha256)}>
+              <View class="flex-row items-center justify-between gap-4">
+                <Text class="text-xs text-ink-tertiary">SHA-256</Text>
+                <SettingsHiddenDetail
+                  testID="plugin-detail-locale-sha256"
+                  label={
+                    localePack()!.sha256
+                      ? `${localePack()!.sha256!.slice(0, 12)}…`
+                      : "SHA-256"
+                  }
+                  value={localePack()!.sha256 ?? ""}
+                  icon="shield"
+                />
+              </View>
+            </If>
+
+            <If when={Boolean(localePack()!.installed && localePack()!.filePath)}>
+              <View class="flex-row items-center justify-between gap-4">
+                <Text class="text-xs text-ink-tertiary">
+                  {isZh() ? "本地路径" : "Disk Path"}
+                </Text>
+                <SettingsHiddenDetail
+                  testID="plugin-detail-locale-filepath"
+                  label={isZh() ? "本地语言包文件" : "Local Pack File"}
+                  value={localePack()!.filePath ?? ""}
+                  icon="folder"
+                />
+              </View>
+            </If>
           </If>
 
-          <If when={Boolean(localePack()!.sha256)}>
+          <If when={supplyChain() !== null}>
+            <View class="flex-row items-center justify-between gap-4">
+              <Text class="text-xs text-ink-tertiary">
+                {t("settings.plugins.detail.signature")}
+              </Text>
+              <Text class="text-xs font-mono text-ink-secondary">
+                {supplyChain()!.signature}
+              </Text>
+            </View>
             <View class="flex-row items-center justify-between gap-4">
               <Text class="text-xs text-ink-tertiary">SHA-256</Text>
               <SettingsHiddenDetail
-                testID="plugin-detail-locale-sha256"
-                label={
-                  localePack()!.sha256
-                    ? `${localePack()!.sha256!.slice(0, 12)}…`
-                    : "SHA-256"
-                }
-                value={localePack()!.sha256 ?? ""}
+                testID="plugin-detail-supply-sha256"
+                label={`${supplyChain()!.sha256.slice(0, 12)}…`}
+                value={supplyChain()!.sha256}
                 icon="shield"
               />
             </View>
           </If>
+        </View>
+      </If>
 
-          <If when={Boolean(localePack()!.installed && localePack()!.filePath)}>
-            <View class="flex-row items-center justify-between gap-4">
-              <Text class="text-xs text-ink-tertiary">
-                {isZh() ? "本地路径" : "Disk Path"}
-              </Text>
-              <SettingsHiddenDetail
-                testID="plugin-detail-locale-filepath"
-                label={isZh() ? "本地语言包文件" : "Local Pack File"}
-                value={localePack()!.filePath ?? ""}
-                icon="folder"
-              />
-            </View>
-          </If>
-        </If>
+      {/* Single-Line Refined Colophon Footer */}
+      <View class="flex-row items-center justify-between gap-4">
+        <View class="flex-row items-center gap-1.5 flex-wrap min-w-0">
+          <Text class="text-xs font-mono text-ink-tertiary">
+            {localePack()?.pluginId ?? props.item.id}
+          </Text>
+          <Text class="text-xs text-ink-tertiary">·</Text>
+          <Text class="text-xs text-ink-tertiary">{props.item.developer}</Text>
+          <Text class="text-xs text-ink-tertiary">·</Text>
+          <Text class="text-xs text-ink-tertiary tabular-nums">{props.item.version}</Text>
+        </View>
 
-        <If when={supplyChain() !== null}>
-          <View class="flex-row items-center justify-between gap-4">
-            <Text class="text-xs text-ink-tertiary">
-              {t("settings.plugins.detail.signature")}
+        <If when={Boolean(props.showPermissionsTrigger && props.onOpenPermissions)}>
+          <Button
+            testID="plugin-detail-permissions-btn"
+            accessibilityLabel={isZh() ? "权限与安全" : "Permissions & Security"}
+            style={AGENT_MOTION.hover}
+            onPress={() => props.onOpenPermissions?.()}
+            class="flex-row items-center gap-1 px-2 py-1 rounded-full bg-transparent hover:bg-tint-field shrink-0"
+          >
+            <ToneIcon name="shield" size={12} class="tint-ink-tertiary" />
+            <Text class="text-xs text-ink-secondary">
+              {isZh() ? "权限与安全" : "Permissions"}
             </Text>
-            <Text class="text-xs font-mono text-ink-secondary">
-              {supplyChain()!.signature}
-            </Text>
-          </View>
-          <View class="flex-row items-center justify-between gap-4">
-            <Text class="text-xs text-ink-tertiary">
-              {t("settings.plugins.detail.packageSize")}
-            </Text>
-            <Text class="text-xs font-mono text-ink-secondary tabular-nums">
-              {formatPackageBytes(supplyChain()!.sizeBytes)}
-            </Text>
-          </View>
-          <View class="flex-row items-center justify-between gap-4">
-            <Text class="text-xs text-ink-tertiary">SHA-256</Text>
-            <SettingsHiddenDetail
-              testID="plugin-detail-supply-sha256"
-              label={`${supplyChain()!.sha256.slice(0, 12)}…`}
-              value={supplyChain()!.sha256}
-              icon="shield"
-            />
-          </View>
+            <ToneIcon name="chevron-right" size={12} class="tint-ink-tertiary" />
+          </Button>
         </If>
       </View>
     </View>
@@ -253,8 +262,8 @@ export function PluginDetailPermissionModal(
               {props.item.uiSlots?.length
                 ? props.item.uiSlots.join(", ")
                 : isZh()
-                  ? "无 UI 插槽声明"
-                  : "No UI slots declared"}
+                  ? "无额外界面插槽"
+                  : "None"}
             </Text>
           </View>
         </View>

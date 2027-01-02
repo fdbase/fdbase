@@ -11,6 +11,15 @@
  *   header band (`h-[112px]`) bridging cleanly into the Notion-style book page below.
  */
 import type { ImageAsset } from "nsh";
+import auraBots from "../../../assets/illustrations/aura-bots.svg";
+import auraCalendar from "../../../assets/illustrations/aura-calendar.svg";
+import auraChat from "../../../assets/illustrations/aura-chat.svg";
+import auraExtension from "../../../assets/illustrations/aura-extension.svg";
+import auraHarness from "../../../assets/illustrations/aura-harness.svg";
+import auraMeetings from "../../../assets/illustrations/aura-meetings.svg";
+import auraTables from "../../../assets/illustrations/aura-tables.svg";
+import auraWorkflows from "../../../assets/illustrations/aura-workflows.svg";
+import auraWorkspace from "../../../assets/illustrations/aura-workspace.svg";
 import localePostcardEn from "../../../assets/illustrations/locale-postcard-en.jpg";
 import localePostcardJa from "../../../assets/illustrations/locale-postcard-ja.jpg";
 import localePostcardKo from "../../../assets/illustrations/locale-postcard-ko.jpg";
@@ -276,4 +285,181 @@ export function resolveHeaderPillPalette(opts: {
         : "tint-foreground",
     btnHoverClass: useDarkControls ? "hover:bg-white/15" : "hover:bg-black/5",
   };
+}
+
+export type PluginAuraKey =
+  | "chat"
+  | "workspace"
+  | "tables"
+  | "calendar"
+  | "meetings"
+  | "workflows"
+  | "bots"
+  | "harness"
+  | "extension";
+
+export interface PluginAuraMeta {
+  readonly key: PluginAuraKey;
+  readonly image: ImageAsset;
+  readonly accentHex: string;
+  readonly softLightBg: string;
+  readonly softDarkBg: string;
+  readonly softLightBorder: string;
+  readonly softDarkBorder: string;
+  readonly moodZh: string;
+  readonly moodEn: string;
+}
+
+const PLUGIN_AURAS: Readonly<Record<PluginAuraKey, PluginAuraMeta>> = {
+  chat: {
+    key: "chat",
+    image: auraChat,
+    accentHex: "#0A84FF",
+    softLightBg: "rgba(10, 132, 255, 0.08)",
+    softDarkBg: "rgba(56, 189, 248, 0.12)",
+    softLightBorder: "rgba(10, 132, 255, 0.16)",
+    softDarkBorder: "rgba(56, 189, 248, 0.22)",
+    moodZh: "灵感对话 · 安心可控",
+    moodEn: "Fluid Dialogue · Human in Control",
+  },
+  workspace: {
+    key: "workspace",
+    image: auraWorkspace,
+    accentHex: "#F59E0B",
+    softLightBg: "rgba(245, 158, 11, 0.09)",
+    softDarkBg: "rgba(251, 191, 36, 0.12)",
+    softLightBorder: "rgba(245, 158, 11, 0.18)",
+    softDarkBorder: "rgba(251, 191, 36, 0.22)",
+    moodZh: "静谧书房 · 知识成网",
+    moodEn: "Quiet Study · Connected Knowledge",
+  },
+  tables: {
+    key: "tables",
+    image: auraTables,
+    accentHex: "#10B981",
+    softLightBg: "rgba(16, 185, 129, 0.09)",
+    softDarkBg: "rgba(52, 211, 153, 0.12)",
+    softLightBorder: "rgba(16, 185, 129, 0.18)",
+    softDarkBorder: "rgba(52, 211, 153, 0.22)",
+    moodZh: "有序矩阵 · 多维洞察",
+    moodEn: "Structured Clarity · Multi-View",
+  },
+  calendar: {
+    key: "calendar",
+    image: auraCalendar,
+    accentHex: "#F43F5E",
+    softLightBg: "rgba(244, 63, 94, 0.08)",
+    softDarkBg: "rgba(251, 113, 133, 0.12)",
+    softLightBorder: "rgba(244, 63, 94, 0.16)",
+    softDarkBorder: "rgba(251, 113, 133, 0.22)",
+    moodZh: "从容节拍 · 要事不遗",
+    moodEn: "Calm Cadence · Never Miss a Beat",
+  },
+  meetings: {
+    key: "meetings",
+    image: auraMeetings,
+    accentHex: "#6366F1",
+    softLightBg: "rgba(99, 102, 241, 0.09)",
+    softDarkBg: "rgba(129, 140, 248, 0.13)",
+    softLightBorder: "rgba(99, 102, 241, 0.18)",
+    softDarkBorder: "rgba(129, 140, 248, 0.22)",
+    moodZh: "声落成章 · 结论清晰",
+    moodEn: "Voices to Clarity · Local-First",
+  },
+  workflows: {
+    key: "workflows",
+    image: auraWorkflows,
+    accentHex: "#A855F7",
+    softLightBg: "rgba(168, 85, 247, 0.09)",
+    softDarkBg: "rgba(192, 132, 252, 0.13)",
+    softLightBorder: "rgba(168, 85, 247, 0.18)",
+    softDarkBorder: "rgba(192, 132, 252, 0.22)",
+    moodZh: "静默运转 · 稳健自动",
+    moodEn: "Effortless Flow · Guarded Execution",
+  },
+  bots: {
+    key: "bots",
+    image: auraBots,
+    accentHex: "#06B6D4",
+    softLightBg: "rgba(6, 182, 212, 0.09)",
+    softDarkBg: "rgba(34, 211, 238, 0.12)",
+    softLightBorder: "rgba(6, 182, 212, 0.18)",
+    softDarkBorder: "rgba(34, 211, 238, 0.22)",
+    moodZh: "各司其职 · 协同智囊",
+    moodEn: "Specialized Minds · Working Together",
+  },
+  harness: {
+    key: "harness",
+    image: auraHarness,
+    accentHex: "#64748B",
+    softLightBg: "rgba(100, 116, 139, 0.09)",
+    softDarkBg: "rgba(148, 163, 184, 0.13)",
+    softLightBorder: "rgba(100, 116, 139, 0.18)",
+    softDarkBorder: "rgba(148, 163, 184, 0.22)",
+    moodZh: "本机算力 · 隔离护航",
+    moodEn: "Local Horsepower · Isolated Sandboxes",
+  },
+  extension: {
+    key: "extension",
+    image: auraExtension,
+    accentHex: "#3B82F6",
+    softLightBg: "rgba(59, 130, 246, 0.08)",
+    softDarkBg: "rgba(96, 165, 250, 0.12)",
+    softLightBorder: "rgba(59, 130, 246, 0.16)",
+    softDarkBorder: "rgba(96, 165, 250, 0.22)",
+    moodZh: "开放扩展 · 沙箱隔离",
+    moodEn: "Open Extension · Sandboxed Runtime",
+  },
+};
+
+const AURA_ALIAS_MAP: Readonly<Record<string, PluginAuraKey>> = {
+  chat: "chat",
+  "core.chat": "chat",
+  "core-chat": "chat",
+  workspace: "workspace",
+  "core.workspace": "workspace",
+  "core-workspace": "workspace",
+  tables: "tables",
+  "core.tables": "tables",
+  "core-tables": "tables",
+  calendar: "calendar",
+  "core.calendar": "calendar",
+  "core-calendar": "calendar",
+  meetings: "meetings",
+  "core.meetings": "meetings",
+  "core-meetings": "meetings",
+  workflows: "workflows",
+  "core.workflows": "workflows",
+  "core-workflows": "workflows",
+  bots: "bots",
+  "core.bots": "bots",
+  "core-bots": "bots",
+  harness: "harness",
+  "core.harness": "harness",
+  "core.agent.harness": "harness",
+  "core-harness": "harness",
+};
+
+/**
+ * Resolves the ambient radial aura SVG and brand accent palette for Core modules and
+ * extensions. Returns `null` for Official Language Packs (which use photographic cultural
+ * postcards) and Theme Packs (which use theme-faithful matte surfaces).
+ */
+export function resolvePluginAura(
+  input: string | PluginCoverLookup | null | undefined,
+): PluginAuraMeta | null {
+  if (!input) return null;
+  if (typeof input === "string") {
+    const key = AURA_ALIAS_MAP[input.trim().toLowerCase()];
+    return key ? PLUGIN_AURAS[key] : null;
+  }
+  if (input.kind === "theme" || input.kind === "locale") return null;
+
+  const candidates = [input.moduleId, input.id, input.slug];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const key = AURA_ALIAS_MAP[raw.trim().toLowerCase()];
+    if (key) return PLUGIN_AURAS[key];
+  }
+  return PLUGIN_AURAS.extension;
 }
