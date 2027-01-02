@@ -1050,7 +1050,7 @@ dependencies = [
 name = "fdbase-calendar-sync"
 version = "1.0.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "calcard-next",
  "chrono",
  "chrono-tz",
@@ -1094,7 +1094,7 @@ dependencies = [
 name = "fdbase-comm-sync"
 version = "1.0.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "fdbase-proto",
  "hex",
@@ -1126,7 +1126,7 @@ name = "fdbase-connect-proto"
 version = "1.0.0"
 dependencies = [
  "aes-gcm",
- "base64 0.22.1",
+ "base64 0.23.1",
  "ed25519-dalek",
  "hex",
  "hkdf",
@@ -1145,7 +1145,7 @@ name = "fdbase-core"
 version = "1.0.0"
 dependencies = [
  "argon2",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "curve25519-dalek 4.1.4",
  "ed25519-dalek",
@@ -1173,7 +1173,7 @@ dependencies = [
 name = "fdbase-ext"
 version = "1.0.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "ed25519-dalek",
  "fdbase-ext-schema",
@@ -1351,7 +1351,7 @@ name = "fdbase-platform"
 version = "1.0.0"
 dependencies = [
  "aes-gcm",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "fdbase-platform",
  "fdbase-proto",
@@ -1414,7 +1414,7 @@ name = "fdbase-server"
 version = "1.0.0"
 dependencies = [
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "ed25519-dalek",
  "fdbase-agent-zeroclaw",
@@ -1461,7 +1461,7 @@ version = "1.0.0"
 dependencies = [
  "aes-gcm",
  "argon2",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "ed25519-dalek",
  "fdbase-platform",
