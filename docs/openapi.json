@@ -18996,18 +18996,22 @@
         "type": "object",
         "description": "Request payload for `POST /api/v1/updater/apply`.",
         "required": [
-          "target_version",
-          "artifact_url",
-          "expected_sha256",
-          "signature_b64",
-          "target_binary_path"
+          "target_version"
         ],
         "properties": {
           "artifact_url": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional artifact download URL; auto-resolved from cached release manifest when omitted."
           },
           "expected_sha256": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional expected SHA-256 hex digest; auto-resolved from cached release manifest when omitted."
           },
           "health_timeout_secs": {
             "type": [
@@ -19041,11 +19045,18 @@
             ]
           },
           "signature_b64": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional detached Ed25519 signature (base64); auto-resolved from cached release manifest when omitted."
           },
           "target_binary_path": {
-            "type": "string",
-            "description": "Target executable path to atomically swap (must not contain `..`)."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Target executable path to atomically swap (defaults to current running binary when omitted/blank; must not contain `..`)."
           },
           "target_version": {
             "type": "string"
@@ -32631,14 +32642,33 @@
           "channel": {
             "type": "string"
           },
+          "checked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "RFC3339 timestamp of when this update check completed."
+          },
           "current_version": {
             "type": "string"
+          },
+          "deployment_mode": {
+            "type": "string",
+            "description": "Deployment runtime mode (`\"binary\"` or `\"docker\"`)."
           },
           "latest_version": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Human-readable diagnostic when `status` is `\"unconfigured\"` or `\"check_failed\"`."
           },
           "notes_md": {
             "type": "string"
@@ -32649,6 +32679,17 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "source_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Effective manifest URL checked, or `None` when unconfigured."
+          },
+          "status": {
+            "type": "string",
+            "description": "Honest check outcome: `\"up_to_date\"`, `\"available\"`, `\"unconfigured\"`, or `\"check_failed\"`."
           },
           "update_available": {
             "type": "boolean"

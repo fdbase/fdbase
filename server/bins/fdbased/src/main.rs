@@ -38,6 +38,7 @@ use crate::local_cmd::{LocalArgs, run_local};
 const DEFAULT_MIGRATIONS_DIR: &str = "./migrations";
 const DEFAULT_DB_POOL_MAX_CONNS: u32 = 16;
 const DEFAULT_HEALTH_HOST: &str = "127.0.0.1:8080";
+const DEFAULT_UPDATE_MANIFEST_URL: &str = "https://fdbase.com/releases/manifest.json";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -195,9 +196,7 @@ pub(crate) async fn bootstrap_server_state(
     {
         updater = updater.with_channel(channel);
     }
-    if let Ok(manifest_url) = env::var("FDBASE_UPDATE_MANIFEST_URL")
-        && !manifest_url.trim().is_empty()
-    {
+    if let Some(manifest_url) = resolve_update_manifest_url() {
         updater = updater.with_manifest_url(manifest_url);
     }
     if let Ok(pubkey) = env::var("FDBASE_UPDATE_PUBLIC_KEY")
@@ -592,6 +591,42 @@ where
         .unwrap_or_else(|| PathBuf::from(DEFAULT_MIGRATIONS_DIR))
 }
 
+fn is_truthy_env_flag(raw: &str) -> bool {
+    let normalized = raw.trim().to_ascii_lowercase();
+    !normalized.is_empty() && !matches!(normalized.as_str(), "0" | "false" | "no" | "off")
+}
+
+fn resolve_update_manifest_url() -> Option<String> {
+    resolve_update_manifest_url_from_lookup(|key| env::var(key).ok())
+}
+
+fn resolve_update_manifest_url_from_lookup<F>(lookup: F) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    match lookup("FDBASE_UPDATE_MANIFEST_URL") {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("none")
+                || trimmed.eq_ignore_ascii_case("disabled")
+            {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => {
+            let offline = lookup("FDBASE_OFFLINE").is_some_and(|v| is_truthy_env_flag(&v));
+            if offline {
+                None
+            } else {
+                Some(DEFAULT_UPDATE_MANIFEST_URL.to_string())
+            }
+        }
+    }
+}
+
 struct IgnoreBrokenPipeStderr;
 
 impl std::io::Write for IgnoreBrokenPipeStderr {
@@ -803,6 +838,44 @@ mod tests {
                 (k == "FDBASE_MIGRATIONS_DIR").then(|| "/opt/fdbase/migrations".to_string())
             }),
             PathBuf::from("/opt/fdbase/migrations")
+        );
+    }
+
+    #[test]
+    fn resolve_update_manifest_url_honors_default_offline_and_disable_sentinels() {
+        assert_eq!(
+            resolve_update_manifest_url_from_lookup(|_| None).as_deref(),
+            Some(DEFAULT_UPDATE_MANIFEST_URL)
+        );
+        assert_eq!(
+            resolve_update_manifest_url_from_lookup(|k| {
+                (k == "FDBASE_OFFLINE").then(|| "1".to_string())
+            }),
+            None
+        );
+        assert_eq!(
+            resolve_update_manifest_url_from_lookup(|k| {
+                (k == "FDBASE_OFFLINE").then(|| "false".to_string())
+            })
+            .as_deref(),
+            Some(DEFAULT_UPDATE_MANIFEST_URL)
+        );
+        for disabled in ["", "   ", "none", "NONE", "disabled", "Disabled"] {
+            assert_eq!(
+                resolve_update_manifest_url_from_lookup(|k| {
+                    (k == "FDBASE_UPDATE_MANIFEST_URL").then(|| disabled.to_string())
+                }),
+                None,
+                "expected '{disabled}' to disable manifest URL"
+            );
+        }
+        assert_eq!(
+            resolve_update_manifest_url_from_lookup(|k| {
+                (k == "FDBASE_UPDATE_MANIFEST_URL")
+                    .then(|| "https://custom.example.com/manifest.json".to_string())
+            })
+            .as_deref(),
+            Some("https://custom.example.com/manifest.json")
         );
     }
 

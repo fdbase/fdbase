@@ -7,7 +7,11 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use fdbase_platform::db::DbPool;
 use fdbase_platform::netsec::{build_safe_http_client, validate_outbound_url_with_dns};
-use fdbase_proto::dto::updater::{UpdateCheckResponse, UpdateJobSummary};
+use fdbase_proto::dto::updater::{
+    DEPLOYMENT_MODE_BINARY, DEPLOYMENT_MODE_DOCKER, UPDATE_STATUS_AVAILABLE,
+    UPDATE_STATUS_CHECK_FAILED, UPDATE_STATUS_UNCONFIGURED, UPDATE_STATUS_UP_TO_DATE,
+    UpdateCheckResponse, UpdateJobSummary,
+};
 use fdbase_proto::{AppError, UpdateJobId, UpdateJobStatus, UpdateMode, UserId};
 use sqlx::Row;
 use sqlx::types::Json;
@@ -19,95 +23,12 @@ use crate::manifest::{
     ManifestVerifyPolicy, SemVer, SignedReleaseManifest, is_newer_version,
     verify_and_parse_signed_manifest,
 };
+pub use crate::runtime::{
+    CutOffActivitySnapshot, CutOffBlocker, CutOffDecision, CutOffWaitConfig, MAX_WHATS_NEW_BYTES,
+    validate_whats_new_budget,
+};
+use crate::runtime::{detect_deployment_mode, sanitize_check_error};
 use crate::state_machine::{ApplyUpdateOutcome, UpdateProgressSnapshot, UpdateStateMachine};
-
-/// Cross-client What's New payload budget (300 KiB including inline media assets).
-pub const MAX_WHATS_NEW_BYTES: usize = 300 * 1024;
-
-/// Validates that What's New release notes plus optional media payload stay within the 300 KiB cap.
-pub fn validate_whats_new_budget(notes_md: &str, media_bytes: usize) -> Result<(), AppError> {
-    let total = notes_md.len().saturating_add(media_bytes);
-    if total > MAX_WHATS_NEW_BYTES {
-        return Err(AppError::BadRequest(format!(
-            "what's new payload exceeds 300 KiB budget ({total} > {MAX_WHATS_NEW_BYTES} bytes)"
-        )));
-    }
-    Ok(())
-}
-
-/// Snapshot of active runtime workloads inspected before applying a binary swap / restart.
-///
-/// Turns hosted behind a detached `agent-shim` survive updater restart and therefore do NOT block
-/// cut-off. Active local voice/meeting recordings, unshimmed in-process turns, and running
-/// database migrations are non-interruptible and cause the updater to wait rather than force-kill.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CutOffActivitySnapshot {
-    /// Detached `agent-shim` turns that survive a daemon/desktop restart seamlessly.
-    pub shimmed_turns: usize,
-    /// In-process or unshimmed agent turns that would be aborted by an immediate restart.
-    pub unshimmed_turns: usize,
-    /// Active voice dictation or meeting audio recordings in progress.
-    pub active_recordings: usize,
-    /// Active database schema migrations currently executing.
-    pub active_migrations: usize,
-}
-
-/// Non-interruptible workload preventing an immediate upgrade cut-off.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CutOffBlocker {
-    UnshimmedTurns(usize),
-    ActiveRecordings(usize),
-    ActiveMigrations(usize),
-}
-
-/// Decision returned by [`CutOffActivitySnapshot::evaluate`] and [`UpdaterService::wait_for_cut_off`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CutOffDecision {
-    /// Safe to swap binaries and restart now; any shimmed turns continue uninterrupted.
-    Proceed { surviving_shimmed_turns: usize },
-    /// Non-interruptible work is still running; updater MUST defer rather than force-kill.
-    Wait { blockers: Vec<CutOffBlocker> },
-}
-
-impl CutOffActivitySnapshot {
-    /// Evaluates whether an upgrade cut-off can proceed immediately without killing active work.
-    #[must_use]
-    pub fn evaluate(&self) -> CutOffDecision {
-        let mut blockers = Vec::new();
-        if self.active_recordings > 0 {
-            blockers.push(CutOffBlocker::ActiveRecordings(self.active_recordings));
-        }
-        if self.unshimmed_turns > 0 {
-            blockers.push(CutOffBlocker::UnshimmedTurns(self.unshimmed_turns));
-        }
-        if self.active_migrations > 0 {
-            blockers.push(CutOffBlocker::ActiveMigrations(self.active_migrations));
-        }
-        if blockers.is_empty() {
-            CutOffDecision::Proceed {
-                surviving_shimmed_turns: self.shimmed_turns,
-            }
-        } else {
-            CutOffDecision::Wait { blockers }
-        }
-    }
-}
-
-/// Polling parameters for [`UpdaterService::wait_for_cut_off`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CutOffWaitConfig {
-    pub poll_interval: Duration,
-    pub max_wait: Duration,
-}
-
-impl Default for CutOffWaitConfig {
-    fn default() -> Self {
-        Self {
-            poll_interval: Duration::from_secs(2),
-            max_wait: Duration::from_secs(300),
-        }
-    }
-}
 
 /// Continuous update service coordinating manifest discovery, DB caching, and job tracking.
 #[derive(Debug, Clone)]
@@ -122,6 +43,7 @@ pub struct UpdaterService {
     require_manifest_sig: bool,
     http: reqwest::Client,
     allow_private_manifest_url: bool,
+    deployment_mode: Option<String>,
     state_machine: UpdateStateMachine,
 }
 
@@ -143,6 +65,7 @@ impl UpdaterService {
             require_manifest_sig: false,
             http,
             allow_private_manifest_url: false,
+            deployment_mode: None,
             state_machine,
         })
     }
@@ -210,6 +133,26 @@ impl UpdaterService {
     pub const fn with_allow_private_manifest_url(mut self, allow: bool) -> Self {
         self.allow_private_manifest_url = allow;
         self
+    }
+
+    /// Explicitly overrides detected deployment mode (`"binary"` or `"docker"`).
+    #[must_use]
+    pub fn with_deployment_mode(mut self, mode: impl Into<String>) -> Self {
+        let normalized = mode.into().trim().to_ascii_lowercase();
+        self.deployment_mode = match normalized.as_str() {
+            DEPLOYMENT_MODE_DOCKER | "container" => Some(DEPLOYMENT_MODE_DOCKER.to_string()),
+            DEPLOYMENT_MODE_BINARY | "native" => Some(DEPLOYMENT_MODE_BINARY.to_string()),
+            _ => None,
+        };
+        self
+    }
+
+    /// Returns the effective deployment mode (`"binary"` or `"docker"`).
+    #[must_use]
+    pub fn deployment_mode(&self) -> String {
+        self.deployment_mode
+            .clone()
+            .unwrap_or_else(detect_deployment_mode)
     }
 
     #[must_use]
@@ -373,17 +316,40 @@ impl UpdaterService {
             .map(|pk| KeyRing::from_single_key("default", pk))
     }
 
-    /// Checks for a newer release.
-    ///
-    /// When `manifest_url` is configured, validates it via `fdbase_platform::netsec::validate_outbound_url_with_dns`,
-    /// fetches the remote [`SignedReleaseManifest`] (and verifies `<manifest_url>.sig` pre-parse when
-    /// a `KeyRing` / `public_key_b64` is configured or `require_manifest_sig` is enabled), and caches
-    /// it in `update_releases` if a DB pool is attached. Security rejections (missing required signature,
-    /// invalid signature, revoked key, expiry, or `seq` rollback) fail closed without falling back.
+    /// Checks for a newer release using this service's configured channel and manifest URL.
     pub async fn check_for_updates(&self) -> Result<UpdateCheckResponse, AppError> {
-        if let Some(raw_url) = self.manifest_url.as_deref() {
+        self.check_for_updates_with_overrides(None, None).await
+    }
+
+    /// Checks for a newer release with optional per-call channel and manifest URL overrides
+    /// (precedence: non-empty override -> `UpdaterService` configured value).
+    ///
+    /// Security rejections (`AppError::Forbidden`) and failures when `require_manifest_sig` is
+    /// enabled always fail closed. Otherwise returns honest status semantics (`"available"`,
+    /// `"up_to_date"`, `"unconfigured"`, or `"check_failed"`).
+    pub async fn check_for_updates_with_overrides(
+        &self,
+        channel_override: Option<&str>,
+        manifest_url_override: Option<&str>,
+    ) -> Result<UpdateCheckResponse, AppError> {
+        let checked_at = Some(Utc::now());
+        let deployment_mode = self.deployment_mode();
+        let effective_channel = channel_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(self.channel.as_str());
+        let effective_manifest_url = manifest_url_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(self.manifest_url.as_deref());
+
+        let mut checked_source_url: Option<String> = None;
+        let mut remote_failure_reason: Option<String> = None;
+
+        if let Some(raw_url) = effective_manifest_url {
             let validated =
                 validate_outbound_url_with_dns(raw_url, self.allow_private_manifest_url)?;
+            checked_source_url = Some(validated.to_string());
 
             match self.fetch_remote_manifest(validated.as_str()).await {
                 Ok(manifest) => {
@@ -392,23 +358,41 @@ impl UpdaterService {
                     {
                         warn!(error = %err, version = %manifest.version, "failed to cache release manifest in DB");
                     }
-                    return self.build_check_response(&manifest);
+                    return self.build_check_response(
+                        &manifest,
+                        checked_source_url,
+                        checked_at,
+                        deployment_mode,
+                    );
                 }
-                Err(err @ AppError::Forbidden(_)) => {
-                    return Err(err);
-                }
-                Err(err) if self.require_manifest_sig => {
-                    return Err(err);
-                }
+                Err(err @ AppError::Forbidden(_)) => return Err(err),
+                Err(err) if self.require_manifest_sig => return Err(err),
                 Err(err) => {
                     warn!(url = %validated, error = %err, "remote manifest fetch failed; falling back to local cache");
+                    remote_failure_reason = Some(sanitize_check_error(&err));
                 }
             }
         }
 
-        if let Some(cached) = self.latest_cached_release().await? {
-            return self.build_check_response(&cached);
+        if let Some(cached) = self
+            .latest_cached_release_for_channel(effective_channel)
+            .await?
+        {
+            return self.build_check_response(
+                &cached,
+                checked_source_url,
+                checked_at,
+                deployment_mode,
+            );
         }
+
+        let (status, message) = match remote_failure_reason {
+            Some(reason) => (UPDATE_STATUS_CHECK_FAILED, Some(reason)),
+            None => (
+                UPDATE_STATUS_UNCONFIGURED,
+                Some("No update manifest URL configured".to_string()),
+            ),
+        };
 
         Ok(UpdateCheckResponse {
             current_version: self.current_version.clone(),
@@ -416,7 +400,12 @@ impl UpdaterService {
             update_available: false,
             notes_md: String::new(),
             published_at: None,
-            channel: self.channel.clone(),
+            channel: effective_channel.to_string(),
+            status: status.to_string(),
+            checked_at,
+            source_url: checked_source_url,
+            message,
+            deployment_mode,
         })
     }
 
@@ -517,8 +506,16 @@ impl UpdaterService {
     fn build_check_response(
         &self,
         manifest: &SignedReleaseManifest,
+        source_url: Option<String>,
+        checked_at: Option<DateTime<Utc>>,
+        deployment_mode: String,
     ) -> Result<UpdateCheckResponse, AppError> {
         let update_available = is_newer_version(&self.current_version, &manifest.version)?;
+        let status = if update_available {
+            UPDATE_STATUS_AVAILABLE
+        } else {
+            UPDATE_STATUS_UP_TO_DATE
+        };
         Ok(UpdateCheckResponse {
             current_version: self.current_version.clone(),
             latest_version: Some(manifest.version.clone()),
@@ -526,6 +523,11 @@ impl UpdaterService {
             notes_md: manifest.notes_md.clone(),
             published_at: Some(manifest.published_at),
             channel: manifest.channel.clone(),
+            status: status.to_string(),
+            checked_at,
+            source_url,
+            message: None,
+            deployment_mode,
         })
     }
 
@@ -555,7 +557,10 @@ impl UpdaterService {
         Ok(())
     }
 
-    async fn latest_cached_release(&self) -> Result<Option<SignedReleaseManifest>, AppError> {
+    async fn latest_cached_release_for_channel(
+        &self,
+        channel: &str,
+    ) -> Result<Option<SignedReleaseManifest>, AppError> {
         let Some(db) = self.db.as_ref() else {
             return Ok(None);
         };
@@ -568,7 +573,47 @@ impl UpdaterService {
             LIMIT 1
             "#,
         )
-        .bind(&self.channel)
+        .bind(channel)
+        .fetch_optional(db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed to query cached release: {err}")))?;
+
+        match row {
+            Some(r) => {
+                let manifest: Json<SignedReleaseManifest> =
+                    r.try_get("manifest_json").map_err(|err| {
+                        AppError::Internal(format!(
+                            "invalid manifest_json in update_releases: {err}"
+                        ))
+                    })?;
+                Ok(Some(manifest.0))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Looks up a cached release manifest by version (tolerating an optional leading `v`).
+    pub async fn get_cached_release_by_version(
+        &self,
+        version: &str,
+    ) -> Result<Option<SignedReleaseManifest>, AppError> {
+        let Some(db) = self.db.as_ref() else {
+            return Ok(None);
+        };
+        let trimmed = version.trim();
+        let without_v = trimmed.strip_prefix('v').unwrap_or(trimmed);
+        let with_v = format!("v{without_v}");
+        let row = sqlx::query(
+            r#"
+            SELECT manifest_json
+            FROM update_releases
+            WHERE version = $1 OR version = $2 OR version = $3
+            LIMIT 1
+            "#,
+        )
+        .bind(trimmed)
+        .bind(without_v)
+        .bind(with_v)
         .fetch_optional(db.pool())
         .await
         .map_err(|err| AppError::Internal(format!("failed to query cached release: {err}")))?;
@@ -870,15 +915,81 @@ mod tests {
     #[tokio::test]
     async fn unconfigured_service_returns_no_update_and_empty_lists()
     -> Result<(), Box<dyn std::error::Error>> {
-        let svc = UpdaterService::new("0.1.0")?;
+        let svc = UpdaterService::new("0.1.0")?.with_deployment_mode("binary");
         let check = svc.check_for_updates().await?;
         assert_eq!(check.current_version, "0.1.0");
         assert_eq!(check.latest_version, None);
         assert!(!check.update_available);
         assert_eq!(check.channel, "stable");
+        assert_eq!(check.status, UPDATE_STATUS_UNCONFIGURED);
+        assert!(check.checked_at.is_some());
+        assert_eq!(check.source_url, None);
+        assert_eq!(
+            check.message.as_deref(),
+            Some("No update manifest URL configured")
+        );
+        assert_eq!(check.deployment_mode, DEPLOYMENT_MODE_BINARY);
 
         assert!(svc.list_releases(10).await?.is_empty());
         assert!(svc.list_jobs(10).await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn check_returns_honest_check_failed_up_to_date_and_overrides()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // 1) Unreachable remote manifest (require_manifest_sig == false) -> check_failed (NOT up_to_date).
+        let dead = TcpListener::bind("127.0.0.1:0").await?;
+        let dead_addr = dead.local_addr()?;
+        drop(dead);
+        let dead_url = test_url("http", &dead_addr.to_string(), "/manifest.json");
+
+        let svc = UpdaterService::new("1.0.0")?
+            .with_allow_private_manifest_url(true)
+            .with_deployment_mode("docker");
+        let failed = svc
+            .check_for_updates_with_overrides(Some("beta"), Some(&dead_url))
+            .await?;
+        assert_eq!(failed.status, UPDATE_STATUS_CHECK_FAILED);
+        assert!(!failed.update_available);
+        assert_eq!(failed.latest_version, None);
+        assert_eq!(failed.channel, "beta");
+        assert_eq!(failed.source_url.as_deref(), Some(dead_url.as_str()));
+        assert!(failed.checked_at.is_some());
+        assert!(
+            failed
+                .message
+                .as_deref()
+                .is_some_and(|m| !m.is_empty() && m.contains("manifest HTTP request failed"))
+        );
+        assert_eq!(failed.deployment_mode, DEPLOYMENT_MODE_DOCKER);
+
+        // 2) Verified remote manifest with current >= latest -> up_to_date.
+        let same_manifest = SignedReleaseManifest {
+            version: "1.0.0".to_string(),
+            channel: "beta".to_string(),
+            min_compatible_version: "1.0.0".to_string(),
+            published_at: Utc::now(),
+            seq: 1,
+            expires_at: None,
+            key_id: None,
+            notes_md: "Current release".to_string(),
+            artifacts: vec![],
+        };
+        let raw = serde_json::to_vec(&same_manifest)?;
+        let (ok_url, handle) = spawn_manifest_server(raw, None, 1).await?;
+
+        let up_to_date = svc
+            .check_for_updates_with_overrides(Some("beta"), Some(&ok_url))
+            .await?;
+        assert_eq!(up_to_date.status, UPDATE_STATUS_UP_TO_DATE);
+        assert!(!up_to_date.update_available);
+        assert_eq!(up_to_date.latest_version.as_deref(), Some("1.0.0"));
+        assert_eq!(up_to_date.source_url.as_deref(), Some(ok_url.as_str()));
+        assert_eq!(up_to_date.message, None);
+        assert!(up_to_date.checked_at.is_some());
+        let _ = handle.await;
+
         Ok(())
     }
 
@@ -923,7 +1034,10 @@ mod tests {
             .with_require_manifest_sig(true);
         let check = svc.check_for_updates().await?;
         assert!(check.update_available);
+        assert_eq!(check.status, UPDATE_STATUS_AVAILABLE);
         assert_eq!(check.latest_version.as_deref(), Some("0.3.0-rc.2"));
+        assert_eq!(check.source_url.as_deref(), Some(url.as_str()));
+        assert!(check.checked_at.is_some());
         let _ = handle.await;
 
         // 2) Missing .sig fails closed when require_manifest_sig == true.

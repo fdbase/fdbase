@@ -18,6 +18,18 @@ pub const DEFAULT_SITE_NAME: &str = "FDBase";
 pub const DEFAULT_THEME: &str = "system";
 pub const DEFAULT_UPDATE_CHANNEL: &str = "stable";
 
+/// Validates and normalizes an update channel name (`"stable"` or `"beta"`).
+pub fn normalize_update_channel(raw: &str) -> Result<String, AppError> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    if matches!(normalized.as_str(), "stable" | "beta") {
+        Ok(normalized)
+    } else {
+        Err(AppError::BadRequest(format!(
+            "invalid update_channel '{normalized}' (expected stable or beta)"
+        )))
+    }
+}
+
 /// Validates and normalizes role-based model routing assignments.
 pub fn sanitize_model_roles(roles: ModelRoleAssignments) -> Result<ModelRoleAssignments, AppError> {
     Ok(ModelRoleAssignments {
@@ -205,13 +217,7 @@ impl SettingsService {
         }
 
         if let Some(channel) = req.update_channel {
-            let normalized = channel.trim().to_ascii_lowercase();
-            if !matches!(normalized.as_str(), "stable" | "beta" | "canary") {
-                return Err(AppError::BadRequest(format!(
-                    "invalid update_channel '{normalized}' (expected stable, beta, or canary)"
-                )));
-            }
-            current.update_channel = normalized;
+            current.update_channel = normalize_update_channel(&channel)?;
         }
 
         if let Some(manifest_url) = req.update_manifest_url {
@@ -450,5 +456,23 @@ mod tests {
             sanitize_model_roles(bad),
             Err(AppError::BadRequest(_))
         ));
+    }
+
+    #[test]
+    fn normalize_update_channel_accepts_stable_and_beta_and_rejects_legacy_values()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(normalize_update_channel("stable")?, "stable");
+        assert_eq!(normalize_update_channel("  BETA ")?, "beta");
+
+        for invalid in ["", "   ", "canary", "nightly", "lts"] {
+            assert!(
+                matches!(
+                    normalize_update_channel(invalid),
+                    Err(AppError::BadRequest(_))
+                ),
+                "expected '{invalid}' to be rejected"
+            );
+        }
+        Ok(())
     }
 }

@@ -1,21 +1,18 @@
 //! Continuous updater inspection, verification, progress, and safe apply routes.
-//!
-//! Pending Wave 2 route mounts (do not modify `lib.rs` / `openapi.rs` in Wave 1):
-//! - `POST /api/v1/updater/verify-manifest` -> `routes::updater::verify_manifest`
-//! - `GET  /api/v1/updater/progress`        -> `routes::updater::get_update_progress`
-//! - `POST /api/v1/updater/apply`           -> `routes::updater::apply_update`
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Query, State};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use fdbase_proto::dto::updater::{UpdateCheckResponse, UpdateJobSummary};
+use fdbase_proto::dto::updater::{DEPLOYMENT_MODE_DOCKER, UpdateCheckResponse, UpdateJobSummary};
 use fdbase_proto::{AppError, ErrorBody, Principal, Role, UpdateJobStatus, UpdateMode};
 use fdbase_updater::{
-    ApplyUpdateOutcome, SignedReleaseManifest, UpdatePhase, UpdateProgressSnapshot, UpdateStatus,
+    ApplyUpdateOutcome, ReleaseArtifact, SignedReleaseManifest, UpdatePhase,
+    UpdateProgressSnapshot, UpdateStatus, current_host_platform,
+    resolve_artifact_url_against_manifest,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -71,13 +68,20 @@ pub struct VerifyManifestResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ApplyUpdateRequest {
     pub target_version: String,
-    pub artifact_url: String,
-    pub expected_sha256: String,
-    pub signature_b64: String,
+    /// Optional artifact download URL; auto-resolved from cached release manifest when omitted.
+    #[serde(default)]
+    pub artifact_url: Option<String>,
+    /// Optional expected SHA-256 hex digest; auto-resolved from cached release manifest when omitted.
+    #[serde(default)]
+    pub expected_sha256: Option<String>,
+    /// Optional detached Ed25519 signature (base64); auto-resolved from cached release manifest when omitted.
+    #[serde(default)]
+    pub signature_b64: Option<String>,
     #[serde(default)]
     pub public_key_override: Option<String>,
-    /// Target executable path to atomically swap (must not contain `..`).
-    pub target_binary_path: String,
+    /// Target executable path to atomically swap (defaults to current running binary when omitted/blank; must not contain `..`).
+    #[serde(default)]
+    pub target_binary_path: Option<String>,
     /// Optional `/healthz` URL probed after swap; probe failure triggers automatic rollback.
     #[serde(default)]
     pub healthz_url: Option<String>,
@@ -92,6 +96,76 @@ pub struct ApplyUpdateRequest {
 pub struct ApplyUpdateResponse {
     pub outcome: ApplyUpdateOutcome,
     pub job: Option<UpdateJobSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedApplyArtifact {
+    artifact_url: String,
+    expected_sha256: String,
+    signature_b64: String,
+}
+
+fn non_empty_trimmed(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn validate_apply_deployment_mode(
+    deployment_mode: &str,
+    mode: Option<UpdateMode>,
+) -> Result<(), AppError> {
+    if deployment_mode == DEPLOYMENT_MODE_DOCKER && mode != Some(UpdateMode::Binary) {
+        return Err(AppError::BadRequest(
+            "In-place binary updates are disabled in Docker deployments; update via container image instead: docker compose pull && docker compose up -d".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_apply_artifact_fields(
+    target_version: &str,
+    req: &ApplyUpdateRequest,
+    cached_artifact: Option<&ReleaseArtifact>,
+    manifest_base_url: Option<&str>,
+) -> Result<ResolvedApplyArtifact, AppError> {
+    let (host_os, host_arch) = current_host_platform();
+    let artifact_url_raw = non_empty_trimmed(req.artifact_url.as_deref())
+        .or_else(|| cached_artifact.map(|a| a.url.trim()).filter(|s| !s.is_empty()))
+        .ok_or_else(|| {
+            AppError::BadRequest(format!(
+                "artifact_url is required (no cached release artifact found for version '{target_version}' on {host_os}/{host_arch})"
+            ))
+        })?;
+    let expected_sha256 = non_empty_trimmed(req.expected_sha256.as_deref())
+        .or_else(|| {
+            cached_artifact
+                .map(|a| a.sha256.trim())
+                .filter(|s| !s.is_empty())
+        })
+        .ok_or_else(|| {
+            AppError::BadRequest(format!(
+                "expected_sha256 is required (no cached release artifact found for version '{target_version}' on {host_os}/{host_arch})"
+            ))
+        })?
+        .to_string();
+    let signature_b64 = non_empty_trimmed(req.signature_b64.as_deref())
+        .or_else(|| {
+            cached_artifact
+                .map(|a| a.signature_b64.trim())
+                .filter(|s| !s.is_empty())
+        })
+        .ok_or_else(|| {
+            AppError::BadRequest(format!(
+                "signature_b64 is required (no cached release artifact found for version '{target_version}' on {host_os}/{host_arch})"
+            ))
+        })?
+        .to_string();
+    let artifact_url = resolve_artifact_url_against_manifest(artifact_url_raw, manifest_base_url);
+
+    Ok(ResolvedApplyArtifact {
+        artifact_url,
+        expected_sha256,
+        signature_b64,
+    })
 }
 
 /// Checks for newer signed releases against the configured manifest URL or local DB cache.
@@ -112,14 +186,55 @@ pub async fn check_updates(
 ) -> ApiResult<Json<UpdateCheckResponse>> {
     require_org_admin(&principal)?;
     let services = state.require_services()?;
+
+    let (channel_override, manifest_url_override) = match services
+        .core
+        .settings
+        .get_settings(principal.org_id)
+        .await
+    {
+        Ok(settings) => (
+            Some(settings.update_channel).filter(|s| !s.trim().is_empty()),
+            settings
+                .update_manifest_url
+                .filter(|s| !s.trim().is_empty()),
+        ),
+        Err(err) => {
+            tracing::warn!(
+                error = format!("{err:#}"),
+                org_id = %principal.org_id,
+                "failed reading system settings for updater check; falling back to service defaults"
+            );
+            (None, None)
+        }
+    };
+
     services.updater.state_machine().begin_check().await;
-    let resp = services.updater.check_for_updates().await?;
-    services
+    match services
         .updater
-        .state_machine()
-        .mark_idle_after_check(resp.latest_version.clone())
-        .await;
-    Ok(Json(resp))
+        .check_for_updates_with_overrides(
+            channel_override.as_deref(),
+            manifest_url_override.as_deref(),
+        )
+        .await
+    {
+        Ok(resp) => {
+            services
+                .updater
+                .state_machine()
+                .mark_idle_after_check(resp.latest_version.clone())
+                .await;
+            Ok(Json(resp))
+        }
+        Err(err) => {
+            services
+                .updater
+                .state_machine()
+                .mark_idle_after_check(None)
+                .await;
+            Err(err.into())
+        }
+    }
 }
 
 /// Verifies a raw release manifest and its detached Ed25519 signature before parsing, enforcing
@@ -203,8 +318,57 @@ pub async fn apply_update(
     Json(req): Json<ApplyUpdateRequest>,
 ) -> ApiResult<Json<ApplyUpdateResponse>> {
     require_org_admin(&principal)?;
-    let target_path = validate_binary_path(&req.target_binary_path)?;
     let services = state.require_services()?;
+
+    let target_version = req.target_version.trim().to_string();
+    if target_version.is_empty() {
+        return Err(AppError::BadRequest("target_version must not be empty".into()).into());
+    }
+
+    let deployment_mode = services.updater.deployment_mode();
+    validate_apply_deployment_mode(&deployment_mode, req.mode)?;
+
+    let target_path = resolve_target_binary_path(req.target_binary_path.as_deref())?;
+
+    let needs_cached_lookup = non_empty_trimmed(req.artifact_url.as_deref()).is_none()
+        || non_empty_trimmed(req.expected_sha256.as_deref()).is_none()
+        || non_empty_trimmed(req.signature_b64.as_deref()).is_none();
+
+    let (cached_release, manifest_base_url) = if needs_cached_lookup {
+        let cached = services
+            .updater
+            .get_cached_release_by_version(&target_version)
+            .await?;
+        let db_manifest_url = match services.core.settings.get_settings(principal.org_id).await {
+            Ok(settings) => settings
+                .update_manifest_url
+                .filter(|s| !s.trim().is_empty()),
+            Err(err) => {
+                tracing::warn!(
+                    error = format!("{err:#}"),
+                    org_id = %principal.org_id,
+                    "failed reading system settings while resolving artifact base URL"
+                );
+                None
+            }
+        };
+        let effective_base =
+            db_manifest_url.or_else(|| services.updater.manifest_url().map(str::to_string));
+        (cached, effective_base)
+    } else {
+        (None, None)
+    };
+
+    let cached_artifact = cached_release
+        .as_ref()
+        .and_then(SignedReleaseManifest::find_artifact_for_current_host);
+    let resolved = resolve_apply_artifact_fields(
+        &target_version,
+        &req,
+        cached_artifact,
+        manifest_base_url.as_deref(),
+    )?;
+
     let mode = req.mode.unwrap_or(UpdateMode::Binary);
     let timeout = Duration::from_secs(
         req.health_timeout_secs
@@ -216,7 +380,7 @@ pub async fn apply_update(
         .updater
         .record_update_job(
             services.updater.current_version(),
-            &req.target_version,
+            &target_version,
             mode,
             UpdateJobStatus::Applying,
             None,
@@ -228,10 +392,10 @@ pub async fn apply_update(
     let apply_res = services
         .updater
         .download_and_apply_with_rollback(
-            &req.target_version,
-            &req.artifact_url,
-            &req.expected_sha256,
-            &req.signature_b64,
+            &target_version,
+            &resolved.artifact_url,
+            &resolved.expected_sha256,
+            &resolved.signature_b64,
             req.public_key_override.as_deref(),
             &target_path,
             req.healthz_url.as_deref(),
@@ -265,24 +429,42 @@ pub async fn apply_update(
         Err(err) => {
             if let Some(ref job) = started_job {
                 let err_text = err.to_string();
-                let _ = services
+                if let Err(job_err) = services
                     .updater
                     .finish_update_job(job.id, UpdateJobStatus::Failed, None, Some(&err_text))
-                    .await;
+                    .await
+                {
+                    tracing::warn!(
+                        error = format!("{job_err:#}"),
+                        job_id = %job.id,
+                        "failed marking update job as failed"
+                    );
+                }
             }
             Err(err.into())
         }
     }
 }
 
-fn validate_binary_path(raw: &str) -> Result<PathBuf, AppError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+fn resolve_target_binary_path(raw: Option<&str>) -> Result<PathBuf, AppError> {
+    let path = match non_empty_trimmed(raw) {
+        Some(explicit) => PathBuf::from(explicit),
+        None => std::env::current_exe().map_err(|err| {
+            AppError::Internal(format!(
+                "failed to resolve current executable path for update target: {err}"
+            ))
+        })?,
+    };
+    validate_binary_path(&path)?;
+    Ok(path)
+}
+
+fn validate_binary_path(path: &Path) -> Result<(), AppError> {
+    if path.as_os_str().is_empty() {
         return Err(AppError::BadRequest(
             "target_binary_path must not be empty".into(),
         ));
     }
-    let path = PathBuf::from(trimmed);
     if path
         .components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
@@ -291,7 +473,7 @@ fn validate_binary_path(raw: &str) -> Result<PathBuf, AppError> {
             "target_binary_path must not contain parent traversal ('..')".into(),
         ));
     }
-    Ok(path)
+    Ok(())
 }
 
 /// Lists cached signed release manifests.
@@ -346,18 +528,106 @@ pub async fn list_jobs(
 
 #[cfg(test)]
 mod tests {
+    use fdbase_proto::dto::updater::DEPLOYMENT_MODE_BINARY;
+
     use super::*;
 
     #[test]
-    fn binary_path_validation_blocks_empty_and_traversal() {
+    fn binary_path_resolution_defaults_to_current_exe_and_blocks_traversal()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let current = std::env::current_exe()?;
+        assert_eq!(resolve_target_binary_path(None)?, current);
+        assert_eq!(resolve_target_binary_path(Some("   "))?, current);
+
         assert!(matches!(
-            validate_binary_path(""),
+            resolve_target_binary_path(Some("/opt/fdbase/../bin/fdbased")),
             Err(AppError::BadRequest(_))
         ));
+        assert_eq!(
+            resolve_target_binary_path(Some("/opt/fdbase/bin/fdbased"))?,
+            PathBuf::from("/opt/fdbase/bin/fdbased")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn docker_deployment_guard_guides_container_upgrade_unless_explicit_binary_mode() {
+        let err_default = validate_apply_deployment_mode(DEPLOYMENT_MODE_DOCKER, None);
         assert!(matches!(
-            validate_binary_path("/opt/fdbase/../bin/fdbased"),
+            err_default,
+            Err(AppError::BadRequest(ref msg)) if msg.contains("docker compose pull && docker compose up -d")
+        ));
+
+        let err_docker_mode =
+            validate_apply_deployment_mode(DEPLOYMENT_MODE_DOCKER, Some(UpdateMode::Docker));
+        assert!(matches!(err_docker_mode, Err(AppError::BadRequest(_))));
+
+        assert!(
+            validate_apply_deployment_mode(DEPLOYMENT_MODE_DOCKER, Some(UpdateMode::Binary))
+                .is_ok()
+        );
+        assert!(validate_apply_deployment_mode(DEPLOYMENT_MODE_BINARY, None).is_ok());
+    }
+
+    #[test]
+    fn apply_request_supports_minimal_payload_and_cached_artifact_fallback()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let minimal: ApplyUpdateRequest =
+            serde_json::from_value(serde_json::json!({ "target_version": "1.1.0" }))?;
+        assert_eq!(minimal.target_version, "1.1.0");
+        assert!(minimal.artifact_url.is_none());
+        assert!(minimal.expected_sha256.is_none());
+        assert!(minimal.signature_b64.is_none());
+        assert!(minimal.target_binary_path.is_none());
+
+        let (os, arch) = current_host_platform();
+        let cached = ReleaseArtifact {
+            os: os.to_string(),
+            arch: arch.to_string(),
+            url: "/releases/v1.1.0/fdbase.tar.gz".to_string(),
+            sha256: "a".repeat(64),
+            signature_b64: "c2ln".to_string(),
+            size_bytes: 42,
+        };
+        let resolved = resolve_apply_artifact_fields(
+            "1.1.0",
+            &minimal,
+            Some(&cached),
+            Some("https://fdbase.com/releases/manifest.json"),
+        )?;
+        assert_eq!(
+            resolved.artifact_url,
+            "https://fdbase.com/releases/v1.1.0/fdbase.tar.gz"
+        );
+        assert_eq!(resolved.expected_sha256, "a".repeat(64));
+        assert_eq!(resolved.signature_b64, "c2ln");
+
+        // Missing cached artifact fails cleanly with BadRequest.
+        assert!(matches!(
+            resolve_apply_artifact_fields("1.1.0", &minimal, None, None),
             Err(AppError::BadRequest(_))
         ));
-        assert!(validate_binary_path("/opt/fdbase/bin/fdbased").is_ok());
+
+        // Explicit fields override cached metadata.
+        let explicit = ApplyUpdateRequest {
+            target_version: "1.1.0".to_string(),
+            artifact_url: Some("https://mirror.example.com/fdbased".to_string()),
+            expected_sha256: Some("b".repeat(64)),
+            signature_b64: Some("ZXhwbGljaXQ=".to_string()),
+            public_key_override: None,
+            target_binary_path: Some("/opt/fdbase/bin/fdbased".to_string()),
+            healthz_url: None,
+            health_timeout_secs: None,
+            mode: Some(UpdateMode::Binary),
+        };
+        let resolved_explicit =
+            resolve_apply_artifact_fields("1.1.0", &explicit, Some(&cached), None)?;
+        assert_eq!(
+            resolved_explicit.artifact_url,
+            "https://mirror.example.com/fdbased"
+        );
+        assert_eq!(resolved_explicit.expected_sha256, "b".repeat(64));
+        assert_eq!(resolved_explicit.signature_b64, "ZXhwbGljaXQ=");
+        Ok(())
     }
 }

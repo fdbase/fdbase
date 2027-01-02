@@ -270,6 +270,22 @@ pub fn verify_and_parse_signed_manifest(
     Ok(manifest)
 }
 
+/// Returns the canonical `(os, arch)` names used in FDBase release manifests for the current host
+/// (e.g., `("darwin", "arm64")`, `("linux", "amd64")`).
+#[must_use]
+pub fn current_host_platform() -> (&'static str, &'static str) {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        other => other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    (os, arch)
+}
+
 impl SignedReleaseManifest {
     /// Finds the artifact matching the requested `(os, arch)` pair (case-insensitive).
     #[must_use]
@@ -277,6 +293,15 @@ impl SignedReleaseManifest {
         self.artifacts.iter().find(|artifact| {
             artifact.os.eq_ignore_ascii_case(os) && artifact.arch.eq_ignore_ascii_case(arch)
         })
+    }
+
+    /// Finds the artifact matching the current host platform (`darwin`/`linux` + `arm64`/`amd64`,
+    /// also checking Rust's native `std::env::consts::{OS, ARCH}` as a fallback).
+    #[must_use]
+    pub fn find_artifact_for_current_host(&self) -> Option<&ReleaseArtifact> {
+        let (os, arch) = current_host_platform();
+        self.find_artifact(os, arch)
+            .or_else(|| self.find_artifact(std::env::consts::OS, std::env::consts::ARCH))
     }
 
     /// Evaluates whether a running instance at `current_version` can upgrade to this manifest.

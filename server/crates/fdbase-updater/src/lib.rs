@@ -12,6 +12,7 @@ pub mod atomic;
 pub mod backup;
 pub mod crypto;
 pub mod manifest;
+pub mod runtime;
 pub mod service;
 pub mod state_machine;
 
@@ -40,7 +41,10 @@ pub use crypto::{
 };
 pub use manifest::{
     ManifestVerifyPolicy, PreReleaseId, ReleaseArtifact, SemVer, SignedReleaseManifest,
-    UpdateStatus, is_newer_version, verify_and_parse_signed_manifest,
+    UpdateStatus, current_host_platform, is_newer_version, verify_and_parse_signed_manifest,
+};
+pub use runtime::{
+    detect_deployment_mode, detect_deployment_mode_with, resolve_artifact_url_against_manifest,
 };
 pub use service::UpdaterService;
 pub use state_machine::{
