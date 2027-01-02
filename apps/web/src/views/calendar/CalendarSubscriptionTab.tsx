@@ -4,6 +4,7 @@ import type { CreateIcsSubscriptionRequest } from '../../api/calendar';
 import type { CalendarId, CalendarSummary, SpaceId } from '../../api/types';
 import { isImeComposingKeyEvent } from '../../lib/ime';
 import { ActionTooltip } from '../../primitives';
+import { CalendarCaldavSection } from './CalendarCaldavSection';
 import { CalendarSwatchPicker } from './CalendarManageRow';
 import { HOLIDAY_SUBSCRIPTION_PRESETS, type HolidaySubscriptionPreset } from './calendarLunar';
 import { resolveCalendarColorVar } from './calendarHelpers';
@@ -23,12 +24,13 @@ export interface CalendarSubscriptionTabProps {
   onCreateSubscription: (req: CreateIcsSubscriptionRequest) => Promise<void>;
   onTriggerSync: (id: CalendarId) => Promise<void>;
   onDeleteCalendar: (id: CalendarId) => Promise<void>;
+  onRefresh?: () => Promise<void> | void;
 }
 
 const isValidUrl = (raw: string) => /^(?:https?|webcal):\/\//i.test(raw.trim());
 
 export function CalendarSubscriptionTab({
-  spaceId, calendars, busy, syncingCalendarIds, onCreateSubscription, onTriggerSync, onDeleteCalendar,
+  spaceId, calendars, busy, syncingCalendarIds, onCreateSubscription, onTriggerSync, onDeleteCalendar, onRefresh,
 }: CalendarSubscriptionTabProps) {
   const [url, setUrl] = useState('');
   const [name, setName] = useState('');
@@ -97,11 +99,13 @@ export function CalendarSubscriptionTab({
                 </div>
               </div>
               <div className="cal-manage-item-actions">
-                <ActionTooltip label="立即同步">
-                  <button type="button" className="cal-icon-btn" disabled={busy || Boolean(syncingCalendarIds?.has(cal.id))} aria-label={`同步 ${cal.name}`} onClick={() => void onTriggerSync(cal.id)}>
-                    <RefreshCw size={13} strokeWidth={1.75} />
-                  </button>
-                </ActionTooltip>
+                {cal.source_kind !== 'eventkit_local' ? (
+                  <ActionTooltip label="立即同步">
+                    <button type="button" className="cal-icon-btn" disabled={busy || Boolean(syncingCalendarIds?.has(cal.id))} aria-label={`同步 ${cal.name}`} onClick={() => void onTriggerSync(cal.id)}>
+                      <RefreshCw size={13} strokeWidth={1.75} />
+                    </button>
+                  </ActionTooltip>
+                ) : null}
                 <ActionTooltip label="删除订阅">
                   <button type="button" className="cal-icon-btn" disabled={busy} aria-label={`删除订阅 ${cal.name}`} onClick={() => void onDeleteCalendar(cal.id)}>
                     <Trash2 size={14} strokeWidth={1.75} />
@@ -161,6 +165,8 @@ export function CalendarSubscriptionTab({
           <span>添加订阅</span>
         </button>
       </div>
+
+      <CalendarCaldavSection spaceId={spaceId} busy={busy} onConnected={onRefresh} />
     </div>
   );
 }

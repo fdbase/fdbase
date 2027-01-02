@@ -1272,6 +1272,61 @@
   font-weight: var(--font-weight-regular);
 }
 
+.cal-caldav-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.cal-caldav-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-8);
+}
+
+.cal-caldav-discovered {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+}
+
+.cal-caldav-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-s);
+  background-color: var(--group);
+  text-align: left;
+  transition: background-color var(--hover);
+}
+
+.cal-caldav-option:hover {
+  background-color: var(--field);
+}
+
+.cal-caldav-option.is-selected {
+  background-color: var(--field-strong);
+}
+
+.cal-caldav-check {
+  width: 16px;
+  height: 16px;
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  color: var(--on-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.cal-caldav-check.is-checked {
+  background-color: var(--accent-fill);
+}
+
 .cal-manage-item-actions {
   display: flex;
   align-items: center;

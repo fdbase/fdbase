@@ -6,6 +6,8 @@ import { Button } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
 import type { CalendarSummary, CreateIcsSubscriptionRequest } from "../../lib/types";
 import { G2, MOTION, ToneBadge, ToneButton, ToneIcon, ToneInput } from "../../ui";
+import { CalendarCaldavSection } from "./CalendarCaldavSection";
+import { CalendarEventkitSection } from "./CalendarEventkitSection";
 import { HOLIDAY_SUBSCRIPTION_PRESETS, type HolidaySubscriptionPreset } from "./calendarLunar";
 import { CALENDAR_COLOR_OPTIONS, resolveCalendarDotClass } from "./calendarModel";
 
@@ -105,9 +107,11 @@ export function CalendarSubscriptionTab(props: CalendarSubscriptionTabProps): JS
                     </View>
                   </View>
                   <View class="flex-row items-center gap-1 shrink-0">
-                    <ToneButton testID={`cal-sub-sync-${cal().id}`} variant="ghost" size="icon" disabled={busy() || isSyncing()} accessibilityLabel={t("calendar.sync.retry")} onPress={() => void props.onTriggerSync(cal().id)}>
-                      <ToneIcon name="refresh-cw" size={13} class="tint-ink-secondary" />
-                    </ToneButton>
+                    <If when={cal().source_kind !== "eventkit_local"}>
+                      <ToneButton testID={`cal-sub-sync-${cal().id}`} variant="ghost" size="icon" disabled={busy() || isSyncing()} accessibilityLabel={t("calendar.sync.retry")} onPress={() => void props.onTriggerSync(cal().id)}>
+                        <ToneIcon name="refresh-cw" size={13} class="tint-ink-secondary" />
+                      </ToneButton>
+                    </If>
                     <ToneButton testID={`cal-sub-delete-${cal().id}`} variant="ghost" size="icon" disabled={busy()} accessibilityLabel={t("common.delete")} onPress={() => void handleDelete(cal().id)}>
                       <ToneIcon name="trash-2" size={13} class="tint-destructive" />
                     </ToneButton>
@@ -178,6 +182,10 @@ export function CalendarSubscriptionTab(props: CalendarSubscriptionTabProps): JS
           <ToneButton testID="cal-sub-add-btn" variant="primary" size="sm" busy={busy()} disabled={!subName().trim() || !subUrl().trim()} label={t("calendar.sub.addCta")} onPress={() => void createCustom()} />
         </View>
       </View>
+
+      <CalendarCaldavSection spaceId={props.spaceId} />
+
+      <CalendarEventkitSection spaceId={props.spaceId} />
     </Scroll>
   );
 }

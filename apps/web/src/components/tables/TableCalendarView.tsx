@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
-import { Calendar as CalendarIcon, ChevronLeft, ChevronRight } from 'lucide-react';
-import type { TableFieldView, TableRecordView } from '../../api/types';
+import { Calendar as CalendarIcon, CalendarPlus, ChevronLeft, ChevronRight } from 'lucide-react';
+import { projectTableToCalendar } from '../../api/calendar';
+import { humanizeApiError } from '../../api/client';
+import type { TableFieldView, TableRecordView, TableSummary } from '../../api/types';
 import {
   buildCalendarMonthGrid,
   formatCellDisplay,
@@ -9,12 +11,15 @@ import {
 import { Select } from '../../primitives';
 
 export interface TableCalendarViewProps {
+  table?: TableSummary;
   fields: TableFieldView[];
   records: TableRecordView[];
   memberNameMap: ReadonlyMap<string, string>;
   dateField: string;
   onChangeDateField: (fieldKey: string) => void;
   onOpenRecord: (record: TableRecordView) => void;
+  onNotify?: (msg: string) => void;
+  onError?: (msg: string) => void;
 }
 
 const WEEKDAY_LABELS = ['一', '二', '三', '四', '五', '六', '日'];
@@ -37,17 +42,22 @@ function getRecordTitle(
 }
 
 export function TableCalendarView({
+  table,
   fields,
   records,
   memberNameMap,
   dateField,
   onChangeDateField,
   onOpenRecord,
+  onNotify,
+  onError,
 }: TableCalendarViewProps) {
   const [monthCursor, setMonthCursor] = useState<{ year: number; month: number }>(() => {
     const now = new Date();
     return { year: now.getFullYear(), month: now.getMonth() };
   });
+  const [projecting, setProjecting] = useState(false);
+  const [projectNotice, setProjectNotice] = useState<string | null>(null);
 
   const dateFields = useMemo(
     () =>
@@ -89,6 +99,38 @@ export function TableCalendarView({
   const goToday = () => {
     const now = new Date();
     setMonthCursor({ year: now.getFullYear(), month: now.getMonth() });
+  };
+
+  const activeDateField = calendarGrid.dateField;
+
+  const handleProjectToCalendar = async () => {
+    if (!table || !activeDateField) {
+      const msg = '请先选择有效的日期列后再投影到日历';
+      setProjectNotice(msg);
+      onError?.(msg);
+      return;
+    }
+    const titleField =
+      fields.find((f) => resolveStrongFieldType(f) === 'text') ?? fields[0];
+    setProjecting(true);
+    setProjectNotice(null);
+    try {
+      const res = await projectTableToCalendar(table.id, {
+        space_id: table.space_id,
+        date_field_key: activeDateField.key,
+        title_field_key: titleField?.key,
+        enabled: true,
+      });
+      const msg = `已投影 ${res.projected_count} 条记录到全局日历`;
+      setProjectNotice(msg);
+      onNotify?.(msg);
+    } catch (err) {
+      const msg = humanizeApiError(err);
+      setProjectNotice(msg);
+      onError?.(msg);
+    } finally {
+      setProjecting(false);
+    }
   };
 
   return (
@@ -134,6 +176,24 @@ export function TableCalendarView({
               ...dateFields.map((f) => ({ value: f.key, label: f.name })),
             ]}
           />
+          {table ? (
+            <button
+              type="button"
+              className="tables-btn-secondary"
+              data-testid="tables-calendar-project-btn"
+              disabled={projecting || !activeDateField}
+              title={activeDateField ? '将此多维表的日期记录只读投影到全局日历' : '缺少日期列，无法投影'}
+              onClick={() => void handleProjectToCalendar()}
+            >
+              <CalendarPlus size={13} strokeWidth={1.75} />
+              <span>{projecting ? '投影中…' : '投影到日历'}</span>
+            </button>
+          ) : null}
+          {!onNotify && projectNotice ? (
+            <span className="tmv-subbar-hint" role="status">
+              {projectNotice}
+            </span>
+          ) : null}
         </div>
       </div>
 

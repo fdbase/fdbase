@@ -76,6 +76,65 @@ export interface TriggerCalendarSyncResponse {
   run_after: string;
 }
 
+export interface CalDavDiscoverRequest {
+  space_id: string;
+  server_url: string;
+  username: string;
+  password: string;
+  timezone?: string;
+}
+
+export interface CalDavDiscoveredCalendar {
+  calendar_url: string;
+  name: string;
+  description: string;
+  color?: string | null;
+  timezone: string;
+  read_only: boolean;
+}
+
+export interface CalDavDiscoverResponse {
+  server_url: string;
+  calendars: CalDavDiscoveredCalendar[];
+}
+
+export interface CalDavConnectRequest {
+  space_id: string;
+  calendar_url: string;
+  username: string;
+  password: string;
+  name: string;
+  description?: string | null;
+  color?: string | null;
+  timezone?: string | null;
+  sync_interval_secs?: number | null;
+  allow_write?: boolean;
+}
+
+export interface StartCalendarEventMeetingRequest {
+  space_id?: string;
+}
+
+export interface StartCalendarEventMeetingResponse {
+  meeting_id: string;
+  meeting_uri: string;
+  event: CalendarEventSummary;
+}
+
+export interface ProjectTableToCalendarRequest {
+  space_id: string;
+  date_field_key: string;
+  title_field_key?: string;
+  color?: string;
+  enabled?: boolean;
+}
+
+export interface ProjectTableToCalendarResponse {
+  calendar: CalendarSummary;
+  projected_count: number;
+  removed_count: number;
+}
+
 export interface CalendarEventSummary {
   id: string;
   calendar_id: string;

@@ -23,6 +23,35 @@ import type {
 
 export type { CreateIcsSubscriptionRequest, TriggerCalendarSyncResponse };
 
+export interface CalDavDiscoverRequest {
+  space_id: SpaceId; server_url: string; username: string; password: string; timezone?: string;
+}
+export interface CalDavDiscoveredCalendar {
+  calendar_url: string; name: string; description: string; color?: string | null; timezone: string; read_only: boolean;
+}
+export interface CalDavDiscoverResponse { server_url: string; calendars: CalDavDiscoveredCalendar[]; }
+export interface CalDavConnectRequest {
+  space_id: SpaceId; calendar_url: string; username: string; password: string; name: string;
+  description?: string | null; color?: string | null; timezone?: string | null;
+  sync_interval_secs?: number | null; allow_write?: boolean;
+}
+export interface StartCalendarEventMeetingRequest { space_id?: SpaceId; }
+export interface StartCalendarEventMeetingResponse {
+  meeting_id: string; meeting_uri: string; event: CalendarEventSummary;
+}
+export interface ProjectTableToCalendarRequest {
+  space_id: SpaceId; date_field_key: string; title_field_key?: string; color?: string; enabled?: boolean;
+}
+export interface ProjectTableToCalendarResponse {
+  calendar: CalendarSummary; projected_count: number; removed_count: number;
+}
+
+const LINKED_MEETING_URI_RE = /^fdb:\/\/[^/]+\/meetings\/meeting\/[^/?#]+/i;
+
+export function findLinkedMeetingUri(uris?: readonly string[] | null): string | null {
+  return uris?.find((raw) => LINKED_MEETING_URI_RE.test(raw.trim()))?.trim() ?? null;
+}
+
 function buildQuery(
   params: Record<string, string | number | undefined | null>,
 ): string {
@@ -118,6 +147,36 @@ export function triggerCalendarSync(
       method: 'POST',
       signal,
     },
+  );
+}
+
+export function discoverCaldavCalendars(req: CalDavDiscoverRequest, signal?: AbortSignal): Promise<CalDavDiscoverResponse> {
+  return apiFetch<CalDavDiscoverResponse>('/api/v1/calendar/caldav/discover', { method: 'POST', body: JSON.stringify(req), signal });
+}
+
+export function connectCaldavCalendar(req: CalDavConnectRequest, signal?: AbortSignal): Promise<CalendarSummary> {
+  return apiFetch<CalendarSummary>('/api/v1/calendar/caldav/connect', { method: 'POST', body: JSON.stringify(req), signal });
+}
+
+export function startCalendarEventMeeting(
+  eventId: CalendarEventId,
+  req: StartCalendarEventMeetingRequest = {},
+  signal?: AbortSignal,
+): Promise<StartCalendarEventMeetingResponse> {
+  return apiFetch<StartCalendarEventMeetingResponse>(
+    `/api/v1/calendar/events/${encodeURIComponent(eventId)}/start-meeting`,
+    { method: 'POST', body: JSON.stringify(req), signal },
+  );
+}
+
+export function projectTableToCalendar(
+  tableId: string,
+  req: ProjectTableToCalendarRequest,
+  signal?: AbortSignal,
+): Promise<ProjectTableToCalendarResponse> {
+  return apiFetch<ProjectTableToCalendarResponse>(
+    `/api/v1/calendar/tables/${encodeURIComponent(tableId)}/project`,
+    { method: 'POST', body: JSON.stringify(req), signal },
   );
 }
 

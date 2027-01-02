@@ -33,6 +33,7 @@ export interface CalendarManageModalProps {
   onDeleteCalendar: (id: CalendarId) => Promise<void>;
   onCreateSubscription: (req: CreateIcsSubscriptionRequest) => Promise<void>;
   onTriggerSync: (id: CalendarId) => Promise<void>;
+  onRefresh?: () => Promise<void> | void;
 }
 
 interface ManageFormState {
@@ -69,6 +70,7 @@ export function CalendarManageModal({
   onDeleteCalendar,
   onCreateSubscription,
   onTriggerSync,
+  onRefresh,
 }: CalendarManageModalProps) {
   const [activeTab, setActiveTab] = useState<'local' | 'subscriptions'>(
     'local',
@@ -163,7 +165,7 @@ export function CalendarManageModal({
         </div>
 
         {activeTab === 'subscriptions' ? (
-          <CalendarSubscriptionTab spaceId={spaceId} calendars={calendars} busy={busy} syncingCalendarIds={syncingCalendarIds} onCreateSubscription={onCreateSubscription} onTriggerSync={onTriggerSync} onDeleteCalendar={onDeleteCalendar} />
+          <CalendarSubscriptionTab spaceId={spaceId} calendars={calendars} busy={busy} syncingCalendarIds={syncingCalendarIds} onCreateSubscription={onCreateSubscription} onTriggerSync={onTriggerSync} onDeleteCalendar={onDeleteCalendar} onRefresh={onRefresh} />
         ) : (
           <>
         {state.formError ? (

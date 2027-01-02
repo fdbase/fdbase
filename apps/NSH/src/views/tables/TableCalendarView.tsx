@@ -11,7 +11,9 @@
  */
 import { computed, type JSX, Scroll, signal, Text, View } from "nsh";
 import { Button, type SelectItem } from "nsh/base";
+import { apiClient } from "../../lib/api";
 import { resolvedLocale, t } from "../../lib/i18n";
+import { pushToast, triggerDataRefresh } from "../../lib/store";
 import type { TableCellValue, TableField, TableRecord, TableSchema } from "../../lib/types";
 import { MOTION, ToneBadge, ToneButton, ToneIcon } from "../../ui";
 import { StyledSelect } from "../workspace/StyledSelect";
@@ -138,6 +140,7 @@ export function TableCalendarView(props: TableCalendarViewProps): JSX.Element {
   const todayIso = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
 
   const manualMonthByTable = signal<Record<string, { year: number; month: number }>>({});
+  const projecting = signal(false);
 
   const zh = () => resolvedLocale() === "zh-CN";
 
@@ -240,6 +243,38 @@ export function TableCalendarView(props: TableCalendarViewProps): JSX.Element {
     void props.onQuickAddForDate(isoDate, cells);
   };
 
+  const handleProjectToCalendar = async () => {
+    const df = activeDateField();
+    if (!df) {
+      pushToast({ title: t("calendar.table.projectNoDateField"), severity: "warning" });
+      return;
+    }
+    const titleField =
+      props.table.fields.find((f) => f.type === "text") ?? props.table.fields[0];
+    projecting.set(true);
+    try {
+      const res = await apiClient.projectTableToCalendar(props.table.id, {
+        space_id: props.table.space_id,
+        date_field_key: df.key,
+        title_field_key: titleField?.key,
+        enabled: true,
+      });
+      triggerDataRefresh();
+      pushToast({
+        title: t("calendar.table.projectedToast", { count: res.projected_count }),
+        severity: "success",
+      });
+    } catch (err) {
+      pushToast({
+        title: t("calendar.table.projectFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
+    } finally {
+      projecting.set(false);
+    }
+  };
+
   return (
     <View class="flex-1 flex-col overflow-hidden" testID="tables-calendar-view">
       {/* Month Navigation Toolbar */}
@@ -293,6 +328,17 @@ export function TableCalendarView(props: TableCalendarViewProps): JSX.Element {
               </View>
             </View>
           </If>
+          <ToneButton
+            testID="tables-calendar-project-btn"
+            variant="secondary"
+            size="sm"
+            busy={projecting()}
+            disabled={!activeDateField()}
+            label={t("calendar.table.projectCta")}
+            onPress={() => void handleProjectToCalendar()}
+          >
+            <ToneIcon name="calendar" size={13} class="tint-ink-secondary" />
+          </ToneButton>
           <If when={props.hasMoreRecords}>
             <ToneButton
               label={

@@ -343,6 +343,7 @@ export function CalendarView({
         onExcludeOccurrence={async (id, startsAt) => { await excludeOccurrence(id, startsAt); }}
         onDelete={async (id) => { await deleteEvent(id); }}
         onNavigateFdbUri={onNavigateFdbUri}
+        onRefresh={cal.refresh}
       />
 
       <CalendarManageModal
@@ -357,6 +358,7 @@ export function CalendarView({
         onDeleteCalendar={async (id) => { await deleteCalendar(id); }}
         onCreateSubscription={async (req) => { await cal.createSubscription(req); }}
         onTriggerSync={async (id) => { await cal.triggerSync(id); }}
+        onRefresh={cal.refresh}
       />
 
       <CalendarIcsModal

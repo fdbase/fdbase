@@ -6,7 +6,10 @@
  */
 import { type JSX, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { apiClient } from "../../lib/api";
+import { findLinkedMeetingUri } from "../../lib/calendarApi";
 import { t } from "../../lib/i18n";
+import { openDeepLink, pushToast, triggerDataRefresh } from "../../lib/store";
 import { openCalendarEventInSidePane } from "../../shell/sidepane";
 import type {
   CalendarEventStatus,
@@ -65,14 +68,9 @@ export function CalendarEventSheet(props: CalendarEventSheetProps): JSX.Element 
   return (
     <If when={props.open}>
       <CalendarEventSheetInner
-        calendars={props.calendars}
-        editingEvent={props.editingEvent}
-        occurrenceStartIso={props.occurrenceStartIso}
-        draftSeed={props.draftSeed}
-        onClose={props.onClose}
-        onCreate={props.onCreate}
-        onUpdate={props.onUpdate}
-        onDelete={props.onDelete}
+        calendars={props.calendars} editingEvent={props.editingEvent}
+        occurrenceStartIso={props.occurrenceStartIso} draftSeed={props.draftSeed}
+        onClose={props.onClose} onCreate={props.onCreate} onUpdate={props.onUpdate} onDelete={props.onDelete}
       />
     </If>
   );
@@ -142,6 +140,7 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
   const formError = signal<string | null>(null);
   const saving = signal(false);
   const deleting = signal(false);
+  const startingMeeting = signal(false);
 
   const rruleOptions: readonly { value: RrulePreset; labelKey: Parameters<typeof t>[0] }[] = [
     { value: "none", labelKey: "calendar.event.repeatNone" },
@@ -164,6 +163,24 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
   ];
 
   const parsedLinkedUris = () => parseCommaSeparatedList(linkedUrisText());
+  const linkedMeetingUri = () => findLinkedMeetingUri(parsedLinkedUris());
+
+  const handleMeetingAction = async () => {
+    if (!ev) return;
+    const existing = linkedMeetingUri();
+    if (existing) { props.onClose(); openDeepLink(existing); return; }
+    startingMeeting.set(true);
+    try {
+      const res = await apiClient.startCalendarEventMeeting(ev.id, { space_id: ev.space_id });
+      if (res.event?.linked_uris) linkedUrisText.set(res.event.linked_uris.join(", "));
+      pushToast({ title: t("calendar.event.meetingStarted"), severity: "success" });
+      triggerDataRefresh();
+      props.onClose();
+      openDeepLink(res.meeting_uri);
+    } catch (err) {
+      pushToast({ title: t("calendar.event.meetingStartFailed"), description: err instanceof Error ? err.message : String(err), severity: "danger" });
+    } finally { startingMeeting.set(false); }
+  };
 
   const handleSave = async () => {
     if (isReadOnly) return;
@@ -269,56 +286,35 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
           <View class="flex-row items-center gap-2">
             <If when={Boolean(ev)}>
               <ToneButton
-                testID="cal-event-open-sidepane-btn"
-                variant="ghost"
-                size="sm"
-                label={t("sidepane.openInSidePane")}
-                onPress={() => {
-                  if (ev) {
-                    openCalendarEventInSidePane(ev);
-                    props.onClose();
-                  }
-                }}
+                testID="cal-event-start-meeting-btn" variant="secondary" size="sm" busy={startingMeeting()}
+                label={linkedMeetingUri() ? t("calendar.event.openMeeting") : t("calendar.event.startMeeting")}
+                onPress={() => void handleMeetingAction()}
+              >
+                <ToneIcon name="mic" size={13} class="tint-ink-secondary" />
+              </ToneButton>
+              <ToneButton
+                testID="cal-event-open-sidepane-btn" variant="ghost" size="sm" label={t("sidepane.openInSidePane")}
+                onPress={() => { if (ev) { openCalendarEventInSidePane(ev); props.onClose(); } }}
               >
                 <ToneIcon name="panel-right" size={13} class="tint-ink-secondary" />
               </ToneButton>
               <ToneButton
-                testID="cal-event-delete-btn"
-                variant="danger"
-                size="sm"
-                disabled={isReadOnly}
-                busy={deleting()}
-                label={t("calendar.event.deleteConfirm")}
-                onPress={() => void handleDelete()}
+                testID="cal-event-delete-btn" variant="danger" size="sm" disabled={isReadOnly}
+                busy={deleting()} label={t("calendar.event.deleteConfirm")} onPress={() => void handleDelete()}
               />
             </If>
             <If when={Boolean(ev && ev.rrule && props.occurrenceStartIso && !isReadOnly)}>
               <ToneButton
-                testID="cal-event-exclude-occurrence-btn"
-                variant="secondary"
-                size="sm"
-                busy={saving()}
-                label={t("calendar.event.excludeThis")}
-                onPress={() => void handleExcludeThisOccurrence()}
+                testID="cal-event-exclude-occurrence-btn" variant="secondary" size="sm"
+                busy={saving()} label={t("calendar.event.excludeThis")} onPress={() => void handleExcludeThisOccurrence()}
               />
             </If>
           </View>
           <View class="flex-row items-center gap-2">
+            <ToneButton testID="cal-event-cancel-btn" variant="ghost" size="sm" label={t("common.cancel")} onPress={props.onClose} />
             <ToneButton
-              testID="cal-event-cancel-btn"
-              variant="ghost"
-              size="sm"
-              label={t("common.cancel")}
-              onPress={props.onClose}
-            />
-            <ToneButton
-              testID="cal-event-save-btn"
-              variant="primary"
-              size="sm"
-              disabled={isReadOnly}
-              busy={saving()}
-              label={ev ? t("common.save") : t("common.create")}
-              onPress={() => void handleSave()}
+              testID="cal-event-save-btn" variant="primary" size="sm" disabled={isReadOnly}
+              busy={saving()} label={ev ? t("common.save") : t("common.create")} onPress={() => void handleSave()}
             />
           </View>
         </View>
@@ -554,7 +550,8 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
                     style={{ ...G2, ...MOTION.press }}
                     onPress={() => {
                       props.onClose();
-                      dispatchHomeWidgetUri(uri());
+                      if (findLinkedMeetingUri([uri()])) openDeepLink(uri());
+                      else dispatchHomeWidgetUri(uri());
                     }}
                     class="min-h-7 py-0.5 px-2.5 rounded-full bg-cobalt/10 hover:bg-cobalt/20 flex-row items-center gap-1"
                   >

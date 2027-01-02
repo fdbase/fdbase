@@ -6,8 +6,15 @@
 import { cleanup, computed, effect, type JSX, Scroll, signal, Text, View } from "nsh";
 import { Button, TextView } from "nsh/base";
 import { apiClient } from "../../lib/api";
-import { resolvedLocale } from "../../lib/i18n";
-import { navigate, openDeepLink, typographyPrefs } from "../../lib/store";
+import { findLinkedMeetingUri } from "../../lib/calendarApi";
+import { resolvedLocale, t } from "../../lib/i18n";
+import {
+  navigate,
+  openDeepLink,
+  pushToast,
+  triggerDataRefresh,
+  typographyPrefs,
+} from "../../lib/store";
 import type { CalendarEventStatus, CalendarEventSummary } from "../../lib/types";
 import {
   buildToneMarkdownStyles,
@@ -16,6 +23,7 @@ import {
   MOTION,
   TONE_MARKDOWN_CLASSES,
   type ToneBadgeTone,
+  ToneButton,
   ToneIcon,
 } from "../../ui";
 import {
@@ -65,6 +73,7 @@ export function CalendarEventSidePane(props: CalendarEventSidePaneProps): JSX.El
   const loading = signal(false);
   const error = signal<string | null>(null);
   const refreshTick = signal(0);
+  const startingMeeting = signal(false);
   let reqSeq = 0;
   cleanup(() => {
     reqSeq += 1;
@@ -116,6 +125,38 @@ export function CalendarEventSidePane(props: CalendarEventSidePaneProps): JSX.El
   const handleOpenLinked = (uri: string) => {
     if (props.onOpenLinkedUri) props.onOpenLinkedUri(uri);
     else openDeepLink(uri);
+  };
+
+  const linkedMeetingUri = computed<string | null>(() =>
+    findLinkedMeetingUri(activeEvent()?.linked_uris),
+  );
+
+  const handleMeetingAction = async () => {
+    const ev = activeEvent();
+    if (!ev) return;
+    const existing = linkedMeetingUri();
+    if (existing) {
+      handleOpenLinked(existing);
+      return;
+    }
+    startingMeeting.set(true);
+    try {
+      const res = await apiClient.startCalendarEventMeeting(ev.id, {
+        space_id: ev.space_id,
+      });
+      if (res.event) fetchedEvent.set(res.event);
+      pushToast({ title: t("calendar.event.meetingStarted"), severity: "success" });
+      triggerDataRefresh();
+      handleOpenLinked(res.meeting_uri);
+    } catch (err) {
+      pushToast({
+        title: t("calendar.event.meetingStartFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
+    } finally {
+      startingMeeting.set(false);
+    }
   };
 
   const statusMeta = () => {
@@ -175,6 +216,22 @@ export function CalendarEventSidePane(props: CalendarEventSidePaneProps): JSX.El
                     <Text class="text-sm text-ink-secondary flex-1">{ev().location}</Text>
                   </View>
                 </If>
+                <View class="pt-1.5 flex-row items-center">
+                  <ToneButton
+                    testID="cal-event-start-meeting-btn"
+                    variant="secondary"
+                    size="sm"
+                    busy={startingMeeting()}
+                    label={
+                      linkedMeetingUri()
+                        ? t("calendar.event.openMeeting")
+                        : t("calendar.event.startMeeting")
+                    }
+                    onPress={() => void handleMeetingAction()}
+                  >
+                    <ToneIcon name="mic" size={13} class="tint-ink-secondary" />
+                  </ToneButton>
+                </View>
               </View>
 
               <If when={ev().attendees.length > 0}>

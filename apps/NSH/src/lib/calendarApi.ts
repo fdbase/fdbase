@@ -2,6 +2,9 @@
  * Core Calendar HTTP API methods (`/api/v1/calendar/*`), wired into `apiClient`.
  */
 import type {
+  CalDavConnectRequest,
+  CalDavDiscoverRequest,
+  CalDavDiscoverResponse,
   CalendarDensityGranularity,
   CalendarDensityResponse,
   CalendarEventSummary,
@@ -13,10 +16,25 @@ import type {
   FreeBusyResponse,
   ImportIcsRequest,
   ImportIcsResponse,
+  ProjectTableToCalendarRequest,
+  ProjectTableToCalendarResponse,
+  StartCalendarEventMeetingRequest,
+  StartCalendarEventMeetingResponse,
   TriggerCalendarSyncResponse,
   UpdateCalendarEventRequest,
   UpdateCalendarRequest,
 } from "./calendarTypes";
+
+const LINKED_MEETING_URI_RE = /^fdb:\/\/[^/]+\/meetings\/meeting\/[^/?#]+/i;
+
+export function findLinkedMeetingUri(uris?: readonly string[] | null): string | null {
+  if (!uris) return null;
+  for (const raw of uris) {
+    const trimmed = raw.trim();
+    if (LINKED_MEETING_URI_RE.test(trimmed)) return trimmed;
+  }
+  return null;
+}
 
 export interface CalendarApiTransport {
   request: <T>(
@@ -71,6 +89,40 @@ export function createCalendarApi(transport: CalendarApiTransport) {
       request<TriggerCalendarSyncResponse>(
         "POST",
         `/api/v1/calendar/calendars/${encodeURIComponent(calendarId)}/sync`,
+      ),
+
+    discoverCaldavCalendars: (body: CalDavDiscoverRequest, signal?: AbortSignal) =>
+      request<CalDavDiscoverResponse>("POST", "/api/v1/calendar/caldav/discover", body, {
+        signal,
+      }),
+
+    connectCaldavCalendar: (body: CalDavConnectRequest, signal?: AbortSignal) =>
+      request<CalendarSummary>("POST", "/api/v1/calendar/caldav/connect", body, {
+        signal,
+      }),
+
+    startCalendarEventMeeting: (
+      eventId: string,
+      body: StartCalendarEventMeetingRequest = {},
+      signal?: AbortSignal,
+    ) =>
+      request<StartCalendarEventMeetingResponse>(
+        "POST",
+        `/api/v1/calendar/events/${encodeURIComponent(eventId)}/start-meeting`,
+        body,
+        { signal },
+      ),
+
+    projectTableToCalendar: (
+      tableId: string,
+      body: ProjectTableToCalendarRequest,
+      signal?: AbortSignal,
+    ) =>
+      request<ProjectTableToCalendarResponse>(
+        "POST",
+        `/api/v1/calendar/tables/${encodeURIComponent(tableId)}/project`,
+        body,
+        { signal },
       ),
 
     listCalendarEvents: async (

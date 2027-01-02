@@ -6,6 +6,7 @@
  * Sidebar plugin toggle, and `fdb://default/calendar/event/{eventId}` deep-link opening.
  */
 import { describe, expect, open, type StubResponse, test } from "nsh/test";
+import { findLinkedMeetingUri } from "../lib/calendarApi";
 import type {
   CalendarConflict,
   CalendarEventOccurrence,
@@ -862,5 +863,186 @@ describe("CalendarView Native Flagship Flows", () => {
     await app.waitFor("id:cal-sub-preset-cn-statutory");
     await app.press("id:cal-sub-preset-cn-statutory");
     expect(createdSubs.some((s) => String(s.sync_url).includes("holidayCal.ics"))).toBe(true);
+  });
+
+  test("supports CalDAV discover & connect, graceful EventKit headless degradation, and 1-click Start/Open Meeting on events", async () => {
+    expect(findLinkedMeetingUri(["fdb://default/kb/doc-1"])).toBeNull();
+    expect(
+      findLinkedMeetingUri(["fdb://default/kb/doc-1", "fdb://default/meetings/meeting/mtg-99"]),
+    ).toBe("fdb://default/meetings/meeting/mtg-99");
+
+    const fx = buildMockCalendarFixtures();
+    const meetingEvent: CalendarEventSummary = {
+      id: "ev-with-meeting",
+      calendar_id: "cal-default",
+      org_id: "org-1",
+      space_id: "default",
+      title: "已关联会议的评审",
+      description: "",
+      location: "",
+      starts_at: todayLocalIsoAt(14, 0),
+      ends_at: todayLocalIsoAt(15, 0),
+      all_day: false,
+      timezone: "Asia/Shanghai",
+      rrule: null,
+      status: "confirmed",
+      transparency: "opaque",
+      exdates: [],
+      attendees: [],
+      linked_uris: ["fdb://default/meetings/meeting/mtg-existing-7"],
+      created_at: todayLocalIsoAt(9, 0),
+      updated_at: todayLocalIsoAt(9, 0),
+    };
+    fx.events.set(meetingEvent.id, meetingEvent);
+    const occurrences: CalendarEventOccurrence[] = [
+      ...fx.occurrences,
+      {
+        event_id: meetingEvent.id,
+        calendar_id: meetingEvent.calendar_id,
+        space_id: "default",
+        title: meetingEvent.title,
+        location: "",
+        starts_at: meetingEvent.starts_at,
+        ends_at: meetingEvent.ends_at,
+        all_day: false,
+        status: "confirmed",
+        is_recurring: false,
+        rrule: null,
+      },
+    ];
+    let calendarsState: CalendarSummary[] = [...fx.calendars];
+    const discoverPayloads: Array<Record<string, unknown>> = [];
+    const connectPayloads: Array<Record<string, unknown>> = [];
+    const startMeetingCalls: Array<{ id: string; body: Record<string, unknown> }> = [];
+
+    const app = await open("./calendar/CalendarTestHarness.tsx", {
+      ...DESKTOP_VIEWPORT,
+      network: {
+        "GET */api/v1/calendar/calendars*": () => jsonResp(calendarsState),
+        "GET */api/v1/calendar/freebusy*": () =>
+          jsonResp({
+            space_id: "default",
+            range_start: todayLocalIsoAt(0, 0),
+            range_end: todayLocalIsoAt(23, 59),
+            occurrences,
+            conflicts: [],
+            truncated: false,
+          }),
+        "GET */api/v1/calendar/events/*": (req) => {
+          const id = req.url.split("/events/")[1]?.split("?")[0] ?? "";
+          const found = fx.events.get(id);
+          return found ? jsonResp(found) : jsonResp({ error: "not found" }, 404);
+        },
+        "POST */api/v1/calendar/caldav/discover": (req) => {
+          const body = JSON.parse(req.body ?? "{}") as Record<string, unknown>;
+          discoverPayloads.push(body);
+          return jsonResp({
+            server_url: "https://caldav.icloud.com",
+            calendars: [
+              {
+                calendar_url: "https://caldav.icloud.com/u/work/",
+                name: "iCloud 工作",
+                description: "个人工作日程",
+                color: "#0066DD",
+                timezone: "Asia/Shanghai",
+                read_only: false,
+              },
+            ],
+          });
+        },
+        "POST */api/v1/calendar/caldav/connect": (req) => {
+          const body = JSON.parse(req.body ?? "{}") as Record<string, unknown>;
+          connectPayloads.push(body);
+          const created: CalendarSummary = {
+            id: "cal-dav-1",
+            org_id: "org-1",
+            space_id: "default",
+            name: String(body.name ?? "iCloud 工作"),
+            description: String(body.description ?? ""),
+            color: String(body.color ?? "#0066DD"),
+            timezone: String(body.timezone ?? "Asia/Shanghai"),
+            is_default: false,
+            source_kind: "caldav",
+            read_only: !body.allow_write,
+            is_visible: true,
+            sync_status: "idle",
+            sync_url: String(body.calendar_url ?? ""),
+            created_at: todayLocalIsoAt(9, 0),
+            updated_at: todayLocalIsoAt(9, 0),
+          };
+          calendarsState = [...calendarsState, created];
+          return jsonResp(created, 201);
+        },
+        "POST */api/v1/calendar/events/*/start-meeting": (req) => {
+          const id = req.url.split("/events/")[1]?.split("/start-meeting")[0] ?? "";
+          const body = JSON.parse(req.body ?? "{}") as Record<string, unknown>;
+          startMeetingCalls.push({ id, body });
+          const existing = fx.events.get(id)!;
+          const meetingUri = "fdb://default/meetings/meeting/mtg-created-1";
+          const updated: CalendarEventSummary = {
+            ...existing,
+            linked_uris: [...existing.linked_uris, meetingUri],
+          };
+          fx.events.set(id, updated);
+          return jsonResp({
+            meeting_id: "mtg-created-1",
+            meeting_uri: meetingUri,
+            event: updated,
+          });
+        },
+      },
+    });
+
+    // 1. Open Manager -> Subscriptions & Sync tab: verify EventKit graceful headless fallback
+    await app.waitFor("id:cal-month-grid");
+    await app.press("id:cal-more-menu-btn");
+    await app.waitFor("id:cal-manage-calendars-btn");
+    await app.press("id:cal-manage-calendars-btn");
+    await app.waitFor("id:cal-mgr-tab-subscriptions");
+    await app.press("id:cal-mgr-tab-subscriptions");
+    await app.waitFor("id:cal-eventkit-section");
+    await app.waitFor("id:cal-ek-unsupported");
+    expect(app.shows("id:cal-ek-error")).toBe(false);
+
+    // 2. CalDAV discover -> toggle allow_write -> connect -> refreshes calendar list
+    await app.waitFor("id:cal-caldav-section");
+    await app.type("id:cal-caldav-url-input", "https://caldav.icloud.com");
+    await app.type("id:cal-caldav-user-input", "alice@icloud.com");
+    await app.type("id:cal-caldav-pass-input", "app-secret-1234");
+    await app.press("id:cal-caldav-discover-btn");
+    await app.waitFor("id:cal-caldav-item-0");
+    expect(discoverPayloads.length).toBe(1);
+    expect(discoverPayloads[0].server_url).toBe("https://caldav.icloud.com");
+
+    await app.press("id:cal-caldav-connect-btn");
+    await app.waitFor("id:cal-sub-row-cal-dav-1");
+    expect(connectPayloads.length).toBe(1);
+    expect(connectPayloads[0].calendar_url).toBe("https://caldav.icloud.com/u/work/");
+    expect(connectPayloads[0].allow_write).toBe(false);
+
+    // Close manager dialog
+    await app.press("id:cal-manager-dialog-close-x");
+    await app.waitFor("id:cal-month-grid");
+
+    // 3. Existing event WITH linked meeting URI -> shows "打开会议纪要" & jumps directly without POST /start-meeting
+    await app.press("id:cal-occ-ev-with-meeting");
+    await app.waitFor("id:cal-event-start-meeting-btn");
+    expect(app.texts().join(" | ")).toContain("打开会议纪要");
+    await app.press("id:cal-event-start-meeting-btn");
+    await app.waitFor("text:route:meetings");
+    expect(startMeetingCalls.length).toBe(0);
+    expect(app.texts().join(" | ")).toContain("mtg-existing-7");
+
+    // Return to Calendar via Sidebar and verify event WITHOUT meeting link calls POST /start-meeting
+    await app.press("id:nav-calendar");
+    await app.waitFor("id:cal-month-grid");
+    await app.press("id:cal-occ-ev-conflict-2");
+    await app.waitFor("id:cal-event-start-meeting-btn");
+    expect(app.texts().join(" | ")).toContain("发起会议纪要");
+    await app.press("id:cal-event-start-meeting-btn");
+    await app.waitFor("text:route:meetings");
+    expect(startMeetingCalls.length).toBe(1);
+    expect(startMeetingCalls[0].id).toBe("ev-conflict-2");
+    expect(app.texts().join(" | ")).toContain("mtg-created-1");
   });
 });

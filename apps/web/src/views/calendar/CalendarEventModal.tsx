@@ -1,5 +1,10 @@
 import { useEffect, useState } from 'react';
-import { PanelRight, Trash2 } from 'lucide-react';
+import { Mic, PanelRight, Trash2 } from 'lucide-react';
+import {
+  findLinkedMeetingUri,
+  startCalendarEventMeeting,
+} from '../../api/calendar';
+import { humanizeApiError } from '../../api/client';
 import type {
   CalendarEventId,
   CalendarEventSummary,
@@ -50,6 +55,7 @@ export interface CalendarEventModalProps {
   ) => Promise<void>;
   onDelete: (id: CalendarEventId) => Promise<void>;
   onNavigateFdbUri?: (uri: string) => void;
+  onRefresh?: () => Promise<void> | void;
 }
 
 function buildInitialForm(draft: EventModalDraft): EventFormState {
@@ -58,61 +64,23 @@ function buildInitialForm(draft: EventModalDraft): EventFormState {
     const inputs = eventToFormInputs(ev.starts_at, ev.ends_at, ev.all_day);
     const { preset, custom } = classifyRrule(ev.rrule);
     return {
-      calendarId: ev.calendar_id,
-      title: ev.title,
-      startsAtLocal: inputs.startsAtLocal,
-      endsAtLocal: inputs.endsAtLocal,
-      allDay: ev.all_day,
-      rrulePreset: preset,
-      customRrule: custom,
-      location: ev.location ?? '',
-      description: ev.description ?? '',
-      status: ev.status,
-      transparency: ev.transparency ?? 'opaque',
-      attendees: ev.attendees ?? [],
-      attendeeInput: '',
-      linkedUris: ev.linked_uris ?? [],
-      uriInput: '',
-      scope: 'series',
-      deleteConfirm: false,
-      validationError: null,
+      calendarId: ev.calendar_id, title: ev.title, startsAtLocal: inputs.startsAtLocal,
+      endsAtLocal: inputs.endsAtLocal, allDay: ev.all_day, rrulePreset: preset, customRrule: custom,
+      location: ev.location ?? '', description: ev.description ?? '', status: ev.status,
+      transparency: ev.transparency ?? 'opaque', attendees: ev.attendees ?? [], attendeeInput: '',
+      linkedUris: ev.linked_uris ?? [], uriInput: '', scope: 'series', deleteConfirm: false, validationError: null,
     };
   }
-
   const base = draft.initialDay
-    ? new Date(
-        draft.initialDay.getFullYear(),
-        draft.initialDay.getMonth(),
-        draft.initialDay.getDate(),
-        draft.initialHour ?? 9,
-        0,
-        0,
-      )
+    ? new Date(draft.initialDay.getFullYear(), draft.initialDay.getMonth(), draft.initialDay.getDate(), draft.initialHour ?? 9, 0, 0)
     : new Date();
-  if (!draft.initialDay) {
-    base.setMinutes(0, 0, 0);
-    base.setHours(base.getHours() + 1);
-  }
+  if (!draft.initialDay) { base.setMinutes(0, 0, 0); base.setHours(base.getHours() + 1); }
   const end = new Date(base.getTime() + 60 * 60 * 1000);
   return {
-    calendarId: draft.calendarId,
-    title: '',
-    startsAtLocal: toLocalDateTimeInput(base),
-    endsAtLocal: toLocalDateTimeInput(end),
-    allDay: false,
-    rrulePreset: '',
-    customRrule: '',
-    location: '',
-    description: '',
-    status: 'confirmed',
-    transparency: 'opaque',
-    attendees: [],
-    attendeeInput: '',
-    linkedUris: [],
-    uriInput: '',
-    scope: 'series',
-    deleteConfirm: false,
-    validationError: null,
+    calendarId: draft.calendarId, title: '', startsAtLocal: toLocalDateTimeInput(base),
+    endsAtLocal: toLocalDateTimeInput(end), allDay: false, rrulePreset: '', customRrule: '',
+    location: '', description: '', status: 'confirmed', transparency: 'opaque',
+    attendees: [], attendeeInput: '', linkedUris: [], uriInput: '', scope: 'series', deleteConfirm: false, validationError: null,
   };
 }
 
@@ -128,14 +96,17 @@ export function CalendarEventModal({
   onExcludeOccurrence,
   onDelete,
   onNavigateFdbUri,
+  onRefresh,
 }: CalendarEventModalProps) {
   const sidePane = useSidePaneOptional();
   const [form, setForm] = useState<EventFormState | null>(() =>
     draft ? buildInitialForm(draft) : null,
   );
+  const [startingMeeting, setStartingMeeting] = useState(false);
 
   useEffect(() => {
     setForm(draft ? buildInitialForm(draft) : null);
+    setStartingMeeting(false);
   }, [draft]);
 
   const isRecurringOccurrence = Boolean(
@@ -303,14 +274,24 @@ export function CalendarEventModal({
 
   const handleConfirmDelete = async () => {
     if (readOnly || !draft?.editingId) return;
-    try {
-      await onDelete(draft.editingId);
-      onClose();
-    } catch (err) {
-      patchForm({
-        validationError: err instanceof Error ? err.message : '删除日程失败',
-      });
+    try { await onDelete(draft.editingId); onClose(); } catch (err) {
+      patchForm({ validationError: err instanceof Error ? err.message : '删除日程失败' });
     }
+  };
+
+  const linkedMeetingUri = findLinkedMeetingUri(form?.linkedUris);
+
+  const handleMeetingAction = async () => {
+    if (!draft?.editingId) return;
+    if (linkedMeetingUri) { onNavigateFdbUri?.(linkedMeetingUri); onClose(); return; }
+    setStartingMeeting(true);
+    try {
+      const res = await startCalendarEventMeeting(draft.editingId, { space_id: draft.sourceEvent?.space_id });
+      if (res.event?.linked_uris) patchForm({ linkedUris: res.event.linked_uris });
+      await onRefresh?.();
+      onNavigateFdbUri?.(res.meeting_uri);
+      onClose();
+    } catch (err) { patchForm({ validationError: humanizeApiError(err) }); } finally { setStartingMeeting(false); }
   };
 
   const isExcludingOnly =
@@ -354,6 +335,12 @@ export function CalendarEventModal({
               ) : null}
             </div>
             <div className="cal-dialog-footer-actions">
+              {draft.editingId ? (
+                <button type="button" className="cal-btn-secondary" data-testid="cal-event-start-meeting-btn" disabled={startingMeeting} onClick={() => void handleMeetingAction()}>
+                  <Mic size={13} strokeWidth={1.75} />
+                  <span>{startingMeeting ? '创建中…' : linkedMeetingUri ? '打开会议纪要' : '发起会议纪要'}</span>
+                </button>
+              ) : null}
               {draft.editingId && draft.sourceEvent && sidePane ? (
                 <button type="button" className="cal-btn-secondary" onClick={() => { sidePane.openSidePaneTab({ kind: 'calendar_event', title: draft.sourceEvent!.title, uri: `fdb://${draft.sourceEvent!.space_id}/calendar/${draft.editingId}`, payload: { eventId: draft.editingId! } }); onClose(); }}>
                   <PanelRight size={13} strokeWidth={1.75} /><span>在副屏打开</span>

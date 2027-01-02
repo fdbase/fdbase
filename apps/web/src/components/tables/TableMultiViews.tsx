@@ -119,12 +119,15 @@ export function TableMultiViews({
   if (viewKind === 'calendar') {
     return (
       <TableCalendarView
+        table={table}
         fields={fields}
         records={records}
         memberNameMap={memberNameMap}
         dateField={dateField}
         onChangeDateField={onChangeDateField}
         onOpenRecord={onOpenRecord}
+        onNotify={onNotify}
+        onError={onError}
       />
     );
   }
