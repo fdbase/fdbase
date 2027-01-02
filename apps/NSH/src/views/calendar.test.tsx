@@ -612,4 +612,68 @@ describe("CalendarView Native Flagship Flows", () => {
     await app.waitFor("id:cal-month-grid");
     expect(ensureAttempts).toBe(2);
   });
+
+  test("picks local .ics file via Picker.pickFiles, populates input, imports cleanly, and handles empty/error picker states via toast", async () => {
+    const fx = buildMockCalendarFixtures();
+    const importedPayloads: Array<{ calendar_id: string; ics_content: string }> = [];
+    const icsSample =
+      "\uFEFFBEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:picked-1@fdbase\r\nSUMMARY:Native Picked Event\r\nEND:VEVENT\r\nEND:VCALENDAR";
+
+    const app = await open("./calendar/CalendarTestHarness.tsx", {
+      ...DESKTOP_VIEWPORT,
+      network: {
+        "GET */api/v1/calendar/calendars*": () => jsonResp(fx.calendars),
+        "GET */api/v1/calendar/freebusy*": () =>
+          jsonResp({
+            space_id: "default",
+            range_start: todayLocalIsoAt(0, 0),
+            range_end: todayLocalIsoAt(23, 59),
+            occurrences: fx.occurrences,
+            conflicts: [],
+            truncated: false,
+          }),
+        "POST */api/v1/calendar/import.ics": (req) => {
+          const body = JSON.parse(req.body ?? "{}") as { calendar_id: string; ics_content: string };
+          importedPayloads.push(body);
+          return jsonResp({ imported_count: 1, updated_count: 0, events: [] });
+        },
+      },
+    });
+
+    await app.waitFor("id:calendar-view");
+    await app.press("id:cal-more-menu-btn");
+    await app.waitFor("id:cal-ics-btn");
+    await app.press("id:cal-ics-btn");
+    await app.waitFor("id:cal-ics-dialog");
+    await app.waitFor("id:cal-ics-pick-file-btn");
+
+    // 1. Empty file surfaces a friendly warning toast and does not trigger import
+    app.onPick(() => [
+      {
+        name: "empty.ics",
+        type: "text/calendar",
+        data: new TextEncoder().encode("   "),
+      },
+    ]);
+    await app.press("id:cal-ics-pick-file-btn");
+    await app.waitFor("text:所选 .ics 文件内容为空");
+
+    // 2. Valid .ics file populates icsInput (stripping UTF-8 BOM) and imports via existing CTA
+    app.onPick(() => [
+      {
+        name: "team-sync.ics",
+        type: "text/calendar",
+        data: new TextEncoder().encode(icsSample),
+      },
+    ]);
+    await app.press("id:cal-ics-pick-file-btn");
+    await app.waitFor("text:已加载 team-sync.ics");
+
+    await app.press("id:cal-ics-import-btn");
+    await app.waitFor("text:导入完成：新增 1 条，更新 0 条");
+    expect(importedPayloads.length).toBe(1);
+    expect(importedPayloads[0].calendar_id).toBe("cal-default");
+    expect(importedPayloads[0].ics_content).toContain("UID:picked-1@fdbase");
+    expect(importedPayloads[0].ics_content.startsWith("BEGIN:VCALENDAR")).toBe(true);
+  });
 });

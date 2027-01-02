@@ -29,6 +29,8 @@ export function resolveResourceDeepLink(verdict: DeepLinkValidationResult): Reso
   const filesMatch = /\/files\/([^/?#]+)/.exec(cleanRoute);
   const calendarEventMatch = /\/calendar\/(?:events?\/)?([^/?#]+)/.exec(cleanRoute);
   const calendarRootMatch = /\/calendar(?:[/?#]|$)/.test(cleanRoute);
+  const meetingsMatch = /\/meetings\/(?:meetings?\/)?([^/?#]+)/.exec(cleanRoute);
+  const meetingsRootMatch = /\/meetings(?:[/?#]|$)/.test(cleanRoute);
 
   if (
     res?.provider === "calendar" ||
@@ -44,6 +46,23 @@ export function resolveResourceDeepLink(verdict: DeepLinkValidationResult): Reso
       route: "calendar",
       params: { ...(eventId ? { eventId } : {}), ...(anchor ? { anchor } : {}) },
       highlight: eventId ? { kind: "resource", id: eventId, route: "calendar", anchor } : undefined,
+    };
+  }
+
+  if (
+    res?.provider === "meetings" ||
+    res?.provider === "meeting" ||
+    res?.kind === "meeting" ||
+    meetingsMatch ||
+    meetingsRootMatch
+  ) {
+    const meetingId =
+      res?.id || (meetingsMatch ? decodeURIComponent(meetingsMatch[1]) : undefined);
+    return {
+      spaceRef,
+      route: "meetings",
+      params: { ...(meetingId ? { nodeId: meetingId } : {}), ...(anchor ? { anchor } : {}) },
+      highlight: meetingId ? { kind: "resource", id: meetingId, route: "meetings", anchor } : undefined,
     };
   }
 

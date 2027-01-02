@@ -1,9 +1,10 @@
 /**
  * CalendarIcsDialog — RFC 5545 (.ics) import & export modal.
  */
-import { type JSX, Scroll, signal, Text, View } from "nsh";
+import { type JSX, Picker, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "../../lib/i18n";
+import { pushToast } from "../../lib/store";
 import type { CalendarSummary, ImportIcsResponse } from "../../lib/types";
 import {
   G2,
@@ -55,8 +56,47 @@ function CalendarIcsDialogInner(props: InnerProps): JSX.Element {
   const targetCalendarId = signal(defaultId);
   const icsInput = signal("");
   const exportedIcs = signal("");
+  const pickingFile = signal(false);
   const importing = signal(false);
   const exporting = signal(false);
+
+  const handlePickFile = async () => {
+    if (pickingFile() || importing()) return;
+    pickingFile.set(true);
+    try {
+      const picked = await Picker.pickFiles({
+        multiple: false,
+        filters: [{ name: "iCalendar", extensions: ["ics"] }],
+      });
+      const first = picked[0];
+      if (!first) return;
+      if (first.status === "tooLarge" || !first.file) {
+        pushToast({ title: t("calendar.ics.pickFileTooLarge"), severity: "warning" });
+        return;
+      }
+      const rawText = await first.file.text();
+      const normalized = rawText.replace(/^\uFEFF/, "");
+      if (!normalized.trim()) {
+        pushToast({ title: t("calendar.ics.pickFileEmpty"), severity: "warning" });
+        return;
+      }
+      icsInput.set(normalized);
+      if (first.name) {
+        pushToast({
+          title: t("calendar.ics.pickFileLoaded", { name: first.name }),
+          severity: "neutral",
+        });
+      }
+    } catch (err) {
+      pushToast({
+        title: t("calendar.ics.pickFileFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
+    } finally {
+      pickingFile.set(false);
+    }
+  };
 
   const handleImport = async () => {
     const calId = targetCalendarId();
@@ -122,7 +162,18 @@ function CalendarIcsDialogInner(props: InnerProps): JSX.Element {
 
       {/* Import Section */}
       <View class="gap-2 pt-2 border-t border-border">
-        <Text class="text-lg font-medium text-foreground">{t("calendar.ics.importSection")}</Text>
+        <View class="flex-row items-center justify-between gap-2">
+          <Text class="text-lg font-medium text-foreground">{t("calendar.ics.importSection")}</Text>
+          <ToneButton
+            testID="cal-ics-pick-file-btn"
+            variant="secondary"
+            size="sm"
+            busy={pickingFile()}
+            disabled={importing()}
+            label={t("calendar.ics.pickFileCta")}
+            onPress={() => void handlePickFile()}
+          />
+        </View>
         <ToneInput
           testID="cal-ics-input"
           multiline={true}
