@@ -120,7 +120,6 @@ describe("ADR-0008 Slice 1 — Parent-Child Plugin Hierarchy & Cascade", () => {
         },
       ],
       extensionCatalog: [],
-      harnesses: [],
       locale: "zh-CN",
     });
 
@@ -136,7 +135,7 @@ describe("ADR-0008 Slice 1 — Parent-Child Plugin Hierarchy & Cascade", () => {
     expect(wsGroup?.children.map((c) => c.id)).toContain("core.calendar");
   });
 
-  test("renders parent-child container cards and dims children when parent is toggled off (headless)", async () => {
+  test("renders uniform parent cards and recursive child cards inside parent detail view when parent is uninstalled (headless)", async () => {
     const app = await open("../settings/PluginsStoreTestHarness.tsx", {
       width: 1280,
       height: 900,
@@ -177,20 +176,28 @@ describe("ADR-0008 Slice 1 — Parent-Child Plugin Hierarchy & Cascade", () => {
           ],
         }),
         "GET */api/v1/extensions/catalog*": jsonResp({ items: [] }),
-        "GET */api/v1/mcp/servers*": jsonResp({ servers: [] }),
-        "GET */api/v1/skills*": jsonResp({ skills: [] }),
-        "GET */api/v1/fitout/installs*": jsonResp({ installs: [] }),
       },
     });
 
     await app.waitFor("id:plugins-tab-core");
     await app.press("id:plugins-tab-core");
-    await app.waitFor("id:plugins-parent-child-hierarchy");
-    await app.waitFor("id:plugin-parent-group-core.chat");
-    await app.waitFor("id:plugin-parent-group-core.workspace");
-    await app.waitFor("id:plugin-parent-off-banner-core.workspace");
-    await app.waitFor("id:plugin-inherited-off-core.tables");
-    expect(app.texts()).toContain("随父插件停用");
+    await app.waitFor("id:plugins-unified-grid");
+    await app.waitFor("id:plugin-card-core.chat");
+    await app.waitFor("id:plugin-card-core.workspace");
+    // Child plugins are housed inside their parent detail page, not duplicated as bespoke accordions
+    expect(app.shows("id:plugin-card-core.tables")).toBe(false);
+
+    // Open uninstalled parent -> recursive child plugin cards show inherited-off state
+    await app.press("id:plugin-card-open-core.workspace");
+    await app.waitFor("id:plugin-detail-view");
+    await app.waitFor("id:plugin-detail-children");
+    await app.waitFor("id:plugin-card-core.tables");
+    expect(app.texts()).toContain("随父插件卸载");
+
+    // Clicking the child card opens an identical detail view with parent breadcrumb & config guard
+    await app.press("id:plugin-card-open-core.tables");
+    await app.waitFor("id:plugin-detail-breadcrumb-parent");
+    await app.waitFor("id:plugin-detail-open-parent-btn");
   });
 });
 

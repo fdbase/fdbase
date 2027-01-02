@@ -3,26 +3,21 @@
  */
 import { type JSX, mount, Scroll, Text, View } from "nsh";
 import { setNativeBridgeMock } from "../../lib/native";
-import { activeRoute, activeSpaceId, activeThemePreset } from "../../lib/store";
+import {
+  activeRoute,
+  activeSpaceId,
+  activeThemePreset,
+  installedThemePacks,
+} from "../../lib/store";
 import { ToneToastHost } from "../../ui";
 import { PluginsSettingsPane } from "./PluginsSettingsPane";
 
-setNativeBridgeMock({
-  harnessRegistry: async () => [
-    {
-      id: "claude",
-      name: "Claude Code",
-      tier: "L1",
-      command: "claude",
-      available: true,
-      version: "1.0.24",
-    },
-  ],
-});
+setNativeBridgeMock({});
 
 function PluginsStoreTestHarness(): JSX.Element {
   activeSpaceId.set("default");
   activeThemePreset.set("tone-paper-light");
+  installedThemePacks.set(["tone-paper-light"]);
   return (
     <View class="flex-1 bg-background">
       <View class="flex-row items-center gap-3 px-2">

@@ -47,11 +47,18 @@ import {
   VALID_ROUTES,
 } from "./navigation";
 import { syncPendingApprovals } from "./notification";
-import { accentColor, activeThemePreset, appearanceMode, typographyPrefs } from "./theme";
+import {
+  accentColor,
+  activeThemePreset,
+  appearanceMode,
+  restoreInstalledThemePacks,
+  typographyPrefs,
+} from "./theme";
 import { cleanupToastTimer, pushToast } from "./toast";
 import {
   PREF_ACCENT_COLOR,
   PREF_APPEARANCE,
+  PREF_INSTALLED_THEMES,
   PREF_NAV_ORDER,
   PREF_ROUTE,
   PREF_SIDEBAR,
@@ -70,6 +77,7 @@ export async function restorePersistedPreferences(): Promise<DesktopPrefs> {
       prefs,
       savedAppearance,
       savedThemePreset,
+      savedInstalledThemesRaw,
       savedAccentColor,
       savedTypographyRaw,
       savedSidebarMode,
@@ -83,6 +91,7 @@ export async function restorePersistedPreferences(): Promise<DesktopPrefs> {
       nativeBridge.appStateGet().catch((): DesktopPrefs => ({})),
       Storage.getItem(PREF_APPEARANCE).catch(() => null),
       Storage.getItem(PREF_THEME_PRESET).catch(() => null),
+      Storage.getItem(PREF_INSTALLED_THEMES).catch(() => null),
       Storage.getItem(PREF_ACCENT_COLOR).catch(() => null),
       Storage.getItem(PREF_TYPOGRAPHY).catch(() => null),
       Storage.getItem(PREF_SIDEBAR_MODE).catch(() => null),
@@ -110,6 +119,7 @@ export async function restorePersistedPreferences(): Promise<DesktopPrefs> {
           ? "tone-obsidian-dark"
           : "tone-paper-light";
     activeThemePreset.set(restoredThemePack);
+    restoreInstalledThemePacks(savedInstalledThemesRaw, restoredThemePack);
 
     const rawAccent = prefs.extra?.accentColor ?? prefs.accentColor ?? savedAccentColor;
     const restoredAccent = sanitizeAccentColor(rawAccent);

@@ -30,8 +30,8 @@ export function PluginPermissionDialog(props: PluginPermissionDialogProps): JSX.
       }
       description={
         isZh()
-          ? "启用前请核对权限范围与声明工具；写操作需人工审批。"
-          : "Review scopes and declared tools before enabling; write actions require approval."
+          ? "安装前请核对权限范围与声明工具；写操作需人工审批。"
+          : "Review scopes and declared tools before installing; write actions require approval."
       }
       onClose={props.onClose}
       footer={
@@ -47,7 +47,7 @@ export function PluginPermissionDialog(props: PluginPermissionDialogProps): JSX.
             variant="primary"
             size="sm"
             testID="plugin-permission-confirm-btn"
-            label={isZh() ? "确认授权并启用" : "Approve & Enable"}
+            label={isZh() ? "确认授权并安装" : "Approve & Install"}
             onPress={() => {
               const target = props.item;
               props.onClose();

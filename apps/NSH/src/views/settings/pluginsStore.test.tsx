@@ -199,11 +199,11 @@ function buildStoreNetwork(
   };
 }
 
-describe("Plugin Marketplace icon coverage & catalog merge", () => {
-  test("maps all 7 built-in core modules and 7 official Registry entries to dedicated SVG assets", () => {
+describe("Plugin Marketplace icon coverage & strict Plugin Contract merge", () => {
+  test("maps all 7 built-in core modules and 3 official Theme entries to dedicated SVG assets", () => {
     expect(CORE_PLUGIN_META.length).toBe(7);
-    expect(OFFICIAL_REGISTRY_ENTRIES.length).toBe(7);
-    expect(PLUGIN_MARKET_GROUP_ORDER.length).toBe(10);
+    expect(OFFICIAL_REGISTRY_ENTRIES.length).toBe(3);
+    expect(PLUGIN_MARKET_GROUP_ORDER.length).toBe(8);
 
     for (const core of CORE_PLUGIN_META) {
       const byId = resolvePluginIconKey({ id: core.id, moduleId: core.moduleId });
@@ -221,12 +221,12 @@ describe("Plugin Marketplace icon coverage & catalog merge", () => {
       expect(Boolean(PLUGIN_ICON_ASSETS[entry.iconKey])).toBe(true);
     }
 
-    // Sub-capability core.agent.harness resolves to dedicated core-harness SVG (never fallback gear)
+    // Sub-capability core.agent.harness resolves to dedicated core-harness SVG
     expect(resolvePluginIconKey("core.agent.harness")).toBe("core-harness");
     expect(Boolean(PLUGIN_ICON_ASSETS["core-harness"])).toBe(true);
   });
 
-  test("assigns every core module, registry entry, locale pack, dynamic extension, and local harness to its exact 10-group taxonomy", () => {
+  test("includes only installable plugins (core, sidecar, theme, locale) and strictly excludes templates, harnesses, MCP, and skills", () => {
     const items = mergePluginStoreCatalog({
       backendPlugins: [
         {
@@ -279,111 +279,61 @@ describe("Plugin Marketplace icon coverage & catalog merge", () => {
           network_policy: "none",
         },
       ],
-      harnesses: [
-        {
-          id: "claude",
-          name: "Claude Code",
-          tier: "L1",
-          command: "claude",
-          available: true,
-          version: "1.0.24",
-        },
-      ],
+      activeThemeSlug: "tone-paper-light",
+      installedThemes: ["tone-paper-light"],
       locale: "zh-CN",
     });
 
     const byKey = (key: string) => items.find((i) => i.id === key || i.slug === key);
 
-    // 1. ai_agents
-    expect(byKey("core.chat")?.marketGroup).toBe("ai_agents");
-    expect(byKey("core.bots")?.marketGroup).toBe("ai_agents");
-    expect(byKey("core.meetings")?.marketGroup).toBe("ai_agents");
-    expect(byKey("skill.contract-reviewer")?.marketGroup).toBe("ai_agents");
+    // Core modules (parent + child) with unified installed/canUninstall flags
+    expect(byKey("core.chat")?.installed).toBe(true);
+    expect(byKey("core.workspace")?.installed).toBe(true);
+    expect(byKey("core.workflows")?.installed).toBe(false);
+    expect(byKey("core.workflows")?.title).toBe("自动化工作流");
+    expect(byKey("core.tables")?.parentId).toBe("core.workspace");
+    expect(byKey("core.bots")?.parentId).toBe("core.chat");
 
-    // 2. knowledge_docs (core.workspace absorbs core.kb)
-    expect(byKey("core.workspace")?.marketGroup).toBe("knowledge_docs");
-    expect(byKey("core.workspace")?.openRoute).toBe("workspace");
-    expect(byKey("core.workspace")?.enabled).toBe(true);
-    expect(byKey("core.workspace")?.uiSlots).toContain("workspace_node");
-    expect(byKey("core.kb")).toBeUndefined();
-    expect(byKey("core.refinery")).toBeUndefined();
+    // Third-party Sidecar extension is included
+    expect(byKey("ext-custom-linter")?.kind).toBe("plugin");
+    expect(byKey("ext-custom-linter")?.installed).toBe(true);
 
-    // 3. data_extraction
-    expect(byKey("core.tables")?.marketGroup).toBe("data_extraction");
-    expect(byKey("core.tables")?.uiSlots).toContain("workspace_node");
-    expect(byKey("core.ontology")).toBeUndefined();
+    // Non-plugins MUST be excluded from the plugin marketplace
+    expect(byKey("crm-pipeline")).toBeUndefined();
+    expect(byKey("project-sprint")).toBeUndefined();
+    expect(byKey("kb-wiki-ops")).toBeUndefined();
+    expect(byKey("finance-approval")).toBeUndefined();
+    expect(byKey("mcp.linear-sync")).toBeUndefined();
+    expect(byKey("skill.contract-reviewer")).toBeUndefined();
 
-    // 4. team_collab
-    expect(byKey("core.calendar")?.marketGroup).toBe("team_collab");
-    expect(byKey("core.calendar")?.uiSlots).toContain("workspace_node");
-    expect(byKey("core.meetings")?.uiSlots).toContain("workspace_node");
-    expect(byKey("core.projects")).toBeUndefined();
-    expect(byKey("core.collab")).toBeUndefined();
+    // Appearance themes follow unified install/uninstall lifecycle with last-theme guard
+    expect(byKey("tone-paper-light")?.installed).toBe(true);
+    expect(byKey("tone-paper-light")?.isActiveTheme).toBe(true);
+    expect(byKey("tone-paper-light")?.canUninstall).toBe(false);
+    expect(byKey("tone-obsidian-dark")?.installed).toBe(false);
+    expect(byKey("tone-slate-pro")?.installed).toBe(false);
 
-    // 5. integration_auto
-    const workflows = byKey("core.workflows");
-    expect(workflows?.marketGroup).toBe("integration_auto");
-    expect(workflows?.enabled).toBe(false);
-    expect(workflows?.title).toBe("自动化工作流");
-    expect(workflows?.developer).toBe("FDBase 官方");
-    expect(byKey("mcp.linear-sync")?.marketGroup).toBe("integration_auto");
-    expect(byKey("core.connectors")).toBeUndefined();
-    expect(byKey("core.channels")).toBeUndefined();
-
-    // 6. dev_tools
-    expect(byKey("ext-custom-linter")?.marketGroup).toBe("dev_tools");
-    expect(byKey("core.devstudio")).toBeUndefined();
-    expect(byKey("core.gitkb")).toBeUndefined();
-
-    // 7. local_engines
-    const claude = byKey("harness:claude");
-    expect(claude?.kind).toBe("harness");
-    expect(claude?.version).toBe("1.0.24");
-    expect(claude?.developer).toBe("Anthropic");
-    expect(claude?.openRoute).toBe("agent");
-    expect(claude?.marketGroup).toBe("local_engines");
-
-    // 8. templates
-    expect(byKey("crm-pipeline")?.marketGroup).toBe("templates");
-    expect(byKey("project-sprint")?.marketGroup).toBe("templates");
-    expect(byKey("kb-wiki-ops")?.marketGroup).toBe("templates");
-    expect(byKey("finance-approval")?.marketGroup).toBe("templates");
-
-    // 9. themes
-    expect(byKey("tone-paper-light")?.marketGroup).toBe("themes");
-    expect(byKey("tone-obsidian-dark")?.marketGroup).toBe("themes");
-    expect(byKey("tone-slate-pro")?.marketGroup).toBe("themes");
-
-    // 10. locales (all 5 equal G0 declarative language packs)
+    // Language packs follow the exact same install/uninstall lifecycle
     const zhPack = byKey("fdbase.locale.zh-cn");
     const enPack = byKey("fdbase.locale.en");
-    const twPack = byKey("fdbase.locale.zh-tw");
     const jaPack = byKey("fdbase.locale.ja");
-    const koPack = byKey("fdbase.locale.ko");
-    expect(zhPack?.marketGroup).toBe("locales");
-    expect(zhPack?.localePack?.installed).toBe(true);
-    expect(zhPack?.localePack?.canUninstall).toBe(true);
-    expect(enPack?.localePack?.installed).toBe(true);
-    expect(enPack?.localePack?.canUninstall).toBe(true);
-    expect(twPack?.localePack?.installed).toBe(false);
-    expect(jaPack?.localePack?.installed).toBe(false);
-    expect(koPack?.localePack?.installed).toBe(false);
-    expect(jaPack?.localePack?.coveragePercent).toBe(100);
+    expect(zhPack?.installed).toBe(true);
+    expect(zhPack?.canUninstall).toBe(true);
+    expect(enPack?.installed).toBe(true);
+    expect(jaPack?.installed).toBe(false);
 
-    // Last-locale guard when only 1 non-default pack remains installed
+    // Last-locale guard when only 1 pack remains installed
     const soloJa = mergePluginStoreCatalog({
       backendPlugins: [],
       extensionCatalog: [],
-      harnesses: [],
       locale: "ja",
       installedLocales: ["ja"],
       activeLocale: "ja",
     }).find((i) => i.id === "fdbase.locale.ja");
-    expect(soloJa?.localePack?.installed).toBe(true);
-    expect(soloJa?.localePack?.isActive).toBe(true);
-    expect(soloJa?.localePack?.canUninstall).toBe(false);
+    expect(soloJa?.installed).toBe(true);
+    expect(soloJa?.canUninstall).toBe(false);
 
-    // Third-party community disk pack (fr) merges dynamically into locales channel with local/community origin & filePath
+    // Third-party community disk pack merges cleanly into locale kind
     const frPack = parseLocalePackJson(
       JSON.stringify({
         schema_version: "fdbase.locale.pack/v1",
@@ -403,25 +353,15 @@ describe("Plugin Marketplace icon coverage & catalog merge", () => {
     const mergedWithCommunity = mergePluginStoreCatalog({
       backendPlugins: [],
       extensionCatalog: [],
-      harnesses: [],
       locale: "zh-CN",
       installedLocales: ["zh-CN", "en", "fr"],
       installedPacks: [frPack],
       activeLocale: "fr",
     });
     const frItem = mergedWithCommunity.find((i) => i.id === "community.locale.fr");
-    const zhOfficial = mergedWithCommunity.find((i) => i.id === "fdbase.locale.zh-cn");
-    expect(zhOfficial?.originLabel).toBe("FDBase 官方 · G0 声明式语言包");
     expect(frItem?.kind).toBe("locale");
-    expect(frItem?.marketGroup).toBe("locales");
-    expect(frItem?.slug).toBe("locale-fr");
-    expect(frItem?.title).toBe("Français");
-    expect(frItem?.originLabel).toBe("本地/社区 · G0 声明式语言包");
-    expect(frItem?.localePack?.isOfficial).toBe(false);
-    expect(frItem?.localePack?.installed).toBe(true);
-    expect(frItem?.localePack?.isActive).toBe(true);
-    expect(frItem?.localePack?.canUninstall).toBe(true);
-    expect(frItem?.localePack?.scriptGlyph).toBe("Fr");
+    expect(frItem?.installed).toBe(true);
+    expect(frItem?.canUninstall).toBe(true);
     expect(frItem?.localePack?.filePath).toBe(
       "/Users/test/Library/Application Support/FDBase/plugins/locales/fr.json",
     );
@@ -502,7 +442,6 @@ describe("Plugin Marketplace icon coverage & catalog merge", () => {
         mergePluginStoreCatalog({
           backendPlugins: [],
           extensionCatalog: [],
-          harnesses: [],
           locale: resolvedLocale(),
           installedLocales: installedLocaleIds(),
           installedPacks: installedLocalePacks(),
@@ -568,8 +507,8 @@ describe("Plugin Marketplace icon coverage & catalog merge", () => {
   });
 });
 
-describe("Plugin Marketplace App Store UI & Detail Page (headless)", () => {
-  test("renders 2-row App Store header, Discover editorial home, dedicated channels, installed view, search, and detail breadcrumbs", async () => {
+describe("Unified VS Code-Style Plugin Marketplace & Recursive Detail Page (headless)", () => {
+  test("renders one uniform card facade across All, Core, Extensions, Themes, Language Packs, Installed, Search, and recursive parent-child detail views", async () => {
     const app = await open("./PluginsStoreTestHarness.tsx", {
       width: 1280,
       height: 860,
@@ -579,162 +518,125 @@ describe("Plugin Marketplace App Store UI & Detail Page (headless)", () => {
 
     await app.waitFor("id:plugins-store-pane");
     await app.waitFor("id:plugins-store-header");
-    await app.waitFor("id:plugins-discover-view");
-    await app.waitFor("id:plugins-discover-hero");
-    await app.waitFor("id:plugins-section-templates");
-    await app.waitFor("id:plugins-section-themes");
-    await app.waitFor("id:plugins-section-core-discover");
-    await app.waitFor("id:plugins-section-ecosystem-discover");
+    await app.waitFor("id:plugins-channel-all");
+    await app.waitFor("id:plugins-unified-grid");
 
-    // 2-row clean header: no "全部" tab and no redundant 3rd quick-links row
+    // Minimal VS Code-style filter rail: only real installable plugin categories
     expect(app.texts()).toContain("插件市场");
-    expect(app.texts()).toContain("探索");
+    expect(app.texts()).toContain("全部");
     expect(app.texts()).toContain("核心模块");
-    expect(app.texts()).toContain("扩展与技能");
-    expect(app.texts()).toContain("场景模板");
+    expect(app.texts()).toContain("扩展插件");
     expect(app.texts()).toContain("外观主题");
     expect(app.texts()).toContain("语言包");
-    expect(app.texts()).toContain("本机引擎");
     expect(app.texts()).toContain("已安装");
-    expect(app.texts()).not.toContain("全部");
-    expect(app.texts()).not.toContain("核心父子插件容器");
 
-    // Editorial Hero & Shelves content
-    expect(app.texts()).toContain("一键搭建 AI 协作空间");
-    expect(app.texts()).toContain("连接 MCP 与本机算力");
-    expect(app.texts()).toContain("CRM 销售商机管道");
-    expect(app.texts()).toContain("Tone 纸白浅色");
-    expect(app.texts()).toContain("Custom Sidecar Linter");
-
-    // List cards must NOT render developer text noise
-    expect(app.texts()).not.toContain("开发者：FDBase 官方");
-
-    // Clicking "打开" on an enabled module navigates directly to its workbench route
-    await app.press("id:plugin-open-route-core.workspace");
-    await app.waitFor("text:route:workspace");
-
-    // Shelf "See All ›" navigates to dedicated Templates channel
-    await app.press("id:plugins-see-all-templates");
-    await app.waitFor("id:plugins-section-templates");
-    expect(app.texts()).toContain("CRM 销售商机管道");
-    expect(app.texts()).not.toContain("Tone 纸白浅色");
-    expect(app.texts()).not.toContain("统一知识库工作区");
-
-    // Channel Tab: Themes renders miniature preview cards only
-    await app.press("id:plugins-tab-theme");
-    await app.waitFor("id:plugins-section-themes");
-    expect(app.texts()).toContain("Tone 纸白浅色");
+    // Strictly excluded non-plugins and editorial clutter never appear
+    expect(app.texts()).not.toContain("探索");
+    expect(app.texts()).not.toContain("场景模板");
+    expect(app.texts()).not.toContain("本机引擎");
+    expect(app.texts()).not.toContain("扩展与技能");
     expect(app.texts()).not.toContain("CRM 销售商机管道");
+    expect(app.texts()).not.toContain("一键搭建 AI 协作空间");
 
-    // Channel Tab: Core Modules shows deduplicated parent-child hierarchy
+    // All top-level categories use the exact same card facade with Install / Uninstall buttons
+    await app.waitFor("id:plugin-card-core.chat");
+    await app.waitFor("id:plugin-card-core.workspace");
+    await app.waitFor("id:plugin-card-ext-custom-linter");
+    await app.waitFor("id:plugin-card-tone-paper-light");
+    await app.waitFor("id:plugin-uninstall-core.workspace");
+    await app.waitFor("id:plugin-install-tone-obsidian-dark");
+
+    // Switching tabs keeps the exact same unified grid and card style
     await app.press("id:plugins-tab-core");
     await app.waitFor("id:plugins-channel-core");
-    await app.waitFor("id:plugins-parent-child-hierarchy");
+    await app.waitFor("id:plugins-unified-grid");
     expect(app.texts()).toContain("统一知识库工作区");
-    expect(app.texts()).not.toContain("CRM 销售商机管道");
     expect(app.texts()).not.toContain("Tone 纸白浅色");
 
-    // Channel Tab: Extensions & Skills shows empty states for MCP/Skills + Sidecar list
-    await app.press("id:plugins-tab-extensions");
-    await app.waitFor("id:plugins-channel-extensions");
-    await app.waitFor("id:plugins-section-mcp");
-    await app.waitFor("id:plugins-section-skills");
-    await app.waitFor("id:plugins-section-dev_tools");
-    expect(app.texts()).toContain("Custom Sidecar Linter");
+    await app.press("id:plugins-tab-plugin");
+    await app.waitFor("id:plugins-channel-plugin");
+    await app.waitFor("id:plugin-card-ext-custom-linter");
 
-    // Channel Tab: Installed filters to active/installed items only
+    await app.press("id:plugins-tab-theme");
+    await app.waitFor("id:plugins-channel-theme");
+    await app.waitFor("id:plugin-card-tone-paper-light");
+    await app.waitFor("id:plugin-install-tone-obsidian-dark");
+
     await app.press("id:plugins-tab-installed");
     await app.waitFor("id:plugins-channel-installed");
     expect(app.texts()).toContain("统一知识库工作区");
-    expect(app.texts()).not.toContain("CRM 销售商机管道");
+    expect(app.texts()).not.toContain("Tone 黑曜深色");
 
-    // Switch back to Discover Home
-    await app.press("id:plugins-tab-discover");
-    await app.waitFor("id:plugins-discover-view");
-
-    // Open Core module detail view by clicking card body directly
-    await app.press("id:plugin-card-open-core.workspace");
+    // Recursive parent -> child navigation with identical card & detail page structure
+    await app.press("id:plugins-tab-core");
+    await app.press("id:plugin-card-open-core.chat");
     await app.waitFor("id:plugin-detail-view");
-    await app.waitFor("id:plugin-detail-breadcrumb-group");
-    await app.waitFor("id:plugin-detail-developer");
-    expect(app.texts()).toContain("知识与文档");
-    expect(app.texts()).toContain("FDBase 官方");
+    await app.waitFor("id:plugin-detail-children");
+    await app.waitFor("id:plugin-detail-config");
+    await app.waitFor("id:plugin-card-core.workflows");
+    await app.waitFor("id:plugin-install-core.workflows");
 
-    // Return to Discover Home
+    // Install child plugin directly from parent detail page's uniform child card
+    await app.press("id:plugin-install-core.workflows");
+    await app.waitFor("text:已安装「自动化工作流」");
+
+    // Click into child plugin -> identical detail view with parent breadcrumb and config section
+    await app.press("id:plugin-card-open-core.workflows");
+    await app.waitFor("id:plugin-detail-breadcrumb-parent");
+    await app.waitFor("id:plugin-detail-config");
+    await app.waitFor("id:plugin-detail-config-link-approvals");
+    expect(app.texts()).toContain("自动化工作流");
+
+    // Back button returns smoothly from child -> parent -> marketplace list
     await app.press("id:plugin-detail-back");
-    await app.waitFor("id:plugins-discover-view");
-
-    // Open Local CLI Harness detail view from Local Engines channel
-    await app.press("id:plugins-tab-harness");
-    await app.waitFor("id:plugins-section-local_engines");
-    await app.press("id:plugin-card-open-harness:claude");
-    await app.waitFor("id:plugin-detail-view");
-    expect(app.texts()).toContain("本机 CLI 引擎");
-    expect(app.texts()).toContain("Anthropic");
-    await app.press("id:plugin-detail-open-btn");
-    await app.waitFor("text:route:agent");
+    await app.waitFor("id:plugin-detail-children");
+    expect(app.texts()).toContain("AI 助手与对话编排");
     await app.press("id:plugin-detail-back");
+    await app.waitFor("id:plugins-channel-core");
 
-    // Open Theme detail view from Discover
-    await app.press("id:plugins-tab-discover");
-    await app.press("id:plugin-card-open-tone-paper-light");
-    await app.waitFor("id:plugin-detail-palette");
-    expect(app.texts()).toContain("外观主题");
-    expect(app.texts()).toContain("--background");
-    await app.press("id:plugin-detail-back");
-
-    // Open Template detail view from Discover
-    await app.press("id:plugin-card-open-crm-pipeline");
-    await app.waitFor("id:plugin-detail-models");
-    expect(app.texts()).toContain("场景模板");
-    expect(app.texts()).toContain("accounts");
-    await app.press("id:plugin-detail-back");
-
-    // Global cross-channel search finds workflows grouped under integration_auto & supports toggle
+    // Search discovers child plugins directly with the exact same card facade
     await app.type("id:plugins-store-search", "自动化工作流");
     await app.waitFor("id:plugins-search-results");
-    await app.waitFor("id:plugins-section-integration_auto");
     await app.waitFor("id:plugin-card-core.workflows");
-    await app.press("id:plugin-switch-core.workflows");
-    await app.waitFor("text:已启用「自动化工作流」");
+    await app.press("id:plugins-store-search-clear");
 
-    // Verify detail breadcrumb shows 集成与自动化
-    await app.press("id:plugin-card-open-core.workflows");
-    await app.waitFor("id:plugin-detail-view");
-    expect(app.texts()).toContain("集成与自动化");
-
-    // Return and verify advanced MCP settings link tucked inside ··· overflow menu
-    await app.press("id:plugin-detail-back");
-    await app.press("id:plugins-more-btn");
-    await app.waitFor("id:plugins-link-mcp");
-    await app.press("id:plugins-link-mcp");
-    await app.waitFor("text:route:settings");
+    // Core plugin detail configuration allows opening workbench route
+    await app.press("id:plugin-card-open-core.workspace");
+    await app.waitFor("id:plugin-detail-open-btn");
+    await app.press("id:plugin-detail-open-btn");
+    await app.waitFor("text:route:workspace");
   });
 
-  test("keeps ToneSwitch thumb high-contrast against white checked track in dark mode", async () => {
+  test("supports unified Theme Pack install, detail-page preview & activation, uninstall, and last-theme guard", async () => {
     const app = await open("./PluginsStoreTestHarness.tsx", {
       width: 1280,
       height: 860,
       locale: "zh-Hans-CN",
-      colorScheme: "dark",
       network: buildStoreNetwork(),
     });
 
-    await app.waitFor("id:plugins-tab-core");
-    await app.press("id:plugins-tab-core");
-    await app.waitFor("id:plugin-parent-switch-core.workspace");
-    await app.waitFor("id:plugin-child-switch-core.workflows");
+    await app.waitFor("id:plugins-store-pane");
+    await app.press("id:plugins-tab-theme");
+    await app.waitFor("id:plugins-channel-theme");
 
-    const onThumbStyle = app.viewStyle("id:plugin-parent-switch-core.workspace-thumb");
-    const offThumbStyle = app.viewStyle("id:plugin-child-switch-core.workflows-thumb");
-    const onA11y = app.accessibility("id:plugin-parent-switch-core.workspace");
-    const offA11y = app.accessibility("id:plugin-child-switch-core.workflows");
-    expect(onA11y?.checked).toBe("true");
-    expect(offA11y?.checked).toBe("false");
-    // In dark mode: checked track is light primary (#f2f2f5ff), so thumb MUST be dark obsidian (#070708ff),
-    // while unchecked track is translucent dark gray so thumb is pure white (#ffffffff).
-    expect(onThumbStyle?.backgroundColor).toBe("#070708ff");
-    expect(offThumbStyle?.backgroundColor).toBe("#ffffffff");
+    // Only tone-paper-light is installed initially -> last-theme guard disables uninstall
+    expect(app.accessibility("id:plugin-uninstall-tone-paper-light")?.disabled).toBe(true);
+
+    // Install tone-obsidian-dark via standard Install button
+    await app.press("id:plugin-install-tone-obsidian-dark");
+    await app.waitFor("id:plugin-uninstall-tone-obsidian-dark");
+
+    // Open tone-obsidian-dark detail view -> inspect palette preview & activate inside Config section
+    await app.press("id:plugin-card-open-tone-obsidian-dark");
+    await app.waitFor("id:plugin-detail-palette");
+    await app.waitFor("id:plugin-detail-apply-theme-btn");
+    await app.press("id:plugin-detail-apply-theme-btn");
+    await app.waitFor("text:theme:tone-obsidian-dark");
+
+    // Uninstall tone-obsidian-dark from detail view -> cleanly falls back to remaining installed theme
+    await app.press("id:plugin-detail-uninstall-btn");
+    await app.waitFor("text:theme:tone-paper-light");
+    await app.waitFor("id:plugin-detail-install-btn");
   });
 
   test("supports ManifestV2 permission review modal and local dev hot-reload inside overflow menu (P2-3)", async () => {
@@ -771,216 +673,13 @@ describe("Plugin Marketplace App Store UI & Detail Page (headless)", () => {
     await app.waitFor("text:本地开发插件已完成热重载");
   });
 
-  test("supports full MCP server lifecycle: preset creation, tool sync, detail playground invoke, and confirmed deletion", async () => {
-    const createdServer = {
-      id: "srv-linear-1",
-      space_id: "default",
-      name: "Linear",
-      transport: "http",
-      endpoint_url: "https://mcp.linear.app/sse",
-      args: [],
-      allow_private: false,
-      has_headers_secret: true,
-      enabled: true,
-      discovered_tools: [],
-      consecutive_failures: 0,
-      last_error: null,
-      circuit_open_until: null,
-    };
-    const syncedServer = {
-      ...createdServer,
-      discovered_tools: [
-        {
-          name: "linear_list_issues",
-          description: "List active Linear issues",
-          read_only: true,
-          input_schema: {
-            type: "object",
-            properties: {
-              team: { type: "string" },
-            },
-          },
-        },
-      ],
-    };
-
-    const app = await open("./PluginsStoreTestHarness.tsx", {
-      width: 1280,
-      height: 1120,
-      locale: "zh-Hans-CN",
-      network: buildStoreNetwork({
-        "POST */api/v1/mcp/servers": jsonResp(createdServer, 201),
-        "POST */api/v1/mcp/servers/srv-linear-1/sync": jsonResp({
-          server: syncedServer,
-          tools_synced: 1,
-        }),
-        "POST */api/v1/mcp/servers/srv-linear-1/invoke": jsonResp({
-          ok: true,
-          is_error: false,
-          content: { issues: [{ id: "ENG-42", title: "Ship Plugin Store" }] },
-        }),
-        "DELETE */api/v1/mcp/servers/srv-linear-1": jsonResp({ ok: true }),
-      }),
-    });
-
-    await app.waitFor("id:plugins-store-pane");
-
-    // Open Add dropdown -> Connect MCP Server drawer
-    await app.press("id:plugins-add-btn");
-    await app.waitFor("id:plugins-add-mcp");
-    await app.press("id:plugins-add-mcp");
-    await app.waitFor("id:mcp-preset-linear");
-
-    // Apply Linear preset and submit (create + auto sync)
-    await app.press("id:mcp-preset-linear");
-    await app.press("id:mcp-submit-btn");
-
-    // Switch to Extensions & Skills channel -> created MCP card appears
-    await app.press("id:plugins-tab-extensions");
-    await app.waitFor("id:plugin-card-mcp.srv-linear-1");
-    expect(app.texts()).toContain("Linear");
-
-    // Open detail view and verify McpInspectorSection & Tool Playground invocation
-    await app.press("id:plugin-card-open-mcp.srv-linear-1");
-    await app.waitFor("id:mcp-inspector-health");
-    await app.waitFor("id:mcp-tool-playground");
-    await app.press("id:mcp-tool-toggle-linear_list_issues");
-    await app.waitFor("id:mcp-playground-run");
-    await app.press("id:mcp-playground-run");
-    await app.waitFor("id:mcp-playground-output");
-    expect(app.texts().some((t) => t.includes("ENG-42"))).toBe(true);
-
-    // Confirm deletion via ToneDialog and return to extensions channel
-    await app.press("id:mcp-delete-btn");
-    await app.waitFor("id:mcp-delete-dialog");
-    await app.press("id:mcp-delete-confirm-btn");
-    await app.waitFor("id:plugins-channel-extensions");
-    expect(app.texts()).not.toContain("Linear");
-  });
-
-  test("supports full AI Skill lifecycle: template preset, security scan, creation, detail rescan, and confirmed deletion", async () => {
-    const createdSkill = {
-      id: "sk-pr-1",
-      space_id: "default",
-      slug: "pr-reviewer",
-      name: "PR 代码审查官",
-      description: "基于工程规范审查 Pull Request 风险与边界问题",
-      content_md: "# PR 代码审查官\n检查安全边界与测试覆盖。",
-      triggers: ["review", "pr", "代码审查"],
-      scan_status: "passed",
-      enabled: true,
-      created_at: "2027-01-01T00:00:00Z",
-      updated_at: "2027-01-01T00:00:00Z",
-    };
-
-    const app = await open("./PluginsStoreTestHarness.tsx", {
-      width: 1280,
-      height: 860,
-      locale: "zh-Hans-CN",
-      network: buildStoreNetwork({
-        "POST */api/v1/skills/scan": jsonResp({
-          safe: true,
-          findings: [],
-        }),
-        "POST */api/v1/skills": jsonResp(createdSkill, 201),
-        "DELETE */api/v1/skills/sk-pr-1": jsonResp({ ok: true }),
-      }),
-    });
-
-    await app.waitFor("id:plugins-store-pane");
-
-    // Open Add dropdown -> Create AI Skill drawer
-    await app.press("id:plugins-add-btn");
-    await app.waitFor("id:plugins-add-skill");
-    await app.press("id:plugins-add-skill");
-    await app.waitFor("id:skill-preset-pr-reviewer");
-
-    // Clicking preset fills fields and triggers POST /skills/scan
-    await app.press("id:skill-preset-pr-reviewer");
-    await app.waitFor("id:skill-scan-report");
-    expect(app.texts()).toContain("安全扫描通过，未检出高危规则命中。");
-
-    // Submit creation -> card appears inside Extensions & Skills channel
-    await app.press("id:skill-submit-btn");
-    await app.press("id:plugins-tab-extensions");
-    await app.waitFor("id:plugin-card-skill.pr-reviewer");
-
-    // Enter detail view -> verify triggers, live rescan, and delete confirmation
-    await app.press("id:plugin-card-open-skill.pr-reviewer");
-    await app.waitFor("id:skill-inspector-meta");
-    await app.waitFor("id:skill-inspector-content");
-    expect(app.texts()).toContain("review");
-
-    await app.press("id:skill-rescan-btn");
-    await app.waitFor("id:skill-inspector-scan-result");
-    expect(app.texts()).toContain("安全扫描通过，未检出高危规则命中。");
-
-    await app.press("id:skill-delete-btn");
-    await app.waitFor("id:skill-delete-dialog");
-    await app.press("id:skill-delete-confirm-btn");
-    await app.waitFor("id:plugins-channel-extensions");
-    expect(app.texts()).not.toContain("PR 代码审查官");
-  });
-
-  test("supports one-click template deploy, Tone theme switch, hero starter bundle assembly, and dynamic 7 core count", async () => {
-    const app = await open("./PluginsStoreTestHarness.tsx", {
-      width: 1280,
-      height: 860,
-      locale: "zh-Hans-CN",
-      network: buildStoreNetwork({
-        "POST */api/v1/fitout/import": jsonResp({
-          id: "fit-crm-1",
-          space_id: "default",
-          pack_id: "fdbase.template.crm-pipeline",
-          pack_version: "1.0.0",
-          status: "applied",
-          installed_at: "2027-01-01T00:00:00Z",
-        }),
-        "PATCH */api/v1/plugins": jsonResp({
-          id: "core.calendar",
-          module_id: "calendar",
-          name: "Calendar & Deadlines",
-          description: "Calendar",
-          driver: "builtin",
-          enabled: true,
-        }),
-      }),
-    });
-
-    await app.waitFor("id:plugins-store-pane");
-    await app.waitFor("id:plugins-starter-bundles");
-
-    // One-click deploy template directly from Discover shelf
-    await app.waitFor("id:plugin-deploy-crm-pipeline");
-    await app.press("id:plugin-deploy-crm-pipeline");
-    await app.waitFor("text:已在当前空间部署模板「CRM 销售商机管道」");
-    await app.waitFor("id:plugin-open-route-crm-pipeline");
-
-    // One-click apply Tone theme directly from Discover miniature swatch card
-    await app.waitFor("id:plugin-apply-theme-tone-obsidian-dark");
-    await app.press("id:plugin-apply-theme-tone-obsidian-dark");
-    await app.waitFor("text:theme:tone-obsidian-dark");
-    await app.waitFor("id:plugin-theme-active-tone-obsidian-dark");
-
-    // One-click apply AI Starter Bundle directly from Hero Card
-    await app.waitFor("id:starter-bundle-apply-team-knowledge-ops");
-    await app.press("id:starter-bundle-apply-team-knowledge-ops");
-    await app.waitFor("text:已装配方案「团队知识与会议中枢」（启用 1 个模块，部署 1 个模板）");
-
-    // Verify dynamic 7 core count in ··· Overflow Popover
-    await app.press("id:plugins-more-btn");
-    await app.waitFor("id:plugins-source-core-count");
-    expect(app.texts().some((t) => t.endsWith("/ 7"))).toBe(true);
-  });
-
-  test("supports equal HTTPS Language Pack install, failure toast without faking install, live switch, uninstall & re-install of zh-CN/en, active fallback, and last-locale guard", async () => {
+  test("supports uniform HTTPS Language Pack install, detail-page activation, uninstall & re-install of zh-CN/en, active fallback, and last-locale guard", async () => {
     const app = await open("./PluginsStoreTestHarness.tsx", {
       width: 1280,
       height: 860,
       locale: "zh-Hans-CN",
       network: buildStoreNetwork(
         makeLocaleDownloadStubs({
-          // Simulate offline / HTTP 503 for Korean to prove UI never fakes install on failure
           [`GET ${OFFICIAL_LOCALE_CATALOG_BY_ID.ko.downloadUrl}`]: {
             status: 503,
             headers: { "content-type": "text/plain" },
@@ -992,85 +691,62 @@ describe("Plugin Marketplace App Store UI & Detail Page (headless)", () => {
 
     await app.waitFor("id:plugins-store-pane");
     await app.press("id:plugins-tab-locale");
-    await app.waitFor("id:plugins-section-locales");
-    await app.waitFor("id:plugins-locale-import-btn");
+    await app.waitFor("id:plugins-channel-locale");
 
-    // Default installed: zh-CN (active) & en; zh-TW / ja / ko available for install
-    await app.waitFor("id:plugin-locale-active-locale-zh-cn");
-    await app.waitFor("id:plugin-uninstall-locale-locale-zh-cn");
-    await app.waitFor("id:plugin-apply-locale-locale-en");
-    await app.waitFor("id:plugin-uninstall-locale-locale-en");
-    await app.waitFor("id:plugin-install-locale-locale-zh-tw");
-    await app.waitFor("id:plugin-install-locale-locale-ja");
-    await app.waitFor("id:plugin-install-locale-locale-ko");
+    // Default installed: zh-CN & en show uniform Uninstall; zh-TW / ja / ko show uniform Install
+    await app.waitFor("id:plugin-uninstall-locale-zh-cn");
+    await app.waitFor("id:plugin-uninstall-locale-en");
+    await app.waitFor("id:plugin-install-locale-zh-tw");
+    await app.waitFor("id:plugin-install-locale-ja");
+    await app.waitFor("id:plugin-install-locale-ko");
 
     // Failing download (HTTP 503 on ko) shows clean error toast and keeps ko uninstalled
-    await app.press("id:plugin-install-locale-locale-ko");
+    await app.press("id:plugin-install-locale-ko");
     await app.waitFor("text:语言包下载失败");
-    await app.waitFor("id:plugin-install-locale-locale-ko");
-    expect(app.shows("id:plugin-apply-locale-locale-ko")).toBe(false);
+    await app.waitFor("id:plugin-install-locale-ko");
 
-    // Install zh-TW over HTTPS stub & switch live
-    await app.press("id:plugin-install-locale-locale-zh-tw");
-    await app.waitFor("id:plugin-apply-locale-locale-zh-tw");
-    await app.press("id:plugin-apply-locale-locale-zh-tw");
-    await app.waitFor("id:plugin-locale-active-locale-zh-tw");
-    await app.waitFor("text:語言包");
-
-    // Open zh-TW detail view and verify specimen, glyph, BCP 47, coverage, source URL, SHA-256, and hidden disk filePath
+    // Install zh-TW via uniform card Install button -> open detail view to configure & activate
+    await app.press("id:plugin-install-locale-zh-tw");
+    await app.waitFor("id:plugin-uninstall-locale-zh-tw");
     await app.press("id:plugin-card-open-locale-zh-tw");
     await app.waitFor("id:plugin-detail-locale-section");
+    await app.waitFor("id:plugin-detail-apply-locale-btn");
+    await app.press("id:plugin-detail-apply-locale-btn");
+    await app.waitFor("text:語言包");
+
+    // Verify detail specimen, coverage, and hidden filePath reveal
     await app.waitFor("id:plugin-detail-locale-glyph");
     await app.waitFor("id:plugin-detail-locale-bcp47");
     await app.waitFor("id:plugin-detail-locale-coverage");
-    await app.waitFor("id:plugin-detail-locale-source-url");
-    await app.waitFor("id:plugin-detail-locale-sha256");
     await app.waitFor("id:plugin-detail-locale-filepath");
     expect(app.texts()).toContain("繁");
-    expect(app.texts()).toContain("zh-TW");
-    expect(app.texts()).toContain("你好，世界");
-    expect(app.texts().some((txt) => txt.includes("100%"))).toBe(true);
-    // Raw disk path & HTTPS source URL are concealed by SettingsHiddenDetail until revealed on demand
     expect(app.texts().join(" ")).not.toContain("/tmp/fdbase-headless/plugins/locales/zh-TW.json");
-    expect(app.texts().join(" ")).not.toContain(OFFICIAL_LOCALE_CATALOG_BY_ID["zh-TW"].downloadUrl);
     await app.press("id:plugin-detail-locale-filepath-reveal");
     await app.waitFor("id:plugin-detail-locale-filepath-value");
     expect(app.texts().join(" ")).toContain("/tmp/fdbase-headless/plugins/locales/zh-TW.json");
     await app.press("id:plugin-detail-back");
-    await app.waitFor("id:plugins-section-locales");
+    await app.waitFor("id:plugins-channel-locale");
 
-    // Uninstall BOTH zh-CN and en freely (proving zero built-in privilege!)
-    await app.press("id:plugin-uninstall-locale-locale-zh-cn");
-    await app.waitFor("id:plugin-install-locale-locale-zh-cn");
-    await app.press("id:plugin-uninstall-locale-locale-en");
-    await app.waitFor("id:plugin-install-locale-locale-en");
+    // Uninstall BOTH zh-CN and en freely -> only zh-TW remains -> last-locale guard engages
+    await app.press("id:plugin-uninstall-locale-zh-cn");
+    await app.waitFor("id:plugin-install-locale-zh-cn");
+    await app.press("id:plugin-uninstall-locale-en");
+    await app.waitFor("id:plugin-install-locale-en");
+    expect(app.accessibility("id:plugin-uninstall-locale-zh-tw")?.disabled).toBe(true);
 
-    // Only zh-TW remains -> uninstall is blocked by lastLocaleGuard (full copy lives in detail view)
-    const guardA11y = app.accessibility("id:plugin-uninstall-locale-locale-zh-tw");
-    expect(guardA11y?.disabled).toBe(true);
-
-    // Detail view surfaces last-locale guard banner & disabled uninstall button
+    // Detail view also enforces disabled uninstall on last remaining language pack
     await app.press("id:plugin-card-open-locale-zh-tw");
     await app.waitFor("id:plugin-detail-locale-guard");
-    expect(app.texts().some((txt) => txt.includes("至少需保留一種介面語言"))).toBe(true);
-    expect(app.accessibility("id:plugin-detail-uninstall-locale-btn")?.disabled).toBe(true);
+    expect(app.accessibility("id:plugin-detail-uninstall-btn")?.disabled).toBe(true);
     await app.press("id:plugin-detail-back");
-    await app.waitFor("id:plugins-section-locales");
 
-    // Re-install zh-CN via HTTPS download after uninstalling it, then uninstall again cleanly
-    await app.press("id:plugin-install-locale-locale-zh-cn");
-    await app.waitFor("id:plugin-apply-locale-locale-zh-cn");
-    await app.press("id:plugin-uninstall-locale-locale-zh-cn");
-    await app.waitFor("id:plugin-install-locale-locale-zh-cn");
-
-    // Install ja, activate ja, then uninstall active ja -> smoothly falls back to zh-TW
-    await app.press("id:plugin-install-locale-locale-ja");
-    await app.waitFor("id:plugin-apply-locale-locale-ja");
-    await app.press("id:plugin-apply-locale-locale-ja");
-    await app.waitFor("id:plugin-locale-active-locale-ja");
+    // Re-install ja, activate in detail view, then uninstall active ja -> falls back cleanly to zh-TW
+    await app.press("id:plugin-install-locale-ja");
+    await app.waitFor("id:plugin-uninstall-locale-ja");
+    await app.press("id:plugin-card-open-locale-ja");
+    await app.press("id:plugin-detail-apply-locale-btn");
     await app.waitFor("text:言語パック");
-    await app.press("id:plugin-uninstall-locale-locale-ja");
-    await app.waitFor("id:plugin-locale-active-locale-zh-tw");
+    await app.press("id:plugin-detail-uninstall-btn");
     await app.waitFor("text:語言包");
   });
 });

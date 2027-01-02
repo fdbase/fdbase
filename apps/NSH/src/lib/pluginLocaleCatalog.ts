@@ -226,6 +226,8 @@ export function buildLocalePackStoreItems(input: BuildLocalePackItemsInput): Sto
       securityLabel: isZh ? "零外网出站" : "Zero Egress",
       platforms: ["desktop", "web", "mobile"],
       status: installed ? "installed" : "available",
+      installed,
+      canUninstall,
       enabled: installed,
       toggleable: false,
       securityNote: isOfficial

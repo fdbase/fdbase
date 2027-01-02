@@ -583,11 +583,11 @@ test("switches language live from Settings Language Gallery subpane and syncs in
   await app.press("id:settings-nav-plugins");
   await app.waitFor("id:plugins-store-pane");
   await app.press("id:plugins-tab-locale");
-  await app.waitFor("id:plugin-install-locale-locale-ja");
-  await app.press("id:plugin-install-locale-locale-ja");
-  await app.waitFor("id:plugin-apply-locale-locale-ja");
-  await app.press("id:plugin-install-locale-locale-ko");
-  await app.waitFor("id:plugin-apply-locale-locale-ko");
+  await app.waitFor("id:plugin-install-locale-ja");
+  await app.press("id:plugin-install-locale-ja");
+  await app.waitFor("id:plugin-uninstall-locale-ja");
+  await app.press("id:plugin-install-locale-ko");
+  await app.waitFor("id:plugin-uninstall-locale-ko");
 
   await app.press("id:settings-nav-general");
   await app.waitFor("id:language-entry-btn");

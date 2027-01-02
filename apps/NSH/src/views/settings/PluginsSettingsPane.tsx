@@ -1,17 +1,14 @@
 /**
- * PluginsSettingsPane — macOS App Store-inspired Plugin Marketplace & Management view for FDBase NSH.
+ * PluginsSettingsPane — Unified VS Code-inspired Plugin Marketplace for FDBase NSH.
  *
  * Mounted both as the top-level `PluginsView` (`⌘7`) and inside Settings → Plugins.
- * Information architecture:
- * - Restrained 2-row header (`PluginStoreHeader`) with search, `+ Add ▾`, `···` overflow, and channel rail
- * - Channels (no bloated "All" dump):
- *   - `discover`   : Editorial Nano Banana hero cards + curated shelves with `See All ›`
- *   - `core`       : Two-layer parent-child core modules (deduplicated, zero jargon)
- *   - `extensions` : MCP Servers, AI Skills, and Sidecar extensions with dedicated empty states
- *   - `template`   : Zero-code Fit-Out business templates
- *   - `theme`      : Tone UI miniature window swatch preview cards
- *   - `harness`    : Local CLI agent harnesses with one-click re-detection
- *   - `installed`  : Quiet right-aligned management view of enabled/installed items
+ * Enforces ONE consistent mental model across every category tab:
+ * - Only installable/uninstallable plugins belong here (`core`, `plugin`, `theme`, `locale`).
+ * - Every tab (`All`, `Core Modules`, `Extensions`, `Themes`, `Language Packs`, `Installed`)
+ *   and search results render the EXACT same 2-column `PluginStoreCard` grid.
+ * - Clicking any plugin (parent, child, extension, theme, language pack) opens the same
+ *   `PluginDetailView`; parent plugins recursively list their child plugins using the same
+ *   `PluginStoreCard`, and every plugin configures inside its own detail view.
  */
 import { computed, effect, type JSX, linkedSignal, signal, Text, View } from "nsh";
 import { FileDialog } from "nsh/desktop";
@@ -19,62 +16,43 @@ import { apiClient } from "../../lib/api";
 import {
   installedLocaleIds,
   installedLocalePacks,
-  type MessageKey,
   reloadLocalePacksFromDisk,
   resolvedLocale,
   t,
 } from "../../lib/i18n";
-import { nativeBridge } from "../../lib/native";
 import {
   mergePluginStoreCatalog,
-  PLUGIN_MARKET_GROUP_LABEL_KEY,
-  PLUGIN_MARKET_GROUP_ORDER,
-  type PluginMarketGroup,
+  resolveChildPlugins,
   type StorePluginItem,
 } from "../../lib/pluginCatalog";
-import { createLocalePackActions } from "../../lib/pluginLocaleCatalog";
 import {
   isParentContainerPlugin,
   isSamePluginId,
-  partitionParentChildCorePlugins,
   resolvePluginParentId,
 } from "../../lib/pluginHierarchy";
-import {
-  type AiStarterBundle,
-  buildTemplateFitoutManifest,
-  pickPresetText,
-} from "../../lib/pluginPresets";
+import { createLocalePackActions } from "../../lib/pluginLocaleCatalog";
 import {
   activeRouteParams,
   activeSpaceId,
   activeThemePreset,
   applyStoreTheme,
   buildExtensionSlotContributions,
+  installedThemePacks,
+  installThemePack,
   navigate,
   pushToast,
   setExtensionSlotContributions,
   type StoreThemeSlug,
   syncSpacePluginEnabled,
+  uninstallThemePack,
 } from "../../lib/store";
-import type {
-  FitoutInstallSummary,
-  HarnessAgentInfo,
-  McpServerSummary,
-  PluginItem,
-  SkillSummary,
-  UnifiedExtensionEntry,
-} from "../../lib/types";
-import { G2, ToneButton, ToneEmpty, ToneIcon } from "../../ui";
+import type { PluginItem, UnifiedExtensionEntry } from "../../lib/types";
+import { ToneEmpty } from "../../ui";
 import { animateAgentLayout } from "../agent/motionPresets";
-import { McpServerSheet } from "./McpServerSheet";
-import { ParentChildPluginGroupCard } from "./ParentChildPluginGroupCard";
 import { PluginDetailView } from "./PluginDetailView";
 import { PluginPermissionDialog } from "./PluginPermissionDialog";
 import { PluginStoreCard } from "./PluginStoreCard";
-import { PluginStoreDiscoverView } from "./PluginStoreDiscoverView";
 import { PluginStoreHeader, type PluginStoreTab } from "./PluginStoreHeader";
-import { SkillEditorSheet } from "./SkillEditorSheet";
-import { ThemePreviewCard } from "./ThemePreviewCard";
 
 interface CardPairRow {
   key: string;
@@ -82,14 +60,7 @@ interface CardPairRow {
   right: StorePluginItem | null;
 }
 
-interface GroupedPluginSection {
-  group: PluginMarketGroup;
-  testId: string;
-  titleKey: MessageKey;
-  items: StorePluginItem[];
-}
-
-function pairItemsIntoRows(list: StorePluginItem[]): CardPairRow[] {
+function pairItemsIntoRows(list: readonly StorePluginItem[]): CardPairRow[] {
   const rows: CardPairRow[] = [];
   for (let i = 0; i < list.length; i += 2) {
     const left = list[i];
@@ -106,33 +77,25 @@ function pairItemsIntoRows(list: StorePluginItem[]): CardPairRow[] {
 export function PluginsSettingsPane(): JSX.Element {
   const backendPlugins = signal<PluginItem[]>([]);
   const extensionCatalog = signal<UnifiedExtensionEntry[]>([]);
-  const harnesses = signal<HarnessAgentInfo[]>([]);
-  const mcpServers = signal<McpServerSummary[]>([]);
-  const skills = signal<SkillSummary[]>([]);
-  const fitoutInstalls = signal<FitoutInstallSummary[]>([]);
 
-  const activeTab = linkedSignal<PluginStoreTab>(() =>
-    activeRouteParams().anchor === "theme" ? "theme" : "discover",
-  );
+  const activeTab = linkedSignal<PluginStoreTab>(() => {
+    const anchor = activeRouteParams().anchor;
+    if (anchor === "theme") return "theme";
+    if (anchor === "locale") return "locale";
+    return "all";
+  });
   const searchDraft = signal("");
   const searchQuery = signal("");
-  const selectedPluginId = signal<string | null>(null);
+  const detailStack = signal<string[]>([]);
   const loading = signal(false);
   const hotReloading = signal(false);
   const hotReloadStatus = signal("");
   const pendingPermissionItem = signal<StorePluginItem | null>(null);
-  const addPopoverOpen = signal(false);
   const morePopoverOpen = signal(false);
-  const isZh = () => resolvedLocale() === "zh-CN";
-
   const busyIds = signal<Record<string, boolean>>({});
   const importingLocale = signal(false);
-  const applyingBundleId = signal<string | null>(null);
-  const mcpSheetOpen = signal(false);
-  const editingMcp = signal<McpServerSummary | null>(null);
-  const skillSheetOpen = signal(false);
-  const editingSkill = signal<SkillSummary | null>(null);
 
+  const isZh = () => resolvedLocale() === "zh-CN";
   const isBusy = (id: string): boolean => Boolean(busyIds()[id]);
   const setBusy = (id: string, busy: boolean): void => {
     busyIds.update((prev) => {
@@ -147,70 +110,68 @@ export function PluginsSettingsPane(): JSX.Element {
     mergePluginStoreCatalog({
       backendPlugins: backendPlugins(),
       extensionCatalog: extensionCatalog(),
-      harnesses: harnesses(),
       locale: resolvedLocale(),
-      mcpServers: mcpServers(),
-      skills: skills(),
-      fitoutInstalls: fitoutInstalls(),
       activeThemeSlug: activeThemePreset(),
+      installedThemes: installedThemePacks(),
       installedLocales: installedLocaleIds(),
       installedPacks: installedLocalePacks(),
       activeLocale: resolvedLocale(),
     }),
   );
 
-  const installedItems = computed<StorePluginItem[]>(() =>
-    allStoreItems().filter((i) => i.enabled || i.status === "connected" || i.status === "installed"),
+  // Top-level catalog items (parent plugins appear once here; child plugins live inside
+  // their parent's detail view and are also directly discoverable via Search).
+  const topLevelItems = computed<StorePluginItem[]>(() =>
+    allStoreItems().filter((item) => !item.parentId),
   );
+
+  const installedTopLevelItems = computed<StorePluginItem[]>(() =>
+    topLevelItems().filter((item) => item.installed),
+  );
+
+  const selectedPluginId = computed<string | null>(() => {
+    const stack = detailStack();
+    return stack.length > 0 ? stack[stack.length - 1] : null;
+  });
 
   const selectedPlugin = computed<StorePluginItem | null>(() => {
     const id = selectedPluginId();
-    return id ? (allStoreItems().find((item) => item.id === id || item.slug === id) ?? null) : null;
+    return id
+      ? (allStoreItems().find((item) => item.id === id || item.slug === id) ?? null)
+      : null;
   });
-
-  const totalCoreCount = computed(() => allStoreItems().filter((i) => i.kind === "core").length);
-  const enabledCoreCount = computed(() => allStoreItems().filter((i) => i.kind === "core" && i.enabled).length);
-  const connectedCount = computed(
-    () => allStoreItems().filter((i) => i.kind !== "core" && (i.status === "connected" || i.status === "installed")).length,
-  );
-  const deployedTemplateCount = computed(
-    () => allStoreItems().filter((i) => i.kind === "template" && i.status === "installed").length,
-  );
-
-  const corePartition = computed(() =>
-    partitionParentChildCorePlugins(allStoreItems().filter((i) => i.kind === "core")),
-  );
-  const installedCorePartition = computed(() =>
-    partitionParentChildCorePlugins(installedItems().filter((i) => i.kind === "core")),
-  );
-  const installedNonCoreItems = computed(() => installedItems().filter((i) => i.kind !== "core"));
-
-  const mcpItems = computed(() => allStoreItems().filter((i) => i.kind === "mcp"));
-  const skillItems = computed(() => allStoreItems().filter((i) => i.kind === "skill"));
-  const sidecarItems = computed(() => allStoreItems().filter((i) => i.kind === "plugin"));
-  const templateItems = computed(() => allStoreItems().filter((i) => i.kind === "template"));
-  const themeItems = computed(() => allStoreItems().filter((i) => i.kind === "theme"));
-  const localeItems = computed(() => allStoreItems().filter((i) => i.kind === "locale"));
-  const harnessItems = computed(() => allStoreItems().filter((i) => i.kind === "harness"));
 
   const isSearching = computed(() => searchQuery().trim().length > 0);
 
-  const searchGroupedSections = computed<GroupedPluginSection[]>(() => {
+  const visibleItems = computed<StorePluginItem[]>(() => {
     const q = searchQuery().trim().toLowerCase();
-    if (!q) return [];
-    const matched = allStoreItems().filter((item) => item.searchHaystack.includes(q));
-    const sections: GroupedPluginSection[] = [];
-    for (const group of PLUGIN_MARKET_GROUP_ORDER) {
-      const groupItems = matched.filter((item) => item.marketGroup === group);
-      if (groupItems.length === 0) continue;
-      sections.push({
-        group,
-        testId: `plugins-section-${group}`,
-        titleKey: PLUGIN_MARKET_GROUP_LABEL_KEY[group],
-        items: groupItems,
-      });
+    if (q) {
+      return allStoreItems().filter((item) => item.searchHaystack.includes(q));
     }
-    return sections;
+    const tab = activeTab();
+    if (tab === "all") return topLevelItems();
+    if (tab === "installed") return installedTopLevelItems();
+    return topLevelItems().filter((item) => item.kind === tab);
+  });
+
+  const sectionTitle = computed<string>(() => {
+    if (isSearching()) {
+      return isZh() ? "搜索结果" : "Search Results";
+    }
+    switch (activeTab()) {
+      case "all":
+        return isZh() ? "全部插件" : "All Plugins";
+      case "core":
+        return t("settings.plugins.tab.core");
+      case "plugin":
+        return t("settings.plugins.tab.plugin");
+      case "theme":
+        return t("settings.plugins.tab.theme");
+      case "locale":
+        return t("settings.plugins.tab.locale");
+      case "installed":
+        return t("settings.plugins.tab.installed");
+    }
   });
 
   let loadSeq = 0;
@@ -220,24 +181,16 @@ export function PluginsSettingsPane(): JSX.Element {
     const spaceId = targetSpaceId ?? activeSpaceId();
     loading.set(true);
     try {
-      const [plugRes, catRes, mcpList, skillList, fitoutList, harnessList] = await Promise.all([
+      const [plugRes, catRes] = await Promise.all([
         apiClient.listPlugins(spaceId).catch(() => ({ plugins: [] as PluginItem[] })),
         apiClient
           .getExtensionCatalog(spaceId)
           .catch(() => ({ entries: [] as UnifiedExtensionEntry[] })),
-        apiClient.listMcpServers(spaceId).catch(() => [] as McpServerSummary[]),
-        apiClient.listSkills(spaceId).catch(() => [] as SkillSummary[]),
-        apiClient.listFitoutInstalls(spaceId).catch(() => [] as FitoutInstallSummary[]),
-        nativeBridge.harnessRegistry().catch(() => [] as HarnessAgentInfo[]),
       ]);
       if (seq !== loadSeq) return;
       backendPlugins.set(plugRes.plugins);
       extensionCatalog.set(catRes.entries);
       setExtensionSlotContributions(buildExtensionSlotContributions(catRes.entries));
-      mcpServers.set(mcpList);
-      skills.set(skillList);
-      fitoutInstalls.set(fitoutList);
-      harnesses.set(harnessList);
     } finally {
       if (seq === loadSeq) {
         loading.set(false);
@@ -251,29 +204,6 @@ export function PluginsSettingsPane(): JSX.Element {
       void loadAll(spaceId);
     });
   });
-
-  const upsertMcpServer = (server: McpServerSummary) => {
-    mcpServers.update((list) => {
-      const exists = list.some((s) => s.id === server.id);
-      return exists ? list.map((s) => (s.id === server.id ? server : s)) : [server, ...list];
-    });
-  };
-
-  const upsertSkill = (skill: SkillSummary) => {
-    skills.update((list) => {
-      const exists = list.some((s) => s.id === skill.id);
-      return exists ? list.map((s) => (s.id === skill.id ? skill : s)) : [skill, ...list];
-    });
-  };
-
-  const upsertFitoutInstall = (install: FitoutInstallSummary) => {
-    fitoutInstalls.update((list) => {
-      const exists = list.some((f) => f.id === install.id || f.pack_id === install.pack_id);
-      return exists
-        ? list.map((f) => (f.id === install.id || f.pack_id === install.pack_id ? install : f))
-        : [install, ...list];
-    });
-  };
 
   const handleHotReload = async () => {
     if (hotReloading()) return;
@@ -313,71 +243,24 @@ export function PluginsSettingsPane(): JSX.Element {
     }
   };
 
-  const executeToggle = async (item: StorePluginItem, enabled: boolean) => {
+  const executeSpacePluginInstall = async (item: StorePluginItem, install: boolean) => {
     if (isBusy(item.id)) return;
     setBusy(item.id, true);
 
     try {
-      if (item.kind === "mcp" && item.mcpServer) {
-        const prev = mcpServers();
-        const srvId = item.mcpServer.id;
-        mcpServers.update((list) =>
-          list.map((s) => (s.id === srvId ? { ...s, enabled } : s)),
-        );
-        try {
-          const updated = await apiClient.updateMcpServer(srvId, { enabled });
-          upsertMcpServer(updated);
-          pushToast({
-            title: enabled
-              ? t("settings.plugins.toast.enabled", { name: item.title })
-              : t("settings.plugins.toast.disabled", { name: item.title }),
-            severity: "success",
-          });
-        } catch {
-          mcpServers.set(prev);
-          pushToast({
-            title: t("settings.plugins.toggleFailed", { name: item.title }),
-            severity: "danger",
-          });
-        }
-        return;
-      }
-
-      if (item.kind === "skill" && item.skillRecord) {
-        const prev = skills();
-        const skillId = item.skillRecord.id;
-        skills.update((list) =>
-          list.map((s) => (s.id === skillId ? { ...s, enabled } : s)),
-        );
-        try {
-          const updated = await apiClient.updateSkill(skillId, { enabled });
-          upsertSkill(updated);
-          pushToast({
-            title: enabled
-              ? t("settings.plugins.toast.enabled", { name: item.title })
-              : t("settings.plugins.toast.disabled", { name: item.title }),
-            severity: "success",
-          });
-        } catch {
-          skills.set(prev);
-          pushToast({
-            title: t("settings.plugins.toggleFailed", { name: item.title }),
-            severity: "danger",
-          });
-        }
-        return;
-      }
-
       const spaceId = activeSpaceId();
       const targetId = item.backendPluginId ?? item.id;
       const prevList = backendPlugins();
       const togglingParent = isParentContainerPlugin(targetId);
+
       const applyOptimistic = (list: PluginItem[]): PluginItem[] => {
-        const exists = list.some((p) => isSamePluginId(p.id, targetId) || p.module_id === item.moduleId);
+        const exists = list.some(
+          (p) => isSamePluginId(p.id, targetId) || (item.moduleId && p.module_id === item.moduleId),
+        );
         const nextList = exists
           ? list.map((p) =>
-              isSamePluginId(p.id, targetId) || p.module_id === item.moduleId
-                ? { ...p, enabled, self_enabled: enabled, effective_enabled: enabled }
+              isSamePluginId(p.id, targetId) || (item.moduleId && p.module_id === item.moduleId)
+                ? { ...p, enabled: install, self_enabled: install, effective_enabled: install }
                 : p,
             )
           : [
@@ -388,9 +271,9 @@ export function PluginsSettingsPane(): JSX.Element {
                 name: item.title,
                 description: item.tagline,
                 driver: "builtin" as const,
-                enabled,
-                self_enabled: enabled,
-                effective_enabled: enabled,
+                enabled: install,
+                self_enabled: install,
+                effective_enabled: install,
                 parent_id: item.parentId ?? null,
               },
             ];
@@ -399,18 +282,25 @@ export function PluginsSettingsPane(): JSX.Element {
           const pid = resolvePluginParentId(p.id, p.parent_id);
           if (!pid || !isSamePluginId(pid, targetId)) return p;
           const childSelf = typeof p.self_enabled === "boolean" ? p.self_enabled : p.enabled;
-          const childEff = enabled && childSelf;
+          const childEff = install && childSelf;
           return { ...p, self_enabled: childSelf, effective_enabled: childEff, enabled: childEff };
         });
       };
+
       backendPlugins.update(applyOptimistic);
 
       try {
-        const updated = await apiClient.togglePlugin(targetId, enabled, spaceId);
+        const updated = await apiClient.togglePlugin(targetId, install, spaceId);
         backendPlugins.update((list) => {
-          const hit = list.some((p) => isSamePluginId(p.id, updated.id) || isSamePluginId(p.id, targetId));
+          const hit = list.some(
+            (p) => isSamePluginId(p.id, updated.id) || isSamePluginId(p.id, targetId),
+          );
           const merged = hit
-            ? list.map((p) => (isSamePluginId(p.id, updated.id) || isSamePluginId(p.id, targetId) ? { ...p, ...updated } : p))
+            ? list.map((p) =>
+                isSamePluginId(p.id, updated.id) || isSamePluginId(p.id, targetId)
+                  ? { ...p, ...updated }
+                  : p,
+              )
             : [...list, updated];
           if (!togglingParent) return merged;
           const parentEff = updated.effective_enabled ?? updated.enabled;
@@ -422,11 +312,15 @@ export function PluginsSettingsPane(): JSX.Element {
             return { ...p, self_enabled: childSelf, effective_enabled: childEff, enabled: childEff };
           });
         });
-        syncSpacePluginEnabled(spaceId, updated.id || targetId, enabled);
+        syncSpacePluginEnabled(spaceId, updated.id || targetId, install);
         pushToast({
-          title: enabled
-            ? t("settings.plugins.toast.enabled", { name: item.title })
-            : t("settings.plugins.toast.disabled", { name: item.title }),
+          title: install
+            ? isZh()
+              ? `已安装「${item.title}」`
+              : `Installed "${item.title}"`
+            : isZh()
+              ? `已卸载「${item.title}」`
+              : `Uninstalled "${item.title}"`,
           severity: "success",
         });
       } catch {
@@ -439,43 +333,6 @@ export function PluginsSettingsPane(): JSX.Element {
     } finally {
       setBusy(item.id, false);
     }
-  };
-
-  const handleDeployTemplate = async (item: StorePluginItem) => {
-    if (isBusy(item.id)) return;
-    const manifest = buildTemplateFitoutManifest(item.slug);
-    if (!manifest) {
-      pushToast({
-        title: t("settings.plugins.toast.templateFailed", { name: item.title }),
-        severity: "danger",
-      });
-      return;
-    }
-
-    setBusy(item.id, true);
-    try {
-      const installed = await apiClient.importFitout({
-        space_id: activeSpaceId(),
-        manifest,
-      });
-      upsertFitoutInstall(installed);
-      pushToast({
-        title: t("settings.plugins.toast.templateDeployed", { name: item.title }),
-        severity: "success",
-      });
-    } catch {
-      pushToast({
-        title: t("settings.plugins.toast.templateFailed", { name: item.title }),
-        severity: "danger",
-      });
-    } finally {
-      setBusy(item.id, false);
-    }
-  };
-
-  const handleApplyTheme = (item: StorePluginItem) => {
-    applyStoreTheme(item.slug as StoreThemeSlug);
-    pushToast({ title: t("settings.plugins.toast.themeApplied", { name: item.title }), severity: "success" });
   };
 
   const localeActions = createLocalePackActions({
@@ -491,100 +348,52 @@ export function PluginsSettingsPane(): JSX.Element {
     },
   });
 
-  const handleApplyBundle = async (bundle: AiStarterBundle) => {
-    if (applyingBundleId()) return;
-    applyingBundleId.set(bundle.id);
-
-    const spaceId = activeSpaceId();
-    const currentItems = allStoreItems();
-    const bundleName = pickPresetText(bundle.title, resolvedLocale());
-    let enabledCount = 0;
-    let deployedCount = 0;
-    let hadFailure = false;
-
-    try {
-      for (const coreId of bundle.corePlugins) {
-        const item = currentItems.find((i) => i.id === coreId);
-        if (item?.enabled) continue;
-        const targetId = item?.backendPluginId ?? coreId;
-        try {
-          const updated = await apiClient.togglePlugin(targetId, true, spaceId);
-          backendPlugins.update((list) => {
-            const hit = list.some((p) => p.id === updated.id || p.id === targetId);
-            if (!hit) return [...list, updated];
-            return list.map((p) => (p.id === updated.id || p.id === targetId ? updated : p));
-          });
-          syncSpacePluginEnabled(spaceId, updated.id || targetId, true);
-          enabledCount += 1;
-        } catch {
-          hadFailure = true;
-        }
-      }
-
-      for (const tplSlug of bundle.templateSlugs) {
-        const item = currentItems.find(
-          (i) => i.slug === tplSlug || i.id === `fdbase.template.${tplSlug}`,
-        );
-        if (item?.status === "installed") continue;
-        const manifest = buildTemplateFitoutManifest(tplSlug);
-        if (!manifest) {
-          hadFailure = true;
-          continue;
-        }
-        try {
-          const installed = await apiClient.importFitout({
-            space_id: spaceId,
-            manifest,
-          });
-          upsertFitoutInstall(installed);
-          deployedCount += 1;
-        } catch {
-          hadFailure = true;
-        }
-      }
-
-      if (hadFailure) {
+  const handleInstall = async (item: StorePluginItem) => {
+    if (item.kind === "locale") {
+      await localeActions.install(item);
+      return;
+    }
+    if (item.kind === "theme") {
+      const slug = item.slug as StoreThemeSlug;
+      if (installThemePack(slug)) {
         pushToast({
-          title: t("settings.plugins.toast.bundleFailed", { name: bundleName }),
-          severity: "warning",
-        });
-      } else {
-        pushToast({
-          title: t("settings.plugins.toast.bundleApplied", {
-            name: bundleName,
-            enabled: enabledCount,
-            deployed: deployedCount,
-          }),
+          title: isZh() ? `已安装主题「${item.title}」` : `Installed theme "${item.title}"`,
           severity: "success",
         });
       }
-    } finally {
-      applyingBundleId.set(null);
+      return;
     }
-  };
-
-  const handleRefreshHarnesses = async () => {
-    try {
-      const list = await nativeBridge.harnessRegistry();
-      harnesses.set(list);
-      pushToast({
-        title: t("settings.plugins.toast.harnessRefreshed", { count: list.length }),
-        severity: "success",
-      });
-    } catch {
-      pushToast({
-        title: t("settings.plugins.toast.harnessRefreshed", { count: harnesses().length }),
-        severity: "warning",
-      });
-    }
-  };
-
-  const handleToggle = async (item: StorePluginItem, enabled: boolean) => {
-    if (enabled && item.kind !== "core") {
+    if (item.kind === "plugin") {
       pendingPermissionItem.set(item);
       return;
     }
-    await executeToggle(item, enabled);
+    await executeSpacePluginInstall(item, true);
+  };
+
+  const handleUninstall = async (item: StorePluginItem) => {
+    if (item.kind === "locale") {
+      await localeActions.uninstall(item);
+      return;
+    }
+    if (item.kind === "theme") {
+      const slug = item.slug as StoreThemeSlug;
+      if (uninstallThemePack(slug)) {
+        pushToast({
+          title: isZh() ? `已卸载主题「${item.title}」` : `Uninstalled theme "${item.title}"`,
+          severity: "success",
+        });
+      }
+      return;
+    }
+    await executeSpacePluginInstall(item, false);
+  };
+
+  const handleApplyTheme = (item: StorePluginItem) => {
+    applyStoreTheme(item.slug as StoreThemeSlug);
+    pushToast({
+      title: t("settings.plugins.toast.themeApplied", { name: item.title }),
+      severity: "success",
+    });
   };
 
   const handleOpenRoute = (item: StorePluginItem) => {
@@ -594,12 +403,21 @@ export function PluginsSettingsPane(): JSX.Element {
 
   const openDetail = (item: StorePluginItem) => {
     animateAgentLayout(160);
-    selectedPluginId.set(item.id);
+    detailStack.update((stack) => {
+      const idx = stack.indexOf(item.id);
+      if (idx >= 0) return stack.slice(0, idx + 1);
+      return [...stack, item.id];
+    });
   };
 
   const closeDetail = () => {
     animateAgentLayout(160);
-    selectedPluginId.set(null);
+    detailStack.update((stack) => (stack.length > 0 ? stack.slice(0, -1) : []));
+  };
+
+  const closeAllDetails = () => {
+    animateAgentLayout(160);
+    detailStack.set([]);
   };
 
   const selectTab = (tab: PluginStoreTab) => {
@@ -614,559 +432,150 @@ export function PluginsSettingsPane(): JSX.Element {
     searchQuery.set("");
   };
 
-  const handleMcpSaved = (server: McpServerSummary) => {
-    upsertMcpServer(server);
-    mcpSheetOpen.set(false);
-    editingMcp.set(null);
+  const childStatsFor = (item: StorePluginItem): { total: number; installed: number } => {
+    const children = resolveChildPlugins(item, allStoreItems());
+    return {
+      total: children.length,
+      installed: children.filter((c) => c.installed).length,
+    };
   };
-
-  const handleMcpDeleted = (serverId: string) => {
-    mcpServers.update((list) => list.filter((s) => s.id !== serverId));
-    if (selectedPluginId() === `mcp.${serverId}`) {
-      closeDetail();
-    }
-  };
-
-  const handleSkillSaved = (skill: SkillSummary) => {
-    upsertSkill(skill);
-    skillSheetOpen.set(false);
-    editingSkill.set(null);
-  };
-
-  const handleSkillDeleted = (skillId: string) => {
-    skills.update((list) => list.filter((s) => s.id !== skillId));
-    if (selectedPluginId() === `skill.${skillId}`) {
-      closeDetail();
-    }
-  };
-
-  const renderCardGrid = (list: () => StorePluginItem[], mode: "discover" | "manage" = "discover") => (
-    <View class="gap-1">
-      <Each of={pairItemsIntoRows(list())} key={(row) => row.key}>
-        {(row) => (
-          <View class="flex-row gap-3 items-center">
-            <PluginStoreCard
-              item={row().left}
-              mode={mode}
-              busy={isBusy(row().left.id)}
-              onSelect={openDetail}
-              onToggle={(item, enabled) => void handleToggle(item, enabled)}
-              onOpenRoute={handleOpenRoute}
-              onDeployTemplate={(item) => void handleDeployTemplate(item)}
-              onApplyTheme={handleApplyTheme}
-              onInstallLocale={(item) => void localeActions.install(item)}
-              onUninstallLocale={(item) => void localeActions.uninstall(item)}
-              onApplyLocale={(item) => void localeActions.apply(item)}
-            />
-            <If when={row().right !== null} else={<View class="flex-1 min-w-0" />}>
-              <PluginStoreCard
-                item={row().right!}
-                mode={mode}
-                busy={isBusy(row().right!.id)}
-                onSelect={openDetail}
-                onToggle={(item, enabled) => void handleToggle(item, enabled)}
-                onOpenRoute={handleOpenRoute}
-                onDeployTemplate={(item) => void handleDeployTemplate(item)}
-                onApplyTheme={handleApplyTheme}
-                onInstallLocale={(item) => void localeActions.install(item)}
-                onUninstallLocale={(item) => void localeActions.uninstall(item)}
-                onApplyLocale={(item) => void localeActions.apply(item)}
-              />
-            </If>
-          </View>
-        )}
-      </Each>
-    </View>
-  );
 
   return (
     <View testID="plugins-store-pane" class="gap-6 pb-8">
       <If
         when={selectedPlugin() !== null}
         else={
-          <View class="gap-6">
-            {/* Restrained 2-row App Store Header */}
+          <View class="gap-5">
             <PluginStoreHeader
               activeTab={activeTab()}
-              installedCount={installedItems().length}
+              installedCount={installedTopLevelItems().length}
               searchDraft={searchDraft()}
               searchQuery={searchQuery()}
               loading={loading()}
               hotReloading={hotReloading()}
               hotReloadStatus={hotReloadStatus()}
-              addPopoverOpen={addPopoverOpen()}
+              importingLocale={importingLocale()}
               morePopoverOpen={morePopoverOpen()}
-              enabledCoreCount={enabledCoreCount()}
-              totalCoreCount={totalCoreCount()}
-              connectedCount={connectedCount()}
-              mcpCount={mcpServers().length}
-              skillCount={skills().length}
-              deployedTemplateCount={deployedTemplateCount()}
               onSelectTab={selectTab}
               onSearchDraftChange={(val) => searchDraft.set(val)}
               onSearchCommit={(val) => searchQuery.set(val)}
               onClearSearch={clearSearch}
-              onAddPopoverChange={(open) => addPopoverOpen.set(open)}
               onMorePopoverChange={(open) => morePopoverOpen.set(open)}
-              onAddMcp={() => {
-                editingMcp.set(null);
-                mcpSheetOpen.set(true);
-              }}
-              onAddSkill={() => {
-                editingSkill.set(null);
-                skillSheetOpen.set(true);
-              }}
-              onBrowseTemplates={() => selectTab("template")}
               onRefresh={() => void loadAll()}
               onHotReload={() => void handleHotReload()}
-              onNavigateSettings={(section) => navigate("settings", { settingsSection: section })}
-              onNavigateAgent={() => navigate("agent")}
+              onImportLocale={() => void localeActions.importFromFile()}
             />
 
-            {/* Global Cross-Channel Search Results */}
-            <If when={isSearching()}>
+            {/* Unified Section Heading + Single 2-Column Card Grid */}
+            <View
+              testID={isSearching() ? "plugins-search-results" : `plugins-channel-${activeTab()}`}
+              class="gap-3"
+            >
+              <View class="flex-row items-baseline justify-between gap-2">
+                <View class="flex-row items-baseline gap-2">
+                  <Text class="text-base font-semibold text-foreground">
+                    {sectionTitle()}
+                  </Text>
+                  <Text class="text-sm text-ink-tertiary tabular-nums">
+                    {visibleItems().length}
+                  </Text>
+                </View>
+              </View>
+
               <If
-                when={searchGroupedSections().length > 0}
+                when={visibleItems().length > 0}
                 else={
                   <ToneEmpty
-                    title={t("settings.plugins.emptyFiltered")}
-                    description={t("settings.plugins.emptyFilteredDesc")}
-                    actionLabel={t("settings.plugins.clearFilters")}
-                    onAction={clearSearch}
+                    title={
+                      isSearching()
+                        ? t("settings.plugins.emptyFiltered")
+                        : t("settings.plugins.empty")
+                    }
+                    description={
+                      isSearching()
+                        ? t("settings.plugins.emptyFilteredDesc")
+                        : isZh()
+                          ? "该分类下暂无可安装插件。"
+                          : "No plugins available in this category yet."
+                    }
+                    actionLabel={
+                      isSearching()
+                        ? t("settings.plugins.clearFilters")
+                        : activeTab() !== "all"
+                          ? t("settings.plugins.tab.all")
+                          : undefined
+                    }
+                    onAction={
+                      isSearching()
+                        ? clearSearch
+                        : activeTab() !== "all"
+                          ? () => selectTab("all")
+                          : undefined
+                    }
                   />
                 }
               >
-                <View testID="plugins-search-results" class="gap-7">
-                  <Each of={searchGroupedSections()} key={(section) => section.group}>
-                    {(section) => (
-                      <View testID={section().testId} class="gap-1">
-                        <View class="flex-row items-baseline gap-2 pb-2 border-b border-border mb-2">
-                          <Text class="text-lg font-semibold text-foreground">
-                            {t(section().titleKey)}
-                          </Text>
-                          <Text class="text-sm text-ink-tertiary tabular-nums">
-                            {section().items.length}
-                          </Text>
+                <View testID="plugins-unified-grid" class="gap-2.5">
+                  <Each of={pairItemsIntoRows(visibleItems())} key={(row) => row.key}>
+                    {(row) => {
+                      const leftStats = () => childStatsFor(row().left);
+                      const rightStats = () =>
+                        row().right ? childStatsFor(row().right!) : { total: 0, installed: 0 };
+                      return (
+                        <View class="flex-row gap-3 items-stretch">
+                          <PluginStoreCard
+                            item={row().left}
+                            childCount={leftStats().total}
+                            installedChildCount={leftStats().installed}
+                            busy={isBusy(row().left.id)}
+                            onSelect={openDetail}
+                            onInstall={(item) => void handleInstall(item)}
+                            onUninstall={(item) => void handleUninstall(item)}
+                          />
+                          <If when={row().right !== null} else={<View class="flex-1 min-w-0" />}>
+                            <PluginStoreCard
+                              item={row().right!}
+                              childCount={rightStats().total}
+                              installedChildCount={rightStats().installed}
+                              busy={isBusy(row().right!.id)}
+                              onSelect={openDetail}
+                              onInstall={(item) => void handleInstall(item)}
+                              onUninstall={(item) => void handleUninstall(item)}
+                            />
+                          </If>
                         </View>
-                        {renderCardGrid(() => section().items, "manage")}
-                      </View>
-                    )}
+                      );
+                    }}
                   </Each>
                 </View>
               </If>
-            </If>
-
-            {/* Channel Views (when not searching) */}
-            <If when={!isSearching()}>
-              {/* 1. Discover (Editorial Home) */}
-              <If when={activeTab() === "discover"}>
-                <PluginStoreDiscoverView
-                  items={allStoreItems()}
-                  applyingBundleId={applyingBundleId()}
-                  isBusy={isBusy}
-                  onSelectTab={selectTab}
-                  onSelectPlugin={openDetail}
-                  onTogglePlugin={(item, enabled) => void handleToggle(item, enabled)}
-                  onOpenRoute={handleOpenRoute}
-                  onDeployTemplate={(item) => void handleDeployTemplate(item)}
-                  onApplyTheme={handleApplyTheme}
-                  onApplyBundle={(bundle) => void handleApplyBundle(bundle)}
-                  onAddMcp={() => {
-                    editingMcp.set(null);
-                    mcpSheetOpen.set(true);
-                  }}
-                />
-              </If>
-
-              {/* 2. Core Modules (Deduplicated Parent-Child Hierarchy, zero jargon) */}
-              <If when={activeTab() === "core"}>
-                <View testID="plugins-channel-core" class="gap-4">
-                  <View class="flex-row items-baseline justify-between gap-2 pb-2 border-b border-border">
-                    <Text class="text-lg font-semibold text-foreground">
-                      {t("settings.plugins.tab.core")}
-                    </Text>
-                    <Text class="text-sm text-ink-tertiary tabular-nums">
-                      {t("settings.plugins.enabledSummary", {
-                        enabled: enabledCoreCount(),
-                        total: totalCoreCount(),
-                      })}
-                    </Text>
-                  </View>
-
-                  <View testID="plugins-parent-child-hierarchy" class="gap-3">
-                    <Each of={corePartition().groups} key={(g) => g.parent.id}>
-                      {(group) => (
-                        <ParentChildPluginGroupCard
-                          group={group()}
-                          isBusy={isBusy}
-                          onSelect={openDetail}
-                          onToggle={(item, enabled) => void handleToggle(item, enabled)}
-                          onOpenRoute={handleOpenRoute}
-                        />
-                      )}
-                    </Each>
-                  </View>
-
-                  <If when={corePartition().standalone.length > 0}>
-                    {renderCardGrid(() => corePartition().standalone, "manage")}
-                  </If>
-                </View>
-              </If>
-
-              {/* 3. Extensions & Skills (MCP + Skills + Sidecars) */}
-              <If when={activeTab() === "extensions"}>
-                <View testID="plugins-channel-extensions" class="gap-7">
-                  {/* MCP Servers Section */}
-                  <View testID="plugins-section-mcp" class="gap-2.5">
-                    <View class="flex-row items-center justify-between gap-2 pb-2 border-b border-border">
-                      <View class="flex-row items-baseline gap-2">
-                        <Text class="text-lg font-semibold text-foreground">
-                          {t("settings.plugins.tab.mcp")}
-                        </Text>
-                        <Text class="text-sm text-ink-tertiary tabular-nums">
-                          {mcpItems().length}
-                        </Text>
-                      </View>
-                      <ToneButton
-                        variant="secondary"
-                        size="sm"
-                        testID="plugins-ext-add-mcp"
-                        label={t("settings.plugins.discover.connectMcp")}
-                        onPress={() => {
-                          editingMcp.set(null);
-                          mcpSheetOpen.set(true);
-                        }}
-                      />
-                    </View>
-                    <If
-                      when={mcpItems().length > 0}
-                      else={
-                        <View
-                          style={G2}
-                          class="rounded-[14px] border border-border bg-surface/60 px-4 py-4 flex-row items-center justify-between gap-4"
-                        >
-                          <View class="flex-row items-center gap-3 flex-1 min-w-0">
-                            <View class="w-9 h-9 rounded-[10px] bg-tint-field items-center justify-center shrink-0">
-                              <ToneIcon name="blocks" size={16} class="tint-ink-secondary" />
-                            </View>
-                            <Text class="text-base font-medium text-foreground truncate">
-                              {t("settings.plugins.emptyMcpTitle")}
-                            </Text>
-                          </View>
-                          <ToneButton
-                            variant="secondary"
-                            size="sm"
-                            label={t("settings.plugins.discover.connectMcp")}
-                            onPress={() => {
-                              editingMcp.set(null);
-                              mcpSheetOpen.set(true);
-                            }}
-                          />
-                        </View>
-                      }
-                    >
-                      {renderCardGrid(mcpItems, "manage")}
-                    </If>
-                  </View>
-
-                  {/* AI Skills Section */}
-                  <View testID="plugins-section-skills" class="gap-2.5">
-                    <View class="flex-row items-center justify-between gap-2 pb-2 border-b border-border">
-                      <View class="flex-row items-baseline gap-2">
-                        <Text class="text-lg font-semibold text-foreground">
-                          {t("settings.plugins.tab.skill")}
-                        </Text>
-                        <Text class="text-sm text-ink-tertiary tabular-nums">
-                          {skillItems().length}
-                        </Text>
-                      </View>
-                      <ToneButton
-                        variant="secondary"
-                        size="sm"
-                        testID="plugins-ext-add-skill"
-                        label={t("settings.plugins.discover.createSkill")}
-                        onPress={() => {
-                          editingSkill.set(null);
-                          skillSheetOpen.set(true);
-                        }}
-                      />
-                    </View>
-                    <If
-                      when={skillItems().length > 0}
-                      else={
-                        <View
-                          style={G2}
-                          class="rounded-[14px] border border-border bg-surface/60 px-4 py-4 flex-row items-center justify-between gap-4"
-                        >
-                          <View class="flex-row items-center gap-3 flex-1 min-w-0">
-                            <View class="w-9 h-9 rounded-[10px] bg-tint-field items-center justify-center shrink-0">
-                              <ToneIcon name="sparkles" size={16} class="tint-ink-secondary" />
-                            </View>
-                            <Text class="text-base font-medium text-foreground truncate">
-                              {t("settings.plugins.emptySkillTitle")}
-                            </Text>
-                          </View>
-                          <ToneButton
-                            variant="secondary"
-                            size="sm"
-                            label={t("settings.plugins.discover.createSkill")}
-                            onPress={() => {
-                              editingSkill.set(null);
-                              skillSheetOpen.set(true);
-                            }}
-                          />
-                        </View>
-                      }
-                    >
-                      {renderCardGrid(skillItems, "manage")}
-                    </If>
-                  </View>
-
-                  {/* Sidecar / Wire Extensions Section */}
-                  <If when={sidecarItems().length > 0}>
-                    <View testID="plugins-section-dev_tools" class="gap-2">
-                      <View class="flex-row items-baseline gap-2 pb-2 border-b border-border">
-                        <Text class="text-lg font-semibold text-foreground">
-                          {t("settings.plugins.tab.plugin")}
-                        </Text>
-                        <Text class="text-sm text-ink-tertiary tabular-nums">
-                          {sidecarItems().length}
-                        </Text>
-                      </View>
-                      {renderCardGrid(sidecarItems, "discover")}
-                    </View>
-                  </If>
-                </View>
-              </If>
-
-              {/* 4. Solution Templates Channel */}
-              <If when={activeTab() === "template"}>
-                <View testID="plugins-section-templates" class="gap-2">
-                  <View class="flex-row items-baseline gap-2 pb-2 border-b border-border mb-1">
-                    <Text class="text-lg font-semibold text-foreground">
-                      {t("settings.plugins.group.templates")}
-                    </Text>
-                    <Text class="text-sm text-ink-tertiary tabular-nums">
-                      {templateItems().length}
-                    </Text>
-                  </View>
-                  {renderCardGrid(templateItems, "discover")}
-                </View>
-              </If>
-
-              {/* 5. Appearance Themes Channel (Miniature Window Swatch Gallery) */}
-              <If when={activeTab() === "theme"}>
-                <View testID="plugins-section-themes" class="gap-3">
-                  <View class="flex-row items-baseline gap-2 pb-2 border-b border-border">
-                    <Text class="text-lg font-semibold text-foreground">
-                      {t("settings.plugins.group.themes")}
-                    </Text>
-                    <Text class="text-sm text-ink-tertiary tabular-nums">
-                      {themeItems().length}
-                    </Text>
-                  </View>
-                  <View class="flex-row gap-3.5 items-stretch">
-                    <Each of={themeItems()} key={(item) => item.id}>
-                      {(item) => (
-                        <ThemePreviewCard
-                          item={item()}
-                          onSelect={openDetail}
-                          onApplyTheme={handleApplyTheme}
-                        />
-                      )}
-                    </Each>
-                  </View>
-                </View>
-              </If>
-
-              {/* 5.5. Language Packs Channel (Official + Disk Community G0 Packs) */}
-              <If when={activeTab() === "locale"}>
-                <View testID="plugins-section-locales" class="gap-2">
-                  <View class="flex-row items-center justify-between gap-2 pb-2 border-b border-border mb-1">
-                    <View class="flex-row items-baseline gap-2">
-                      <Text class="text-lg font-semibold text-foreground">
-                        {t("settings.plugins.tab.locale")}
-                      </Text>
-                      <Text class="text-sm text-ink-tertiary tabular-nums">
-                        {localeItems().length}
-                      </Text>
-                    </View>
-                    <ToneButton
-                      variant="secondary"
-                      size="sm"
-                      testID="plugins-locale-import-btn"
-                      busy={importingLocale()}
-                      disabled={importingLocale()}
-                      label={isZh() ? "导入语言包…" : "Import Language Pack…"}
-                      onPress={() => void localeActions.importFromFile()}
-                    />
-                  </View>
-                  {renderCardGrid(localeItems, "manage")}
-                </View>
-              </If>
-
-              {/* 6. Local CLI Engines Channel */}
-              <If when={activeTab() === "harness"}>
-                <View testID="plugins-section-local_engines" class="gap-3">
-                  <View class="flex-row items-center justify-between gap-2 pb-2 border-b border-border">
-                    <View class="flex-row items-baseline gap-2">
-                      <Text class="text-lg font-semibold text-foreground">
-                        {t("settings.plugins.group.localEngines")}
-                      </Text>
-                      <Text class="text-sm text-ink-tertiary tabular-nums">
-                        {harnessItems().length}
-                      </Text>
-                    </View>
-                    <ToneButton
-                      variant="secondary"
-                      size="sm"
-                      testID="plugins-harness-redetect-btn"
-                      label={t("settings.plugins.action.redetect")}
-                      onPress={() => void handleRefreshHarnesses()}
-                    />
-                  </View>
-                  <If
-                    when={harnessItems().length > 0}
-                    else={
-                      <ToneEmpty
-                        title={t("settings.plugins.empty")}
-                        description={t("settings.plugins.emptyHarnessDesc")}
-                        actionLabel={t("settings.plugins.action.redetect")}
-                        onAction={() => void handleRefreshHarnesses()}
-                      />
-                    }
-                  >
-                    {renderCardGrid(harnessItems, "discover")}
-                  </If>
-                </View>
-              </If>
-
-              {/* 7. Installed & Enabled Management View */}
-              <If when={activeTab() === "installed"}>
-                <View testID="plugins-channel-installed" class="gap-7">
-                  <If when={installedCorePartition().groups.length > 0 || installedCorePartition().standalone.length > 0}>
-                    <View class="gap-3">
-                      <View class="flex-row items-baseline justify-between gap-2 pb-2 border-b border-border">
-                        <Text class="text-lg font-semibold text-foreground">
-                          {t("settings.plugins.tab.core")}
-                        </Text>
-                        <Text class="text-sm text-ink-tertiary tabular-nums">
-                          {t("settings.plugins.enabledSummary", {
-                            enabled: enabledCoreCount(),
-                            total: totalCoreCount(),
-                          })}
-                        </Text>
-                      </View>
-                      <View class="gap-3">
-                        <Each of={installedCorePartition().groups} key={(g) => g.parent.id}>
-                          {(group) => (
-                            <ParentChildPluginGroupCard
-                              group={group()}
-                              isBusy={isBusy}
-                              onSelect={openDetail}
-                              onToggle={(item, enabled) => void handleToggle(item, enabled)}
-                              onOpenRoute={handleOpenRoute}
-                            />
-                          )}
-                        </Each>
-                      </View>
-                      <If when={installedCorePartition().standalone.length > 0}>
-                        {renderCardGrid(() => installedCorePartition().standalone, "manage")}
-                      </If>
-                    </View>
-                  </If>
-
-                  <If when={installedNonCoreItems().length > 0}>
-                    <View class="gap-2">
-                      <View class="flex-row items-baseline gap-2 pb-2 border-b border-border mb-1">
-                        <Text class="text-lg font-semibold text-foreground">
-                          {t("settings.plugins.installedExtensions")}
-                        </Text>
-                        <Text class="text-sm text-ink-tertiary tabular-nums">
-                          {installedNonCoreItems().length}
-                        </Text>
-                      </View>
-                      {renderCardGrid(installedNonCoreItems, "manage")}
-                    </View>
-                  </If>
-
-                  <If when={installedItems().length === 0}>
-                    <ToneEmpty
-                      title={t("settings.plugins.empty")}
-                      description={t("settings.plugins.emptyFilteredDesc")}
-                      actionLabel={t("settings.plugins.tab.discover")}
-                      onAction={() => selectTab("discover")}
-                    />
-                  </If>
-                </View>
-              </If>
-            </If>
+            </View>
           </View>
         }
       >
         <PluginDetailView
           item={selectedPlugin()!}
           allItems={allStoreItems()}
-          spaceId={activeSpaceId()}
           busy={isBusy(selectedPlugin()!.id)}
+          isBusy={isBusy}
           onBack={closeDetail}
+          onBackToRoot={closeAllDetails}
           onSelectPlugin={openDetail}
-          onToggle={(item, enabled) => void handleToggle(item, enabled)}
+          onInstall={(item) => void handleInstall(item)}
+          onUninstall={(item) => void handleUninstall(item)}
           onOpenRoute={handleOpenRoute}
           onHotReload={() => void handleHotReload()}
           hotReloading={hotReloading()}
           hotReloadStatus={hotReloadStatus()}
-          onDeployTemplate={(item) => void handleDeployTemplate(item)}
           onApplyTheme={handleApplyTheme}
-          onInstallLocale={(item) => void localeActions.install(item)}
-          onUninstallLocale={(item) => void localeActions.uninstall(item)}
           onApplyLocale={(item) => void localeActions.apply(item)}
-          onRefreshHarnesses={() => void handleRefreshHarnesses()}
-          onEditMcp={(server) => {
-            editingMcp.set(server);
-            mcpSheetOpen.set(true);
-          }}
-          onMcpUpdated={upsertMcpServer}
-          onMcpDeleted={handleMcpDeleted}
-          onEditSkill={(skill) => {
-            editingSkill.set(skill);
-            skillSheetOpen.set(true);
-          }}
-          onSkillDeleted={handleSkillDeleted}
-        />
-      </If>
-
-      {/* Conditionally Mounted Native Drawers */}
-      <If when={mcpSheetOpen()}>
-        <McpServerSheet
-          open={mcpSheetOpen()}
-          spaceId={activeSpaceId()}
-          editing={editingMcp()}
-          onClose={() => {
-            mcpSheetOpen.set(false);
-            editingMcp.set(null);
-          }}
-          onSaved={handleMcpSaved}
-        />
-      </If>
-
-      <If when={skillSheetOpen()}>
-        <SkillEditorSheet
-          open={skillSheetOpen()}
-          spaceId={activeSpaceId()}
-          editing={editingSkill()}
-          onClose={() => {
-            skillSheetOpen.set(false);
-            editingSkill.set(null);
-          }}
-          onSaved={handleSkillSaved}
         />
       </If>
 
       <PluginPermissionDialog
         item={pendingPermissionItem()}
         onClose={() => pendingPermissionItem.set(null)}
-        onConfirm={(target) => void executeToggle(target, true)}
+        onConfirm={(target) => void executeSpacePluginInstall(target, true)}
       />
     </View>
   );

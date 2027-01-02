@@ -20,18 +20,84 @@ import type { AccentColor, AppearanceMode } from "../types";
 import {
   PREF_ACCENT_COLOR,
   PREF_APPEARANCE,
+  PREF_INSTALLED_THEMES,
   PREF_THEME_PRESET,
   PREF_TYPOGRAPHY,
   type StoreThemeSlug,
 } from "./types";
 
+const ALL_STORE_THEME_SLUGS: readonly StoreThemeSlug[] = [
+  "tone-paper-light",
+  "tone-obsidian-dark",
+  "tone-slate-pro",
+];
+
 export const appearanceMode = signal<AppearanceMode>("system");
 
 export const activeThemePreset = signal<StoreThemeSlug>(DEFAULT_THEME_PACK);
 
+export const installedThemePacks = signal<StoreThemeSlug[]>([DEFAULT_THEME_PACK]);
+
 export const accentColor = signal<AccentColor>(DEFAULT_ACCENT_COLOR);
 
 export const typographyPrefs = signal<TypographyPrefs>({ ...DEFAULT_TYPOGRAPHY });
+
+function persistInstalledThemes(list: readonly StoreThemeSlug[]): void {
+  void Storage.setItem(PREF_INSTALLED_THEMES, JSON.stringify(list)).catch(() => undefined);
+}
+
+export function restoreInstalledThemePacks(raw: string | null, activeSlug: StoreThemeSlug): void {
+  const valid = new Set<StoreThemeSlug>();
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const entry of parsed) {
+          if (typeof entry === "string" && (ALL_STORE_THEME_SLUGS as readonly string[]).includes(entry)) {
+            valid.add(entry as StoreThemeSlug);
+          }
+        }
+      }
+    } catch {
+      // ignore malformed persisted value
+    }
+  }
+  valid.add(sanitizeThemePack(activeSlug));
+  installedThemePacks.set(ALL_STORE_THEME_SLUGS.filter((slug) => valid.has(slug)));
+}
+
+export function isThemePackInstalled(slug: StoreThemeSlug): boolean {
+  return installedThemePacks().includes(sanitizeThemePack(slug));
+}
+
+export function canUninstallThemePack(slug: StoreThemeSlug): boolean {
+  const clean = sanitizeThemePack(slug);
+  const current = installedThemePacks();
+  return current.includes(clean) && current.length > 1;
+}
+
+export function installThemePack(slug: StoreThemeSlug): boolean {
+  const clean = sanitizeThemePack(slug);
+  const current = installedThemePacks();
+  if (current.includes(clean)) return false;
+  const next = ALL_STORE_THEME_SLUGS.filter((s) => current.includes(s) || s === clean);
+  installedThemePacks.set(next);
+  persistInstalledThemes(next);
+  return true;
+}
+
+export function uninstallThemePack(slug: StoreThemeSlug): boolean {
+  const clean = sanitizeThemePack(slug);
+  const current = installedThemePacks();
+  if (!current.includes(clean) || current.length <= 1) return false;
+  const next = current.filter((s) => s !== clean);
+  installedThemePacks.set(next);
+  persistInstalledThemes(next);
+  if (activeThemePreset() === clean && next[0]) {
+    applyStoreTheme(next[0]);
+  }
+  return true;
+}
 
 export function syncRuntimeTheme(): void {
   try {
@@ -50,6 +116,9 @@ export function setAppearanceMode(mode: AppearanceMode): void {
 
 export function applyStoreTheme(slug: StoreThemeSlug): void {
   const cleanSlug = sanitizeThemePack(slug);
+  if (!installedThemePacks().includes(cleanSlug)) {
+    installThemePack(cleanSlug);
+  }
   activeThemePreset.set(cleanSlug);
   setAppearanceMode(cleanSlug === "tone-obsidian-dark" ? "dark" : "light");
   syncRuntimeTheme();

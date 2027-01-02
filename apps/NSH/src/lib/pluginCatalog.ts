@@ -1,24 +1,26 @@
 /**
- * Official FDBase Plugin Store catalog & runtime merge utilities for NSH Desktop.
+ * Official FDBase Plugin Marketplace catalog & runtime merge utilities for NSH Desktop.
  *
- * Self-contained typed metadata for:
- * - 7 built-in Core modules (`CORE_PLUGIN_META`, with `core.workspace` absorbing Knowledge Base pages & files)
- * - 7 official Registry entries (`OFFICIAL_REGISTRY_ENTRIES`: 4 Templates + 3 Themes)
- * - Live merge with `/api/v1/plugins`, `/api/v1/extensions/catalog`, and local CLI Harnesses.
+ * Strictly enforces the unified Plugin Contract (VS Code model):
+ * - Every marketplace item is an installable/uninstallable plugin across 4 canonical kinds:
+ *   1. `core`   — Built-in space capability modules (with two-layer parent-child hierarchy)
+ *   2. `plugin` — Third-party / Wire v2 sidecar extensions
+ *   3. `theme`  — Pure-JSON OKLCH Tone UI theme packs
+ *   4. `locale` — Disk-backed G0 declarative language packs
+ * - Non-plugin concepts (Fitout templates, local CLI harnesses, custom MCP/Skill management)
+ *   are excluded from the marketplace.
  */
 import type { PluginIconKey } from "../ui/PluginIcon";
 import type { LocaleId, LocalePackDescriptor, MessageKey } from "./i18n";
-import { isSamePluginId, resolveBackendPluginHierarchy } from "./pluginHierarchy";
+import {
+  isParentContainerPlugin,
+  isSamePluginId,
+  resolveBackendPluginHierarchy,
+  resolvePluginParentId,
+} from "./pluginHierarchy";
 import { buildLocalePackStoreItems, type StoreLocalePackMeta } from "./pluginLocaleCatalog";
-import type {
-  FitoutInstallSummary,
-  HarnessAgentInfo,
-  McpServerSummary,
-  PluginItem,
-  SkillSummary,
-  UnifiedExtensionEntry,
-  WorkbenchRoute,
-} from "./types";
+import type { StoreThemeSlug } from "./store/types";
+import type { PluginItem, UnifiedExtensionEntry, WorkbenchRoute } from "./types";
 
 export type { StoreLocalePackMeta };
 
@@ -32,12 +34,24 @@ export function pickLocalized(text: LocalizedText, locale: LocaleId): string {
 }
 
 export type PluginMarketGroup =
-  | "ai_agents" | "knowledge_docs" | "data_extraction" | "team_collab"
-  | "integration_auto" | "dev_tools" | "local_engines" | "templates" | "themes" | "locales";
+  | "ai_agents"
+  | "knowledge_docs"
+  | "data_extraction"
+  | "team_collab"
+  | "integration_auto"
+  | "dev_tools"
+  | "themes"
+  | "locales";
 
 export const PLUGIN_MARKET_GROUP_ORDER: readonly PluginMarketGroup[] = [
-  "ai_agents", "knowledge_docs", "data_extraction", "team_collab",
-  "integration_auto", "dev_tools", "local_engines", "templates", "themes", "locales",
+  "ai_agents",
+  "knowledge_docs",
+  "data_extraction",
+  "team_collab",
+  "integration_auto",
+  "dev_tools",
+  "themes",
+  "locales",
 ] as const;
 
 export const PLUGIN_MARKET_GROUP_LABEL_KEY: Record<PluginMarketGroup, MessageKey> = {
@@ -47,8 +61,6 @@ export const PLUGIN_MARKET_GROUP_LABEL_KEY: Record<PluginMarketGroup, MessageKey
   team_collab: "settings.plugins.group.teamCollab",
   integration_auto: "settings.plugins.group.integrationAuto",
   dev_tools: "settings.plugins.group.devTools",
-  local_engines: "settings.plugins.group.localEngines",
-  templates: "settings.plugins.group.templates",
   themes: "settings.plugins.group.themes",
   locales: "settings.plugins.tab.locale",
 };
@@ -70,18 +82,12 @@ export interface CorePluginMeta {
   securityNote: LocalizedText;
 }
 
-export type RegistrySpecies = "plugin" | "template" | "theme";
+export type RegistrySpecies = "plugin" | "theme";
 
 export interface RegistryToolSpec {
   name: string;
   risk: "read_only" | "write_requires_approval";
   description: LocalizedText;
-}
-
-export interface RegistryDataModelSpec {
-  tableName: string;
-  label: string;
-  fieldCount: number;
 }
 
 export interface RegistryPaletteSwatch {
@@ -115,7 +121,6 @@ export interface OfficialRegistryEntry {
   scopes?: string[];
   publicRoutes?: string[];
   tools?: RegistryToolSpec[];
-  dataModels?: RegistryDataModelSpec[];
   paletteSwatches?: RegistryPaletteSwatch[];
   vaultSecrets?: RegistryVaultSecretSpec[];
   supplyChain: {
@@ -126,10 +131,15 @@ export interface OfficialRegistryEntry {
   relatedSlugs: string[];
 }
 
-export type StorePluginCategory =
-  | "all" | "core" | "mcp" | "skill" | "plugin" | "template" | "theme" | "locale" | "harness";
-export type StorePluginKind =
-  | "core" | "mcp" | "skill" | "plugin" | "template" | "theme" | "locale" | "harness";
+export interface StoreThemePackMeta {
+  slug: StoreThemeSlug;
+  installed: boolean;
+  isActive: boolean;
+  canUninstall: boolean;
+}
+
+export type StorePluginCategory = "all" | "core" | "plugin" | "theme" | "locale";
+export type StorePluginKind = "core" | "plugin" | "theme" | "locale";
 export type StorePluginStatus = "enabled" | "disabled" | "connected" | "available" | "installed";
 
 export interface StorePluginItem {
@@ -151,6 +161,8 @@ export interface StorePluginItem {
   securityLabel: string;
   platforms: string[];
   status: StorePluginStatus;
+  installed: boolean;
+  canUninstall: boolean;
   enabled: boolean;
   parentId?: string | null;
   selfEnabled?: boolean;
@@ -167,17 +179,12 @@ export interface StorePluginItem {
   scopes?: string[];
   publicRoutes?: string[];
   tools?: { name: string; risk: "read_only" | "write_requires_approval"; description: string }[];
-  dataModels?: RegistryDataModelSpec[];
   paletteSwatches?: { token: string; hex: string; oklch: string; label: string }[];
   vaultSecrets?: { key: string; label: string; description: string }[];
   supplyChain?: { signature: string; sha256: string; sizeBytes: number };
   relatedSlugs?: string[];
-  harnessCommand?: string;
-  harnessTier?: "L1" | "L2" | "L3";
-  mcpServer?: McpServerSummary;
-  skillRecord?: SkillSummary;
-  fitoutInstall?: FitoutInstallSummary;
   isActiveTheme?: boolean;
+  themePack?: StoreThemePackMeta;
   localePack?: StoreLocalePackMeta;
   healthWarning?: string | null;
   toolCount?: number;
@@ -229,12 +236,12 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
     },
     summary: {
       en: "Unified Knowledge Workspace (ADR-0005) managing workspace_nodes hierarchy, rich Markdown pages with WikiLinks, file uploads, and workspace_node / editor_embed UI slots while keeping underlying data isolated in PG17.",
-      "zh-CN": "统一知识工作区插件（ADR-0005），内置树形导航、富文本/Markdown 文档、基础文件查看与上传及 workspace_node / editor_embed 受控槽位；停用时仅隐藏入口，底层文档与表数据零丢失。",
+      "zh-CN": "统一知识工作区插件（ADR-0005），内置树形导航、富文本/Markdown 文档、基础文件查看与上传及 workspace_node / editor_embed 受控槽位；卸载时仅移除工作台入口，底层文档与表数据零丢失。",
     },
     highlights: [
       { en: "Single mixed-nesting tree for Markdown pages, multidimensional tables, and files", "zh-CN": "Markdown 文档、多维表格与文件混排嵌套于同一棵工作区树" },
       { en: "Native rich block editor with bidirectional [[WikiLinks]] and full-text search", "zh-CN": "原生富块文档编辑，内置 [[双链]] 与 PG17 全文检索" },
-      { en: "Non-destructive toggle hides workspace chrome without deleting underlying data", "zh-CN": "按空间随时启停，关闭后退化为纯 AI Agent 工作台且底层数据零损" },
+      { en: "Non-destructive uninstall hides workspace chrome without deleting underlying data", "zh-CN": "按空间随时安装或卸载，卸载后退化为纯 AI Agent 工作台且底层数据零损" },
     ],
     capabilities: ["data", "memory", "ui"],
     uiSlots: ["workspace_node", "editor_embed", "pages-view", "files-view", "command-palette"],
@@ -389,141 +396,6 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
 
 export const OFFICIAL_REGISTRY_ENTRIES: readonly OfficialRegistryEntry[] = [
   {
-    id: "fdbase.template.crm-pipeline",
-    slug: "crm-pipeline",
-    iconKey: "crm-pipeline",
-    species: "template",
-    tier: "declarative",
-    version: "1.0.0",
-    license: "Apache-2.0",
-    platforms: ["desktop", "web", "mobile"],
-    title: { en: "CRM Sales Pipeline", "zh-CN": "CRM 销售商机管道" },
-    tagline: {
-      en: "B2B lead capture, deal stage pipeline, revenue forecast, and HITL discount approval.",
-      "zh-CN": "端到端 B2B 线索采集、商机阶段管线、营收预测与超权限折扣审批模板。",
-    },
-    summary: {
-      en: "Zero-code declarative B2B CRM starter template with Accounts, Contacts, and Deals tables, stage forecasting views, and human-in-the-loop discount approval checkpoints.",
-      "zh-CN": "端到端 B2B 线索采集、商机阶段管线、营收预测与超权限折扣 HITL 人工审批零代码模板，开箱即可导入工作空间使用。",
-    },
-    egressPolicy: {
-      en: "Zero executable code and strictly zero external network egress.",
-      "zh-CN": "纯声明式 JSON 模板，不含任何可执行代码，严格零外网出站。",
-    },
-    dataModels: [
-      { tableName: "accounts", label: "Accounts", fieldCount: 5 },
-      { tableName: "contacts", label: "Contacts", fieldCount: 5 },
-      { tableName: "deals", label: "Deals", fieldCount: 7 },
-    ],
-    supplyChain: {
-      signature: "Ed25519 (v1.0.0)",
-      sha256: "18232aba86f5aa46c091cf9c12ba2b82bc7156ddc19f54fcc078146e792e5402",
-      sizeBytes: 3847,
-    },
-    relatedSlugs: ["finance-approval", "core.tables", "core.workflows"],
-  },
-  {
-    id: "fdbase.template.project-sprint",
-    slug: "project-sprint",
-    iconKey: "project-sprint",
-    species: "template",
-    tier: "declarative",
-    version: "1.0.0",
-    license: "Apache-2.0",
-    platforms: ["desktop", "web", "mobile"],
-    title: { en: "Project Sprint & Delivery", "zh-CN": "研发迭代与交付管理" },
-    tagline: {
-      en: "Agile sprint planning, issue triage, CI webhook ingestion, and release gates.",
-      "zh-CN": "敏捷迭代规划、缺陷分诊、里程碑追踪与发布门禁审批零代码模板。",
-    },
-    summary: {
-      en: "Agile engineering delivery template modeling Sprints, Issues, and Delivery Risks with CI webhook ingestion hooks and release gate approval workflows.",
-      "zh-CN": "敏捷迭代规划、缺陷分诊、里程碑追踪、CI Webhook 接入与发布门禁审批零代码模板，升级保真不覆盖自定义字段。",
-    },
-    egressPolicy: {
-      en: "Zero executable code and strictly zero external network egress.",
-      "zh-CN": "纯声明式 JSON 模板，不含任何可执行代码，严格零外网出站。",
-    },
-    dataModels: [
-      { tableName: "sprints", label: "Sprints", fieldCount: 5 },
-      { tableName: "issues", label: "Issues", fieldCount: 7 },
-      { tableName: "risk_register", label: "Delivery Risks", fieldCount: 4 },
-    ],
-    supplyChain: {
-      signature: "Ed25519 (v1.0.0)",
-      sha256: "41fb89fd6d2d1242285ab9da29c77dc03ea8117e5b0e6973d29281514c0ae2c1",
-      sizeBytes: 3888,
-    },
-    relatedSlugs: ["kb-wiki-ops", "core.tables", "core.workflows"],
-  },
-  {
-    id: "fdbase.template.kb-wiki-ops",
-    slug: "kb-wiki-ops",
-    iconKey: "kb-wiki-ops",
-    species: "template",
-    tier: "declarative",
-    version: "1.0.0",
-    license: "Apache-2.0",
-    platforms: ["desktop", "web", "mobile"],
-    title: { en: "Living Knowledge Base & Wiki Ops", "zh-CN": "活水知识库与文档运营" },
-    tagline: {
-      en: "Enterprise knowledge governance with freshness audits, MCP sync & glossary.",
-      "zh-CN": "企业知识治理模板：融合知识目录、时效巡检与术语词典管理。",
-    },
-    summary: {
-      en: "Structured enterprise knowledge governance template combining Knowledge Workspace directories, MCP external doc sync, freshness audits, and domain glossary management.",
-      "zh-CN": "结构化企业知识治理模板：融合工作区文档目录、外部文档 MCP 同步、知识时效巡检与业务术语词典。",
-    },
-    egressPolicy: {
-      en: "Zero executable code and strictly zero external network egress.",
-      "zh-CN": "纯声明式 JSON 模板，不含任何可执行代码，严格零外网出站。",
-    },
-    dataModels: [
-      { tableName: "doc_catalog", label: "Document Catalog", fieldCount: 6 },
-      { tableName: "glossary_terms", label: "Domain Glossary", fieldCount: 4 },
-    ],
-    supplyChain: {
-      signature: "Ed25519 (v1.0.0)",
-      sha256: "821739e6ac44dd9c1aec858b0854d312156ffd3e660b15fe1ae2f74135bc8653",
-      sizeBytes: 3135,
-    },
-    relatedSlugs: ["core.workspace", "core.tables", "project-sprint"],
-  },
-  {
-    id: "fdbase.template.finance-approval",
-    slug: "finance-approval",
-    iconKey: "finance-approval",
-    species: "template",
-    tier: "declarative",
-    version: "1.0.0",
-    license: "Apache-2.0",
-    platforms: ["desktop", "web", "mobile"],
-    title: { en: "Finance & Procurement Approval", "zh-CN": "财务采购与分层审批" },
-    tagline: {
-      en: "Purchase requests, vendor ledger, structured invoices & tiered HITL approvals.",
-      "zh-CN": "采购申请、供应商台账、发票台账与分层财务审批零代码模板。",
-    },
-    summary: {
-      en: "Purchase requests, approved vendor ledger, structured invoice tracking, and tiered human-in-the-loop finance approvals.",
-      "zh-CN": "采购申请、供应商台账、结构化发票台账与分层财务 HITL 审批零代码模板。",
-    },
-    egressPolicy: {
-      en: "Zero executable code and strictly zero external network egress.",
-      "zh-CN": "纯声明式 JSON 模板，不含任何可执行代码，严格零外网出站。",
-    },
-    dataModels: [
-      { tableName: "vendors", label: "Approved Vendors", fieldCount: 4 },
-      { tableName: "purchase_requests", label: "Purchase Requests", fieldCount: 7 },
-      { tableName: "invoices", label: "Invoices", fieldCount: 5 },
-    ],
-    supplyChain: {
-      signature: "Ed25519 (v1.0.0)",
-      sha256: "86dabed45328276172f312270c4b55d8908f65a5477c64be864a2cc5ed61f414",
-      sizeBytes: 4063,
-    },
-    relatedSlugs: ["crm-pipeline", "core.tables", "core.workflows"],
-  },
-  {
     id: "fdbase.theme.tone-paper-light",
     slug: "tone-paper-light",
     iconKey: "tone-paper-light",
@@ -539,7 +411,7 @@ export const OFFICIAL_REGISTRY_ENTRIES: readonly OfficialRegistryEntry[] = [
     },
     summary: {
       en: "Pure-JSON OKLCH Tone UI v1.3 light theme built on warm paper surfaces, high-contrast ink hierarchy, and zero CSS/JS injection. Applies instantaneously per workspace.",
-      "zh-CN": "纯 JSON OKLCH Tone UI v1.3 浅色主题：采用实底纸白层次与高对比度墨阶，严格零 JS/CSS 注入，支持按空间即时切换。",
+      "zh-CN": "纯 JSON OKLCH Tone UI v1.3 浅色主题：采用实底纸白层次与高对比度墨阶，严格零 JS/CSS 注入，安装后可随时在详情页或外观设置中切换。",
     },
     egressPolicy: {
       en: "Pure JSON OKLCH tokens — zero JavaScript, zero CSS injection, zero egress.",
@@ -645,12 +517,9 @@ export function formatPackageBytes(bytes: number): string {
 export interface MergePluginStoreInput {
   backendPlugins: PluginItem[];
   extensionCatalog: UnifiedExtensionEntry[];
-  harnesses: HarnessAgentInfo[];
   locale: LocaleId;
-  mcpServers?: McpServerSummary[];
-  skills?: SkillSummary[];
-  fitoutInstalls?: FitoutInstallSummary[];
   activeThemeSlug?: string | null;
+  installedThemes?: readonly StoreThemeSlug[];
   installedLocales?: readonly LocaleId[];
   installedPacks?: readonly LocalePackDescriptor[];
   activeLocale?: LocaleId;
@@ -685,59 +554,72 @@ function runtimeLabelForDriver(driver: string, locale: LocaleId): string {
   switch (driver.trim().toLowerCase()) {
     case "sidecar":
       return locale === "zh-CN" ? "纯 Rust Sidecar" : "Pure-Rust Sidecar";
-    case "mcp":
-      return "MCP Server";
-    case "skill":
-      return locale === "zh-CN" ? "SKILL.md 技能" : "SKILL.md Skill";
     case "wasm":
       return locale === "zh-CN" ? "Wasmtime 沙盒" : "Wasmtime Sandbox";
-    case "harness":
-      return locale === "zh-CN" ? "本机 CLI 引擎" : "Local CLI Harness";
     default:
       return locale === "zh-CN" ? "空间扩展" : "Extension";
   }
 }
 
-/**
- * Merges live backend space plugins, unified extension catalog entries, local CLI harnesses,
- * and built-in official Registry metadata into a single normalized store list.
- */
-
-function resolveHarnessDeveloper(agent: HarnessAgentInfo, locale: LocaleId): string {
-  const id = `${agent.id} ${agent.name}`.toLowerCase();
-  if (id.includes("claude")) return "Anthropic";
-  if (id.includes("codex") || id.includes("openai")) return "OpenAI";
-  if (id.includes("gemini") || id.includes("antigravity")) return "Google";
-  return locale === "zh-CN" ? "社区贡献" : "Community";
-}
-
-function resolveRegistryMarketGroup(entry: OfficialRegistryEntry): PluginMarketGroup {
-  if (entry.species === "template") return "templates";
-  if (entry.species === "theme") return "themes";
-  return "dev_tools";
-}
-
-function resolveDynamicMarketGroup(driver: string, id?: string): PluginMarketGroup {
+function isExcludedNonPluginDriver(driver: string, id?: string): boolean {
   const norm = driver.trim().toLowerCase();
   const lowerId = (id ?? "").trim().toLowerCase();
-  if (norm === "skill" || lowerId.startsWith("skill.")) return "ai_agents";
-  if (norm === "mcp" || lowerId.startsWith("mcp.")) return "integration_auto";
-  if (norm === "harness") return "local_engines";
-  return "dev_tools";
+  return (
+    norm === "mcp" ||
+    norm === "skill" ||
+    norm === "harness" ||
+    norm === "template" ||
+    lowerId.startsWith("mcp.") ||
+    lowerId.startsWith("skill.") ||
+    lowerId.startsWith("harness:") ||
+    lowerId.startsWith("fdbase.template.")
+  );
 }
 
+/** Returns child plugins belonging to a parent plugin (strictly depth <= 2). */
+export function resolveChildPlugins(
+  parent: StorePluginItem,
+  allItems: readonly StorePluginItem[],
+): StorePluginItem[] {
+  if (!isParentContainerPlugin(parent.id)) return [];
+  return allItems.filter((candidate) => {
+    if (candidate.id === parent.id) return false;
+    const pid = resolvePluginParentId(candidate.id, candidate.parentId);
+    return Boolean(pid && isSamePluginId(pid, parent.id));
+  });
+}
+
+/** Returns the parent plugin for a child plugin, or null for top-level plugins. */
+export function resolveParentPlugin(
+  item: StorePluginItem,
+  allItems: readonly StorePluginItem[],
+): StorePluginItem | null {
+  const pid = resolvePluginParentId(item.id, item.parentId);
+  if (!pid) return null;
+  return allItems.find((candidate) => isSamePluginId(candidate.id, pid)) ?? null;
+}
+
+/**
+ * Merges live backend space plugins, unified extension catalog entries, G0 theme packs,
+ * and G0 language packs into a single strictly-normalized marketplace list.
+ */
 export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePluginItem[] {
   const {
-    backendPlugins, extensionCatalog, harnesses, locale,
-    mcpServers, skills, fitoutInstalls, activeThemeSlug,
-    installedLocales, installedPacks, activeLocale,
+    backendPlugins,
+    extensionCatalog,
+    locale,
+    activeThemeSlug,
+    installedThemes,
+    installedLocales,
+    installedPacks,
+    activeLocale,
   } = input;
   const isZh = locale === "zh-CN";
   const items: StorePluginItem[] = [];
   const matchedBackendIds = new Set<string>();
   const matchedCatalogIds = new Set<string>();
 
-  // 1. 7 Built-in Core Modules (hydrated with live backend enabled & parent-child hierarchy state)
+  // 1. Built-in Core Modules (hydrated with live backend installed & parent-child hierarchy state)
   for (const meta of CORE_PLUGIN_META) {
     const live = matchBackendPlugin(meta, backendPlugins);
     if (live) matchedBackendIds.add(live.id);
@@ -746,10 +628,17 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
     );
     if (catalogHit) matchedCatalogIds.add(catalogHit.id);
     const hierarchy = resolveBackendPluginHierarchy(
-      live ?? { id: meta.id, module_id: meta.moduleId, name: meta.id, description: "", enabled: meta.defaultEnabled },
+      live ?? {
+        id: meta.id,
+        module_id: meta.moduleId,
+        name: meta.id,
+        description: "",
+        enabled: meta.defaultEnabled,
+      },
       backendPlugins,
     );
     const enabled = hierarchy.effectiveEnabled;
+    const installed = hierarchy.selfEnabled;
     const title = pickLocalized(meta.title, locale);
     const secondaryTitle = isZh ? meta.title.en : meta.title["zh-CN"];
     const tagline = pickLocalized(meta.tagline, locale);
@@ -760,98 +649,103 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
     const uiSlots = catalogHit?.ui_slots?.length ? catalogHit.ui_slots : meta.uiSlots;
 
     items.push({
-      id: meta.id, slug: meta.id, kind: "core", marketGroup: meta.marketGroup,
+      id: meta.id,
+      slug: meta.id,
+      kind: "core",
+      marketGroup: meta.marketGroup,
       developer: isZh ? "FDBase 官方" : "FDBase Official",
-      openRoute: meta.openRoute, iconKey: meta.iconKey, moduleId: meta.moduleId,
-      title, secondaryTitle, tagline, summary,
+      openRoute: meta.openRoute,
+      iconKey: meta.iconKey,
+      moduleId: meta.moduleId,
+      title,
+      secondaryTitle,
+      tagline,
+      summary,
       version: live?.version ? `v${live.version.replace(/^v/, "")}` : isZh ? "内置 v1.0" : "Core v1.0",
-      originLabel: isZh ? "空间核心模块" : "Space Core Module",
-      runtimeLabel: isZh ? "内置模块" : "Built-in Module",
+      originLabel: isZh ? "核心插件" : "Core Plugin",
+      runtimeLabel: isZh ? "核心插件" : "Core Plugin",
       securityLabel: isZh ? "PG17 空间隔离" : "PG17 Space ACL",
       platforms: ["desktop", "web", "mobile"],
-      status: enabled ? "enabled" : "disabled",
+      status: installed ? "installed" : "available",
+      installed,
+      canUninstall: installed,
       enabled,
       parentId: hierarchy.parentId,
       selfEnabled: hierarchy.selfEnabled,
       effectiveEnabled: hierarchy.effectiveEnabled,
       inheritedDisabled: hierarchy.inheritedDisabled,
-      toggleable: true, backendPluginId: live?.id ?? meta.id,
-      highlights, capabilities, uiSlots, securityNote,
+      toggleable: true,
+      backendPluginId: live?.id ?? meta.id,
+      highlights,
+      capabilities,
+      uiSlots,
+      securityNote,
       searchHaystack: buildHaystack([
-        meta.id, meta.moduleId, meta.title.en, meta.title["zh-CN"],
-        meta.tagline.en, meta.tagline["zh-CN"], meta.category,
-        ...capabilities, live?.name, live?.description,
+        meta.id,
+        meta.moduleId,
+        meta.title.en,
+        meta.title["zh-CN"],
+        meta.tagline.en,
+        meta.tagline["zh-CN"],
+        meta.category,
+        ...capabilities,
+        live?.name,
+        live?.description,
       ]),
     });
   }
 
-  // 2. 7 Official Registry Entries (Declarative Templates & Tone Themes)
+  // 2. Official G0 Appearance Theme Packs (uniform install / uninstall lifecycle)
+  const resolvedInstalledThemes = new Set<string>(
+    installedThemes && installedThemes.length > 0
+      ? installedThemes
+      : activeThemeSlug
+        ? [activeThemeSlug]
+        : ["tone-paper-light"],
+  );
+  if (activeThemeSlug) {
+    resolvedInstalledThemes.add(activeThemeSlug);
+  }
+  const canUninstallAnyTheme = resolvedInstalledThemes.size > 1;
+
   for (const entry of OFFICIAL_REGISTRY_ENTRIES) {
-    const catalogHit = extensionCatalog.find(
-      (e) => e.id === entry.id || e.id === entry.slug,
-    );
+    const catalogHit = extensionCatalog.find((e) => e.id === entry.id || e.id === entry.slug);
     if (catalogHit) matchedCatalogIds.add(catalogHit.id);
-    const liveBackend = backendPlugins.find(
-      (p) => p.id === entry.id || p.id === entry.slug,
-    );
+    const liveBackend = backendPlugins.find((p) => p.id === entry.id || p.id === entry.slug);
     if (liveBackend) matchedBackendIds.add(liveBackend.id);
 
-    const isConnected =
-      Boolean(catalogHit && (catalogHit.status === "connected" || catalogHit.status === "active")) ||
-      Boolean(liveBackend && liveBackend.enabled);
-
-    const fitoutHit =
-      entry.species === "template" && fitoutInstalls?.length
-        ? fitoutInstalls.find(
-            (rec) =>
-              rec.status !== "rolled_back" &&
-              (rec.pack_id === entry.id ||
-                rec.pack_id === entry.slug ||
-                rec.pack_id === `fdbase.template.${entry.slug}`),
-          )
-        : undefined;
-
+    const isThemeInstalled =
+      entry.species === "theme"
+        ? resolvedInstalledThemes.has(entry.slug) || resolvedInstalledThemes.has(entry.id)
+        : Boolean(
+            (catalogHit && (catalogHit.status === "connected" || catalogHit.status === "active")) ||
+              (liveBackend && liveBackend.enabled),
+          );
     const isActiveTheme =
       entry.species === "theme" &&
+      isThemeInstalled &&
       Boolean(activeThemeSlug && (activeThemeSlug === entry.slug || activeThemeSlug === entry.id));
-
-    let status: StorePluginStatus = isConnected ? "connected" : "available";
-    let enabled = isConnected;
-    let openRoute: WorkbenchRoute | undefined;
-
-    if (fitoutHit) {
-      status = "installed";
-      enabled = true;
-      openRoute = "workspace";
-    } else if (isActiveTheme) {
-      status = "connected";
-      enabled = true;
-    }
+    const canUninstallTheme = entry.species === "theme" && isThemeInstalled && canUninstallAnyTheme;
 
     const title = pickLocalized(entry.title, locale);
     const secondaryTitle = isZh ? entry.title.en : entry.title["zh-CN"];
     const tagline = pickLocalized(entry.tagline, locale);
     const summary = pickLocalized(entry.summary, locale);
     const runtimeLabel =
-      entry.species === "plugin"
+      entry.species === "theme"
         ? isZh
+          ? "外观主题"
+          : "Theme Pack"
+        : isZh
           ? "纯 Rust Sidecar"
-          : "Pure-Rust Sidecar"
-        : entry.species === "template"
-          ? isZh
-            ? "零代码模板"
-            : "Zero-Code Template"
-          : isZh
-            ? "Tone 主题"
-            : "Tone Theme";
+          : "Pure-Rust Sidecar";
 
     items.push({
       id: entry.id,
       slug: entry.slug,
       kind: entry.species,
-      marketGroup: resolveRegistryMarketGroup(entry),
+      marketGroup: entry.species === "theme" ? "themes" : "dev_tools",
       developer: isZh ? "FDBase 官方" : "FDBase Official",
-      openRoute,
       iconKey: entry.iconKey,
       title,
       secondaryTitle,
@@ -862,8 +756,10 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
       runtimeLabel,
       securityLabel: isZh ? "零外网出站" : "Zero Egress",
       platforms: entry.platforms,
-      status,
-      enabled,
+      status: isThemeInstalled ? "installed" : "available",
+      installed: isThemeInstalled,
+      canUninstall: entry.species === "theme" ? canUninstallTheme : isThemeInstalled,
+      enabled: isThemeInstalled,
       toggleable: false,
       installCommand: entry.installCommand,
       securityNote: pickLocalized(entry.egressPolicy, locale),
@@ -875,7 +771,6 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
         risk: tool.risk,
         description: pickLocalized(tool.description, locale),
       })),
-      dataModels: entry.dataModels,
       paletteSwatches: entry.paletteSwatches?.map((sw) => ({
         token: sw.token,
         hex: sw.hex,
@@ -889,8 +784,16 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
       })),
       supplyChain: entry.supplyChain,
       relatedSlugs: entry.relatedSlugs,
-      fitoutInstall: fitoutHit,
       isActiveTheme: isActiveTheme || undefined,
+      themePack:
+        entry.species === "theme"
+          ? {
+              slug: entry.slug as StoreThemeSlug,
+              installed: isThemeInstalled,
+              isActive: isActiveTheme,
+              canUninstall: canUninstallTheme,
+            }
+          : undefined,
       searchHaystack: buildHaystack([
         entry.id,
         entry.slug,
@@ -901,12 +804,11 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
         entry.species,
         entry.installCommand,
         ...(entry.tools?.map((t) => t.name) ?? []),
-        ...(entry.dataModels?.map((m) => `${m.tableName} ${m.label}`) ?? []),
       ]),
     });
   }
 
-  // 2.2. G0 Declarative Language Packs (Official + Disk Community Packs)
+  // 3. G0 Declarative Language Packs (Official + Disk Community Packs)
   items.push(
     ...buildLocalePackStoreItems({
       locale,
@@ -916,172 +818,41 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
     }),
   );
 
-  // 2.5. Live MCP Servers (when provided)
-  if (mcpServers?.length) {
-    for (const srv of mcpServers) {
-      const itemId = `mcp.${srv.id}`;
-      matchedCatalogIds.add(itemId);
-      matchedCatalogIds.add(srv.id);
-      matchedBackendIds.add(itemId);
-      matchedBackendIds.add(srv.id);
-
-      const transportUpper = srv.transport.toUpperCase();
-      const toolCount = srv.discovered_tools.length;
-      const tagline = isZh
-        ? `${transportUpper} · ${toolCount} 个工具`
-        : `${transportUpper} · ${toolCount} tools`;
-      const summary =
-        srv.endpoint_url ||
-        (srv.command ? [srv.command, ...srv.args].join(" ") : tagline);
-      const healthWarning = srv.circuit_open_until
-        ? isZh
-          ? "熔断保护中"
-          : "Circuit open"
-        : srv.last_error || null;
-
-      items.push({
-        id: itemId,
-        slug: itemId,
-        kind: "mcp",
-        marketGroup: "integration_auto",
-        developer: isZh ? "MCP 工具服务" : "MCP Server",
-        iconKey: null,
-        title: srv.name || srv.id,
-        tagline,
-        summary,
-        version: transportUpper,
-        originLabel: isZh ? `MCP 服务 · ${transportUpper}` : `MCP Server · ${transportUpper}`,
-        runtimeLabel: "MCP Server",
-        securityLabel:
-          srv.transport === "stdio"
-            ? isZh
-              ? "本机进程"
-              : "Local Stdio"
-            : isZh
-              ? "域名白名单"
-              : "Allowlist Egress",
-        platforms: srv.transport === "stdio" ? ["desktop"] : ["desktop", "web"],
-        status: srv.enabled ? "connected" : "disabled",
-        enabled: srv.enabled,
-        toggleable: true,
-        toolCount,
-        tools: srv.discovered_tools.map((t) => ({
-          name: t.name,
-          risk: t.read_only ? "read_only" : "write_requires_approval",
-          description: t.description,
-        })),
-        healthWarning,
-        mcpServer: srv,
-        searchHaystack: buildHaystack([
-          itemId,
-          srv.id,
-          srv.name,
-          srv.transport,
-          srv.endpoint_url,
-          srv.command,
-          "mcp",
-          ...srv.discovered_tools.flatMap((t) => [t.name, t.description]),
-        ]),
-      });
-    }
-  }
-
-  // 2.6. Live Space AI Skills (when provided)
-  if (skills?.length) {
-    for (const sk of skills) {
-      const itemId = `skill.${sk.id}`;
-      const itemSlug = `skill.${sk.slug}`;
-      matchedCatalogIds.add(itemId);
-      matchedCatalogIds.add(itemSlug);
-      matchedCatalogIds.add(sk.id);
-      matchedCatalogIds.add(sk.slug);
-      matchedBackendIds.add(itemId);
-      matchedBackendIds.add(itemSlug);
-      matchedBackendIds.add(sk.id);
-      matchedBackendIds.add(sk.slug);
-
-      const title = sk.name || sk.slug;
-      const tagline =
-        sk.description || (sk.triggers.length ? sk.triggers.join(", ") : "SKILL.md");
-      const summary = sk.description || sk.name;
-      const scanPassed = sk.scan_status === "passed" || sk.scan_status === "safe";
-
-      items.push({
-        id: itemId,
-        slug: itemSlug,
-        kind: "skill",
-        marketGroup: "ai_agents",
-        developer: isZh ? "空间 AI 技能" : "Space AI Skill",
-        iconKey: null,
-        title,
-        tagline,
-        summary,
-        version: "SKILL.md",
-        originLabel: isZh ? "空间 AI 技能 · SKILL.md" : "Space AI Skill · SKILL.md",
-        runtimeLabel: isZh ? "SKILL.md 技能" : "SKILL.md Skill",
-        securityLabel: scanPassed
-          ? isZh
-            ? "扫描安全"
-            : "Scan Passed"
-          : isZh
-            ? "待复核"
-            : "Needs Review",
-        platforms: ["desktop", "web", "mobile"],
-        status: sk.enabled ? "enabled" : "disabled",
-        enabled: sk.enabled,
-        toggleable: true,
-        skillRecord: sk,
-        searchHaystack: buildHaystack([
-          itemId,
-          itemSlug,
-          sk.id,
-          sk.slug,
-          sk.name,
-          sk.description,
-          "skill",
-          ...sk.triggers,
-        ]),
-      });
-    }
-  }
-
-  // 3. Dynamic Extension Catalog entries (MCP Servers / Skills / Third-Party Sidecars)
+  // 4. Dynamic Extension Catalog entries (Third-Party Sidecars / Wire Plugins only)
   for (const ext of extensionCatalog) {
     if (matchedCatalogIds.has(ext.id)) continue;
-    if (ext.source === "core" || ext.driver === "builtin" || ext.driver === "harness") continue;
-    const isConnected = ext.status === "connected" || ext.status === "active" || ext.enabled;
-    const normDriver = ext.driver.trim().toLowerCase();
-    const lowerId = ext.id.trim().toLowerCase();
-    const kind: StorePluginKind =
-      normDriver === "mcp" || lowerId.startsWith("mcp.")
-        ? "mcp"
-        : normDriver === "skill" || lowerId.startsWith("skill.")
-          ? "skill"
-          : "plugin";
-    const marketGroup: PluginMarketGroup =
-      kind === "mcp"
-        ? "integration_auto"
-        : kind === "skill"
-          ? "ai_agents"
-          : resolveDynamicMarketGroup(ext.driver, ext.id);
+    if (ext.source === "core" || ext.driver === "builtin") continue;
+    if (isExcludedNonPluginDriver(ext.driver, ext.id)) continue;
+
+    const isInstalled = ext.status === "connected" || ext.status === "active" || ext.enabled;
     items.push({
       id: ext.id,
       slug: ext.id,
-      kind,
-      marketGroup,
-      developer: ext.source === "wire" || ext.source === "mcp" ? (isZh ? "社区贡献" : "Community") : (isZh ? "FDBase 官方" : "FDBase Official"),
+      kind: "plugin",
+      marketGroup: "dev_tools",
+      developer:
+        ext.source === "wire"
+          ? isZh
+            ? "社区贡献"
+            : "Community"
+          : isZh
+            ? "FDBase 官方"
+            : "FDBase Official",
       iconKey: null,
       title: ext.name || ext.id,
       tagline: ext.description || runtimeLabelForDriver(ext.driver, locale),
       summary: ext.description || runtimeLabelForDriver(ext.driver, locale),
       version: ext.version ? `v${ext.version.replace(/^v/, "")}` : ext.grade || "G1",
-      originLabel: isZh ? `动态接入 · ${ext.source.toUpperCase()}` : `Connected · ${ext.source.toUpperCase()}`,
+      originLabel: isZh ? `扩展插件 · ${ext.source.toUpperCase()}` : `Extension · ${ext.source.toUpperCase()}`,
       runtimeLabel: runtimeLabelForDriver(ext.driver, locale),
       securityLabel: networkPolicyLabel(ext.network_policy, locale),
       platforms: ["desktop", "web"],
-      status: isConnected ? "connected" : "available",
+      status: isInstalled ? "installed" : "available",
+      installed: isInstalled,
+      canUninstall: isInstalled,
       enabled: ext.enabled,
-      toggleable: false,
+      toggleable: true,
+      backendPluginId: ext.id,
       capabilities: ext.capabilities,
       uiSlots: ext.ui_slots,
       searchHaystack: buildHaystack([
@@ -1095,97 +866,52 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
     });
   }
 
-  // 4. Unmatched extra backend plugins (e.g. core.agent.harness or custom space-level sidecars)
+  // 5. Unmatched extra backend plugins (e.g. core.agent.harness or custom space-level sidecars)
   for (const bp of backendPlugins) {
     if (matchedBackendIds.has(bp.id)) continue;
     const driver = (bp.driver ?? bp.category ?? "sidecar").toLowerCase();
     const lowerBpId = bp.id.toLowerCase();
     const isCoreSub = lowerBpId.startsWith("core.");
-    const kind: StorePluginKind =
-      isCoreSub || driver === "builtin" || driver === "core"
-        ? "core"
-        : driver === "mcp" || lowerBpId.startsWith("mcp.")
-          ? "mcp"
-          : driver === "skill" || lowerBpId.startsWith("skill.")
-            ? "skill"
-            : "plugin";
+    if (!isCoreSub && isExcludedNonPluginDriver(driver, bp.id)) continue;
+
+    const kind: StorePluginKind = isCoreSub || driver === "builtin" || driver === "core" ? "core" : "plugin";
     const hierarchy = resolveBackendPluginHierarchy(bp, backendPlugins);
     const effective = hierarchy.effectiveEnabled;
+    const installed = isCoreSub ? hierarchy.selfEnabled : effective;
+
     items.push({
-      id: bp.id, slug: bp.id, kind,
-      marketGroup: isCoreSub ? "ai_agents" : resolveDynamicMarketGroup(driver, bp.id),
-      developer: isCoreSub ? (isZh ? "FDBase 官方" : "FDBase Official") : (isZh ? "社区贡献" : "Community"),
-      iconKey: null, moduleId: bp.module_id,
-      title: bp.name || bp.id, tagline: bp.description || "", summary: bp.description || "",
+      id: bp.id,
+      slug: bp.id,
+      kind,
+      marketGroup: isCoreSub ? "ai_agents" : "dev_tools",
+      developer: isCoreSub ? (isZh ? "FDBase 官方" : "FDBase Official") : isZh ? "社区贡献" : "Community",
+      iconKey: isCoreSub && lowerBpId.includes("harness") ? "core-harness" : null,
+      moduleId: bp.module_id,
+      title: bp.name || bp.id,
+      tagline:
+        bp.description ||
+        (isCoreSub
+          ? isZh
+            ? "绑定本机算力节点与受控执行环境。"
+            : "Bind local compute nodes and supervised execution environments."
+          : runtimeLabelForDriver(driver, locale)),
+      summary: bp.description || (isCoreSub ? bp.name || bp.id : runtimeLabelForDriver(driver, locale)),
       version: bp.version ? `v${bp.version.replace(/^v/, "")}` : bp.tier ?? "v1.0",
-      originLabel: isCoreSub ? (isZh ? "空间核心子模块" : "Space Core Sub-Module") : (isZh ? "空间已注册扩展" : "Space Extension"),
-      runtimeLabel: isCoreSub ? (isZh ? "内置子模块" : "Built-in Child") : runtimeLabelForDriver(driver, locale),
+      originLabel: isCoreSub ? (isZh ? "核心子插件" : "Core Child Plugin") : isZh ? "空间扩展插件" : "Space Extension",
+      runtimeLabel: isCoreSub ? (isZh ? "核心子插件" : "Core Child Plugin") : runtimeLabelForDriver(driver, locale),
       securityLabel: isZh ? "PG17 空间隔离" : "PG17 Space ACL",
       platforms: ["desktop", "web"],
-      status: effective ? "enabled" : "disabled",
+      status: installed ? "installed" : "available",
+      installed,
+      canUninstall: installed,
       enabled: effective,
       parentId: hierarchy.parentId,
       selfEnabled: hierarchy.selfEnabled,
       effectiveEnabled: hierarchy.effectiveEnabled,
       inheritedDisabled: hierarchy.inheritedDisabled,
-      toggleable: true, backendPluginId: bp.id,
+      toggleable: true,
+      backendPluginId: bp.id,
       searchHaystack: buildHaystack([bp.id, bp.name, bp.description, bp.category, bp.driver]),
-    });
-  }
-
-  // 5. Installed Local CLI Agent Harnesses
-  for (const agent of harnesses) {
-    if (!agent.available) continue;
-    const tierNote =
-      agent.tier === "L1"
-        ? isZh
-          ? "L1 原生 ACP 协议直连，支持结构化工具调用与流式增量。"
-          : "L1 native ACP protocol with structured tool calls and streaming deltas."
-        : agent.tier === "L2"
-          ? isZh
-            ? "L2 结构化 CLI 桥接模式，在受信任工作区目录内安全运行。"
-            : "L2 structured CLI bridge running safely inside trusted workspace folders."
-          : isZh
-            ? "L3 本机终端适配模式，支持交互式任务协作。"
-            : "L3 local terminal adapter for interactive task collaboration.";
-
-    items.push({
-      id: `harness:${agent.id}`,
-      slug: `harness:${agent.id}`,
-      kind: "harness",
-      marketGroup: "local_engines",
-      developer: resolveHarnessDeveloper(agent, locale),
-      openRoute: "agent",
-      iconKey: null,
-      title: agent.name,
-      tagline: isZh
-        ? `本机已检测 · ${agent.command}${agent.version ? ` ${agent.version}` : ""}`
-        : `Detected locally · ${agent.command}${agent.version ? ` ${agent.version}` : ""}`,
-      summary: isZh
-        ? `${agent.name} 已安装在当前 Mac 环境中，可直接作为 Agent 工作台的本地执行引擎运行。${tierNote}`
-        : `${agent.name} is installed on this Mac and ready to run as a local execution engine in Agent Workbench. ${tierNote}`,
-      version: agent.version ? agent.version : agent.tier,
-      originLabel: isZh ? `本机 ACP Harness · ${agent.tier}` : `Local ACP Harness · ${agent.tier}`,
-      runtimeLabel: isZh ? "本机引擎" : "Local Engine",
-      securityLabel: isZh ? "本机目录沙盒" : "Local Sandbox",
-      platforms: ["desktop"],
-      status: "installed",
-      enabled: true,
-      toggleable: false,
-      harnessCommand: agent.command,
-      harnessTier: agent.tier,
-      securityNote: isZh
-        ? "仅在「信任目录」已授权的工作区内读写文件，且遵守敏感路径黑名单。"
-        : "Reads and writes only inside approved Trusted Folders with sensitive-path protection.",
-      searchHaystack: buildHaystack([
-        agent.id,
-        agent.name,
-        agent.command,
-        agent.version,
-        agent.tier,
-        "harness",
-        "cli",
-      ]),
     });
   }
 
