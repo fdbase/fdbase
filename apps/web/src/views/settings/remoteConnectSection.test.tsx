@@ -197,7 +197,10 @@ describe('RemoteConnectSection & Static RemoteHostConnectShell', () => {
     // Submit inspection -> enters fingerprint confirmation card, STILL zero network calls
     const form = findAll(container!, (n) => n.tagName === 'FORM')[0];
     await act(async () => {
-      await (reactProps(form).onSubmit as (e: { preventDefault(): void }) => Promise<void>)({ preventDefault: () => {} });
+      (reactProps(form).onSubmit as (e: { preventDefault(): void }) => void)({ preventDefault: () => {} });
+    });
+    await vi.waitFor(() => {
+      expect(findAll(container!, (n) => n.tagName === 'BUTTON' && textOf(n).includes('确认指纹并建立 E2EE 连接'))).toHaveLength(1);
     });
     expect(createTransport).not.toHaveBeenCalled();
     expect(textOf(container!)).toContain('host-alpha');
@@ -206,11 +209,11 @@ describe('RemoteConnectSection & Static RemoteHostConnectShell', () => {
     // Explicit user click confirms fingerprint and switches active FdbTransport to e2ee-wss
     const confirmBtn = findAll(container!, (n) => n.tagName === 'BUTTON' && textOf(n).includes('确认指纹并建立 E2EE 连接'))[0];
     await act(async () => {
-      await (reactProps(confirmBtn).onClick as () => Promise<void>)();
+      (reactProps(confirmBtn).onClick as () => void)();
     });
+    await vi.waitFor(() => expect(getActiveTransport().mode).toBe('e2ee-wss'));
     expect(createTransport).toHaveBeenCalledTimes(1);
     expect(connectSpy).toHaveBeenCalledTimes(1);
-    expect(getActiveTransport().mode).toBe('e2ee-wss');
   });
 
   it('surfaces readable UpgradeRequiredError in RemoteHostConnectShell on protocol mismatch', async () => {
@@ -237,13 +240,16 @@ describe('RemoteConnectSection & Static RemoteHostConnectShell', () => {
 
     const form = findAll(container!, (n) => n.tagName === 'FORM')[0];
     await act(async () => {
-      await (reactProps(form).onSubmit as (e: { preventDefault(): void }) => Promise<void>)({ preventDefault: () => {} });
+      (reactProps(form).onSubmit as (e: { preventDefault(): void }) => void)({ preventDefault: () => {} });
+    });
+    await vi.waitFor(() => {
+      expect(findAll(container!, (n) => n.tagName === 'BUTTON' && textOf(n).includes('确认指纹并建立 E2EE 连接'))).toHaveLength(1);
     });
     const confirmBtn = findAll(container!, (n) => n.tagName === 'BUTTON' && textOf(n).includes('确认指纹并建立 E2EE 连接'))[0];
     await act(async () => {
-      await (reactProps(confirmBtn).onClick as () => Promise<void>)();
+      (reactProps(confirmBtn).onClick as () => void)();
     });
-    expect(textOf(container!)).toContain('版本过旧');
+    await vi.waitFor(() => expect(textOf(container!)).toContain('版本过旧'));
     expect(getActiveTransport().mode).toBe('same-origin');
   });
 });

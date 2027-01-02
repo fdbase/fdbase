@@ -61,7 +61,8 @@ export class E2eeWssTransport implements FdbTransport {
   private readonly protocolVersion: number;
   private readonly minHostVersion: string;
   private readonly chunkBytes: number;
-  private readonly linkId: number;
+  private linkId: number;
+  private handshakeSent = false;
   private readonly sendQueue = new PrioritySendQueue<QueuedFrame>(128);
   private readonly pendingRpcs = new Map<number, PendingRpc>();
   private readonly subs = new Map<string, ActiveSub>();
@@ -141,7 +142,11 @@ export class E2eeWssTransport implements FdbTransport {
       const ws = factory(url);
       ws.binaryType = 'arraybuffer';
       this.ws = ws;
-      ws.onopen = () => { if (this.ws === ws && !this.disposed) void this.startHandshake(ws, staticKp, signKp); };
+      this.handshakeSent = false;
+      ws.onopen = () => {
+        if (this.ws !== ws || this.disposed) return;
+        if (this.cfg.routeKind !== 'relay') void this.startHandshake(ws, staticKp, signKp);
+      };
       ws.onmessage = (ev) => { if (this.ws === ws && !this.disposed) void this.handleMessage(ws, ev.data); };
       ws.onerror = () => {};
       ws.onclose = () => {
@@ -153,12 +158,11 @@ export class E2eeWssTransport implements FdbTransport {
   }
 
   private async startHandshake(ws: WebSocketLike, staticKp: ExportedKeyPair, signKp: ExportedKeyPair): Promise<void> {
+    if (this.handshakeSent) return;
+    this.handshakeSent = true;
     try {
       this.setState('handshaking');
       const devicePub = bytesToBase64Url(signKp.publicKeyRaw);
-      if (this.cfg.routeKind === 'relay') {
-        ws.send(JSON.stringify({ type: 'open', link_id: this.linkId, device_pub: devicePub, protocol_version: this.protocolVersion, client_version: this.clientVersion }));
-      }
       this.handshake = await NoiseIkHandshake.create({
         initiator: true, routeMode: this.cfg.routeKind === 'relay' ? 'relay' : 'direct_wss',
         localStatic: staticKp, remoteStaticPublicKey: this.cfg.hostStaticX25519Pub,
@@ -192,7 +196,12 @@ export class E2eeWssTransport implements FdbTransport {
     let msg: Record<string, unknown>;
     try { msg = JSON.parse(raw) as Record<string, unknown>; } catch { return; }
     const t = typeof msg.type === 'string' ? msg.type : '';
-    if (t === 'ready') {
+    if (t === 'open' && typeof msg.link_id === 'number' && Number.isInteger(msg.link_id) && msg.link_id >= 0) {
+      this.linkId = msg.link_id >>> 0;
+      if (this.cfg.routeKind === 'relay' && !this.handshakeSent && this.localStatic && this.localSign) {
+        void this.startHandshake(ws, this.localStatic, this.localSign);
+      }
+    } else if (t === 'ready') {
       try {
         checkVersionFloor({
           peerRole: 'client', currentProtocolVersion: this.protocolVersion,

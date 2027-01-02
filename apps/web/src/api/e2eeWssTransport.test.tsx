@@ -106,6 +106,7 @@ class MockWebSocket implements WebSocketLike {
 
 async function createHostResponderHarness(options?: {
   routeKind?: 'direct_wss' | 'relay';
+  relayLinkId?: number;
   hostVersion?: string;
   minClientVersion?: string;
   protocolVersion?: number;
@@ -120,6 +121,7 @@ async function createHostResponderHarness(options?: {
   const routeKind = options?.routeKind ?? 'direct_wss';
   const sockets: MockWebSocket[] = [];
   const controlFrames: Array<Record<string, unknown>> = [];
+  const receivedLinkIds: number[] = [];
   const decryptedOrder: Array<Record<string, unknown>> = [];
   const socketNoises = new Map<MockWebSocket, NoiseTransportState>();
 
@@ -133,6 +135,7 @@ async function createHostResponderHarness(options?: {
       }
       chain = chain.then(async () => {
         const frame = decodeRelayBinaryFrame(data);
+        receivedLinkIds.push(frame.linkId);
         if (frame.frameType === RELAY_FRAME_TYPE.HANDSHAKE) {
           responderHs = await NoiseIkHandshake.create({
             initiator: false,
@@ -180,10 +183,26 @@ async function createHostResponderHarness(options?: {
       });
     });
     sockets.push(ws);
+    if (routeKind === 'relay') {
+      const assignedLinkId = options?.relayLinkId ?? 1;
+      queueMicrotask(() => {
+        queueMicrotask(() => {
+          ws.deliver(
+            JSON.stringify({
+              type: 'open',
+              link_id: assignedLinkId,
+              device_pub: 'dev-pub',
+              protocol_version: 1,
+              client_version: '1.0.0',
+            }),
+          );
+        });
+      });
+    }
     return ws;
   };
 
-  return { hostStatic, sockets, controlFrames, decryptedOrder, wsFactory, socketNoises };
+  return { hostStatic, sockets, controlFrames, receivedLinkIds, decryptedOrder, wsFactory, socketNoises };
 }
 
 afterEach(() => {
@@ -342,9 +361,17 @@ describe('E2eeWssTransport live mock-WebSocket e2e', () => {
     transport.close();
   });
 
-  it('supports relay FDBase-Sig, presence tracking, drain switch, and acl_revoked terminal close', async () => {
+  it('supports relay FDBase-Sig, relay-assigned link_id, presence tracking, drain switch, and acl_revoked terminal close', async () => {
     const presences: RelayPresenceState[] = [];
-    const harness = await createHostResponderHarness({ routeKind: 'relay' });
+    const harness = await createHostResponderHarness({
+      routeKind: 'relay',
+      relayLinkId: 7,
+      onDecrypted: async (msg, reply) => {
+        if (msg.kind === 'rpc_req') {
+          await reply({ kind: 'rpc_res', req_id: msg.req_id, status: 200, body: '{"ok":true}' });
+        }
+      },
+    });
     const transport = new E2eeWssTransport({
       routeKind: 'relay',
       url: 'wss://relay-a.fdbase.com/v1/relay/device/host-alpha',
@@ -357,7 +384,10 @@ describe('E2eeWssTransport live mock-WebSocket e2e', () => {
 
     await transport.connect();
     expect(harness.sockets[0].url).toContain('fdbase_sig=v%3D1%2Cpk%3D');
-    expect(harness.controlFrames[0]).toMatchObject({ type: 'open', link_id: 1, protocol_version: 1 });
+    const rpcRes = await transport.request('/api/v1/ping');
+    expect(await rpcRes.json()).toEqual({ ok: true });
+    // Both Noise_IK handshake (0x11) and subsequent RPC data frame (0x10) must use relay-assigned link_id 7
+    expect(harness.receivedLinkIds).toEqual([7, 7]);
 
     harness.sockets[0].deliver(
       JSON.stringify({ type: 'presence', host_id: 'host-alpha', online: true, session_epoch: 3, active_links: 2 }),
@@ -377,7 +407,7 @@ describe('E2eeWssTransport live mock-WebSocket e2e', () => {
     expect(transport.getActiveUrl()).toBe('wss://relay-b.fdbase.com/v1/relay/device/host-alpha');
 
     // acl_revoked closes permanently without further reconnect
-    harness.sockets[1].deliver(JSON.stringify({ type: 'close', link_id: 1, reason: 'acl_revoked' }));
+    harness.sockets[1].deliver(JSON.stringify({ type: 'close', link_id: 7, reason: 'acl_revoked' }));
     expect(transport.getState()).toBe('closed');
     await expect(transport.connect()).rejects.toThrow('FullRevoke');
   });
