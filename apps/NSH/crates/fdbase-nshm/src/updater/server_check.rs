@@ -189,6 +189,12 @@ impl DesktopUpdaterManager {
             };
             self.persist_status(&snap);
             self.emit_status(&snap);
+            self.emit_failed_event(
+                None,
+                DesktopUpdaterPhase::Checking,
+                "UPDATER_CHECK_FAILED",
+                &msg,
+            );
             return Err(("UPDATER_CHECK_FAILED", msg));
         }
 
@@ -272,6 +278,9 @@ impl DesktopUpdaterManager {
         };
         self.persist_status(&snap);
         self.emit_status(&snap);
+        if snap.update_available {
+            self.emit_available_event(&snap);
+        }
         Ok(snap)
     }
 }

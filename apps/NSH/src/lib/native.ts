@@ -96,6 +96,7 @@ import type {
   TrustedFolder,
   TrustedNetworkProxyConfig,
   UpdaterCheckRequest,
+  UpdaterConfigRequest,
   UpdaterDownloadRequest,
   UpdaterRestartRequest,
   UpdaterRestartResult,
@@ -345,6 +346,7 @@ export interface NativeBridge {
 
   // P2-2 In-app incremental updater
   updaterStatus(): Promise<DesktopUpdaterStatus>;
+  updaterConfigSet(req: UpdaterConfigRequest): Promise<DesktopUpdaterStatus>;
   updaterCheck(req?: UpdaterCheckRequest): Promise<DesktopUpdaterStatus>;
   updaterDownloadAndVerify(req?: UpdaterDownloadRequest): Promise<DesktopUpdaterStatus>;
   updaterTriggerRestart(req?: UpdaterRestartRequest): Promise<UpdaterRestartResult>;
@@ -879,6 +881,8 @@ const defaultBridge: NativeBridge = {
     invokeRaw<ImportLocalProviderResult>("localAiImportProvider", [JSON.stringify(req)]),
 
   updaterStatus: () => invokeRaw<DesktopUpdaterStatus>("updaterStatus", []),
+  updaterConfigSet: (req) =>
+    invokeRaw<DesktopUpdaterStatus>("updaterConfigSet", [JSON.stringify(req)]),
   updaterCheck: (req) =>
     invokeRaw<DesktopUpdaterStatus>("updaterCheck", [req ? JSON.stringify(req) : null]),
   updaterDownloadAndVerify: (req) =>
@@ -1044,6 +1048,12 @@ function createWaveAHeadlessTestDefaults(): Partial<NativeBridge> {
     backgroundShellTail: async (taskId) => ({ taskId, running: false, exitCode: 0, totalBytes: 0, tailBytes: 0, truncated: false, watchdogKilled: false, content: "" }),
     backgroundShellCancel: async () => false,
     discoveryImportProbe: async () => ({ probedAt: new Date().toISOString(), candidates: [], newCount: 0, conflictCount: 0, defaultConflictAction: "skip" }),
+    updaterConfigSet: async (req) => {
+      const defUrl = "https://fdbase.com/releases/desktop-manifest.json";
+      const customUrl = req.resetToDefault ? null : (req.manifestUrl?.trim() || null);
+      const customKey = req.resetToDefault ? null : (req.manifestPublicKey?.trim() || null);
+      return { phase: "idle", currentVersion: "1.0.0", latestVersion: null, updateAvailable: false, channel: "stable", notesMd: "", defaultSourceUrl: defUrl, customManifestUrl: customUrl, customManifestPublicKey: customKey, effectiveSourceUrl: customUrl ?? defUrl, hasPublicKey: Boolean(customKey) };
+    },
     ...createSpeechDictationHeadlessDefaults(),
     ...createLocalePackHeadlessDefaults(),
   };

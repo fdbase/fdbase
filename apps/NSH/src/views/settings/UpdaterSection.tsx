@@ -17,6 +17,10 @@ import type {
 import { ToneBadge, type ToneBadgeTone, ToneButton } from "../../ui";
 import { animateAgentLayout, G2 } from "../agent/motionPresets";
 import { SettingsGroupCard, SettingsRowIconBadge } from "./SettingsPrimitives";
+import {
+  DEFAULT_DESKTOP_MANIFEST_URL,
+  UpdaterSourceConfigPanel,
+} from "./UpdaterSourceConfigPanel";
 
 export type SignatureVerifyState = "idle" | "pending" | "verified" | "failed";
 
@@ -143,6 +147,11 @@ function defaultUpdaterStatus(): DesktopUpdaterStatus {
     serverVersion: null,
     serverUpdateAvailable: false,
     message: null,
+    defaultSourceUrl: DEFAULT_DESKTOP_MANIFEST_URL,
+    customManifestUrl: null,
+    customManifestPublicKey: null,
+    effectiveSourceUrl: DEFAULT_DESKTOP_MANIFEST_URL,
+    hasPublicKey: false,
   };
 }
 
@@ -189,6 +198,11 @@ export function UpdaterSection(props: UpdaterSectionProps): JSX.Element {
         pushToast({
           title: t("settings.updater.upToDateToast"),
           severity: "success",
+        });
+      } else if (next.phase === "not_published") {
+        pushToast({
+          title: t("settings.updater.notPublishedToast"),
+          severity: "neutral",
         });
       } else if (next.phase === "unconfigured") {
         pushToast({
@@ -266,6 +280,9 @@ export function UpdaterSection(props: UpdaterSectionProps): JSX.Element {
     if (p === "checking") {
       return { label: t("settings.updater.phase.checking"), tone: "neutral" };
     }
+    if (p === "not_published") {
+      return { label: t("settings.updater.phase.notPublished"), tone: "neutral" };
+    }
     if (p === "unconfigured") {
       return { label: t("settings.updater.phase.unconfigured"), tone: "warning" };
     }
@@ -319,6 +336,7 @@ export function UpdaterSection(props: UpdaterSectionProps): JSX.Element {
   const progressPct = () => resolveUpdaterProgressPct(status().phase);
   const effectiveError = () => localError() || status().error;
   const showPhaseBadge = () => status().phase !== "idle";
+  const showNotPublishedNotice = () => status().phase === "not_published";
   const showUnconfiguredNotice = () => status().phase === "unconfigured";
   const showServerUpdateHint = () =>
     Boolean(status().serverUpdateAvailable && status().serverVersion) && !showReleaseCard();
@@ -366,6 +384,18 @@ export function UpdaterSection(props: UpdaterSectionProps): JSX.Element {
           onPress={() => void handleCheckUpdates()}
         />
       </View>
+
+      {/* Calm notice when official desktop channel manifest returns 404 (not yet published) */}
+      <If when={showNotPublishedNotice()}>
+        <View
+          testID="updater-not-published-notice"
+          class="px-4 py-3 border-t border-border bg-background gap-1"
+        >
+          <Text class="text-sm text-ink-secondary">
+            {t("settings.updater.notPublishedNotice")}
+          </Text>
+        </View>
+      </If>
 
       {/* Honest unconfigured state notice (never faked as green UpToDate) */}
       <If when={showUnconfiguredNotice()}>
@@ -500,6 +530,17 @@ export function UpdaterSection(props: UpdaterSectionProps): JSX.Element {
           <Text class="text-sm text-ink-secondary">{t("settings.updater.rollbackNotice")}</Text>
         </View>
       </If>
+
+      {/* ADR-0010 10% Configuration Layer: collapsed by default */}
+      <UpdaterSourceConfigPanel
+        status={() => status()}
+        disabled={checking() || downloading() || restarting()}
+        onUpdated={(next) => {
+          localError.set(null);
+          restartResult.set(null);
+          status.set(next);
+        }}
+      />
     </SettingsGroupCard>
   );
 }

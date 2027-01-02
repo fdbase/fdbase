@@ -14,7 +14,9 @@
 //! - Safe macOS `.app` atomic swap + rollback + relaunch handoff script (`apply-update.sh`, `0700`)
 //!   with `dry_run: true` test-safe mode.
 
+mod config;
 mod crypto;
+mod events;
 mod macos_handoff;
 mod server_check;
 mod types;
@@ -27,6 +29,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::{RwLock, broadcast};
+use uuid::Uuid;
 
 use edge_core::compute_node::read_reqwest_body_bounded;
 use edge_core::credentials::ensure_private_dir;
@@ -35,18 +38,25 @@ use edge_core::desktop_ops::{
 };
 use edge_core::ipc::{EdgeEvent, EdgeEventReplayRing, IpcAppState};
 
+pub(crate) use config::{
+    bridge_check, bridge_config_set, bridge_download_and_verify, bridge_trigger_restart,
+};
 pub use crypto::{is_newer_semver, parse_ed25519_public_key, verify_ed25519_signature};
+pub use events::{
+    EVENT_UPDATER_AVAILABLE, EVENT_UPDATER_COMPLETED, EVENT_UPDATER_DOWNLOADING,
+    EVENT_UPDATER_FAILED, EVENT_UPDATER_ROLLED_BACK, EVENT_UPDATER_VERIFIED,
+};
 pub use types::{
-    DesktopUpdaterPhase, DesktopUpdaterStatus, UpdaterCheckRequest, UpdaterDownloadRequest,
-    UpdaterRestartRequest, UpdaterRestartResult,
+    DesktopUpdaterPhase, DesktopUpdaterStatus, UpdaterCheckRequest, UpdaterConfigRequest,
+    UpdaterDownloadRequest, UpdaterRestartRequest, UpdaterRestartResult,
 };
 
 use crypto::{
-    DesktopManifestSource, extract_release_artifact, fetch_detached_signature,
-    load_persisted_state, origin_from_url, probe_connected_server_meta,
-    resolve_desktop_manifest_source, resolve_desktop_public_key, resolve_updater_server,
-    sanitize_version_segment, save_persisted_state, staged_artifact_filename,
-    validate_artifact_download_url,
+    DesktopManifestSource, compute_effective_source_url, compute_has_public_key,
+    extract_release_artifact, fetch_detached_signature, load_persisted_state, origin_from_url,
+    probe_connected_server_meta, resolve_desktop_manifest_source, resolve_desktop_public_key,
+    resolve_updater_server, sanitize_version_segment, save_persisted_state,
+    staged_artifact_filename, validate_artifact_download_url,
 };
 #[cfg(target_os = "macos")]
 use macos_handoff::{prepare_macos_app_update_handoff, spawn_detached_shell_script};
@@ -61,11 +71,12 @@ const MAX_UPDATE_ARTIFACT_BYTES: usize = 512 * 1024 * 1024; // 512 MiB ceiling f
 
 /// Stateful in-process manager for desktop update checks, verified downloads, and restart handoff.
 pub struct DesktopUpdaterManager {
-    data_dir: PathBuf,
+    pub(super) data_dir: PathBuf,
     cache_dir: PathBuf,
-    events_tx: broadcast::Sender<EdgeEvent>,
-    event_replay: Arc<EdgeEventReplayRing>,
+    pub(super) events_tx: broadcast::Sender<EdgeEvent>,
+    pub(super) event_replay: Arc<EdgeEventReplayRing>,
     pub(super) status: RwLock<DesktopUpdaterStatus>,
+    active_job_id: RwLock<Option<String>>,
 }
 
 impl DesktopUpdaterManager {
@@ -94,6 +105,11 @@ impl DesktopUpdaterManager {
             server_version: None,
             server_update_available: false,
             message: None,
+            default_source_url: DEFAULT_DESKTOP_UPDATE_MANIFEST_URL.to_string(),
+            custom_manifest_url: None,
+            custom_manifest_public_key: None,
+            effective_source_url: compute_effective_source_url(None),
+            has_public_key: compute_has_public_key(None),
         };
 
         if let Some(persisted) = load_persisted_state(&data_dir) {
@@ -102,6 +118,22 @@ impl DesktopUpdaterManager {
             initial.source_url = persisted.source_url;
             initial.server_version = persisted.server_version;
             initial.server_update_available = persisted.server_update_available;
+            initial.custom_manifest_url = persisted
+                .custom_manifest_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            initial.custom_manifest_public_key = persisted
+                .custom_manifest_public_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            initial.effective_source_url =
+                compute_effective_source_url(initial.custom_manifest_url.as_deref());
+            initial.has_public_key =
+                compute_has_public_key(initial.custom_manifest_public_key.as_deref());
             let same_version = persisted.current_version.as_deref() == Some(&current_version);
             if same_version {
                 match persisted.phase {
@@ -115,22 +147,35 @@ impl DesktopUpdaterManager {
                         initial.latest_version = None;
                         initial.message = persisted.message;
                     }
+                    DesktopUpdaterPhase::NotPublished => {
+                        initial.phase = DesktopUpdaterPhase::NotPublished;
+                        initial.latest_version = None;
+                        initial.message = persisted.message;
+                    }
                     _ => {}
                 }
             }
         }
 
-        Self {
+        let mgr = Self {
             data_dir,
             cache_dir,
             events_tx,
             event_replay,
             status: RwLock::new(initial),
-        }
+            active_job_id: RwLock::new(None),
+        };
+        mgr.reconcile_pending_update_on_boot(&current_version);
+        mgr
     }
 
     pub async fn status(&self) -> DesktopUpdaterStatus {
-        self.status.read().await.clone()
+        let mut snap = self.status.read().await.clone();
+        snap.default_source_url = DEFAULT_DESKTOP_UPDATE_MANIFEST_URL.to_string();
+        snap.effective_source_url =
+            compute_effective_source_url(snap.custom_manifest_url.as_deref());
+        snap.has_public_key = compute_has_public_key(snap.custom_manifest_public_key.as_deref());
+        snap
     }
 
     pub(super) fn emit_status(&self, snap: &DesktopUpdaterStatus) {
@@ -154,15 +199,16 @@ impl DesktopUpdaterManager {
         state: &Arc<IpcAppState>,
         req: UpdaterCheckRequest,
     ) -> Result<DesktopUpdaterStatus, (&'static str, String)> {
-        {
+        let custom_manifest_url = {
             let mut st = self.status.write().await;
             st.phase = DesktopUpdaterPhase::Checking;
             st.error = None;
             st.message = None;
-        }
+            st.custom_manifest_url.clone()
+        };
         self.emit_status(&self.status().await);
 
-        match resolve_desktop_manifest_source(&req) {
+        match resolve_desktop_manifest_source(&req, custom_manifest_url.as_deref()) {
             DesktopManifestSource::Explicit(manifest_url) => {
                 self.check_desktop_manifest(state, &req, manifest_url, false)
                     .await
@@ -194,6 +240,7 @@ impl DesktopUpdaterManager {
         };
         self.persist_status(&snap);
         self.emit_status(&snap);
+        self.emit_failed_event(None, DesktopUpdaterPhase::Checking, code, &msg);
         Err((code, msg))
     }
 
@@ -246,7 +293,7 @@ impl DesktopUpdaterManager {
             .await;
             let snap = {
                 let mut st = self.status.write().await;
-                st.phase = DesktopUpdaterPhase::Unconfigured;
+                st.phase = DesktopUpdaterPhase::NotPublished;
                 st.latest_version = None;
                 st.update_available = false;
                 st.artifact_url = None;
@@ -298,7 +345,8 @@ impl DesktopUpdaterManager {
         };
 
         // Fail-closed Ed25519 signature verification before parsing manifest JSON when public key is configured.
-        if let Some(public_key) = resolve_desktop_public_key(req) {
+        let custom_public_key = self.status.read().await.custom_manifest_public_key.clone();
+        if let Some(public_key) = resolve_desktop_public_key(req, custom_public_key.as_deref()) {
             let sig_b64 = match fetch_detached_signature(&client, &manifest_url, header_sig).await {
                 Ok(sig) => sig,
                 Err(err) => {
@@ -445,6 +493,9 @@ impl DesktopUpdaterManager {
         };
         self.persist_status(&snap);
         self.emit_status(&snap);
+        if snap.update_available {
+            self.emit_available_event(&snap);
+        }
         Ok(snap)
     }
 
@@ -510,6 +561,9 @@ impl DesktopUpdaterManager {
             Err(_) => (artifact_url.clone(), req.bearer_token.clone(), None),
         };
 
+        let job_id = format!("desktop-{}", Uuid::new_v4());
+        *self.active_job_id.write().await = Some(job_id.clone());
+
         {
             let mut st = self.status.write().await;
             st.phase = DesktopUpdaterPhase::Downloading;
@@ -525,7 +579,16 @@ impl DesktopUpdaterManager {
             pinned_spki.as_deref(),
             Duration::from_secs(120),
         )
-        .map_err(|e| ("UPDATER_HTTP_ERROR", e.to_string()))?;
+        .map_err(|e| {
+            let msg = e.to_string();
+            self.emit_failed_event(
+                Some(&job_id),
+                DesktopUpdaterPhase::Downloading,
+                "UPDATER_HTTP_ERROR",
+                &msg,
+            );
+            ("UPDATER_HTTP_ERROR", msg)
+        })?;
 
         let resp = attach_server_auth_and_origin(
             client.get(&artifact_url),
@@ -536,7 +599,16 @@ impl DesktopUpdaterManager {
         )
         .send()
         .await
-        .map_err(|e| ("UPDATER_DOWNLOAD_FAILED", e.to_string()))?;
+        .map_err(|e| {
+            let msg = e.to_string();
+            self.emit_failed_event(
+                Some(&job_id),
+                DesktopUpdaterPhase::Downloading,
+                "UPDATER_DOWNLOAD_FAILED",
+                &msg,
+            );
+            ("UPDATER_DOWNLOAD_FAILED", msg)
+        })?;
 
         if !resp.status().is_success() {
             let msg = format!("artifact download HTTP {}", resp.status().as_u16());
@@ -546,12 +618,30 @@ impl DesktopUpdaterManager {
             let snap = st.clone();
             drop(st);
             self.emit_status(&snap);
+            self.emit_failed_event(
+                Some(&job_id),
+                DesktopUpdaterPhase::Downloading,
+                "UPDATER_DOWNLOAD_FAILED",
+                &msg,
+            );
             return Err(("UPDATER_DOWNLOAD_FAILED", msg));
         }
 
+        let size_bytes = resp.content_length();
+        self.emit_downloading_event(&job_id, &version, &artifact_url, size_bytes);
+
         let bytes = read_reqwest_body_bounded(resp, MAX_UPDATE_ARTIFACT_BYTES)
             .await
-            .map_err(|e| ("UPDATER_DOWNLOAD_FAILED", e.to_string()))?;
+            .map_err(|e| {
+                let msg = e.to_string();
+                self.emit_failed_event(
+                    Some(&job_id),
+                    DesktopUpdaterPhase::Downloading,
+                    "UPDATER_DOWNLOAD_FAILED",
+                    &msg,
+                );
+                ("UPDATER_DOWNLOAD_FAILED", msg)
+            })?;
 
         let mut hasher = Sha256::new();
         hasher.update(&bytes);
@@ -566,22 +656,40 @@ impl DesktopUpdaterManager {
             let snap = st.clone();
             drop(st);
             self.emit_status(&snap);
+            self.emit_failed_event(
+                Some(&job_id),
+                DesktopUpdaterPhase::Downloading,
+                "UPDATER_CHECKSUM_MISMATCH",
+                &msg,
+            );
             return Err(("UPDATER_CHECKSUM_MISMATCH", msg));
         }
 
         let safe_ver = sanitize_version_segment(&version);
         let stage_dir = self.cache_dir.join("updates").join(&safe_ver);
-        ensure_private_dir(&stage_dir)
-            .map_err(|e| ("UPDATER_STAGE_FAILED", format!("create stage dir: {e}")))?;
+        ensure_private_dir(&stage_dir).map_err(|e| {
+            let msg = format!("create stage dir: {e}");
+            self.emit_failed_event(
+                Some(&job_id),
+                DesktopUpdaterPhase::Downloading,
+                "UPDATER_STAGE_FAILED",
+                &msg,
+            );
+            ("UPDATER_STAGE_FAILED", msg)
+        })?;
         let filename = staged_artifact_filename(&artifact_url, &bytes);
         let artifact_path = stage_dir.join(filename);
         tokio::fs::write(&artifact_path, &bytes)
             .await
             .map_err(|e| {
-                (
+                let msg = format!("write staged artifact: {e}");
+                self.emit_failed_event(
+                    Some(&job_id),
+                    DesktopUpdaterPhase::Downloading,
                     "UPDATER_STAGE_FAILED",
-                    format!("write staged artifact: {e}"),
-                )
+                    &msg,
+                );
+                ("UPDATER_STAGE_FAILED", msg)
             })?;
         #[cfg(unix)]
         {
@@ -594,11 +702,12 @@ impl DesktopUpdaterManager {
             let mut st = self.status.write().await;
             st.phase = DesktopUpdaterPhase::ReadyToRestart;
             st.downloaded_path = Some(artifact_path.to_string_lossy().to_string());
-            st.verified_sha256 = Some(actual_sha);
+            st.verified_sha256 = Some(actual_sha.clone());
             st.error = None;
             st.clone()
         };
         self.emit_status(&snap);
+        self.emit_verified_event(&job_id, &version, &actual_sha);
         Ok(snap)
     }
 
@@ -610,43 +719,48 @@ impl DesktopUpdaterManager {
         req: UpdaterRestartRequest,
     ) -> Result<UpdaterRestartResult, (&'static str, String)> {
         let st = self.status().await;
+        let job_id = self
+            .active_job_id
+            .read()
+            .await
+            .clone()
+            .unwrap_or_else(|| format!("desktop-{}", Uuid::new_v4()));
         if st.phase != DesktopUpdaterPhase::ReadyToRestart
             && st.phase != DesktopUpdaterPhase::Verified
         {
-            return Err((
-                "UPDATER_NOT_READY",
-                "no verified update artifact is staged for restart".to_string(),
-            ));
+            let msg = "no verified update artifact is staged for restart".to_string();
+            self.emit_failed_event(Some(&job_id), st.phase, "UPDATER_NOT_READY", &msg);
+            return Err(("UPDATER_NOT_READY", msg));
         }
+        let from_version = st.current_version.clone();
         let target_version = st
             .latest_version
             .clone()
             .unwrap_or_else(|| "unknown".to_string());
         let artifact_path = st.downloaded_path.clone().ok_or_else(|| {
-            (
-                "UPDATER_NOT_READY",
-                "missing staged artifact path".to_string(),
-            )
+            let msg = "missing staged artifact path".to_string();
+            self.emit_failed_event(Some(&job_id), st.phase, "UPDATER_NOT_READY", &msg);
+            ("UPDATER_NOT_READY", msg)
         })?;
         let expected_sha = st.verified_sha256.clone().ok_or_else(|| {
-            (
-                "UPDATER_NOT_READY",
-                "missing verified SHA-256 digest".to_string(),
-            )
+            let msg = "missing verified SHA-256 digest".to_string();
+            self.emit_failed_event(Some(&job_id), st.phase, "UPDATER_NOT_READY", &msg);
+            ("UPDATER_NOT_READY", msg)
         })?;
 
         let artifact_pb = PathBuf::from(&artifact_path);
-        let bytes = tokio::fs::read(&artifact_pb)
-            .await
-            .map_err(|e| ("UPDATER_STAGE_MISSING", e.to_string()))?;
+        let bytes = tokio::fs::read(&artifact_pb).await.map_err(|e| {
+            let msg = e.to_string();
+            self.emit_failed_event(Some(&job_id), st.phase, "UPDATER_STAGE_MISSING", &msg);
+            ("UPDATER_STAGE_MISSING", msg)
+        })?;
         let mut hasher = Sha256::new();
         hasher.update(&bytes);
         let actual_sha = hex::encode(hasher.finalize());
         if actual_sha != expected_sha {
-            return Err((
-                "UPDATER_CHECKSUM_MISMATCH",
-                "staged artifact failed pre-restart SHA-256 re-verification".to_string(),
-            ));
+            let msg = "staged artifact failed pre-restart SHA-256 re-verification".to_string();
+            self.emit_failed_event(Some(&job_id), st.phase, "UPDATER_CHECKSUM_MISMATCH", &msg);
+            return Err(("UPDATER_CHECKSUM_MISMATCH", msg));
         }
 
         let (helper_script_path, app_bundle_path) = if req.dry_run {
@@ -655,10 +769,14 @@ impl DesktopUpdaterManager {
             #[cfg(target_os = "macos")]
             {
                 let current_exe = std::env::current_exe().map_err(|e| {
-                    (
+                    let msg = format!("failed to determine current executable path: {e}");
+                    self.emit_failed_event(
+                        Some(&job_id),
+                        st.phase,
                         "UPDATER_UNSUPPORTED_RUNTIME",
-                        format!("failed to determine current executable path: {e}"),
-                    )
+                        &msg,
+                    );
+                    ("UPDATER_UNSUPPORTED_RUNTIME", msg)
                 })?;
                 let cache_dir = self.cache_dir.clone();
                 let artifact_clone = artifact_pb.clone();
@@ -676,13 +794,19 @@ impl DesktopUpdaterManager {
                 })
                 .await
                 .map_err(|e| {
-                    (
-                        "UPDATER_HANDOFF_FAILED",
-                        format!("handoff task failed: {e}"),
-                    )
-                })??;
+                    let msg = format!("handoff task failed: {e}");
+                    self.emit_failed_event(Some(&job_id), st.phase, "UPDATER_HANDOFF_FAILED", &msg);
+                    ("UPDATER_HANDOFF_FAILED", msg)
+                })?
+                .map_err(|(code, msg)| {
+                    self.emit_failed_event(Some(&job_id), st.phase, code, &msg);
+                    (code, msg)
+                })?;
 
-                spawn_detached_shell_script(&prepared.script_path)?;
+                spawn_detached_shell_script(&prepared.script_path).map_err(|(code, msg)| {
+                    self.emit_failed_event(Some(&job_id), st.phase, code, &msg);
+                    (code, msg)
+                })?;
                 (
                     Some(prepared.script_path.to_string_lossy().to_string()),
                     Some(prepared.target_app_bundle.to_string_lossy().to_string()),
@@ -690,10 +814,14 @@ impl DesktopUpdaterManager {
             }
             #[cfg(not(target_os = "macos"))]
             {
-                return Err((
+                let msg = "In-place desktop bundle replacement is currently supported on macOS .app bundles only".to_string();
+                self.emit_failed_event(
+                    Some(&job_id),
+                    st.phase,
                     "UPDATER_UNSUPPORTED_PLATFORM",
-                    "In-place desktop bundle replacement is currently supported on macOS .app bundles only".to_string(),
-                ));
+                    &msg,
+                );
+                return Err(("UPDATER_UNSUPPORTED_PLATFORM", msg));
             }
         };
 
@@ -701,6 +829,8 @@ impl DesktopUpdaterManager {
             .map_err(|e| ("UPDATER_HANDOFF_FAILED", e.to_string()))?;
         let marker_path = self.data_dir.join("pending-update.json");
         let handoff_doc = serde_json::json!({
+            "jobId": job_id,
+            "fromVersion": from_version,
             "targetVersion": target_version,
             "artifactPath": artifact_path,
             "sha256": actual_sha,
@@ -1249,5 +1379,504 @@ mod tests {
         let sig = BASE64.encode(kp.sign(msg).as_ref());
         assert!(verify_ed25519_signature(&pem, msg, &sig).is_ok());
         assert!(verify_ed25519_signature(&pem, b"tampered", &sig).is_err());
+    }
+
+    #[tokio::test]
+    async fn default_remote_404_sets_not_published_phase_and_persists_across_restart() {
+        let dir = tempdir().expect("tempdir");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let origin = format!("{}://127.0.0.1:{port}", "http");
+
+        let mock_app = axum::Router::new().route(
+            "/releases/desktop-manifest.json",
+            axum::routing::get(|| async { axum::http::StatusCode::NOT_FOUND }),
+        );
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        let ctx = LiveEdgeContext::start(InitEdgeOptions {
+            data_dir: Some(dir.path().to_string_lossy().to_string()),
+            file_cache_dir: None,
+            resources_dir: None,
+            app_version: Some("1.0.0".to_string()),
+            file_keystore: true,
+        })
+        .await
+        .expect("start ctx");
+
+        let manifest_url = format!("{origin}/releases/desktop-manifest.json");
+        let res = ctx
+            .updater
+            .check_desktop_manifest(
+                &ctx.state,
+                &UpdaterCheckRequest::default(),
+                manifest_url.clone(),
+                true,
+            )
+            .await
+            .expect("default remote 404 returns NotPublished cleanly");
+        assert_eq!(res.phase, DesktopUpdaterPhase::NotPublished);
+        assert!(!res.update_available);
+        assert!(res.latest_version.is_none());
+        assert!(res.error.is_none());
+        assert_eq!(
+            serde_json::to_value(res.phase).expect("serialize phase"),
+            serde_json::json!("not_published")
+        );
+
+        // Custom explicit source returning 404 must fail honestly (not NotPublished).
+        let custom_err = ctx
+            .updater
+            .check_desktop_manifest(
+                &ctx.state,
+                &UpdaterCheckRequest::default(),
+                manifest_url,
+                false,
+            )
+            .await;
+        assert!(custom_err.is_err());
+
+        // Restore NotPublished via default remote 404, then verify restart persistence.
+        let _ = ctx
+            .updater
+            .check_desktop_manifest(
+                &ctx.state,
+                &UpdaterCheckRequest::default(),
+                format!("{origin}/releases/desktop-manifest.json"),
+                true,
+            )
+            .await
+            .expect("not published");
+        ctx.shutdown().await;
+        handle.abort();
+
+        let ctx2 = LiveEdgeContext::start(InitEdgeOptions {
+            data_dir: Some(dir.path().to_string_lossy().to_string()),
+            file_cache_dir: None,
+            resources_dir: None,
+            app_version: Some("1.0.0".to_string()),
+            file_keystore: true,
+        })
+        .await
+        .expect("restart ctx");
+        let restored = ctx2.updater.status().await;
+        assert_eq!(restored.phase, DesktopUpdaterPhase::NotPublished);
+        ctx2.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn custom_config_set_validates_persists_drives_check_and_resets_to_default() {
+        let dir = tempdir().expect("tempdir");
+        let rng = SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).expect("keygen");
+        let key_pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("from pkcs8");
+        let pub_b64 = BASE64.encode(key_pair.public_key().as_ref());
+
+        let manifest_json = serde_json::json!({
+            "version": "1.3.0",
+            "channel": "stable",
+            "published_at": "2027-01-02T05:00:00Z",
+            "expires_at": "2099-01-01T00:00:00Z",
+            "notes_md": "Custom mirror release",
+            "artifacts": []
+        });
+        let manifest_bytes = serde_json::to_vec(&manifest_json).expect("serialize");
+        let sig_b64 = BASE64.encode(key_pair.sign(&manifest_bytes).as_ref());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let origin = format!("{}://127.0.0.1:{port}", "http");
+        let custom_url = format!("{origin}/mirror/desktop-manifest.json");
+
+        let m_bytes = manifest_bytes.clone();
+        let s_str = sig_b64.clone();
+        let mock_app = axum::Router::new()
+            .route(
+                "/mirror/desktop-manifest.json",
+                axum::routing::get(move || {
+                    let b = m_bytes.clone();
+                    async move { b }
+                }),
+            )
+            .route(
+                "/mirror/desktop-manifest.json.sig",
+                axum::routing::get(move || {
+                    let s = s_str.clone();
+                    async move { s }
+                }),
+            );
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        let ctx = LiveEdgeContext::start(InitEdgeOptions {
+            data_dir: Some(dir.path().to_string_lossy().to_string()),
+            file_cache_dir: None,
+            resources_dir: None,
+            app_version: Some("1.0.0".to_string()),
+            file_keystore: true,
+        })
+        .await
+        .expect("start ctx");
+
+        // Reject invalid non-loopback HTTP URL and invalid Ed25519 key fail-closed.
+        let insecure_url = format!("{}://198.51.100.10/manifest.json", "http");
+        assert!(
+            ctx.updater
+                .set_config(UpdaterConfigRequest {
+                    manifest_url: Some(insecure_url),
+                    manifest_public_key: None,
+                    reset_to_default: false,
+                })
+                .await
+                .is_err()
+        );
+        assert!(
+            ctx.updater
+                .set_config(UpdaterConfigRequest {
+                    manifest_url: None,
+                    manifest_public_key: Some("not-valid-base64!!!".to_string()),
+                    reset_to_default: false,
+                })
+                .await
+                .is_err()
+        );
+
+        // Save valid custom mirror URL + Ed25519 public key.
+        let saved = ctx
+            .updater
+            .set_config(UpdaterConfigRequest {
+                manifest_url: Some(custom_url.clone()),
+                manifest_public_key: Some(pub_b64.clone()),
+                reset_to_default: false,
+            })
+            .await
+            .expect("save custom config");
+        assert_eq!(
+            saved.default_source_url,
+            DEFAULT_DESKTOP_UPDATE_MANIFEST_URL
+        );
+        assert_eq!(
+            saved.custom_manifest_url.as_deref(),
+            Some(custom_url.as_str())
+        );
+        assert_eq!(
+            saved.custom_manifest_public_key.as_deref(),
+            Some(pub_b64.as_str())
+        );
+        assert_eq!(
+            saved.effective_source_url.as_deref(),
+            Some(custom_url.as_str())
+        );
+        assert!(saved.has_public_key);
+
+        // Verify persistence file mode 0600 on Unix.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let state_file = dir.path().join("updater-state.json");
+            let mode = std::fs::metadata(&state_file)
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Restart context and verify persisted config drives check_updates without request args.
+        ctx.shutdown().await;
+        let ctx2 = LiveEdgeContext::start(InitEdgeOptions {
+            data_dir: Some(dir.path().to_string_lossy().to_string()),
+            file_cache_dir: None,
+            resources_dir: None,
+            app_version: Some("1.0.0".to_string()),
+            file_keystore: true,
+        })
+        .await
+        .expect("restart ctx");
+        let restored = ctx2.updater.status().await;
+        assert_eq!(
+            restored.custom_manifest_url.as_deref(),
+            Some(custom_url.as_str())
+        );
+        assert_eq!(
+            restored.custom_manifest_public_key.as_deref(),
+            Some(pub_b64.as_str())
+        );
+
+        let checked = ctx2
+            .updater
+            .check_updates(&ctx2.state, UpdaterCheckRequest::default())
+            .await
+            .expect("check via persisted custom mirror");
+        assert_eq!(checked.phase, DesktopUpdaterPhase::Available);
+        assert_eq!(checked.latest_version.as_deref(), Some("1.3.0"));
+
+        // 1-click reset restores default official source.
+        let reset = ctx2
+            .updater
+            .set_config(UpdaterConfigRequest {
+                reset_to_default: true,
+                ..Default::default()
+            })
+            .await
+            .expect("reset config");
+        assert!(reset.custom_manifest_url.is_none());
+        assert!(reset.custom_manifest_public_key.is_none());
+        assert_eq!(
+            reset.effective_source_url.as_deref(),
+            Some(DEFAULT_DESKTOP_UPDATE_MANIFEST_URL)
+        );
+        assert_eq!(reset.phase, DesktopUpdaterPhase::Idle);
+
+        handle.abort();
+        ctx2.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn canonical_updater_edge_events_are_emitted_and_sanitized_zero_secrets_or_local_paths() {
+        let dir = tempdir().expect("tempdir");
+        let artifact_bytes = b"FDBase-signed-archive-v2.0.0".to_vec();
+        let mut hasher = Sha256::new();
+        hasher.update(&artifact_bytes);
+        let artifact_sha = hex::encode(hasher.finalize());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let origin = format!("{}://127.0.0.1:{port}", "http");
+        let dl_url = format!("{origin}/downloads/fdbase-2.0.0.tar.gz");
+        let dl_for_manifest = dl_url.clone();
+        let sha_for_manifest = artifact_sha.clone();
+        let payload_for_dl = artifact_bytes.clone();
+
+        let mock_app = axum::Router::new()
+            .route(
+                "/desktop-manifest.json",
+                axum::routing::get(move || {
+                    let u = dl_for_manifest.clone();
+                    let s = sha_for_manifest.clone();
+                    async move {
+                        axum::Json(serde_json::json!({
+                            "version": "2.0.0",
+                            "channel": "stable",
+                            "published_at": "2027-01-02T05:30:00Z",
+                            "notes_md": "Fix path /Users/alice/secret/repo and Bearer tok_secret123",
+                            "artifacts": [{ "url": u, "sha256": s }]
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/downloads/fdbase-2.0.0.tar.gz",
+                axum::routing::get(move || {
+                    let body = payload_for_dl.clone();
+                    async move { body }
+                }),
+            );
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        let ctx = LiveEdgeContext::start(InitEdgeOptions {
+            data_dir: Some(dir.path().to_string_lossy().to_string()),
+            file_cache_dir: None,
+            resources_dir: None,
+            app_version: Some("1.0.0".to_string()),
+            file_keystore: true,
+        })
+        .await
+        .expect("start ctx");
+
+        let mut rx = ctx.state.events_tx.subscribe();
+
+        // 1. Check -> updater.available
+        let checked = ctx
+            .updater
+            .check_updates(
+                &ctx.state,
+                UpdaterCheckRequest {
+                    manifest_url: Some(format!("{origin}/desktop-manifest.json")),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("check");
+        assert_eq!(checked.phase, DesktopUpdaterPhase::Available);
+
+        // 2. Bad checksum download -> updater.downloading + updater.failed
+        let bad_dl = ctx
+            .updater
+            .download_and_verify(
+                &ctx.state,
+                UpdaterDownloadRequest {
+                    version: Some("2.0.0".to_string()),
+                    artifact_url: Some(dl_url.clone()),
+                    expected_sha256: Some("deadbeef".to_string()),
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(bad_dl.is_err());
+
+        // 3. Valid download -> updater.downloading + updater.verified
+        let good_dl = ctx
+            .updater
+            .download_and_verify(
+                &ctx.state,
+                UpdaterDownloadRequest {
+                    version: Some("2.0.0".to_string()),
+                    artifact_url: Some(dl_url),
+                    expected_sha256: Some(artifact_sha.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("good dl");
+        assert_eq!(good_dl.phase, DesktopUpdaterPhase::ReadyToRestart);
+
+        // Drain live events from broadcast channel.
+        let mut live_events = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            live_events.push(ev);
+        }
+
+        let avail = live_events
+            .iter()
+            .find(|e| e.kind == EVENT_UPDATER_AVAILABLE)
+            .expect("updater.available emitted");
+        assert_eq!(avail.payload["target"], "desktop");
+        assert_eq!(avail.payload["current_version"], "1.0.0");
+        assert_eq!(avail.payload["latest_version"], "2.0.0");
+        let notes_summary = avail.payload["notes_summary"].as_str().unwrap_or("");
+        assert!(!notes_summary.contains("/Users/alice"));
+        assert!(!notes_summary.contains("tok_secret123"));
+
+        let dl_ev = live_events
+            .iter()
+            .find(|e| e.kind == EVENT_UPDATER_DOWNLOADING)
+            .expect("updater.downloading emitted");
+        assert_eq!(dl_ev.payload["target"], "desktop");
+        assert_eq!(dl_ev.payload["target_version"], "2.0.0");
+        let source_url = dl_ev.payload["source_url"].as_str().unwrap_or("");
+        assert!(!source_url.contains("super_secret_query_tok"));
+        assert!(!source_url.contains("sk-live-999"));
+        assert!(source_url.ends_with("/downloads/fdbase-2.0.0.tar.gz"));
+
+        let ver_ev = live_events
+            .iter()
+            .find(|e| e.kind == EVENT_UPDATER_VERIFIED)
+            .expect("updater.verified emitted");
+        assert_eq!(ver_ev.payload["target"], "desktop");
+        assert_eq!(ver_ev.payload["target_version"], "2.0.0");
+        assert_eq!(ver_ev.payload["verified_sha256"], artifact_sha);
+        assert!(ver_ev.payload.get("downloaded_path").is_none());
+
+        let fail_ev = live_events
+            .iter()
+            .find(|e| e.kind == EVENT_UPDATER_FAILED)
+            .expect("updater.failed emitted");
+        assert_eq!(fail_ev.payload["target"], "desktop");
+        assert_eq!(fail_ev.payload["error_code"], "UPDATER_CHECKSUM_MISMATCH");
+
+        // 4. Test boot reconciliation for updater.completed (current_version == targetVersion)
+        let marker = dir.path().join("pending-update.json");
+        std::fs::write(
+            &marker,
+            serde_json::to_vec(&serde_json::json!({
+                "jobId": "job-complete-1",
+                "fromVersion": "1.0.0",
+                "targetVersion": "2.0.0",
+                "requestedAt": Utc::now().to_rfc3339(),
+                "dryRun": false,
+            }))
+            .expect("json"),
+        )
+        .expect("write marker");
+        ctx.shutdown().await;
+
+        let ctx_done = LiveEdgeContext::start(InitEdgeOptions {
+            data_dir: Some(dir.path().to_string_lossy().to_string()),
+            file_cache_dir: None,
+            resources_dir: None,
+            app_version: Some("2.0.0".to_string()),
+            file_keystore: true,
+        })
+        .await
+        .expect("start completed ctx");
+        let done_replayed = ctx_done.state.event_replay.events_after(0);
+        let completed_ev = done_replayed
+            .iter()
+            .find(|e| e.kind == EVENT_UPDATER_COMPLETED)
+            .expect("updater.completed emitted on boot");
+        assert_eq!(completed_ev.payload["target"], "desktop");
+        assert_eq!(completed_ev.payload["job_id"], "job-complete-1");
+        assert_eq!(completed_ev.payload["from_version"], "1.0.0");
+        assert_eq!(completed_ev.payload["to_version"], "2.0.0");
+        assert!(!marker.exists());
+        ctx_done.shutdown().await;
+
+        // 5. Test boot reconciliation for updater.rolled_back (current_version != targetVersion)
+        std::fs::write(
+            &marker,
+            serde_json::to_vec(&serde_json::json!({
+                "jobId": "job-rollback-1",
+                "fromVersion": "1.0.0",
+                "targetVersion": "2.0.0",
+                "requestedAt": Utc::now().to_rfc3339(),
+                "dryRun": false,
+            }))
+            .expect("json"),
+        )
+        .expect("write rollback marker");
+
+        let ctx_rb = LiveEdgeContext::start(InitEdgeOptions {
+            data_dir: Some(dir.path().to_string_lossy().to_string()),
+            file_cache_dir: None,
+            resources_dir: None,
+            app_version: Some("1.0.0".to_string()),
+            file_keystore: true,
+        })
+        .await
+        .expect("start rollback ctx");
+        let rb_replayed = ctx_rb.state.event_replay.events_after(0);
+        let rb_ev = rb_replayed
+            .iter()
+            .find(|e| e.kind == EVENT_UPDATER_ROLLED_BACK)
+            .expect("updater.rolled_back emitted on boot");
+        assert_eq!(rb_ev.payload["target"], "desktop");
+        assert_eq!(rb_ev.payload["job_id"], "job-rollback-1");
+        assert_eq!(rb_ev.payload["from_version"], "1.0.0");
+        assert_eq!(rb_ev.payload["to_version"], "2.0.0");
+        assert_eq!(rb_ev.payload["backup_ref"], "app_bundle_backup");
+        assert!(!marker.exists());
+
+        // 6. Direct sanitizer unit checks: zero secrets, query tokens, userinfo, or raw local paths ever leak.
+        let clean_https = events::sanitize_url_for_event(
+            "https://user:pass@cdn.example.com/downloads/fdbase-2.0.0.tar.gz?token=super_secret_query_tok&api_key=sk-live-999#frag",
+        );
+        assert_eq!(
+            clean_https,
+            "https://cdn.example.com/downloads/fdbase-2.0.0.tar.gz"
+        );
+        let dirty = "Failed opening /Users/bob/.fdbase/secret.key with Bearer sk-ant-12345 and https://user:pass@cdn.example.com/pkg.tar.gz?token=abc#frag and /private/var/folders/xx/foo";
+        let sanitized = events::sanitize_event_message(dirty);
+        assert!(!sanitized.contains("/Users/bob"));
+        assert!(!sanitized.contains("/private/var"));
+        assert!(!sanitized.contains("sk-ant-12345"));
+        assert!(!sanitized.contains("user:pass"));
+        assert!(!sanitized.contains("token=abc"));
+        assert!(sanitized.contains("https://cdn.example.com/pkg.tar.gz"));
+        assert!(sanitized.contains("<redacted-path>"));
+
+        handle.abort();
+        ctx_rb.shutdown().await;
     }
 }

@@ -21,6 +21,7 @@ function Harness() {
   const activePanel = signal<"onboarding" | "updater" | "backup">("onboarding");
   const updaterFailDownload = signal(false);
   const updaterUnconfigured = signal(false);
+  const updaterNotPublished = signal(false);
   const completedCount = signal(0);
   const importedLog = signal<string[]>([]);
   const backupLog = signal<string>("idle");
@@ -50,6 +51,11 @@ function Harness() {
     serverVersion: null,
     serverUpdateAvailable: false,
     message: null,
+    defaultSourceUrl: "https://fdbase.com/releases/desktop-manifest.json",
+    customManifestUrl: null,
+    customManifestPublicKey: null,
+    effectiveSourceUrl: "https://fdbase.com/releases/desktop-manifest.json",
+    hasPublicKey: false,
   });
 
   setNativeBridgeForTest({
@@ -114,14 +120,55 @@ function Harness() {
       };
     },
     updaterStatus: async () => updaterState(),
+    updaterConfigSet: async (req) => {
+      const defUrl = "https://fdbase.com/releases/desktop-manifest.json";
+      const customUrl = req.resetToDefault ? null : (req.manifestUrl?.trim() || null);
+      const customKey = req.resetToDefault ? null : (req.manifestPublicKey?.trim() || null);
+      const next: DesktopUpdaterStatus = {
+        ...updaterState(),
+        phase: "idle",
+        latestVersion: null,
+        updateAvailable: false,
+        error: null,
+        message: null,
+        defaultSourceUrl: defUrl,
+        customManifestUrl: customUrl,
+        customManifestPublicKey: customKey,
+        effectiveSourceUrl: customUrl ?? defUrl,
+        hasPublicKey: Boolean(customKey),
+      };
+      updaterState.set(next);
+      return next;
+    },
     updaterCheck: async () => {
-      if (updaterUnconfigured()) {
-        const unconf: DesktopUpdaterStatus = {
-          phase: "unconfigured",
-          currentVersion: "1.0.0",
+      if (updaterNotPublished()) {
+        const notPub: DesktopUpdaterStatus = {
+          ...updaterState(),
+          phase: "not_published",
           latestVersion: null,
           updateAvailable: false,
-          channel: "stable",
+          notesMd: "",
+          publishedAt: null,
+          artifactUrl: null,
+          expectedSha256: null,
+          downloadedPath: null,
+          verifiedSha256: null,
+          lastCheckedAt: "2027-01-02T03:40:07.823783+00:00",
+          error: null,
+          sourceUrl: "https://fdbase.com/releases/desktop-manifest.json",
+          serverVersion: "1.0.0",
+          serverUpdateAvailable: false,
+          message: "Desktop release channel is not published yet",
+        };
+        updaterState.set(notPub);
+        return notPub;
+      }
+      if (updaterUnconfigured()) {
+        const unconf: DesktopUpdaterStatus = {
+          ...updaterState(),
+          phase: "unconfigured",
+          latestVersion: null,
+          updateAvailable: false,
           notesMd: "",
           publishedAt: null,
           artifactUrl: null,
@@ -133,17 +180,16 @@ function Harness() {
           sourceUrl: null,
           serverVersion: "1.0.0",
           serverUpdateAvailable: false,
-          message: "Desktop release channel is not published yet",
+          message: null,
         };
         updaterState.set(unconf);
         return unconf;
       }
       const next: DesktopUpdaterStatus = {
+        ...updaterState(),
         phase: "available",
-        currentVersion: "1.0.0",
         latestVersion: "1.1.0",
         updateAvailable: true,
-        channel: "stable",
         notesMd: "Faster portable PG17 and AES-256-GCM encrypted backup support.",
         publishedAt: "2027-01-01T00:00:00.123456+00:00",
         artifactUrl: `${REMOTE_TEST_ORIGIN}/downloads/FDBase-v1.1.0-darwin-arm64.tar.gz`,
@@ -271,6 +317,13 @@ function Harness() {
           label="ToggleUnconfigured"
           testID="harness-toggle-unconfigured"
           onPress={() => updaterUnconfigured.update((v) => !v)}
+        />
+        <ToneButton
+          size="sm"
+          variant="ghost"
+          label="ToggleNotPublished"
+          testID="harness-toggle-not-published"
+          onPress={() => updaterNotPublished.update((v) => !v)}
         />
         <ToneButton
           size="sm"

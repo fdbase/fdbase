@@ -23,6 +23,7 @@ import {
   resolveSignatureVerificationState,
   resolveUpdaterProgressPct,
 } from "./UpdaterSection";
+import { validateUpdaterManifestUrl } from "./UpdaterSourceConfigPanel";
 
 const VIEWPORT = { width: 1280, height: 860, locale: "zh-Hans-CN" as const };
 const INSECURE_REMOTE_URL = ["http://", "198.51.100.10:8080"].join("");
@@ -65,6 +66,11 @@ describe("P2-1 & P2-2 pure state machine and form validation helpers", () => {
     };
     expect(resolveSignatureVerificationState(base)).toBe("idle");
     expect(resolveSignatureVerificationState({ ...base, phase: "unconfigured" })).toBe("idle");
+    expect(resolveSignatureVerificationState({ ...base, phase: "not_published" })).toBe("idle");
+    expect(validateUpdaterManifestUrl("")).toBeNull();
+    expect(validateUpdaterManifestUrl(SECURE_REMOTE_URL)).toBeNull();
+    expect(validateUpdaterManifestUrl(LOOPBACK_URL)).toBeNull();
+    expect(validateUpdaterManifestUrl(INSECURE_REMOTE_URL)).not.toBeNull();
     expect(
       resolveSignatureVerificationState({ ...base, phase: "available", updateAvailable: true }),
     ).toBe("pending");
@@ -202,16 +208,31 @@ describe("P2-1 & P2-2 headless UI flows", () => {
     await app.waitFor("text:done:1|imported:ollama-local,claude-code,zcode|backup:idle");
   });
 
-  test("renders honest unconfigured updater state (never fake green up-to-date) and formats timestamps cleanly", async () => {
+  test("renders calm not_published UX on default 404 separately from unconfigured, and supports collapsed ADR-0010 config disclosure", async () => {
     const app = await open("./OnboardingUpdaterBackupTestHarness.tsx", VIEWPORT);
     await app.press("id:harness-tab-updater");
     await app.waitFor("id:updater-section");
     expect(app.texts()).toContain("FDBase v1.0.0");
 
+    // 1. Advanced config disclosure is collapsed by default
+    expect(app.shows("id:updater-config-panel")).toBe(false);
+
+    // 2. Default 404 renders calm neutral "暂未发布" notice (NOT confusing "未配置更新源")
+    await app.press("id:harness-toggle-not-published");
+    await app.press("id:updater-check-btn");
+    await app.waitFor("id:updater-not-published-notice");
+    const notPubTexts = app.texts();
+    expect(notPubTexts).toContain("暂未发布");
+    expect(notPubTexts).not.toContain("未配置更新源");
+    expect(notPubTexts).not.toContain("已是最新");
+    expect(app.shows("id:updater-unconfigured-notice")).toBe(false);
+    expect(app.shows("id:updater-release-card")).toBe(false);
+    await app.press("id:harness-toggle-not-published");
+
+    // 3. Explicit unconfigured still renders honest unconfigured notice
     await app.press("id:harness-toggle-unconfigured");
     await app.press("id:updater-check-btn");
     await app.waitFor("id:updater-unconfigured-notice");
-
     const texts = app.texts();
     expect(texts).toContain("未配置更新源");
     expect(texts).not.toContain("已是最新");
@@ -219,6 +240,26 @@ describe("P2-1 & P2-2 headless UI flows", () => {
     // Zero raw RFC3339 / UTC / microsecond strings rendered anywhere
     expect(texts.some((txt) => txt.includes("+00:00") || txt.includes("823783"))).toBe(false);
     expect(texts.some((txt) => /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(txt))).toBe(false);
+
+    // 4. Open ADR-0010 config disclosure -> verify effective default source -> save HTTPS mirror -> reset to default -> reject plain HTTP
+    await app.press("id:updater-config-toggle");
+    await app.waitFor("id:updater-config-panel");
+    expect(app.texts()).toContain("https://fdbase.com/releases/desktop-manifest.json");
+
+    const mirrorUrl = `${SECURE_REMOTE_URL}/releases/desktop-manifest.json`;
+    await app.type("id:updater-config-url-input", mirrorUrl);
+    await app.type("id:updater-config-pubkey-input", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+    await app.press("id:updater-config-save-btn");
+    await app.waitFor("id:updater-config-custom-badge");
+    expect(app.texts()).toContain(mirrorUrl);
+
+    await app.press("id:updater-config-reset-btn");
+    await app.waitFor("text:https://fdbase.com/releases/desktop-manifest.json");
+    expect(app.shows("id:updater-config-custom-badge")).toBe(false);
+
+    await app.type("id:updater-config-url-input", INSECURE_REMOTE_URL);
+    await app.press("id:updater-config-save-btn");
+    await app.waitFor("id:updater-config-error");
   });
 
   test("drives UpdaterSection through check -> downloading -> verified -> restart and surfaces rollback error", async () => {

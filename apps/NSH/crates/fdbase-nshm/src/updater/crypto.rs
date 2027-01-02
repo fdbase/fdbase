@@ -56,6 +56,10 @@ pub(crate) struct PersistedUpdaterState {
     pub server_update_available: bool,
     #[serde(default)]
     pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_manifest_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_manifest_public_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -250,7 +254,10 @@ pub fn verify_ed25519_signature(
         .map_err(|_| "Ed25519 manifest signature verification failed".to_string())
 }
 
-pub(crate) fn resolve_desktop_manifest_source(req: &UpdaterCheckRequest) -> DesktopManifestSource {
+pub(crate) fn resolve_desktop_manifest_source(
+    req: &UpdaterCheckRequest,
+    persisted_custom_url: Option<&str>,
+) -> DesktopManifestSource {
     if let Some(explicit) = req
         .manifest_url
         .as_deref()
@@ -258,6 +265,12 @@ pub(crate) fn resolve_desktop_manifest_source(req: &UpdaterCheckRequest) -> Desk
         .filter(|s| !s.is_empty())
     {
         return DesktopManifestSource::Explicit(explicit.to_string());
+    }
+    if let Some(custom) = persisted_custom_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return DesktopManifestSource::Explicit(custom.to_string());
     }
     if let Ok(env_val) = std::env::var("FDBASE_DESKTOP_UPDATE_MANIFEST_URL") {
         let trimmed = env_val.trim();
@@ -281,7 +294,19 @@ pub(crate) fn resolve_desktop_manifest_source(req: &UpdaterCheckRequest) -> Desk
     DesktopManifestSource::DefaultRemote(DEFAULT_DESKTOP_UPDATE_MANIFEST_URL.to_string())
 }
 
-pub(crate) fn resolve_desktop_public_key(req: &UpdaterCheckRequest) -> Option<String> {
+pub(crate) fn compute_effective_source_url(persisted_custom_url: Option<&str>) -> Option<String> {
+    match resolve_desktop_manifest_source(&UpdaterCheckRequest::default(), persisted_custom_url) {
+        DesktopManifestSource::Explicit(url) | DesktopManifestSource::DefaultRemote(url) => {
+            Some(url)
+        }
+        DesktopManifestSource::None => None,
+    }
+}
+
+pub(crate) fn resolve_desktop_public_key(
+    req: &UpdaterCheckRequest,
+    persisted_custom_key: Option<&str>,
+) -> Option<String> {
     if let Some(k) = req
         .manifest_public_key
         .as_deref()
@@ -289,6 +314,12 @@ pub(crate) fn resolve_desktop_public_key(req: &UpdaterCheckRequest) -> Option<St
         .filter(|s| !s.is_empty())
     {
         return Some(k.to_string());
+    }
+    if let Some(custom) = persisted_custom_key
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(custom.to_string());
     }
     for key_var in [
         "FDBASE_DESKTOP_UPDATE_PUBLIC_KEY",
@@ -302,6 +333,10 @@ pub(crate) fn resolve_desktop_public_key(req: &UpdaterCheckRequest) -> Option<St
         }
     }
     None
+}
+
+pub(crate) fn compute_has_public_key(persisted_custom_key: Option<&str>) -> bool {
+    resolve_desktop_public_key(&UpdaterCheckRequest::default(), persisted_custom_key).is_some()
 }
 
 fn is_offline_env() -> bool {
@@ -411,6 +446,8 @@ pub(crate) fn save_persisted_state(
         server_version: snap.server_version.clone(),
         server_update_available: snap.server_update_available,
         message: snap.message.clone(),
+        custom_manifest_url: snap.custom_manifest_url.clone(),
+        custom_manifest_public_key: snap.custom_manifest_public_key.clone(),
     };
     let encoded = serde_json::to_vec_pretty(&persisted)
         .map_err(|e| format!("serialize updater state: {e}"))?;

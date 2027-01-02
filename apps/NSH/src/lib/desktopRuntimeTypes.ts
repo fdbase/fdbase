@@ -60,6 +60,7 @@ export type DesktopUpdaterPhase =
   | "idle"
   | "checking"
   | "unconfigured"
+  | "not_published"
   | "up_to_date"
   | "available"
   | "downloading"
@@ -87,6 +88,17 @@ export interface DesktopUpdaterStatus {
   serverVersion?: string | null;
   serverUpdateAvailable?: boolean;
   message?: string | null;
+  defaultSourceUrl?: string;
+  customManifestUrl?: string | null;
+  customManifestPublicKey?: string | null;
+  effectiveSourceUrl?: string | null;
+  hasPublicKey?: boolean;
+}
+
+export interface UpdaterConfigRequest {
+  manifestUrl?: string | null;
+  manifestPublicKey?: string | null;
+  resetToDefault?: boolean;
 }
 
 export interface UpdaterCheckRequest {

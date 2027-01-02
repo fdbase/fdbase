@@ -9,6 +9,7 @@ pub enum DesktopUpdaterPhase {
     Idle,
     Checking,
     Unconfigured,
+    NotPublished,
     UpToDate,
     Available,
     Downloading,
@@ -42,6 +43,36 @@ pub struct DesktopUpdaterStatus {
     pub server_update_available: bool,
     #[serde(default)]
     pub message: Option<String>,
+    /// Official default desktop release manifest URL.
+    #[serde(default)]
+    pub default_source_url: String,
+    /// Optional persisted custom desktop update manifest URL override (ADR-0010 10% config layer).
+    #[serde(default)]
+    pub custom_manifest_url: Option<String>,
+    /// Optional persisted Ed25519 public key override (raw Base64 or RFC 8410 SPKI PEM).
+    #[serde(default)]
+    pub custom_manifest_public_key: Option<String>,
+    /// Effective desktop manifest URL resolved from custom override, environment, or official default.
+    #[serde(default)]
+    pub effective_source_url: Option<String>,
+    /// Whether an Ed25519 verification public key is currently active (custom override or env).
+    #[serde(default)]
+    pub has_public_key: bool,
+}
+
+/// Request to persist or reset optional custom desktop update source and Ed25519 public key overrides.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdaterConfigRequest {
+    /// Optional custom desktop manifest URL (`https://...` or loopback `http://...`). Empty clears override.
+    #[serde(default)]
+    pub manifest_url: Option<String>,
+    /// Optional Ed25519 public key (raw 32-byte Base64 or RFC 8410 SPKI PEM). Empty clears override.
+    #[serde(default)]
+    pub manifest_public_key: Option<String>,
+    /// When `true`, resets both custom URL and custom Ed25519 public key back to official defaults.
+    #[serde(default)]
+    pub reset_to_default: bool,
 }
 
 /// Request options for checking updates against desktop manifest and/or FDBase server.

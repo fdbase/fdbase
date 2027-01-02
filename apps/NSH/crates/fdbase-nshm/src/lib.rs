@@ -2564,27 +2564,30 @@ impl Edge {
         to_json_string(&res)
     }
 
-    // ── In-App Incremental Updater Bridge (P2-2) ────────────────────────────
+    // ── In-App Incremental Updater Bridge (P2-2 / ADR-0010) ────────────────
 
     /// Returns the current in-app incremental updater status snapshot JSON.
     pub async fn updater_status() -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
-        let st = with_ctx(dirs, |ctx| async move { Ok(ctx.updater.status().await) }).await?;
+        let st = with_ctx(capture_nsh_dirs(), |ctx| async move {
+            Ok(ctx.updater.status().await)
+        })
+        .await?;
         to_json_string(&st)
     }
 
-    /// Checks for newer signed releases via the target FDBase server's `/api/v1/updater/check` API.
+    /// Updates or resets optional custom desktop update source URL and Ed25519 public key overrides.
+    pub async fn updater_config_set(req_json: String) -> Result<String, JsError> {
+        let st = with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            crate::updater::bridge_config_set(&ctx, req_json).await
+        })
+        .await?;
+        to_json_string(&st)
+    }
+
+    /// Checks for newer signed releases via desktop manifest or target FDBase server `/api/v1/updater/check`.
     pub async fn updater_check(req_json: Option<String>) -> Result<String, JsError> {
-        let req: crate::updater::UpdaterCheckRequest = match req_json.as_deref().map(str::trim) {
-            Some(s) if !s.is_empty() => parse_json_arg(s)?,
-            _ => crate::updater::UpdaterCheckRequest::default(),
-        };
-        let dirs = capture_nsh_dirs();
-        let st = with_ctx(dirs, move |ctx| async move {
-            ctx.updater
-                .check_updates(&ctx.state, req)
-                .await
-                .map_err(|(c, m)| (c.to_string(), m))
+        let st = with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            crate::updater::bridge_check(&ctx, req_json).await
         })
         .await?;
         to_json_string(&st)
@@ -2592,13 +2595,8 @@ impl Edge {
 
     /// Downloads an update artifact and verifies its SHA-256 checksum (fail-closed on mismatch).
     pub async fn updater_download_and_verify(req_json: String) -> Result<String, JsError> {
-        let req: crate::updater::UpdaterDownloadRequest = parse_json_arg(&req_json)?;
-        let dirs = capture_nsh_dirs();
-        let st = with_ctx(dirs, move |ctx| async move {
-            ctx.updater
-                .download_and_verify(&ctx.state, req)
-                .await
-                .map_err(|(c, m)| (c.to_string(), m))
+        let st = with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            crate::updater::bridge_download_and_verify(&ctx, req_json).await
         })
         .await?;
         to_json_string(&st)
@@ -2606,22 +2604,8 @@ impl Edge {
 
     /// Re-verifies the staged update artifact, writes `pending-update.json`, and triggers restart handoff.
     pub async fn updater_trigger_restart(req_json: Option<String>) -> Result<String, JsError> {
-        let req: crate::updater::UpdaterRestartRequest = match req_json.as_deref().map(str::trim) {
-            Some(s) if !s.is_empty() => parse_json_arg(s)?,
-            _ => crate::updater::UpdaterRestartRequest::default(),
-        };
-        let dry_run = req.dry_run;
-        let dirs = capture_nsh_dirs();
-        let res = with_ctx(dirs, move |ctx| async move {
-            let out = ctx
-                .updater
-                .trigger_restart(req)
-                .await
-                .map_err(|(c, m)| (c.to_string(), m))?;
-            if !dry_run {
-                ctx.shutdown().await;
-            }
-            Ok(out)
+        let res = with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            crate::updater::bridge_trigger_restart(&ctx, req_json).await
         })
         .await?;
         to_json_string(&res)
