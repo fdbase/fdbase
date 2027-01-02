@@ -9,7 +9,7 @@
  *    for all official & third-party Language packs (zero flat gray boxes).
  * 3. Category-aware `<ToneIcon />` fallback inside a matching rounded App icon container.
  */
-import { Image, type ImageAsset, type JSX, Text, View, type ViewStyle } from "nsh";
+import { Image, type ImageAsset, type JSX, View, type ViewStyle } from "nsh";
 import coreBotsSvg from "../../assets/icons/extensions/core-bots.svg";
 import coreCalendarSvg from "../../assets/icons/extensions/core-calendar.svg";
 import coreChatSvg from "../../assets/icons/extensions/core-chat.svg";
@@ -250,28 +250,16 @@ export function PluginIcon(props: PluginIconProps): JSX.Element {
                 </View>
               }
             >
-              {/* Unified 48×48 glass-gradient locale App icon base + crisp centered white glyph */}
+              {/* Unified warm-paper cultural landmark SVG badge for all official & community Language Packs */}
               <View
                 style={{ ...G2, ...(props.style ?? {}), width: spec().box, height: spec().box }}
-                class={`${spec().radiusClass} overflow-hidden relative items-center justify-center shrink-0 ${props.class ?? ""}`}
+                class={`${spec().radiusClass} overflow-hidden shrink-0 ${props.class ?? ""}`}
               >
                 <Image
                   src={localeAsset()}
-                  style={{
-                    position: "absolute",
-                    top: 0,
-                    left: 0,
-                    width: spec().box,
-                    height: spec().box,
-                  }}
+                  style={{ width: spec().box, height: spec().box }}
                   class="object-contain"
                 />
-                <Text
-                  style={{ color: "#FFFFFF" }}
-                  class={`${spec().glyphClass} font-semibold relative z-10`}
-                >
-                  {props.glyph}
-                </Text>
               </View>
             </If>
           }

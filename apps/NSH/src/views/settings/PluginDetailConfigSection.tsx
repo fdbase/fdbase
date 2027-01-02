@@ -122,7 +122,43 @@ export function PluginDetailConfigSection(props: PluginDetailConfigSectionProps)
       : [];
 
   return (
-    <View testID="plugin-detail-config" class="gap-3">
+    <View testID="plugin-detail-config" class="gap-4">
+      {/* Unconditional Cultural Postcard / Theme Palette Preview (visible even before installing) */}
+      <If when={props.item.kind === "locale" && Boolean(props.item.localePack)}>
+        <LocalePackDetailSection pack={props.item.localePack!} />
+      </If>
+
+      <If
+        when={
+          props.item.kind === "theme" &&
+          Boolean(props.item.paletteSwatches && props.item.paletteSwatches.length > 0)
+        }
+      >
+        <View testID="plugin-detail-palette" class="flex-row gap-2.5">
+          <Each of={props.item.paletteSwatches ?? []} key={(s) => s.token}>
+            {(swatch) => (
+              <View
+                style={G2}
+                class="flex-1 min-w-0 rounded-lg bg-surface border border-border overflow-hidden"
+              >
+                <View
+                  style={{ backgroundColor: swatch().hex, height: 44 }}
+                  class="w-full border-b border-border"
+                />
+                <View class="p-2.5 gap-0.5">
+                  <Text class="text-sm text-foreground truncate">
+                    {swatch().label}
+                  </Text>
+                  <Text class="text-xs font-mono text-ink-tertiary truncate">
+                    {swatch().token}
+                  </Text>
+                </View>
+              </View>
+            )}
+          </Each>
+        </View>
+      </If>
+
       <View class="pb-2 border-b border-border">
         <Text class="text-lg font-medium text-foreground">
           {isZh() ? "插件配置" : "Configuration"}
@@ -179,35 +215,9 @@ export function PluginDetailConfigSection(props: PluginDetailConfigSectionProps)
             </View>
           }
         >
-          {/* Theme Configuration & Palette Preview */}
+          {/* Theme Configuration */}
           <If when={props.item.kind === "theme"}>
             <View class="gap-3">
-              <If when={Boolean(props.item.paletteSwatches && props.item.paletteSwatches.length > 0)}>
-                <View testID="plugin-detail-palette" class="flex-row gap-2.5">
-                  <Each of={props.item.paletteSwatches ?? []} key={(s) => s.token}>
-                    {(swatch) => (
-                      <View
-                        style={G2}
-                        class="flex-1 min-w-0 rounded-lg bg-surface border border-border overflow-hidden"
-                      >
-                        <View
-                          style={{ backgroundColor: swatch().hex, height: 44 }}
-                          class="w-full border-b border-border"
-                        />
-                        <View class="p-2.5 gap-0.5">
-                          <Text class="text-sm text-foreground truncate">
-                            {swatch().label}
-                          </Text>
-                          <Text class="text-xs font-mono text-ink-tertiary truncate">
-                            {swatch().token}
-                          </Text>
-                        </View>
-                      </View>
-                    )}
-                  </Each>
-                </View>
-              </If>
-
               <View style={G2} class="rounded-lg border border-border bg-surface overflow-hidden">
                 <View class="px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
                   <View class="flex-1 min-w-0 gap-0.5">
@@ -258,39 +268,35 @@ export function PluginDetailConfigSection(props: PluginDetailConfigSectionProps)
             </View>
           </If>
 
-          {/* Language Pack Configuration & Specimen */}
+          {/* Language Pack Configuration */}
           <If when={props.item.kind === "locale" && Boolean(props.item.localePack)}>
-            <View class="gap-3">
-              <View style={G2} class="rounded-lg border border-border bg-surface px-4 py-3 flex-row items-center justify-between gap-4">
-                <View class="flex-1 min-w-0 gap-0.5">
-                  <Text class="text-base font-medium text-foreground">
-                    {isZh() ? "启用为当前界面语言" : "Active Display Language"}
-                  </Text>
-                  <Text class="text-xs text-ink-tertiary">
-                    {isZh()
-                      ? "切换后立即生效，无需重启桌面应用"
-                      : "Applies immediately across the app without restarting"}
-                  </Text>
-                </View>
-                <If
-                  when={Boolean(props.item.localePack?.isActive)}
-                  else={
-                    <ToneButton
-                      variant="primary"
-                      size="sm"
-                      testID="plugin-detail-apply-locale-btn"
-                      busy={Boolean(props.busy)}
-                      disabled={Boolean(props.busy)}
-                      label={t("settings.plugins.locale.useNow")}
-                      onPress={() => props.onApplyLocale?.(props.item)}
-                    />
-                  }
-                >
-                  <ToneBadge label={t("settings.plugins.locale.active")} tone="accent" />
-                </If>
+            <View style={G2} class="rounded-lg border border-border bg-surface px-4 py-3 flex-row items-center justify-between gap-4">
+              <View class="flex-1 min-w-0 gap-0.5">
+                <Text class="text-base font-medium text-foreground">
+                  {isZh() ? "启用为当前界面语言" : "Active Display Language"}
+                </Text>
+                <Text class="text-xs text-ink-tertiary">
+                  {isZh()
+                    ? "切换后立即生效，无需重启桌面应用"
+                    : "Applies immediately across the app without restarting"}
+                </Text>
               </View>
-
-              <LocalePackDetailSection pack={props.item.localePack!} />
+              <If
+                when={Boolean(props.item.localePack?.isActive)}
+                else={
+                  <ToneButton
+                    variant="primary"
+                    size="sm"
+                    testID="plugin-detail-apply-locale-btn"
+                    busy={Boolean(props.busy)}
+                    disabled={Boolean(props.busy)}
+                    label={t("settings.plugins.locale.useNow")}
+                    onPress={() => props.onApplyLocale?.(props.item)}
+                  />
+                }
+              >
+                <ToneBadge label={t("settings.plugins.locale.active")} tone="accent" />
+              </If>
             </View>
           </If>
 

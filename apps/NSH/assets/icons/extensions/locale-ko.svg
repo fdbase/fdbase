@@ -1,17 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
   <defs>
     <linearGradient id="bg" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#606EC4"/>
-      <stop offset="100%" stop-color="#313B85"/>
-    </linearGradient>
-    <linearGradient id="rim" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.04"/>
+      <stop offset="0%" stop-color="#FFFDF9"/>
+      <stop offset="100%" stop-color="#EFECE4"/>
     </linearGradient>
   </defs>
   <rect width="48" height="48" rx="11" fill="url(#bg)"/>
-  <rect x="0.75" y="0.75" width="46.5" height="46.5" rx="10.25" stroke="url(#rim)" stroke-width="1.2"/>
-  <circle cx="36" cy="36" r="13" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.4"/>
-  <ellipse cx="36" cy="36" rx="6.5" ry="13" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1.2"/>
-  <path d="M23.5 36H48" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1.2"/>
+  <rect x="0.75" y="0.75" width="46.5" height="46.5" rx="10.25" stroke="#D8D3C8" stroke-width="1.2"/>
+  <!-- Gyeongbokgung Palace Eaves + Distant Namsan Seoul Tower -->
+  <path d="M10 38.2C18 30.5 29 29.5 39.5 35.5V38.2H10Z" fill="#909CA8" fill-opacity="0.32"/>
+  <path d="M32.5 9.2V14.2" stroke="#4B827B" stroke-width="1.5" stroke-linecap="round"/>
+  <rect x="29.4" y="14.2" width="6.2" height="3.6" rx="1.2" fill="#3B4554"/>
+  <rect x="30.6" y="15.3" width="3.8" height="1.4" rx="0.7" fill="#5CA49B"/>
+  <rect x="31.5" y="17.8" width="2" height="11.4" fill="#636F7F"/>
+  <!-- Joseon Hanok Sweeping Roof -->
+  <path d="M9 26.8C13.5 25.5 16.5 22.8 18.8 20.6C21.1 22.8 24.1 25.5 28.6 26.8C24.2 27.6 13.4 27.6 9 26.8Z" fill="#242934"/>
+  <rect x="13.2" y="27.4" width="11.2" height="2" rx="0.6" fill="#4B827B"/>
+  <rect x="14.2" y="29.4" width="2" height="6.8" fill="#242934"/>
+  <rect x="21.4" y="29.4" width="2" height="6.8" fill="#242934"/>
+  <rect x="11.2" y="36.2" width="15.2" height="2" rx="0.9" fill="#6B7584"/>
 </svg>
