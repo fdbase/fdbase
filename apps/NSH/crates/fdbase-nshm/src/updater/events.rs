@@ -394,10 +394,12 @@ impl DesktopUpdaterManager {
                 .unwrap_or(0);
             self.emit_completed_event(job_id, from_version, target_version, duration_ms);
         } else {
+            // `from_version` = failed candidate version rolled back from;
+            // `to_version` = restored active version rolled back to (1:1 parity with server/web).
             self.emit_rolled_back_event(
                 job_id,
-                from_version,
                 target_version,
+                current_version,
                 "Desktop bundle swap rolled back to previous version on relaunch",
                 "app_bundle_backup",
             );

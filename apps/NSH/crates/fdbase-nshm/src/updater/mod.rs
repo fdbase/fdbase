@@ -1853,8 +1853,8 @@ mod tests {
             .expect("updater.rolled_back emitted on boot");
         assert_eq!(rb_ev.payload["target"], "desktop");
         assert_eq!(rb_ev.payload["job_id"], "job-rollback-1");
-        assert_eq!(rb_ev.payload["from_version"], "1.0.0");
-        assert_eq!(rb_ev.payload["to_version"], "2.0.0");
+        assert_eq!(rb_ev.payload["from_version"], "2.0.0");
+        assert_eq!(rb_ev.payload["to_version"], "1.0.0");
         assert_eq!(rb_ev.payload["backup_ref"], "app_bundle_backup");
         assert!(!marker.exists());
 
