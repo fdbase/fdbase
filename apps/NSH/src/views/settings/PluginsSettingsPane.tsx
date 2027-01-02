@@ -1,14 +1,12 @@
 /**
- * PluginsSettingsPane — Unified VS Code-inspired Plugin Marketplace for FDBase NSH.
+ * PluginsSettingsPane — Unified Plugin Marketplace for FDBase NSH.
  *
  * Mounted both as the top-level `PluginsView` (`⌘7`) and inside Settings → Plugins.
- * Enforces ONE consistent mental model across every category tab:
- * - Only installable/uninstallable plugins belong here (`core`, `plugin`, `theme`, `locale`).
- * - Every tab (`Recommended`, `Core Modules`, `Extensions`, `Themes`, `Language Packs`, `Installed`)
- *   and search results render the EXACT same 2-column `PluginStoreCard` grid.
- * - Clicking any plugin (parent, child, extension, theme, language pack) opens the same
- *   `PluginDetailView`; parent plugins recursively list their child plugins using the same
- *   `PluginStoreCard`, and every plugin configures inside its own detail view.
+ * - Default `Recommended` tab renders the macOS App Store editorial 4-shelf showcase
+ *   (`PluginStoreRecommendedView`).
+ * - Category filter tabs (`Core Modules`, `Extensions`, `Themes`, `Language Packs`, `Installed`)
+ *   and Search results render the clean single-column `PluginStoreCard` list.
+ * - Clicking any plugin opens the unified Notion-style `PluginDetailView`.
  */
 import { computed, effect, type JSX, linkedSignal, signal, Text, View } from "nsh";
 import { FileDialog } from "nsh/desktop";
@@ -53,36 +51,12 @@ import { PluginDetailView } from "./PluginDetailView";
 import { PluginPermissionDialog } from "./PluginPermissionDialog";
 import { PluginStoreCard } from "./PluginStoreCard";
 import { PluginStoreHeader, type PluginStoreTab } from "./PluginStoreHeader";
+import {
+  PluginStoreRecommendedView,
+  selectRecommendedPlugins,
+} from "./PluginStoreRecommendedView";
 
-const RECOMMENDED_THEME_SLUGS: readonly StoreThemeSlug[] = [
-  "tone-obsidian-dark",
-  "tone-slate-pro",
-];
-const RECOMMENDED_EXTENSION_CAP = 4;
-
-/**
- * Curates the default "Recommended" tab feed:
- * - All top-level Core suites (`core.chat`, `core.workspace`)
- * - Up to 4 featured third-party `plugin` extensions
- * - Featured official themes (`tone-obsidian-dark`, `tone-slate-pro`) for visual variety
- * Excludes `locale` packs so users explore language packs in their dedicated tab.
- */
-export function selectRecommendedPlugins(
-  topLevel: readonly StorePluginItem[],
-): StorePluginItem[] {
-  const cores = topLevel.filter((item) => item.kind === "core");
-  const extensions = topLevel
-    .filter((item) => item.kind === "plugin")
-    .slice(0, RECOMMENDED_EXTENSION_CAP);
-  const themes: StorePluginItem[] = [];
-  for (const slug of RECOMMENDED_THEME_SLUGS) {
-    const match = topLevel.find(
-      (item) => item.kind === "theme" && (item.slug === slug || item.id === `fdbase.theme.${slug}`),
-    );
-    if (match) themes.push(match);
-  }
-  return [...cores, ...extensions, ...themes];
-}
+export { selectRecommendedPlugins };
 
 export interface PluginsSettingsPaneProps {
   /** True when mounted edge-to-edge in top-level `PluginsView`; false when embedded inside Settings. */
@@ -469,83 +443,100 @@ export function PluginsSettingsPane(props: PluginsSettingsPaneProps): JSX.Elemen
                 onImportLocale={() => void localeActions.importFromFile()}
               />
 
-              {/* Search Results Heading (only shown while searching) + Single 2-Column Card Grid */}
+              {/* Recommended Editorial Showcase OR Single-Column List (Category Tabs & Search) */}
               <View
                 testID={isSearching() ? "plugins-search-results" : `plugins-channel-${activeTab()}`}
                 class="gap-3"
               >
-                <If when={isSearching()}>
-                  <View
-                    testID="plugins-search-heading"
-                    class="flex-row items-baseline justify-between gap-2"
-                  >
-                    <View class="flex-row items-baseline gap-2">
-                      <Text class="text-base font-medium text-foreground">
-                        {isZh() ? "搜索结果" : "Search Results"}
-                      </Text>
-                      <Text class="text-sm text-ink-tertiary tabular-nums">
-                        {visibleItems().length}
-                      </Text>
-                    </View>
-                  </View>
-                </If>
-
                 <If
-                  when={visibleItems().length > 0}
+                  when={!isSearching() && activeTab() === "recommended"}
                   else={
-                    <ToneEmpty
-                      title={
-                        isSearching()
-                          ? t("settings.plugins.emptyFiltered")
-                          : t("settings.plugins.empty")
-                      }
-                      description={
-                        isSearching()
-                          ? t("settings.plugins.emptyFilteredDesc")
-                          : isZh()
-                            ? "该分类下暂无可安装插件。"
-                            : "No plugins available in this category yet."
-                      }
-                      actionLabel={
-                        isSearching()
-                          ? t("settings.plugins.clearFilters")
-                          : activeTab() !== "recommended"
-                            ? t("settings.plugins.tab.recommended")
-                            : undefined
-                      }
-                      onAction={
-                        isSearching()
-                          ? clearSearch
-                          : activeTab() !== "recommended"
-                            ? () => selectTab("recommended")
-                            : undefined
-                      }
-                    />
+                    <View class="gap-3">
+                      <If when={isSearching()}>
+                        <View
+                          testID="plugins-search-heading"
+                          class="flex-row items-baseline justify-between gap-2"
+                        >
+                          <View class="flex-row items-baseline gap-2">
+                            <Text class="text-base font-medium text-foreground">
+                              {isZh() ? "搜索结果" : "Search Results"}
+                            </Text>
+                            <Text class="text-sm text-ink-tertiary tabular-nums">
+                              {visibleItems().length}
+                            </Text>
+                          </View>
+                        </View>
+                      </If>
+
+                      <If
+                        when={visibleItems().length > 0}
+                        else={
+                          <ToneEmpty
+                            title={
+                              isSearching()
+                                ? t("settings.plugins.emptyFiltered")
+                                : t("settings.plugins.empty")
+                            }
+                            description={
+                              isSearching()
+                                ? t("settings.plugins.emptyFilteredDesc")
+                                : isZh()
+                                  ? "该分类下暂无可安装插件。"
+                                  : "No plugins available in this category yet."
+                            }
+                            actionLabel={
+                              isSearching()
+                                ? t("settings.plugins.clearFilters")
+                                : activeTab() !== "recommended"
+                                  ? t("settings.plugins.tab.recommended")
+                                  : undefined
+                            }
+                            onAction={
+                              isSearching()
+                                ? clearSearch
+                                : activeTab() !== "recommended"
+                                  ? () => selectTab("recommended")
+                                  : undefined
+                            }
+                          />
+                        }
+                      >
+                        <View
+                          testID="plugins-unified-grid"
+                          style={G2}
+                          class="rounded-[12px] border border-border bg-surface overflow-hidden"
+                        >
+                          <Each of={visibleItems()} key={(item) => item.id}>
+                            {(item, idx) => {
+                              const stats = () => childStatsFor(item());
+                              return (
+                                <PluginStoreCard
+                                  item={item()}
+                                  childCount={stats().total}
+                                  installedChildCount={stats().installed}
+                                  isLast={idx() === visibleItems().length - 1}
+                                  busy={isBusy(item().id)}
+                                  onSelect={openDetail}
+                                  onInstall={(target) => void handleInstall(target)}
+                                  onUninstall={(target) => void handleUninstall(target)}
+                                />
+                              );
+                            }}
+                          </Each>
+                        </View>
+                      </If>
+                    </View>
                   }
                 >
-                  <View
-                    testID="plugins-unified-grid"
-                    style={G2}
-                    class="rounded-[12px] border border-border bg-surface overflow-hidden"
-                  >
-                    <Each of={visibleItems()} key={(item) => item.id}>
-                      {(item, idx) => {
-                        const stats = () => childStatsFor(item());
-                        return (
-                          <PluginStoreCard
-                            item={item()}
-                            childCount={stats().total}
-                            installedChildCount={stats().installed}
-                            isLast={idx() === visibleItems().length - 1}
-                            busy={isBusy(item().id)}
-                            onSelect={openDetail}
-                            onInstall={(target) => void handleInstall(target)}
-                            onUninstall={(target) => void handleUninstall(target)}
-                          />
-                        );
-                      }}
-                    </Each>
-                  </View>
+                  <PluginStoreRecommendedView
+                    allItems={allStoreItems()}
+                    isBusy={isBusy}
+                    onSelect={openDetail}
+                    onSelectTab={selectTab}
+                    onInstall={(target) => void handleInstall(target)}
+                    onApplyTheme={handleApplyTheme}
+                    onOpenRoute={handleOpenRoute}
+                  />
                 </If>
               </View>
             </View>

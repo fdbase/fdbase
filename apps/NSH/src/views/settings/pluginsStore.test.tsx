@@ -64,6 +64,8 @@ import {
   resolvePluginHeaderBand,
 } from "./pluginCovers";
 import { selectRecommendedPlugins } from "./PluginsSettingsPane";
+import { selectRecommendedShelves } from "./PluginStoreRecommendedView";
+import { resolveThemeMiniPalette } from "./ThemePreviewCard";
 import {
   groupSkillFindingsBySeverity,
   parseSkillTriggers,
@@ -647,9 +649,41 @@ describe("Unified VS Code-Style Plugin Marketplace & Recursive Detail Page (head
     ]);
     expect(recommended.some((item) => item.kind === "locale")).toBe(false);
     expect(recommended.some((item) => item.slug === "tone-paper-light")).toBe(false);
+
+    // 4-Shelf macOS App Store Recommended curation
+    const shelves = selectRecommendedShelves(items);
+    expect(shelves.heroChat?.id).toBe("core.chat");
+    expect(shelves.heroWorkspace?.id).toBe("core.workspace");
+    expect(shelves.themes.map((tItem) => tItem.slug)).toEqual([
+      "tone-paper-light",
+      "tone-obsidian-dark",
+      "tone-slate-pro",
+    ]);
+    expect(shelves.capabilities.map((c) => c.slug)).toEqual([
+      "core.bots",
+      "core.workflows",
+      "core.tables",
+      "core.calendar",
+      "core.meetings",
+      "ext-custom-linter",
+    ]);
+    expect(shelves.locales.map((l) => l.localePack?.locale)).toEqual([
+      "zh-CN",
+      "en",
+      "zh-TW",
+      "ja",
+      "ko",
+    ]);
+
+    // ThemePreviewCard authentic palette resolution
+    const slatePalette = resolveThemeMiniPalette(shelves.themes[2]!);
+    expect(slatePalette.bg).toBe("#F9FAFC");
+    expect(slatePalette.sidebar).toBe("#F1F4F8");
+    expect(slatePalette.text).toBe("#1B2432");
+    expect(slatePalette.accent).toBe("#355C8C");
   });
 
-  test("renders one uniform card facade across Recommended, Core, Extensions, Themes, Language Packs, Installed, Search, and recursive parent-child detail views", async () => {
+  test("renders 4-shelf macOS App Store editorial showcase on Recommended tab while preserving clean single-column list for category tabs, Search, and recursive detail views", async () => {
     const app = await open("./PluginsStoreTestHarness.tsx", {
       width: 1280,
       height: 860,
@@ -660,7 +694,8 @@ describe("Unified VS Code-Style Plugin Marketplace & Recursive Detail Page (head
     await app.waitFor("id:plugins-store-pane");
     await app.waitFor("id:plugins-store-header");
     await app.waitFor("id:plugins-channel-recommended");
-    await app.waitFor("id:plugins-unified-grid");
+    await app.waitFor("id:plugins-recommended-showcase");
+    expect(app.shows("id:plugins-unified-grid")).toBe(false);
 
     // Minimal VS Code-style filter rail: Recommended + real installable plugin categories
     expect(app.texts()).toContain("插件市场");
@@ -677,30 +712,83 @@ describe("Unified VS Code-Style Plugin Marketplace & Recursive Detail Page (head
     expect(app.texts()).not.toContain("全部插件");
     expect(app.texts()).not.toContain("搜索结果");
 
-    // Strictly excluded non-plugins and editorial clutter never appear
+    // Strictly excluded non-plugins and legacy templates never appear
     expect(app.texts()).not.toContain("探索");
     expect(app.texts()).not.toContain("场景模板");
     expect(app.texts()).not.toContain("本机引擎");
     expect(app.texts()).not.toContain("扩展与技能");
     expect(app.texts()).not.toContain("CRM 销售商机管道");
-    expect(app.texts()).not.toContain("一键搭建 AI 协作空间");
 
-    // Recommended tab curates core suites + extensions + featured official themes, excluding locale packs
-    await app.waitFor("id:plugin-card-core.chat");
-    await app.waitFor("id:plugin-card-core.workspace");
-    await app.waitFor("id:plugin-card-ext-custom-linter");
+    // Shelf 1: Dual Editorial Spotlight Hero Row (3D Glass + Pure-Native Wireframe)
+    await app.waitFor("id:recommended-shelf-hero");
+    await app.waitFor("id:recommended-hero-chat");
+    await app.waitFor("id:recommended-hero-workspace");
+    await app.waitFor("id:recommended-workspace-wireframe");
+    await app.waitFor("id:plugin-card-open-core.chat");
+    await app.waitFor("id:plugin-card-open-core.workspace");
+    expect(app.texts()).toContain("编辑精选");
+    expect(app.texts()).toContain("知识与协作");
+
+    // Shelf 2: 3-Column ThemePreviewCard Miniature Desktop Window Gallery
+    await app.waitFor("id:recommended-shelf-themes");
+    await app.waitFor("id:plugin-card-tone-paper-light");
+    await app.waitFor("id:plugin-theme-active-tone-paper-light");
     await app.waitFor("id:plugin-card-tone-obsidian-dark");
-    await app.waitFor("id:plugin-card-tone-slate-pro");
-    await app.waitFor("id:plugin-uninstall-core.workspace");
     await app.waitFor("id:plugin-install-tone-obsidian-dark");
-    expect(app.shows("id:plugin-card-tone-paper-light")).toBe(false);
-    expect(app.shows("id:plugin-card-locale-zh-cn")).toBe(false);
-    expect(app.shows("id:plugin-card-locale-ja")).toBe(false);
+    await app.waitFor("id:plugin-card-tone-slate-pro");
+    await app.waitFor("id:plugin-install-tone-slate-pro");
 
-    // Switching tabs keeps the exact same unified grid and omits redundant category headings
-    await app.press("id:plugins-tab-core");
+    // Shelf 3: 2-Column Borderless Compact Capabilities & Extensions Grid
+    await app.waitFor("id:recommended-shelf-capabilities");
+    await app.waitFor("id:plugin-card-core.bots");
+    await app.waitFor("id:plugin-card-core.workflows");
+    await app.waitFor("id:plugin-card-core.tables");
+    await app.waitFor("id:plugin-card-core.calendar");
+    await app.waitFor("id:plugin-card-core.meetings");
+    await app.waitFor("id:plugin-card-ext-custom-linter");
+
+    // Shelf 4: 5-Column Global Language Postcard Gallery
+    await app.waitFor("id:recommended-shelf-locales");
+    await app.waitFor("id:recommended-locale-locale-zh-cn");
+    await app.waitFor("id:recommended-locale-locale-en");
+    await app.waitFor("id:recommended-locale-locale-zh-tw");
+    await app.waitFor("id:recommended-locale-locale-ja");
+    await app.waitFor("id:recommended-locale-locale-ko");
+
+    // Clicking Left Hero Card opens core.chat detail view, Back returns to Recommended
+    await app.press("id:plugin-card-open-core.chat");
+    await app.waitFor("id:plugin-detail-view");
+    expect(app.texts()).toContain("AI 助手与对话编排");
+    await app.press("id:plugin-detail-back");
+    await app.waitFor("id:plugins-recommended-showcase");
+
+    // Clicking a Language Postcard opens its Notion book-style detail view
+    await app.press("id:recommended-locale-locale-zh-tw");
+    await app.waitFor("id:plugin-detail-view");
+    await app.waitFor("id:plugin-detail-locale-landmark");
+    expect(app.texts()).toContain("江南园林 · 月洞翠竹");
+    await app.press("id:plugin-detail-back");
+    await app.waitFor("id:plugins-recommended-showcase");
+
+    // Shelf "See All" navigation switches smoothly to category single-column list tabs
+    await app.press("id:recommended-see-all-themes");
+    await app.waitFor("id:plugins-channel-theme");
+    await app.waitFor("id:plugins-unified-grid");
+    await app.waitFor("id:plugin-card-tone-paper-light");
+
+    await app.press("id:plugins-tab-recommended");
+    await app.waitFor("id:plugins-recommended-showcase");
+    await app.press("id:recommended-see-all-locales");
+    await app.waitFor("id:plugins-channel-locale");
+    await app.waitFor("id:plugins-unified-grid");
+
+    await app.press("id:plugins-tab-recommended");
+    await app.waitFor("id:plugins-recommended-showcase");
+    await app.press("id:recommended-see-all-core");
     await app.waitFor("id:plugins-channel-core");
     await app.waitFor("id:plugins-unified-grid");
+
+    // Category tabs keep the exact same single-column unified grid and omit redundant category headings
     expect(app.shows("id:plugins-search-heading")).toBe(false);
     expect(app.texts().filter((txt) => txt === "核心模块").length).toBe(1);
     expect(app.texts()).toContain("统一知识库工作区");
@@ -708,17 +796,20 @@ describe("Unified VS Code-Style Plugin Marketplace & Recursive Detail Page (head
 
     await app.press("id:plugins-tab-plugin");
     await app.waitFor("id:plugins-channel-plugin");
+    await app.waitFor("id:plugins-unified-grid");
     expect(app.shows("id:plugins-search-heading")).toBe(false);
     await app.waitFor("id:plugin-card-ext-custom-linter");
 
     await app.press("id:plugins-tab-theme");
     await app.waitFor("id:plugins-channel-theme");
+    await app.waitFor("id:plugins-unified-grid");
     expect(app.shows("id:plugins-search-heading")).toBe(false);
     await app.waitFor("id:plugin-card-tone-paper-light");
     await app.waitFor("id:plugin-install-tone-obsidian-dark");
 
     await app.press("id:plugins-tab-installed");
     await app.waitFor("id:plugins-channel-installed");
+    await app.waitFor("id:plugins-unified-grid");
     expect(app.shows("id:plugins-search-heading")).toBe(false);
     expect(app.texts()).toContain("统一知识库工作区");
     expect(app.texts()).not.toContain("Tone 黑曜深色");
