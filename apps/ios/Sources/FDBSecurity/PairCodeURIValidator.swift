@@ -5,9 +5,14 @@ public enum PairURIRejectionReason: String, Sendable, Equatable, Hashable {
     case malformedURI
     case unsupportedScheme
     case unsupportedHost
+    case unsupportedVersion
     case missingOrigin
     case missingCode
     case invalidCodeFormat
+    case missingHostID
+    case invalidHostID
+    case missingHostSigningKey
+    case invalidHostSigningKey
     case insecureOriginScheme
     case userinfoNotAllowed
     case originHasPathOrQuery
@@ -19,49 +24,94 @@ public enum PairURIRejectionReason: String, Sendable, Equatable, Hashable {
 public enum PairRouteKind: String, Sendable, Equatable, Hashable, CaseIterable {
     case tailscale
     case lan
-    case publicEndpoint
+    case directWss
+    case relay
+}
+
+/// Structured confirmation card metadata extracted from a validated `fdb://pair` URI
+/// so UI layers MUST show an explicit confirmation card before connecting (anti-ClawJacked).
+public struct PairConfirmationMetadata: Sendable, Equatable, Hashable {
+    public let protocolVersion: Int, hostID: String?, hostIdShortFingerprint: String, relayHostDisplay: String?, directOriginsCount: Int, requiresExplicitUserConfirmation: Bool
+    public init(protocolVersion: Int, hostID: String?, hostIdShortFingerprint: String, relayHostDisplay: String?, directOriginsCount: Int, requiresExplicitUserConfirmation: Bool = true) {
+        self.protocolVersion = protocolVersion; self.hostID = hostID; self.hostIdShortFingerprint = hostIdShortFingerprint
+        self.relayHostDisplay = relayHostDisplay; self.directOriginsCount = max(0, directOriginsCount); self.requiresExplicitUserConfirmation = requiresExplicitUserConfirmation
+    }
 }
 
 public struct ParsedPairURI: Sendable, Equatable, Hashable, CustomStringConvertible {
+    public let protocolVersion: Int
     public let origin: String
     public let code: String
     public let spkiPin: String?
     public let lanOrigin: String?
     public let tailscaleOrigin: String?
+    public let hostID: String?
+    public let hostSigningPublicKey: String?
+    public let directOrigins: [String]
+    public let relayOrigin: String?
+    public let confirmationMetadata: PairConfirmationMetadata
 
     public init(
         origin: String,
         code: String,
         spkiPin: String? = nil,
         lanOrigin: String? = nil,
-        tailscaleOrigin: String? = nil
+        tailscaleOrigin: String? = nil,
+        protocolVersion: Int = 1,
+        hostID: String? = nil,
+        hostSigningPublicKey: String? = nil,
+        directOrigins: [String]? = nil,
+        relayOrigin: String? = nil
     ) {
+        self.protocolVersion = protocolVersion
         self.origin = origin
         self.code = code
         self.spkiPin = spkiPin
         self.lanOrigin = lanOrigin
         self.tailscaleOrigin = tailscaleOrigin
+        self.hostID = hostID
+        self.hostSigningPublicKey = hostSigningPublicKey
+        self.relayOrigin = relayOrigin
+        let resolvedDirect = directOrigins ?? Self.collectDirectOrigins(ts: tailscaleOrigin, lan: lanOrigin, origin: origin, relay: relayOrigin)
+        self.directOrigins = resolvedDirect
+        self.confirmationMetadata = PairCodeURIValidator.buildConfirmationMetadata(
+            protocolVersion: protocolVersion,
+            hostID: hostID,
+            hostSigningPublicKey: hostSigningPublicKey,
+            primaryOrigin: origin,
+            directOrigins: resolvedDirect,
+            relayOrigin: relayOrigin
+        )
+    }
+
+    private static func collectDirectOrigins(ts: String?, lan: String?, origin: String, relay: String?) -> [String] {
+        var list: [String] = []
+        var seen: Set<String> = []
+        if let ts, seen.insert(ts).inserted { list.append(ts) }
+        if let lan, seen.insert(lan).inserted { list.append(lan) }
+        if origin != relay, seen.insert(origin).inserted { list.append(origin) }
+        return list
     }
 
     public var description: String {
         let spkiSummary = spkiPin == nil ? "nil" : "[PRESENT]"
-        return "ParsedPairURI(origin=\(origin), code=[REDACTED], spkiPin=\(spkiSummary), lan=\(lanOrigin ?? "nil"), tailscale=\(tailscaleOrigin ?? "nil"))"
+        let skSummary = hostSigningPublicKey == nil ? "nil" : "[PRESENT]"
+        return "ParsedPairURI(v=\(protocolVersion), id=\(hostID ?? "nil"), origin=\(origin), code=[REDACTED], sk=\(skSummary), spkiPin=\(spkiSummary), lan=\(lanOrigin ?? "nil"), tailscale=\(tailscaleOrigin ?? "nil"), relay=\(relayOrigin ?? "nil"))"
     }
 
-    /// Returns all validated candidate origins ordered by direct preference (Tailscale -> LAN -> Public).
+    /// Returns all validated candidate origins ordered by 4-tier preference (Tailscale -> LAN -> Direct WSS -> Relay).
     public var candidateOrigins: [(origin: String, kind: PairRouteKind)] {
         var result: [(String, PairRouteKind)] = []
         var seen: Set<String> = []
-        if let ts = tailscaleOrigin, seen.insert(ts).inserted {
-            result.append((ts, .tailscale))
+        for item in ([tailscaleOrigin, lanOrigin].compactMap { $0 } + directOrigins + (origin != relayOrigin ? [origin] : [])) {
+            if seen.insert(item).inserted {
+                result.append((item, PairCodeURIValidator.classifyRouteKind(origin: item, isRelay: false)))
+            }
         }
-        if let lan = lanOrigin, seen.insert(lan).inserted {
-            result.append((lan, .lan))
+        if let relay = relayOrigin, seen.insert(relay).inserted {
+            result.append((relay, .relay))
         }
-        if seen.insert(origin).inserted {
-            result.append((origin, PairCodeURIValidator.classifyRouteKind(origin: origin)))
-        }
-        return result
+        return result.sorted { PairCodeURIValidator.routeKindRank($0.1) < PairCodeURIValidator.routeKindRank($1.1) }
     }
 }
 
@@ -147,6 +197,15 @@ public enum PairCodeURIValidator: Sendable {
         let rawQuery: String? = queryParts.count > 1 ? String(queryParts[1]) : nil
         guard let params = parseStrictQuery(rawQuery) else {
             return .invalid(.malformedURI)
+        }
+
+        if let rawVersion = params["v"]?.trimmingCharacters(in: .whitespacesAndNewlines), !rawVersion.isEmpty {
+            if rawVersion == "2" {
+                return validateV2(params: params, allowDebugLoopbackHTTP: allowDebugLoopbackHTTP)
+            }
+            guard rawVersion == "1" else {
+                return .invalid(.unsupportedVersion)
+            }
         }
 
         let rawOrigin = (params["origin"] ?? params["server"])?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -257,11 +316,14 @@ public enum PairCodeURIValidator: Sendable {
             || (octets.0 == 172 && octets.1 == 16)
     }
 
-    /// Classifies a validated origin string into `.tailscale`, `.lan`, or `.publicEndpoint`.
-    public static func classifyRouteKind(origin: String) -> PairRouteKind {
+    /// Classifies a validated origin string into `.tailscale`, `.lan`, `.directWss`, or `.relay`.
+    public static func classifyRouteKind(origin: String, isRelay: Bool = false) -> PairRouteKind {
+        if isRelay {
+            return .relay
+        }
         guard let components = URLComponents(string: origin),
               let rawHost = components.host else {
-            return .publicEndpoint
+            return .directWss
         }
         if isTailscaleHost(rawHost) {
             return .tailscale
@@ -269,15 +331,16 @@ public enum PairCodeURIValidator: Sendable {
         if isPrivateLANHost(rawHost) {
             return .lan
         }
-        return .publicEndpoint
+        return .directWss
     }
 
     /// Validates an optional direct-route candidate origin, dropping container-bridge hosts fail-closed.
     public static func validateDirectRouteOrigin(
         _ rawOrigin: String,
-        allowDebugLoopbackHTTP: Bool = false
+        allowDebugLoopbackHTTP: Bool = false,
+        allowE2EEWebSocket: Bool = false
     ) -> OriginValidationResult {
-        switch validateOrigin(rawOrigin, allowDebugLoopbackHTTP: allowDebugLoopbackHTTP) {
+        switch validateOrigin(rawOrigin, allowDebugLoopbackHTTP: allowDebugLoopbackHTTP, allowE2EEWebSocket: allowE2EEWebSocket) {
         case let .valid(normalized):
             if let host = URLComponents(string: normalized)?.host,
                isContainerBridgeHost(host) {
@@ -289,15 +352,16 @@ public enum PairCodeURIValidator: Sendable {
         }
     }
 
-    private static func validateOptionalCandidateOrigin(
+    static func validateOptionalCandidateOrigin(
         _ raw: String?,
-        allowDebugLoopbackHTTP: Bool
+        allowDebugLoopbackHTTP: Bool,
+        allowE2EEWebSocket: Bool = false
     ) -> String? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty else {
             return nil
         }
-        switch validateDirectRouteOrigin(trimmed, allowDebugLoopbackHTTP: allowDebugLoopbackHTTP) {
+        switch validateDirectRouteOrigin(trimmed, allowDebugLoopbackHTTP: allowDebugLoopbackHTTP, allowE2EEWebSocket: allowE2EEWebSocket) {
         case let .valid(normalized):
             return normalized
         case .invalid:
@@ -319,7 +383,8 @@ public enum PairCodeURIValidator: Sendable {
 
     public static func validateOrigin(
         _ rawOrigin: String,
-        allowDebugLoopbackHTTP: Bool = false
+        allowDebugLoopbackHTTP: Bool = false,
+        allowE2EEWebSocket: Bool = false
     ) -> OriginValidationResult {
         let trimmed = rawOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
@@ -370,8 +435,12 @@ public enum PairCodeURIValidator: Sendable {
         }
 
         switch scheme {
-        case "https":
+        case "https", "wss":
             break
+        case "ws":
+            guard allowE2EEWebSocket else {
+                return .invalid(.insecureOriginScheme)
+            }
         case "http":
             guard allowDebugLoopbackHTTP, loopbackHosts.contains(bareHost) else {
                 return .invalid(.insecureOriginScheme)
@@ -385,7 +454,8 @@ public enum PairCodeURIValidator: Sendable {
             guard (1...65_535).contains(port) else {
                 return .invalid(.invalidOriginPort)
             }
-            let isDefaultPort = (scheme == "https" && port == 443) || (scheme == "http" && port == 80)
+            let isDefaultPort = ((scheme == "https" || scheme == "wss") && port == 443)
+                || ((scheme == "http" || scheme == "ws") && port == 80)
             let normalized = isDefaultPort
                 ? "\(scheme)://\(formattedHost)"
                 : "\(scheme)://\(formattedHost):\(port)"
@@ -411,7 +481,7 @@ public enum PairCodeURIValidator: Sendable {
         return map
     }
 
-    private static func isValidPairCode(_ code: String) -> Bool {
+    static func isValidPairCode(_ code: String) -> Bool {
         guard (6...256).contains(code.count) else { return false }
         for scalar in code.unicodeScalars {
             let v = scalar.value

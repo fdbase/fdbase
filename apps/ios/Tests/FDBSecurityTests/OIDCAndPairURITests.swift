@@ -217,7 +217,7 @@ struct OIDCAndPairURITests {
         )
     }
 
-    @Test("PairCodeURIValidator classifies Tailscale/LAN/Public routes and strips container bridges")
+    @Test("PairCodeURIValidator classifies 4-tier routes and strips container bridges")
     func pairCodeURIValidatorRouteClassificationAndBridgeFiltering() throws {
         #expect(PairCodeURIValidator.isContainerBridgeHost("172.17.0.1") == true)
         #expect(PairCodeURIValidator.isContainerBridgeHost("192.168.64.2") == true)
@@ -227,7 +227,8 @@ struct OIDCAndPairURITests {
         #expect(PairCodeURIValidator.isTailscaleHost("mac-studio.tail1234.ts.net") == true)
         #expect(PairCodeURIValidator.classifyRouteKind(origin: "https://100.88.12.3:8443") == .tailscale)
         #expect(PairCodeURIValidator.classifyRouteKind(origin: "https://192.168.1.42:8443") == .lan)
-        #expect(PairCodeURIValidator.classifyRouteKind(origin: "https://fdbase.example.com") == .publicEndpoint)
+        #expect(PairCodeURIValidator.classifyRouteKind(origin: "https://fdbase.example.com") == .directWss)
+        #expect(PairCodeURIValidator.classifyRouteKind(origin: "wss://relay.fdbase.com", isRelay: true) == .relay)
 
         let bridgeRes = PairCodeURIValidator.validateDirectRouteOrigin("https://172.17.0.1:8443")
         #expect(bridgeRes == .invalid(.invalidOriginHost))
@@ -245,5 +246,36 @@ struct OIDCAndPairURITests {
                 )
             )
         )
+    }
+
+    @Test("PairCodeURIValidator v2 supports pinned sk E2EE ws://, blocks cleartext http://, extracts confirmation metadata & verifies Info.plist")
+    func pairCodeURIValidatorV2AndInfoPlist() throws {
+        let skB64URL = RemoteSigningKeyPair().publicKeyBase64URL
+        let encodedURLs = try #require("ws://192.168.1.42:8443,wss://100.88.12.3:8443,ws://172.17.0.1:8443,wss://home.fdbase.example".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed))
+        let result = PairCodeURIValidator.validate("fdb://pair?v=2&id=host_studio_01&sk=\(skB64URL)&code=PAIR_V2_987654&urls=\(encodedURLs)&relay=wss%3A%2F%2Frelay.fdbase.com%3A443")
+        guard case let .valid(parsed) = result else { Issue.record("Expected valid v2 URI, got \(result)"); return }
+
+        #expect(parsed.protocolVersion == 2 && parsed.hostID == "host_studio_01" && parsed.hostSigningPublicKey == skB64URL)
+        #expect(parsed.tailscaleOrigin == "wss://100.88.12.3:8443" && parsed.lanOrigin == "ws://192.168.1.42:8443" && parsed.relayOrigin == "wss://relay.fdbase.com")
+        #expect(parsed.directOrigins == ["wss://100.88.12.3:8443", "ws://192.168.1.42:8443", "wss://home.fdbase.example"])
+        #expect(parsed.candidateOrigins.map(\.kind) == [.tailscale, .lan, .directWss, .relay])
+
+        let meta = parsed.confirmationMetadata
+        #expect(meta.protocolVersion == 2 && meta.hostID == "host_studio_01" && meta.hostIdShortFingerprint.count == 19)
+        #expect(meta.relayHostDisplay == "relay.fdbase.com" && meta.directOriginsCount == 3 && meta.requiresExplicitUserConfirmation)
+        #expect(PairCodeURIValidator.computeHostShortFingerprint(hostID: "host_studio_01", hostSigningPublicKey: RemoteSigningKeyPair().publicKeyBase64URL, fallbackOrigin: parsed.origin) != meta.hostIdShortFingerprint)
+
+        // v1 rejects ws://; v2 rejects missing/invalid sk, cleartext http://, and unsupported versions
+        #expect(PairCodeURIValidator.validate("fdb://pair?origin=ws%3A%2F%2F192.168.1.42%3A8443&code=PAIR_V1_123456") == .invalid(.insecureOriginScheme))
+        #expect(PairCodeURIValidator.validate("fdb://pair?v=2&id=host_studio_01&code=PAIR_V2_123456&urls=ws%3A%2F%2F192.168.1.42%3A8443") == .invalid(.missingHostSigningKey))
+        #expect(PairCodeURIValidator.validate("fdb://pair?v=2&id=host_studio_01&sk=not_32_bytes&code=PAIR_V2_123456&urls=ws%3A%2F%2F192.168.1.42%3A8443") == .invalid(.invalidHostSigningKey))
+        #expect(PairCodeURIValidator.validate("fdb://pair?v=2&id=host_studio_01&sk=\(skB64URL)&code=PAIR_V2_123456&urls=http%3A%2F%2F192.168.1.42%3A8080") == .invalid(.insecureOriginScheme))
+        #expect(PairCodeURIValidator.validate("fdb://pair?v=3&id=host_studio_01&sk=\(skB64URL)&code=PAIR_V2_123456&relay=wss%3A%2F%2Frelay.fdbase.com") == .invalid(.unsupportedVersion))
+
+        // Info.plist declares NSLocalNetworkUsageDescription & _fdbase._tcp Bonjour service
+        let plistURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("App/Resources/Info.plist")
+        let dict = try #require(try PropertyListSerialization.propertyList(from: try Data(contentsOf: plistURL), options: [], format: nil) as? [String: Any])
+        #expect(!(try #require(dict["NSLocalNetworkUsageDescription"] as? String)).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        #expect((try #require(dict["NSBonjourServices"] as? [String])).contains("_fdbase._tcp"))
     }
 }

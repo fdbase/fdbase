@@ -4,10 +4,22 @@ import os
 import Network
 #endif
 
+/// Active primary network interface classification used for cellular LAN pruning.
+public enum NetworkPathInterfaceKind: String, Sendable, Equatable, Hashable, CaseIterable {
+    case wifi
+    case wiredEthernet
+    case cellular
+    case loopback
+    case other
+    case unknown
+}
+
 /// Observes system network path reachability and active interface handovers (Wi-Fi <-> Cellular/5G)
 /// so SSE and retry backoffs wake up in `<100ms` instead of sleeping through stale timers.
 public protocol NetworkPathObserving: Sendable {
     var isOnline: Bool { get }
+    /// Primary active network interface class (used to skip unreachable `.lan` routes on `.cellular`).
+    var interfaceKind: NetworkPathInterfaceKind { get }
     /// Monotonically increasing counter incremented whenever connectivity returns or active interface switches.
     var pathGeneration: UInt64 { get }
     /// Suspends until the network becomes satisfied or switches active primary interface
@@ -20,6 +32,7 @@ public protocol NetworkPathObserving: Sendable {
 }
 
 public extension NetworkPathObserving {
+    var interfaceKind: NetworkPathInterfaceKind { .unknown }
     var pathGeneration: UInt64 { 0 }
 
     func waitForPathChange(since generation: UInt64) async {
@@ -33,6 +46,7 @@ public extension NetworkPathObserving {
 public final class SystemNetworkPathObserver: NetworkPathObserving, @unchecked Sendable {
     private struct State {
         var online: Bool = true
+        var interfaceKind: NetworkPathInterfaceKind = .unknown
         var generation: UInt64 = 0
         var interfaceSignature: String = ""
         var hasInitialSnapshot: Bool = false
@@ -59,6 +73,10 @@ public final class SystemNetworkPathObserver: NetworkPathObserving, @unchecked S
 
     public var isOnline: Bool {
         state.withLock { $0.online }
+    }
+
+    public var interfaceKind: NetworkPathInterfaceKind {
+        state.withLock { $0.interfaceKind }
     }
 
     public var pathGeneration: UInt64 {
@@ -108,6 +126,20 @@ public final class SystemNetworkPathObserver: NetworkPathObserving, @unchecked S
 
     private func handlePathUpdate(_ path: NWPath) {
         let isSatisfied = (path.status == .satisfied)
+        let resolvedInterface: NetworkPathInterfaceKind
+        if path.usesInterfaceType(.wifi) {
+            resolvedInterface = .wifi
+        } else if path.usesInterfaceType(.wiredEthernet) {
+            resolvedInterface = .wiredEthernet
+        } else if path.usesInterfaceType(.cellular) {
+            resolvedInterface = .cellular
+        } else if path.usesInterfaceType(.loopback) {
+            resolvedInterface = .loopback
+        } else if isSatisfied {
+            resolvedInterface = .other
+        } else {
+            resolvedInterface = .unknown
+        }
         let signature = path.availableInterfaces
             .map { "\($0.type):\($0.name)" }
             .sorted()
@@ -119,6 +151,7 @@ public final class SystemNetworkPathObserver: NetworkPathObserving, @unchecked S
             let hadInitial = s.hasInitialSnapshot
 
             s.online = isSatisfied
+            s.interfaceKind = resolvedInterface
             s.interfaceSignature = signature
             s.hasInitialSnapshot = true
 
@@ -155,6 +188,7 @@ public final class SystemNetworkPathObserver: NetworkPathObserving, Sendable {
 public final class ManualNetworkPathObserver: NetworkPathObserving, Sendable {
     private struct State: Sendable {
         var online: Bool
+        var interfaceKind: NetworkPathInterfaceKind
         var generation: UInt64 = 0
         var stopped: Bool = false
         var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
@@ -162,16 +196,34 @@ public final class ManualNetworkPathObserver: NetworkPathObserving, Sendable {
 
     private let state: OSAllocatedUnfairLock<State>
 
-    public init(isOnline: Bool = true) {
-        self.state = OSAllocatedUnfairLock(initialState: State(online: isOnline))
+    public init(isOnline: Bool = true, interfaceKind: NetworkPathInterfaceKind = .wifi) {
+        self.state = OSAllocatedUnfairLock(initialState: State(online: isOnline, interfaceKind: interfaceKind))
     }
 
     public var isOnline: Bool {
         state.withLock { $0.online }
     }
 
+    public var interfaceKind: NetworkPathInterfaceKind {
+        state.withLock { $0.interfaceKind }
+    }
+
     public var pathGeneration: UInt64 {
         state.withLock { $0.generation }
+    }
+
+    public func setInterfaceKind(_ kind: NetworkPathInterfaceKind, triggerWakeup: Bool = false) {
+        let toWake: [CheckedContinuation<Void, Never>] = state.withLock { s in
+            s.interfaceKind = kind
+            guard s.online && triggerWakeup else { return [] }
+            s.generation &+= 1
+            let list = Array(s.waiters.values)
+            s.waiters.removeAll()
+            return list
+        }
+        for continuation in toWake {
+            continuation.resume()
+        }
     }
 
     public func setOnline(_ online: Bool, triggerWakeup: Bool = true) {
@@ -188,9 +240,12 @@ public final class ManualNetworkPathObserver: NetworkPathObserving, Sendable {
         }
     }
 
-    public func simulateInterfaceSwitch() {
+    public func simulateInterfaceSwitch(to kind: NetworkPathInterfaceKind? = nil) {
         let toWake: [CheckedContinuation<Void, Never>] = state.withLock { s in
             s.online = true
+            if let kind {
+                s.interfaceKind = kind
+            }
             s.generation &+= 1
             let list = Array(s.waiters.values)
             s.waiters.removeAll()
