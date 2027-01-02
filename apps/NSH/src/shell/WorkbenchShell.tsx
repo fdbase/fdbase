@@ -30,7 +30,6 @@ import {
 } from "../lib/store";
 import type { WorkbenchRoute } from "../lib/types";
 import { G2, MOTION, ToneButton, ToneDialog, ToneIcon, ToneToastHost, ToneTooltip } from "../ui";
-import { LocaleTransitionEffect } from "../ui/LocaleTransitionEffect";
 import { WorkbenchViewRouter } from "../views";
 import {
   FIXED_RIGHT_TOGGLE_RIGHT,
@@ -397,7 +396,6 @@ export function WorkbenchShell(props: WorkbenchShellProps): JSX.Element {
       />
 
       <ToneToastHost />
-      <LocaleTransitionEffect />
     </View>
   );
 }

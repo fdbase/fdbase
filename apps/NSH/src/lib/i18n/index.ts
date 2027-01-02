@@ -22,14 +22,22 @@ export const SUPPORTED_LOCALES: readonly LocaleMeta[] = [
   {
     id: "zh-CN",
     nativeName: "简体中文",
+    englishName: "Simplified Chinese",
+    scriptGlyph: "简",
+    specimen: "你好，世界",
     bcp47: "zh-CN",
     matchPrefixes: ["zh-hans", "zh-cn", "zh-sg", "zh"],
+    searchAliases: ["chinese", "zhongwen", "jianti", "mandarin", "china", "中文", "汉语"],
   },
   {
     id: "en",
     nativeName: "English",
+    englishName: "English",
+    scriptGlyph: "En",
+    specimen: "Hello, world",
     bcp47: "en-US",
     matchPrefixes: ["en"],
+    searchAliases: ["yingwen", "yingyu", "英语", "英文", "us", "uk"],
   },
 ] as const;
 
@@ -71,12 +79,9 @@ export function resolveLocaleFromTag(tag: string | null | undefined): LocaleId {
 }
 
 export const localePreference = signal<LocalePreference>("system");
-/** Monotonic trigger bumped ONLY when user explicitly switches to a different effective locale. */
-export const localeTransitionSeq = signal<number>(0);
 
-export const resolvedLocale = computed<LocaleId>(() => {
-  const pref = localePreference();
-  if (pref !== "system") return pref;
+/** The registered `LocaleId` resolved strictly from the current OS locale (ignoring manual override). */
+export const systemResolvedLocale = computed<LocaleId>(() => {
   let sys = "";
   try {
     sys = systemLocale();
@@ -84,6 +89,17 @@ export const resolvedLocale = computed<LocaleId>(() => {
     sys = "";
   }
   return resolveLocaleFromTag(sys);
+});
+
+export const systemResolvedLocaleMeta = computed<LocaleMeta>(() => {
+  const id = systemResolvedLocale();
+  return SUPPORTED_LOCALES.find((m) => m.id === id) ?? SUPPORTED_LOCALES[0];
+});
+
+export const resolvedLocale = computed<LocaleId>(() => {
+  const pref = localePreference();
+  if (pref !== "system") return pref;
+  return systemResolvedLocale();
 });
 
 export const resolvedLocaleMeta = computed<LocaleMeta>(() => {
@@ -94,11 +110,7 @@ export const resolvedLocaleMeta = computed<LocaleMeta>(() => {
 export const resolvedBcp47 = computed<string>(() => resolvedLocaleMeta().bcp47);
 
 export function setLocalePreference(next: LocalePreference, persist = true): void {
-  const prevEffective = resolvedLocale();
   localePreference.set(next);
-  if (persist && resolvedLocale() !== prevEffective) {
-    localeTransitionSeq.update((n) => n + 1);
-  }
   if (!persist) return;
   void Storage.setItem(PREF_LOCALE, next).catch(() => undefined);
   void nativeBridge.appStatePatch({ locale: next }).catch(() => undefined);

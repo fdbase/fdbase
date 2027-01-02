@@ -15,11 +15,16 @@ describe("Settings visual cards & progressive-disclosure details", () => {
     await app.press("id:harness-tab-settings");
     await app.waitFor("id:settings-view");
 
-    // 1. General: 3-column language cards (no dropdown)
+    // 1. General: compact single-row language entry drilling into the Language Gallery subpane
+    await app.waitFor("id:language-entry-btn");
+    await app.press("id:language-entry-btn");
+    await app.waitFor("id:language-gallery-subpane");
     await app.waitFor("id:language-select");
     await app.waitFor("id:language-opt-system");
     await app.waitFor("id:language-opt-zh-CN");
     await app.waitFor("id:language-opt-en");
+    await app.press("id:language-gallery-back-btn");
+    await app.waitFor("id:language-entry-btn");
 
     // 2. Appearance: Nano Banana preview cards + font specimen cards + line-height icon cards
     await app.press("id:settings-nav-appearance");
