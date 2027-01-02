@@ -111,10 +111,10 @@ export const LINE_HEIGHT_MULTIPLIERS: Record<LineHeightPreset, number> = {
 
 const SANS_FONT_STACKS: Record<UiFontPreset, string> = {
   misans:
-    "'Inter Variable', 'MiSans VF', 'MiSans', -apple-system, 'PingFang SC', 'Hiragino Sans GB', sans-serif",
+    "'MiSans VF', 'MiSans', 'Inter Variable', -apple-system, 'PingFang SC', 'Hiragino Sans GB', sans-serif",
   harmony:
-    "'Inter Variable', 'HarmonyOS Sans SC', 'HarmonyOS Sans', -apple-system, 'PingFang SC', 'Hiragino Sans GB', sans-serif",
-  oppo: "'Inter Variable', 'OPPO Sans 4.0', 'OPPO Sans', -apple-system, 'PingFang SC', 'Hiragino Sans GB', sans-serif",
+    "'HarmonyOS Sans SC', 'HarmonyOS Sans', 'Inter Variable', -apple-system, 'PingFang SC', 'Hiragino Sans GB', sans-serif",
+  oppo: "'OPPO Sans 4.0', 'OPPO Sans', 'Inter Variable', -apple-system, 'PingFang SC', 'Hiragino Sans GB', sans-serif",
   system:
     "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', sans-serif",
   mono: "'IBM Plex Mono', 'MiSans VF', 'SF Mono', Menlo, monospace",
@@ -126,7 +126,15 @@ const MONO_FONT_STACKS: Record<MonoFontPreset, string> = {
 };
 
 export interface TextScaleSpec {
-  readonly key: "text-xs" | "text-sm" | "text-base" | "text-lg" | "text-xl" | "text-2xl" | "text-3xl";
+  readonly key:
+    | "text-xs"
+    | "text-sm"
+    | "text-base"
+    | "text-lg"
+    | "text-xl"
+    | "text-2xl"
+    | "text-3xl"
+    | "text-4xl";
   readonly offset: number;
   readonly minSize: number;
   readonly lhOffset: number;
@@ -144,6 +152,7 @@ export const BASE_TEXT_SCALE: readonly TextScaleSpec[] = [
   { key: "text-xl", offset: 4, minSize: 16, lhOffset: 8 },
   { key: "text-2xl", offset: 8, minSize: 18, lhOffset: 8 },
   { key: "text-3xl", offset: 12, minSize: 22, lhOffset: 8 },
+  { key: "text-4xl", offset: 18, minSize: 28, lhOffset: 8 },
 ];
 
 function clampInt(raw: unknown, fallback: number, min: number, max: number): number {
@@ -313,14 +322,22 @@ export function buildRuntimeTheme(
   const cleanAccent = sanitizeAccentColor(accentColor);
   const lhScale = LINE_HEIGHT_MULTIPLIERS[prefs.lineHeight] ?? 1.0;
 
+  const normalWeight = prefs.uiFontWeight;
+  const semiboldWeight = Math.min(900, Math.max(prefs.headingFontWeight, normalWeight + 150));
+  const mediumWeight = Math.min(
+    semiboldWeight - 50,
+    Math.max(normalWeight + 50, Math.round((normalWeight + semiboldWeight) / 2)),
+  );
+  const boldWeight = Math.min(900, Math.max(semiboldWeight + 100, prefs.headingFontWeight + 100));
+
   const themeVars: Record<string, string | number> = {
     ...(baseThemeJson.cssVars.theme as Record<string, string | number>),
     "font-sans": resolveSansFontFamily(prefs.sansFamily),
     "font-mono": resolveMonoFontFamily(prefs.monoFamily),
-    "font-weight-normal": prefs.uiFontWeight,
-    "font-weight-medium": Math.min(800, Math.max(prefs.uiFontWeight + 50, prefs.headingFontWeight)),
-    "font-weight-semibold": Math.min(900, Math.max(prefs.headingFontWeight, 500)),
-    "font-weight-bold": Math.min(900, prefs.headingFontWeight + 100),
+    "font-weight-normal": normalWeight,
+    "font-weight-medium": mediumWeight,
+    "font-weight-semibold": semiboldWeight,
+    "font-weight-bold": boldWeight,
   };
 
   for (const entry of BASE_TEXT_SCALE) {

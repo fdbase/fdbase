@@ -161,7 +161,7 @@ export function HomeHeaderBar(props: HomeHeaderBarProps): JSX.Element {
           >
             <ToneIcon name="plus" size={13} class="tint-ink-secondary" />
             <If when={props.canvases.length <= 1}>
-              <Text class="text-base font-medium text-ink-secondary">
+              <Text class="text-sm text-ink-secondary">
                 {isZh() ? "新建桌面页" : "New page"}
               </Text>
             </If>

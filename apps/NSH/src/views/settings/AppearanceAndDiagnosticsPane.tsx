@@ -97,7 +97,7 @@ export function AppearanceSettingsPane(props: AppearanceSettingsPaneProps): JSX.
         >
           <View class="flex-row items-center gap-2.5 min-w-0 flex-1">
             <SettingsRowIconBadge name="type" />
-            <Text class="text-base font-medium text-foreground truncate">
+            <Text class="text-base text-foreground truncate">
               {t("settings.nav.typography")}
             </Text>
           </View>
@@ -321,19 +321,19 @@ export function DiagnosticsSettingsPane(): JSX.Element {
 
       {/* Runtime & Snapshot Card */}
       <SettingsGroupCard>
-        <View class="min-h-[48px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
+        <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
           <View class="flex-row items-center gap-2.5">
             <SettingsRowIconBadge name="info" />
-            <Text class="text-base font-medium text-foreground">{t("settings.diag.appVersion")}</Text>
+            <Text class="text-base text-foreground">{t("settings.diag.appVersion")}</Text>
           </View>
           <Text class="text-sm text-ink-secondary font-mono tabular-nums" testID="diag-app-version">
             {snapshotData()?.appVersion || t("settings.diag.unknownVersion")}
           </Text>
         </View>
-        <View class="min-h-[48px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
+        <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
           <View class="flex-row items-center gap-2.5">
             <SettingsRowIconBadge name="server" />
-            <Text class="text-base font-medium text-foreground">{t("settings.diag.serverVersion")}</Text>
+            <Text class="text-base text-foreground">{t("settings.diag.serverVersion")}</Text>
           </View>
           <Text
             class="text-sm text-ink-secondary font-mono tabular-nums"
@@ -342,10 +342,10 @@ export function DiagnosticsSettingsPane(): JSX.Element {
             {snapshotData()?.sidecarVersion || t("settings.diag.unknownVersion")}
           </Text>
         </View>
-        <View class="min-h-[48px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
+        <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
           <View class="flex-row items-center gap-2.5">
             <SettingsRowIconBadge name="globe" />
-            <Text class="text-base font-medium text-foreground">{t("settings.diag.currentServer")}</Text>
+            <Text class="text-base text-foreground">{t("settings.diag.currentServer")}</Text>
           </View>
           <If
             when={Boolean(activeServer()?.origin)}
@@ -359,17 +359,17 @@ export function DiagnosticsSettingsPane(): JSX.Element {
             />
           </If>
         </View>
-        <View class="min-h-[48px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
+        <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
           <View class="flex-row items-center gap-2.5">
             <SettingsRowIconBadge name="database" />
-            <Text class="text-base font-medium text-foreground">{t("settings.diag.localPg")}</Text>
+            <Text class="text-base text-foreground">{t("settings.diag.localPg")}</Text>
           </View>
           <Text class="text-sm text-ink-secondary">{localServerStatus().phase}</Text>
         </View>
-        <View class="min-h-[48px] px-4 py-3 flex-row items-center justify-between gap-4">
+        <View class="min-h-[52px] px-4 py-3 flex-row items-center justify-between gap-4">
           <View class="flex-row items-center gap-2.5">
             <SettingsRowIconBadge name="activity" />
-            <Text class="text-base font-medium text-foreground">{t("settings.diag.snapshot")}</Text>
+            <Text class="text-base text-foreground">{t("settings.diag.snapshot")}</Text>
           </View>
           <View class="flex-row items-center gap-1.5">
             <ToneButton
@@ -401,7 +401,7 @@ export function DiagnosticsSettingsPane(): JSX.Element {
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
           <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
             <SettingsRowIconBadge name="shield" />
-            <Text class="text-base font-medium text-foreground flex-1">
+            <Text class="text-base text-foreground flex-1">
               {t("settings.diag.offlineMode")}
             </Text>
           </View>
@@ -423,7 +423,7 @@ export function DiagnosticsSettingsPane(): JSX.Element {
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
           <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
             <SettingsRowIconBadge name="bar-chart-3" />
-            <Text class="text-base font-medium text-foreground flex-1">
+            <Text class="text-base text-foreground flex-1">
               {t("settings.diag.telemetryToggle")}
             </Text>
           </View>
@@ -440,7 +440,7 @@ export function DiagnosticsSettingsPane(): JSX.Element {
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
           <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
             <SettingsRowIconBadge name="alert-circle" />
-            <Text class="text-base font-medium text-foreground flex-1">
+            <Text class="text-base text-foreground flex-1">
               {t("settings.diag.crashToggle")}
             </Text>
           </View>
@@ -457,7 +457,7 @@ export function DiagnosticsSettingsPane(): JSX.Element {
         <View class="min-h-[52px] px-4 py-3 flex-row items-center justify-between gap-4">
           <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
             <SettingsRowIconBadge name="hash" />
-            <Text class="text-base font-medium text-foreground">
+            <Text class="text-base text-foreground">
               {t("settings.diag.installIdLabel")}
             </Text>
           </View>

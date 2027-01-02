@@ -175,7 +175,7 @@ export function TypographySettingsPane(): JSX.Element {
           >
             <View class="flex-row items-center gap-2.5 min-w-0">
               <SettingsRowIconBadge name="sliders-horizontal" />
-              <Text class="text-base font-medium text-foreground">
+              <Text class="text-base text-foreground">
                 {t("settings.typography.uiFontSize")}
               </Text>
             </View>
@@ -194,7 +194,7 @@ export function TypographySettingsPane(): JSX.Element {
           <View class="px-4 py-4 gap-3.5">
             <View class="flex-row items-center gap-2.5">
               <SettingsRowIconBadge name="type" />
-              <Text class="text-base font-medium text-foreground">
+              <Text class="text-base text-foreground">
                 {t("settings.typography.sansFamily")}
               </Text>
             </View>
@@ -238,7 +238,7 @@ export function TypographySettingsPane(): JSX.Element {
           <View class="min-h-[54px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
             <View class="flex-row items-center gap-2.5 min-w-0">
               <SettingsRowIconBadge name="align-left" />
-              <Text class="text-base font-medium text-foreground">
+              <Text class="text-base text-foreground">
                 {t("settings.typography.lineHeight")}
               </Text>
             </View>
@@ -254,7 +254,7 @@ export function TypographySettingsPane(): JSX.Element {
           <View class="min-h-[54px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
             <View class="flex-row items-center gap-2.5 min-w-0">
               <SettingsRowIconBadge name="heading-2" />
-              <Text class="text-base font-medium text-foreground">
+              <Text class="text-base text-foreground">
                 {t("settings.typography.bodyWeight")}
               </Text>
             </View>
@@ -273,7 +273,7 @@ export function TypographySettingsPane(): JSX.Element {
           <View class="min-h-[54px] px-4 py-3 flex-row items-center justify-between gap-4">
             <View class="flex-row items-center gap-2.5 min-w-0">
               <SettingsRowIconBadge name="heading-1" />
-              <Text class="text-base font-medium text-foreground">
+              <Text class="text-base text-foreground">
                 {t("settings.typography.headingWeight")}
               </Text>
             </View>
@@ -298,7 +298,7 @@ export function TypographySettingsPane(): JSX.Element {
           <View class="min-h-[54px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
             <View class="flex-row items-center gap-2.5 min-w-0">
               <SettingsRowIconBadge name="code" />
-              <Text class="text-base font-medium text-foreground">
+              <Text class="text-base text-foreground">
                 {t("settings.typography.monoFamily")}
               </Text>
             </View>
@@ -314,7 +314,7 @@ export function TypographySettingsPane(): JSX.Element {
           <View class="min-h-[54px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
             <View class="flex-row items-center gap-2.5 min-w-0">
               <SettingsRowIconBadge name="file-text" />
-              <Text class="text-base font-medium text-foreground">
+              <Text class="text-base text-foreground">
                 {t("settings.typography.codeFontSize")}
               </Text>
             </View>
@@ -333,7 +333,7 @@ export function TypographySettingsPane(): JSX.Element {
           <View class="min-h-[54px] px-4 py-3 flex-row items-center justify-between gap-4">
             <View class="flex-row items-center gap-2.5 min-w-0">
               <SettingsRowIconBadge name="terminal" />
-              <Text class="text-base font-medium text-foreground">
+              <Text class="text-base text-foreground">
                 {t("settings.typography.terminalFontSize")}
               </Text>
             </View>

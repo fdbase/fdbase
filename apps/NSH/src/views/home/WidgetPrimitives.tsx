@@ -159,7 +159,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
                   {spec.value}
                 </Text>
                 <If when={Boolean(spec.unit)}>
-                  <Text class={`text-sm font-medium ${secondaryText()}`}>{spec.unit ?? ""}</Text>
+                  <Text class={`text-sm ${secondaryText()}`}>{spec.unit ?? ""}</Text>
                 </If>
               </View>
               <If when={Boolean(spec.label)}>
@@ -230,7 +230,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
           <View class="flex-1 justify-center gap-2 py-1" testID="primitive-countdown">
             <Text
               style={{ numberOfLines: 1 }}
-              class={`text-base font-medium line-clamp-1 truncate ${secondaryText()}`}
+              class={`text-sm line-clamp-1 truncate ${secondaryText()}`}
             >
               {spec.label}
             </Text>
@@ -238,7 +238,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
               <Text class={`text-4xl font-semibold tabular-nums ${primaryText()}`}>
                 {info.value}
               </Text>
-              <Text class={`text-sm font-medium ${secondaryText()}`}>{info.unitLabel}</Text>
+              <Text class={`text-sm ${secondaryText()}`}>{info.unitLabel}</Text>
             </View>
             <If when={Boolean(spec.sublabel)}>
               <Text
@@ -431,7 +431,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
                   <ToneIcon name={resolveIconName(item().icon, "plus")} size={14} />
                   <Text
                     style={{ numberOfLines: 1 }}
-                    class={`text-base font-medium line-clamp-1 truncate flex-1 ${primaryText()}`}
+                    class={`text-sm line-clamp-1 truncate flex-1 ${primaryText()}`}
                   >
                     {item().label}
                   </Text>
@@ -542,8 +542,8 @@ function ReactiveListPrimitive(props: {
                         style={{ numberOfLines: hasSubtitle() ? 1 : 2 }}
                         class={
                           hasSubtitle()
-                            ? `text-base line-clamp-1 truncate ${primaryText()}`
-                            : `text-base line-clamp-2 leading-snug ${primaryText()}`
+                            ? `text-sm line-clamp-1 truncate ${primaryText()}`
+                            : `text-sm line-clamp-2 leading-snug ${primaryText()}`
                         }
                       >
                         {item().title}
@@ -551,7 +551,7 @@ function ReactiveListPrimitive(props: {
                       <If when={hasSubtitle()}>
                         <Text
                           style={{ numberOfLines: 1 }}
-                          class={`text-sm line-clamp-1 truncate ${mutedText()}`}
+                          class={`text-xs line-clamp-1 truncate ${mutedText()}`}
                         >
                           {item().subtitle ?? ""}
                         </Text>

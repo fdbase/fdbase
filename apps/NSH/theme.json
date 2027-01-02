@@ -8,7 +8,7 @@
       "radius-lg": "12px",
       "radius-xl": "16px",
       "radius-2xl": "22px",
-      "font-sans": "'Inter Variable', 'MiSans VF', 'MiSans', -apple-system, 'PingFang SC', 'Hiragino Sans GB', sans-serif",
+      "font-sans": "'MiSans VF', 'MiSans', 'Inter Variable', -apple-system, 'PingFang SC', 'Hiragino Sans GB', sans-serif",
       "font-mono": "'IBM Plex Mono', 'MiSans VF', 'SF Mono', Menlo, monospace",
       "text-xs": "12px",
       "text-xs--line-height": "18px",
@@ -23,7 +23,9 @@
       "text-2xl": "22px",
       "text-2xl--line-height": "30px",
       "text-3xl": "26px",
-      "text-3xl--line-height": "34px"
+      "text-3xl--line-height": "34px",
+      "text-4xl": "32px",
+      "text-4xl--line-height": "40px"
     },
     "light": {
       "background": "#FFFFFF",

@@ -275,7 +275,7 @@ export function CalendarPrimitive(props: CalendarPrimitiveProps): JSX.Element {
         <View class="flex-row items-center gap-1.5 min-w-0">
           <Text
             testID={`${idPrefix}-month-label`}
-            class={`text-base font-semibold tabular-nums leading-none ${primaryText()}`}
+            class={`text-sm font-medium tabular-nums leading-none ${primaryText()}`}
           >
             {`${viewYear()}年${viewMonth() + 1}月`}
           </Text>
@@ -287,7 +287,7 @@ export function CalendarPrimitive(props: CalendarPrimitiveProps): JSX.Element {
               class={`px-1.5 py-0.5 rounded-[5px] ${todayPillClass()}`}
               onPress={jumpToToday}
             >
-              <Text class={`text-sm font-medium leading-none ${secondaryText()}`}>
+              <Text class={`text-xs leading-none ${secondaryText()}`}>
                 {todayLabel()}
               </Text>
             </Button>
@@ -320,7 +320,7 @@ export function CalendarPrimitive(props: CalendarPrimitiveProps): JSX.Element {
         <Each of={WEEKDAY_LABELS} key={(wd) => wd}>
           {(wd) => (
             <View class="flex-1 items-center justify-center">
-              <Text class={`text-xs font-medium leading-none ${mutedText()}`}>{wd()}</Text>
+              <Text class={`text-xs leading-none ${mutedText()}`}>{wd()}</Text>
             </View>
           )}
         </Each>

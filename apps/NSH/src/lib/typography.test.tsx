@@ -103,6 +103,7 @@ describe("Runtime typography engine", () => {
           "text-xl": ["16px", "24px"],
           "text-2xl": ["20px", "28px"],
           "text-3xl": ["24px", "32px"],
+          "text-4xl": ["30px", "38px"],
         },
       },
       {
@@ -115,6 +116,7 @@ describe("Runtime typography engine", () => {
           "text-xl": ["18px", "26px"],
           "text-2xl": ["22px", "30px"],
           "text-3xl": ["26px", "34px"],
+          "text-4xl": ["32px", "40px"],
         },
       },
       {
@@ -127,6 +129,7 @@ describe("Runtime typography engine", () => {
           "text-xl": ["22px", "30px"],
           "text-2xl": ["26px", "34px"],
           "text-3xl": ["30px", "38px"],
+          "text-4xl": ["36px", "44px"],
         },
       },
       {
@@ -139,6 +142,7 @@ describe("Runtime typography engine", () => {
           "text-xl": ["24px", "32px"],
           "text-2xl": ["28px", "36px"],
           "text-3xl": ["32px", "40px"],
+          "text-4xl": ["38px", "46px"],
         },
       },
     ];
@@ -230,6 +234,39 @@ describe("Runtime typography engine", () => {
       const built = buildRuntimeTheme(sanitized);
       expect(built.cssVars.theme?.["font-sans"]).toBe(stack);
     }
+
+    // Primary CJK typeface leads each CJK preset so Latin, digits, and Han glyphs share one weight curve
+    expect(resolveSansFontFamily("misans").startsWith("'MiSans VF'")).toBe(true);
+    expect(resolveSansFontFamily("harmony").startsWith("'HarmonyOS Sans SC'")).toBe(true);
+    expect(resolveSansFontFamily("oppo").startsWith("'OPPO Sans 4.0'")).toBe(true);
+
+    // theme.json SSOT matches default buildRuntimeTheme with zero jump between default and scaled states
+    const defaultBuilt = buildRuntimeTheme(DEFAULT_TYPOGRAPHY);
+    expect(themeJson.cssVars.theme["font-sans"]).toBe(defaultBuilt.cssVars.theme?.["font-sans"]);
+    for (const token of [
+      "text-xs",
+      "text-sm",
+      "text-base",
+      "text-lg",
+      "text-xl",
+      "text-2xl",
+      "text-3xl",
+      "text-4xl",
+    ] as const) {
+      expect(themeJson.cssVars.theme[token]).toBe(defaultBuilt.cssVars.theme?.[token]);
+      expect(themeJson.cssVars.theme[`${token}--line-height`]).toBe(
+        defaultBuilt.cssVars.theme?.[`${token}--line-height`],
+      );
+    }
+
+    // Monotonic font-weight ladder never collapses medium === semibold
+    const wNormal = Number(defaultBuilt.cssVars.theme?.["font-weight-normal"]);
+    const wMedium = Number(defaultBuilt.cssVars.theme?.["font-weight-medium"]);
+    const wSemibold = Number(defaultBuilt.cssVars.theme?.["font-weight-semibold"]);
+    const wBold = Number(defaultBuilt.cssVars.theme?.["font-weight-bold"]);
+    expect(wNormal).toBeLessThan(wMedium);
+    expect(wMedium).toBeLessThan(wSemibold);
+    expect(wSemibold).toBeLessThan(wBold);
   });
 });
 

@@ -276,7 +276,7 @@ export function AudioSettingsPane(): JSX.Element {
         >
           <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
             <SettingsRowIconBadge name="shield" />
-            <Text class="text-base font-medium text-foreground">
+            <Text class="text-base text-foreground">
               {t("settings.audio.consentBanner")}
             </Text>
           </View>
@@ -296,7 +296,7 @@ export function AudioSettingsPane(): JSX.Element {
           <View class="flex-row items-center justify-between">
             <View class="flex-row items-center gap-2.5">
               <SettingsRowIconBadge name="mic" />
-              <Text class="text-base font-medium text-foreground">{t("settings.audio.inputDevice")}</Text>
+              <Text class="text-base text-foreground">{t("settings.audio.inputDevice")}</Text>
             </View>
             <ToneButton variant="ghost" size="sm" label={t("common.refresh")} onPress={() => void loadAll()} />
           </View>
@@ -327,7 +327,7 @@ export function AudioSettingsPane(): JSX.Element {
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-3">
           <View class="flex-row items-center gap-2.5">
             <SettingsRowIconBadge name="sliders-horizontal" />
-            <Text class="text-base font-medium text-foreground">{t("settings.audio.captureMode")}</Text>
+            <Text class="text-base text-foreground">{t("settings.audio.captureMode")}</Text>
           </View>
           <ToneSegmented
             items={captureModeOptions()}
@@ -344,7 +344,7 @@ export function AudioSettingsPane(): JSX.Element {
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-3">
           <View class="flex-row items-center gap-2.5">
             <SettingsRowIconBadge name="bell" />
-            <Text class="text-base font-medium text-foreground">{t("settings.audio.disclosureMethod")}</Text>
+            <Text class="text-base text-foreground">{t("settings.audio.disclosureMethod")}</Text>
           </View>
           <ToneSegmented
             items={consentModeOptions()}
@@ -454,7 +454,7 @@ export function AudioSettingsPane(): JSX.Element {
         <View style={G2} class="rounded-[16px] bg-surface p-4 gap-3">
           <View class="flex-row items-center gap-2.5">
             <SettingsRowIconBadge name="folder-input" />
-            <Text class="text-base font-medium text-foreground">{t("settings.audio.watchModeLabel")}</Text>
+            <Text class="text-base text-foreground">{t("settings.audio.watchModeLabel")}</Text>
           </View>
           <SettingsOptionCards
             items={watchModeOptions()}

@@ -331,7 +331,7 @@ export function UpdaterSection(props: UpdaterSectionProps): JSX.Element {
           <SettingsRowIconBadge name="refresh-cw" />
           <View class="flex-1 min-w-0 gap-0.5">
             <View class="flex-row items-center gap-2 flex-wrap">
-              <Text class="text-base font-medium text-foreground">
+              <Text class="text-base text-foreground">
                 {t("settings.updater.title")}
               </Text>
               <Text

@@ -131,7 +131,11 @@ export function UserAccountPopover(): JSX.Element {
                 active={isTriggerHighlighted()}
                 statusRingClass="border-chrome"
               />
-              <Text class="text-base font-medium text-foreground truncate text-left">
+              <Text
+                class={`text-sm text-foreground truncate text-left ${
+                  isTriggerHighlighted() ? "font-medium" : ""
+                }`}
+              >
                 {currentUser().name}
               </Text>
             </View>
@@ -153,7 +157,7 @@ export function UserAccountPopover(): JSX.Element {
         onPress={openProfileEditor}
         class="w-full flex-row items-center justify-between gap-2 rounded-[8px] px-2.5 py-2 hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring"
       >
-        <Text class="text-base font-medium text-foreground truncate">
+        <Text class="text-sm font-medium text-foreground truncate">
           {currentUser().name}
         </Text>
         <ToneIcon name="chevron-right" size={14} class="tint-ink-tertiary shrink-0" />
@@ -187,7 +191,7 @@ export function UserAccountPopover(): JSX.Element {
               class={isSettingsActive() ? "tint-foreground shrink-0" : "tint-ink-secondary shrink-0"}
             />
             <Text
-              class={`text-base truncate ${
+              class={`text-sm truncate ${
                 isSettingsActive() ? "font-medium text-foreground" : "text-foreground"
               }`}
             >
@@ -225,7 +229,7 @@ export function UserAccountPopover(): JSX.Element {
               class="w-full flex-row items-center gap-2 rounded-[8px] px-2.5 py-1.5 hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring"
             >
               <ToneIcon name="users" size={15} class="tint-ink-secondary shrink-0" />
-              <Text class="text-base text-foreground truncate">{t("account.connectRemote")}</Text>
+              <Text class="text-sm text-foreground truncate">{t("account.connectRemote")}</Text>
             </Button>
           }
         >
@@ -239,7 +243,7 @@ export function UserAccountPopover(): JSX.Element {
             class="w-full flex-row items-center gap-2 rounded-[8px] px-2.5 py-1.5 hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring"
           >
             <ToneIcon name="log-out" size={15} class="tint-destructive shrink-0" />
-            <Text class="text-base text-destructive truncate">{t("account.signOutRemote")}</Text>
+            <Text class="text-sm text-destructive truncate">{t("account.signOutRemote")}</Text>
           </Button>
         </If>
       </View>

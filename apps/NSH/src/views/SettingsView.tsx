@@ -213,7 +213,7 @@ export function SettingsView(): JSX.Element {
             class="w-full h-[34px] px-2.5 rounded-[8px] flex-row items-center gap-2 hover:bg-tint-field active:scale-[0.98]"
           >
             <ToneIcon name="arrow-left" size={15} class="tint-ink-secondary" />
-            <Text class="text-sm font-medium text-foreground truncate">
+            <Text class="text-sm text-foreground truncate">
               {t("settings.backToWorkspace")}
             </Text>
           </Button>

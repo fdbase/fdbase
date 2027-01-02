@@ -128,7 +128,7 @@ export function ChecklistPrimitive(props: ChecklistPrimitiveProps): JSX.Element 
                   else={
                     <Text
                       style={{ numberOfLines: 1 }}
-                      class={`text-base flex-1 line-clamp-1 truncate ${
+                      class={`text-sm flex-1 line-clamp-1 truncate ${
                         item().checked ? `line-through ${mutedText()}` : primaryText()
                       }`}
                     >
@@ -145,7 +145,7 @@ export function ChecklistPrimitive(props: ChecklistPrimitiveProps): JSX.Element 
                   >
                     <Text
                       style={{ numberOfLines: 1 }}
-                      class={`text-base w-full line-clamp-1 truncate ${
+                      class={`text-sm w-full line-clamp-1 truncate ${
                         item().checked ? `line-through ${mutedText()}` : primaryText()
                       }`}
                     >
@@ -176,7 +176,7 @@ export function ChecklistPrimitive(props: ChecklistPrimitiveProps): JSX.Element 
               submitBehavior="submit"
               autoCorrect={false}
               spellCheck={false}
-              class={`flex-1 text-base ${primaryText()} ${
+              class={`flex-1 text-sm ${primaryText()} ${
                 props.inverted ? "placeholder:text-background/60" : "placeholder:text-ink-tertiary"
               }`}
               onCompositionChange={({ composing: isComp }) => composing.set(isComp)}

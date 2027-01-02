@@ -110,7 +110,7 @@ export function GeneralSettingsPane(): JSX.Element {
             >
               <View class="flex-row items-center gap-2.5 min-w-0 flex-1">
                 <SettingsRowIconBadge name="globe" />
-                <Text class="text-base font-medium text-foreground truncate">
+                <Text class="text-base text-foreground truncate">
                   {t("settings.language.label")}
                 </Text>
               </View>
@@ -152,11 +152,11 @@ export function GeneralSettingsPane(): JSX.Element {
                 animateAgentLayout(160);
                 proxySectionOpen.update((v) => !v);
               }}
-              class="min-h-[48px] px-4 py-3 flex-row items-center justify-between gap-3 hover:bg-tint-field"
+              class="min-h-[52px] px-4 py-3 flex-row items-center justify-between gap-3 hover:bg-tint-field"
             >
               <View class="flex-row items-center gap-2.5 min-w-0 flex-1">
                 <SettingsRowIconBadge name="shield" />
-                <Text class="text-sm font-medium text-foreground">
+                <Text class="text-base text-foreground truncate">
                   {t("settings.network.title")}
                 </Text>
                 <If when={proxyEnabled()}>

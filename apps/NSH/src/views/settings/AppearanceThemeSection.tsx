@@ -110,7 +110,7 @@ export function AppearanceThemeSection(): JSX.Element {
           <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
             <SettingsRowIconBadge name="sparkles" />
             <View class="flex-1 min-w-0 gap-0.5">
-              <Text class="text-base font-medium text-foreground">
+              <Text class="text-base text-foreground">
                 {copy().accentLabel}
               </Text>
               <Text class="text-xs text-ink-tertiary">
@@ -206,7 +206,7 @@ export function AppearanceThemeSection(): JSX.Element {
           <SettingsRowIconBadge name="blocks" />
           <View class="flex-1 min-w-0 gap-0.5">
             <View class="flex-row items-center gap-2 flex-wrap">
-              <Text class="text-base font-medium text-foreground">
+              <Text class="text-base text-foreground">
                 {copy().themePackLabel}
               </Text>
               <View

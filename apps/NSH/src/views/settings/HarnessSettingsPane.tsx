@@ -578,7 +578,7 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
       <SettingsGroupCard class="p-4 gap-3">
         <View class="flex-row items-center gap-2.5">
           <SettingsRowIconBadge name="brain" />
-          <Text class="text-base font-medium text-foreground">{t("settings.harness.ownMemoryTitle")}</Text>
+          <Text class="text-base text-foreground">{t("settings.harness.ownMemoryTitle")}</Text>
         </View>
         <SettingsOptionCards
           items={ownMemoryItems()}

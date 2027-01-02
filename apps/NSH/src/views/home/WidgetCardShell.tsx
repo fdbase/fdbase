@@ -120,7 +120,7 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
             size={15}
             class={isInverted() ? "tint-background/85" : "tint-ink-secondary"}
           />
-          <Text class={`text-lg font-medium truncate ${titleColor()}`}>{title()}</Text>
+          <Text class={`text-base font-medium truncate ${titleColor()}`}>{title()}</Text>
           <If when={Boolean(props.refreshing)}>
             <View
               testID={`widget-refreshing-${props.widget.id}`}
@@ -377,7 +377,7 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
                     class="px-3 py-1 rounded-[9px] bg-background/15 hover:bg-background/25"
                     onPress={() => props.onRemove?.()}
                   >
-                    <Text class="text-base font-medium text-background">{t("common.remove")}</Text>
+                    <Text class="text-sm text-background">{t("common.remove")}</Text>
                   </Button>
                 }
               >
@@ -421,7 +421,7 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
                     class="px-3 py-1 rounded-[9px] bg-background/15 hover:bg-background/25"
                     onPress={() => props.onRetry?.()}
                   >
-                    <Text class="text-base font-medium text-background">{t("common.retry")}</Text>
+                    <Text class="text-sm text-background">{t("common.retry")}</Text>
                   </Button>
                 }
               >

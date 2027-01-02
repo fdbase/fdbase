@@ -31,7 +31,7 @@ export function ToneSegmented<T extends string = string>(
   const isCompact = () => size() === "sm";
   const containerWidth = () => (isCompact() ? "w-full" : "self-start");
   const tabPad = () => (isCompact() ? "min-h-7 px-2 py-0.5 flex-1 min-w-0" : "min-h-7 px-3 py-0.5");
-  const textSize = () => (isCompact() ? "text-sm" : "text-base");
+  const textSize = () => (isCompact() ? "text-xs" : "text-sm");
 
   return (
     <Tabs
