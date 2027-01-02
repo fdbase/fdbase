@@ -231,7 +231,7 @@ export function HomeView(): JSX.Element {
             class="rounded-lg bg-surface border border-border/60 px-4 py-3 flex-row items-center justify-between"
             testID="home-error-banner"
           >
-            <Text class="text-sm text-destructive">{ctrl.loadError() ?? ""}</Text>
+            <Text class="text-base text-destructive">{ctrl.loadError() ?? ""}</Text>
             <ToneButton
               label={t("common.retry")}
               variant="ghost"
@@ -250,7 +250,7 @@ export function HomeView(): JSX.Element {
           >
             <View class="flex-row items-center justify-between gap-3">
               <View class="flex-row items-center gap-2.5 min-w-0">
-                <Text class="text-sm font-semibold text-foreground">
+                <Text class="text-base font-semibold text-foreground">
                   {t("home.checklist.title")}
                 </Text>
                 <Text
@@ -323,7 +323,7 @@ export function HomeView(): JSX.Element {
                           </If>
                         </View>
                         <Text
-                          class={`text-sm font-medium truncate flex-1 ${
+                          class={`text-base font-medium truncate flex-1 ${
                             step().done ? "text-ink-secondary" : "text-foreground"
                           }`}
                         >
@@ -355,7 +355,7 @@ export function HomeView(): JSX.Element {
               class="rounded-[20px] bg-surface border border-border/60 px-6 py-10 items-center gap-4"
             >
               <ToneIcon name="blocks" size={24} />
-              <Text class="text-base font-semibold text-foreground text-center max-w-[420px]">
+              <Text class="text-lg font-semibold text-foreground text-center max-w-[420px]">
                 {t("home.emptyTitle")}
               </Text>
               <View class="flex-row items-center gap-2 flex-wrap justify-center">
@@ -503,7 +503,7 @@ export function HomeView(): JSX.Element {
             }
           />
           <View class="gap-1.5">
-            <Text class="text-xs font-medium text-ink-secondary">
+            <Text class="text-sm font-medium text-ink-secondary">
               {isZhLocale() ? "初始布局模板" : "Starter template"}
             </Text>
             <View class="gap-1.5">
@@ -521,10 +521,10 @@ export function HomeView(): JSX.Element {
                       }`}
                       onPress={() => ctrl.draftCanvasTemplate.set(tpl().id)}
                     >
-                      <Text class="text-xs font-medium text-foreground">
+                      <Text class="text-base font-medium text-foreground">
                         {isZhLocale() ? tpl().titleZh : tpl().titleEn}
                       </Text>
-                      <Text class="text-[11px] text-ink-tertiary">
+                      <Text class="text-sm text-ink-tertiary">
                         {isZhLocale() ? tpl().descZh : tpl().descEn}
                       </Text>
                     </Button>

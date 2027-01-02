@@ -3,7 +3,7 @@
  * Search, `+ 新建同事` / `+ 新建房间`, Collaborative Rooms list, and Named AI Colleagues
  * with Three Dots attention indicators (`unread` / `pending_approval` / `failed`),
  * duty status, and an explicit collapse button (`ZC-17` 180ms toggle vs 0ms drag).
- * Aligns with `ZC-14` (zero `text-[11px]`, semantic radii, zero Emoji).
+ * Aligns with `ZC-14` (zero hardcoded px text sizes, semantic radii, zero Emoji).
  */
 import { type JSX, Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
@@ -152,7 +152,7 @@ export function BotsRosterPane(props: BotsRosterPaneProps): JSX.Element {
                             />
                           </If>
                           <Text
-                            class={`text-sm truncate flex-1 ${
+                            class={`text-base truncate flex-1 ${
                               isSelected()
                                 ? "font-medium text-foreground"
                                 : "text-foreground"
@@ -216,7 +216,7 @@ export function BotsRosterPane(props: BotsRosterPaneProps): JSX.Element {
                             testID={`bots-dot-${bot().id}`}
                             class={`h-2 w-2 rounded-full shrink-0 ${attentionDotClass(dot(), bot().enabled)}`}
                           />
-                          <Text class="text-sm font-medium text-foreground truncate">
+                          <Text class="text-base font-medium text-foreground truncate">
                             {bot().name}
                           </Text>
                         </View>

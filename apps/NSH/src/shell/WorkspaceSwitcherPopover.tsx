@@ -85,12 +85,12 @@ export function WorkspaceSwitcherSection(props: WorkspaceSwitcherSectionProps): 
       >
         <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
           <ToneIcon name={serverIcon()} size={12} class="tint-ink-secondary shrink-0" />
-          <Text class="text-xs font-medium text-foreground truncate">
+          <Text class="text-sm font-medium text-foreground truncate">
             {props.statusLabel ? `${serverLabel()} · ${props.statusLabel}` : serverLabel()}
           </Text>
         </View>
         <View class="flex-row items-center gap-1 shrink-0">
-          <Text class="text-[11px] text-ink-tertiary max-w-[78px] truncate">{spaceLabel()}</Text>
+          <Text class="text-xs text-ink-tertiary max-w-[78px] truncate">{spaceLabel()}</Text>
           <ToneIcon
             name={expanded() ? "chevron-up" : "chevron-down"}
             size={12}
@@ -101,7 +101,7 @@ export function WorkspaceSwitcherSection(props: WorkspaceSwitcherSectionProps): 
 
       <If when={expanded()}>
         <View class="rounded-[10px] bg-surface/80 border border-border p-1 gap-0.5">
-          <Text class="px-2 py-0.5 text-[11px] font-medium text-ink-tertiary">
+          <Text class="px-2 py-0.5 text-xs font-medium text-ink-tertiary">
             {t("nav.servers")}
           </Text>
           <Each of={servers()} key={(s) => s.id}>
@@ -123,7 +123,7 @@ export function WorkspaceSwitcherSection(props: WorkspaceSwitcherSectionProps): 
                     size={13}
                     class="tint-ink-secondary shrink-0"
                   />
-                  <Text class="text-xs text-foreground truncate">{srv().name}</Text>
+                  <Text class="text-sm text-foreground truncate">{srv().name}</Text>
                 </View>
                 <If when={srv().id === activeServer()?.id}>
                   <ToneIcon name="check" size={13} class="tint-foreground shrink-0" />
@@ -135,7 +135,7 @@ export function WorkspaceSwitcherSection(props: WorkspaceSwitcherSectionProps): 
           <View class="h-[1px] bg-border my-0.5" />
 
           <View class="flex-row items-center justify-between px-2 py-0.5">
-            <Text class="text-[11px] font-medium text-ink-tertiary">{t("nav.spaces")}</Text>
+            <Text class="text-xs font-medium text-ink-tertiary">{t("nav.spaces")}</Text>
             <Button
               accessibilityLabel={t("nav.newSpace")}
               testID="toggle-create-space"
@@ -159,7 +159,7 @@ export function WorkspaceSwitcherSection(props: WorkspaceSwitcherSectionProps): 
                   sp().id === activeSpaceId() ? "bg-tint-group" : ""
                 }`}
               >
-                <Text class="text-xs text-foreground truncate">{sp().name}</Text>
+                <Text class="text-sm text-foreground truncate">{sp().name}</Text>
                 <If when={sp().id === activeSpaceId()}>
                   <ToneIcon name="check" size={13} class="tint-foreground shrink-0" />
                 </If>
@@ -211,7 +211,7 @@ export function WorkspaceSwitcherSection(props: WorkspaceSwitcherSectionProps): 
             class="w-full flex-row items-center gap-1.5 rounded-[7px] px-2 py-1 hover:bg-tint-field"
           >
             <ToneIcon name="plus" size={12} class="tint-ink-secondary shrink-0" />
-            <Text class="text-xs text-ink-secondary">{t("nav.manageServers")}</Text>
+            <Text class="text-sm text-ink-secondary">{t("nav.manageServers")}</Text>
           </Button>
         </View>
       </If>

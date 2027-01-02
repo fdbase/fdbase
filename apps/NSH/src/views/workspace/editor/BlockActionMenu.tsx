@@ -75,7 +75,7 @@ export function BlockActionMenu(props: BlockActionMenuProps): JSX.Element {
                   />
                 </View>
                 <Text
-                  class={`text-sm flex-1 truncate ${
+                  class={`text-base flex-1 truncate ${
                     isCurrent() ? "font-medium text-foreground" : "text-foreground"
                   }`}
                 >
@@ -100,7 +100,7 @@ export function BlockActionMenu(props: BlockActionMenuProps): JSX.Element {
           <View class="w-5 items-center justify-center shrink-0">
             <ToneIcon name="copy" size={14} class="tint-ink-secondary" />
           </View>
-          <Text class="text-sm text-foreground">{chromeCopy().blockDuplicate}</Text>
+          <Text class="text-base text-foreground">{chromeCopy().blockDuplicate}</Text>
         </Button>
 
         <Button
@@ -116,7 +116,7 @@ export function BlockActionMenu(props: BlockActionMenuProps): JSX.Element {
           <View class="w-5 items-center justify-center shrink-0">
             <ToneIcon name="arrow-up" size={14} class="tint-ink-secondary" />
           </View>
-          <Text class="text-sm text-foreground">{chromeCopy().blockMoveUp}</Text>
+          <Text class="text-base text-foreground">{chromeCopy().blockMoveUp}</Text>
         </Button>
 
         <Button
@@ -132,7 +132,7 @@ export function BlockActionMenu(props: BlockActionMenuProps): JSX.Element {
           <View class="w-5 items-center justify-center shrink-0">
             <ToneIcon name="arrow-down" size={14} class="tint-ink-secondary" />
           </View>
-          <Text class="text-sm text-foreground">{chromeCopy().blockMoveDown}</Text>
+          <Text class="text-base text-foreground">{chromeCopy().blockMoveDown}</Text>
         </Button>
 
         <View class="h-[1px] bg-border my-1" />
@@ -147,7 +147,7 @@ export function BlockActionMenu(props: BlockActionMenuProps): JSX.Element {
           <View class="w-5 items-center justify-center shrink-0">
             <ToneIcon name="trash-2" size={14} class="tint-destructive" />
           </View>
-          <Text class="text-sm text-destructive">{chromeCopy().blockDelete}</Text>
+          <Text class="text-base text-destructive">{chromeCopy().blockDelete}</Text>
         </Button>
       </View>
     </View>

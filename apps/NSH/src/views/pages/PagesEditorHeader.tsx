@@ -32,6 +32,10 @@ export interface PagesEditorHeaderProps {
 }
 
 export function PagesEditorHeader(props: PagesEditorHeaderProps): JSX.Element {
+  const titleFontSize = () =>
+    typographyPrefs().uiFontSize +
+    (props.fontSize === "large" ? 22 : props.fontSize === "small" ? 14 : 18);
+
   return (
     <View class="pl-12 pr-2 pb-2 flex-col gap-1">
       <Input
@@ -41,8 +45,8 @@ export function PagesEditorHeader(props: PagesEditorHeaderProps): JSX.Element {
         accessibilityLabel={t("pages.docTitleA11y")}
         testID="pages-title-input"
         style={{
-          fontSize: props.fontSize === "large" ? 36 : props.fontSize === "small" ? 28 : 32,
-          lineHeight: props.fontSize === "large" ? 44 : props.fontSize === "small" ? 36 : 40,
+          fontSize: titleFontSize(),
+          lineHeight: titleFontSize() + 8,
           fontWeight: typographyPrefs().headingFontWeight,
           letterSpacing: 0.2,
         }}

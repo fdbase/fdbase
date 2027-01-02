@@ -371,7 +371,7 @@ export function ApprovalsView(props: ApprovalsViewProps = {}): JSX.Element {
                         <If when={item().status === "pending"}>
                           <View class="h-2 w-2 rounded-full bg-warning shrink-0" />
                         </If>
-                        <Text class="flex-1 text-sm font-semibold text-foreground truncate">
+                        <Text class="flex-1 text-base font-semibold text-foreground truncate">
                           {item().title}
                         </Text>
                       </View>
@@ -398,7 +398,7 @@ export function ApprovalsView(props: ApprovalsViewProps = {}): JSX.Element {
                       {item().toolName}
                     </Text>
                     <If when={Boolean(item().payloadPreview)}>
-                      <Text class="text-xs text-ink-secondary truncate">
+                      <Text class="text-sm text-ink-secondary truncate">
                         {item().payloadPreview}
                       </Text>
                     </If>

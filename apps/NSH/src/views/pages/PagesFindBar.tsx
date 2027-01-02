@@ -42,7 +42,7 @@ export function PagesFindBar(props: PagesFindBarProps): JSX.Element {
           accessibilityLabel={t("pages.search")}
           autoFocus={true}
           testID="pages-find-input"
-          class="flex-1 h-7 px-2 rounded-[6px] bg-tint-field border border-input text-xs text-foreground placeholder:text-ink-tertiary"
+          class="flex-1 h-8 px-2 rounded-[6px] bg-tint-field border border-input text-sm text-foreground placeholder:text-ink-tertiary"
           onCompositionChange={({ composing }) => {
             findComposing = composing;
             if (!composing) props.onApplyQuery(props.findQuery, props.replaceQuery);
@@ -79,12 +79,12 @@ export function PagesFindBar(props: PagesFindBarProps): JSX.Element {
           accessibilityLabel={editorCopy().aiReplace}
           selected={props.replaceRowOpen}
           style={MOTION.press}
-          class={`h-7 px-2 rounded-[6px] items-center justify-center ${
+          class={`h-8 px-2 rounded-[6px] items-center justify-center ${
             props.replaceRowOpen ? "bg-tint-strong" : "hover:bg-tint-field"
           }`}
           onPress={() => props.onToggleReplaceRow()}
         >
-          <Text class="text-xs text-ink-secondary">{editorCopy().aiReplace}</Text>
+          <Text class="text-sm text-ink-secondary">{editorCopy().aiReplace}</Text>
         </Button>
         <Button
           testID="pages-find-close"
@@ -104,7 +104,7 @@ export function PagesFindBar(props: PagesFindBarProps): JSX.Element {
             placeholder={editorCopy().aiReplace}
             accessibilityLabel={editorCopy().aiReplace}
             testID="pages-replace-input"
-            class="flex-1 h-7 px-2 rounded-[6px] bg-tint-field border border-input text-xs text-foreground placeholder:text-ink-tertiary"
+            class="flex-1 h-8 px-2 rounded-[6px] bg-tint-field border border-input text-sm text-foreground placeholder:text-ink-tertiary"
             onCompositionChange={({ composing }) => {
               replaceComposing = composing;
               if (!composing) props.onApplyQuery(props.findQuery, props.replaceQuery);
@@ -121,18 +121,18 @@ export function PagesFindBar(props: PagesFindBarProps): JSX.Element {
           <Button
             testID="pages-replace-one"
             style={MOTION.press}
-            class="h-7 px-2.5 rounded-[6px] bg-tint-field hover:bg-tint-strong items-center justify-center"
+            class="h-8 px-2.5 rounded-[6px] bg-tint-field hover:bg-tint-strong items-center justify-center"
             onPress={() => props.onReplaceNext()}
           >
-            <Text class="text-xs text-foreground">{editorCopy().aiReplace}</Text>
+            <Text class="text-sm text-foreground">{editorCopy().aiReplace}</Text>
           </Button>
           <Button
             testID="pages-replace-all"
             style={MOTION.press}
-            class="h-7 px-2.5 rounded-[6px] bg-tint-field hover:bg-tint-strong items-center justify-center"
+            class="h-8 px-2.5 rounded-[6px] bg-tint-field hover:bg-tint-strong items-center justify-center"
             onPress={() => props.onReplaceAll()}
           >
-            <Text class="text-xs text-foreground">All</Text>
+            <Text class="text-sm text-foreground">All</Text>
           </Button>
         </View>
       </If>

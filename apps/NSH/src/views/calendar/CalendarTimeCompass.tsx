@@ -114,19 +114,19 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
             <Text class="text-base font-semibold text-foreground tabular-nums">
               {String(props.monthEventCount())}
             </Text>
-            <Text class="text-[11px] text-ink-tertiary">{t("calendar.stats.monthEvents")}</Text>
+            <Text class="text-xs text-ink-tertiary">{t("calendar.stats.monthEvents")}</Text>
           </View>
           <View class="flex-1 items-center gap-0.5 border-r border-border">
             <Text class="text-base font-semibold text-foreground tabular-nums">
               {String(props.todayEventCount())}
             </Text>
-            <Text class="text-[11px] text-ink-tertiary">{t("calendar.stats.todayEvents")}</Text>
+            <Text class="text-xs text-ink-tertiary">{t("calendar.stats.todayEvents")}</Text>
           </View>
           <View class="flex-1 items-center gap-0.5">
             <Text class="text-base font-semibold text-foreground tabular-nums">
               {String(dayOfYear())}
             </Text>
-            <Text class="text-[11px] text-ink-tertiary">{t("calendar.stats.dayOfYear")}</Text>
+            <Text class="text-xs text-ink-tertiary">{t("calendar.stats.dayOfYear")}</Text>
           </View>
         </View>
 
@@ -154,7 +154,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
             <Text
               testID="cal-compass-range"
               style={{ numberOfLines: 1 }}
-              class={`flex-1 text-center text-xs tabular-nums truncate px-1 ${
+              class={`flex-1 text-center text-sm tabular-nums truncate px-1 ${
                 hoveredTip() ? "text-ink-tertiary font-normal" : "text-foreground font-semibold"
               }`}
             >
@@ -217,7 +217,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
                             >
                               <View class="flex-row items-center justify-between">
                                 <Text
-                                  class={`text-[11px] ${
+                                  class={`text-xs ${
                                     isCurrentMonth()
                                       ? "font-semibold text-foreground"
                                       : "text-ink-secondary"
@@ -226,7 +226,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
                                   {month().label}
                                 </Text>
                                 <If when={monthTotal() > 0}>
-                                  <Text class="text-[10px] text-ink-tertiary tabular-nums">
+                                  <Text class="text-xs text-ink-tertiary tabular-nums">
                                     {String(monthTotal())}
                                   </Text>
                                 </If>
@@ -277,7 +277,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
                   <Each of={narrowWeekdays()} key={(w, idx) => `mw-${idx}-${w}`}>
                     {(w) => (
                       <View class="flex-1 items-center">
-                        <Text class="text-[11px] font-medium text-ink-tertiary">{w()}</Text>
+                        <Text class="text-xs font-medium text-ink-tertiary">{w()}</Text>
                       </View>
                     )}
                   </Each>
@@ -361,7 +361,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
                             }`}
                           >
                             <Text
-                              class={`text-[10px] ${
+                              class={`text-xs ${
                                 day().isToday || isSelected()
                                   ? "font-semibold text-foreground"
                                   : "text-ink-tertiary"
@@ -388,7 +388,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
                 <View class="flex-row gap-1">
                   <View class="w-5 shrink-0 justify-between py-0.5">
                     {WEEK_HOUR_LABELS.map((lbl) => (
-                      <Text class="text-[10px] text-ink-tertiary tabular-nums">
+                      <Text class="text-xs text-ink-tertiary tabular-nums">
                         {lbl}
                       </Text>
                     ))}
@@ -443,7 +443,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
         {/* 4. Quiet Calendar Filter List (replaces top-bar filter clutter) */}
         <If when={props.calendars().length > 0}>
           <View testID="cal-filter-bar" class="gap-1 pt-1">
-            <Text class="px-2 pb-0.5 text-[11px] font-medium text-ink-tertiary">
+            <Text class="px-2 pb-0.5 text-xs font-medium text-ink-tertiary">
               {t("calendar.compass.calendars")}
             </Text>
 
@@ -451,14 +451,14 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
               testID="cal-filter-all"
               style={MOTION.press}
               onPress={() => props.onSelectCalendar(null)}
-              class={`w-full h-8 px-2.5 rounded-sm flex-row items-center justify-between gap-2 ${
+              class={`w-full min-h-8 py-1 px-2.5 rounded-sm flex-row items-center justify-between gap-2 ${
                 props.selectedCalendarId() === null
                   ? "bg-tint-strong"
                   : "hover:bg-tint-field"
               }`}
             >
               <Text
-                class={`text-xs ${
+                class={`text-sm ${
                   props.selectedCalendarId() === null
                     ? "font-semibold text-foreground"
                     : "text-ink-secondary"
@@ -479,7 +479,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
                     testID={`cal-filter-${cal().id}`}
                     style={MOTION.press}
                     onPress={() => props.onSelectCalendar(isSelected() ? null : cal().id)}
-                    class={`w-full h-8 px-2.5 rounded-sm flex-row items-center justify-between gap-2 ${
+                    class={`w-full min-h-8 py-1 px-2.5 rounded-sm flex-row items-center justify-between gap-2 ${
                       isSelected() ? "bg-tint-strong" : "hover:bg-tint-field"
                     }`}
                   >
@@ -489,7 +489,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
                       />
                       <Text
                         style={{ numberOfLines: 1 }}
-                        class={`text-xs truncate flex-1 ${
+                        class={`text-sm truncate flex-1 ${
                           isSelected() ? "font-semibold text-foreground" : "text-ink-secondary"
                         }`}
                       >

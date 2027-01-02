@@ -70,7 +70,7 @@ export function ParentChildPluginGroupCard(
           />
           <View class="flex-1 min-w-0 gap-0.5">
             <View class="flex-row items-center gap-2 min-w-0">
-              <Text class="text-sm font-semibold text-foreground truncate">
+              <Text class="text-base font-semibold text-foreground truncate">
                 {parent().title}
               </Text>
               <Text class="text-xs text-ink-tertiary shrink-0 tabular-nums">
@@ -79,7 +79,7 @@ export function ParentChildPluginGroupCard(
                   : `${props.group.children.length} sub-plugins`}
               </Text>
             </View>
-            <Text class="text-xs text-ink-tertiary truncate">{parent().tagline}</Text>
+            <Text class="text-sm text-ink-secondary truncate">{parent().tagline}</Text>
           </View>
         </Button>
 
@@ -90,9 +90,9 @@ export function ParentChildPluginGroupCard(
               accessibilityLabel={`${t("common.open")} ${parent().title}`}
               style={AGENT_MOTION.hover}
               onPress={() => props.onOpenRoute(parent())}
-              class="h-7 px-2.5 rounded-[7px] bg-tint-field hover:bg-tint-strong items-center justify-center"
+              class="min-h-7 px-2.5 py-0.5 rounded-[7px] bg-tint-field hover:bg-tint-strong items-center justify-center"
             >
-              <Text class="text-xs font-medium text-foreground">{t("common.open")}</Text>
+              <Text class="text-sm font-medium text-foreground">{t("common.open")}</Text>
             </Button>
           </If>
           <ToneSwitch
@@ -157,7 +157,7 @@ export function ParentChildPluginGroupCard(
                         />
                         <View class="flex-1 min-w-0 gap-0.5">
                           <View class="flex-row items-center gap-2 min-w-0">
-                            <Text class="text-sm font-medium text-foreground truncate">
+                            <Text class="text-base font-medium text-foreground truncate">
                               {child().title}
                             </Text>
                             <If when={inheritedOff()}>
@@ -169,7 +169,7 @@ export function ParentChildPluginGroupCard(
                               </Text>
                             </If>
                           </View>
-                          <Text class="text-xs text-ink-tertiary truncate">
+                          <Text class="text-sm text-ink-secondary truncate">
                             {child().tagline}
                           </Text>
                         </View>

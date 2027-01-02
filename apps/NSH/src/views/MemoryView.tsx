@@ -1031,7 +1031,7 @@ export function MemoryView(): JSX.Element {
             <ToneIcon name="panel-left" size={15} />
           </Button>
 
-          <Text class="text-base font-semibold text-foreground">{t("memory.title")}</Text>
+          <Text class="text-lg font-semibold text-foreground">{t("memory.title")}</Text>
 
           <View
             testID="memory-hot-tokens"
@@ -1199,14 +1199,14 @@ export function MemoryView(): JSX.Element {
               animateLayout(160);
               staleFilter.update((prev) => (prev === "stale_only" ? "all" : "stale_only"));
             }}
-            class={`h-7 px-2.5 rounded-full border flex-row items-center gap-1.5 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring ${
+            class={`min-h-7 py-1 px-2.5 rounded-full border flex-row items-center gap-1.5 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring ${
               staleFilter() === "stale_only"
                 ? "border-warning/50 bg-warning/12"
                 : "border-border bg-background hover:bg-tint-field"
             }`}
           >
             <Text
-              class={`text-xs ${
+              class={`text-sm ${
                 staleFilter() === "stale_only" ? "font-medium text-warning" : "text-ink-secondary"
               }`}
             >
@@ -1214,7 +1214,7 @@ export function MemoryView(): JSX.Element {
             </Text>
             <If when={staleCount() > 0}>
               <Text
-                class={`text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded-full ${
+                class={`text-xs font-mono tabular-nums px-1.5 py-0.5 rounded-full ${
                   staleFilter() === "stale_only"
                     ? "bg-warning/20 text-warning font-semibold"
                     : "bg-tint-strong text-ink-secondary"

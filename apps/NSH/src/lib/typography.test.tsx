@@ -18,6 +18,8 @@ import {
   resolveSansFontFamily,
   resolveTerminalLineHeight,
   sanitizeTypographyPrefs,
+  UI_FONT_SIZE_MAX,
+  UI_FONT_SIZE_MIN,
 } from "./typography";
 
 const DESKTOP_VIEWPORT = { width: 1280, height: 960, locale: "zh-Hans-CN" as const };
@@ -67,14 +69,94 @@ describe("Runtime typography engine", () => {
       codeFontSize: 4,
       terminalFontSize: 40,
     });
+    expect(UI_FONT_SIZE_MIN).toBe(12);
+    expect(UI_FONT_SIZE_MAX).toBe(20);
     expect(sanitized.sansFamily).toBe("bundled");
     expect(sanitized.monoFamily).toBe("system");
-    expect(sanitized.uiFontSize).toBe(18);
+    expect(sanitized.uiFontSize).toBe(20);
     expect(sanitized.uiFontWeight).toBe(450);
     expect(sanitized.headingFontWeight).toBe(400);
     expect(sanitized.lineHeight).toBe("normal");
     expect(sanitized.codeFontSize).toBe(11);
     expect(sanitized.terminalFontSize).toBe(18);
+
+    const lowSanitized = sanitizeTypographyPrefs({ uiFontSize: 6 });
+    expect(lowSanitized.uiFontSize).toBe(12);
+  });
+
+  test("applies ZCode-style linear offset scaling across 12px/14px/18px/20px with min floors and independent code/terminal sizes", () => {
+    const cases: readonly {
+      base: number;
+      expected: Record<string, [string, string]>;
+    }[] = [
+      {
+        base: 12,
+        expected: {
+          "text-xs": ["10px", "16px"],
+          "text-sm": ["11px", "18px"],
+          "text-base": ["12px", "20px"],
+          "text-lg": ["14px", "22px"],
+          "text-xl": ["16px", "24px"],
+          "text-2xl": ["20px", "28px"],
+          "text-3xl": ["24px", "32px"],
+        },
+      },
+      {
+        base: 14,
+        expected: {
+          "text-xs": ["12px", "18px"],
+          "text-sm": ["13px", "20px"],
+          "text-base": ["14px", "22px"],
+          "text-lg": ["16px", "24px"],
+          "text-xl": ["18px", "26px"],
+          "text-2xl": ["22px", "30px"],
+          "text-3xl": ["26px", "34px"],
+        },
+      },
+      {
+        base: 18,
+        expected: {
+          "text-xs": ["16px", "22px"],
+          "text-sm": ["17px", "24px"],
+          "text-base": ["18px", "26px"],
+          "text-lg": ["20px", "28px"],
+          "text-xl": ["22px", "30px"],
+          "text-2xl": ["26px", "34px"],
+          "text-3xl": ["30px", "38px"],
+        },
+      },
+      {
+        base: 20,
+        expected: {
+          "text-xs": ["18px", "24px"],
+          "text-sm": ["19px", "26px"],
+          "text-base": ["20px", "28px"],
+          "text-lg": ["22px", "30px"],
+          "text-xl": ["24px", "32px"],
+          "text-2xl": ["28px", "36px"],
+          "text-3xl": ["32px", "40px"],
+        },
+      },
+    ];
+
+    for (const tc of cases) {
+      const prefs = sanitizeTypographyPrefs({
+        ...DEFAULT_TYPOGRAPHY,
+        uiFontSize: tc.base,
+        codeFontSize: 13,
+        terminalFontSize: 12,
+      });
+      const built = buildRuntimeTheme(prefs);
+      for (const [token, [size, lh]] of Object.entries(tc.expected)) {
+        expect(built.cssVars.theme?.[token]).toBe(size);
+        expect(built.cssVars.theme?.[`${token}--line-height`]).toBe(lh);
+      }
+      // Code and terminal sizes stay decoupled from uiFontSize
+      expect(prefs.codeFontSize).toBe(13);
+      expect(prefs.terminalFontSize).toBe(12);
+      expect(resolveDiffLineHeight(prefs)).toBe(20);
+      expect(resolveTerminalLineHeight(prefs)).toBe(18);
+    }
   });
 
   test("scales text-* sizes, line-heights, font stacks, and weights cleanly in buildRuntimeTheme", () => {
@@ -94,13 +176,16 @@ describe("Runtime typography engine", () => {
 
     const theme = buildRuntimeTheme(custom);
     expect(theme.cssVars.theme?.["text-base"]).toBe("16px");
-    expect(theme.cssVars.theme?.["text-base--line-height"]).toBe("29px");
+    expect(theme.cssVars.theme?.["text-base--line-height"]).toBe("28px");
+    expect(theme.cssVars.theme?.["text-2xl"]).toBe("24px");
+    expect(theme.cssVars.theme?.["text-2xl--line-height"]).toBe("37px");
     expect(theme.cssVars.theme?.["font-sans"]).toBe(resolveSansFontFamily("system"));
     expect(theme.cssVars.theme?.["font-mono"]).toBe(resolveMonoFontFamily("system"));
     expect(theme.cssVars.theme?.["font-weight-normal"]).toBe(500);
     expect(theme.cssVars.theme?.["font-weight-semibold"]).toBe(650);
     expect(theme.cssVars.light?.["background"]).toBe("#FFFFFF");
-    expect(theme.cssVars.dark?.["background"]).toBe("#161616");
+    expect(theme.cssVars.dark?.["background"]).toBe(themeJson.cssVars.dark.background);
+    expect(theme.cssVars.dark?.["ink-tertiary"]).toBe("#8E8E99");
     expect(theme.cssVars.dark?.["syntax-keyword"]).toBe("#A888F2");
     expect(resolveTerminalLineHeight(custom)).toBeGreaterThan(14);
     expect(resolveDiffLineHeight(custom)).toBeGreaterThan(15);
@@ -140,10 +225,11 @@ describe("AppearanceSettingsPane typography controls", () => {
     const updatedPreviewHeading = app.spanStyle("text:FDBase 工作区排版预览");
 
     expect(updatedProbe.fontSize).toBe(15);
-    expect(updatedProbe.lineHeight).toBe(27);
+    expect(updatedProbe.lineHeight).toBe(26);
     expect(updatedSemibold.fontSize).toBe(19);
     expect(updatedPreviewBody.fontSize).toBe(15);
     expect(updatedPreviewBody.fontWeight).toBe(450);
+    expect(updatedPreviewHeading.fontSize).toBe(17);
     expect(updatedPreviewHeading.fontWeight).toBe(550);
 
     // Reset button appears when customized and restores defaults

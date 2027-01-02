@@ -41,13 +41,13 @@ export function StyledSelect(props: StyledSelectProps): JSX.Element {
       popupClass="rounded-[12px] bg-panel border border-outline shadow-tone-m p-1 min-w-[160px]"
       listClass="gap-0.5"
       itemStyle={G2}
-      itemClass="rounded-[8px] px-2.5 py-1.5 text-sm text-foreground hover:bg-tint-field selected:bg-tint-strong"
+      itemClass="rounded-[8px] px-2.5 py-1.5 text-base text-foreground hover:bg-tint-field selected:bg-tint-strong"
       trigger={
         <View
           style={MOTION.press}
-          class="h-8 px-2.5 rounded-[8px] bg-tint-field border border-border flex-row items-center justify-between gap-2 hover:bg-tint-strong"
+          class="h-9 px-2.5 rounded-[8px] bg-tint-field border border-border flex-row items-center justify-between gap-2 hover:bg-tint-strong"
         >
-          <Text class="text-sm text-foreground truncate flex-1">{currentTitle()}</Text>
+          <Text class="text-base text-foreground truncate flex-1">{currentTitle()}</Text>
           <ToneIcon name="chevron-down" size={12} class="tint-ink-tertiary" />
         </View>
       }

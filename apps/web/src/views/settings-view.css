@@ -79,7 +79,7 @@
 }
 
 .settings-row-sub {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
 }
 
@@ -94,10 +94,10 @@
 }
 
 .settings-seg-btn {
-  height: 26px;
+  min-height: 28px;
   padding: 0 var(--space-12);
   border-radius: var(--radius-pill);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--secondary);
   transition: background-color var(--hover), color var(--hover);
@@ -115,12 +115,12 @@
 
 /* Pill action buttons — fill OR border, never both */
 .settings-action-btn {
-  min-height: 30px;
+  min-height: 32px;
   padding: 0 var(--space-14);
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--text);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -226,7 +226,7 @@
   height: 32px;
   padding: 0 var(--space-10);
   color: var(--secondary);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 500;
   transition: background-color var(--hover), color var(--hover), transform var(--press);
 }
@@ -244,7 +244,7 @@
 
 .settings-search-box:focus-within { outline: 2px solid var(--focus); outline-offset: -2px; }
 .settings-search-icon { color: var(--tertiary); flex-shrink: 0; }
-.settings-search-input { flex: 1; min-width: 0; font-size: var(--text-callout); color: var(--text); }
+.settings-search-input { flex: 1; min-width: 0; font-size: var(--text-body); color: var(--text); }
 .settings-search-input::-webkit-search-cancel-button { display: none; }
 
 .settings-search-clear {
@@ -326,7 +326,7 @@
 .settings-search-result-btn:hover,
 .settings-search-result-btn.is-highlighted { background-color: var(--field); }
 .settings-search-result-copy { gap: var(--space-2); min-width: 0; flex: 1; }
-.settings-search-result-title { font-size: var(--text-callout); font-weight: 500; color: var(--text); }
+.settings-search-result-title { font-size: var(--text-body); font-weight: 500; color: var(--text); }
 .settings-search-result-sub { font-size: var(--text-caption); color: var(--tertiary); }
 .settings-search-empty { padding: var(--space-20) var(--space-10); text-align: center; font-size: var(--text-caption); color: var(--tertiary); }
 
@@ -346,7 +346,7 @@
   border-radius: 50%;
   background-color: var(--avatar-user);
   color: var(--avatar-fg);
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -355,8 +355,8 @@
 }
 
 .live-settings-footer-copy { min-width: 0; flex: 1; }
-.live-settings-footer-name { font-size: var(--text-caption); font-weight: 500; color: var(--text); line-height: var(--leading-tight); }
-.live-settings-footer-meta { font-size: var(--badge-text); color: var(--tertiary); line-height: var(--leading-tight); }
+.live-settings-footer-name { font-size: var(--text-callout); font-weight: 500; color: var(--text); line-height: var(--leading-tight); }
+.live-settings-footer-meta { font-size: var(--text-caption); color: var(--tertiary); line-height: var(--leading-tight); }
 
 .live-settings-footer-role {
   flex-shrink: 0;
@@ -364,7 +364,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--secondary);
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   font-weight: 500;
 }
 
@@ -445,7 +445,7 @@
   padding: var(--space-10) var(--space-14);
   border-radius: var(--radius-m);
   background-color: var(--group);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
 }
 
@@ -466,9 +466,9 @@
 .settings-section-title {
   margin: 0;
   padding-left: var(--space-2);
-  font-size: var(--text-caption);
+  font-size: var(--text-title3);
   font-weight: 600;
-  color: var(--secondary);
+  color: var(--text);
 }
 
 /* Chips & Badges — filled, zero border */
@@ -550,7 +550,7 @@
 }
 
 .settings-label {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 500;
   color: var(--secondary);
 }
@@ -565,7 +565,7 @@
   border: 1px solid var(--stroke-strong);
   background-color: transparent;
   color: var(--text);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   transition: border-color var(--hover);
 }
 
@@ -582,7 +582,7 @@
   border: 1px solid var(--stroke-strong);
   background-color: transparent;
   color: var(--text);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
 }
 
 .settings-textarea {
@@ -607,7 +607,7 @@
   padding: var(--space-10) var(--space-12);
   border-radius: var(--radius-s);
   background-color: var(--code-background);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
 }
 
@@ -658,11 +658,12 @@
 .settings-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
 }
 
 .settings-table th {
   text-align: left;
+  font-size: var(--text-caption);
   font-weight: 500;
   color: var(--secondary);
   padding: var(--space-10) var(--space-14);
@@ -974,7 +975,7 @@
 }
 
 .settings-secret-reveal-title {
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 600;
   color: var(--attention);
 }
@@ -1345,7 +1346,7 @@
 }
 
 .settings-option-card-title {
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 500;
   color: inherit;
   line-height: var(--leading-tight);
@@ -1443,7 +1444,7 @@
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--secondary);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 500;
   list-style: none;
   transition: background-color var(--hover), color var(--hover);
@@ -1487,6 +1488,127 @@
 
 .settings-details.is-inline .settings-details-body {
   padding-top: var(--space-2);
+}
+
+/* Global UI Font Size Control & Live Preview */
+.settings-font-size-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  padding-top: var(--space-4);
+}
+
+.settings-font-step-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color var(--hover), transform var(--press), opacity var(--press);
+}
+
+.settings-font-step-btn:hover:not(:disabled) {
+  background-color: var(--field-strong);
+}
+
+.settings-font-step-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.settings-font-step-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.settings-font-slider {
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  accent-color: var(--accent-fill);
+  cursor: pointer;
+}
+
+.settings-font-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+}
+
+.settings-font-preset-btn {
+  min-height: 32px;
+  padding: var(--space-4) var(--space-12);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-body);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  transition: background-color var(--hover), color var(--hover), transform var(--press);
+}
+
+.settings-font-preset-btn:hover {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.settings-font-preset-btn:active {
+  transform: scale(0.98);
+}
+
+.settings-font-preset-btn.is-active {
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.settings-font-preset-px {
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.settings-font-preset-btn.is-active .settings-font-preset-px {
+  color: var(--on-accent);
+}
+
+.settings-font-preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  padding: var(--space-12) var(--space-14);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+}
+
+.settings-font-preview-heading {
+  font-size: var(--text-title3);
+  font-weight: 600;
+  line-height: var(--leading-tight);
+  color: var(--text);
+}
+
+.settings-font-preview-body {
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+  color: var(--text);
+}
+
+.settings-font-preview-callout {
+  font-size: var(--text-callout);
+  line-height: var(--leading-body);
+  color: var(--secondary);
+}
+
+.settings-font-preview-meta {
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  line-height: var(--leading-tight);
+  color: var(--tertiary);
 }
 
 @media (max-width: 600px) {

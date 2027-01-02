@@ -109,7 +109,7 @@ export function PagesInlineCards(props: PagesInlineCardsProps): JSX.Element {
               <View class="flex-row items-center justify-between gap-2">
                 <View class="flex-row items-center gap-1.5">
                   <ToneIcon name="workflow" size={14} class="tint-ink-secondary" />
-                  <Text class="text-xs font-medium text-foreground">
+                  <Text class="text-sm font-medium text-foreground">
                     {`Mermaid · ${dia().diagramType}`}
                   </Text>
                 </View>
@@ -143,11 +143,11 @@ export function PagesInlineCards(props: PagesInlineCardsProps): JSX.Element {
                   testID={`pages-image-lightbox-trigger-${idx()}`}
                   accessibilityLabel={img().caption || editorCopy().imageLightboxTitle}
                   style={MOTION.press}
-                  class="h-7 px-2.5 rounded-[7px] bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
+                  class="h-8 px-2.5 rounded-[7px] bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
                   onPress={() => props.onOpenImage(img())}
                 >
                   <ToneIcon name="image" size={13} class="tint-ink-secondary" />
-                  <Text class="text-xs text-foreground truncate max-w-[180px]">
+                  <Text class="text-sm text-foreground truncate max-w-[180px]">
                     {img().caption || editorCopy().imageLightboxTitle}
                   </Text>
                 </Button>

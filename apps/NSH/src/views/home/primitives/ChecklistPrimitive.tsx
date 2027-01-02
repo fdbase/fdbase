@@ -94,7 +94,7 @@ export function ChecklistPrimitive(props: ChecklistPrimitiveProps): JSX.Element 
                 class={props.inverted ? "tint-background" : "tint-foreground"}
               />
             </If>
-            <Text class={`text-[11px] font-medium tabular-nums leading-none ${secondaryText()}`}>
+            <Text class={`text-xs font-medium tabular-nums leading-none ${secondaryText()}`}>
               {progress().label}
             </Text>
           </View>
@@ -128,7 +128,7 @@ export function ChecklistPrimitive(props: ChecklistPrimitiveProps): JSX.Element 
                   else={
                     <Text
                       style={{ numberOfLines: 1 }}
-                      class={`text-sm flex-1 line-clamp-1 truncate ${
+                      class={`text-base flex-1 line-clamp-1 truncate ${
                         item().checked ? `line-through ${mutedText()}` : primaryText()
                       }`}
                     >
@@ -145,7 +145,7 @@ export function ChecklistPrimitive(props: ChecklistPrimitiveProps): JSX.Element 
                   >
                     <Text
                       style={{ numberOfLines: 1 }}
-                      class={`text-sm w-full line-clamp-1 truncate ${
+                      class={`text-base w-full line-clamp-1 truncate ${
                         item().checked ? `line-through ${mutedText()}` : primaryText()
                       }`}
                     >
@@ -167,7 +167,7 @@ export function ChecklistPrimitive(props: ChecklistPrimitiveProps): JSX.Element 
       <If when={canAdd()}>
         <View class={`pt-1.5 border-t shrink-0 ${dividerClass()}`}>
           <View
-            class={`flex-row items-center gap-1.5 h-7 px-2 rounded-[8px] border ${inputWellClass()}`}
+            class={`flex-row items-center gap-1.5 h-8 px-2 rounded-[8px] border ${inputWellClass()}`}
           >
             <Input
               testID="checklist-add-input"
@@ -176,7 +176,7 @@ export function ChecklistPrimitive(props: ChecklistPrimitiveProps): JSX.Element 
               submitBehavior="submit"
               autoCorrect={false}
               spellCheck={false}
-              class={`flex-1 text-xs ${primaryText()} ${
+              class={`flex-1 text-sm ${primaryText()} ${
                 props.inverted ? "placeholder:text-background/60" : "placeholder:text-ink-tertiary"
               }`}
               onCompositionChange={({ composing: isComp }) => composing.set(isComp)}

@@ -352,31 +352,31 @@ export function MemoryImportModal(props: MemoryImportModalProps): JSX.Element {
               <Text class="text-base font-semibold text-foreground tabular-nums">
                 {String(report()!.imported_count)}
               </Text>
-              <Text class="text-[11px] text-ink-tertiary">{t("memory.import.statImported")}</Text>
+              <Text class="text-xs text-ink-tertiary">{t("memory.import.statImported")}</Text>
             </View>
             <View class="flex-1 rounded-[8px] bg-surface border border-border/70 px-2 py-2 items-center gap-0.5">
               <Text class="text-base font-semibold text-foreground tabular-nums">
                 {String(report()!.dedup_skipped_count)}
               </Text>
-              <Text class="text-[11px] text-ink-tertiary">{t("memory.import.statDedup")}</Text>
+              <Text class="text-xs text-ink-tertiary">{t("memory.import.statDedup")}</Text>
             </View>
             <View class="flex-1 rounded-[8px] bg-surface border border-border/70 px-2 py-2 items-center gap-0.5">
               <Text class="text-base font-semibold text-foreground tabular-nums">
                 {String(report()!.tombstone_skipped_count)}
               </Text>
-              <Text class="text-[11px] text-ink-tertiary">{t("memory.import.statTombstone")}</Text>
+              <Text class="text-xs text-ink-tertiary">{t("memory.import.statTombstone")}</Text>
             </View>
             <View class="flex-1 rounded-[8px] bg-surface border border-border/70 px-2 py-2 items-center gap-0.5">
               <Text class="text-base font-semibold text-destructive tabular-nums">
                 {String(report()!.blocked_count)}
               </Text>
-              <Text class="text-[11px] text-ink-tertiary">{t("memory.import.statBlocked")}</Text>
+              <Text class="text-xs text-ink-tertiary">{t("memory.import.statBlocked")}</Text>
             </View>
             <View class="flex-1 rounded-[8px] bg-surface border border-border/70 px-2 py-2 items-center gap-0.5">
               <Text class="text-base font-semibold text-attention tabular-nums">
                 {String(report()!.redacted_line_count)}
               </Text>
-              <Text class="text-[11px] text-ink-tertiary">{t("memory.import.statRedacted")}</Text>
+              <Text class="text-xs text-ink-tertiary">{t("memory.import.statRedacted")}</Text>
             </View>
           </View>
         </View>
@@ -411,7 +411,7 @@ export function MemoryImportModal(props: MemoryImportModalProps): JSX.Element {
                 class="gap-1.5"
               >
                 <View class="flex-row items-center justify-between gap-2">
-                  <Text class="text-xs font-semibold text-foreground">{group().sourceLabel}</Text>
+                  <Text class="text-sm font-semibold text-foreground">{group().sourceLabel}</Text>
                   <Text class="text-xs font-mono text-ink-tertiary">{group().topicPath}</Text>
                 </View>
 
@@ -450,10 +450,10 @@ export function MemoryImportModal(props: MemoryImportModalProps): JSX.Element {
                               }`}
                             >
                               <If when={isChecked()}>
-                                <Text class="text-[10px] font-bold text-primary-foreground">✓</Text>
+                                <Text class="text-xs font-bold text-primary-foreground">✓</Text>
                               </If>
                             </View>
-                            <Text class="text-xs font-medium text-foreground truncate">
+                            <Text class="text-sm font-medium text-foreground truncate">
                               {item().title}
                             </Text>
                           </Button>
@@ -491,14 +491,14 @@ export function MemoryImportModal(props: MemoryImportModalProps): JSX.Element {
                           </View>
                         </View>
 
-                        <Text class="text-[11px] font-mono text-ink-tertiary truncate">
+                        <Text class="text-xs font-mono text-ink-tertiary truncate">
                           {item().source_path}
                         </Text>
 
                         <If when={item().truncated}>
                           <Text
                             testID={`memory-import-truncated-${item().id}`}
-                            class="text-[11px] text-attention"
+                            class="text-xs text-attention"
                           >
                             {item().truncation_notice || t("memory.import.truncatedNotice")}
                           </Text>
@@ -516,7 +516,7 @@ export function MemoryImportModal(props: MemoryImportModalProps): JSX.Element {
                                   style={G2}
                                   class="rounded-[6px] bg-destructive/12 border border-destructive/30 px-2.5 py-1 gap-0.5"
                                 >
-                                  <Text class="text-[11px] font-medium text-destructive tabular-nums">
+                                  <Text class="text-xs font-medium text-destructive tabular-nums">
                                     {risk().kind === "blocked"
                                       ? t("memory.import.riskLineBlocked", {
                                           line: String(risk().line_number),
@@ -525,7 +525,7 @@ export function MemoryImportModal(props: MemoryImportModalProps): JSX.Element {
                                           line: String(risk().line_number),
                                         })}
                                   </Text>
-                                  <Text class="text-[11px] font-mono text-destructive truncate">
+                                  <Text class="text-xs font-mono text-destructive truncate">
                                     {risk().preview}
                                   </Text>
                                 </View>

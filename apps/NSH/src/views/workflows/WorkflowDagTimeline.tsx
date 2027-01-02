@@ -74,7 +74,7 @@ export function WorkflowDagTimeline(props: WorkflowDagTimelineProps): JSX.Elemen
                               />
                             </View>
                             <View class="min-w-0 flex-1 gap-0.5">
-                              <Text class="text-sm font-medium text-foreground truncate">
+                              <Text class="text-base font-medium text-foreground truncate">
                                 {step().name}
                               </Text>
                               <Text class="text-xs font-mono text-ink-tertiary truncate">

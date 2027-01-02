@@ -118,7 +118,7 @@ export function MeetingDockBar(props: MeetingDockBarProps): JSX.Element {
                 style={recDotMotion.style}
                 class={`h-2 w-2 rounded-full ${props.paused() ? "bg-warning" : "bg-destructive"}`}
               />
-              <Text testID="meetings-duration-readout" class="text-sm font-mono font-semibold text-foreground tabular-nums">
+              <Text testID="meetings-duration-readout" class="text-base font-mono font-semibold text-foreground tabular-nums">
                 {formatDurationSec(props.durationSec())}
               </Text>
             </View>
@@ -145,7 +145,7 @@ export function MeetingDockBar(props: MeetingDockBarProps): JSX.Element {
             </View>
 
             <If when={props.flacChunkCount() > 0}>
-              <Text testID="meetings-flac-chunks-readout" class="text-[11px] font-mono text-ink-tertiary tabular-nums">
+              <Text testID="meetings-flac-chunks-readout" class="text-xs font-mono text-ink-tertiary tabular-nums">
                 {isZh()
                   ? `已落盘 ${props.flacChunkCount()} 分片 · ${formatChunkBytes(props.flacChunkBytes())}`
                   : `${props.flacChunkCount()} FLAC · ${formatChunkBytes(props.flacChunkBytes())}`}

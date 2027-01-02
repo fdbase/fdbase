@@ -82,8 +82,6 @@ export function TableHeaderBar(props: TableHeaderBarProps): JSX.Element {
       <View class="flex-row items-center gap-2 pt-0.5">
         <Text
           style={{
-            fontSize: 30,
-            lineHeight: 38,
             fontWeight: typographyPrefs().headingFontWeight,
           }}
           class="text-3xl font-bold text-foreground truncate"
@@ -118,7 +116,7 @@ export function TableHeaderBar(props: TableHeaderBarProps): JSX.Element {
             onPress={() => props.onResetToDefaultView()}
           >
             <Text
-              class={`text-xs ${
+              class={`text-sm ${
                 props.activeSavedViewId() === null
                   ? "font-medium text-foreground"
                   : "text-ink-secondary"
@@ -145,7 +143,7 @@ export function TableHeaderBar(props: TableHeaderBarProps): JSX.Element {
                     onPress={() => props.onApplySavedView(sv())}
                   >
                     <Text
-                      class={`text-xs ${
+                      class={`text-sm ${
                         isActive() ? "font-medium text-foreground" : "text-ink-secondary"
                       }`}
                     >

@@ -171,7 +171,7 @@ export function HitlApprovalCard(props: HitlApprovalCardProps): JSX.Element {
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-2 flex-1 min-w-0 overflow-hidden">
           <View class={`w-2 h-2 rounded-full shrink-0 ${dotClass()}`} />
-          <Text class="text-sm font-medium text-foreground truncate min-w-0 shrink">
+          <Text class="text-base font-medium text-foreground truncate min-w-0 shrink">
             {props.title}
           </Text>
           <If when={Boolean(props.toolCode)}>
@@ -192,7 +192,7 @@ export function HitlApprovalCard(props: HitlApprovalCardProps): JSX.Element {
       </If>
 
       <If when={Boolean(props.error)}>
-        <Text class="text-xs text-destructive">{props.error}</Text>
+        <Text class="text-sm text-destructive">{props.error}</Text>
       </If>
 
       <If when={isPending() && denyNoteOpen()}>

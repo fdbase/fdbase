@@ -174,9 +174,9 @@ export function CreateNodeMenu(props: CreateNodeMenuProps): JSX.Element {
               <ToneIcon name={opt().icon} size={15} class="tint-ink-secondary" />
             </View>
             <View class="flex-1 min-w-0 gap-0.5">
-              <Text class="text-sm font-medium text-foreground truncate">{opt().title}</Text>
+              <Text class="text-base font-medium text-foreground truncate">{opt().title}</Text>
               <If when={Boolean(opt().description)}>
-                <Text class="text-xs text-ink-tertiary truncate">{opt().description}</Text>
+                <Text class="text-sm text-ink-tertiary truncate">{opt().description}</Text>
               </If>
             </View>
           </Button>
@@ -200,9 +200,9 @@ export function CreateNodeMenu(props: CreateNodeMenuProps): JSX.Element {
                 <ToneIcon name={opt().icon} size={15} class="tint-ink-secondary" />
               </View>
               <View class="flex-1 min-w-0 gap-0.5">
-                <Text class="text-sm font-medium text-foreground truncate">{opt().title}</Text>
+                <Text class="text-base font-medium text-foreground truncate">{opt().title}</Text>
                 <If when={Boolean(opt().description)}>
-                  <Text class="text-xs text-ink-tertiary truncate">{opt().description}</Text>
+                  <Text class="text-sm text-ink-tertiary truncate">{opt().description}</Text>
                 </If>
               </View>
             </Button>

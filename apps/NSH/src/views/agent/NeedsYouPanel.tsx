@@ -53,7 +53,7 @@ export function NeedsYouPanel(props: NeedsYouPanelProps): JSX.Element {
       <View class="h-[52px] px-5 border-b border-border flex-row items-center justify-between gap-3 shrink-0">
         <View class="flex-row items-center gap-2 min-w-0">
           <View class="w-2 h-2 rounded-full bg-warning shrink-0" />
-          <Text class="text-base font-semibold text-foreground truncate">
+          <Text class="text-lg font-semibold text-foreground truncate">
             {isZh() ? "需要我处理" : "Needs You"}
           </Text>
         </View>
@@ -96,7 +96,7 @@ export function NeedsYouPanel(props: NeedsYouPanelProps): JSX.Element {
             {/* Pending Approvals */}
             <If when={approvals().length > 0}>
               <View testID="needs-you-approvals-section" class="gap-2.5">
-                <Text class="text-xs font-medium text-ink-tertiary">
+                <Text class="text-sm font-medium text-ink-tertiary">
                   {isZh() ? "待拍板审批" : "Pending Approvals"}
                 </Text>
                 <Each of={approvals()} key={(item) => item.approval.id}>
@@ -139,7 +139,7 @@ export function NeedsYouPanel(props: NeedsYouPanelProps): JSX.Element {
             {/* Blocked Worker Conversations */}
             <If when={blockedWorkers().length > 0}>
               <View testID="needs-you-workers-section" class="gap-2.5">
-                <Text class="text-xs font-medium text-ink-tertiary">
+                <Text class="text-sm font-medium text-ink-tertiary">
                   {isZh() ? "已阻塞的后台子对话" : "Blocked Background Workers"}
                 </Text>
                 <Each of={blockedWorkers()} key={(w) => w.conversation.id}>
@@ -152,11 +152,11 @@ export function NeedsYouPanel(props: NeedsYouPanelProps): JSX.Element {
                       <View class="flex-1 min-w-0 gap-1">
                         <View class="flex-row items-center gap-2">
                           <View class="w-2 h-2 rounded-full bg-warning shrink-0" />
-                          <Text class="text-sm font-medium text-foreground truncate">
+                          <Text class="text-base font-medium text-foreground truncate">
                             {worker().conversation.title}
                           </Text>
                         </View>
-                        <Text class="text-xs text-ink-secondary">
+                        <Text class="text-sm text-ink-secondary">
                           {worker().blocked_reason ||
                             (isZh() ? "需要你的指示才能继续执行" : "Waiting for your input to continue")}
                         </Text>
@@ -177,7 +177,7 @@ export function NeedsYouPanel(props: NeedsYouPanelProps): JSX.Element {
             {/* Waiting Workflow Runs */}
             <If when={waitingWorkflows().length > 0}>
               <View testID="needs-you-workflows-section" class="gap-2.5">
-                <Text class="text-xs font-medium text-ink-tertiary">
+                <Text class="text-sm font-medium text-ink-tertiary">
                   {isZh() ? "等待审批的工作流" : "Waiting Workflow Runs"}
                 </Text>
                 <Each of={waitingWorkflows()} key={(wf) => wf.run_id}>
@@ -190,7 +190,7 @@ export function NeedsYouPanel(props: NeedsYouPanelProps): JSX.Element {
                       <View class="flex-row items-center gap-2 flex-1 min-w-0">
                         <ToneIcon name="workflow" size={14} class="tint-ink-secondary shrink-0" />
                         <View class="flex-1 min-w-0 gap-0.5">
-                          <Text class="text-sm font-medium text-foreground truncate">
+                          <Text class="text-base font-medium text-foreground truncate">
                             {wf().trigger_source || wf().workflow_id}
                           </Text>
                           <Text class="text-xs text-ink-tertiary tabular-nums">

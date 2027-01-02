@@ -175,10 +175,10 @@ export function SidePaneNewTabLauncher(props: SidePaneNewTabLauncherProps): JSX.
                     >
                       <View class="flex-1 min-w-0 flex-row items-center gap-2">
                         <ToneIcon name={item().icon} size={14} class="tint-ink-secondary shrink-0" />
-                        <Text class="text-sm text-foreground truncate">{item().title}</Text>
+                        <Text class="text-base text-foreground truncate">{item().title}</Text>
                       </View>
                       <If when={Boolean(item().subtitle)}>
-                        <Text class="text-xs text-ink-tertiary truncate max-w-[140px]">
+                        <Text class="text-sm text-ink-tertiary truncate max-w-[140px]">
                           {item().subtitle}
                         </Text>
                       </If>
@@ -194,7 +194,7 @@ export function SidePaneNewTabLauncher(props: SidePaneNewTabLauncherProps): JSX.
                   class="w-full flex-row items-center gap-2 rounded-[8px] px-2.5 py-2 hover:bg-tint-field"
                 >
                   <ToneIcon name="globe" size={14} class="tint-ink-secondary shrink-0" />
-                  <Text class="text-sm text-foreground truncate">
+                  <Text class="text-base text-foreground truncate">
                     {`${t("sidepane.newTab.openUrlAction")}: ${query().trim()}`}
                   </Text>
                 </Button>
@@ -254,7 +254,7 @@ export function SidePaneNewTabLauncher(props: SidePaneNewTabLauncherProps): JSX.
                           class="w-full flex-row items-center gap-2 rounded-[8px] px-2.5 py-1.5 hover:bg-tint-field"
                         >
                           <ToneIcon name={item().icon} size={14} class="tint-ink-secondary shrink-0" />
-                          <Text class="text-sm text-foreground truncate">{item().label()}</Text>
+                          <Text class="text-base text-foreground truncate">{item().label()}</Text>
                         </Button>
                       )}
                     </Each>
@@ -273,7 +273,7 @@ export function SidePaneNewTabLauncher(props: SidePaneNewTabLauncherProps): JSX.
                     class="flex-1 min-w-0 rounded-[12px] bg-surface hover:bg-tint-field active:scale-[0.98] px-3 py-3.5 flex-col items-start gap-2"
                   >
                     <ToneIcon name={item().icon} size={16} class="tint-foreground" />
-                    <Text class="text-sm font-medium text-foreground truncate">
+                    <Text class="text-base font-medium text-foreground truncate">
                       {item().label()}
                     </Text>
                   </Button>
@@ -301,9 +301,9 @@ export function SidePaneNewTabLauncher(props: SidePaneNewTabLauncherProps): JSX.
                     <View class="flex-1 min-w-0 flex-row items-center gap-2.5">
                       <ToneIcon name={item().icon} size={14} class="tint-ink-secondary shrink-0" />
                       <View class="flex-1 min-w-0 gap-0.5">
-                        <Text class="text-sm text-foreground truncate">{item().title}</Text>
+                        <Text class="text-base text-foreground truncate">{item().title}</Text>
                         <If when={Boolean(item().subtitle)}>
-                          <Text class="text-xs text-ink-tertiary truncate">{item().subtitle}</Text>
+                          <Text class="text-sm text-ink-tertiary truncate">{item().subtitle}</Text>
                         </If>
                       </View>
                     </View>

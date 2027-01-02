@@ -110,10 +110,10 @@ export function MeetingHeaderBar(props: MeetingHeaderBarProps): JSX.Element {
               <Button
                 testID="meetings-dispatch-menu-btn"
                 style={MOTION.hover}
-                class="h-7 rounded-md border border-border bg-background hover:bg-tint-field px-2.5 flex-row items-center gap-1.5"
+                class="min-h-8 py-1 rounded-md border border-border bg-background hover:bg-tint-field px-2.5 flex-row items-center gap-1.5"
               >
                 <ToneIcon name="external-link" size={13} class="tint-ink-secondary" />
-                <Text class="text-xs font-medium text-foreground">
+                <Text class="text-sm font-medium text-foreground">
                   {dispatchDoneCount() > 0
                     ? (isZh() ? `已分发 (${dispatchDoneCount()}/3)` : `Dispatched (${dispatchDoneCount()}/3)`)
                     : (isZh() ? "分发" : "Dispatch")}
@@ -135,7 +135,7 @@ export function MeetingHeaderBar(props: MeetingHeaderBarProps): JSX.Element {
               >
                 <View class="flex-row items-center gap-2 min-w-0">
                   <ToneIcon name="file-text" size={14} class="tint-ink-secondary shrink-0" />
-                  <Text class="text-xs text-foreground truncate">
+                  <Text class="text-sm text-foreground truncate">
                     {props.savedPageId() ? (isZh() ? "打开已存文档" : "Open Space Page") : (isZh() ? "存为 Space Page" : "Save as Space Page")}
                   </Text>
                 </View>
@@ -152,7 +152,7 @@ export function MeetingHeaderBar(props: MeetingHeaderBarProps): JSX.Element {
               >
                 <View class="flex-row items-center gap-2 min-w-0">
                   <ToneIcon name="table-2" size={14} class="tint-ink-secondary shrink-0" />
-                  <Text class="text-xs text-foreground truncate">
+                  <Text class="text-sm text-foreground truncate">
                     {props.savedTableCount() > 0
                       ? (isZh() ? `查看多维表 (${props.savedTableCount()})` : `Open Table (${props.savedTableCount()})`)
                       : (isZh() ? "待办写入多维表" : "Write to Space Table")}
@@ -171,7 +171,7 @@ export function MeetingHeaderBar(props: MeetingHeaderBarProps): JSX.Element {
               >
                 <View class="flex-row items-center gap-2 min-w-0">
                   <ToneIcon name="brain" size={14} class="tint-ink-secondary shrink-0" />
-                  <Text class="text-xs text-foreground truncate">
+                  <Text class="text-sm text-foreground truncate">
                     {props.savedMemoryCount() > 0
                       ? (isZh() ? `查看记忆库 (${props.savedMemoryCount()})` : `Open Memory (${props.savedMemoryCount()})`)
                       : (isZh() ? "决策沉淀入记忆库" : "Distill to MemoryHub")}
@@ -191,11 +191,11 @@ export function MeetingHeaderBar(props: MeetingHeaderBarProps): JSX.Element {
           accessibilityLabel={isZh() ? "切换逐字稿栏" : "Toggle transcript drawer"}
           tooltip={<ToneTooltip label={props.transcriptOpen() ? (isZh() ? "收起逐字稿" : "Hide transcript") : (isZh() ? "查看逐字稿" : "Show transcript")} />}
           style={MOTION.press}
-          class={`h-7 rounded-md px-2.5 flex-row items-center gap-1.5 active:scale-[0.97] ${props.transcriptOpen() ? "bg-tint-strong text-foreground" : "hover:bg-tint-field text-ink-secondary"}`}
+          class={`min-h-8 py-1 rounded-md px-2.5 flex-row items-center gap-1.5 active:scale-[0.97] ${props.transcriptOpen() ? "bg-tint-strong text-foreground" : "hover:bg-tint-field text-ink-secondary"}`}
           onPress={() => props.onToggleTranscript()}
         >
           <ToneIcon name="panel-right" size={14} class="tint-ink-secondary" />
-          <Text class="text-xs font-medium text-foreground tabular-nums">
+          <Text class="text-sm font-medium text-foreground tabular-nums">
             {props.segmentCount() > 0
               ? (isZh() ? `逐字稿 (${props.segmentCount()})` : `Transcript (${props.segmentCount()})`)
               : (isZh() ? "逐字稿" : "Transcript")}
@@ -225,7 +225,7 @@ export function MeetingHeaderBar(props: MeetingHeaderBarProps): JSX.Element {
               onPress={() => props.onExportTranscript()}
             >
               <ToneIcon name="copy" size={13} class="tint-ink-secondary" />
-              <Text class="text-xs text-foreground">{isZh() ? "导出听写稿 (Markdown)" : "Export Transcript"}</Text>
+              <Text class="text-sm text-foreground">{isZh() ? "导出听写稿 (Markdown)" : "Export Transcript"}</Text>
             </Button>
 
             <If when={Boolean(props.activeMeetingId())}>
@@ -235,7 +235,7 @@ export function MeetingHeaderBar(props: MeetingHeaderBarProps): JSX.Element {
                 onPress={() => props.onOpenSidePane()}
               >
                 <ToneIcon name="panel-right-open" size={13} class="tint-ink-secondary" />
-                <Text class="text-xs text-foreground">{t("sidepane.openInSidePane")}</Text>
+                <Text class="text-sm text-foreground">{t("sidepane.openInSidePane")}</Text>
               </Button>
             </If>
 
@@ -247,7 +247,7 @@ export function MeetingHeaderBar(props: MeetingHeaderBarProps): JSX.Element {
                 onPress={() => props.onDeleteMeeting?.()}
               >
                 <ToneIcon name="trash-2" size={13} class="tint-destructive" />
-                <Text class="text-xs text-destructive">{isZh() ? "删除此会议" : "Delete Meeting"}</Text>
+                <Text class="text-sm text-destructive">{isZh() ? "删除此会议" : "Delete Meeting"}</Text>
               </Button>
             </If>
           </TonePopoverContent>

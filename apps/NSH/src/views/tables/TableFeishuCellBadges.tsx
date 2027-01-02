@@ -176,7 +176,7 @@ export function TableFeishuCellBadge(props: TableFeishuCellBadgeProps): JSX.Elem
         <If when={Boolean(rawVal())}>
           <View class="flex-row items-center gap-1 min-w-0 max-w-full">
             <View class="px-1 py-0.5 rounded-[4px] bg-tint-strong shrink-0">
-              <Text class="text-[10px] font-semibold text-ink-secondary">
+              <Text class="text-xs font-semibold text-ink-secondary">
                 {(props.meta?.barcode?.format ?? "code128").toUpperCase()}
               </Text>
             </View>
@@ -246,7 +246,7 @@ export function TableFeishuCellBadge(props: TableFeishuCellBadgeProps): JSX.Elem
                       onPress={() => props.onQuickSaveCell?.(props.record, props.field, stage())}
                     >
                       <Text
-                        class={`text-[11px] truncate max-w-[68px] ${
+                        class={`text-xs truncate max-w-[68px] ${
                           active()
                             ? `font-semibold ${tone().textClass}`
                             : passed()
@@ -374,7 +374,7 @@ export function TableFeishuCellBadge(props: TableFeishuCellBadgeProps): JSX.Elem
             onPress={() => void runAsyncAction(() => props.onAiFillCell?.(props.record, props.field))}
           >
             <ToneIcon name="sparkles" size={10} class="tint-cobalt shrink-0" />
-            <Text class="text-[11px] font-medium text-ink-secondary">
+            <Text class="text-xs font-medium text-ink-secondary">
               {actionBusy() ? "…" : zh() ? "AI 填充" : "AI Fill"}
             </Text>
           </Button>

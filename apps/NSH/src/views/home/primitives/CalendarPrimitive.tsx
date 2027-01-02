@@ -271,11 +271,11 @@ export function CalendarPrimitive(props: CalendarPrimitiveProps): JSX.Element {
       testID="primitive-calendar"
     >
       {/* Single-row compact month header + silent Today jump pill */}
-      <View class="flex-row items-center justify-between gap-1 px-0.5 h-[18px] shrink-0">
+      <View class="flex-row items-center justify-between gap-1 px-0.5 h-[22px] shrink-0">
         <View class="flex-row items-center gap-1.5 min-w-0">
           <Text
             testID={`${idPrefix}-month-label`}
-            class={`text-xs font-semibold tabular-nums leading-none ${primaryText()}`}
+            class={`text-sm font-semibold tabular-nums leading-none ${primaryText()}`}
           >
             {`${viewYear()}年${viewMonth() + 1}月`}
           </Text>
@@ -287,7 +287,7 @@ export function CalendarPrimitive(props: CalendarPrimitiveProps): JSX.Element {
               class={`px-1.5 py-0.5 rounded-[5px] ${todayPillClass()}`}
               onPress={jumpToToday}
             >
-              <Text class={`text-[10px] font-medium leading-none ${secondaryText()}`}>
+              <Text class={`text-xs font-medium leading-none ${secondaryText()}`}>
                 {todayLabel()}
               </Text>
             </Button>
@@ -316,11 +316,11 @@ export function CalendarPrimitive(props: CalendarPrimitiveProps): JSX.Element {
       </View>
 
       {/* Strictly 7 equal-width weekday headers (Mon–Sun) */}
-      <View class="flex-row w-full h-[14px] items-center shrink-0" testID="calendar-weekdays">
+      <View class="flex-row w-full h-[16px] items-center shrink-0" testID="calendar-weekdays">
         <Each of={WEEKDAY_LABELS} key={(wd) => wd}>
           {(wd) => (
             <View class="flex-1 items-center justify-center">
-              <Text class={`text-[10px] font-medium leading-none ${mutedText()}`}>{wd()}</Text>
+              <Text class={`text-xs font-medium leading-none ${mutedText()}`}>{wd()}</Text>
             </View>
           )}
         </Each>
@@ -336,7 +336,7 @@ export function CalendarPrimitive(props: CalendarPrimitiveProps): JSX.Element {
                   const isToday = () => cell().iso === todayIso;
                   const isSelected = () => activeSelected() === cell().iso;
                   const dotCount = () => getEventDotCount(eventCounts().get(cell().iso) ?? 0);
-                  const circleSize = () => (isSixRows() ? "w-[17px] h-[17px]" : "w-5 h-5");
+                  const circleSize = () => (isSixRows() ? "w-[19px] h-[19px]" : "w-[22px] h-[22px]");
                   const circleClass = () => {
                     if (isToday()) {
                       return props.inverted
@@ -353,13 +353,13 @@ export function CalendarPrimitive(props: CalendarPrimitiveProps): JSX.Element {
                   const dayTextClass = () => {
                     if (isToday()) {
                       return props.inverted
-                        ? "text-[10px] font-semibold tabular-nums leading-none text-foreground"
-                        : "text-[10px] font-semibold tabular-nums leading-none text-background";
+                        ? "text-xs font-semibold tabular-nums leading-none text-foreground"
+                        : "text-xs font-semibold tabular-nums leading-none text-background";
                     }
                     if (!cell().inMonth) {
-                      return `text-[10px] tabular-nums leading-none ${outsideText()}`;
+                      return `text-xs tabular-nums leading-none ${outsideText()}`;
                     }
-                    return `text-[10px] tabular-nums leading-none ${
+                    return `text-xs tabular-nums leading-none ${
                       isSelected() ? `font-semibold ${primaryText()}` : primaryText()
                     }`;
                   };

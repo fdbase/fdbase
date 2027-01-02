@@ -76,14 +76,14 @@ export function CalendarYearView(props: CalendarYearViewProps): JSX.Element {
                       class="flex-row items-center justify-between rounded-xs px-1 py-0.5 hover:bg-tint-field"
                     >
                       <Text
-                        class={`text-sm font-semibold ${
+                        class={`text-base font-semibold ${
                           isCurrentMonth() ? "text-dot-failed" : "text-foreground"
                         }`}
                       >
                         {month().label}
                       </Text>
                       <If when={stats().total > 0}>
-                        <Text class="text-[11px] text-ink-tertiary tabular-nums">
+                        <Text class="text-xs text-ink-tertiary tabular-nums">
                           {t("calendar.compass.eventsCount", { count: stats().total })}
                         </Text>
                       </If>
@@ -93,7 +93,7 @@ export function CalendarYearView(props: CalendarYearViewProps): JSX.Element {
                       <Each of={weekdays()} key={(w, idx) => `yw-${idx}-${w}`}>
                         {(w) => (
                           <View class="flex-1 items-center">
-                            <Text class="text-[10px] text-ink-tertiary">{w()}</Text>
+                            <Text class="text-xs text-ink-tertiary">{w()}</Text>
                           </View>
                         )}
                       </Each>
@@ -127,7 +127,7 @@ export function CalendarYearView(props: CalendarYearViewProps): JSX.Element {
                                       }`}
                                     >
                                       <Text
-                                        class={`text-[11px] tabular-nums ${tile().text} ${
+                                        class={`text-xs tabular-nums ${tile().text} ${
                                           cell().isToday || count() > 0
                                             ? "font-semibold"
                                             : "font-normal"

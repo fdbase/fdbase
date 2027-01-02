@@ -6,7 +6,7 @@
  * run-with-context, structured run history (duration, error stack copy, message jump),
  * inline delete confirmation, and `ZC-32` Provider / Model / MCP Preflight guard.
  *
- * Aligns with `ZC-14` (zero `text-[11px]`, semantic radii, `resolveMotionStyle`),
+ * Aligns with `ZC-14` (zero hardcoded px text sizes, semantic radii, `resolveMotionStyle`),
  * NSH v0.12 rules, Tone UI 90/9/1, and Three Dots discipline.
  */
 import { Clipboard, computed, type JSX, signal, Text, View } from "nsh";

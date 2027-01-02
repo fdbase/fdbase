@@ -129,7 +129,7 @@ export function MeetingsLauncherCanvas(props: MeetingsLauncherCanvasProps): JSX.
       {/* Centered Clean Action Launcher */}
       <View class="flex-1 items-center justify-center px-8 pb-10 gap-7">
         <View style={titleEnter.style} class="items-center">
-          <Text class="text-[22px] font-semibold text-foreground tracking-tight">
+          <Text class="text-2xl font-semibold text-foreground tracking-tight">
             {isZh() ? "开一场会" : "Start a Meeting"}
           </Text>
         </View>
@@ -161,7 +161,7 @@ export function MeetingsLauncherCanvas(props: MeetingsLauncherCanvasProps): JSX.
                   <ToneIcon name="mic" size={19} class="tint-foreground" />
                 </View>
               </View>
-              <Text class="text-sm font-medium text-foreground">
+              <Text class="text-base font-medium text-foreground">
                 {isZh() ? "开始录音" : "Start Recording"}
               </Text>
             </Button>
@@ -187,7 +187,7 @@ export function MeetingsLauncherCanvas(props: MeetingsLauncherCanvasProps): JSX.
               >
                 <ToneIcon name="upload" size={18} class="tint-foreground" />
               </View>
-              <Text class="text-sm font-medium text-foreground">
+              <Text class="text-base font-medium text-foreground">
                 {props.importing()
                   ? (isZh() ? "导入中…" : "Importing…")
                   : (isZh() ? "导入会议" : "Import Audio")}

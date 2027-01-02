@@ -443,7 +443,7 @@ export function TableCellPopoverEditor(props: TableCellPopoverEditorProps): JSX.
                     >
                       <View class="flex-row items-center gap-2 min-w-0 flex-1">
                         <View class="h-5 w-5 rounded-full bg-tint-strong items-center justify-center shrink-0">
-                          <Text class="text-[10px] font-semibold text-foreground">
+                          <Text class="text-xs font-semibold text-foreground">
                             {memberInitial(member().name)}
                           </Text>
                         </View>

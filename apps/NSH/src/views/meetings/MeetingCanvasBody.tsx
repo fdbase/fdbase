@@ -91,7 +91,7 @@ export function MeetingCanvasBody(props: MeetingCanvasBodyProps): JSX.Element {
             autoCorrect={false}
             spellCheck={false}
             accessibilityLabel={isZh() ? "会议标题" : "Meeting title"}
-            class="h-11 py-1 text-[24px] font-semibold text-foreground placeholder:text-ink-tertiary bg-transparent"
+            class="min-h-11 py-1 text-2xl font-semibold text-foreground placeholder:text-ink-tertiary bg-transparent"
             onCompositionChange={({ composing }) => {
               titleComposing = composing;
             }}
@@ -179,7 +179,7 @@ export function MeetingCanvasBody(props: MeetingCanvasBodyProps): JSX.Element {
                         ? "准备好记录下一场会议了吗？"
                         : "Ready for your next meeting"}
                 </Text>
-                <Text class="text-xs text-ink-tertiary text-center leading-relaxed">
+                <Text class="text-sm text-ink-tertiary text-center leading-relaxed">
                   {props.recording()
                     ? isZh()
                       ? "右侧逐字稿栏可实时查看听写与随手补充要点，结束录音后一键生成结构化纪要。"
@@ -221,7 +221,7 @@ export function MeetingCanvasBody(props: MeetingCanvasBodyProps): JSX.Element {
             {/* Section 1: Summary */}
             <View class="gap-2.5">
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-xs font-semibold uppercase tracking-wide text-ink-tertiary">
+                <Text class="text-lg font-semibold text-foreground">
                   {isZh() ? "会议摘要" : "Summary"}
                 </Text>
                 <If
@@ -260,7 +260,7 @@ export function MeetingCanvasBody(props: MeetingCanvasBodyProps): JSX.Element {
               >
                 <Text
                   testID="meetings-minutes-summary"
-                  class="text-sm text-foreground leading-relaxed"
+                  class="text-base text-foreground leading-relaxed"
                 >
                   {props.minutes()!.summary}
                 </Text>
@@ -271,7 +271,7 @@ export function MeetingCanvasBody(props: MeetingCanvasBodyProps): JSX.Element {
             <View class="gap-2.5">
               <View class="flex-row items-center justify-between gap-2">
                 <View class="flex-row items-center gap-2">
-                  <Text class="text-xs font-semibold uppercase tracking-wide text-ink-tertiary">
+                  <Text class="text-lg font-semibold text-foreground">
                     {isZh() ? "待办清单" : "Action Items"}
                   </Text>
                   <Text class="text-xs text-ink-tertiary tabular-nums">
@@ -313,7 +313,7 @@ export function MeetingCanvasBody(props: MeetingCanvasBodyProps): JSX.Element {
               <If
                 when={props.minutes()!.actionItems.length > 0}
                 else={
-                  <Text class="text-xs text-ink-tertiary py-1">
+                  <Text class="text-sm text-ink-tertiary py-1">
                     {isZh() ? "本次会议未提取到明确待办事项。" : "No action items detected."}
                   </Text>
                 }
@@ -331,7 +331,7 @@ export function MeetingCanvasBody(props: MeetingCanvasBodyProps): JSX.Element {
                             size={14}
                             class="tint-ink-tertiary mt-0.5 shrink-0"
                           />
-                          <Text class="flex-1 text-sm text-foreground leading-snug">
+                          <Text class="flex-1 text-base text-foreground leading-snug">
                             {item().title}
                           </Text>
                         </View>
@@ -350,7 +350,7 @@ export function MeetingCanvasBody(props: MeetingCanvasBodyProps): JSX.Element {
             <View class="gap-2.5">
               <View class="flex-row items-center justify-between gap-2">
                 <View class="flex-row items-center gap-2">
-                  <Text class="text-xs font-semibold uppercase tracking-wide text-ink-tertiary">
+                  <Text class="text-lg font-semibold text-foreground">
                     {isZh() ? "关键决策" : "Key Decisions"}
                   </Text>
                   <Text class="text-xs text-ink-tertiary tabular-nums">
@@ -392,7 +392,7 @@ export function MeetingCanvasBody(props: MeetingCanvasBodyProps): JSX.Element {
               <If
                 when={props.minutes()!.decisions.length > 0}
                 else={
-                  <Text class="text-xs text-ink-tertiary py-1">
+                  <Text class="text-sm text-ink-tertiary py-1">
                     {isZh() ? "未检测到明确决策条款。" : "No explicit decisions detected."}
                   </Text>
                 }
@@ -402,7 +402,7 @@ export function MeetingCanvasBody(props: MeetingCanvasBodyProps): JSX.Element {
                     {(decision) => (
                       <View class="flex-row items-start gap-2.5 py-1.5">
                         <View class="h-1.5 w-1.5 rounded-full bg-cobalt mt-2 shrink-0" />
-                        <Text class="flex-1 text-sm text-foreground leading-relaxed">
+                        <Text class="flex-1 text-base text-foreground leading-relaxed">
                           {decision()}
                         </Text>
                       </View>

@@ -8,7 +8,7 @@
  * - `"tasks"`: collaborative `team-tasks` board with status filters, room filter, full delegation
  *   form (`from_bot_id` → `to_bot_id`, optional instructions), inline status actions & room jump.
  *
- * Aligns with `ZC-14` (zero `text-[11px]`, semantic radii, `resolveMotionStyle`),
+ * Aligns with `ZC-14` (zero hardcoded px text sizes, semantic radii, `resolveMotionStyle`),
  * NSH v0.12 rules, and Tone UI 90/9/1 restraint without nested card boxes.
  */
 import { Clipboard, computed, effect, type JSX, signal, Text, View } from "nsh";

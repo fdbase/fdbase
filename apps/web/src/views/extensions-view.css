@@ -101,9 +101,9 @@
 .ext-section-title {
   margin: 0;
   padding-left: var(--space-2);
-  font-size: var(--text-caption);
+  font-size: var(--text-title3);
   font-weight: 600;
-  color: var(--secondary);
+  color: var(--text);
 }
 
 /* Quiet --group card without outer border */
@@ -158,13 +158,13 @@
 }
 
 .ext-row-title {
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--text);
 }
 
 .ext-row-sub {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
   word-break: break-word;
 }
@@ -240,12 +240,12 @@
 
 /* Action buttons */
 .ext-action-btn {
-  min-height: 30px;
+  min-height: 32px;
   padding: 0 var(--space-14);
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--text);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -298,7 +298,7 @@
   padding: var(--space-10) var(--space-14);
   border-radius: var(--radius-m);
   background-color: var(--group);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
 }
 
@@ -355,7 +355,7 @@
 }
 
 .ext-label {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 500;
   color: var(--secondary);
 }
@@ -370,7 +370,7 @@
   border: 1px solid var(--stroke-strong);
   background-color: transparent;
   color: var(--text);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   transition: border-color var(--hover);
 }
 
@@ -396,7 +396,7 @@
   min-height: 30px;
   padding-top: var(--space-4);
   padding-bottom: var(--space-4);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
 }
 
 .ext-textarea {
@@ -414,7 +414,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-8);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
   cursor: pointer;
 }
@@ -433,7 +433,7 @@
   gap: var(--space-8);
   padding: var(--space-10) var(--space-12);
   border-radius: var(--radius-s);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 500;
 }
 
@@ -472,7 +472,7 @@
 
 .ext-finding-desc {
   margin: 0;
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--text);
 }
 
@@ -642,7 +642,7 @@
 }
 
 .ext-manifest-block-title {
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   font-weight: 600;
   color: var(--text);
 }

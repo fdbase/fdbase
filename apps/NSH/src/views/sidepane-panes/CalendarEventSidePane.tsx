@@ -153,10 +153,10 @@ export function CalendarEventSidePane(props: CalendarEventSidePaneProps): JSX.El
           return (
             <Scroll class="flex-1" contentClass="p-4 gap-4">
               <View class="gap-1.5">
-                <Text class="text-base font-semibold text-foreground">{ev().title}</Text>
+                <Text class="text-lg font-semibold text-foreground">{ev().title}</Text>
                 <View class="flex-row items-center gap-2 flex-wrap">
                   <ToneIcon name="clock" size={13} class="tint-ink-tertiary shrink-0" />
-                  <Text class="text-xs text-ink-secondary tabular-nums">
+                  <Text class="text-sm text-ink-secondary tabular-nums">
                     {formatEventTimeSummary(ev(), isEn())}
                   </Text>
                   <If when={Boolean(ev().timezone)}>
@@ -166,13 +166,13 @@ export function CalendarEventSidePane(props: CalendarEventSidePaneProps): JSX.El
                 <If when={recurrence().length > 0}>
                   <View class="flex-row items-center gap-2">
                     <ToneIcon name="refresh-cw" size={13} class="tint-ink-tertiary shrink-0" />
-                    <Text class="text-xs text-ink-secondary">{recurrence()}</Text>
+                    <Text class="text-sm text-ink-secondary">{recurrence()}</Text>
                   </View>
                 </If>
                 <If when={ev().location.trim().length > 0}>
                   <View class="flex-row items-center gap-2">
                     <ToneIcon name="map-pin" size={13} class="tint-ink-tertiary shrink-0" />
-                    <Text class="text-xs text-ink-secondary flex-1">{ev().location}</Text>
+                    <Text class="text-sm text-ink-secondary flex-1">{ev().location}</Text>
                   </View>
                 </If>
               </View>
@@ -181,7 +181,7 @@ export function CalendarEventSidePane(props: CalendarEventSidePaneProps): JSX.El
                 <View class="gap-2">
                   <View class="flex-row items-center gap-1.5">
                     <ToneIcon name="users" size={13} class="tint-ink-tertiary shrink-0" />
-                    <Text class="text-xs font-medium text-ink-secondary tabular-nums">
+                    <Text class="text-sm font-medium text-ink-secondary tabular-nums">
                       {isEn() ? `Attendees (${ev().attendees.length})` : `参会人 (${ev().attendees.length})`}
                     </Text>
                   </View>
@@ -199,7 +199,7 @@ export function CalendarEventSidePane(props: CalendarEventSidePaneProps): JSX.El
 
               <If when={ev().description.trim().length > 0}>
                 <View class="gap-1.5">
-                  <Text class="text-xs font-medium text-ink-secondary">
+                  <Text class="text-sm font-medium text-ink-secondary">
                     {isEn() ? "Notes" : "备注"}
                   </Text>
                   <View style={G2} class="rounded-[10px] bg-tint-field p-3">
@@ -209,7 +209,7 @@ export function CalendarEventSidePane(props: CalendarEventSidePaneProps): JSX.El
                       classes={TONE_MARKDOWN_CLASSES}
                       styles={buildToneMarkdownStyles(typographyPrefs())}
                       selectable={true}
-                      class="text-sm text-foreground"
+                      class="text-base text-foreground"
                     />
                   </View>
                 </View>
@@ -219,7 +219,7 @@ export function CalendarEventSidePane(props: CalendarEventSidePaneProps): JSX.El
                 <View class="gap-2">
                   <View class="flex-row items-center gap-1.5">
                     <ToneIcon name="link" size={13} class="tint-ink-tertiary shrink-0" />
-                    <Text class="text-xs font-medium text-ink-secondary tabular-nums">
+                    <Text class="text-sm font-medium text-ink-secondary tabular-nums">
                       {isEn()
                         ? `Linked assets (${ev().linked_uris.length})`
                         : `关联工作区资产 (${ev().linked_uris.length})`}
@@ -236,7 +236,7 @@ export function CalendarEventSidePane(props: CalendarEventSidePaneProps): JSX.El
                         >
                           <View class="flex-row items-center gap-2 min-w-0 flex-1">
                             <ToneIcon name="file-text" size={12} class="tint-ink-secondary shrink-0" />
-                            <Text class="text-xs font-mono text-foreground truncate">{uri()}</Text>
+                            <Text class="text-sm font-mono text-foreground truncate">{uri()}</Text>
                           </View>
                           <ToneIcon name="chevron-right" size={12} class="tint-ink-tertiary shrink-0" />
                         </Button>

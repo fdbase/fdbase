@@ -26,7 +26,7 @@ export function ToneCard(props: ToneCardProps): JSX.Element {
               <Text class="text-base font-semibold text-foreground">{props.title}</Text>
             </If>
             <If when={Boolean(props.subtitle)}>
-              <Text class="text-xs text-ink-secondary">{props.subtitle}</Text>
+              <Text class="text-sm text-ink-secondary">{props.subtitle}</Text>
             </If>
           </View>
           <If when={Boolean(props.actions)}>

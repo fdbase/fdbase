@@ -172,7 +172,7 @@ export function TableGanttView(props: TableGanttViewProps): JSX.Element {
           {/* Header Row */}
           <View class="flex-row border-b border-border bg-surface h-9 shrink-0">
             <View class="w-[220px] px-3 justify-center border-r border-border shrink-0">
-              <Text class="text-xs font-semibold text-ink-secondary">
+              <Text class="text-sm font-semibold text-ink-secondary">
                 {zh() ? `任务列表 (${props.records.length})` : `Records (${props.records.length})`}
               </Text>
             </View>
@@ -190,7 +190,7 @@ export function TableGanttView(props: TableGanttViewProps): JSX.Element {
                       }`}
                     >
                       <Text
-                        class={`text-[11px] tabular-nums truncate ${
+                        class={`text-xs tabular-nums truncate ${
                           tk().isToday ? "font-semibold text-cobalt" : "text-ink-tertiary"
                         }`}
                       >
@@ -218,7 +218,7 @@ export function TableGanttView(props: TableGanttViewProps): JSX.Element {
                       class="flex-1 min-w-0 py-1 hover:opacity-80"
                       onPress={() => props.onOpenRow(bar().record)}
                     >
-                      <Text class="text-xs font-medium text-foreground truncate">{title()}</Text>
+                      <Text class="text-sm font-medium text-foreground truncate">{title()}</Text>
                     </Button>
                     <If when={Boolean(bar().span)}>
                       <View class="flex-row items-center gap-0.5 shrink-0">
@@ -262,7 +262,7 @@ export function TableGanttView(props: TableGanttViewProps): JSX.Element {
                         when={Boolean(bar().span)}
                         else={
                           <View class="px-3">
-                            <Text class="text-[11px] text-ink-tertiary">
+                            <Text class="text-xs text-ink-tertiary">
                               {zh() ? "未排期" : "Unscheduled"}
                             </Text>
                           </View>
@@ -277,7 +277,7 @@ export function TableGanttView(props: TableGanttViewProps): JSX.Element {
                               class="absolute h-6 px-2 rounded-[6px] bg-cobalt/18 border border-cobalt/45 hover:bg-cobalt/28 flex-row items-center overflow-hidden active:scale-[0.98]"
                               onPress={() => props.onOpenRow(bar().record)}
                             >
-                              <Text class="text-[11px] font-medium text-cobalt truncate">
+                              <Text class="text-xs font-medium text-cobalt truncate">
                                 {`${title()} (${bar().span?.startIso ?? ""} ~ ${bar().span?.endIso ?? ""})`}
                               </Text>
                             </Button>
@@ -290,7 +290,7 @@ export function TableGanttView(props: TableGanttViewProps): JSX.Element {
                             onPress={() => props.onOpenRow(bar().record)}
                           >
                             <ToneIcon name="star-filled" size={10} class="tint-warning shrink-0" />
-                            <Text class="text-[11px] font-medium text-warning truncate">
+                            <Text class="text-xs font-medium text-warning truncate">
                               {`${title()} · ${bar().span?.startIso ?? ""}`}
                             </Text>
                           </Button>

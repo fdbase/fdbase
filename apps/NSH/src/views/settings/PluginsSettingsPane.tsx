@@ -849,9 +849,9 @@ export function PluginsSettingsPane(): JSX.Element {
                       testID="plugins-add-btn"
                       accessibilityLabel={t("common.add")}
                       style={MOTION.press}
-                      class="h-8 px-3 rounded-sm bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5 active:scale-[0.98]"
+                      class="min-h-8 px-3 py-1 rounded-sm bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5 active:scale-[0.98]"
                     >
-                      <Text class="text-xs font-medium text-foreground">{t("common.add")}</Text>
+                      <Text class="text-base font-medium text-foreground">{t("common.add")}</Text>
                       <ToneIcon name="chevron-down" size={13} class="tint-ink-secondary" />
                     </Button>
                   }
@@ -867,7 +867,7 @@ export function PluginsSettingsPane(): JSX.Element {
                     class="w-full flex-row items-center gap-2 rounded-sm px-2.5 py-2 hover:bg-tint-field"
                   >
                     <ToneIcon name="blocks" size={14} class="tint-ink-secondary" />
-                    <Text class="text-xs font-medium text-foreground truncate">
+                    <Text class="text-base font-medium text-foreground truncate">
                       {t("settings.plugins.addMenu.addMcp")}
                     </Text>
                   </Button>
@@ -882,7 +882,7 @@ export function PluginsSettingsPane(): JSX.Element {
                     class="w-full flex-row items-center gap-2 rounded-sm px-2.5 py-2 hover:bg-tint-field"
                   >
                     <ToneIcon name="sparkles" size={14} class="tint-ink-secondary" />
-                    <Text class="text-xs font-medium text-foreground truncate">
+                    <Text class="text-base font-medium text-foreground truncate">
                       {t("settings.plugins.addMenu.addSkill")}
                     </Text>
                   </Button>
@@ -897,7 +897,7 @@ export function PluginsSettingsPane(): JSX.Element {
                     class="w-full flex-row items-center gap-2 rounded-sm px-2.5 py-2 hover:bg-tint-field"
                   >
                     <ToneIcon name="table-2" size={14} class="tint-ink-secondary" />
-                    <Text class="text-xs font-medium text-foreground truncate">
+                    <Text class="text-base font-medium text-foreground truncate">
                       {t("settings.plugins.addMenu.browseTemplates")}
                     </Text>
                   </Button>
@@ -914,7 +914,7 @@ export function PluginsSettingsPane(): JSX.Element {
                     class="w-full flex-row items-center gap-2 rounded-sm px-2.5 py-2 hover:bg-tint-field"
                   >
                     <ToneIcon name="blocks" size={14} class="tint-ink-secondary" />
-                    <Text class="text-xs text-foreground truncate">
+                    <Text class="text-base text-foreground truncate">
                       {t("settings.nav.mcp")}
                     </Text>
                   </Button>
@@ -928,7 +928,7 @@ export function PluginsSettingsPane(): JSX.Element {
                     class="w-full flex-row items-center gap-2 rounded-sm px-2.5 py-2 hover:bg-tint-field"
                   >
                     <ToneIcon name="sparkles" size={14} class="tint-ink-secondary" />
-                    <Text class="text-xs text-foreground truncate">
+                    <Text class="text-base text-foreground truncate">
                       {t("settings.nav.skills")}
                     </Text>
                   </Button>
@@ -942,7 +942,7 @@ export function PluginsSettingsPane(): JSX.Element {
                     class="w-full flex-row items-center gap-2 rounded-sm px-2.5 py-2 hover:bg-tint-field"
                   >
                     <ToneIcon name="laptop" size={14} class="tint-ink-secondary" />
-                    <Text class="text-xs text-foreground truncate">
+                    <Text class="text-base text-foreground truncate">
                       {t("settings.nav.harness")}
                     </Text>
                   </Button>
@@ -958,7 +958,7 @@ export function PluginsSettingsPane(): JSX.Element {
                     class="w-full flex-row items-center gap-2 rounded-sm px-2.5 py-2 hover:bg-tint-field"
                   >
                     <ToneIcon name="terminal" size={14} class="tint-ink-secondary" />
-                    <Text class="text-xs text-foreground truncate">
+                    <Text class="text-base text-foreground truncate">
                       {t("settings.plugins.addMenu.localEngines")}
                     </Text>
                   </Button>
@@ -992,14 +992,14 @@ export function PluginsSettingsPane(): JSX.Element {
                         accessibilityLabel={tab().label}
                         style={MOTION.press}
                         onPress={() => category.set(tab().value)}
-                        class={`h-8 px-3.5 rounded-full items-center justify-center ${
+                        class={`min-h-8 px-3.5 py-1 rounded-full items-center justify-center ${
                           isSelected()
                             ? "bg-tint-strong"
                             : "bg-transparent hover:bg-tint-field"
                         }`}
                       >
                         <Text
-                          class={`text-sm ${
+                          class={`text-base ${
                             isSelected()
                               ? "font-medium text-foreground"
                               : "text-ink-secondary"
@@ -1073,10 +1073,10 @@ export function PluginsSettingsPane(): JSX.Element {
             <If when={parentChildCoreGroups().length > 0}>
               <View testID="plugins-parent-child-hierarchy" class="gap-3">
                 <View class="flex-row items-baseline justify-between gap-2 pb-1.5 border-b border-border">
-                  <Text class="text-sm font-medium text-ink-secondary">
+                  <Text class="text-lg font-semibold text-foreground">
                     {isZh() ? "核心父子插件容器" : "Core Parent-Child Containers"}
                   </Text>
-                  <Text class="text-xs text-ink-tertiary">
+                  <Text class="text-sm text-ink-tertiary">
                     {isZh()
                       ? "关闭父容器将级联静默其子插件并保留子态"
                       : "Disabling a parent cascades to children while preserving child state"}
@@ -1126,10 +1126,10 @@ export function PluginsSettingsPane(): JSX.Element {
                   {(section) => (
                     <View testID={`plugins-section-${section().group}`} class="gap-1">
                       <View class="flex-row items-baseline gap-2 pb-2.5 border-b border-border mb-2">
-                        <Text class="text-sm font-medium text-ink-secondary">
+                        <Text class="text-lg font-semibold text-foreground">
                           {t(section().titleKey)}
                         </Text>
-                        <Text class="text-xs text-ink-tertiary tabular-nums">
+                        <Text class="text-sm text-ink-tertiary tabular-nums">
                           {section().items.length}
                         </Text>
                       </View>

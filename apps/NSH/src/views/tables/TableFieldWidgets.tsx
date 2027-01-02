@@ -165,7 +165,7 @@ export function TableFieldCellBadge(props: TableFieldCellBadgeProps): JSX.Elemen
               return (
                 <View class="flex-row items-center gap-1 pl-0.5 pr-1.5 py-0.5 rounded-full bg-tint-field border border-border shrink-0">
                   <View class="h-4 w-4 rounded-full bg-tint-strong items-center justify-center">
-                    <Text class="text-[10px] font-semibold text-foreground">
+                    <Text class="text-xs font-semibold text-foreground">
                       {memberInitial(display())}
                     </Text>
                   </View>
@@ -606,7 +606,7 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
               return (
                 <View class="flex-row items-center gap-1 pl-1 pr-1.5 py-0.5 rounded-full bg-tint-field border border-border">
                   <View class="h-4 w-4 rounded-full bg-tint-strong items-center justify-center">
-                    <Text class="text-[10px] font-semibold text-foreground">
+                    <Text class="text-xs font-semibold text-foreground">
                       {memberInitial(display())}
                     </Text>
                   </View>
@@ -675,7 +675,7 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
                         >
                           <View class="flex-row items-center gap-2 min-w-0 flex-1">
                             <View class="h-5 w-5 rounded-full bg-tint-strong items-center justify-center shrink-0">
-                              <Text class="text-[10px] font-semibold text-foreground">
+                              <Text class="text-xs font-semibold text-foreground">
                                 {memberInitial(member().name)}
                               </Text>
                             </View>
@@ -684,7 +684,7 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
                                 {member().name}
                               </Text>
                               <If when={Boolean(member().email)}>
-                                <Text class="text-[11px] text-ink-tertiary truncate">
+                                <Text class="text-xs text-ink-tertiary truncate">
                                   {member().email ?? ""}
                                 </Text>
                               </If>

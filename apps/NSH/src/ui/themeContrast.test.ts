@@ -94,7 +94,7 @@ describe("Theme WCAG AA contrast matrix", () => {
     expect(themeJson.cssVars.light.cobalt).toBe("#0066DD");
     expect(themeJson.cssVars.light.added).toBe("#166B32");
     expect(themeJson.cssVars.light.destructive).toBe("#C92A2A");
-    expect(themeJson.cssVars.dark["ink-tertiary"]).toBe("#8E8E8E");
+    expect(themeJson.cssVars.dark["ink-tertiary"]).toBe("#8E8E99");
   });
 
   test("nsh.json tone-s/m/l shadows stay restrained for light and dark surfaces", () => {

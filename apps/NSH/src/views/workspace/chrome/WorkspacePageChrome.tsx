@@ -274,7 +274,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                           <ChromeIconView icon={crumb().icon} size={14} />
                         </If>
                         <Text
-                          class="text-xs font-medium text-foreground truncate max-w-[260px]"
+                          class="text-sm font-medium text-foreground truncate max-w-[260px]"
                           testID="pages-breadcrumb-current"
                         >
                           {crumb().title}
@@ -292,7 +292,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                       <If when={Boolean(crumb().icon)}>
                         <ChromeIconView icon={crumb().icon} size={13} />
                       </If>
-                      <Text class="text-xs text-ink-secondary truncate max-w-[140px]">
+                      <Text class="text-sm text-ink-secondary truncate max-w-[140px]">
                         {crumb().title}
                       </Text>
                     </Button>
@@ -462,7 +462,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                         size={14}
                         class="tint-ink-secondary"
                       />
-                      <Text class="text-sm text-foreground">
+                      <Text class="text-base text-foreground">
                         {isWide() ? chromeCopy().centeredWidth : chromeCopy().fullWidth}
                       </Text>
                     </View>
@@ -488,7 +488,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                   }}
                 >
                   <ToneIcon name="panel-right" size={14} class="tint-ink-secondary" />
-                  <Text class="text-sm text-foreground">{chromeCopy().outlineAndBacklinks}</Text>
+                  <Text class="text-base text-foreground">{chromeCopy().outlineAndBacklinks}</Text>
                 </Button>
               </If>
 
@@ -501,7 +501,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                   onPress={handleOpenHistory}
                 >
                   <ToneIcon name="history" size={14} class="tint-ink-secondary" />
-                  <Text class="text-sm text-foreground">{chromeCopy().versionHistory}</Text>
+                  <Text class="text-base text-foreground">{chromeCopy().versionHistory}</Text>
                 </Button>
               </If>
 
@@ -518,7 +518,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                   }}
                 >
                   <ToneIcon name="copy" size={14} class="tint-ink-secondary" />
-                  <Text class="text-sm text-foreground">{chromeCopy().duplicate}</Text>
+                  <Text class="text-base text-foreground">{chromeCopy().duplicate}</Text>
                 </Button>
               </If>
 
@@ -534,7 +534,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                   }}
                 >
                   <ToneIcon name="refresh-cw" size={14} class="tint-ink-secondary" />
-                  <Text class="text-sm text-foreground">{chromeCopy().randomCover}</Text>
+                  <Text class="text-base text-foreground">{chromeCopy().randomCover}</Text>
                 </Button>
               </If>
 
@@ -559,7 +559,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                       />
                     </If>
                     <Text
-                      class={`text-sm ${
+                      class={`text-base ${
                         action().danger ? "text-destructive" : "text-foreground"
                       }`}
                     >
@@ -583,7 +583,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                   }}
                 >
                   <ToneIcon name="trash-2" size={14} class="tint-destructive" />
-                  <Text class="text-sm text-destructive">{chromeCopy().delete}</Text>
+                  <Text class="text-base text-destructive">{chromeCopy().delete}</Text>
                 </Button>
               </If>
             </View>

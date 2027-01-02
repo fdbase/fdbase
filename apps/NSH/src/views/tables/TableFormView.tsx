@@ -434,7 +434,7 @@ export function TableFormView(props: TableFormViewProps): JSX.Element {
                           );
                         }}
                       >
-                        <Text class={`text-[10px] font-semibold ${req() ? "text-destructive" : "text-ink-tertiary"}`}>
+                        <Text class={`text-xs font-semibold ${req() ? "text-destructive" : "text-ink-tertiary"}`}>
                           {zh() ? "必填" : "Req"}
                         </Text>
                       </Button>

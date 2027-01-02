@@ -430,9 +430,9 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     const offA11y = app.accessibility("id:plugin-switch-core.workflows");
     expect(onA11y?.checked).toBe("true");
     expect(offA11y?.checked).toBe("false");
-    // In dark mode: checked track is white (#ffffffff), so thumb MUST be dark (#000000ff),
+    // In dark mode: checked track is light primary (#f2f2f5ff), so thumb MUST be dark obsidian (#070708ff),
     // while unchecked track is translucent dark gray so thumb is pure white (#ffffffff).
-    expect(onThumbStyle?.backgroundColor).toBe("#000000ff");
+    expect(onThumbStyle?.backgroundColor).toBe("#070708ff");
     expect(offThumbStyle?.backgroundColor).toBe("#ffffffff");
   });
 

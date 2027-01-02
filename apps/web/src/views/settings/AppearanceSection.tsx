@@ -1,7 +1,9 @@
-import { Monitor, Moon, Palette, Sun } from 'lucide-react';
+import { Minus, Monitor, Moon, Palette, Plus, RotateCcw, Sun, Type } from 'lucide-react';
 import { useSettingsGeneral } from '../../hooks/useSettings';
 import { guardFormImeEnter } from '../../lib/ime';
+import { UI_FONT_SIZE_PRESETS, UI_FONT_SIZE_STEP } from '../../lib/uiFontSize';
 import type { ThemePreference } from '../../state/app-store';
+import { useUiFontSize } from '../../state/useUiFontSize';
 import { SettingsPageHeader } from './SettingsPageHeader';
 import {
   SettingsOptionCards,
@@ -36,6 +38,15 @@ const THEME_CARD_OPTIONS: ReadonlyArray<SettingsOptionCardItem<ThemePreference>>
 export function AppearanceSection({ isAdmin }: { isAdmin: boolean }) {
   const { theme, setTheme, settings, form, phase, feedback, updateFormField, handleSaveSettings } =
     useSettingsGeneral(isAdmin);
+  const {
+    uiFontSize,
+    setUiFontSize,
+    resetUiFontSize,
+    isDefault: isDefaultFontSize,
+    min: minFontSize,
+    max: maxFontSize,
+    defaultSize: defaultFontSize,
+  } = useUiFontSize();
   const isLoading = phase === 'loading';
   const isSaving = phase === 'saving';
   const orgTheme = (form.defaultTheme || 'system') as ThemePreference;
@@ -65,6 +76,103 @@ export function AppearanceSection({ isAdmin }: { isAdmin: boolean }) {
             onChange={setTheme}
             columns={3}
           />
+        </div>
+      </div>
+
+      <div className="settings-card" data-settings-anchor="appearance-font-size">
+        <div className="settings-row-stack">
+          <div className="settings-row-top">
+            <div className="settings-row-title-wrap">
+              <SettingsRowIcon>
+                <Type size={15} strokeWidth={1.75} />
+              </SettingsRowIcon>
+              <span className="settings-row-title">全局界面字号</span>
+              <span className="settings-mono-badge tabular-nums" data-testid="ui-font-size-value">
+                {uiFontSize}px{isDefaultFontSize ? ' · 默认' : ''}
+              </span>
+            </div>
+            <div className="settings-row-actions">
+              <button
+                type="button"
+                className="settings-action-btn"
+                onClick={resetUiFontSize}
+                disabled={isDefaultFontSize}
+                aria-label="恢复默认字号"
+              >
+                <RotateCcw size={13} strokeWidth={1.75} />
+                恢复默认
+              </button>
+            </div>
+          </div>
+
+          <div className="settings-font-size-controls">
+            <button
+              type="button"
+              className="settings-font-step-btn"
+              onClick={() => setUiFontSize(uiFontSize - UI_FONT_SIZE_STEP)}
+              disabled={uiFontSize <= minFontSize}
+              aria-label="减小字号"
+              title="减小字号"
+            >
+              <Minus size={14} strokeWidth={1.75} />
+            </button>
+            <input
+              id="settings-ui-font-size"
+              type="range"
+              className="settings-font-slider"
+              min={minFontSize}
+              max={maxFontSize}
+              step={UI_FONT_SIZE_STEP}
+              value={uiFontSize}
+              aria-label="全局界面字号"
+              onChange={(event) => setUiFontSize(Number(event.target.value))}
+            />
+            <button
+              type="button"
+              className="settings-font-step-btn"
+              onClick={() => setUiFontSize(uiFontSize + UI_FONT_SIZE_STEP)}
+              disabled={uiFontSize >= maxFontSize}
+              aria-label="增大字号"
+              title="增大字号"
+            >
+              <Plus size={14} strokeWidth={1.75} />
+            </button>
+          </div>
+
+          <div className="settings-font-presets" role="group" aria-label="快捷字号档位">
+            {UI_FONT_SIZE_PRESETS.map((preset) => {
+              const active = uiFontSize === preset.value;
+              return (
+                <button
+                  key={preset.value}
+                  type="button"
+                  aria-pressed={active}
+                  className={`settings-font-preset-btn${active ? ' is-active' : ''}`}
+                  onClick={() => setUiFontSize(preset.value)}
+                >
+                  <span>{preset.label}</span>
+                  <span className="settings-font-preset-px tabular-nums">
+                    {preset.value}px
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="settings-font-preview" aria-live="polite" data-testid="ui-font-size-preview">
+            <div className="settings-font-preview-heading">
+              实时预览 · 工作区标题与设置分区
+            </div>
+            <div className="settings-font-preview-body">
+              正文、按钮与列表项将按当前基准字号（{uiFontSize}px，范围 {minFontSize}–{maxFontSize}px，默认 {defaultFontSize}px）线性缩放，同时保持图标与间距稳定。
+            </div>
+            <div className="settings-font-preview-callout">
+              辅助说明：次级描述与表单提示随全局字号同步调节，并自动在多标签页之间保持一致。
+            </div>
+            <div className="settings-font-preview-meta tabular-nums">
+              元数据与时间戳 · 10:45 · --ui-font-size: {uiFontSize}px
+            </div>
+          </div>
         </div>
       </div>
 

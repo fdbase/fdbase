@@ -268,7 +268,7 @@ export function MediaPluginFallbackCard(
             <ToneIcon name="file" size={16} class="tint-ink-secondary" />
           </View>
           <View class="flex-1 min-w-0 flex-col gap-0.5">
-            <Text class="text-sm font-medium text-foreground truncate">
+            <Text class="text-base font-medium text-foreground truncate">
               {props.file.fileName}
             </Text>
             <Text class="text-xs text-ink-tertiary tabular-nums truncate">
@@ -287,7 +287,7 @@ export function MediaPluginFallbackCard(
 
       <Text
         testID="media-fallback-hint"
-        class="text-xs text-ink-secondary leading-[18px]"
+        class="text-sm text-ink-secondary leading-relaxed"
       >
         {isEn()
           ? `"${spec().titleEn}" is disabled. Original file data is preserved.`
@@ -370,7 +370,7 @@ export function PhotosMasonryView(props: PhotosMasonryViewProps): JSX.Element {
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-2">
           <ToneIcon name="image" size={15} class="tint-ink-secondary" />
-          <Text class="text-sm font-semibold text-foreground">{props.title}</Text>
+          <Text class="text-base font-semibold text-foreground">{props.title}</Text>
           <Text class="text-xs text-ink-tertiary tabular-nums">
             {`${filteredItems().length}`}
           </Text>
@@ -434,7 +434,7 @@ export function PhotosMasonryView(props: PhotosMasonryViewProps): JSX.Element {
                         />
                       </View>
                       <View class="w-full px-2.5 py-1.5 bg-surface flex-row items-center justify-between gap-2">
-                        <Text class="text-xs text-foreground truncate flex-1">
+                        <Text class="text-sm text-foreground truncate flex-1">
                           {item().title}
                         </Text>
                         <If when={Boolean(item().dimensionsLabel)}>
@@ -521,7 +521,7 @@ export function VideoSubtitlePlayerView(
             }}
             class="px-3 py-1.5 rounded-[8px] items-center"
           >
-            <Text class="text-xs text-white">{activeCue()?.text ?? ""}</Text>
+            <Text class="text-sm text-white">{activeCue()?.text ?? ""}</Text>
           </View>
         </If>
       </View>
@@ -585,7 +585,7 @@ export function VideoSubtitlePlayerView(
                   {formatMediaTimestamp(cue().startSec)}
                 </Text>
                 <Text
-                  class={`text-xs flex-1 ${
+                  class={`text-sm flex-1 ${
                     isCurrent() ? "font-medium text-foreground" : "text-ink-secondary"
                   }`}
                 >
@@ -670,7 +670,7 @@ export function AudioWaveformTranscriptView(
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-2">
           <ToneIcon name="mic" size={15} class="tint-ink-secondary" />
-          <Text class="text-sm font-semibold text-foreground">{props.title}</Text>
+          <Text class="text-base font-semibold text-foreground">{props.title}</Text>
         </View>
         <View class="flex-row items-center gap-2">
           <Text class="text-xs text-ink-tertiary font-mono tabular-nums">
@@ -750,12 +750,12 @@ export function AudioWaveformTranscriptView(
                 onPress={() => seekTo(block().startSec)}
               >
                 <View class="w-full flex-row items-center justify-between gap-2">
-                  <Text class="text-xs font-medium text-foreground">{block().speaker}</Text>
+                  <Text class="text-sm font-medium text-foreground">{block().speaker}</Text>
                   <Text class="text-xs text-ink-tertiary font-mono tabular-nums">
                     {formatMediaTimestamp(block().startSec)}
                   </Text>
                 </View>
-                <Text class="text-xs text-ink-secondary leading-[18px]">{block().text}</Text>
+                <Text class="text-sm text-ink-secondary leading-relaxed">{block().text}</Text>
               </Button>
             );
           }}
@@ -841,7 +841,7 @@ export function WhiteboardSpatialView(
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-2">
           <ToneIcon name="palette" size={15} class="tint-ink-secondary" />
-          <Text class="text-sm font-semibold text-foreground">{props.title}</Text>
+          <Text class="text-base font-semibold text-foreground">{props.title}</Text>
           <Text class="text-xs text-ink-tertiary tabular-nums">
             {`${cards().length}`}
           </Text>
@@ -918,7 +918,7 @@ export function WhiteboardSpatialView(
                 <If when={Boolean(card().group)}>
                   <Text class="text-xs text-ink-tertiary">{card().group ?? ""}</Text>
                 </If>
-                <Text class="text-xs font-medium text-foreground">{card().title}</Text>
+                <Text class="text-sm font-medium text-foreground">{card().title}</Text>
               </Button>
             );
           }}

@@ -439,7 +439,7 @@ function CommandPaletteInner(): JSX.Element {
         <If when={entry.checked}>
           <ToneIcon name="check" size={13} class="tint-foreground shrink-0" />
         </If>
-        <Text class="text-sm text-foreground truncate">{entry.label}</Text>
+        <Text class="text-base text-foreground truncate">{entry.label}</Text>
       </View>
       <If when={Boolean(entry.shortcutLabel)}>
         <Text class="text-xs font-mono text-ink-tertiary tabular-nums shrink-0">
@@ -479,11 +479,11 @@ function CommandPaletteInner(): JSX.Element {
           searchClass="text-base text-foreground placeholder:text-ink-tertiary"
           listClass="max-h-[380px] p-2"
           groupClass="px-2.5 py-1 text-xs font-medium text-ink-tertiary"
-          itemClass="rounded-[8px] px-3 py-2 text-sm text-foreground transition-colors duration-100 focus:bg-tint-field hover:bg-tint-field"
+          itemClass="rounded-[8px] px-3 py-2 text-base text-foreground transition-colors duration-100 focus:bg-tint-field hover:bg-tint-field"
           renderItem={renderCommandRow}
           empty={
             <View class="py-8 items-center">
-              <Text class="text-sm text-ink-secondary">{t("cmd.noResults")}</Text>
+              <Text class="text-base text-ink-secondary">{t("cmd.noResults")}</Text>
             </View>
           }
           footer={

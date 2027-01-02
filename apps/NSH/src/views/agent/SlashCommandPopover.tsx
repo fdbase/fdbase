@@ -124,16 +124,16 @@ function SlashItemRow(props: {
             size={12}
             class={isSkill() ? "tint-cobalt" : "tint-ink-secondary"}
           />
-          <Text class="text-sm font-medium text-foreground font-mono shrink-0">
+          <Text class="text-base font-medium text-foreground font-mono shrink-0">
             {displayLabel()}
           </Text>
           <If when={Boolean(displayTitle())}>
-            <Text class="text-xs font-medium text-foreground truncate">
+            <Text class="text-sm font-medium text-foreground truncate">
               {displayTitle()}
             </Text>
           </If>
         </View>
-        <Text class="text-xs text-ink-secondary truncate max-w-full">
+        <Text class="text-sm text-ink-secondary truncate max-w-full">
           {props.item.description}
         </Text>
       </View>
@@ -428,7 +428,7 @@ export function WorkspaceRefsPopover(props: WorkspaceRefsPopoverProps): JSX.Elem
                                 : "bg-transparent hover:bg-tint-field"
                             }`}
                           >
-                            <Text class="text-sm font-medium text-foreground truncate flex-1">
+                            <Text class="text-base font-medium text-foreground truncate flex-1">
                               {item().label}
                             </Text>
                             <Text class="text-xs text-ink-tertiary truncate max-w-[140px]">

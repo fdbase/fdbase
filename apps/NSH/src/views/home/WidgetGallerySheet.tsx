@@ -365,7 +365,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
               spellCheck={false}
               accessibilityLabel={isZhLocale() ? "搜索组件" : "Search widgets"}
               testID="gallery-search-input"
-              class="w-full text-xs text-foreground placeholder:text-ink-tertiary"
+              class="w-full text-sm text-foreground placeholder:text-ink-tertiary"
               onFocus={() => searchFocused.set(true)}
               onBlur={() => searchFocused.set(false)}
               onCompositionChange={({ composing }) => searchComposing.set(composing)}
@@ -431,7 +431,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                           <ToneIcon name={resolveIconName(src().icon, "blocks")} size={16} />
                           <View class="flex-1 min-w-0">
                             <View class="flex-row items-center gap-1.5 flex-wrap">
-                              <Text class="text-sm font-medium text-foreground truncate">
+                              <Text class="text-base font-medium text-foreground truncate">
                                 {src().title}
                               </Text>
                               <If when={addedCount() > 0}>
@@ -439,7 +439,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                   testID={`gallery-added-count-${src().source_id}`}
                                   class="px-1.5 py-0.5 rounded-full bg-tint-group"
                                 >
-                                  <Text class="text-[10px] font-medium text-ink-secondary tabular-nums">
+                                  <Text class="text-xs font-medium text-ink-secondary tabular-nums">
                                     {isZhLocale()
                                       ? `已添加 · ${addedCount()}`
                                       : `Added · ${addedCount()}`}
@@ -448,7 +448,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                               </If>
                             </View>
                             <If when={Boolean(src().description)}>
-                              <Text class="text-xs text-ink-tertiary truncate">
+                              <Text class="text-sm text-ink-tertiary truncate">
                                 {src().description ?? ""}
                               </Text>
                             </If>
@@ -464,7 +464,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                       </View>
 
                       <View class="flex-row items-center gap-1.5 flex-wrap">
-                        <Text class="text-[11px] text-ink-tertiary mr-1">
+                        <Text class="text-xs text-ink-tertiary mr-1">
                           {t("widget.sizeLabel")}
                         </Text>
                         <Each of={sizes} key={(sz) => sz}>
@@ -481,7 +481,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                 onPress={() => setSelectedSize(src().source_id, sz())}
                               >
                                 <Text
-                                  class={`text-[11px] font-medium ${
+                                  class={`text-xs font-medium ${
                                     active ? "text-background" : "text-foreground"
                                   }`}
                                 >
@@ -518,7 +518,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
             <View style={G2} class="rounded-[16px] bg-surface border border-border/60 p-4 gap-3.5">
               {/* Table Selector */}
               <View class="gap-1.5">
-                <Text class="text-xs font-medium text-ink-secondary">
+                <Text class="text-sm font-medium text-ink-secondary">
                   {t("widget.tableSelectLabel")}
                 </Text>
                 <View class="flex-row flex-wrap gap-1.5">
@@ -544,7 +544,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                           }}
                         >
                           <Text
-                            class={`text-xs font-medium ${
+                            class={`text-sm font-medium ${
                               isSelected ? "text-background" : "text-foreground"
                             }`}
                           >
@@ -552,7 +552,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                           </Text>
                           <If when={tblCount() > 0}>
                             <Text
-                              class={`text-[10px] tabular-nums ${
+                              class={`text-xs tabular-nums ${
                                 isSelected ? "text-background" : "text-ink-tertiary"
                               }`}
                             >
@@ -568,7 +568,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
 
               {/* Chart Style */}
               <View class="gap-1.5">
-                <Text class="text-xs font-medium text-ink-secondary">
+                <Text class="text-sm font-medium text-ink-secondary">
                   {t("widget.tableChartType")}
                 </Text>
                 <ToneSegmented
@@ -585,7 +585,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
 
               {/* Aggregation Operator (always allows count; numeric ops require numeric columns) */}
               <View class="gap-1.5">
-                <Text class="text-xs font-medium text-ink-secondary">
+                <Text class="text-sm font-medium text-ink-secondary">
                   {t("widget.tableAggOp")}
                 </Text>
                 <ToneSegmented
@@ -635,7 +635,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                             onPress={() => tableMetricField.set(field().key)}
                           >
                             <Text
-                              class={`text-xs ${
+                              class={`text-sm ${
                                 active ? "text-background" : "text-foreground"
                               }`}
                             >
@@ -652,7 +652,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
               {/* Group-by Field (strictly select / multi_select / date / text / boolean) */}
               <If when={groupableFields().length > 0}>
                 <View class="gap-1.5" testID="gallery-table-group-fields">
-                  <Text class="text-xs font-medium text-ink-secondary">
+                  <Text class="text-sm font-medium text-ink-secondary">
                     {t("widget.tableGroupBy")}
                   </Text>
                   <View class="flex-row flex-wrap gap-1.5">
@@ -667,7 +667,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                       onPress={() => tableGroupBy.set("")}
                     >
                       <Text
-                        class={`text-xs ${
+                        class={`text-sm ${
                           effectiveGroupBy() === "" ? "text-background" : "text-foreground"
                         }`}
                       >
@@ -689,7 +689,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                             onPress={() => tableGroupBy.set(field().key)}
                           >
                             <Text
-                              class={`text-xs ${
+                              class={`text-sm ${
                                 active ? "text-background" : "text-foreground"
                               }`}
                             >
@@ -705,7 +705,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
 
               {/* Size Picker */}
               <View class="gap-1.5">
-                <Text class="text-xs font-medium text-ink-secondary">
+                <Text class="text-sm font-medium text-ink-secondary">
                   {t("widget.sizeLabel")}
                 </Text>
                 <ToneSegmented
@@ -737,7 +737,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                 class="rounded-[10px] bg-tint-group px-3 py-2 flex-row items-center gap-2"
               >
                 <ToneIcon name="eye" size={13} class="tint-ink-tertiary" />
-                <Text class="text-xs text-ink-secondary flex-1 truncate tabular-nums">
+                <Text class="text-sm text-ink-secondary flex-1 truncate tabular-nums">
                   {tableConfigSummary()}
                 </Text>
               </View>
@@ -771,7 +771,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
             <View class="gap-4" testID="gallery-plugin-list">
               <If when={corePluginSources().length > 0}>
                 <View class="gap-2.5">
-                  <Text class="text-[11px] font-medium text-ink-tertiary px-0.5">
+                  <Text class="text-xs font-medium text-ink-tertiary px-0.5">
                     {t("widget.plugin.coreGroup")}
                   </Text>
                   <Each of={corePluginSources()} key={(item) => item.source_id}>
@@ -803,7 +803,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                               <View class="flex-1 min-w-0 gap-0.5">
                                 <View class="flex-row items-center gap-1.5 flex-wrap">
                                   <Text
-                                    class={`text-sm font-medium truncate ${
+                                    class={`text-base font-medium truncate ${
                                       isDisabled ? "text-ink-secondary" : "text-foreground"
                                     }`}
                                   >
@@ -817,7 +817,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                       testID={`gallery-added-count-${src().source_id}`}
                                       class="px-1.5 py-0.5 rounded-full bg-tint-group"
                                     >
-                                      <Text class="text-[10px] font-medium text-ink-secondary tabular-nums">
+                                      <Text class="text-xs font-medium text-ink-secondary tabular-nums">
                                         {isZhLocale()
                                           ? `已添加 · ${addedCount()}`
                                           : `Added · ${addedCount()}`}
@@ -832,7 +832,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                   </If>
                                 </View>
                                 <If when={Boolean(src().description)}>
-                                  <Text class="text-xs text-ink-tertiary truncate">
+                                  <Text class="text-sm text-ink-tertiary truncate">
                                     {src().description ?? ""}
                                   </Text>
                                 </If>
@@ -864,7 +864,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                           </View>
 
                           <View class="flex-row items-center gap-1.5 flex-wrap">
-                            <Text class="text-[11px] text-ink-tertiary mr-1">
+                            <Text class="text-xs text-ink-tertiary mr-1">
                               {t("widget.sizeLabel")}
                             </Text>
                             <Each of={sizes} key={(sz) => sz}>
@@ -884,7 +884,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                     }}
                                   >
                                     <Text
-                                      class={`text-[11px] font-medium ${
+                                      class={`text-xs font-medium ${
                                         active
                                           ? "text-background"
                                           : isDisabled
@@ -908,7 +908,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
 
               <If when={externalPluginSources().length > 0}>
                 <View class="gap-2.5">
-                  <Text class="text-[11px] font-medium text-ink-tertiary px-0.5">
+                  <Text class="text-xs font-medium text-ink-tertiary px-0.5">
                     {t("widget.plugin.externalGroup")}
                   </Text>
                   <Each of={externalPluginSources()} key={(item) => item.source_id}>
@@ -940,7 +940,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                               <View class="flex-1 min-w-0 gap-0.5">
                                 <View class="flex-row items-center gap-1.5 flex-wrap">
                                   <Text
-                                    class={`text-sm font-medium truncate ${
+                                    class={`text-base font-medium truncate ${
                                       isDisabled ? "text-ink-secondary" : "text-foreground"
                                     }`}
                                   >
@@ -954,7 +954,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                       testID={`gallery-added-count-${src().source_id}`}
                                       class="px-1.5 py-0.5 rounded-full bg-tint-group"
                                     >
-                                      <Text class="text-[10px] font-medium text-ink-secondary tabular-nums">
+                                      <Text class="text-xs font-medium text-ink-secondary tabular-nums">
                                         {isZhLocale()
                                           ? `已添加 · ${addedCount()}`
                                           : `Added · ${addedCount()}`}
@@ -969,7 +969,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                   </If>
                                 </View>
                                 <If when={Boolean(src().description)}>
-                                  <Text class="text-xs text-ink-tertiary truncate">
+                                  <Text class="text-sm text-ink-tertiary truncate">
                                     {src().description ?? ""}
                                   </Text>
                                 </If>
@@ -1001,7 +1001,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                           </View>
 
                           <View class="flex-row items-center gap-1.5 flex-wrap">
-                            <Text class="text-[11px] text-ink-tertiary mr-1">
+                            <Text class="text-xs text-ink-tertiary mr-1">
                               {t("widget.sizeLabel")}
                             </Text>
                             <Each of={sizes} key={(sz) => sz}>
@@ -1021,7 +1021,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                     }}
                                   >
                                     <Text
-                                      class={`text-[11px] font-medium ${
+                                      class={`text-xs font-medium ${
                                         active
                                           ? "text-background"
                                           : isDisabled
@@ -1060,10 +1060,10 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                     <View class="flex-row items-center gap-2 flex-1 min-w-0">
                       <ToneIcon name={tpl().icon} size={16} class="tint-ink-secondary" />
                       <View class="flex-1 min-w-0 gap-0.5">
-                        <Text class="text-sm font-medium text-foreground truncate">
+                        <Text class="text-base font-medium text-foreground truncate">
                           {isZhLocale() ? tpl().titleZh : tpl().titleEn}
                         </Text>
-                        <Text class="text-xs text-ink-tertiary">
+                        <Text class="text-sm text-ink-tertiary">
                           {isZhLocale() ? tpl().descZh : tpl().descEn}
                         </Text>
                       </View>
@@ -1081,7 +1081,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                   </View>
                   <View class="flex-row items-center">
                     <View class="px-2 py-0.5 rounded-full bg-tint-group">
-                      <Text class="text-[11px] text-ink-secondary">
+                      <Text class="text-xs text-ink-secondary">
                         {isZhLocale() ? tpl().metaZh : tpl().metaEn}
                       </Text>
                     </View>

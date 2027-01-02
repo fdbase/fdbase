@@ -37,7 +37,7 @@ export interface SettingsSectionHeadingProps {
 export function SettingsSectionHeading(props: SettingsSectionHeadingProps): JSX.Element {
   return (
     <View testID={props.testID} class="flex-row items-center justify-between gap-3 px-1">
-      <Text class="text-xs font-medium text-ink-tertiary">{props.title}</Text>
+      <Text class="text-sm font-medium text-ink-secondary">{props.title}</Text>
       <If when={Boolean(props.accessory)}>
         <View class="flex-row items-center gap-1.5 shrink-0">{props.accessory}</View>
       </If>
@@ -101,7 +101,7 @@ export function SettingsRow(props: SettingsRowProps): JSX.Element {
           <If when={Boolean(props.icon)}>
             <SettingsRowIconBadge name={props.icon!} />
           </If>
-          <Text class="text-sm font-medium text-foreground flex-1 min-w-0">{props.title}</Text>
+          <Text class="text-base font-medium text-foreground flex-1 min-w-0">{props.title}</Text>
         </View>
         <If when={Boolean(props.control)}>
           <View class="shrink-0 flex-row items-center gap-2">{props.control}</View>

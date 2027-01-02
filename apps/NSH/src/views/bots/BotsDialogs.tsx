@@ -7,7 +7,7 @@
  *   when >=2 colleagues are selected.
  * - `ConfirmDangerDialog`: ToneDialog-based destructive confirmation modal (replaces native confirm).
  *
- * Aligns with `ZC-14` (zero `text-[11px]`/`text-[10px]`, semantic radii, `resolveMotionStyle`),
+ * Aligns with `ZC-14` (zero hardcoded px text sizes, semantic radii, `resolveMotionStyle`),
  * and NSH v0.12 rules: no props destructuring, per-field `signal("")`, IME-guarded `ToneInput`,
  * and `<If when={props.open}>` conditional mounting.
  */

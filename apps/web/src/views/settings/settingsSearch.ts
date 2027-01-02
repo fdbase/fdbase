@@ -67,7 +67,7 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
     label: '基础设置',
     items: [
       nav('general', '常规', 'basics', '基础设置', 'SlidersHorizontal', '站点名称、更新通道与自动增量更新'),
-      nav('appearance', '外观', 'basics', '基础设置', 'Palette', '当前设备主题与组织默认主题'),
+      nav('appearance', '外观', 'basics', '基础设置', 'Palette', '当前设备主题、全局界面字号与组织默认主题'),
       nav('providers', '模型与供应商', 'basics', '基础设置', 'Cpu', '模型供应商配置、角色路由与用量统计'),
     ],
   },
@@ -110,6 +110,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   entry('sec-general-version', 'general', 'general-version', '运行版本与升级历史', '查看当前版本、检查更新与历史升级任务', '基础设置', ['版本', 'version', '升级', '更新', 'update', 'whatsnew', '发布']),
   entry('sec-general-updater', 'general', 'general-updater', '增量更新与 Ed25519 验签', '实时更新进度、清单签名校验与一键安全升级', '基础设置', ['增量更新', 'updater', 'ed25519', '验签', '回滚', 'rollback', 'sha256', 'binary', 'docker']),
   entry('sec-appearance-device', 'appearance', 'appearance-device-theme', '外观 · 当前设备主题', '切换浅色、深色或跟随系统外观', '基础设置', ['外观', 'appearance', '主题', 'theme', '浅色', '深色', '暗黑', 'light', 'dark', 'system', '配色']),
+  entry('sec-appearance-font-size', 'appearance', 'appearance-font-size', '外观 · 全局界面字号', '调节全局界面字号（12px–20px，默认 14px），实时生效并跨标签页同步', '基础设置', ['字号', '字体', '字体大小', 'font', 'font size', 'typography', '缩放', 'scale', '外观', 'appearance']),
   entry('sec-appearance-org', 'appearance', 'appearance-org-theme', '组织默认主题', '为组织成员设置默认浅色或深色主题', '基础设置', ['组织默认主题', 'default theme', 'org', '外观', '主题']),
   entry('sec-providers', 'providers', 'providers-list', '模型与供应商', '接入 OpenAI、Anthropic、Gemini、Ollama 与密钥测试', '基础设置', ['模型', '供应商', 'providers', 'models', 'ai', 'llm', 'openai', 'anthropic', 'claude', 'gemini', 'ollama', 'api key', '网关']),
   entry('sec-providers-usage', 'providers', 'providers-usage', 'Token 用量统计', '查看近 30 天模型请求次数与 Token 消耗', '基础设置', ['用量', 'usage', 'token', '统计', '账本', '消耗']),

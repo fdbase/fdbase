@@ -156,7 +156,7 @@ export function CalendarMonthGrid(props: CalendarMonthGridProps): JSX.Element {
                             >
                               <View class={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass()}`} />
                               <If when={!occ().all_day}>
-                                <Text class="text-[11px] text-ink-tertiary tabular-nums shrink-0">
+                                <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
                                   {formatTimeHm(occ().starts_at)}
                                 </Text>
                               </If>
@@ -194,7 +194,7 @@ export function CalendarMonthGrid(props: CalendarMonthGridProps): JSX.Element {
                           onPress={() => props.onOpenDay(cell().dateKey)}
                           class="px-1.5 py-0.5 rounded-xs hover:bg-tint-field self-start"
                         >
-                          <Text class="text-[11px] font-medium text-ink-secondary tabular-nums">
+                          <Text class="text-xs font-medium text-ink-secondary tabular-nums">
                             {t("calendar.moreCount", { count: overflowCount() })}
                           </Text>
                         </Button>

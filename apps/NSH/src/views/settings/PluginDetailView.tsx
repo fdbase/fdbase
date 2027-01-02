@@ -128,12 +128,12 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             class="flex-row items-center gap-1.5 px-2.5 h-8 rounded-sm bg-tint-field hover:bg-tint-strong"
           >
             <ToneIcon name="chevron-left" size={14} class="tint-foreground" />
-            <Text class="text-sm font-medium text-foreground">
+            <Text class="text-base font-medium text-foreground">
               {t("settings.plugins.action.backToStore")}
             </Text>
           </Button>
-          <Text class="text-xs text-ink-tertiary">/</Text>
-          <Text testID="plugin-detail-breadcrumb-group" class="text-xs text-ink-secondary">
+          <Text class="text-sm text-ink-tertiary">/</Text>
+          <Text testID="plugin-detail-breadcrumb-group" class="text-sm text-ink-secondary">
             {marketGroupLabel(props.item.marketGroup)}
           </Text>
         </View>
@@ -204,7 +204,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                 />
               </If>
             </View>
-            <Text class="text-sm text-ink-secondary">{props.item.tagline}</Text>
+            <Text class="text-base text-ink-secondary">{props.item.tagline}</Text>
             <Text testID="plugin-detail-developer" class="text-xs text-ink-tertiary pt-0.5">
               {(() => {
                 const dev = props.item.developer;
@@ -523,10 +523,10 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
 
       {/* Overview */}
       <View class="gap-2">
-        <Text class="text-base font-semibold text-foreground">
+        <Text class="text-lg font-semibold text-foreground">
           {t("settings.plugins.detail.overview")}
         </Text>
-        <Text class="text-sm text-ink-secondary leading-relaxed">{props.item.summary}</Text>
+        <Text class="text-base text-ink-secondary leading-relaxed">{props.item.summary}</Text>
       </View>
 
       {/* MCP Interactive Inspector & Tool Playground */}
@@ -554,7 +554,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
         <View class="gap-5">
           <If when={Boolean(props.item.highlights && props.item.highlights.length > 0)}>
             <View class="gap-2.5">
-              <Text class="text-base font-semibold text-foreground">
+              <Text class="text-lg font-semibold text-foreground">
                 {t("settings.plugins.detail.highlights")}
               </Text>
               <View style={G2} class="rounded-lg bg-surface border border-border p-4 gap-2.5">
@@ -564,7 +564,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                       <View class="pt-0.5">
                         <ToneIcon name="check" size={14} class="tint-ink-secondary" />
                       </View>
-                      <Text class="flex-1 text-sm text-foreground">{bullet()}</Text>
+                      <Text class="flex-1 text-base text-foreground">{bullet()}</Text>
                     </View>
                   )}
                 </Each>
@@ -579,7 +579,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             )}
           >
             <View class="gap-2.5">
-              <Text class="text-base font-semibold text-foreground">
+              <Text class="text-lg font-semibold text-foreground">
                 {t("settings.plugins.detail.slotsAndCaps")}
               </Text>
               <View class="flex-row flex-wrap gap-2">
@@ -609,7 +609,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
         <View class="gap-5">
           <If when={Boolean(props.item.tools && props.item.tools.length > 0)}>
             <View testID="plugin-detail-tools" class="gap-2.5">
-              <Text class="text-base font-semibold text-foreground">
+              <Text class="text-lg font-semibold text-foreground">
                 {t("settings.plugins.detail.tools")}
               </Text>
               <View
@@ -650,7 +650,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             )}
           >
             <View class="gap-2.5">
-              <Text class="text-base font-semibold text-foreground">
+              <Text class="text-lg font-semibold text-foreground">
                 {t("settings.plugins.detail.runtimeAndScopes")}
               </Text>
               <View style={G2} class="rounded-lg bg-surface border border-border p-4 gap-2.5">
@@ -690,7 +690,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
 
           <If when={Boolean(props.item.vaultSecrets && props.item.vaultSecrets.length > 0)}>
             <View class="gap-2.5">
-              <Text class="text-base font-semibold text-foreground">
+              <Text class="text-lg font-semibold text-foreground">
                 {t("settings.plugins.detail.vaultSecrets")}
               </Text>
               <View style={G2} class="rounded-lg bg-surface border border-border p-4 gap-2">
@@ -713,7 +713,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
       {/* Declarative Template: Included Data Models */}
       <If when={props.item.kind === "template" && Boolean(props.item.dataModels && props.item.dataModels.length > 0)}>
         <View testID="plugin-detail-models" class="gap-2.5">
-          <Text class="text-base font-semibold text-foreground">
+          <Text class="text-lg font-semibold text-foreground">
             {t("settings.plugins.detail.dataModels")}
           </Text>
           <View class="flex-row gap-3">
@@ -742,7 +742,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
       {/* Tone Theme: 5-Color Visual Palette Strip */}
       <If when={props.item.kind === "theme" && Boolean(props.item.paletteSwatches && props.item.paletteSwatches.length > 0)}>
         <View testID="plugin-detail-palette" class="gap-2.5">
-          <Text class="text-base font-semibold text-foreground">
+          <Text class="text-lg font-semibold text-foreground">
             {t("settings.plugins.detail.palettePreview")}
           </Text>
           <View class="flex-row gap-2.5">
@@ -774,7 +774,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
       {/* Local CLI Harness Info */}
       <If when={props.item.kind === "harness"}>
         <View class="gap-3">
-          <Text class="text-base font-semibold text-foreground">
+          <Text class="text-lg font-semibold text-foreground">
             {t("settings.plugins.detail.harnessInfo")}
           </Text>
           <View style={G2} class="rounded-lg bg-surface border border-border p-4 gap-2.5">

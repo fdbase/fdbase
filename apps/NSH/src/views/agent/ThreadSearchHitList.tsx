@@ -97,7 +97,7 @@ export function ThreadSearchHitList(props: ThreadSearchHitListProps): JSX.Elemen
                         class={isMessageHit() ? "tint-ink-tertiary shrink-0" : "tint-ink-secondary shrink-0"}
                       />
                       <Text
-                        class={`text-sm truncate flex-1 min-w-0 ${
+                        class={`text-base truncate flex-1 min-w-0 ${
                           isActive() ? "font-semibold text-foreground" : "font-medium text-foreground"
                         }`}
                       >
@@ -116,7 +116,7 @@ export function ThreadSearchHitList(props: ThreadSearchHitListProps): JSX.Elemen
                   </View>
 
                   <If when={isMessageHit() && Boolean(snippetText())}>
-                    <Text testID={`${prefix()}-snippet-${hit().id}`} class="w-full pl-5 text-xs text-ink-secondary truncate">
+                    <Text testID={`${prefix()}-snippet-${hit().id}`} class="w-full pl-5 text-sm text-ink-secondary truncate">
                       {snippetText()}
                     </Text>
                   </If>

@@ -195,7 +195,7 @@ export function TableHierarchyGridView(props: TableHierarchyGridViewProps): JSX.
                   class="px-1.5 py-0.5 rounded-[5px] bg-tint-field border border-border hover:bg-tint-strong active:scale-[0.95]"
                   onPress={() => void props.onAddChildRecord(rec())}
                 >
-                  <Text class="text-[11px] font-medium text-foreground">
+                  <Text class="text-xs font-medium text-foreground">
                     {zh() ? "+ 子记录" : "+ Child"}
                   </Text>
                 </Button>
@@ -206,7 +206,7 @@ export function TableHierarchyGridView(props: TableHierarchyGridViewProps): JSX.
                     class="px-1.5 py-0.5 rounded-[5px] hover:bg-tint-field active:scale-[0.95]"
                     onPress={() => void props.onClearParent(rec())}
                   >
-                    <Text class="text-[11px] text-ink-secondary">
+                    <Text class="text-xs text-ink-secondary">
                       {zh() ? "移出层级" : "Outdent"}
                     </Text>
                   </Button>

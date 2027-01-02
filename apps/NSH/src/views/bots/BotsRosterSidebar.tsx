@@ -359,7 +359,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
             class={`rounded-full border px-2 py-0.5 flex-row items-center gap-1 ${filterPillClass("all", false)}`}
           >
             <Text
-              class={`text-[11px] ${
+              class={`text-xs ${
                 activeFilter() === "all"
                   ? "font-medium text-foreground"
                   : "text-ink-secondary"
@@ -383,7 +383,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
               <View class="h-1.5 w-1.5 rounded-full bg-warning shrink-0" />
             </If>
             <Text
-              class={`text-[11px] tabular-nums ${
+              class={`text-xs tabular-nums ${
                 activeFilter() === "pending_approval" || pendingApprovalCount() > 0
                   ? "font-medium text-foreground"
                   : "text-ink-tertiary"
@@ -403,7 +403,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
             class={`rounded-full border px-2 py-0.5 flex-row items-center gap-1 ${filterPillClass("duty", false)}`}
           >
             <Text
-              class={`text-[11px] tabular-nums ${
+              class={`text-xs tabular-nums ${
                 activeFilter() === "duty"
                   ? "font-medium text-foreground"
                   : "text-ink-secondary"
@@ -429,7 +429,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                   <Text class="text-xs font-medium text-ink-tertiary">
                     {bt("roster.group.rooms")}
                   </Text>
-                  <Text class="text-[11px] text-ink-tertiary tabular-nums">
+                  <Text class="text-xs text-ink-tertiary tabular-nums">
                     {String(filteredRooms().length)}
                   </Text>
                 </View>
@@ -496,7 +496,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                                     />
                                   </If>
                                   <Text
-                                    class={`text-sm truncate flex-1 ${
+                                    class={`text-base truncate flex-1 ${
                                       isSelected()
                                         ? "font-medium text-foreground"
                                         : "text-foreground"
@@ -505,7 +505,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                                     {th().title}
                                   </Text>
                                 </View>
-                                <Text class="text-[11px] text-ink-tertiary tabular-nums shrink-0">
+                                <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
                                   {formatShortTime(th().updated_at)}
                                 </Text>
                               </View>
@@ -535,7 +535,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                                     </Each>
                                   </View>
                                 </If>
-                                <Text class="text-[11px] text-ink-tertiary shrink-0 tabular-nums">
+                                <Text class="text-xs text-ink-tertiary shrink-0 tabular-nums">
                                   {bt("roster.memberCount", {
                                     count: th().participant_bot_ids.length,
                                   })}
@@ -571,7 +571,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                   <Text class="text-xs font-medium text-ink-tertiary">
                     {bt("roster.group.bots")}
                   </Text>
-                  <Text class="text-[11px] text-ink-tertiary tabular-nums">
+                  <Text class="text-xs text-ink-tertiary tabular-nums">
                     {String(filteredBots().length)}
                   </Text>
                 </View>
@@ -638,7 +638,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                                       class={`h-2 w-2 rounded-full shrink-0 ${indicatorDotClass(indicator())}`}
                                     />
                                   </If>
-                                  <Text class="text-sm font-medium text-foreground truncate">
+                                  <Text class="text-base font-medium text-foreground truncate">
                                     {bot().name}
                                   </Text>
                                 </View>
@@ -666,19 +666,19 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                                 </Text>
                                 <View class="flex-row items-center gap-1.5 shrink-0">
                                   <If when={indicator() === "running"}>
-                                    <Text class="text-[11px] font-medium text-primary">
+                                    <Text class="text-xs font-medium text-primary">
                                       {bt("msg.streaming")}
                                     </Text>
                                   </If>
                                   <If when={!bot().enabled}>
-                                    <Text class="text-[11px] text-ink-tertiary">
+                                    <Text class="text-xs text-ink-tertiary">
                                       {bt("roster.disabledBadge")}
                                     </Text>
                                   </If>
                                   <If when={bot().enabled && isOnDuty()}>
                                     <Text
                                       testID={`bots-duty-${bot().id}`}
-                                      class="text-[11px] font-medium text-ink-secondary"
+                                      class="text-xs font-medium text-ink-secondary"
                                     >
                                       {bt("roster.onDutyBadge")}
                                     </Text>
@@ -717,10 +717,10 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                       <Text class="text-xs">{preset().avatarEmoji}</Text>
                     </View>
                     <View class="flex-1 min-w-0 gap-0.5">
-                      <Text class="text-xs font-medium text-foreground truncate">
+                      <Text class="text-sm font-medium text-foreground truncate">
                         {preset().label}
                       </Text>
-                      <Text class="text-[11px] text-ink-tertiary truncate">
+                      <Text class="text-xs text-ink-tertiary truncate">
                         {preset().description}
                       </Text>
                     </View>

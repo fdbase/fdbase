@@ -437,7 +437,7 @@ export function TableFeishuFieldEditor(props: TableFeishuFieldEditorProps): JSX.
                   props.spaceMembers,
                 ) || "—"}
           </Text>
-          <Text class="text-[11px] text-ink-tertiary shrink-0">
+          <Text class="text-xs text-ink-tertiary shrink-0">
             {zh() ? "系统只读" : "Read-only"}
           </Text>
         </View>
@@ -468,7 +468,7 @@ export function TableFeishuFieldEditor(props: TableFeishuFieldEditorProps): JSX.
             onChange={(v) => props.onValueChange(props.field.key, v)}
           />
           <View class="flex-row items-center justify-between">
-            <Text class="text-[11px] text-ink-tertiary truncate flex-1">
+            <Text class="text-xs text-ink-tertiary truncate flex-1">
               {props.meta?.aiField?.prompt
                 ? `${zh() ? "提示词：" : "Prompt: "}${props.meta.aiField.prompt}`
                 : ""}

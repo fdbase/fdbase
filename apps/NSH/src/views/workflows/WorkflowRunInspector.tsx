@@ -339,7 +339,7 @@ export function WorkflowRunInspector(props: WorkflowRunInspectorProps): JSX.Elem
 
                 {/* Per-Step Checkpoint Cards */}
                 <View class="gap-2.5">
-                  <Text class="text-xs font-medium text-ink-secondary tabular-nums">
+                  <Text class="text-sm font-semibold text-ink-secondary tabular-nums">
                     {t("workflows.stepCheckpointsTitle", { count: orderedSteps().length })}
                   </Text>
                   <Each of={orderedSteps()} key={(st) => st.id}>
@@ -355,7 +355,7 @@ export function WorkflowRunInspector(props: WorkflowRunInspectorProps): JSX.Elem
                             <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
                               {`#${stepRun().step_order + 1}`}
                             </Text>
-                            <Text class="text-sm font-medium text-foreground truncate">
+                            <Text class="text-base font-medium text-foreground truncate">
                               {stepRun().step_name}
                             </Text>
                             <Text class="text-xs font-mono text-ink-tertiary truncate">

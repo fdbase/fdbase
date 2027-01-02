@@ -97,7 +97,7 @@ export function ThreadRosterRow(props: ThreadRosterRowProps): JSX.Element {
                   <ToneIcon name="star" size={11} class="tint-warning shrink-0" />
                 </If>
                 <Text
-                  class={`text-sm truncate flex-1 min-w-0 ${
+                  class={`text-base truncate flex-1 min-w-0 ${
                     props.active ? "font-medium text-foreground" : "text-foreground"
                   }`}
                 >
@@ -187,7 +187,7 @@ export function ThreadRosterRow(props: ThreadRosterRowProps): JSX.Element {
           props.onTogglePin();
         }}
       >
-        <Text class="text-xs text-foreground">
+        <Text class="text-sm text-foreground">
           {props.pinned ? t("agent.threads.unpin") : t("agent.threads.pin")}
         </Text>
       </MenuItem>
@@ -197,7 +197,7 @@ export function ThreadRosterRow(props: ThreadRosterRowProps): JSX.Element {
           props.onStartRename();
         }}
       >
-        <Text class="text-xs text-foreground">{t("common.rename")}</Text>
+        <Text class="text-sm text-foreground">{t("common.rename")}</Text>
       </MenuItem>
       <MenuSeparator />
       <MenuItem
@@ -207,7 +207,7 @@ export function ThreadRosterRow(props: ThreadRosterRowProps): JSX.Element {
           props.onDelete();
         }}
       >
-        <Text class={`text-xs ${props.running ? "text-ink-tertiary" : "text-destructive"}`}>
+        <Text class={`text-sm ${props.running ? "text-ink-tertiary" : "text-destructive"}`}>
           {t("common.delete")}
         </Text>
       </MenuItem>

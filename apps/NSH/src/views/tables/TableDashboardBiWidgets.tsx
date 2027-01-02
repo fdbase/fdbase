@@ -81,11 +81,11 @@ export function BiWidgetCard(props: BiWidgetCardProps): JSX.Element {
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
           <ToneIcon name="layout-dashboard" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-sm font-semibold text-foreground truncate">{props.widget.title}</Text>
+          <Text class="text-base font-semibold text-foreground truncate">{props.widget.title}</Text>
         </View>
         <View class="flex-row items-center gap-1 shrink-0">
           <View class="px-1.5 py-0.5 rounded-[4px] bg-tint-group">
-            <Text class="text-[10px] font-medium text-ink-tertiary">{props.widget.type}</Text>
+            <Text class="text-xs font-medium text-ink-tertiary">{props.widget.type}</Text>
           </View>
           <If when={props.editMode}>
             <Button
@@ -166,7 +166,7 @@ export function BiWidgetCard(props: BiWidgetCardProps): JSX.Element {
                     : 0;
                 return (
                   <View class="flex-1 min-w-[28px] items-center gap-1">
-                    <Text class="text-[10px] text-ink-secondary tabular-nums">
+                    <Text class="text-xs text-ink-secondary tabular-nums">
                       {String(bucket().value)}
                     </Text>
                     <View class="w-full h-[108px] flex-row items-end justify-center gap-0.5">
@@ -187,7 +187,7 @@ export function BiWidgetCard(props: BiWidgetCardProps): JSX.Element {
                         />
                       </If>
                     </View>
-                    <Text class="text-[10px] text-ink-tertiary truncate max-w-full">
+                    <Text class="text-xs text-ink-tertiary truncate max-w-full">
                       {bucket().label}
                     </Text>
                   </View>
@@ -302,10 +302,10 @@ export function BiWidgetCard(props: BiWidgetCardProps): JSX.Element {
                   <Text
                     class={`${
                       idx() < 3
-                        ? "text-sm font-bold text-cobalt"
+                        ? "text-base font-bold text-cobalt"
                         : idx() < 8
-                          ? "text-xs font-semibold text-foreground"
-                          : "text-[11px] text-ink-secondary"
+                          ? "text-sm font-semibold text-foreground"
+                          : "text-xs text-ink-secondary"
                     }`}
                   >
                     {`${wf().word} (${wf().count})`}
@@ -336,7 +336,7 @@ export function BiWidgetCard(props: BiWidgetCardProps): JSX.Element {
                   <Text class="text-xs text-foreground truncate">
                     {getRecordTitle(rec(), props.table.fields)}
                   </Text>
-                  <Text class="text-[11px] text-ink-tertiary tabular-nums">
+                  <Text class="text-xs text-ink-tertiary tabular-nums">
                     {rec().updated_at.slice(0, 10)}
                   </Text>
                 </View>

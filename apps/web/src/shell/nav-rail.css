@@ -150,7 +150,7 @@
 
 .nav-popover-section-label {
   padding: var(--space-4) var(--space-10) var(--space-6);
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   font-weight: 500;
   color: var(--tertiary);
 }
@@ -169,7 +169,7 @@
   padding: var(--space-6) var(--space-10);
   min-height: 32px;
   border-radius: var(--radius-l);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   color: var(--text);
   text-align: left;
   transition: background-color var(--hover), color var(--hover);
@@ -216,7 +216,7 @@
 }
 
 .nav-user-popover-name {
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--text);
   overflow: hidden;
@@ -252,7 +252,7 @@
   padding: var(--space-6) var(--space-10);
   min-height: 32px;
   border-radius: var(--radius-l);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   color: var(--text);
   text-align: left;
   transition: background-color var(--hover), color var(--hover);
@@ -279,7 +279,7 @@
 .nav-user-popover-kbd {
   flex-shrink: 0;
   font-family: var(--mono);
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   color: var(--tertiary);
 }
 

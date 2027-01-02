@@ -15,6 +15,7 @@ describe("PagesView Slice 3 extracted modules", () => {
     expect(buildPageEditorClasses("large").nodes.paragraph).toContain("text-lg");
 
     const large = buildPageEditorStyles("large", {
+      uiFontSize: 14,
       uiFontWeight: 400,
       headingFontWeight: 600,
       codeFontSize: 13,
@@ -24,6 +25,16 @@ describe("PagesView Slice 3 extracted modules", () => {
     expect(large.root.lineHeight).toBe(30);
     expect(large.nodes["heading[level=1]"].fontWeight).toBe(600);
     expect(large.nodes.codeBlock.fontSize).toBe(13);
+
+    const scaled = buildPageEditorStyles("default", {
+      uiFontSize: 18,
+      uiFontWeight: 400,
+      headingFontWeight: 600,
+      codeFontSize: 13,
+      monoFamily: "system",
+    });
+    expect(scaled.root.fontSize).toBe(19);
+    expect(scaled.root.lineHeight).toBe(30);
   });
 
   test("runLocalSelectionAiTransform extracts checklist tasks and shortens long text", () => {

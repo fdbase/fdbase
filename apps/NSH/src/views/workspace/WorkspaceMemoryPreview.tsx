@@ -163,14 +163,14 @@ export function WorkspaceMemoryPreview(props: WorkspaceMemoryPreviewProps): JSX.
                 <View class="flex-row items-center justify-between gap-2 flex-wrap">
                   <View class="flex-row items-center gap-2 min-w-0">
                     <ToneIcon name="brain" size={15} class="tint-ink-secondary shrink-0" />
-                    <Text class="text-base font-semibold font-mono text-foreground truncate">{props.node.title_cache}</Text>
+                    <Text class="text-lg font-semibold font-mono text-foreground truncate">{props.node.title_cache}</Text>
                     <If when={parsedTarget()?.kind === "hot_doc"}><ToneBadge label={strategySlug()} tone="neutral" /></If>
                   </View>
                   <Text class="text-xs font-mono text-ink-tertiary tabular-nums shrink-0">
                     {parsedTarget()?.kind === "hot_doc" ? `${hotBudget().hotUsed} / ${hotCap()} tok` : `~${totalMatchedTokens()} tok`}
                   </Text>
                 </View>
-                <Text class="text-xs text-ink-secondary tabular-nums">{subtitleText()}</Text>
+                <Text class="text-sm text-ink-secondary tabular-nums">{subtitleText()}</Text>
                 <View class="flex-row items-center justify-between gap-2 flex-wrap pt-0.5">
                   <Text class="text-xs text-ink-tertiary">{tWorkspaceMemory("workspace.memoryPreview.readOnlyHint")}</Text>
                   <If when={Boolean(editedTime())}>

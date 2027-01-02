@@ -390,7 +390,7 @@ export function ToneDictationBar(props: ToneDictationBarProps): JSX.Element {
             testID={`${prefix()}-cancel`}
             onPress={() => void cancelAndUndo()}
           />
-          <Text class="text-[12px] text-muted-foreground">
+          <Text class="text-xs text-muted-foreground">
             {`正在准备语音模型… ${downloadProgress()}%`}
           </Text>
         </View>

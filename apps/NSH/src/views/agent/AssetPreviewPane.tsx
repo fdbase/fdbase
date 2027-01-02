@@ -445,7 +445,7 @@ function RichAssetPreviewPane(props: AssetPreviewPaneProps): JSX.Element {
               </If>
             )}
           </If>
-          <Text testID={`${prefix()}-title`} class="text-xs font-medium text-foreground truncate">
+          <Text testID={`${prefix()}-title`} class="text-base font-medium text-foreground truncate">
             {props.asset?.title ?? (isEn() ? "Asset preview" : "资产预览")}
           </Text>
           <If when={props.asset}>{(item) => <Text class="text-xs text-ink-tertiary shrink-0">{kindLabel(item().kind)}</Text>}</If>
@@ -499,7 +499,7 @@ function RichAssetPreviewPane(props: AssetPreviewPaneProps): JSX.Element {
                       styles={buildToneMarkdownStyles(typographyPrefs())}
                       selectable={true}
                       codeBlockLanguageLabel={true}
-                      class="text-sm text-foreground"
+                      class="text-base text-foreground"
                     />
                   </Scroll>
                 </If>
@@ -508,8 +508,8 @@ function RichAssetPreviewPane(props: AssetPreviewPaneProps): JSX.Element {
           }>
             <View testID={`${prefix()}-error`} class="flex-1 items-center justify-center p-8 gap-2">
               <ToneIcon name="alert-circle" size={18} class="tint-destructive" />
-              <Text class="text-sm font-medium text-foreground">{isEn() ? "Failed to load preview" : "加载预览失败"}</Text>
-              <Text class="text-xs text-ink-secondary text-center max-w-[320px]">{props.error ?? ""}</Text>
+              <Text class="text-base font-medium text-foreground">{isEn() ? "Failed to load preview" : "加载预览失败"}</Text>
+              <Text class="text-sm text-ink-secondary text-center max-w-[320px]">{props.error ?? ""}</Text>
               <If when={Boolean(props.onRetry || props.onRefresh)}>
                 <View class="pt-2">
                   <ToneButton variant="primary" size="sm" testID={`${prefix()}-retry`} label={isEn() ? "Retry" : "重试"} onPress={() => (props.onRetry ?? props.onRefresh)?.()} />
@@ -519,7 +519,7 @@ function RichAssetPreviewPane(props: AssetPreviewPaneProps): JSX.Element {
           </If>
         }>
           <View testID={`${prefix()}-loading`} class="flex-1 items-center justify-center p-8">
-            <Text class="text-xs text-ink-secondary">{isEn() ? "Loading preview…" : "正在加载预览…"}</Text>
+            <Text class="text-sm text-ink-secondary">{isEn() ? "Loading preview…" : "正在加载预览…"}</Text>
           </View>
         </If>
       </View>

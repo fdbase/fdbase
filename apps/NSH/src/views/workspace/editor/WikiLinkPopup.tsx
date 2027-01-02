@@ -70,13 +70,13 @@ export function WikiLinkPopup(props: WikiLinkPopupProps): JSX.Element {
                     class="tint-ink-secondary"
                   />
                   <View class="flex-1 flex-col min-w-0">
-                    <Text class="text-sm font-medium text-foreground truncate">
+                    <Text class="text-base font-medium text-foreground truncate">
                       {item().isCreateOption
                         ? `${editorCopy().wikiCreatePrefix} [[${item().title}]]`
                         : item().title}
                     </Text>
                     <If when={!item().isCreateOption}>
-                      <Text class="text-xs text-ink-tertiary truncate">
+                      <Text class="text-sm text-ink-tertiary truncate">
                         {item().folderTitle ?? editorCopy().wikiRootFolder}
                       </Text>
                     </If>

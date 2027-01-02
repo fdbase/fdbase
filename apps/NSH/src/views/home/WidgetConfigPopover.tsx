@@ -94,11 +94,11 @@ export function WidgetConfigPopover(props: WidgetConfigPopoverProps): JSX.Elemen
         {/* 1. Inline Card Rename */}
         <If when={Boolean(props.onRename)}>
           <View class="gap-1">
-            <Text class="text-[11px] font-medium text-ink-secondary px-1">
+            <Text class="text-xs font-medium text-ink-secondary px-1">
               {isZh() ? "卡片名称" : "Card title"}
             </Text>
             <View class="flex-row items-center gap-1">
-              <View class="flex-1 h-7 px-2 rounded-[8px] bg-tint-field justify-center">
+              <View class="flex-1 h-8 px-2 rounded-[8px] bg-tint-field justify-center">
                 <Input
                   testID={`widget-menu-rename-input-${props.widgetId}`}
                   value={titleDraft()}
@@ -106,7 +106,7 @@ export function WidgetConfigPopover(props: WidgetConfigPopoverProps): JSX.Elemen
                   submitBehavior="submit"
                   autoCorrect={false}
                   spellCheck={false}
-                  class="text-xs text-foreground placeholder:text-ink-tertiary"
+                  class="text-sm text-foreground placeholder:text-ink-tertiary"
                   onCompositionChange={({ composing: isComp }) => composing.set(isComp)}
                   onChange={({ value }) => titleDraft.set(value)}
                   onSubmit={commitRename}
@@ -116,7 +116,7 @@ export function WidgetConfigPopover(props: WidgetConfigPopoverProps): JSX.Elemen
                 testID={`widget-menu-rename-confirm-${props.widgetId}`}
                 accessibilityLabel={isZh() ? "确认重命名" : "Confirm rename"}
                 style={MOTION.press}
-                class="w-7 h-7 rounded-[8px] bg-tint-group hover:bg-tint-field active:bg-tint-strong items-center justify-center shrink-0"
+                class="w-8 h-8 rounded-[8px] bg-tint-group hover:bg-tint-field active:bg-tint-strong items-center justify-center shrink-0"
                 onPress={commitRename}
               >
                 <ToneIcon name="check" size={13} class="tint-foreground" />
@@ -128,7 +128,7 @@ export function WidgetConfigPopover(props: WidgetConfigPopoverProps): JSX.Elemen
         {/* 2. Size Chip Selector */}
         <If when={Boolean(props.onResize)}>
           <View class="gap-1">
-            <Text class="text-[11px] font-medium text-ink-secondary px-1">
+            <Text class="text-xs font-medium text-ink-secondary px-1">
               {t("widget.menu.resize")}
             </Text>
             <View class="flex-row flex-wrap gap-1">
@@ -149,7 +149,7 @@ export function WidgetConfigPopover(props: WidgetConfigPopoverProps): JSX.Elemen
                     }}
                   >
                     <Text
-                      class={`text-[11px] font-medium tabular-nums ${
+                      class={`text-xs font-medium tabular-nums ${
                         props.size === sz() ? "text-background" : "text-foreground"
                       }`}
                     >
@@ -171,7 +171,7 @@ export function WidgetConfigPopover(props: WidgetConfigPopoverProps): JSX.Elemen
           <View class="gap-1.5">
             <If when={Boolean(props.onSurfaceChange)}>
               <View class="gap-1">
-                <Text class="text-[11px] font-medium text-ink-secondary px-1">
+                <Text class="text-xs font-medium text-ink-secondary px-1">
                   {isZh() ? "外观底面" : "Surface"}
                 </Text>
                 <Button
@@ -194,13 +194,13 @@ export function WidgetConfigPopover(props: WidgetConfigPopoverProps): JSX.Elemen
                       size={13}
                       class="tint-foreground"
                     />
-                    <Text class="text-xs text-foreground">
+                    <Text class="text-sm text-foreground">
                       {isInverted()
                         ? t("widget.menu.surfaceDefault")
                         : t("widget.menu.surfaceInverted")}
                     </Text>
                   </View>
-                  <Text class="text-[11px] text-ink-tertiary">
+                  <Text class="text-xs text-ink-tertiary">
                     {isInverted()
                       ? isZh()
                         ? "当前深卡"
@@ -215,7 +215,7 @@ export function WidgetConfigPopover(props: WidgetConfigPopoverProps): JSX.Elemen
 
             <If when={Boolean(props.onDensityChange)}>
               <View class="gap-1">
-                <Text class="text-[11px] font-medium text-ink-secondary px-1">
+                <Text class="text-xs font-medium text-ink-secondary px-1">
                   {isZh() ? "排版密度" : "Density"}
                 </Text>
                 <View class="flex-row gap-1">
@@ -234,7 +234,7 @@ export function WidgetConfigPopover(props: WidgetConfigPopoverProps): JSX.Elemen
                     }}
                   >
                     <Text
-                      class={`text-[11px] font-medium ${
+                      class={`text-xs font-medium ${
                         !isCompact() ? "text-background" : "text-foreground"
                       }`}
                     >
@@ -256,7 +256,7 @@ export function WidgetConfigPopover(props: WidgetConfigPopoverProps): JSX.Elemen
                     }}
                   >
                     <Text
-                      class={`text-[11px] font-medium ${
+                      class={`text-xs font-medium ${
                         isCompact() ? "text-background" : "text-foreground"
                       }`}
                     >
@@ -292,7 +292,7 @@ export function WidgetConfigPopover(props: WidgetConfigPopoverProps): JSX.Elemen
                 }}
               >
                 <ToneIcon name="refresh-cw" size={13} class="tint-foreground" />
-                <Text class="text-xs text-foreground">
+                <Text class="text-sm text-foreground">
                   {isZh() ? "刷新此卡片" : "Refresh card"}
                 </Text>
               </Button>
@@ -310,7 +310,7 @@ export function WidgetConfigPopover(props: WidgetConfigPopoverProps): JSX.Elemen
                 }}
               >
                 <ToneIcon name="copy" size={13} class="tint-foreground" />
-                <Text class="text-xs text-foreground">
+                <Text class="text-sm text-foreground">
                   {isZh() ? "复制一份" : "Duplicate"}
                 </Text>
               </Button>
@@ -328,7 +328,7 @@ export function WidgetConfigPopover(props: WidgetConfigPopoverProps): JSX.Elemen
                 }}
               >
                 <ToneIcon name="x" size={13} class="tint-destructive" />
-                <Text class="text-xs text-destructive">{t("widget.menu.remove")}</Text>
+                <Text class="text-sm text-destructive">{t("widget.menu.remove")}</Text>
               </Button>
             </If>
           </View>

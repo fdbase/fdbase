@@ -208,10 +208,10 @@ export function PageVersionHistoryModal(props: PageVersionHistoryModalProps): JS
         <View class="h-[52px] px-4 border-b border-border flex-row items-center justify-between gap-3">
           <View class="flex-row items-center gap-2 min-w-0 flex-1">
             <ToneIcon name="clock" size={16} class="tint-ink-secondary" />
-            <Text class="text-base font-semibold text-foreground">
+            <Text class="text-lg font-semibold text-foreground">
               {editorCopy().versionHistoryTitle}
             </Text>
-            <Text class="text-xs text-ink-tertiary truncate">{props.pageTitle}</Text>
+            <Text class="text-sm text-ink-tertiary truncate">{props.pageTitle}</Text>
           </View>
 
           <View class="flex-row items-center gap-2 shrink-0">
@@ -228,7 +228,7 @@ export function PageVersionHistoryModal(props: PageVersionHistoryModalProps): JS
                 }`}
                 onPress={() => diffLayout.set("unified")}
               >
-                <Text class="text-xs text-foreground">{editorCopy().versionHistoryUnified}</Text>
+                <Text class="text-sm text-foreground">{editorCopy().versionHistoryUnified}</Text>
               </Button>
               <Button
                 testID="version-history-layout-split"
@@ -242,7 +242,7 @@ export function PageVersionHistoryModal(props: PageVersionHistoryModalProps): JS
                 }`}
                 onPress={() => diffLayout.set("split")}
               >
-                <Text class="text-xs text-foreground">{editorCopy().versionHistorySplit}</Text>
+                <Text class="text-sm text-foreground">{editorCopy().versionHistorySplit}</Text>
               </Button>
             </View>
 
@@ -321,7 +321,7 @@ export function PageVersionHistoryModal(props: PageVersionHistoryModalProps): JS
                                 {formatChromeTimestamp(v().created_at)}
                               </Text>
                             </View>
-                            <Text class="text-xs text-foreground truncate w-full">
+                            <Text class="text-sm text-foreground truncate w-full">
                               {v().title || props.pageTitle}
                             </Text>
                             <View class="w-full flex-row items-center justify-between gap-2">
@@ -362,7 +362,7 @@ export function PageVersionHistoryModal(props: PageVersionHistoryModalProps): JS
             >
               <View class="px-4 py-2.5 border-b border-border flex-row items-center justify-between gap-3 bg-surface">
                 <View class="flex-row items-center gap-2 min-w-0 flex-1">
-                  <Text class="text-sm font-medium text-foreground truncate">
+                  <Text class="text-base font-medium text-foreground truncate">
                     {`v${selectedDetail()?.version_num ?? ""} · ${selectedDetail()?.title || props.pageTitle}`}
                   </Text>
                   <Text

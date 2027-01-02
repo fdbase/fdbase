@@ -122,7 +122,7 @@ export function HomeCommandBar(props: HomeCommandBarProps): JSX.Element {
             submitBehavior="submit"
             accessibilityLabel={t("home.aiInputA11y")}
             testID="home-ai-input"
-            class="w-full text-sm text-foreground placeholder:text-ink-tertiary"
+            class="w-full text-base text-foreground placeholder:text-ink-tertiary"
             onFocus={() => focused.set(true)}
             onBlur={() => focused.set(false)}
             onCompositionChange={({ composing: isComp }) => composing.set(isComp)}
@@ -140,7 +140,7 @@ export function HomeCommandBar(props: HomeCommandBarProps): JSX.Element {
             testID="home-ai-mode-pill"
             class="px-2 py-0.5 rounded-full bg-tint-group flex-row items-center"
           >
-            <Text class="text-[11px] font-medium text-ink-secondary">
+            <Text class="text-xs font-medium text-ink-secondary">
               {formatModeLabel(promptMode())}
             </Text>
           </View>
@@ -175,7 +175,7 @@ export function HomeCommandBar(props: HomeCommandBarProps): JSX.Element {
             when={slashItems().length > 0}
             else={
               <View class="px-3 py-2">
-                <Text class="text-xs text-ink-tertiary">
+                <Text class="text-sm text-ink-tertiary">
                   {isZhLocale() ? "未匹配到快捷指令" : "No matching commands"}
                 </Text>
               </View>
@@ -200,11 +200,11 @@ export function HomeCommandBar(props: HomeCommandBarProps): JSX.Element {
                           {item().command}
                         </Text>
                       </View>
-                      <Text class="text-xs font-medium text-foreground truncate">
+                      <Text class="text-base font-medium text-foreground truncate">
                         {label()}
                       </Text>
                     </View>
-                    <Text class="text-[11px] text-ink-tertiary truncate">
+                    <Text class="text-sm text-ink-tertiary truncate">
                       {desc()}
                     </Text>
                   </Button>

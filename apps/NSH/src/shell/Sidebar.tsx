@@ -353,7 +353,7 @@ export function Sidebar(): JSX.Element {
                                 class={isSelected() ? "tint-foreground" : "tint-ink-secondary"}
                               />
                               <Text
-                                class={`text-sm truncate text-foreground ${
+                                class={`text-base truncate text-foreground ${
                                   isSelected() ? "font-medium" : ""
                                 }`}
                               >
@@ -376,7 +376,7 @@ export function Sidebar(): JSX.Element {
                         onSelect={handleResetOrder}
                       >
                         <ToneIcon name="rotate-ccw" size={13} class="tint-ink-secondary shrink-0" />
-                        <Text class="text-sm text-foreground truncate">{t("nav.resetOrder")}</Text>
+                        <Text class="text-base text-foreground truncate">{t("nav.resetOrder")}</Text>
                       </MenuItem>
                     </ContextMenu>
                   </View>
@@ -455,7 +455,7 @@ export function Sidebar(): JSX.Element {
           >
             <View class="flex-row items-center gap-2.5 min-w-0 flex-1">
               <ToneIcon name="search" size={16} class="tint-ink-secondary shrink-0" />
-              <Text class="text-sm text-foreground truncate">{shellText("查找", "Search")}</Text>
+              <Text class="text-base text-foreground truncate">{shellText("查找", "Search")}</Text>
             </View>
           </If>
         </Button>
@@ -512,7 +512,7 @@ export function Sidebar(): JSX.Element {
                 class={notificationsOpen() ? "tint-foreground" : "tint-ink-secondary"}
               />
               <Text
-                class={`text-sm truncate text-foreground ${
+                class={`text-base truncate text-foreground ${
                   notificationsOpen() ? "font-medium" : ""
                 }`}
               >

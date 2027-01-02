@@ -161,13 +161,13 @@ export function ChartPrimitive(props: ChartPrimitiveProps): JSX.Element {
   const gridClass = () => (props.inverted ? "stroke-background/20" : "stroke-border/60");
   const axisLabelClass = () =>
     props.inverted
-      ? "text-[10px] text-background/80"
-      : "text-[10px] text-ink-secondary";
+      ? "text-xs text-background/80"
+      : "text-xs text-ink-secondary";
   const barFillClass = () => (props.inverted ? "fill-background" : "fill-foreground");
   const barLabelClass = () =>
     props.inverted
-      ? "text-[10px] font-medium tabular-nums text-background/85"
-      : "text-[10px] font-medium tabular-nums text-ink-secondary";
+      ? "text-xs font-medium tabular-nums text-background/85"
+      : "text-xs font-medium tabular-nums text-ink-secondary";
   const lineClass = () =>
     props.inverted
       ? "stroke-background fill-background"
@@ -220,26 +220,26 @@ export function ChartPrimitive(props: ChartPrimitiveProps): JSX.Element {
         {/* Single-line right-aligned focus readout bar */}
         <If when={Boolean(focusSummary())}>
           <View
-            class="flex-row items-center justify-end gap-1.5 px-0.5 h-[16px] shrink-0"
+            class="flex-row items-center justify-end gap-1.5 px-0.5 h-[20px] shrink-0"
             testID="chart-focus-readout"
           >
             <Text
               style={{ numberOfLines: 1 }}
-              class={`text-[11px] line-clamp-1 truncate ${
+              class={`text-xs line-clamp-1 truncate ${
                 focusSummary()?.isFocused ? secondaryText() : mutedText()
               }`}
             >
               {focusSummary()?.label ?? ""}
             </Text>
             <Text
-              class={`text-[11px] font-semibold tabular-nums shrink-0 ${
+              class={`text-xs font-semibold tabular-nums shrink-0 ${
                 focusSummary()?.isFocused ? primaryText() : secondaryText()
               }`}
             >
               {focusSummary()?.valueText ?? ""}
             </Text>
             <If when={Boolean(focusSummary()?.shareText)}>
-              <Text class={`text-[10px] font-medium tabular-nums shrink-0 ${mutedText()}`}>
+              <Text class={`text-xs font-medium tabular-nums shrink-0 ${mutedText()}`}>
                 {focusSummary()?.shareText ?? ""}
               </Text>
             </If>
@@ -342,7 +342,7 @@ export function ChartPrimitive(props: ChartPrimitiveProps): JSX.Element {
                         onPress={() => toggleFocus(idx())}
                       >
                         <Text
-                          class={`text-[10px] font-medium leading-none ${
+                          class={`text-xs font-medium leading-none ${
                             active() ? chipActiveText() : secondaryText()
                           }`}
                         >
@@ -416,14 +416,14 @@ export function ChartPrimitive(props: ChartPrimitiveProps): JSX.Element {
                         />
                         <Text
                           style={{ numberOfLines: 1 }}
-                          class={`text-[11px] line-clamp-1 truncate flex-1 ${
+                          class={`text-xs line-clamp-1 truncate flex-1 ${
                             active() ? `font-semibold ${primaryText()}` : secondaryText()
                           }`}
                         >
                           {pt().x}
                         </Text>
                       </View>
-                      <Text class={`text-[11px] font-medium tabular-nums shrink-0 ${primaryText()}`}>
+                      <Text class={`text-xs font-medium tabular-nums shrink-0 ${primaryText()}`}>
                         {formatCompactNumber(pt().y, resolvedLocale())}
                       </Text>
                     </Button>

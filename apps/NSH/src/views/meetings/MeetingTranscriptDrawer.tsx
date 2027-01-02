@@ -81,7 +81,7 @@ export function MeetingTranscriptDrawer(props: MeetingTranscriptDrawerProps): JS
       {/* Compact 46px Drawer Header */}
       <View class="h-[46px] px-4 border-b border-outline/40 flex-row items-center justify-between gap-2 shrink-0">
         <View class="flex-row items-center gap-2 min-w-0">
-          <Text class="text-sm font-semibold text-foreground">
+          <Text class="text-base font-semibold text-foreground">
             {isZh() ? "逐字稿" : "Transcript"}
           </Text>
           <Text class="text-xs text-ink-tertiary tabular-nums">
@@ -207,10 +207,10 @@ export function MeetingTranscriptDrawer(props: MeetingTranscriptDrawerProps): JS
           else={
             <View class="py-12 items-center gap-2">
               <ToneIcon name="align-left" size={18} class="tint-ink-tertiary" />
-              <Text class="text-xs font-medium text-ink-secondary">
+              <Text class="text-sm font-medium text-ink-secondary">
                 {isZh() ? "暂无逐字稿记录" : "No transcript yet"}
               </Text>
-              <Text class="text-[11px] text-ink-tertiary text-center leading-relaxed px-2">
+              <Text class="text-xs text-ink-tertiary text-center leading-relaxed px-2">
                 {isZh()
                   ? "开录后实时听写将在此滚动；也可在上方随时手动记下一条发言。"
                   : "Live speech appears here during recording, or add a note above."}
@@ -247,12 +247,12 @@ export function MeetingTranscriptDrawer(props: MeetingTranscriptDrawerProps): JS
                           class="rounded-sm px-1 py-0.5 -ml-1 hover:bg-tint-field flex-row items-center gap-1"
                           onPress={() => startInlineRename(rawSpeaker())}
                         >
-                          <Text class="text-xs font-semibold text-foreground truncate">
+                          <Text class="text-sm font-semibold text-foreground truncate">
                             {displaySpeaker()}
                           </Text>
                           <ToneIcon name="pencil" size={10} class="tint-ink-tertiary" />
                         </Button>
-                        <Text class="text-[11px] font-mono text-ink-tertiary tabular-nums">
+                        <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
                           {formatTimestampMs(seg().startMs)}
                         </Text>
                       </View>
@@ -263,7 +263,7 @@ export function MeetingTranscriptDrawer(props: MeetingTranscriptDrawerProps): JS
                         />
                       </If>
                     </View>
-                    <Text class="text-[13px] text-foreground/90 leading-relaxed">{seg().text}</Text>
+                    <Text class="text-base text-foreground/90 leading-relaxed">{seg().text}</Text>
                   </View>
                 );
               }}
@@ -277,12 +277,12 @@ export function MeetingTranscriptDrawer(props: MeetingTranscriptDrawerProps): JS
                 class="rounded-[10px] bg-cobalt/8 border border-cobalt/20 px-3 py-2 gap-1"
               >
                 <View class="flex-row items-center justify-between">
-                  <Text class="text-[11px] font-medium text-cobalt">
+                  <Text class="text-xs font-medium text-cobalt">
                     {isZh() ? "实时听写中…" : "Listening…"}
                   </Text>
                   <ToneBadge label="ASR" tone="accent" />
                 </View>
-                <Text class="text-[13px] italic text-ink-secondary leading-relaxed">
+                <Text class="text-base italic text-ink-secondary leading-relaxed">
                   {props.partialTranscript()}
                 </Text>
               </View>

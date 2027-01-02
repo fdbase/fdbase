@@ -102,7 +102,7 @@ function ModelOptionRow(props: {
         <View class="flex-1 min-w-0 gap-0.5 items-start">
           <View class="flex-row items-center gap-1.5 max-w-full">
             <ProviderBrandIcon modelId={props.model.id} preferModel={true} name={props.model.provider_name} kind={props.model.provider_kind} size={15} framed={false} />
-            <Text class="text-sm font-medium text-foreground truncate">{props.model.display_name || props.model.id}</Text>
+            <Text class="text-base font-medium text-foreground truncate">{props.model.display_name || props.model.id}</Text>
             <If when={props.model.is_default}><ToneBadge label={t("agent.model.defaultBadge")} tone="accent" /></If>
           </View>
 
@@ -399,7 +399,7 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
           testID={`${prefix()}-model-search`}
           autoCorrect={false}
           spellCheck={false}
-          class="flex-1 text-xs text-foreground placeholder:text-ink-tertiary bg-transparent"
+          class="flex-1 text-sm text-foreground placeholder:text-ink-tertiary bg-transparent"
           onCompositionChange={({ composing }) => {
             searchComposing = composing;
             if (!composing) {
@@ -469,7 +469,7 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
                 >
                   <View class="flex-row items-center gap-2 flex-1 min-w-0">
                     <EngineIcon engineId="space:default" size={15} />
-                    <Text class="text-sm font-medium text-foreground truncate">
+                    <Text class="text-base font-medium text-foreground truncate">
                       {t("agent.spaceModel")}
                     </Text>
                   </View>
@@ -498,7 +498,7 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
                     >
                       <View class="flex-row items-center gap-2 flex-1 min-w-0">
                         <EngineIcon engineId={resolveAgentEngineIconId(agent().id)} size={15} />
-                        <Text class="text-sm font-medium text-foreground truncate">
+                        <Text class="text-base font-medium text-foreground truncate">
                           {formatHarnessAgentName(agent())}
                         </Text>
                       </View>

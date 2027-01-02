@@ -95,7 +95,7 @@ function CalendarIcsDialogInner(props: InnerProps): JSX.Element {
     >
       {/* Target Calendar Selector */}
       <View class="gap-1.5">
-        <Text class="text-xs font-medium text-ink-secondary">{t("calendar.ics.targetCalendar")}</Text>
+        <Text class="text-sm font-medium text-ink-secondary">{t("calendar.ics.targetCalendar")}</Text>
         <View class="flex-row items-center gap-1.5 flex-wrap">
           <Each of={props.calendars()} key={(cal) => cal.id}>
             {(cal) => {
@@ -122,7 +122,7 @@ function CalendarIcsDialogInner(props: InnerProps): JSX.Element {
 
       {/* Import Section */}
       <View class="gap-2 pt-2 border-t border-border">
-        <Text class="text-xs font-semibold text-foreground">{t("calendar.ics.importSection")}</Text>
+        <Text class="text-base font-semibold text-foreground">{t("calendar.ics.importSection")}</Text>
         <ToneInput
           testID="cal-ics-input"
           multiline={true}
@@ -147,7 +147,7 @@ function CalendarIcsDialogInner(props: InnerProps): JSX.Element {
       {/* Export Section */}
       <View class="gap-2 pt-2 border-t border-border">
         <View class="flex-row items-center justify-between gap-2">
-          <Text class="text-xs font-semibold text-foreground">{t("calendar.ics.exportSection")}</Text>
+          <Text class="text-base font-semibold text-foreground">{t("calendar.ics.exportSection")}</Text>
           <View class="flex-row items-center gap-1.5">
             <If when={Boolean(exportedIcs())}>
               <ToneCopyButton

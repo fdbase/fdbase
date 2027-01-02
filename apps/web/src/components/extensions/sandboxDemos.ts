@@ -78,6 +78,10 @@ export const SANDBOX_BRIDGE_DEMO_SRCDOC = `<!doctype html>
     --ink-muted: GrayText;
     --border: currentColor;
     --accent: CanvasText;
+    --type-base: 14px;
+    --type-callout: max(11px, calc(var(--type-base) - 1px));
+    --type-caption: max(10px, calc(var(--type-base) - 2px));
+    --type-micro: max(10px, calc(var(--type-base) - 3px));
   }
   * { box-sizing: border-box; }
   body {
@@ -86,7 +90,7 @@ export const SANDBOX_BRIDGE_DEMO_SRCDOC = `<!doctype html>
     background: var(--bg);
     color: var(--ink);
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;
-    font-size: 13px;
+    font-size: var(--type-callout);
     line-height: 1.5;
   }
   .head {
@@ -98,11 +102,11 @@ export const SANDBOX_BRIDGE_DEMO_SRCDOC = `<!doctype html>
   }
   .title {
     font-weight: 600;
-    font-size: 14px;
+    font-size: var(--type-base);
   }
   .pill {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 11px;
+    font-size: var(--type-micro);
     padding: 2px 8px;
     border-radius: 999px;
     border: 1px solid var(--border);
@@ -117,7 +121,7 @@ export const SANDBOX_BRIDGE_DEMO_SRCDOC = `<!doctype html>
   button {
     cursor: pointer;
     font: inherit;
-    font-size: 12px;
+    font-size: var(--type-caption);
     font-weight: 500;
     padding: 5px 10px;
     border-radius: 999px;
@@ -136,7 +140,7 @@ export const SANDBOX_BRIDGE_DEMO_SRCDOC = `<!doctype html>
     background: var(--surface);
     color: var(--ink-muted);
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 11px;
+    font-size: var(--type-micro);
     min-height: 136px;
     max-height: 168px;
     overflow: auto;

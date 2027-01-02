@@ -68,8 +68,8 @@ const SPINNER_TINT_CLASSES: Record<ToneButtonVariant, string> = {
 };
 
 const SIZE_CLASSES: Record<ToneButtonSize, string> = {
-  sm: "h-7 px-2.5 rounded-sm",
-  md: "h-8 px-3.5 rounded-md",
+  sm: "min-h-7 px-2.5 py-0.5 rounded-sm",
+  md: "min-h-8 px-3.5 py-1 rounded-md",
   icon: "h-8 w-8 rounded-md",
 };
 
@@ -124,7 +124,7 @@ export function ToneButton(props: ToneButtonProps): JSX.Element {
         <If when={Boolean(props.children)}>{props.children}</If>
         <If when={Boolean(props.label)}>
           <Text
-            class={`text-sm ${TEXT_CLASSES[variant()]} ${props.disabled && !props.busy ? "text-ink-tertiary" : ""}`}
+            class={`text-base ${TEXT_CLASSES[variant()]} ${props.disabled && !props.busy ? "text-ink-tertiary" : ""}`}
           >
             {props.label}
           </Text>

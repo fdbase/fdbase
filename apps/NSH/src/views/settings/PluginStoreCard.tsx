@@ -61,7 +61,7 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
         />
         <View class="flex-1 min-w-0 gap-0.5">
           <View class="flex-row items-center gap-1.5 min-w-0">
-            <Text class="text-sm font-semibold text-foreground truncate">
+            <Text class="text-base font-semibold text-foreground truncate">
               {props.item.title}
             </Text>
             <If when={hasHealthWarning()}>
@@ -73,7 +73,7 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
               </Text>
             </If>
           </View>
-          <Text class="text-xs text-ink-tertiary truncate">
+          <Text class="text-sm text-ink-secondary truncate">
             {props.item.tagline}
           </Text>
         </View>
@@ -86,9 +86,9 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
             accessibilityLabel={`${t("common.open")} ${props.item.title}`}
             style={AGENT_MOTION.hover}
             onPress={() => props.onOpenRoute?.(props.item)}
-            class="h-7 px-2.5 rounded-[7px] bg-tint-field hover:bg-tint-strong items-center justify-center"
+            class="min-h-7 px-2.5 py-0.5 rounded-[7px] bg-tint-field hover:bg-tint-strong items-center justify-center"
           >
-            <Text class="text-xs font-medium text-foreground">{t("common.open")}</Text>
+            <Text class="text-sm font-medium text-foreground">{t("common.open")}</Text>
           </Button>
         </If>
 
@@ -125,9 +125,9 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
                 disabled={Boolean(props.busy)}
                 style={AGENT_MOTION.hover}
                 onPress={() => props.onDeployTemplate?.(props.item)}
-                class="h-7 px-2.5 rounded-[7px] bg-tint-field hover:bg-tint-strong items-center justify-center"
+                class="min-h-7 px-2.5 py-0.5 rounded-[7px] bg-tint-field hover:bg-tint-strong items-center justify-center"
               >
-                <Text class="text-xs font-medium text-foreground">
+                <Text class="text-sm font-medium text-foreground">
                   {props.busy
                     ? t("settings.plugins.action.deploying")
                     : t("settings.plugins.action.deploy")}
@@ -135,7 +135,7 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
               </Button>
             }
           >
-            <Text class="text-xs text-ink-tertiary px-1">
+            <Text class="text-sm text-ink-tertiary px-1">
               {t("settings.plugins.action.deployed")}
             </Text>
           </If>
@@ -151,9 +151,9 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
                 accessibilityLabel={`${t("settings.plugins.action.applyTheme")} ${props.item.title}`}
                 style={AGENT_MOTION.hover}
                 onPress={() => props.onApplyTheme?.(props.item)}
-                class="h-7 px-2.5 rounded-[7px] bg-tint-field hover:bg-tint-strong items-center justify-center"
+                class="min-h-7 px-2.5 py-0.5 rounded-[7px] bg-tint-field hover:bg-tint-strong items-center justify-center"
               >
-                <Text class="text-xs font-medium text-foreground">
+                <Text class="text-sm font-medium text-foreground">
                   {t("settings.plugins.action.applyTheme")}
                 </Text>
               </Button>
@@ -161,7 +161,7 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
           >
             <Text
               testID={`plugin-theme-active-${props.item.slug}`}
-              class="text-xs font-medium text-ink-secondary px-1"
+              class="text-sm font-medium text-ink-secondary px-1"
             >
               {t("settings.plugins.action.activeTheme")}
             </Text>
@@ -178,9 +178,9 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
                 accessibilityLabel={`${t("settings.plugins.action.get")} ${props.item.title}`}
                 style={AGENT_MOTION.hover}
                 onPress={() => props.onSelect(props.item)}
-                class="h-7 px-2.5 rounded-[7px] bg-tint-field hover:bg-tint-strong items-center justify-center"
+                class="min-h-7 px-2.5 py-0.5 rounded-[7px] bg-tint-field hover:bg-tint-strong items-center justify-center"
               >
-                <Text class="text-xs font-medium text-foreground">
+                <Text class="text-sm font-medium text-foreground">
                   {t("settings.plugins.action.get")}
                 </Text>
               </Button>

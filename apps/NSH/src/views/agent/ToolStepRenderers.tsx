@@ -6,7 +6,7 @@
  * - MCP: result-first layout with collapsed arguments via native `<Collapsible>`
  * - SubagentSummaryRow: single-line summary with drill-down into `SubagentInspectorPane`
  * - 30Hz rotating `refresh-cw` spinner -> 150ms live completion `check`/`alert-circle` micro-pop
- *   (zero replay on historical cards; Fill-OR-Border; zero `text-[11px]`).
+ *   (zero replay on historical cards; Fill-OR-Border; strictly semantic typography tokens).
  */
 import { createMotion, effect, type JSX, reduceMotion, Scroll, signal, Text, View } from "nsh";
 import { Button, Collapsible, Progress } from "nsh/base";

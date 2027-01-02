@@ -4,7 +4,7 @@
  * Backed 100% by the unified `LocalHarnessBinding` DTO (`harness`, `compute_node_id`, `workspace_dir`,
  * `fallback_to_cloud`, `worktree_mode`, `max_concurrent_tasks`) and live `available_nodes`.
  *
- * Strictly follows NSH v0.12 rules (no props destructuring, PascalCase tags, zero `text-[11px]`,
+ * Strictly follows NSH v0.12 rules (no props destructuring, PascalCase tags, zero hardcoded px text sizes,
  * semantic radii, `resolveMotionStyle`, zero raw Unicode UI glyphs).
  */
 import { computed, type JSX, Text, View } from "nsh";

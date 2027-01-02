@@ -270,7 +270,7 @@ export function AskUserQuestionCard(props: AskUserQuestionCardProps): JSX.Elemen
       <View class="flex-row items-center justify-between gap-2 flex-wrap">
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
           <ToneIcon name="message-square" size={15} class="tint-cobalt shrink-0" />
-          <Text class="text-sm font-medium text-foreground truncate">
+          <Text class="text-base font-medium text-foreground truncate">
             {props.request.title || t("agent.question.title")}
           </Text>
         </View>
@@ -297,7 +297,7 @@ export function AskUserQuestionCard(props: AskUserQuestionCardProps): JSX.Elemen
           const pickedIds = () => selectedByQ()[q().id] ?? [];
           return (
             <View class="gap-2">
-              <Text class="text-sm text-foreground leading-relaxed">{q().prompt}</Text>
+              <Text class="text-base text-foreground leading-relaxed">{q().prompt}</Text>
 
               <View class="gap-1.5">
                 <Each of={q().options} key={(opt) => opt.id}>
@@ -316,9 +316,9 @@ export function AskUserQuestionCard(props: AskUserQuestionCardProps): JSX.Elemen
                         }`}
                       >
                         <View class="flex-1 min-w-0 gap-0.5">
-                          <Text class="text-sm font-medium text-foreground">{opt().label}</Text>
+                          <Text class="text-base font-medium text-foreground">{opt().label}</Text>
                           <If when={Boolean(opt().description)}>
-                            <Text class="text-xs text-ink-secondary">{opt().description}</Text>
+                            <Text class="text-sm text-ink-secondary">{opt().description}</Text>
                           </If>
                         </View>
                         <If when={selected()}>

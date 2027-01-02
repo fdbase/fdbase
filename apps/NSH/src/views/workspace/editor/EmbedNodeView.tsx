@@ -163,12 +163,12 @@ export function EmbedNodeView(props: EmbedNodeViewProps): JSX.Element {
               <ToneIcon name="lock" size={15} class="tint-ink-secondary" />
             </View>
             <View class="flex-col gap-0.5 flex-1 min-w-0">
-              <Text class="text-sm font-medium text-foreground">
+              <Text class="text-base font-medium text-foreground">
                 {props.unauthorized
                   ? editorCopy().embedLockedUnauthTitle
                   : editorCopy().embedLockedPluginTitle}
               </Text>
-              <Text class="text-xs text-ink-secondary">
+              <Text class="text-sm text-ink-secondary">
                 {props.disabledReason ||
                   (props.unauthorized
                     ? editorCopy().embedLockedUnauthDesc
@@ -211,7 +211,7 @@ export function EmbedNodeView(props: EmbedNodeViewProps): JSX.Element {
             <View class="px-3.5 py-2.5 border-b border-border flex-row items-center justify-between gap-2 bg-background">
               <View class="flex-row items-center gap-2 min-w-0 flex-1">
                 <ToneIcon name="table-2" size={14} class="tint-ink-secondary" />
-                <Text class="text-sm font-semibold text-foreground truncate">
+                <Text class="text-base font-semibold text-foreground truncate">
                   {props.tableData?.title || props.spec.title || props.spec.id || "Table"}
                 </Text>
                 <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
@@ -331,7 +331,7 @@ export function EmbedNodeView(props: EmbedNodeViewProps): JSX.Element {
                         </Button>
 
                         <Text
-                          class={`text-sm flex-1 truncate ${
+                          class={`text-base flex-1 truncate ${
                             checked() ? "line-through text-ink-tertiary" : "text-foreground"
                           }`}
                         >
@@ -373,7 +373,7 @@ export function EmbedNodeView(props: EmbedNodeViewProps): JSX.Element {
             <View class="px-3.5 py-2.5 border-b border-border flex-row items-center justify-between gap-2 bg-background">
               <View class="flex-row items-center gap-2 min-w-0 flex-1">
                 <ToneIcon name="paperclip" size={14} class="tint-ink-secondary" />
-                <Text class="text-sm font-semibold text-foreground truncate">
+                <Text class="text-base font-semibold text-foreground truncate">
                   {props.fileData?.name || props.spec.title || props.spec.id || "File"}
                 </Text>
                 <If when={typeof props.fileData?.sizeBytes === "number"}>
@@ -445,7 +445,7 @@ export function EmbedNodeView(props: EmbedNodeViewProps): JSX.Element {
                   size={15}
                   class="tint-ink-secondary"
                 />
-                <Text class="text-sm font-semibold text-foreground truncate">
+                <Text class="text-base font-semibold text-foreground truncate">
                   {props.calendarData?.title || props.spec.title || props.spec.id}
                 </Text>
                 <View class="px-1.5 py-0.5 rounded-[5px] bg-tint-field shrink-0">
@@ -502,7 +502,7 @@ export function EmbedNodeView(props: EmbedNodeViewProps): JSX.Element {
                 <Text class="text-xs font-medium text-ink-tertiary">
                   {editorCopy().embedMeetingSummary}
                 </Text>
-                <Text class="text-xs text-foreground">{props.calendarData?.summary ?? ""}</Text>
+                <Text class="text-sm text-foreground">{props.calendarData?.summary ?? ""}</Text>
               </View>
             </If>
 

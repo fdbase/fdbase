@@ -50,7 +50,7 @@ export function MeetingAlertsStrip(props: MeetingAlertsStripProps): JSX.Element 
             class="flex-row items-center gap-2 rounded-[10px] bg-cobalt/10 border border-cobalt/25 px-3 py-2"
           >
             <ToneIcon name="shield" size={14} class="tint-cobalt shrink-0" />
-            <Text class="flex-1 text-xs text-foreground">{props.complianceText()}</Text>
+            <Text class="flex-1 text-sm text-foreground">{props.complianceText()}</Text>
           </View>
         </If>
 
@@ -61,12 +61,12 @@ export function MeetingAlertsStrip(props: MeetingAlertsStripProps): JSX.Element 
             class="flex-row items-center justify-between gap-3 rounded-[10px] bg-cobalt/12 border border-cobalt/35 px-3.5 py-2"
           >
             <View class="flex-1 min-w-0 gap-0.5">
-              <Text class="text-xs font-semibold text-foreground">
+              <Text class="text-sm font-semibold text-foreground">
                 {isZh()
                   ? `检测到正在进行中的 ${props.detectedMeeting()!.appName}（绝不自动偷录）`
                   : `Active ${props.detectedMeeting()!.appName} session detected (never auto-records)`}
               </Text>
-              <Text class="text-xs text-ink-secondary">
+              <Text class="text-sm text-ink-secondary">
                 {isZh()
                   ? "确认已告知参会人后，可手动点击以合规双轨模式开录。"
                   : "After informing participants, click to start compliant dual-track recording."}
@@ -97,7 +97,7 @@ export function MeetingAlertsStrip(props: MeetingAlertsStripProps): JSX.Element 
             testID="meetings-tcc-warning"
             class="flex-row items-center justify-between gap-3 rounded-[10px] bg-warning/15 border border-warning/35 px-3.5 py-2"
           >
-            <Text class="flex-1 text-xs text-foreground">
+            <Text class="flex-1 text-sm text-foreground">
               {isZh()
                 ? "检测到持续静音：可能缺少 macOS 麦克风或「系统音频录制」权限，请在 系统设置 → 隐私与安全性 中授权 FDBase。"
                 : "Continuous silence detected: check macOS Microphone / System Audio Recording permission in System Settings."}
@@ -118,7 +118,7 @@ export function MeetingAlertsStrip(props: MeetingAlertsStripProps): JSX.Element 
             testID="meetings-tap-fallback-banner"
             class="flex-row items-center justify-between gap-3 rounded-[10px] bg-warning/10 border border-warning/30 px-3.5 py-2"
           >
-            <Text class="flex-1 text-xs text-foreground">
+            <Text class="flex-1 text-sm text-foreground">
               {isZh()
                 ? `系统音频采集不可用（${props.tapFallbackReason()}），已自动回退至单麦克风模式。`
                 : `System audio tap unavailable (${props.tapFallbackReason()}); fell back to mic-only capture.`}
@@ -139,7 +139,7 @@ export function MeetingAlertsStrip(props: MeetingAlertsStripProps): JSX.Element 
             testID="meetings-error-banner"
             class="flex-row items-center justify-between gap-3 rounded-[10px] bg-destructive/10 border border-destructive/30 px-3.5 py-2"
           >
-            <Text class="flex-1 text-xs text-foreground">
+            <Text class="flex-1 text-sm text-foreground">
               {props.captureError()!.toLowerCase().includes("quota")
                 ? isZh()
                   ? `本机离线音频配额已满：${props.captureError()}。请先在左下角队列中上传或清理。`

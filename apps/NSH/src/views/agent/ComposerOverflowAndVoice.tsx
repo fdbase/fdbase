@@ -64,7 +64,7 @@ export function ComposerOverflowMenu(props: ComposerOverflowMenuProps): JSX.Elem
             }}
             class="px-2.5 py-1.5 rounded-sm bg-transparent hover:bg-tint-field flex-row items-center justify-between"
           >
-            <Text class="text-xs text-foreground">{t("agent.effort.label")}</Text>
+            <Text class="text-sm text-foreground">{t("agent.effort.label")}</Text>
             <Text class="text-xs text-ink-secondary">{props.effortLabel}</Text>
           </Button>
         </If>
@@ -80,7 +80,7 @@ export function ComposerOverflowMenu(props: ComposerOverflowMenuProps): JSX.Elem
             }}
             class="px-2.5 py-1.5 rounded-sm bg-transparent hover:bg-tint-field flex-row items-center justify-between"
           >
-            <Text class="text-xs text-foreground">{t("settings.permissions.modeLabel")}</Text>
+            <Text class="text-sm text-foreground">{t("settings.permissions.modeLabel")}</Text>
             <Text class="text-xs text-ink-secondary">{props.permissionMode ?? ""}</Text>
           </Button>
         </If>
@@ -94,7 +94,7 @@ export function ComposerOverflowMenu(props: ComposerOverflowMenuProps): JSX.Elem
             }}
             class="px-2.5 py-1.5 rounded-sm bg-transparent hover:bg-tint-field flex-row items-center justify-between"
           >
-            <Text class="text-xs text-foreground">
+            <Text class="text-sm text-foreground">
               {composerLocaleText("添加附件", "Add attachment")}
             </Text>
             <ToneIcon name="paperclip" size={12} class="tint-ink-secondary" />
@@ -110,7 +110,7 @@ export function ComposerOverflowMenu(props: ComposerOverflowMenuProps): JSX.Elem
             }}
             class="px-2.5 py-1.5 rounded-sm bg-transparent hover:bg-tint-field flex-row items-center justify-between"
           >
-            <Text class="text-xs text-foreground">
+            <Text class="text-sm text-foreground">
               {composerLocaleText("提及对象或资源 (@)", "Mention (@)")}
             </Text>
             <Text class="text-xs font-mono text-ink-secondary">@</Text>
@@ -126,7 +126,7 @@ export function ComposerOverflowMenu(props: ComposerOverflowMenuProps): JSX.Elem
             }}
             class="px-2.5 py-1.5 rounded-sm bg-transparent hover:bg-tint-field flex-row items-center justify-between"
           >
-            <Text class="text-xs text-foreground">{t("agent.voiceStartTooltip")}</Text>
+            <Text class="text-sm text-foreground">{t("agent.voiceStartTooltip")}</Text>
             <ToneIcon name="mic" size={12} class="tint-ink-secondary" />
           </Button>
         </If>
@@ -140,7 +140,7 @@ export function ComposerOverflowMenu(props: ComposerOverflowMenuProps): JSX.Elem
             }}
             class="px-2.5 py-1.5 rounded-sm bg-transparent hover:bg-tint-field flex-row items-center justify-between"
           >
-            <Text class="text-xs text-foreground">{t("settings.runtime.inspect")}</Text>
+            <Text class="text-sm text-foreground">{t("settings.runtime.inspect")}</Text>
             <ToneIcon name="cpu" size={12} class="tint-ink-secondary" />
           </Button>
         </If>

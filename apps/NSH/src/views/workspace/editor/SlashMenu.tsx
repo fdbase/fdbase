@@ -75,10 +75,10 @@ export function SlashMenu(props: SlashMenuProps): JSX.Element {
                     />
                   </View>
                   <View class="flex-1 flex-col gap-0.5 min-w-0">
-                    <Text class="text-sm font-medium text-foreground truncate">
+                    <Text class="text-base font-medium text-foreground truncate">
                       {editorCopy()[item().titleKey]}
                     </Text>
-                    <Text class="text-xs text-ink-tertiary truncate">
+                    <Text class="text-sm text-ink-tertiary truncate">
                       {editorCopy()[item().descKey]}
                     </Text>
                   </View>

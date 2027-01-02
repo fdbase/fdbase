@@ -266,7 +266,7 @@ export function NotificationPopover(): JSX.Element {
                                   : "bg-foreground"
                             }`}
                           />
-                          <Text class="text-sm font-medium text-foreground flex-1 truncate">
+                          <Text class="text-base font-medium text-foreground flex-1 truncate">
                             {item().title}
                           </Text>
                         </View>
@@ -282,7 +282,7 @@ export function NotificationPopover(): JSX.Element {
                         </If>
                       </View>
                       <If when={Boolean(item().body)}>
-                        <Text class="text-xs text-ink-secondary">{item().body}</Text>
+                        <Text class="text-sm text-ink-secondary">{item().body}</Text>
                       </If>
                     </View>
                   }
@@ -294,7 +294,7 @@ export function NotificationPopover(): JSX.Element {
                     <View class="flex-row items-center justify-between gap-2">
                       <View class="flex-row items-center gap-2 flex-1 min-w-0">
                         <View class="h-2 w-2 shrink-0 rounded-full bg-warning" />
-                        <Text class="text-sm font-medium text-foreground flex-1 truncate">
+                        <Text class="text-base font-medium text-foreground flex-1 truncate">
                           {item().title}
                         </Text>
                       </View>
@@ -313,7 +313,7 @@ export function NotificationPopover(): JSX.Element {
                     </If>
 
                     <If when={hasPayload() && !isExpanded()}>
-                      <Text class="text-xs text-ink-secondary truncate">
+                      <Text class="text-sm text-ink-secondary truncate">
                         {safeSummary()}
                       </Text>
                     </If>

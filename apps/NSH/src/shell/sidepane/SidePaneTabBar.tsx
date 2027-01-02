@@ -95,7 +95,7 @@ export function SidePaneTabBar(): JSX.Element {
                           }
                         />
                         <Text
-                          class={`text-xs truncate ${
+                          class={`text-sm truncate ${
                             isActive()
                               ? "font-medium text-foreground"
                               : "text-ink-secondary"
@@ -131,7 +131,7 @@ export function SidePaneTabBar(): JSX.Element {
                       togglePinTab(tab().id);
                     }}
                   >
-                    <Text class="text-sm text-foreground">
+                    <Text class="text-base text-foreground">
                       {tab().pinned ? t("sidepane.unpin") : t("sidepane.pin")}
                     </Text>
                   </MenuItem>
@@ -143,7 +143,7 @@ export function SidePaneTabBar(): JSX.Element {
                       closeSidePaneTab(tab().id);
                     }}
                   >
-                    <Text class="text-sm text-foreground">{t("sidepane.closeTab")}</Text>
+                    <Text class="text-base text-foreground">{t("sidepane.closeTab")}</Text>
                   </MenuItem>
                   <MenuItem
                     testID={`sidepane-ctx-close-others-${tab().key}`}
@@ -152,7 +152,7 @@ export function SidePaneTabBar(): JSX.Element {
                       closeOtherTabs(tab().id);
                     }}
                   >
-                    <Text class="text-sm text-foreground">{t("sidepane.closeOthers")}</Text>
+                    <Text class="text-base text-foreground">{t("sidepane.closeOthers")}</Text>
                   </MenuItem>
                   <MenuItem
                     testID={`sidepane-ctx-close-all-${tab().key}`}
@@ -161,7 +161,7 @@ export function SidePaneTabBar(): JSX.Element {
                       closeAllTabs();
                     }}
                   >
-                    <Text class="text-sm text-foreground">{t("sidepane.closeAll")}</Text>
+                    <Text class="text-base text-foreground">{t("sidepane.closeAll")}</Text>
                   </MenuItem>
                 </ContextMenu>
               );

@@ -69,7 +69,7 @@ export function AgentHubSidebarSections(props: AgentHubSidebarSectionsProps): JS
         <View class="flex-row items-center gap-2 min-w-0 flex-1">
           <ToneIcon name="star" size={13} class="tint-warning shrink-0" />
           <Text
-            class={`text-sm truncate ${
+            class={`text-base truncate ${
               supervisorSelected() ? "font-semibold text-foreground" : "font-medium text-foreground"
             }`}
           >
@@ -95,7 +95,7 @@ export function AgentHubSidebarSections(props: AgentHubSidebarSectionsProps): JS
         >
           <View class="flex-row items-center gap-2 min-w-0 flex-1">
             <ToneIcon name="bell" size={13} class="tint-ink-secondary shrink-0" />
-            <Text class="text-sm font-medium text-foreground truncate">
+            <Text class="text-base font-medium text-foreground truncate">
               {isZh() ? "需要我处理" : "Needs You"}
             </Text>
           </View>
@@ -148,7 +148,7 @@ export function AgentHubSidebarSections(props: AgentHubSidebarSectionsProps): JS
                   }`}
                 >
                   <View class="flex-1 min-w-0 gap-0.5">
-                    <Text class="text-sm text-foreground truncate">
+                    <Text class="text-base text-foreground truncate">
                       {worker().conversation.title}
                     </Text>
                     <Text class="text-xs text-ink-tertiary truncate">{subtitle()}</Text>
@@ -178,12 +178,12 @@ export function AgentHubSidebarSections(props: AgentHubSidebarSectionsProps): JS
               onPress={() =>
                 props.onSelectSubMode(props.subMode === "bots" ? "chat" : "bots")
               }
-              class={`flex-1 h-7 px-2 rounded-sm flex-row items-center justify-center gap-1.5 ${
+              class={`flex-1 h-8 px-2 rounded-sm flex-row items-center justify-center gap-1.5 ${
                 props.subMode === "bots" ? "bg-tint-strong" : "hover:bg-tint-field"
               }`}
             >
               <ToneIcon name="users" size={12} class="tint-ink-secondary shrink-0" />
-              <Text class="text-xs font-medium text-foreground truncate">
+              <Text class="text-sm font-medium text-foreground truncate">
                 {isZh() ? "专职岗位" : "Roles"}
               </Text>
             </Button>
@@ -196,12 +196,12 @@ export function AgentHubSidebarSections(props: AgentHubSidebarSectionsProps): JS
               onPress={() =>
                 props.onSelectSubMode(props.subMode === "workflows" ? "chat" : "workflows")
               }
-              class={`flex-1 h-7 px-2 rounded-sm flex-row items-center justify-center gap-1.5 ${
+              class={`flex-1 h-8 px-2 rounded-sm flex-row items-center justify-center gap-1.5 ${
                 props.subMode === "workflows" ? "bg-tint-strong" : "hover:bg-tint-field"
               }`}
             >
               <ToneIcon name="workflow" size={12} class="tint-ink-secondary shrink-0" />
-              <Text class="text-xs font-medium text-foreground truncate">
+              <Text class="text-sm font-medium text-foreground truncate">
                 {isZh() ? "工作流" : "Workflows"}
               </Text>
             </Button>

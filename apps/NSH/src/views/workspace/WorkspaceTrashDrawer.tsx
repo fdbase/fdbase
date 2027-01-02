@@ -221,7 +221,7 @@ export function WorkspaceTrashDrawer(props: WorkspaceTrashDrawerProps): JSX.Elem
                           class="tint-ink-secondary shrink-0"
                         />
                         <View class="flex-1 min-w-0 gap-0.5">
-                          <Text class="text-sm font-medium text-foreground truncate">
+                          <Text class="text-base font-medium text-foreground truncate">
                             {title()}
                           </Text>
                           <View class="flex-row items-center gap-1.5">
@@ -247,11 +247,11 @@ export function WorkspaceTrashDrawer(props: WorkspaceTrashDrawerProps): JSX.Elem
                             busy={isBusy()}
                             accessibilityLabel={isEn() ? `Restore ${title()}` : `还原 ${title()}`}
                             style={MOTION.press}
-                            class="h-7 px-2 rounded-[6px] flex-row items-center gap-1 hover:bg-tint-strong active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                            class="h-8 px-2.5 rounded-[6px] flex-row items-center gap-1 hover:bg-tint-strong active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
                             onPress={() => void props.onRestore(item())}
                           >
                             <ToneIcon name="rotate-ccw" size={13} class="tint-ink-secondary" />
-                            <Text class="text-xs font-medium text-foreground">
+                            <Text class="text-sm font-medium text-foreground">
                               {isEn() ? "Restore" : "还原"}
                             </Text>
                           </Button>
@@ -263,7 +263,7 @@ export function WorkspaceTrashDrawer(props: WorkspaceTrashDrawerProps): JSX.Elem
                               isEn() ? `Delete ${title()} permanently` : `永久删除 ${title()}`
                             }
                             style={MOTION.press}
-                            class="h-7 w-7 rounded-[6px] items-center justify-center hover:bg-destructive/10 active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                            class="h-8 w-8 rounded-[6px] items-center justify-center hover:bg-destructive/10 active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
                             onPress={() => confirmDeleteId.set(item().id)}
                           >
                             <ToneIcon name="trash-2" size={13} class="tint-destructive" />

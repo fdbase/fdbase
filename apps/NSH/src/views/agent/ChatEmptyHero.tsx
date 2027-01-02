@@ -50,7 +50,7 @@ export function ChatEmptyHero(props: ChatEmptyHeroProps): JSX.Element {
         <If when={Boolean(statusLine())}>
           <Text
             testID={`${prefix()}-status`}
-            class="text-xs text-ink-tertiary text-center truncate max-w-full"
+            class="text-sm text-ink-tertiary text-center truncate max-w-full"
           >
             {statusLine()}
           </Text>
@@ -71,11 +71,11 @@ export function ChatEmptyHero(props: ChatEmptyHeroProps): JSX.Element {
                 onPress={() => props.onSelectPrompt(item().prompt, item())}
                 class="px-3.5 py-2.5 rounded-[12px] bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-col items-start justify-center gap-0.5 max-w-[290px] focus-visible:outline-2 focus-visible:outline-ring"
               >
-                <Text class="text-sm font-medium text-foreground truncate max-w-full">
+                <Text class="text-base font-medium text-foreground truncate max-w-full">
                   {item().label}
                 </Text>
                 <If when={Boolean(item().hint?.trim())}>
-                  <Text class="text-xs text-ink-tertiary truncate max-w-full">
+                  <Text class="text-sm text-ink-tertiary truncate max-w-full">
                     {item().hint?.trim() ?? ""}
                   </Text>
                 </If>

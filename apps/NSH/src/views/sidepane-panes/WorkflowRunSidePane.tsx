@@ -165,7 +165,7 @@ export function WorkflowRunSidePane(props: WorkflowRunSidePaneProps): JSX.Elemen
           return (
             <Scroll class="flex-1" contentClass="p-4 gap-4">
               <View class="gap-1.5">
-                <Text class="text-base font-semibold text-foreground">{displayWorkflowName()}</Text>
+                <Text class="text-lg font-semibold text-foreground">{displayWorkflowName()}</Text>
                 <View class="flex-row items-center gap-3 flex-wrap">
                   <View class="flex-row items-center gap-1">
                     <ToneIcon name={triggerKindIcon(run().trigger_kind)} size={12} class="tint-ink-tertiary shrink-0" />
@@ -186,19 +186,19 @@ export function WorkflowRunSidePane(props: WorkflowRunSidePaneProps): JSX.Elemen
               <If when={Boolean(run().error_message)}>
                 <View style={G2} class="rounded-[10px] bg-destructive/10 px-3 py-2 flex-row items-start gap-2">
                   <ToneIcon name="alert-circle" size={13} class="tint-destructive mt-0.5 shrink-0" />
-                  <Text class="text-xs text-destructive flex-1">{run().error_message ?? ""}</Text>
+                  <Text class="text-sm text-destructive flex-1">{run().error_message ?? ""}</Text>
                 </View>
               </If>
 
               <View class="gap-2">
-                <Text class="text-xs font-medium text-ink-secondary tabular-nums">
+                <Text class="text-sm font-medium text-ink-secondary tabular-nums">
                   {isEn() ? `Steps (${orderedSteps().length})` : `执行步骤 (${orderedSteps().length})`}
                 </Text>
                 <If
                   when={orderedSteps().length > 0}
                   else={
                     <View style={G2} class="rounded-[10px] bg-tint-field px-3 py-2.5">
-                      <Text class="text-xs text-ink-tertiary">
+                      <Text class="text-sm text-ink-tertiary">
                         {isEn() ? "No step checkpoints recorded yet." : "暂无步骤执行记录。"}
                       </Text>
                     </View>
@@ -218,7 +218,7 @@ export function WorkflowRunSidePane(props: WorkflowRunSidePaneProps): JSX.Elemen
                             >
                               <View class="flex-row items-center gap-2 min-w-0 flex-1">
                                 <ToneIcon name={stepKindIcon(step().kind)} size={13} class="tint-ink-secondary shrink-0" />
-                                <Text class="text-xs font-medium text-foreground truncate">
+                                <Text class="text-base font-medium text-foreground truncate">
                                   {step().step_name || step().step_key}
                                 </Text>
                               </View>
@@ -234,7 +234,7 @@ export function WorkflowRunSidePane(props: WorkflowRunSidePaneProps): JSX.Elemen
                             <If when={open()}>
                               <View testID={`${baseId()}-step-detail-${step().step_key}`} class="px-3 pb-2.5 pt-1 border-t border-border gap-2">
                                 <If when={Boolean(step().error_message)}>
-                                  <Text class="text-xs text-destructive">{step().error_message ?? ""}</Text>
+                                  <Text class="text-sm text-destructive">{step().error_message ?? ""}</Text>
                                 </If>
                                 <View style={G2} class="rounded-[8px] bg-code-bg p-2.5">
                                   <Text
@@ -260,7 +260,7 @@ export function WorkflowRunSidePane(props: WorkflowRunSidePaneProps): JSX.Elemen
               <If when={hasNonEmptyPayload(run().output_json)}>
                 <View class="gap-1.5">
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-xs font-medium text-ink-secondary">
+                    <Text class="text-sm font-medium text-ink-secondary">
                       {isEn() ? "Output & Logs" : "运行产物与日志"}
                     </Text>
                     <ToneCopyButton

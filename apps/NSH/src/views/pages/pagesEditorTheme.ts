@@ -2,10 +2,11 @@
  * Pure theme/style builders for `RichEditor` inside `PageEditorCanvas`, driven by reading
  * font size (`small` / `default` / `large`) and workspace typography preferences.
  */
-import { resolveMonoFontFamily } from "../../lib/typography";
+import { DEFAULT_TYPOGRAPHY, resolveMonoFontFamily } from "../../lib/typography";
 import type { ChromeFontSize } from "../workspace/chrome/WorkspacePageChrome";
 
 export interface PageEditorTypography {
+  uiFontSize?: number;
   uiFontWeight: number;
   headingFontWeight: number;
   codeFontSize: number;
@@ -52,8 +53,8 @@ export function buildPageEditorClasses(fontSize: ChromeFontSize) {
       table: "my-3 border border-border rounded-[8px] overflow-hidden",
       tableRow: "border-b border-border",
       tableHeader:
-        "bg-surface px-3 py-2 text-xs font-medium text-ink-secondary border-r border-border",
-      tableCell: "px-3 py-2 text-sm text-foreground border-r border-border",
+        "bg-surface px-3 py-2 text-sm font-medium text-ink-secondary border-r border-border",
+      tableCell: "px-3 py-2 text-base text-foreground border-r border-border",
       image: "rounded-[8px] my-2 max-w-full",
     },
     marks: {
@@ -68,8 +69,10 @@ export function buildPageEditorClasses(fontSize: ChromeFontSize) {
 }
 
 export function buildPageEditorStyles(fontSize: ChromeFontSize, prefs: PageEditorTypography) {
-  const bodySize = fontSize === "large" ? 17 : fontSize === "small" ? 14 : 15;
-  const lineHeight = fontSize === "large" ? 30 : fontSize === "small" ? 24 : 26;
+  const baseSize = prefs.uiFontSize ?? DEFAULT_TYPOGRAPHY.uiFontSize;
+  const sizeOffset = fontSize === "large" ? 3 : fontSize === "small" ? 0 : 1;
+  const bodySize = baseSize + sizeOffset;
+  const lineHeight = bodySize + (fontSize === "large" ? 13 : fontSize === "small" ? 10 : 11);
   const letterSpacing = fontSize === "large" ? 0.25 : fontSize === "small" ? 0.1 : 0.2;
   const baseText = {
     fontWeight: prefs.uiFontWeight,

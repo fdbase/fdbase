@@ -34,12 +34,12 @@
 }
 
 .ucat-chip {
-  min-height: 26px;
+  min-height: 28px;
   padding: 0 var(--space-10);
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--secondary);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -163,13 +163,13 @@
   display: flex;
   align-items: center;
   gap: var(--space-8);
-  font-size: var(--text-callout);
+  font-size: var(--text-title3);
   font-weight: 600;
   color: var(--text);
 }
 
 .ucat-bench-sub {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
 }
 
@@ -195,7 +195,7 @@
 }
 
 .ucat-bench-label {
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 600;
   color: var(--text);
 }
@@ -204,7 +204,7 @@
   padding: var(--space-10) var(--space-12);
   border-radius: var(--radius-s);
   background-color: var(--background);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--attention);
 }
 
@@ -289,7 +289,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-8);
-  font-size: var(--text-callout);
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--text);
 }

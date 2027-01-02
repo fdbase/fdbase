@@ -77,7 +77,7 @@ export function CalendarDayView(props: CalendarDayViewProps): JSX.Element {
       <View class="flex-1 min-w-0 overflow-hidden">
         <If when={allDayOccs().length > 0}>
           <View class="flex-row items-center gap-2 pb-2.5 mb-1 border-b border-border flex-wrap">
-            <Text class="text-[11px] text-ink-tertiary pr-1">{t("calendar.allDay")}</Text>
+            <Text class="text-xs text-ink-tertiary pr-1">{t("calendar.allDay")}</Text>
             <Each
               of={allDayOccs()}
               key={(occ) => `day-ad-${occurrenceConflictKey(occ.event_id, occ.starts_at)}`}
@@ -111,7 +111,7 @@ export function CalendarDayView(props: CalendarDayViewProps): JSX.Element {
                   style={{ height: HOUR_HEIGHT }}
                   class="items-end justify-start"
                 >
-                  <Text class="text-[11px] text-ink-tertiary tabular-nums">
+                  <Text class="text-xs text-ink-tertiary tabular-nums">
                     {`${pad2(hour)}:00`}
                   </Text>
                 </View>
@@ -197,18 +197,18 @@ export function CalendarDayView(props: CalendarDayViewProps): JSX.Element {
                         <View class={`h-2 w-2 rounded-full shrink-0 ${dotClass()}`} />
                         <Text
                           style={{ numberOfLines: 1 }}
-                          class="text-xs font-semibold text-foreground truncate flex-1"
+                          class="text-sm font-semibold text-foreground truncate flex-1"
                         >
                           {occ().title}
                         </Text>
-                        <Text class="text-[11px] text-ink-tertiary tabular-nums shrink-0">
+                        <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
                           {`${formatTimeHm(occ().starts_at)} – ${formatTimeHm(occ().ends_at)}`}
                         </Text>
                       </View>
                       <If when={item().durationMinutes >= 45 && Boolean(occ().location)}>
                         <Text
                           style={{ numberOfLines: 1 }}
-                          class="text-[11px] text-ink-secondary truncate pl-4"
+                          class="text-xs text-ink-secondary truncate pl-4"
                         >
                           {occ().location}
                         </Text>
@@ -230,7 +230,7 @@ export function CalendarDayView(props: CalendarDayViewProps): JSX.Element {
       >
         <View class="flex-row items-center justify-between gap-2">
           <View class="gap-0.5">
-            <Text class="text-sm font-semibold text-foreground">{t("calendar.day.summary")}</Text>
+            <Text class="text-base font-semibold text-foreground">{t("calendar.day.summary")}</Text>
             <Text class="text-xs text-ink-tertiary tabular-nums">
               {`${t("calendar.compass.eventsCount", { count: dayOccs().length })} · ${t("calendar.day.busyDuration", { hours: scheduledHours() })}`}
             </Text>
@@ -282,21 +282,21 @@ export function CalendarDayView(props: CalendarDayViewProps): JSX.Element {
                       <View class={`h-2 w-2 rounded-full shrink-0 ${dotClass()}`} />
                       <Text
                         style={{ numberOfLines: 1 }}
-                        class="text-xs font-semibold text-foreground truncate flex-1"
+                        class="text-sm font-semibold text-foreground truncate flex-1"
                       >
                         {occ().title}
                       </Text>
                     </View>
-                    <Text class="text-[11px] text-ink-tertiary tabular-nums pl-4">
+                    <Text class="text-xs text-ink-tertiary tabular-nums pl-4">
                       {formatOccurrenceTimeRange(occ(), t("calendar.allDay"))}
                     </Text>
                     <If when={Boolean(calName()) || Boolean(occ().location) || hasConflict()}>
                       <View class="flex-row items-center gap-1.5 flex-wrap pl-4 pt-0.5">
                         <If when={Boolean(calName())}>
-                          <Text class="text-[11px] text-ink-secondary">{calName()}</Text>
+                          <Text class="text-xs text-ink-secondary">{calName()}</Text>
                         </If>
                         <If when={Boolean(occ().location)}>
-                          <Text class="text-[11px] text-ink-tertiary truncate">
+                          <Text class="text-xs text-ink-tertiary truncate">
                             {occ().location}
                           </Text>
                         </If>

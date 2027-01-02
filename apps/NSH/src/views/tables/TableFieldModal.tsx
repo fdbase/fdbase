@@ -230,7 +230,7 @@ export function TableFieldModal(props: TableFieldModalProps): JSX.Element {
                       class="flex-row items-center gap-1.5 px-2 py-1 rounded-[7px] bg-background border border-border/70"
                     >
                       <View class={`px-1.5 py-0.5 rounded-[5px] shrink-0 ${spec().badgeClass}`}>
-                        <Text class={`text-[11px] font-medium ${spec().textClass}`}>
+                        <Text class={`text-xs font-medium ${spec().textClass}`}>
                           {opt().color}
                         </Text>
                       </View>
@@ -252,7 +252,7 @@ export function TableFieldModal(props: TableFieldModalProps): JSX.Element {
                               }`}
                               onPress={() => handleCycleOptionColor(idx(), pal().canonicalColor)}
                             >
-                              <Text class={`text-[10px] font-semibold ${pal().textClass}`}>
+                              <Text class={`text-xs font-semibold ${pal().textClass}`}>
                                 {pal().canonicalColor.slice(0, 1).toUpperCase()}
                               </Text>
                             </Button>
@@ -376,7 +376,7 @@ export function TableFieldModal(props: TableFieldModalProps): JSX.Element {
           />
           <If when={(props.activeTable?.fields.length ?? 0) > 0}>
             <View class="gap-1">
-              <Text class="text-[11px] text-ink-tertiary">
+              <Text class="text-xs text-ink-tertiary">
                 {zh() ? "点击插入字段引用：" : "Insert field reference:"}
               </Text>
               <View class="flex-row flex-wrap gap-1">

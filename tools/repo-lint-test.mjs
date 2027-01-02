@@ -1106,3 +1106,33 @@ test('lintRepo --staged also runs architecture gates (SQL ownership, migrate-lin
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('repo-lint rejects hardcoded px UI font sizes in NSH and Web outside theme.css', () => {
+  const dir = makeTempDir();
+  try {
+    writeFile(
+      dir,
+      'apps/NSH/src/views/Sample.tsx',
+      'export const A = () => <Text class="text-[11px]">tiny</Text>;\n',
+    );
+    writeFile(
+      dir,
+      'apps/web/src/views/sample.css',
+      '.label { font-size: 13px; }\n',
+    );
+    writeFile(
+      dir,
+      'apps/web/src/styles/theme.css',
+      ':root { --ui-font-size: 14px; font-size: 14px; }\n',
+    );
+
+    const findings = lintRepo({ rootDir: dir, staged: false }).filter(
+      (f) => f.rule === 'no-hardcoded-font-size',
+    );
+    assert.equal(findings.length, 2, `expected 2 findings, got: ${JSON.stringify(findings)}`);
+    assert.equal(findings[0].file, 'apps/NSH/src/views/Sample.tsx');
+    assert.equal(findings[1].file, 'apps/web/src/views/sample.css');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

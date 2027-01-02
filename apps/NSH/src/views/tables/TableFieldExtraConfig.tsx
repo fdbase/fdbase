@@ -411,7 +411,7 @@ export function TableFieldExtraConfig(props: TableFieldExtraConfigProps): JSX.El
           />
           <If when={(props.activeTable?.fields.length ?? 0) > 0}>
             <View class="gap-1">
-              <Text class="text-[11px] text-ink-tertiary">
+              <Text class="text-xs text-ink-tertiary">
                 {zh() ? "选择参考源字段：" : "Reference source fields:"}
               </Text>
               <View class="flex-row flex-wrap gap-1">

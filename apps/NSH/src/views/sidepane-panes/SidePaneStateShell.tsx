@@ -46,7 +46,7 @@ export function SidePaneStateShell(props: SidePaneStateShellProps): JSX.Element 
         when={!props.loading}
         else={
           <View testID={`${props.baseId}-loading`} class="flex-1 items-center justify-center p-8">
-            <Text class="text-xs text-ink-secondary">{props.loadingText}</Text>
+            <Text class="text-sm text-ink-secondary">{props.loadingText}</Text>
           </View>
         }
       >
@@ -55,8 +55,8 @@ export function SidePaneStateShell(props: SidePaneStateShellProps): JSX.Element 
           else={
             <View testID={`${props.baseId}-error`} class="flex-1 items-center justify-center p-8 gap-2">
               <ToneIcon name="alert-circle" size={18} class="tint-destructive" />
-              <Text class="text-sm font-medium text-foreground">{props.errorTitle}</Text>
-              <Text class="text-xs text-ink-secondary text-center max-w-[300px]">
+              <Text class="text-base font-medium text-foreground">{props.errorTitle}</Text>
+              <Text class="text-sm text-ink-secondary text-center max-w-[300px]">
                 {props.error ?? ""}
               </Text>
               <If when={Boolean(props.onRetry)}>
@@ -85,7 +85,7 @@ export function SidePaneStateShell(props: SidePaneStateShellProps): JSX.Element 
               <View class="px-3 py-2 border-b border-border flex-row items-center justify-between gap-2 shrink-0">
                 <View class="flex-row items-center gap-2 min-w-0 flex-1">
                   <ToneIcon name={props.icon} size={14} class="tint-ink-secondary shrink-0" />
-                  <Text class="text-xs font-medium text-foreground truncate">{props.title}</Text>
+                  <Text class="text-base font-medium text-foreground truncate">{props.title}</Text>
                   <If when={Boolean(props.badgeLabel)}>
                     <ToneBadge label={props.badgeLabel} tone={props.badgeTone ?? "neutral"} />
                   </If>
@@ -97,7 +97,7 @@ export function SidePaneStateShell(props: SidePaneStateShellProps): JSX.Element 
                       accessibilityLabel={isEn() ? "Refresh" : "刷新"}
                       style={MOTION.press}
                       onPress={() => props.onRefresh?.()}
-                      class="h-7 w-7 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.96]"
+                      class="h-8 w-8 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.96]"
                     >
                       <ToneIcon name="refresh-cw" size={12} class="tint-ink-secondary" />
                     </Button>
@@ -108,10 +108,10 @@ export function SidePaneStateShell(props: SidePaneStateShellProps): JSX.Element 
                       accessibilityLabel={props.openLabel}
                       style={MOTION.press}
                       onPress={() => props.onOpenInMain?.()}
-                      class="h-7 px-2 rounded-[6px] bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1"
+                      class="h-8 px-2.5 rounded-[6px] bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1"
                     >
                       <ToneIcon name="external-link" size={12} class="tint-ink-secondary shrink-0" />
-                      <Text class="text-xs text-foreground">{props.openLabel}</Text>
+                      <Text class="text-sm text-foreground">{props.openLabel}</Text>
                     </Button>
                   </If>
                 </View>

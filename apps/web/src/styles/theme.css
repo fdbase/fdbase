@@ -137,11 +137,12 @@ html[data-theme='light'] {
   --right-panel-width: 280px;
   --composer-height: 70px;
 
-  /* Text scaling */
+  /* Text scaling — anchored on --ui-font-size (12–20px, default 14px); never mutates html root font-size */
+  --ui-font-size: 14px;
   --scale: 1;
-  --conversation: 12px;
+  --conversation: var(--text-caption);
   --md-scale: var(--scale);
-  --badge-text: 10px;
+  --badge-text: max(10px, calc(var(--ui-font-size) - 4px));
 
   /* Motion */
   --ease: cubic-bezier(0.25, 0.1, 0.25, 1);
@@ -170,19 +171,19 @@ html[data-theme='light'] {
   color-scheme: light;
 }
 
-/* The type ramp. */
+/* The type ramp — linear offsets anchored on --ui-font-size (default 14px). */
 :root,
 html[data-theme='light'],
 html[data-theme='dark'] {
-  --text-display: calc(48px * var(--scale));
-  --text-large-title: calc(26px * var(--scale));
-  --text-title: calc(20px * var(--scale));
-  --text-title2: calc(18px * var(--scale));
-  --text-title3: calc(16px * var(--scale));
-  --text-body: calc(14px * var(--scale));
-  --text-callout: calc(13px * var(--scale));
+  --text-display: calc(var(--ui-font-size) + 34px);
+  --text-large-title: calc(var(--ui-font-size) + 12px);
+  --text-title: calc(var(--ui-font-size) + 6px);
+  --text-title2: calc(var(--ui-font-size) + 4px);
+  --text-title3: calc(var(--ui-font-size) + 2px);
+  --text-body: var(--ui-font-size);
+  --text-callout: max(11px, calc(var(--ui-font-size) - 1px));
   --text-sub: var(--text-callout);
-  --text-caption: calc(12px * var(--scale));
+  --text-caption: max(10px, calc(var(--ui-font-size) - 2px));
 
   /* Calendar Time Compass heat ramp & mechanical dial strokes */
   --cal-heat-1: color-mix(in srgb, var(--dot-failed) 18%, transparent);
@@ -196,13 +197,13 @@ html[data-theme='dark'] {
   --cal-dial-ink-strong: color-mix(in srgb, var(--text) 85%, transparent);
 }
 
-/* Markdown headings and code scale. */
+/* Markdown headings and code scale — dynamically derived from --ui-font-size & --md-scale. */
 :root,
 .conversation {
-  --md-heading-1: calc(15px * var(--md-scale));
-  --md-heading-2: calc(13px * var(--md-scale));
-  --md-heading-3: calc(11px * var(--md-scale));
-  --md-code: calc(10px * var(--md-scale));
+  --md-heading-1: calc((var(--ui-font-size) + 1px) * var(--md-scale));
+  --md-heading-2: calc(max(11px, calc(var(--ui-font-size) - 1px)) * var(--md-scale));
+  --md-heading-3: calc(max(10px, calc(var(--ui-font-size) - 3px)) * var(--md-scale));
+  --md-code: calc(max(10px, calc(var(--ui-font-size) - 4px)) * var(--md-scale));
 }
 
 /* What lies on a black stage, in either theme. */
@@ -227,7 +228,7 @@ html[data-theme='dark'] {
     --star: #f5c542;
     --text-rgb: 242, 242, 245;
     --secondary: #b4b4bc;
-    --tertiary: #767680;
+    --tertiary: #8E8E99;
     --accent-fill: #f2f2f5;
     --accent: #f2f2f5;
     --on-accent: #070708;
@@ -296,7 +297,7 @@ html[data-theme='dark'] {
   --star: #f5c542;
   --text-rgb: 242, 242, 245;
   --secondary: #b4b4bc;
-  --tertiary: #767680;
+  --tertiary: #8E8E99;
   --accent-fill: #f2f2f5;
   --accent: #f2f2f5;
   --on-accent: #070708;

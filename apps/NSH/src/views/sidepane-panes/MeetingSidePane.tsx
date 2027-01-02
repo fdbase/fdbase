@@ -168,7 +168,7 @@ export function MeetingSidePane(props: MeetingSidePaneProps): JSX.Element {
           return (
             <Scroll class="flex-1" contentClass="p-4 gap-4">
               <View class="gap-1.5">
-                <Text class="text-base font-semibold text-foreground">{meeting().title}</Text>
+                <Text class="text-lg font-semibold text-foreground">{meeting().title}</Text>
                 <View class="flex-row items-center gap-3 flex-wrap">
                   <If when={Boolean(meeting().started_at)}>
                     <View class="flex-row items-center gap-1">
@@ -193,14 +193,14 @@ export function MeetingSidePane(props: MeetingSidePaneProps): JSX.Element {
               </View>
 
               <View class="gap-1.5">
-                <Text class="text-xs font-medium text-ink-secondary">
+                <Text class="text-sm font-medium text-ink-secondary">
                   {isEn() ? "Structured minutes" : "结构化纪要"}
                 </Text>
                 <If
                   when={minutesMd().length > 0}
                   else={
                     <View style={G2} class="rounded-[10px] bg-tint-field px-3 py-2.5">
-                      <Text class="text-xs text-ink-tertiary">
+                      <Text class="text-sm text-ink-tertiary">
                         {isEn() ? "No structured minutes yet." : "暂无结构化会议纪要。"}
                       </Text>
                     </View>
@@ -213,7 +213,7 @@ export function MeetingSidePane(props: MeetingSidePaneProps): JSX.Element {
                       classes={TONE_MARKDOWN_CLASSES}
                       styles={buildToneMarkdownStyles(typographyPrefs())}
                       selectable={true}
-                      class="text-sm text-foreground"
+                      class="text-base text-foreground"
                     />
                   </View>
                 </If>
@@ -223,7 +223,7 @@ export function MeetingSidePane(props: MeetingSidePaneProps): JSX.Element {
                 <View class="gap-2">
                   <View class="flex-row items-center gap-1.5">
                     <ToneIcon name="check-square" size={13} class="tint-ink-tertiary shrink-0" />
-                    <Text class="text-xs font-medium text-ink-secondary tabular-nums">
+                    <Text class="text-sm font-medium text-ink-secondary tabular-nums">
                       {isEn()
                         ? `Action items (${detail().action_items.length})`
                         : `待办事项 (${detail().action_items.length})`}
@@ -243,7 +243,7 @@ export function MeetingSidePane(props: MeetingSidePaneProps): JSX.Element {
                               class={item().status === "done" ? "tint-added mt-0.5 shrink-0" : "tint-ink-tertiary mt-0.5 shrink-0"}
                             />
                             <View class="flex-1 min-w-0 gap-0.5">
-                              <Text class="text-xs text-foreground">{item().title}</Text>
+                              <Text class="text-base text-foreground">{item().title}</Text>
                               <If when={Boolean(item().assignee_name || item().due_at)}>
                                 <Text class="text-xs text-ink-tertiary tabular-nums">
                                   {[item().assignee_name, item().due_at?.slice(0, 10)].filter(Boolean).join(" · ")}
@@ -269,7 +269,7 @@ export function MeetingSidePane(props: MeetingSidePaneProps): JSX.Element {
                   >
                     <View class="flex-row items-center gap-2">
                       <ToneIcon name="file-text" size={13} class="tint-ink-secondary shrink-0" />
-                      <Text class="text-xs font-medium text-foreground tabular-nums">
+                      <Text class="text-sm font-medium text-foreground tabular-nums">
                         {segments().length > 0
                           ? isEn() ? `Transcript (${segments().length} segments)` : `语音转写 (${segments().length} 段)`
                           : isEn() ? "Transcript" : "语音转写"}
@@ -287,7 +287,7 @@ export function MeetingSidePane(props: MeetingSidePaneProps): JSX.Element {
                       <If
                         when={segments().length > 0}
                         else={
-                          <Text class="text-xs text-ink-secondary leading-relaxed">
+                          <Text class="text-sm text-ink-secondary leading-relaxed">
                             {detail().transcript_md}
                           </Text>
                         }
@@ -296,12 +296,12 @@ export function MeetingSidePane(props: MeetingSidePaneProps): JSX.Element {
                           {(seg) => (
                             <View class="gap-0.5">
                               <View class="flex-row items-center gap-2">
-                                <Text class="text-xs font-medium text-foreground">{seg().speaker_label}</Text>
+                                <Text class="text-sm font-medium text-foreground">{seg().speaker_label}</Text>
                                 <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
                                   {formatSegmentTime(seg().start_ms)}
                                 </Text>
                               </View>
-                              <Text class="text-xs text-ink-secondary leading-relaxed">{seg().text}</Text>
+                              <Text class="text-sm text-ink-secondary leading-relaxed">{seg().text}</Text>
                             </View>
                           )}
                         </Each>

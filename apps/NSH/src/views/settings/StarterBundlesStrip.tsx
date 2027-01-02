@@ -73,7 +73,7 @@ export function StarterBundlesStrip(props: StarterBundlesStripProps): JSX.Elemen
   return (
     <View testID="plugins-starter-bundles" class="gap-2.5">
       <View class="flex-row items-center justify-between gap-2">
-        <Text class="text-sm font-medium text-ink-secondary">
+        <Text class="text-lg font-semibold text-foreground">
           {t("settings.plugins.bundles.title")}
         </Text>
 
@@ -82,9 +82,9 @@ export function StarterBundlesStrip(props: StarterBundlesStripProps): JSX.Elemen
           accessibilityLabel={toggleLabel()}
           style={MOTION.hover}
           onPress={() => props.onToggleCollapse()}
-          class="h-7 px-2 rounded-sm bg-transparent hover:bg-tint-field active:bg-tint-strong flex-row items-center gap-1"
+          class="min-h-7 px-2 py-0.5 rounded-sm bg-transparent hover:bg-tint-field active:bg-tint-strong flex-row items-center gap-1"
         >
-          <Text class="text-xs font-medium text-ink-secondary">
+          <Text class="text-sm font-medium text-ink-secondary">
             {toggleLabel()}
           </Text>
           <ToneIcon
@@ -121,13 +121,13 @@ export function StarterBundlesStrip(props: StarterBundlesStripProps): JSX.Elemen
                   <View class="gap-1 min-w-0">
                     <Text
                       style={{ numberOfLines: 1 }}
-                      class="text-sm font-semibold text-foreground truncate"
+                      class="text-base font-semibold text-foreground truncate"
                     >
                       {pickPresetText(b().title, resolvedLocale())}
                     </Text>
                     <Text
                       style={{ numberOfLines: 2 }}
-                      class="text-xs text-ink-secondary leading-snug line-clamp-2"
+                      class="text-sm text-ink-secondary leading-snug line-clamp-2"
                     >
                       {pickPresetText(b().summary, resolvedLocale())}
                     </Text>

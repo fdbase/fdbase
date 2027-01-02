@@ -67,7 +67,7 @@ export function ToneInput(props: ToneInputProps): JSX.Element {
   return (
     <View class={`gap-1 ${props.class ?? ""}`}>
       <If when={Boolean(props.label)}>
-        <Text class="text-xs font-medium text-ink-secondary">{props.label}</Text>
+        <Text class="text-sm font-medium text-ink-secondary">{props.label}</Text>
       </If>
       <View
         style={resolveMotionStyle(MOTION.hover)}
@@ -154,7 +154,7 @@ export function ToneInput(props: ToneInputProps): JSX.Element {
         <If when={Boolean(props.suffix)}>{props.suffix}</If>
       </View>
       <If when={Boolean(props.error)}>
-        <Text class="text-xs text-destructive">{props.error}</Text>
+        <Text class="text-sm text-destructive">{props.error}</Text>
       </If>
     </View>
   );

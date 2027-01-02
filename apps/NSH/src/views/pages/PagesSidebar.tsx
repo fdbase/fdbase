@@ -55,14 +55,14 @@ export function PagesSidebar(props: PagesSidebarProps): JSX.Element {
           class="tint-ink-secondary"
         />
       </View>
-      <Text class="text-sm flex-1 truncate text-foreground">{entry.label}</Text>
+      <Text class="text-base flex-1 truncate text-foreground">{entry.label}</Text>
     </View>
   );
 
   return (
     <View class="w-[272px] bg-sidebar border-r border-border flex-col" testID="pages-sidebar">
       <View class="h-[46px] px-4 border-b border-outline/40 flex-row items-center justify-between gap-2">
-        <Text class="text-base font-semibold text-foreground">{t("pages.title")}</Text>
+        <Text class="text-lg font-semibold text-foreground">{t("pages.title")}</Text>
         <View class="flex-row items-center gap-1.5">
           <Button
             testID="pages-search-toggle"
@@ -162,7 +162,7 @@ export function PagesSidebar(props: PagesSidebarProps): JSX.Element {
             onAction={({ id }) => props.onAction(id)}
             empty={
               <View class="px-4 py-6">
-                <Text class="text-xs text-ink-tertiary">{t("pages.emptyTree")}</Text>
+                <Text class="text-sm text-ink-tertiary">{t("pages.emptyTree")}</Text>
               </View>
             }
           />

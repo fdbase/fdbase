@@ -100,7 +100,7 @@ export function EmptyPageStarter(props: EmptyPageStarterProps): JSX.Element {
         class="flex-col gap-2.5 py-2"
       >
         <View class="flex-row flex-wrap items-center gap-2">
-          <Text testID="empty-starter-prompt" class="text-xs text-ink-tertiary">
+          <Text testID="empty-starter-prompt" class="text-sm text-ink-tertiary">
             {editorCopy().starterPrompt}
           </Text>
 
@@ -109,14 +109,14 @@ export function EmptyPageStarter(props: EmptyPageStarterProps): JSX.Element {
               testID="empty-starter-table"
               accessibilityLabel={editorCopy().starterTable}
               style={MOTION.press}
-              class="h-7 px-2.5 rounded-[7px] bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-ring"
+              class="h-8 px-2.5 rounded-[7px] bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-ring"
               onPress={() => {
                 templatesOpen.set(false);
                 props.onConvertToTable?.();
               }}
             >
               <ToneIcon name="table-2" size={13} class="tint-ink-secondary" />
-              <Text class="text-xs font-medium text-foreground">
+              <Text class="text-sm font-medium text-foreground">
                 {editorCopy().starterTable}
               </Text>
             </Button>
@@ -127,14 +127,14 @@ export function EmptyPageStarter(props: EmptyPageStarterProps): JSX.Element {
               testID="empty-starter-file"
               accessibilityLabel={editorCopy().starterUpload}
               style={MOTION.press}
-              class="h-7 px-2.5 rounded-[7px] bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-ring"
+              class="h-8 px-2.5 rounded-[7px] bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-ring"
               onPress={() => {
                 templatesOpen.set(false);
                 props.onUploadFile?.();
               }}
             >
               <ToneIcon name="upload" size={13} class="tint-ink-secondary" />
-              <Text class="text-xs font-medium text-foreground">
+              <Text class="text-sm font-medium text-foreground">
                 {editorCopy().starterUpload}
               </Text>
             </Button>
@@ -145,7 +145,7 @@ export function EmptyPageStarter(props: EmptyPageStarterProps): JSX.Element {
             accessibilityLabel={editorCopy().starterTemplate}
             selected={templatesOpen()}
             style={MOTION.press}
-            class={`h-7 px-2.5 rounded-[7px] active:scale-[0.98] flex-row items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-ring ${
+            class={`h-8 px-2.5 rounded-[7px] active:scale-[0.98] flex-row items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-ring ${
               templatesOpen()
                 ? "bg-tint-strong border border-outline"
                 : "bg-tint-field hover:bg-tint-strong"
@@ -157,7 +157,7 @@ export function EmptyPageStarter(props: EmptyPageStarterProps): JSX.Element {
               size={13}
               class={templatesOpen() ? "tint-foreground" : "tint-ink-secondary"}
             />
-            <Text class="text-xs font-medium text-foreground">
+            <Text class="text-sm font-medium text-foreground">
               {editorCopy().starterTemplate}
             </Text>
           </Button>
@@ -188,9 +188,9 @@ export function EmptyPageStarter(props: EmptyPageStarterProps): JSX.Element {
                   >
                     <View class="flex-row items-center gap-1.5">
                       <ToneIcon name={tpl().icon} size={14} class="tint-ink-secondary" />
-                      <Text class="text-sm font-medium text-foreground">{tpl().title}</Text>
+                      <Text class="text-base font-medium text-foreground">{tpl().title}</Text>
                     </View>
-                    <Text class="text-xs text-ink-tertiary">{tpl().description}</Text>
+                    <Text class="text-sm text-ink-tertiary">{tpl().description}</Text>
                   </Button>
                 )}
               </Each>

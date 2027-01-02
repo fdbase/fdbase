@@ -1,7 +1,7 @@
 /**
  * BotsRecoveryBanner — ZC-29 SSE reconnect strip, interrupted partial continuation strip,
  * and 429 / Auth / Quota inline actionable recovery banner for `BotsStreamPane`.
- * Adheres strictly to Tone UI: solid paper surface, zero `transition-all`, zero `text-[11px]`,
+ * Adheres strictly to Tone UI: solid paper surface, zero `transition-all`, zero hardcoded px text sizes,
  * `tabular-nums` countdown, and long raw diagnostics inside `ToneDialog` with `ToneCopyButton`.
  */
 import { cleanup, effect, type JSX, signal, Text, View } from "nsh";

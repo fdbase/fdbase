@@ -120,7 +120,7 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
             size={15}
             class={isInverted() ? "tint-background/85" : "tint-ink-secondary"}
           />
-          <Text class={`text-sm font-medium truncate ${titleColor()}`}>{title()}</Text>
+          <Text class={`text-base font-medium truncate ${titleColor()}`}>{title()}</Text>
           <If when={Boolean(props.refreshing)}>
             <View
               testID={`widget-refreshing-${props.widget.id}`}
@@ -131,7 +131,7 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
                 size={11}
                 class={isInverted() ? "tint-background/75" : "tint-ink-tertiary"}
               />
-              <Text class={`text-[11px] leading-none ${refreshHintColor()}`}>
+              <Text class={`text-xs leading-none ${refreshHintColor()}`}>
                 {isZh() ? "更新中" : "Syncing"}
               </Text>
             </View>
@@ -332,10 +332,10 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
                     class={isInverted() ? "tint-background/85" : "tint-foreground"}
                   />
                 </View>
-                <Text class={`text-xs font-semibold text-center ${titleColor()}`}>
+                <Text class={`text-base font-semibold text-center ${titleColor()}`}>
                   {t("widget.state.lockedTitle")}
                 </Text>
-                <Text class={`text-[11px] leading-snug text-center ${secondaryColor()}`}>
+                <Text class={`text-sm leading-snug text-center ${secondaryColor()}`}>
                   {props.resolved?.reason || t("widget.state.lockedDesc")}
                 </Text>
               </View>
@@ -360,10 +360,10 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
                 class={isInverted() ? "tint-background/85" : "tint-ink-secondary"}
               />
             </View>
-            <Text class={`text-sm font-medium text-center ${titleColor()}`}>
+            <Text class={`text-base font-medium text-center ${titleColor()}`}>
               {t("widget.state.unavailableTitle")}
             </Text>
-            <Text class={`text-xs text-center ${secondaryColor()}`}>
+            <Text class={`text-sm text-center ${secondaryColor()}`}>
               {props.resolved?.reason || t("widget.state.unavailableDesc")}
             </Text>
             <If when={Boolean(props.onRemove)}>
@@ -377,7 +377,7 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
                     class="px-3 py-1 rounded-[9px] bg-background/15 hover:bg-background/25"
                     onPress={() => props.onRemove?.()}
                   >
-                    <Text class="text-xs font-medium text-background">{t("common.remove")}</Text>
+                    <Text class="text-sm font-medium text-background">{t("common.remove")}</Text>
                   </Button>
                 }
               >
@@ -399,14 +399,14 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
             testID={`widget-error-${props.widget.id}`}
           >
             <Text
-              class={`text-sm font-medium text-center ${
+              class={`text-base font-medium text-center ${
                 isInverted() ? "text-background" : "text-destructive"
               }`}
             >
               {t("widget.state.errorTitle")}
             </Text>
             <If when={Boolean(props.resolved?.error)}>
-              <Text class={`text-xs text-center ${secondaryColor()}`}>
+              <Text class={`text-sm text-center ${secondaryColor()}`}>
                 {props.resolved?.error ?? ""}
               </Text>
             </If>
@@ -421,7 +421,7 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
                     class="px-3 py-1 rounded-[9px] bg-background/15 hover:bg-background/25"
                     onPress={() => props.onRetry?.()}
                   >
-                    <Text class="text-xs font-medium text-background">{t("common.retry")}</Text>
+                    <Text class="text-sm font-medium text-background">{t("common.retry")}</Text>
                   </Button>
                 }
               >
@@ -474,7 +474,7 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
                   onPress={() => props.onResize?.(sz())}
                 >
                   <Text
-                    class={`text-[11px] font-medium tabular-nums ${
+                    class={`text-xs font-medium tabular-nums ${
                       props.widget.size === sz()
                         ? isInverted()
                           ? "text-foreground"

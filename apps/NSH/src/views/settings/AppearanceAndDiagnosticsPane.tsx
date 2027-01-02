@@ -181,7 +181,7 @@ export function AppearanceSettingsPane(): JSX.Element {
           <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
             <View class="flex-row items-center gap-2.5">
               <SettingsRowIconBadge name="sliders-horizontal" />
-              <Text class="text-sm font-medium text-foreground">
+              <Text class="text-base font-medium text-foreground">
                 {t("settings.typography.uiFontSize")}
               </Text>
             </View>
@@ -200,7 +200,7 @@ export function AppearanceSettingsPane(): JSX.Element {
           <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
             <View class="flex-row items-center gap-2.5">
               <SettingsRowIconBadge name="heading-2" />
-              <Text class="text-sm font-medium text-foreground">
+              <Text class="text-base font-medium text-foreground">
                 {t("settings.typography.bodyWeight")}
               </Text>
             </View>
@@ -219,7 +219,7 @@ export function AppearanceSettingsPane(): JSX.Element {
           <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
             <View class="flex-row items-center gap-2.5">
               <SettingsRowIconBadge name="heading-1" />
-              <Text class="text-sm font-medium text-foreground">
+              <Text class="text-base font-medium text-foreground">
                 {t("settings.typography.headingWeight")}
               </Text>
             </View>
@@ -252,7 +252,7 @@ export function AppearanceSettingsPane(): JSX.Element {
           <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
             <View class="flex-row items-center gap-2.5">
               <SettingsRowIconBadge name="code" />
-              <Text class="text-sm font-medium text-foreground">
+              <Text class="text-base font-medium text-foreground">
                 {t("settings.typography.codeFontSize")}
               </Text>
             </View>
@@ -271,7 +271,7 @@ export function AppearanceSettingsPane(): JSX.Element {
           <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
             <View class="flex-row items-center gap-2.5">
               <SettingsRowIconBadge name="terminal" />
-              <Text class="text-sm font-medium text-foreground">
+              <Text class="text-base font-medium text-foreground">
                 {t("settings.typography.terminalFontSize")}
               </Text>
             </View>
@@ -299,14 +299,9 @@ export function AppearanceSettingsPane(): JSX.Element {
                 testID="typography-preview-heading"
                 style={{
                   fontFamily: resolveSansFontFamily(typographyPrefs().sansFamily),
-                  fontSize: typographyPrefs().uiFontSize + 2,
                   fontWeight: typographyPrefs().headingFontWeight,
-                  lineHeight: resolvePreviewLineHeight(
-                    typographyPrefs().uiFontSize + 2,
-                    typographyPrefs().lineHeight,
-                  ),
                 }}
-                class="text-foreground"
+                class="text-lg text-foreground"
               >
                 {t("settings.typography.previewHeading")}
               </Text>
@@ -314,14 +309,9 @@ export function AppearanceSettingsPane(): JSX.Element {
                 testID="typography-preview-body"
                 style={{
                   fontFamily: resolveSansFontFamily(typographyPrefs().sansFamily),
-                  fontSize: typographyPrefs().uiFontSize,
                   fontWeight: typographyPrefs().uiFontWeight,
-                  lineHeight: resolvePreviewLineHeight(
-                    typographyPrefs().uiFontSize,
-                    typographyPrefs().lineHeight,
-                  ),
                 }}
-                class="text-ink-secondary"
+                class="text-base text-ink-secondary"
               >
                 {t("settings.typography.previewBody")}
               </Text>
@@ -555,7 +545,7 @@ export function DiagnosticsSettingsPane(): JSX.Element {
         <View class="min-h-[48px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
           <View class="flex-row items-center gap-2.5">
             <SettingsRowIconBadge name="info" />
-            <Text class="text-sm font-medium text-foreground">{t("settings.diag.appVersion")}</Text>
+            <Text class="text-base font-medium text-foreground">{t("settings.diag.appVersion")}</Text>
           </View>
           <Text class="text-sm text-ink-secondary font-mono tabular-nums" testID="diag-app-version">
             {snapshotData()?.appVersion || t("settings.diag.unknownVersion")}
@@ -564,7 +554,7 @@ export function DiagnosticsSettingsPane(): JSX.Element {
         <View class="min-h-[48px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
           <View class="flex-row items-center gap-2.5">
             <SettingsRowIconBadge name="server" />
-            <Text class="text-sm font-medium text-foreground">{t("settings.diag.serverVersion")}</Text>
+            <Text class="text-base font-medium text-foreground">{t("settings.diag.serverVersion")}</Text>
           </View>
           <Text
             class="text-sm text-ink-secondary font-mono tabular-nums"
@@ -576,7 +566,7 @@ export function DiagnosticsSettingsPane(): JSX.Element {
         <View class="min-h-[48px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
           <View class="flex-row items-center gap-2.5">
             <SettingsRowIconBadge name="globe" />
-            <Text class="text-sm font-medium text-foreground">{t("settings.diag.currentServer")}</Text>
+            <Text class="text-base font-medium text-foreground">{t("settings.diag.currentServer")}</Text>
           </View>
           <If
             when={Boolean(activeServer()?.origin)}
@@ -593,14 +583,14 @@ export function DiagnosticsSettingsPane(): JSX.Element {
         <View class="min-h-[48px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
           <View class="flex-row items-center gap-2.5">
             <SettingsRowIconBadge name="database" />
-            <Text class="text-sm font-medium text-foreground">{t("settings.diag.localPg")}</Text>
+            <Text class="text-base font-medium text-foreground">{t("settings.diag.localPg")}</Text>
           </View>
           <Text class="text-sm text-ink-secondary">{localServerStatus().phase}</Text>
         </View>
         <View class="min-h-[48px] px-4 py-3 flex-row items-center justify-between gap-4">
           <View class="flex-row items-center gap-2.5">
             <SettingsRowIconBadge name="activity" />
-            <Text class="text-sm font-medium text-foreground">{t("settings.diag.snapshot")}</Text>
+            <Text class="text-base font-medium text-foreground">{t("settings.diag.snapshot")}</Text>
           </View>
           <View class="flex-row items-center gap-1.5">
             <ToneButton
@@ -632,7 +622,7 @@ export function DiagnosticsSettingsPane(): JSX.Element {
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
           <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
             <SettingsRowIconBadge name="shield" />
-            <Text class="text-sm font-medium text-foreground flex-1">
+            <Text class="text-base font-medium text-foreground flex-1">
               {t("settings.diag.offlineMode")}
             </Text>
           </View>
@@ -654,7 +644,7 @@ export function DiagnosticsSettingsPane(): JSX.Element {
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
           <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
             <SettingsRowIconBadge name="bar-chart-3" />
-            <Text class="text-sm font-medium text-foreground flex-1">
+            <Text class="text-base font-medium text-foreground flex-1">
               {t("settings.diag.telemetryToggle")}
             </Text>
           </View>
@@ -671,7 +661,7 @@ export function DiagnosticsSettingsPane(): JSX.Element {
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
           <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
             <SettingsRowIconBadge name="alert-circle" />
-            <Text class="text-sm font-medium text-foreground flex-1">
+            <Text class="text-base font-medium text-foreground flex-1">
               {t("settings.diag.crashToggle")}
             </Text>
           </View>
@@ -688,7 +678,7 @@ export function DiagnosticsSettingsPane(): JSX.Element {
         <View class="min-h-[52px] px-4 py-3 flex-row items-center justify-between gap-4">
           <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
             <SettingsRowIconBadge name="hash" />
-            <Text class="text-sm font-medium text-foreground">
+            <Text class="text-base font-medium text-foreground">
               {t("settings.diag.installIdLabel")}
             </Text>
           </View>

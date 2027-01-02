@@ -35,7 +35,7 @@ export const DEFAULT_TYPOGRAPHY: TypographyPrefs = {
 };
 
 export const UI_FONT_SIZE_MIN = 12;
-export const UI_FONT_SIZE_MAX = 18;
+export const UI_FONT_SIZE_MAX = 20;
 export const UI_FONT_WEIGHT_MIN = 300;
 export const UI_FONT_WEIGHT_MAX = 600;
 export const HEADING_FONT_WEIGHT_MIN = 400;
@@ -64,14 +64,25 @@ const MONO_FONT_STACKS: Record<MonoFontPreset, string> = {
   system: "'SF Mono', Menlo, Monaco, 'PingFang SC', monospace",
 };
 
-const BASE_TEXT_SCALE: readonly { key: string; size: number; lineHeight: number }[] = [
-  { key: "text-xs", size: 12, lineHeight: 18 },
-  { key: "text-sm", size: 13, lineHeight: 20 },
-  { key: "text-base", size: 14, lineHeight: 22 },
-  { key: "text-lg", size: 16, lineHeight: 26 },
-  { key: "text-xl", size: 18, lineHeight: 26 },
-  { key: "text-2xl", size: 20, lineHeight: 28 },
-  { key: "text-3xl", size: 26, lineHeight: 34 },
+export interface TextScaleSpec {
+  readonly key: "text-xs" | "text-sm" | "text-base" | "text-lg" | "text-xl" | "text-2xl" | "text-3xl";
+  readonly offset: number;
+  readonly minSize: number;
+  readonly lhOffset: number;
+}
+
+/**
+ * ZCode-aligned linear-offset typography ramp derived from `uiFontSize` (`base`).
+ * Keeps hierarchy proportional without runaway blow-up at 18–20px or illegible collapse at 12px.
+ */
+export const BASE_TEXT_SCALE: readonly TextScaleSpec[] = [
+  { key: "text-xs", offset: -2, minSize: 10, lhOffset: 6 },
+  { key: "text-sm", offset: -1, minSize: 11, lhOffset: 7 },
+  { key: "text-base", offset: 0, minSize: 12, lhOffset: 8 },
+  { key: "text-lg", offset: 2, minSize: 14, lhOffset: 8 },
+  { key: "text-xl", offset: 4, minSize: 16, lhOffset: 8 },
+  { key: "text-2xl", offset: 8, minSize: 18, lhOffset: 8 },
+  { key: "text-3xl", offset: 12, minSize: 22, lhOffset: 8 },
 ];
 
 function clampInt(raw: unknown, fallback: number, min: number, max: number): number {
@@ -171,7 +182,7 @@ export function resolveDiffLineHeight(prefs: TypographyPrefs): number {
 
 export function resolvePreviewLineHeight(fontSize: number, lineHeight: LineHeightPreset): number {
   const mult = LINE_HEIGHT_MULTIPLIERS[lineHeight] ?? 1.0;
-  return Math.max(fontSize + 3, Math.round(fontSize * (22 / 14) * mult));
+  return Math.max(fontSize + 2, Math.round((fontSize + 8) * mult));
 }
 
 /**
@@ -217,7 +228,6 @@ const BASE_DARK_VARS = flattenAppearanceVars(
  */
 export function buildRuntimeTheme(rawPrefs: TypographyPrefs): Theme {
   const prefs = sanitizeTypographyPrefs(rawPrefs);
-  const sizeScale = prefs.uiFontSize / DEFAULT_TYPOGRAPHY.uiFontSize;
   const lhScale = LINE_HEIGHT_MULTIPLIERS[prefs.lineHeight] ?? 1.0;
 
   const themeVars: Record<string, string | number> = {
@@ -231,11 +241,9 @@ export function buildRuntimeTheme(rawPrefs: TypographyPrefs): Theme {
   };
 
   for (const entry of BASE_TEXT_SCALE) {
-    const scaledSize = Math.max(10, Math.round(entry.size * sizeScale));
-    const scaledLh = Math.max(
-      scaledSize + 2,
-      Math.round(entry.lineHeight * sizeScale * lhScale),
-    );
+    const scaledSize = Math.max(entry.minSize, prefs.uiFontSize + entry.offset);
+    const baseLineHeight = scaledSize + entry.lhOffset;
+    const scaledLh = Math.max(scaledSize + 2, Math.round(baseLineHeight * lhScale));
     themeVars[entry.key] = `${scaledSize}px`;
     themeVars[`${entry.key}--line-height`] = `${scaledLh}px`;
   }

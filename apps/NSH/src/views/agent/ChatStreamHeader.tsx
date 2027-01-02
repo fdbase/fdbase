@@ -37,7 +37,7 @@ export function ChatStreamHeader(props: ChatStreamHeaderProps): JSX.Element {
     <>
       <View class="h-[52px] px-5 flex-row items-center justify-between gap-3 shrink-0">
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
-          <Text testID="agent-chat-title" class="text-base font-semibold text-foreground truncate">
+          <Text testID="agent-chat-title" class="text-lg font-semibold text-foreground truncate">
             {props.title}
           </Text>
           <If when={props.streamExit.visible}>
@@ -58,10 +58,10 @@ export function ChatStreamHeader(props: ChatStreamHeaderProps): JSX.Element {
             tooltip={<ToneTooltip label={t("settings.runtime.title")} placement="bottom" />}
             style={resolveMotionStyle(AGENT_MOTION.press)}
             onPress={props.onOpenRuntime}
-            class="h-7 px-2 rounded-sm hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
+            class="h-8 px-2.5 rounded-sm hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
           >
             <ToneIcon name="cpu" size={13} class="tint-ink-secondary" />
-            <Text class="text-xs text-ink-secondary">{t("settings.runtime.inspect")}</Text>
+            <Text class="text-sm text-ink-secondary">{t("settings.runtime.inspect")}</Text>
           </Button>
           <Button
             testID="agent-open-diag-btn"
@@ -93,7 +93,7 @@ export function ChatStreamHeader(props: ChatStreamHeaderProps): JSX.Element {
             style={G2}
             class="w-full max-w-[780px] rounded-md bg-warning/12 px-3 py-2 flex-row items-center justify-between gap-2 flex-wrap"
           >
-            <Text class="text-xs text-foreground">
+            <Text class="text-sm text-foreground">
               {t("settings.runtime.configChangedBanner", {
                 epoch: props.staleConfigEpoch ?? 1,
               })}

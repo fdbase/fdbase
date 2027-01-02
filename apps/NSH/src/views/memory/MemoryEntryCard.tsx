@@ -198,10 +198,10 @@ export function MemoryEntryCard(props: MemoryEntryCardProps): JSX.Element {
           onPress={() => props.onSelect(props.entry)}
         >
           <If when={showSummary()}>
-            <Text class="text-xs font-medium text-ink-secondary">{summaryText()}</Text>
+            <Text class="text-sm font-medium text-ink-secondary">{summaryText()}</Text>
           </If>
 
-          <Text class="text-sm text-foreground leading-relaxed">{props.entry.content}</Text>
+          <Text class="text-base text-foreground leading-relaxed">{props.entry.content}</Text>
         </Button>
 
         {/* Row 3: Bottom Single-Line Footer (Left: source + tags, Right: actions) */}

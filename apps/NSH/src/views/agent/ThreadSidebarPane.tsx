@@ -266,7 +266,7 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
     >
       {/* 52px single-row roster header */}
       <View class="h-[52px] px-4 flex-row items-center justify-between gap-2 shrink-0">
-        <Text class="text-base font-semibold text-foreground truncate">
+        <Text class="text-lg font-semibold text-foreground truncate">
           {t("agent.threads.title")}
         </Text>
         <View class="flex-row items-center gap-1.5 shrink-0">
@@ -353,21 +353,21 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
               testID="agent-thread-filter-all"
               selected={filterMode() === "all"}
               onPress={() => filterMode.set("all")}
-              class={`px-2 py-0.5 rounded-full ${
+              class={`px-2.5 py-0.5 rounded-full ${
                 filterMode() === "all" ? "bg-tint-strong" : "hover:bg-tint-field"
               }`}
             >
-              <Text class="text-xs text-foreground">{t("settings.plugins.tab.all")}</Text>
+              <Text class="text-sm text-foreground">{t("settings.plugins.tab.all")}</Text>
             </Button>
             <Button
               testID="agent-thread-filter-running"
               selected={filterMode() === "running"}
               onPress={() => filterMode.set("running")}
-              class={`px-2 py-0.5 rounded-full ${
+              class={`px-2.5 py-0.5 rounded-full ${
                 filterMode() === "running" ? "bg-tint-strong" : "hover:bg-tint-field"
               }`}
             >
-              <Text class="text-xs text-foreground">{t("agent.status.running")}</Text>
+              <Text class="text-sm text-foreground">{t("agent.status.running")}</Text>
             </Button>
             <If when={filterMode() !== "all"}>
               <Button

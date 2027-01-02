@@ -162,40 +162,40 @@ export function CalendarToolbar(props: CalendarToolbarProps): JSX.Element {
               testID="cal-free-slots-btn"
               style={MOTION.press}
               onPress={() => runMenuAction(props.onOpenFreeSlots)}
-              class="w-full h-8 px-2.5 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
+              class="w-full min-h-8 py-1 px-2.5 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
             >
               <ToneIcon name="clock" size={14} class="tint-ink-secondary shrink-0" />
-              <Text class="text-xs font-medium text-foreground">{t("calendar.freeSlotsTitle")}</Text>
+              <Text class="text-sm font-medium text-foreground">{t("calendar.freeSlotsTitle")}</Text>
             </Button>
 
             <Button
               testID="cal-menu-conflicts-btn"
               style={MOTION.press}
               onPress={() => runMenuAction(props.onOpenConflicts)}
-              class="w-full h-8 px-2.5 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
+              class="w-full min-h-8 py-1 px-2.5 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
             >
               <ToneIcon name="alert-circle" size={14} class="tint-ink-secondary shrink-0" />
-              <Text class="text-xs font-medium text-foreground">{t("calendar.conflictsTitle")}</Text>
+              <Text class="text-sm font-medium text-foreground">{t("calendar.conflictsTitle")}</Text>
             </Button>
 
             <Button
               testID="cal-manage-calendars-btn"
               style={MOTION.press}
               onPress={() => runMenuAction(props.onOpenManager)}
-              class="w-full h-8 px-2.5 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
+              class="w-full min-h-8 py-1 px-2.5 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
             >
               <ToneIcon name="sliders-horizontal" size={14} class="tint-ink-secondary shrink-0" />
-              <Text class="text-xs font-medium text-foreground">{t("calendar.manageCalendars")}</Text>
+              <Text class="text-sm font-medium text-foreground">{t("calendar.manageCalendars")}</Text>
             </Button>
 
             <Button
               testID="cal-ics-btn"
               style={MOTION.press}
               onPress={() => runMenuAction(props.onOpenIcs)}
-              class="w-full h-8 px-2.5 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
+              class="w-full min-h-8 py-1 px-2.5 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
             >
               <ToneIcon name="upload" size={14} class="tint-ink-secondary shrink-0" />
-              <Text class="text-xs font-medium text-foreground">{t("calendar.ics")}</Text>
+              <Text class="text-sm font-medium text-foreground">{t("calendar.ics")}</Text>
             </Button>
 
             <View class="h-px bg-border my-1" />
@@ -204,10 +204,10 @@ export function CalendarToolbar(props: CalendarToolbarProps): JSX.Element {
               testID="cal-refresh-btn"
               style={MOTION.press}
               onPress={() => runMenuAction(props.onRefresh)}
-              class="w-full h-8 px-2.5 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
+              class="w-full min-h-8 py-1 px-2.5 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
             >
               <ToneIcon name="refresh-cw" size={14} class="tint-ink-secondary shrink-0" />
-              <Text class="text-xs font-medium text-foreground">{t("common.refresh")}</Text>
+              <Text class="text-sm font-medium text-foreground">{t("common.refresh")}</Text>
             </Button>
           </TonePopoverContent>
         </TonePopover>

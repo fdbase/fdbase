@@ -154,7 +154,7 @@ export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
       <View class="h-[46px] px-3.5 border-b border-outline/40 flex-row items-center justify-between gap-1.5">
         <View class="flex-row items-center gap-1.5 min-w-0 pl-0.5">
           <ToneIcon name="mic" size={14} class="tint-ink-secondary shrink-0" />
-          <Text class="text-sm font-semibold text-foreground truncate">
+          <Text class="text-base font-semibold text-foreground truncate">
             {isZh() ? "会议" : "Meetings"}
           </Text>
           <If when={props.serverMeetings().length > 0}>
@@ -264,7 +264,7 @@ export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
               <MeetingsEmptyIllustration size={142} />
               <Text
                 testID="meetings-empty-label"
-                class="text-sm font-medium text-ink-secondary"
+                class="text-base font-medium text-ink-secondary"
               >
                 {isZh() ? "还没有会议" : "No meetings yet"}
               </Text>
@@ -276,7 +276,7 @@ export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
           <Each of={groups()} key={(g) => g.key}>
             {(group) => (
               <View class="gap-0.5">
-                <Text class="px-2.5 pb-1 text-[11px] font-medium text-ink-tertiary">
+                <Text class="px-2.5 pb-1 text-xs font-medium text-ink-tertiary">
                   {group().label}
                 </Text>
                 <Each of={group().items} key={(m) => m.id}>
@@ -304,7 +304,7 @@ export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
                             class={`h-1.5 w-1.5 rounded-full shrink-0 ${resolveStatusDotClass(meeting().status)}`}
                           />
                           <Text
-                            class={`text-[13px] flex-1 truncate ${
+                            class={`text-base flex-1 truncate ${
                               isSelected()
                                 ? "font-semibold text-foreground"
                                 : "font-medium text-foreground/90"
@@ -315,17 +315,17 @@ export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
                         </View>
                         <View class="flex-row items-center gap-2 pl-3.5">
                           <If when={Boolean(dateLabel())}>
-                            <Text class="text-[11px] text-ink-tertiary tabular-nums">
+                            <Text class="text-xs text-ink-tertiary tabular-nums">
                               {dateLabel()}
                             </Text>
                           </If>
                           <If when={durSec() > 0}>
-                            <Text class="text-[11px] font-mono text-ink-tertiary tabular-nums">
+                            <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
                               {formatDurationSec(durSec())}
                             </Text>
                           </If>
                           <If when={openActions() > 0}>
-                            <Text class="text-[11px] text-ink-tertiary tabular-nums">
+                            <Text class="text-xs text-ink-tertiary tabular-nums">
                               {isZh() ? `${openActions()} 待办` : `${openActions()} todo`}
                             </Text>
                           </If>
@@ -377,7 +377,7 @@ export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
             >
               <TonePopoverContent class="gap-2">
                 <View class="flex-row items-center justify-between px-1">
-                  <Text class="text-xs font-semibold text-foreground">
+                  <Text class="text-sm font-semibold text-foreground">
                     {isZh() ? "离线录音队列" : "Offline Audio Spool"}
                   </Text>
                   <ToneBadge label={String(props.spoolItems().length)} tone="neutral" />
@@ -390,10 +390,10 @@ export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
                       class="rounded-[8px] bg-background border border-border px-2.5 py-2 flex-row items-center justify-between gap-2"
                     >
                       <View class="flex-1 min-w-0 gap-0.5">
-                        <Text class="text-xs font-medium text-foreground truncate">
+                        <Text class="text-sm font-medium text-foreground truncate">
                           {item().title || item().id}
                         </Text>
-                        <Text class="text-[11px] text-ink-tertiary tabular-nums">
+                        <Text class="text-xs text-ink-tertiary tabular-nums">
                           {`${formatBytes(item().sizeBytes)} · ${formatSpoolStatusLabel(item().status, isZh())}`}
                         </Text>
                       </View>

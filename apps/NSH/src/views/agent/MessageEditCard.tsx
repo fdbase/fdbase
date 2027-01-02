@@ -193,7 +193,7 @@ export function MessageEditCard(props: MessageEditCardProps): JSX.Element {
         <View class="flex-row items-center justify-between gap-2">
           <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
             <ToneIcon name="rotate-ccw" size={14} class="tint-foreground shrink-0" />
-            <Text class="text-sm font-medium text-foreground truncate">{copy().rewindTitle}</Text>
+            <Text class="text-base font-medium text-foreground truncate">{copy().rewindTitle}</Text>
           </View>
 
           <If when={Boolean(props.recallHintVisible)}>

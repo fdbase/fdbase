@@ -26,7 +26,7 @@ export function RolePresetsDrawerPane(props: RolePresetsDrawerPaneProps): JSX.El
       <View class="h-[52px] px-5 border-b border-border flex-row items-center justify-between gap-3 shrink-0">
         <View class="flex-row items-center gap-2 min-w-0">
           <ToneIcon name="users" size={15} class="tint-ink-secondary shrink-0" />
-          <Text class="text-base font-semibold text-foreground truncate">
+          <Text class="text-lg font-semibold text-foreground truncate">
             {isZh() ? "专职岗位（1 + N 角色预设）" : "Role Presets (1 + N Specialists)"}
           </Text>
         </View>
@@ -50,7 +50,7 @@ export function RolePresetsDrawerPane(props: RolePresetsDrawerPaneProps): JSX.El
 
       <Scroll class="flex-1" contentClass="px-6 py-5 items-center">
         <View class="w-full max-w-[780px] gap-4">
-          <Text class="text-xs text-ink-secondary leading-relaxed">
+          <Text class="text-sm text-ink-secondary leading-relaxed">
             {isZh()
               ? "专职岗位共享当前空间记忆与知识资产，提供独立的岗位指令、权限天花板与默认执行器。所有对话统一在 AI 工作台内运行。"
               : "Role presets share your space memory while enforcing role-specific prompts, permission ceilings, and default executors inside the unified AI Hub."}
@@ -81,7 +81,7 @@ export function RolePresetsDrawerPane(props: RolePresetsDrawerPaneProps): JSX.El
                   >
                     <View class="flex-1 min-w-0 gap-1">
                       <View class="flex-row items-center gap-2 min-w-0">
-                        <Text class="text-sm font-semibold text-foreground truncate">
+                        <Text class="text-base font-semibold text-foreground truncate">
                           {bot().name}
                         </Text>
                         <Text class="text-xs font-mono text-ink-tertiary shrink-0">
@@ -89,7 +89,7 @@ export function RolePresetsDrawerPane(props: RolePresetsDrawerPaneProps): JSX.El
                         </Text>
                       </View>
                       <If when={Boolean(bot().role?.trim() || bot().model?.trim())}>
-                        <Text class="text-xs text-ink-secondary truncate">
+                        <Text class="text-sm text-ink-secondary truncate">
                           {[bot().role, bot().model].filter(Boolean).join(" · ")}
                         </Text>
                       </If>

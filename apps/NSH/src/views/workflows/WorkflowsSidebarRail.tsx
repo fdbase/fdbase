@@ -175,7 +175,7 @@ export function WorkflowsSidebarRail(props: WorkflowsSidebarRailProps): JSX.Elem
                   >
                     <View class="flex-row items-center gap-1.5 w-full min-w-0">
                       <Text
-                        class={`text-sm truncate flex-1 ${
+                        class={`text-base truncate flex-1 ${
                           isSelected()
                             ? "font-medium text-foreground"
                             : "text-foreground"
