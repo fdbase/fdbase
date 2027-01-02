@@ -19,6 +19,8 @@ pub mod error;
 pub mod extension_installer;
 pub mod middleware;
 pub mod openapi;
+pub mod public_routes;
+pub mod public_routes_bridge;
 pub mod remote_approval;
 pub mod routes;
 pub mod search;
@@ -89,6 +91,8 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::system::system_version),
         )
         .route("/api/v1/openapi.json", get(routes::system::openapi_json))
+        // Unauthenticated plugin public routes bridge (ADR-0013 host.public_routes)
+        .merge(public_routes_bridge::router())
         // Setup wizard (public) & 60-second onboarding
         .merge(routes::setup::router())
         // Remote Connect (ADR-0009 instance-scoped core.connect, drivers, devices, pairing & SAS)
@@ -771,7 +775,11 @@ pub async fn serve_with_listener(state: AppState, listener: TcpListener) -> Resu
 
     let shutdown_for_srv = shutdown.clone();
     let state_for_shutdown = state.clone();
-    let graceful_fut = axum::serve(listener, router).with_graceful_shutdown(async move {
+    let graceful_fut = axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
         shutdown_for_srv.cancelled().await;
         // Cancel all active chat/SSE/WS streams immediately so axum graceful drain does not stall.
         state_for_shutdown.cancel_all_streams().await;
