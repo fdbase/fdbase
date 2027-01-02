@@ -9,6 +9,8 @@
 import { type JSX, signal, Text, View } from "nsh";
 import { Button, Input, Popover } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
+import { getWorkbenchShortcutLabel } from "../../lib/shortcuts";
+import { commandPaletteOpen } from "../../lib/store";
 import type { CanvasRecord } from "../../lib/types";
 import { openCompanionChatInSidePane } from "../../shell/sidepane";
 import { G2, MOTION, ToneButton, ToneIcon, ToneSegmented } from "../../ui";
@@ -38,6 +40,7 @@ export function HomeHeaderBar(props: HomeHeaderBarProps): JSX.Element {
   const composing = signal<boolean>(false);
 
   const isZh = () => resolvedLocale() === "zh-CN";
+  const commandPaletteShortcut = () => getWorkbenchShortcutLabel("command_palette.toggle");
   const activeCanvas = () =>
     props.canvases.find((c) => c.id === props.activeCanvasId) ?? props.canvases[0] ?? null;
 
@@ -73,6 +76,23 @@ export function HomeHeaderBar(props: HomeHeaderBarProps): JSX.Element {
 
         <View class="flex-row items-center gap-2 flex-wrap">
           <If when={!props.editMode}>
+            <Button
+              testID="home-open-command-palette-btn"
+              accessibilityLabel={t("nav.searchAndCommand")}
+              style={{ ...G2, ...MOTION.press }}
+              class="min-h-7 px-2.5 py-0.5 rounded-sm bg-tint-group hover:bg-tint-field active:bg-tint-strong border border-border/60 flex-row items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-ring"
+              onPress={() => commandPaletteOpen.set(true)}
+            >
+              <ToneIcon name="search" size={13} class="tint-ink-secondary" />
+              <Text class="text-sm text-ink-secondary">
+                {isZh() ? "搜索" : "Search"}
+              </Text>
+              <If when={Boolean(commandPaletteShortcut())}>
+                <Text class="text-xs text-ink-tertiary tabular-nums">
+                  {commandPaletteShortcut()}
+                </Text>
+              </If>
+            </Button>
             <ToneButton
               label={t("sidepane.launcher.chat")}
               variant="ghost"

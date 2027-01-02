@@ -30,7 +30,6 @@ import type {
   WidgetSurface,
 } from "../../lib/types";
 import { animateLayout } from "../../ui";
-import type { CanvasIntentResult } from "./canvasIntentEngine";
 import {
   buildHomeTemplateLayout,
   compactGridLayout,
@@ -1161,34 +1160,7 @@ export function useHomeCanvasController(options: UseHomeCanvasControllerOptions)
     });
   };
 
-  /* ── Command Bar & Widget Quick Actions ────────────────────────────── */
-
-  const handleApplyIntent = (result: CanvasIntentResult) => {
-    if (result.kind === "layout") {
-      void persistLayout(result.nextLayout, {
-        pushUndo: true,
-        toastMessage: result.toastMessage,
-      });
-      return;
-    }
-    switch (result.action) {
-      case "toggle_edit":
-        editMode.set(!editMode());
-        return;
-      case "open_gallery":
-        galleryOpen.set(true);
-        return;
-      case "undo":
-        void handleUndo();
-        return;
-      case "new_canvas":
-        openCreateCanvasDialog();
-        return;
-      case "apply_template":
-        handleApplyTemplate(result.templateId ?? "overview", result.toastMessage);
-        return;
-    }
-  };
+  /* ── Widget Quick Actions ──────────────────────────────────────────── */
 
   const handleCreatePage = async (): Promise<void> => {
     const title = draftPageTitle().trim();
@@ -1329,7 +1301,6 @@ export function useHomeCanvasController(options: UseHomeCanvasControllerOptions)
     handleCreateCanvas,
     handleRenameCanvas,
     handleDeleteCanvas,
-    handleApplyIntent,
     handleQuickAddForWidget,
   };
 }

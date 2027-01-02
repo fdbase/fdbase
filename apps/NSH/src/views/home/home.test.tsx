@@ -277,16 +277,18 @@ describe("HomeView Composable Bento Flow", () => {
     await app.press("id:gallery-add-builtin.workspace_stats");
     await app.waitFor("text:空间指标");
 
-    // Test AI input canvas intent ("恢复默认主页") stays on home
-    await app.type("id:home-ai-input", "恢复默认主页");
-    await app.press("id:home-ai-send-btn");
-    await app.waitFor("text:已按指令恢复默认主页");
-    expect(app.texts().join(" | ")).toContain("route:home|");
+    // Permanent AI command bar is gone; header Cmd+K launcher opens global CommandPalette
+    expect(app.count("id:home-ai-bar")).toBe(0);
+    expect(app.count("id:home-ai-input")).toBe(0);
+    await app.press("id:home-open-command-palette-btn");
+    await app.waitFor("text:palette:open");
 
-    // Test regular AI prompt navigates to Agent with initialPrompt
-    await app.type("id:home-ai-input", "总结本周研发进展");
-    await app.press("id:home-ai-send-btn");
-    await app.waitFor("text:route:agent|prompt:总结本周研发进展");
+    // Reset default layout via Edit mode stays on home
+    await app.press("id:home-edit-layout-btn");
+    await app.waitFor("id:home-reset-default-btn");
+    await app.press("id:home-reset-default-btn");
+    await app.waitFor("id:widget-card-w-countdown");
+    expect(app.texts().join(" | ")).toContain("route:home|");
   });
 });
 
@@ -463,7 +465,8 @@ describe("HomeView Polish, Deep Links, Undo & Silent Refresh (T6/T7/T9)", () => 
     expect(activeRouteParams().workspaceKind).toBe("table");
 
     dispatchHomeWidgetUri("fdb://default/bots");
-    expect(activeRoute()).toBe("bots");
+    expect(activeRoute()).toBe("agent");
+    expect(activeRouteParams().agentSubMode).toBe("bots");
 
     dispatchHomeWidgetUri("fdb://default/memory");
     expect(activeRoute()).toBe("memory");
@@ -489,11 +492,13 @@ describe("HomeView Polish, Deep Links, Undo & Silent Refresh (T6/T7/T9)", () => 
     clearAllToasts();
     const toastsBeforeWorkflows = visibleToasts().length;
     dispatchHomeWidgetUri("fdb://default/workflows");
-    expect(activeRoute()).toBe("workflows");
+    expect(activeRoute()).toBe("agent");
+    expect(activeRouteParams().agentSubMode).toBe("workflows");
     expect(visibleToasts().length).toBe(toastsBeforeWorkflows);
 
     dispatchHomeWidgetUri("fdb://default/workflows/runs/run-42");
-    expect(activeRoute()).toBe("workflows");
+    expect(activeRoute()).toBe("agent");
+    expect(activeRouteParams().agentSubMode).toBe("workflows");
     expect(activeRouteParams().runId).toBe("run-42");
     expect(visibleToasts().length).toBe(toastsBeforeWorkflows);
 
@@ -648,9 +653,11 @@ describe("HomeView Polish, Deep Links, Undo & Silent Refresh (T6/T7/T9)", () => 
     // Mounted widgets do not flash loading skeletons
     expect(app.count("id:widget-loading-w-chart-populated")).toBe(0);
 
-    // AI desktop arrangement command removes countdown and shows Undo toast
-    await app.type("id:home-ai-input", "移除倒计时");
-    await app.press("id:home-ai-send-btn");
+    // Removing countdown in edit mode shows Undo toast
+    await app.press("id:home-edit-layout-btn");
+    await app.waitFor("id:widget-remove-w-countdown");
+    await app.press("id:widget-remove-w-countdown");
+    await app.press("id:home-done-edit-btn");
     await app.waitFor("text:撤销");
     expect(app.count("id:widget-card-w-countdown")).toBe(0);
 
@@ -687,7 +694,7 @@ describe("Wave 2 Controller & View Integration", () => {
     clearHomeSwrCache();
   });
 
-  test("HomeCommandBar slash commands (/edit, /compact, /focus) and natural-language rename work end-to-end", async () => {
+  test("HomeHeaderBar Cmd+K launcher and edit-mode compact layout work end-to-end", async () => {
     clearHomeSwrCache();
     const app = await open("./HomeTestHarness.tsx", {
       width: 1360,
@@ -698,33 +705,22 @@ describe("Wave 2 Controller & View Integration", () => {
 
     await app.waitFor("id:home-view");
     await app.waitFor("id:widget-card-w-countdown");
+    expect(app.count("id:home-ai-bar")).toBe(0);
+    expect(app.count("id:home-open-command-palette-btn")).toBe(1);
 
-    // Natural-language rename
-    await app.type("id:home-ai-input", "把倒计时改名为冲刺倒计时");
-    await app.press("id:home-ai-send-btn");
-    await app.waitFor("text:冲刺倒计时");
+    // Clicking header Cmd+K pill triggers global CommandPalette
+    await app.press("id:home-open-command-palette-btn");
+    await app.waitFor("text:palette:open");
 
-    // Slash command /edit toggles edit mode on and off
-    await app.type("id:home-ai-input", "/edit");
-    await app.waitFor("id:home-slash-menu");
-    await app.press("id:home-ai-send-btn");
+    // Edit mode exposes Compact layout button and toggles cleanly
+    await app.press("id:home-edit-layout-btn");
     await app.waitFor("id:home-done-edit-btn");
     await app.waitFor("id:home-compact-layout-btn");
-
-    await app.type("id:home-ai-input", "/edit");
-    await app.press("id:home-ai-send-btn");
-    await app.waitFor("id:home-edit-layout-btn");
-
-    // Slash command /compact compacts grid and notifies user
-    await app.type("id:home-ai-input", "/compact");
-    await app.press("id:home-ai-send-btn");
+    await app.press("id:home-compact-layout-btn");
     await app.waitFor("text:已自动紧致整理桌面布局");
 
-    // Slash command /focus applies Focus template (includes checklist & countdown)
-    await app.type("id:home-ai-input", "/focus");
-    await app.press("id:home-ai-send-btn");
-    await app.waitFor("id:widget-card-w-focus-checklist");
-    await app.waitFor("id:widget-card-w-focus-countdown");
+    await app.press("id:home-done-edit-btn");
+    await app.waitFor("id:home-edit-layout-btn");
     clearHomeSwrCache();
   });
 
@@ -952,9 +948,10 @@ describe("Wave 2 Controller & View Integration", () => {
     await app.waitFor("id:home-view");
     await app.waitFor("id:bento-grid");
 
-    // Trigger new canvas dialog via /new-page slash command
-    await app.type("id:home-ai-input", "/new-page");
-    await app.press("id:home-ai-send-btn");
+    // Trigger new canvas dialog via edit mode "+ 新建桌面页" button
+    await app.press("id:home-edit-layout-btn");
+    await app.waitFor("id:home-new-canvas-btn");
+    await app.press("id:home-new-canvas-btn");
     await app.waitFor("id:home-create-canvas-dialog");
 
     await app.type("id:home-create-canvas-input", "专注桌面");

@@ -4,8 +4,7 @@
  *
  * Thin, declarative shell composing:
  * - `useHomeCanvasController` (SWR cache, undo stack, persistence, multi-canvas lifecycle)
- * - `HomeHeaderBar` (space title, greeting, edit controls, multi-page tabs & management)
- * - `HomeCommandBar` (elevated 48px AI & slash-command / natural-language layout bar)
+ * - `HomeHeaderBar` (space title, greeting, Cmd+K search launcher, edit controls, multi-page tabs)
  * - `BentoGrid` (responsive 4/2/1 grid with drag reflow, single-card refresh, config popover)
  * - `WidgetGallerySheet` (search, added-count badges, table configurator, scene templates)
  */
@@ -32,7 +31,6 @@ import {
 } from "../ui";
 import { BentoGrid } from "./home/BentoGrid";
 import { getHomeTemplates } from "./home/defaults";
-import { HomeCommandBar } from "./home/HomeCommandBar";
 import { HomeHeaderBar } from "./home/HomeHeaderBar";
 import {
   dispatchHomeWidgetUri,
@@ -215,13 +213,6 @@ export function HomeView(): JSX.Element {
           onOpenCreateCanvas={ctrl.openCreateCanvasDialog}
           onRenameCanvas={(id, title) => void ctrl.handleRenameCanvas(id, title)}
           onDeleteCanvas={(id) => void ctrl.handleDeleteCanvas(id)}
-        />
-
-        <HomeCommandBar
-          layout={ctrl.activeLayout()}
-          sources={ctrl.sources()}
-          onApplyIntent={ctrl.handleApplyIntent}
-          onAskAi={(prompt) => navigate("agent", { initialPrompt: prompt })}
         />
 
         {/* Workspace Error Banner */}
