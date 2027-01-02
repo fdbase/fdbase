@@ -507,14 +507,17 @@ function interpolate(template: string, params?: MessageParams): string {
   );
 }
 
-/** Reactive translation lookup with `{param}` interpolation and silent `active pack -> en -> zh-CN -> key` fallback. */
+/** Reactive translation lookup with `{param}` interpolation and locale-aware fallback (Chinese packs fall back to built-in `zhCN` before `en` so older disk packs never leak English for new keys). */
 export function t(key: MessageKey, params?: MessageParams): string {
   const activePack = resolvedLocaleMeta();
   const activeVal = activePack?.messages[key];
+  const isChinesePack = Boolean(
+    activePack && (activePack.id.toLowerCase().startsWith("zh") || activePack.bcp47.toLowerCase().startsWith("zh")),
+  );
+  const fallback = isChinesePack ? zhCN[key] || en[key] : en[key] || zhCN[key];
   const template =
     (typeof activeVal === "string" && activeVal.trim().length > 0 ? activeVal : undefined) ||
-    en[key] ||
-    zhCN[key] ||
+    fallback ||
     key;
   return interpolate(template, params);
 }

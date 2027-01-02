@@ -612,3 +612,50 @@ test("switches language live from Settings Language Gallery subpane and syncs in
   await app.press("id:language-opt-ko");
   await app.waitFor("text:화면");
 });
+
+test("stale on-disk zh-CN locale pack missing newly added keys falls back to built-in zhCN instead of English", async () => {
+  resetLocaleState();
+  const staleMessages: Record<string, string> = { ...zhCN };
+  delete staleMessages["settings.plugins.tab.recommended"];
+  const stalePayload = JSON.stringify({
+    schema: "fdbase.locale.pack/v1",
+    id: "zh-CN",
+    bcp47: "zh-Hans-CN",
+    native_name: "简体中文",
+    english_name: "Simplified Chinese",
+    script_glyph: "简",
+    specimen: "你好，世界",
+    match_prefixes: ["zh-hans", "zh-cn", "zh-sg", "zh"],
+    messages: staleMessages,
+  });
+
+  const baseMock = createHeadlessNativeBridgeMock();
+  setNativeBridgeForTest({
+    localePacksList: async () => ({
+      dir: "/tmp/fdbase-headless/plugins/locales",
+      packs: [
+        {
+          locale: "zh-CN",
+          pluginId: "fdbase.locale.zh-cn",
+          filePath: "/tmp/fdbase-headless/plugins/locales/zh-CN.json",
+          sizeBytes: stalePayload.length,
+          sha256: "0".repeat(64),
+          rawJson: stalePayload,
+        },
+      ],
+    }),
+    localePackInstallJson: baseMock.localePackInstallJson,
+    localePackUninstall: baseMock.localePackUninstall,
+    localePackInstallUrl: baseMock.localePackInstallUrl,
+  });
+
+  try {
+    await hydrateLocalePacksFromDisk();
+    setLocalePreference("zh-CN");
+    expect(t("settings.plugins.tab.recommended")).toBe("推荐");
+    expect(t("settings.plugins.tab.core")).toBe("核心模块");
+  } finally {
+    setNativeBridgeForTest(null);
+    resetLocaleState();
+  }
+});
