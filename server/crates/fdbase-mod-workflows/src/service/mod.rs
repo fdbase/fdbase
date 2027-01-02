@@ -719,6 +719,23 @@ impl WorkflowService {
             .collect())
     }
 
+    /// Lists enabled `event`-triggered workflows across all spaces matching a host-level
+    /// `event_type` (such as ADR-0010 `updater.*` lifecycle events).
+    pub async fn list_all_enabled_event_workflows(
+        &self,
+        event_type: &str,
+    ) -> Result<Vec<WorkflowDefinitionSummary>, AppError> {
+        let target = event_type.trim();
+        if target.is_empty() {
+            return Ok(Vec::new());
+        }
+        let all = self.repo.list_all_enabled_event_definitions().await?;
+        Ok(all
+            .into_iter()
+            .filter(|wf| event_config_matches(&wf.trigger_config_json, target))
+            .collect())
+    }
+
     /// `SpaceDeleteHook`: removes all `workflow_*` rows and Vault webhook secrets for a space.
     pub async fn delete_space_workflows(
         &self,
@@ -743,5 +760,12 @@ fn event_config_matches(trigger_config_json: &Value, event_type: &str) -> bool {
     else {
         return false;
     };
-    configured == "*" || configured.eq_ignore_ascii_case(event_type)
+    if configured == "*" || configured.eq_ignore_ascii_case(event_type) {
+        return true;
+    }
+    if let Some(prefix) = configured.strip_suffix('*') {
+        return event_type.len() >= prefix.len()
+            && event_type[..prefix.len()].eq_ignore_ascii_case(prefix);
+    }
+    false
 }

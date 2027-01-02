@@ -31010,6 +31010,211 @@
           },
           {
             "type": "object",
+            "description": "Read-only ADR-0010 lifecycle event emitted when a verified newer release is discovered.",
+            "required": [
+              "target",
+              "channel",
+              "current_version",
+              "latest_version",
+              "notes_summary",
+              "type"
+            ],
+            "properties": {
+              "channel": {
+                "type": "string"
+              },
+              "current_version": {
+                "type": "string"
+              },
+              "latest_version": {
+                "type": "string"
+              },
+              "notes_summary": {
+                "type": "string"
+              },
+              "published_at": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              },
+              "target": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "updater.available"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Read-only ADR-0010 lifecycle event emitted when artifact download begins.",
+            "required": [
+              "job_id",
+              "target_version",
+              "source_url",
+              "type"
+            ],
+            "properties": {
+              "job_id": {
+                "type": "string"
+              },
+              "size_bytes": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "minimum": 0
+              },
+              "source_url": {
+                "type": "string"
+              },
+              "target_version": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "updater.downloading"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Read-only ADR-0010 lifecycle event emitted after SHA-256 and Ed25519 verification pass.",
+            "required": [
+              "job_id",
+              "target_version",
+              "verified_sha256",
+              "type"
+            ],
+            "properties": {
+              "job_id": {
+                "type": "string"
+              },
+              "target_version": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "updater.verified"
+                ]
+              },
+              "verified_sha256": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Read-only ADR-0010 lifecycle event emitted after atomic swap and health probe succeed.",
+            "required": [
+              "job_id",
+              "from_version",
+              "to_version",
+              "duration_ms",
+              "type"
+            ],
+            "properties": {
+              "duration_ms": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "from_version": {
+                "type": "string"
+              },
+              "job_id": {
+                "type": "string"
+              },
+              "to_version": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "updater.completed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Read-only ADR-0010 lifecycle event emitted when post-swap probe fails and rollback succeeds.",
+            "required": [
+              "job_id",
+              "from_version",
+              "to_version",
+              "reason",
+              "backup_ref",
+              "type"
+            ],
+            "properties": {
+              "backup_ref": {
+                "type": "string"
+              },
+              "from_version": {
+                "type": "string"
+              },
+              "job_id": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "to_version": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "updater.rolled_back"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Read-only ADR-0010 lifecycle event emitted on check, preflight, verification, or apply error.",
+            "required": [
+              "phase",
+              "error_code",
+              "sanitized_message",
+              "type"
+            ],
+            "properties": {
+              "error_code": {
+                "type": "string"
+              },
+              "job_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "phase": {
+                "type": "string"
+              },
+              "sanitized_message": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "updater.failed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "required": [
               "timestamp",
               "type"

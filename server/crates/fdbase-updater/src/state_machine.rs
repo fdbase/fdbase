@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use fdbase_proto::AppError;
@@ -13,6 +13,10 @@ use utoipa::ToSchema;
 use crate::atomic::{
     BinarySwapConfig, atomic_swap_binary, probe_healthz, rollback_binary,
     stage_and_verify_artifact_for_target,
+};
+use crate::events::{
+    UpdaterEventHub, build_completed_event, build_failed_event, build_rolled_back_event,
+    build_verified_event, classify_updater_error_code,
 };
 
 /// Lifecycle phase of an in-app incremental update.
@@ -177,7 +181,48 @@ impl UpdateStateMachine {
         healthz_url: Option<&str>,
         health_timeout: Duration,
     ) -> Result<ApplyUpdateOutcome, AppError> {
+        self.stage_apply_and_verify_with_rollback_observed(
+            target_version,
+            artifact_path,
+            artifact_bytes,
+            expected_sha256,
+            public_key,
+            signature_b64,
+            target_binary_path,
+            healthz_url,
+            health_timeout,
+            None,
+            Instant::now(),
+            None,
+        )
+        .await
+    }
+
+    /// Variant of [`Self::stage_apply_and_verify_with_rollback`] that also emits sanitized
+    /// read-only ADR-0010 `updater.*` lifecycle events (`verified`, `completed`, `rolled_back`,
+    /// `failed`) to `events` when attached.
+    #[allow(clippy::too_many_arguments)] // reason: encapsulates complete verified stage-swap-probe-rollback transaction with event emission
+    pub async fn stage_apply_and_verify_with_rollback_observed(
+        &self,
+        target_version: &str,
+        artifact_path: &Path,
+        artifact_bytes: &[u8],
+        expected_sha256: &str,
+        public_key: &str,
+        signature_b64: &str,
+        target_binary_path: &Path,
+        healthz_url: Option<&str>,
+        health_timeout: Duration,
+        job_id: Option<&str>,
+        started_at: Instant,
+        events: Option<&UpdaterEventHub>,
+    ) -> Result<ApplyUpdateOutcome, AppError> {
         let swap_cfg = BinarySwapConfig::for_target(target_binary_path);
+        let previous_version = self.inner.read().await.current_version.clone();
+        let event_job_id = job_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("unknown");
 
         self.mark_verifying().await;
         if let Err(err) = stage_and_verify_artifact_for_target(
@@ -190,7 +235,22 @@ impl UpdateStateMachine {
             &swap_cfg.staging_path,
         ) {
             self.mark_failed(&err.to_string()).await;
+            if let Some(hub) = events {
+                hub.emit(build_failed_event(
+                    job_id,
+                    "verifying",
+                    classify_updater_error_code(&err),
+                    &err.to_string(),
+                ));
+            }
             return Err(err);
+        }
+        if let Some(hub) = events {
+            hub.emit(build_verified_event(
+                event_job_id,
+                target_version,
+                expected_sha256,
+            ));
         }
         self.mark_staged(&swap_cfg.staging_path).await;
 
@@ -204,6 +264,14 @@ impl UpdateStateMachine {
 
         if let Err(err) = atomic_swap_binary(&swap_cfg) {
             self.mark_failed(&err.to_string()).await;
+            if let Some(hub) = events {
+                hub.emit(build_failed_event(
+                    job_id,
+                    "applying",
+                    "apply_failed",
+                    &err.to_string(),
+                ));
+            }
             return Err(err);
         }
 
@@ -221,16 +289,27 @@ impl UpdateStateMachine {
                 let mut guard = self.inner.write().await;
                 match rollback_res {
                     Ok(()) => {
+                        let reason =
+                            format!("health probe failed ({probe_err}); automatically rolled back");
                         guard.phase = UpdatePhase::RolledBack;
                         guard.rollback_performed = true;
-                        guard.last_error = Some(format!(
-                            "health probe failed ({probe_err}); automatically rolled back"
-                        ));
+                        guard.last_error = Some(reason.clone());
                         guard.updated_at = Utc::now();
+                        drop(guard);
+                        let backup_path_str = swap_cfg.backup_path.display().to_string();
+                        if let Some(hub) = events {
+                            hub.emit(build_rolled_back_event(
+                                event_job_id,
+                                target_version,
+                                &previous_version,
+                                &reason,
+                                &backup_path_str,
+                            ));
+                        }
                         return Ok(ApplyUpdateOutcome {
                             phase: UpdatePhase::RolledBack,
                             target_version: target_version.to_string(),
-                            backup_path: swap_cfg.backup_path.display().to_string(),
+                            backup_path: backup_path_str,
                             rollback_performed: true,
                             message: format!(
                                 "Health probe failed after swap; automatically rolled back to previous binary: {probe_err}"
@@ -245,6 +324,15 @@ impl UpdateStateMachine {
                         guard.rollback_performed = false;
                         guard.last_error = Some(msg.clone());
                         guard.updated_at = Utc::now();
+                        drop(guard);
+                        if let Some(hub) = events {
+                            hub.emit(build_failed_event(
+                                job_id,
+                                "health_probing",
+                                "rollback_failed",
+                                &msg,
+                            ));
+                        }
                         return Err(AppError::Internal(msg));
                     }
                 }
@@ -258,6 +346,15 @@ impl UpdateStateMachine {
             guard.rollback_performed = false;
             guard.last_error = None;
             guard.updated_at = Utc::now();
+        }
+        if let Some(hub) = events {
+            let duration_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            hub.emit(build_completed_event(
+                event_job_id,
+                &previous_version,
+                target_version,
+                duration_ms,
+            ));
         }
 
         Ok(ApplyUpdateOutcome {

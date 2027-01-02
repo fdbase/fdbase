@@ -11,8 +11,8 @@ use fdbase_proto::dto::updater::{DEPLOYMENT_MODE_DOCKER, UpdateCheckResponse, Up
 use fdbase_proto::{AppError, ErrorBody, Principal, Role, UpdateJobStatus, UpdateMode};
 use fdbase_updater::{
     ApplyUpdateOutcome, ReleaseArtifact, SignedReleaseManifest, UpdatePhase,
-    UpdateProgressSnapshot, UpdateStatus, current_host_platform,
-    resolve_artifact_url_against_manifest,
+    UpdateProgressSnapshot, UpdateStatus, build_failed_event, classify_updater_error_code,
+    current_host_platform, resolve_artifact_url_against_manifest,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -322,13 +322,24 @@ pub async fn apply_update(
 
     let target_version = req.target_version.trim().to_string();
     if target_version.is_empty() {
-        return Err(AppError::BadRequest("target_version must not be empty".into()).into());
+        let err = AppError::BadRequest("target_version must not be empty".into());
+        emit_preflight_failed(&services.updater, &err);
+        return Err(err.into());
     }
 
     let deployment_mode = services.updater.deployment_mode();
-    validate_apply_deployment_mode(&deployment_mode, req.mode)?;
+    if let Err(err) = validate_apply_deployment_mode(&deployment_mode, req.mode) {
+        emit_preflight_failed(&services.updater, &err);
+        return Err(err.into());
+    }
 
-    let target_path = resolve_target_binary_path(req.target_binary_path.as_deref())?;
+    let target_path = match resolve_target_binary_path(req.target_binary_path.as_deref()) {
+        Ok(path) => path,
+        Err(err) => {
+            emit_preflight_failed(&services.updater, &err);
+            return Err(err.into());
+        }
+    };
 
     let needs_cached_lookup = non_empty_trimmed(req.artifact_url.as_deref()).is_none()
         || non_empty_trimmed(req.expected_sha256.as_deref()).is_none()
@@ -362,12 +373,18 @@ pub async fn apply_update(
     let cached_artifact = cached_release
         .as_ref()
         .and_then(SignedReleaseManifest::find_artifact_for_current_host);
-    let resolved = resolve_apply_artifact_fields(
+    let resolved = match resolve_apply_artifact_fields(
         &target_version,
         &req,
         cached_artifact,
         manifest_base_url.as_deref(),
-    )?;
+    ) {
+        Ok(resolved) => resolved,
+        Err(err) => {
+            emit_preflight_failed(&services.updater, &err);
+            return Err(err.into());
+        }
+    };
 
     let mode = req.mode.unwrap_or(UpdateMode::Binary);
     let timeout = Duration::from_secs(
@@ -388,10 +405,12 @@ pub async fn apply_update(
         )
         .await
         .ok();
+    let job_id_str = started_job.as_ref().map(|j| j.id.to_string());
+    let expected_size_bytes = cached_artifact.map(|a| a.size_bytes).filter(|&n| n > 0);
 
     let apply_res = services
         .updater
-        .download_and_apply_with_rollback(
+        .download_and_apply_with_rollback_for_job(
             &target_version,
             &resolved.artifact_url,
             &resolved.expected_sha256,
@@ -400,6 +419,8 @@ pub async fn apply_update(
             &target_path,
             req.healthz_url.as_deref(),
             timeout,
+            job_id_str.as_deref(),
+            expected_size_bytes,
         )
         .await;
 
@@ -444,6 +465,15 @@ pub async fn apply_update(
             Err(err.into())
         }
     }
+}
+
+fn emit_preflight_failed(updater: &fdbase_updater::UpdaterService, err: &AppError) {
+    updater.events().emit(build_failed_event(
+        None,
+        "preflight",
+        classify_updater_error_code(err),
+        &err.to_string(),
+    ));
 }
 
 fn resolve_target_binary_path(raw: Option<&str>) -> Result<PathBuf, AppError> {

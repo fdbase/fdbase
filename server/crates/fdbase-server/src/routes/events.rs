@@ -335,6 +335,12 @@ fn event_scope(event: &SystemEvent) -> (Option<OrgId>, Option<SpaceId>) {
         } => (Some(*ev_org), *space_id),
         SystemEvent::Hello { .. }
         | SystemEvent::UpdateAvailable { .. }
+        | SystemEvent::UpdaterAvailable { .. }
+        | SystemEvent::UpdaterDownloading { .. }
+        | SystemEvent::UpdaterVerified { .. }
+        | SystemEvent::UpdaterCompleted { .. }
+        | SystemEvent::UpdaterRolledBack { .. }
+        | SystemEvent::UpdaterFailed { .. }
         | SystemEvent::Heartbeat { .. }
         | SystemEvent::ResyncRequired { .. } => (None, None),
     }
@@ -576,5 +582,75 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn updater_lifecycle_events_are_host_scoped_and_serialize_with_dot_tags() {
+        let org = OrgId::new();
+        let space = SpaceId::new();
+        let allowed: HashSet<SpaceId> = [space].into_iter().collect();
+        let boot_id = uuid::Uuid::new_v4();
+
+        let events = vec![
+            SystemEvent::UpdaterAvailable {
+                target: "server".to_string(),
+                channel: "stable".to_string(),
+                current_version: "1.0.0".to_string(),
+                latest_version: "1.1.0".to_string(),
+                published_at: None,
+                notes_summary: "Security update".to_string(),
+            },
+            SystemEvent::UpdaterDownloading {
+                job_id: "j1".to_string(),
+                target_version: "1.1.0".to_string(),
+                source_url: "https://fdbase.com/releases/v1.1.0/fdbase.tar.gz".to_string(),
+                size_bytes: Some(1024),
+            },
+            SystemEvent::UpdaterVerified {
+                job_id: "j1".to_string(),
+                target_version: "1.1.0".to_string(),
+                verified_sha256: "a".repeat(64),
+            },
+            SystemEvent::UpdaterCompleted {
+                job_id: "j1".to_string(),
+                from_version: "1.0.0".to_string(),
+                to_version: "1.1.0".to_string(),
+                duration_ms: 420,
+            },
+            SystemEvent::UpdaterRolledBack {
+                job_id: "j2".to_string(),
+                from_version: "1.1.0".to_string(),
+                to_version: "1.0.0".to_string(),
+                reason: "health probe failed".to_string(),
+                backup_ref: "fdbased.bak".to_string(),
+            },
+            SystemEvent::UpdaterFailed {
+                job_id: None,
+                phase: "checking".to_string(),
+                error_code: "check_failed".to_string(),
+                sanitized_message: "manifest fetch failed".to_string(),
+            },
+        ];
+
+        for (idx, ev) in events.into_iter().enumerate() {
+            assert_eq!(event_scope(&ev), (None, None));
+            assert!(event_visible_to_subscriber(
+                &ev,
+                org,
+                Some(space),
+                Some(&allowed)
+            ));
+            let expected_tag = ev.event_type_name();
+            let raw = serialize_sequenced_event(
+                &SequencedEvent {
+                    rev: (idx + 1) as u64,
+                    event: ev,
+                },
+                boot_id,
+            );
+            let parsed: serde_json::Value = serde_json::from_str(&raw).expect("valid updater json");
+            assert_eq!(parsed["type"], expected_tag);
+            assert_eq!(parsed["rev"], (idx + 1) as u64);
+        }
     }
 }

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use fdbase_core::CoreServices;
+use fdbase_core::events::EventBus;
 use fdbase_ext::{
     FitoutService, McpService, MemoryHub, ModuleRegistry, SearchHub, SkillStore, ToolRegistry,
     WireHub,
@@ -19,7 +20,9 @@ use fdbase_mod_tables::TablesService;
 use fdbase_mod_workflows::WorkflowService;
 use fdbase_platform::PlatformConfig;
 use fdbase_platform::blob::BlobStore;
+use fdbase_proto::dto::events::SystemEvent;
 use fdbase_proto::{AppError, ConversationId};
+use fdbase_updater::UpdaterEventObserver;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -37,6 +40,25 @@ use crate::tools::{
     build_default_tool_registry, register_canvas_tools, register_node_dispatch_tools,
 };
 use crate::workflow_executor::ServerWorkflowStepExecutor;
+
+/// Read-only L4 observer bridging `fdbase-updater` ADR-0010 lifecycle events onto `EventBus`
+/// without creating any dependency from `fdbase-updater` to `fdbase-core`.
+#[derive(Debug, Clone)]
+struct EventBusUpdaterObserver {
+    events: EventBus,
+}
+
+impl EventBusUpdaterObserver {
+    const fn new(events: EventBus) -> Self {
+        Self { events }
+    }
+}
+
+impl UpdaterEventObserver for EventBusUpdaterObserver {
+    fn on_event(&self, event: SystemEvent) {
+        let _ = self.events.publish(event);
+    }
+}
 
 /// Active runtime services attached when running with PostgreSQL 17 and storage configured.
 pub struct RuntimeServices {
@@ -143,6 +165,7 @@ impl AppState {
         blobs: BlobStore,
         shutdown: CancellationToken,
     ) -> Self {
+        updater.set_event_observer(Arc::new(EventBusUpdaterObserver::new(core.events.clone())));
         let mcp = Arc::new(McpService::new(core.db.clone(), core.secrets.clone()));
         let memory = Arc::new(MemoryHub::new(
             core.db.pool().clone(),

@@ -57,8 +57,9 @@ pub use openapi::{ApiDoc, openapi_spec};
 pub use state::{AppState, CoreChatBridge, GatewayBotReplyExecutor, RuntimeServices, ServerState};
 pub use workflow_executor::ServerWorkflowStepExecutor;
 pub use workflow_scheduler::{
-    WorkflowSchedulerConfig, fire_workflow_event_triggers_async, run_single_workflow_schedule_tick,
-    spawn_workflow_scheduler,
+    WorkflowSchedulerConfig, dispatch_system_event_to_workflows, extract_updater_workflow_event,
+    fire_workflow_event_triggers_async, run_single_workflow_schedule_tick,
+    spawn_system_event_workflow_dispatcher, spawn_workflow_scheduler,
 };
 
 /// Builds the complete Axum 0.8 application router wired to `AppState`.

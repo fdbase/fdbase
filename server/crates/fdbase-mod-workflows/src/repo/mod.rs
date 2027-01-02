@@ -321,6 +321,25 @@ impl WorkflowRepo {
             .collect()
     }
 
+    pub(crate) async fn list_all_enabled_event_definitions(
+        &self,
+    ) -> Result<Vec<WorkflowDefinitionSummary>, AppError> {
+        let sql = format!(
+            "SELECT {DEF_COLS} FROM workflow_definitions \
+             WHERE enabled = TRUE AND trigger_kind = 'event' \
+             ORDER BY updated_at DESC \
+             LIMIT $1"
+        );
+        let rows = sqlx::query(&sql)
+            .bind(MAX_LIST_LIMIT)
+            .fetch_all(self.db.pool())
+            .await
+            .map_err(|e| db_err("listing all enabled event workflows", e))?;
+        rows.iter()
+            .map(|r| Ok(row_to_def_record(r)?.summary))
+            .collect()
+    }
+
     pub(crate) async fn claim_due_scheduled_definitions(
         &self,
         now: DateTime<Utc>,

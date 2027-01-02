@@ -1,24 +1,29 @@
 //! Updater service managing manifest checks, PostgreSQL release caching, and update job ledger.
 
+#[path = "service_ledger.rs"]
+mod ledger;
+
 use std::future::Future;
-use std::str::FromStr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use fdbase_platform::db::DbPool;
 use fdbase_platform::netsec::{build_safe_http_client, validate_outbound_url_with_dns};
+use fdbase_proto::AppError;
 use fdbase_proto::dto::updater::{
     DEPLOYMENT_MODE_BINARY, DEPLOYMENT_MODE_DOCKER, UPDATE_STATUS_AVAILABLE,
     UPDATE_STATUS_CHECK_FAILED, UPDATE_STATUS_UNCONFIGURED, UPDATE_STATUS_UP_TO_DATE,
-    UpdateCheckResponse, UpdateJobSummary,
+    UpdateCheckResponse,
 };
-use fdbase_proto::{AppError, UpdateJobId, UpdateJobStatus, UpdateMode, UserId};
-use sqlx::Row;
-use sqlx::types::Json;
 use tracing::warn;
 use uuid::Uuid;
 
 use crate::crypto::KeyRing;
+use crate::events::{
+    UpdaterEventHub, UpdaterEventObserver, build_available_event, build_downloading_event,
+    build_failed_event, classify_updater_error_code,
+};
 use crate::manifest::{
     ManifestVerifyPolicy, SemVer, SignedReleaseManifest, is_newer_version,
     verify_and_parse_signed_manifest,
@@ -45,6 +50,7 @@ pub struct UpdaterService {
     allow_private_manifest_url: bool,
     deployment_mode: Option<String>,
     state_machine: UpdateStateMachine,
+    events: UpdaterEventHub,
 }
 
 impl UpdaterService {
@@ -67,6 +73,7 @@ impl UpdaterService {
             allow_private_manifest_url: false,
             deployment_mode: None,
             state_machine,
+            events: UpdaterEventHub::new(),
         })
     }
 
@@ -190,6 +197,24 @@ impl UpdaterService {
         self.require_manifest_sig
     }
 
+    /// Attaches a read-only ADR-0010 `updater.*` lifecycle event observer (builder form).
+    #[must_use]
+    pub fn with_event_observer(self, observer: Arc<dyn UpdaterEventObserver>) -> Self {
+        self.events.set_observer(observer);
+        self
+    }
+
+    /// Attaches or replaces the read-only ADR-0010 `updater.*` lifecycle event observer.
+    pub fn set_event_observer(&self, observer: Arc<dyn UpdaterEventObserver>) {
+        self.events.set_observer(observer);
+    }
+
+    /// Returns the read-only [`UpdaterEventHub`] used to emit sanitized `updater.*` events.
+    #[must_use]
+    pub fn events(&self) -> &UpdaterEventHub {
+        &self.events
+    }
+
     /// Returns the live in-app update progress snapshot.
     pub async fn progress_snapshot(&self) -> UpdateProgressSnapshot {
         self.state_machine.snapshot().await
@@ -241,20 +266,78 @@ impl UpdaterService {
         healthz_url: Option<&str>,
         health_timeout: Duration,
     ) -> Result<ApplyUpdateOutcome, AppError> {
+        self.download_and_apply_with_rollback_for_job(
+            target_version,
+            artifact_url,
+            expected_sha256,
+            signature_b64,
+            override_public_key,
+            target_binary_path,
+            healthz_url,
+            health_timeout,
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Job-aware variant of [`Self::download_and_apply_with_rollback`] that emits sanitized
+    /// read-only `updater.downloading`, `updater.verified`, `updater.completed`,
+    /// `updater.rolled_back`, and `updater.failed` lifecycle events.
+    #[allow(clippy::too_many_arguments)] // reason: full verified download-stage-apply-rollback entry point with job correlation
+    pub async fn download_and_apply_with_rollback_for_job(
+        &self,
+        target_version: &str,
+        artifact_url: &str,
+        expected_sha256: &str,
+        signature_b64: &str,
+        override_public_key: Option<&str>,
+        target_binary_path: &std::path::Path,
+        healthz_url: Option<&str>,
+        health_timeout: Duration,
+        job_id: Option<&str>,
+        expected_size_bytes: Option<u64>,
+    ) -> Result<ApplyUpdateOutcome, AppError> {
+        let effective_job_id = job_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| Uuid::new_v4().to_string(), str::to_string);
+        let started_at = Instant::now();
         let validated =
-            validate_outbound_url_with_dns(artifact_url, self.allow_private_manifest_url)?;
-        let public_key = override_public_key
+            match validate_outbound_url_with_dns(artifact_url, self.allow_private_manifest_url) {
+                Ok(url) => url,
+                Err(err) => {
+                    self.events.emit(build_failed_event(
+                        Some(&effective_job_id),
+                        "preflight",
+                        classify_updater_error_code(&err),
+                        &err.to_string(),
+                    ));
+                    return Err(err);
+                }
+            };
+        let public_key = match override_public_key
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .or(self.public_key_b64.as_deref())
-            .ok_or_else(|| {
-                AppError::Config(
+        {
+            Some(pk) => pk,
+            None => {
+                let err = AppError::Config(
                     "no Ed25519 public key configured for artifact signature verification".into(),
-                )
-            })?;
+                );
+                self.events.emit(build_failed_event(
+                    Some(&effective_job_id),
+                    "preflight",
+                    classify_updater_error_code(&err),
+                    &err.to_string(),
+                ));
+                return Err(err);
+            }
+        };
 
         self.state_machine
-            .begin_download(target_version, None)
+            .begin_download(target_version, expected_size_bytes)
             .await;
         let client = if self.allow_private_manifest_url {
             build_safe_http_client(true, Duration::from_secs(60))?
@@ -267,23 +350,47 @@ impl UpdaterService {
             Err(err) => {
                 let msg = format!("artifact download request failed: {err}");
                 self.state_machine.mark_failed(&msg).await;
+                self.events.emit(build_failed_event(
+                    Some(&effective_job_id),
+                    "downloading",
+                    "download_failed",
+                    &msg,
+                ));
                 return Err(AppError::Internal(msg));
             }
         };
         if !resp.status().is_success() {
             let msg = format!("artifact download returned HTTP {}", resp.status());
             self.state_machine.mark_failed(&msg).await;
+            self.events.emit(build_failed_event(
+                Some(&effective_job_id),
+                "downloading",
+                "download_failed",
+                &msg,
+            ));
             return Err(AppError::Internal(msg));
         }
-        let total_len = resp.content_length();
+        let total_len = resp.content_length().or(expected_size_bytes);
         self.state_machine
             .begin_download(target_version, total_len)
             .await;
+        self.events.emit(build_downloading_event(
+            &effective_job_id,
+            target_version,
+            validated.as_str(),
+            total_len,
+        ));
         let bytes = match resp.bytes().await {
             Ok(b) => b,
             Err(err) => {
                 let msg = format!("failed reading artifact download stream: {err}");
                 self.state_machine.mark_failed(&msg).await;
+                self.events.emit(build_failed_event(
+                    Some(&effective_job_id),
+                    "downloading",
+                    "download_failed",
+                    &msg,
+                ));
                 return Err(AppError::Internal(msg));
             }
         };
@@ -293,7 +400,7 @@ impl UpdaterService {
 
         let artifact_path = std::path::Path::new(validated.path());
         self.state_machine
-            .stage_apply_and_verify_with_rollback(
+            .stage_apply_and_verify_with_rollback_observed(
                 target_version,
                 artifact_path,
                 &bytes,
@@ -303,6 +410,9 @@ impl UpdaterService {
                 target_binary_path,
                 healthz_url,
                 health_timeout,
+                Some(&effective_job_id),
+                started_at,
+                Some(&self.events),
             )
             .await
     }
@@ -328,6 +438,36 @@ impl UpdaterService {
     /// enabled always fail closed. Otherwise returns honest status semantics (`"available"`,
     /// `"up_to_date"`, `"unconfigured"`, or `"check_failed"`).
     pub async fn check_for_updates_with_overrides(
+        &self,
+        channel_override: Option<&str>,
+        manifest_url_override: Option<&str>,
+    ) -> Result<UpdateCheckResponse, AppError> {
+        let res = self
+            .check_for_updates_with_overrides_inner(channel_override, manifest_url_override)
+            .await;
+        match &res {
+            Ok(resp) => {
+                if let Some(ev) = build_available_event(resp) {
+                    self.events.emit(ev);
+                } else if resp.status == UPDATE_STATUS_CHECK_FAILED {
+                    let msg = resp.message.as_deref().unwrap_or("update check failed");
+                    self.events
+                        .emit(build_failed_event(None, "checking", "check_failed", msg));
+                }
+            }
+            Err(err) => {
+                self.events.emit(build_failed_event(
+                    None,
+                    "checking",
+                    classify_updater_error_code(err),
+                    &err.to_string(),
+                ));
+            }
+        }
+        res
+    }
+
+    async fn check_for_updates_with_overrides_inner(
         &self,
         channel_override: Option<&str>,
         manifest_url_override: Option<&str>,
@@ -531,233 +671,6 @@ impl UpdaterService {
         })
     }
 
-    /// Upserts a [`SignedReleaseManifest`] into `update_releases`.
-    pub async fn cache_release(&self, manifest: &SignedReleaseManifest) -> Result<(), AppError> {
-        let db = self.require_db()?;
-        sqlx::query(
-            r#"
-            INSERT INTO update_releases (version, channel, notes_md, manifest_json, published_at)
-            VALUES ($1, $2, $3, $4, $5)
-            ON CONFLICT (version) DO UPDATE SET
-                channel = EXCLUDED.channel,
-                notes_md = EXCLUDED.notes_md,
-                manifest_json = EXCLUDED.manifest_json,
-                published_at = EXCLUDED.published_at,
-                discovered_at = now()
-            "#,
-        )
-        .bind(&manifest.version)
-        .bind(&manifest.channel)
-        .bind(&manifest.notes_md)
-        .bind(Json(manifest))
-        .bind(manifest.published_at)
-        .execute(db.pool())
-        .await
-        .map_err(|err| AppError::Internal(format!("failed to upsert update_releases: {err}")))?;
-        Ok(())
-    }
-
-    async fn latest_cached_release_for_channel(
-        &self,
-        channel: &str,
-    ) -> Result<Option<SignedReleaseManifest>, AppError> {
-        let Some(db) = self.db.as_ref() else {
-            return Ok(None);
-        };
-        let row = sqlx::query(
-            r#"
-            SELECT manifest_json
-            FROM update_releases
-            WHERE channel = $1
-            ORDER BY published_at DESC NULLS LAST, discovered_at DESC
-            LIMIT 1
-            "#,
-        )
-        .bind(channel)
-        .fetch_optional(db.pool())
-        .await
-        .map_err(|err| AppError::Internal(format!("failed to query cached release: {err}")))?;
-
-        match row {
-            Some(r) => {
-                let manifest: Json<SignedReleaseManifest> =
-                    r.try_get("manifest_json").map_err(|err| {
-                        AppError::Internal(format!(
-                            "invalid manifest_json in update_releases: {err}"
-                        ))
-                    })?;
-                Ok(Some(manifest.0))
-            }
-            None => Ok(None),
-        }
-    }
-
-    /// Looks up a cached release manifest by version (tolerating an optional leading `v`).
-    pub async fn get_cached_release_by_version(
-        &self,
-        version: &str,
-    ) -> Result<Option<SignedReleaseManifest>, AppError> {
-        let Some(db) = self.db.as_ref() else {
-            return Ok(None);
-        };
-        let trimmed = version.trim();
-        let without_v = trimmed.strip_prefix('v').unwrap_or(trimmed);
-        let with_v = format!("v{without_v}");
-        let row = sqlx::query(
-            r#"
-            SELECT manifest_json
-            FROM update_releases
-            WHERE version = $1 OR version = $2 OR version = $3
-            LIMIT 1
-            "#,
-        )
-        .bind(trimmed)
-        .bind(without_v)
-        .bind(with_v)
-        .fetch_optional(db.pool())
-        .await
-        .map_err(|err| AppError::Internal(format!("failed to query cached release: {err}")))?;
-
-        match row {
-            Some(r) => {
-                let manifest: Json<SignedReleaseManifest> =
-                    r.try_get("manifest_json").map_err(|err| {
-                        AppError::Internal(format!(
-                            "invalid manifest_json in update_releases: {err}"
-                        ))
-                    })?;
-                Ok(Some(manifest.0))
-            }
-            None => Ok(None),
-        }
-    }
-
-    /// Lists cached release manifests ordered by most recent publication date.
-    pub async fn list_releases(&self, limit: i64) -> Result<Vec<SignedReleaseManifest>, AppError> {
-        let Some(db) = self.db.as_ref() else {
-            return Ok(Vec::new());
-        };
-        let clamped = limit.clamp(1, 200);
-        let rows = sqlx::query(
-            r#"
-            SELECT manifest_json
-            FROM update_releases
-            ORDER BY published_at DESC NULLS LAST, discovered_at DESC
-            LIMIT $1
-            "#,
-        )
-        .bind(clamped)
-        .fetch_all(db.pool())
-        .await
-        .map_err(|err| AppError::Internal(format!("failed to list update_releases: {err}")))?;
-
-        let mut releases = Vec::with_capacity(rows.len());
-        for row in rows {
-            let manifest: Json<SignedReleaseManifest> =
-                row.try_get("manifest_json").map_err(|err| {
-                    AppError::Internal(format!("invalid manifest_json in update_releases: {err}"))
-                })?;
-            releases.push(manifest.0);
-        }
-        Ok(releases)
-    }
-
-    /// Lists persisted update execution jobs ordered from newest to oldest.
-    pub async fn list_jobs(&self, limit: i64) -> Result<Vec<UpdateJobSummary>, AppError> {
-        let Some(db) = self.db.as_ref() else {
-            return Ok(Vec::new());
-        };
-        let clamped = limit.clamp(1, 200);
-        let rows = sqlx::query(
-            r#"
-            SELECT id, from_version, to_version, mode, status, backup_ref,
-                   error_message, started_by, started_at, finished_at
-            FROM update_jobs
-            ORDER BY started_at DESC
-            LIMIT $1
-            "#,
-        )
-        .bind(clamped)
-        .fetch_all(db.pool())
-        .await
-        .map_err(|err| AppError::Internal(format!("failed to list update_jobs: {err}")))?;
-
-        let mut jobs = Vec::with_capacity(rows.len());
-        for row in rows {
-            jobs.push(decode_job_row(&row)?);
-        }
-        Ok(jobs)
-    }
-
-    /// Records a newly started update job in `update_jobs`.
-    pub async fn record_update_job(
-        &self,
-        from_version: &str,
-        to_version: &str,
-        mode: UpdateMode,
-        status: UpdateJobStatus,
-        backup_ref: Option<&str>,
-        started_by: Option<UserId>,
-    ) -> Result<UpdateJobSummary, AppError> {
-        let db = self.require_db()?;
-        let row = sqlx::query(
-            r#"
-            INSERT INTO update_jobs (from_version, to_version, mode, status, backup_ref, started_by)
-            VALUES ($1, $2, $3, $4, $5, $6)
-            RETURNING id, from_version, to_version, mode, status, backup_ref,
-                      error_message, started_by, started_at, finished_at
-            "#,
-        )
-        .bind(from_version)
-        .bind(to_version)
-        .bind(mode.as_str())
-        .bind(status.as_str())
-        .bind(backup_ref)
-        .bind(started_by.map(|u| u.as_uuid()))
-        .fetch_one(db.pool())
-        .await
-        .map_err(|err| AppError::Internal(format!("failed to insert update_job: {err}")))?;
-
-        decode_job_row(&row)
-    }
-
-    /// Marks an existing update job as finished (e.g., `succeeded`, `rolled_back`, or `failed`).
-    pub async fn finish_update_job(
-        &self,
-        job_id: UpdateJobId,
-        status: UpdateJobStatus,
-        backup_ref: Option<&str>,
-        error_message: Option<&str>,
-    ) -> Result<UpdateJobSummary, AppError> {
-        let db = self.require_db()?;
-        let row = sqlx::query(
-            r#"
-            UPDATE update_jobs
-            SET status = $2,
-                backup_ref = COALESCE($3, backup_ref),
-                error_message = $4,
-                finished_at = now()
-            WHERE id = $1
-            RETURNING id, from_version, to_version, mode, status, backup_ref,
-                      error_message, started_by, started_at, finished_at
-            "#,
-        )
-        .bind(job_id.as_uuid())
-        .bind(status.as_str())
-        .bind(backup_ref)
-        .bind(error_message)
-        .fetch_optional(db.pool())
-        .await
-        .map_err(|err| AppError::Internal(format!("failed to update update_job: {err}")))?;
-
-        match row {
-            Some(r) => decode_job_row(&r),
-            None => Err(AppError::NotFound(format!(
-                "update job '{job_id}' not found"
-            ))),
-        }
-    }
-
     /// Evaluates whether an upgrade cut-off can proceed immediately for the given runtime snapshot.
     #[must_use]
     pub fn evaluate_cut_off(snapshot: &CutOffActivitySnapshot) -> CutOffDecision {
@@ -800,58 +713,6 @@ impl UpdaterService {
             tokio::time::sleep(poll_interval.min(remaining)).await;
         }
     }
-
-    fn require_db(&self) -> Result<&DbPool, AppError> {
-        self.db
-            .as_ref()
-            .ok_or_else(|| AppError::Config("updater database pool is not configured".to_string()))
-    }
-}
-
-fn decode_job_row(row: &sqlx::postgres::PgRow) -> Result<UpdateJobSummary, AppError> {
-    let id: Uuid = row
-        .try_get("id")
-        .map_err(|err| AppError::Internal(format!("invalid update_jobs.id: {err}")))?;
-    let from_version: String = row
-        .try_get("from_version")
-        .map_err(|err| AppError::Internal(format!("invalid update_jobs.from_version: {err}")))?;
-    let to_version: String = row
-        .try_get("to_version")
-        .map_err(|err| AppError::Internal(format!("invalid update_jobs.to_version: {err}")))?;
-    let mode_raw: String = row
-        .try_get("mode")
-        .map_err(|err| AppError::Internal(format!("invalid update_jobs.mode: {err}")))?;
-    let status_raw: String = row
-        .try_get("status")
-        .map_err(|err| AppError::Internal(format!("invalid update_jobs.status: {err}")))?;
-    let backup_ref: Option<String> = row
-        .try_get("backup_ref")
-        .map_err(|err| AppError::Internal(format!("invalid update_jobs.backup_ref: {err}")))?;
-    let error_message: Option<String> = row
-        .try_get("error_message")
-        .map_err(|err| AppError::Internal(format!("invalid update_jobs.error_message: {err}")))?;
-    let started_by: Option<Uuid> = row
-        .try_get("started_by")
-        .map_err(|err| AppError::Internal(format!("invalid update_jobs.started_by: {err}")))?;
-    let started_at: DateTime<Utc> = row
-        .try_get("started_at")
-        .map_err(|err| AppError::Internal(format!("invalid update_jobs.started_at: {err}")))?;
-    let finished_at: Option<DateTime<Utc>> = row
-        .try_get("finished_at")
-        .map_err(|err| AppError::Internal(format!("invalid update_jobs.finished_at: {err}")))?;
-
-    Ok(UpdateJobSummary {
-        id: UpdateJobId::from_uuid(id),
-        from_version,
-        to_version,
-        mode: UpdateMode::from_str(&mode_raw)?,
-        status: UpdateJobStatus::from_str(&status_raw)?,
-        backup_ref,
-        error_message,
-        started_by: started_by.map(UserId::from_uuid),
-        started_at,
-        finished_at,
-    })
 }
 
 #[cfg(test)]
@@ -859,6 +720,7 @@ mod tests {
     use std::path::PathBuf;
 
     use chrono::Duration as ChronoDuration;
+    use fdbase_proto::{UpdateJobStatus, UpdateMode};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 

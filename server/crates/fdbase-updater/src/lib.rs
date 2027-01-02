@@ -11,6 +11,7 @@ pub mod archive;
 pub mod atomic;
 pub mod backup;
 pub mod crypto;
+pub mod events;
 pub mod manifest;
 pub mod runtime;
 pub mod service;
@@ -38,6 +39,12 @@ pub use backup::{
 pub use crypto::{
     KeyRing, TrustedKey, encode_spki_pem, generate_keypair, key_fingerprint_sha256,
     parse_ed25519_public_key, sha256_hex, sign_bytes, verify_ed25519, verify_sha256,
+};
+pub use events::{
+    MAX_BACKUP_REF_CHARS, MAX_EVENT_MESSAGE_CHARS, MAX_NOTES_SUMMARY_CHARS, UpdaterEventHub,
+    UpdaterEventObserver, build_available_event, build_completed_event, build_downloading_event,
+    build_failed_event, build_rolled_back_event, build_verified_event, classify_updater_error_code,
+    sanitize_backup_ref, sanitize_event_text, sanitize_notes_summary, sanitize_source_url,
 };
 pub use manifest::{
     ManifestVerifyPolicy, PreReleaseId, ReleaseArtifact, SemVer, SignedReleaseManifest,

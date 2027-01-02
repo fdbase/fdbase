@@ -9,9 +9,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use fdbase_proto::dto::events::{SequencedEvent, SystemEvent};
 use fdbase_proto::dto::plugins::CORE_PLUGIN_WORKFLOWS;
 use fdbase_proto::{OrgId, Principal, SpaceId, WorkflowTriggerKind};
 use serde_json::{Value, json};
+use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -85,11 +87,21 @@ impl WorkflowSchedulerConfig {
     }
 }
 
-/// Runs startup orphan recovery once, then polls due scheduled workflows periodically until
-/// `shutdown` is cancelled.
+/// Runs startup orphan recovery once, then polls due scheduled workflows periodically and
+/// listens to `EventBus` for host-level `updater.*` lifecycle events until `shutdown` is cancelled.
 pub async fn run_workflow_scheduler_loop(
     services: Arc<RuntimeServices>,
     config: WorkflowSchedulerConfig,
+    shutdown: CancellationToken,
+) {
+    let events_rx = services.core.events.subscribe();
+    run_workflow_scheduler_loop_with_rx(services, config, events_rx, shutdown).await;
+}
+
+async fn run_workflow_scheduler_loop_with_rx(
+    services: Arc<RuntimeServices>,
+    config: WorkflowSchedulerConfig,
+    mut events_rx: broadcast::Receiver<SequencedEvent>,
     shutdown: CancellationToken,
 ) {
     match services
@@ -118,31 +130,240 @@ pub async fn run_workflow_scheduler_loop(
         .max(Duration::from_secs(MIN_WORKFLOW_POLL_SECS));
     tracing::info!(
         poll_secs = poll_interval.as_secs(),
-        "workflow cron scheduler started"
+        "workflow cron scheduler & system event dispatcher started"
     );
+
+    let mut poll_timer = tokio::time::interval(poll_interval);
+    poll_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Consume the immediate first tick so the first schedule poll runs after `poll_interval`.
+    poll_timer.tick().await;
 
     loop {
         tokio::select! {
             () = shutdown.cancelled() => {
-                tracing::info!("workflow cron scheduler shutting down");
+                tracing::info!("workflow cron scheduler & system event dispatcher shutting down");
                 break;
             }
-            () = tokio::time::sleep(poll_interval) => {
+            _ = poll_timer.tick() => {
                 let _ = run_single_workflow_schedule_tick(&services, Utc::now()).await;
+            }
+            recv_res = events_rx.recv() => {
+                match recv_res {
+                    Ok(sequenced) => {
+                        let _ = dispatch_system_event_to_workflows(&services, &sequenced.event).await;
+                    }
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::warn!(
+                            skipped,
+                            "workflow system-event dispatcher lagged on EventBus; continuing with live stream"
+                        );
+                    }
+                    Err(broadcast::error::RecvError::Closed) => {
+                        tracing::info!("EventBus closed; continuing schedule polling until shutdown");
+                        events_rx = services.core.events.subscribe();
+                    }
+                }
             }
         }
     }
 }
 
-/// Spawns the background `core.workflows` scheduler daemon (with startup orphan recovery),
-/// stopping promptly when `shutdown` is cancelled.
+/// Spawns the background `core.workflows` scheduler daemon (with startup orphan recovery and
+/// live `EventBus` `updater.*` dispatch), stopping promptly when `shutdown` is cancelled.
 #[must_use]
 pub fn spawn_workflow_scheduler(
     services: Arc<RuntimeServices>,
     config: WorkflowSchedulerConfig,
     shutdown: CancellationToken,
 ) -> JoinHandle<()> {
-    tokio::spawn(run_workflow_scheduler_loop(services, config, shutdown))
+    let events_rx = services.core.events.subscribe();
+    tokio::spawn(run_workflow_scheduler_loop_with_rx(
+        services, config, events_rx, shutdown,
+    ))
+}
+
+/// Extracts the canonical `updater.*` workflow event name and read-only JSON payload from a
+/// [`SystemEvent`]. Returns `None` for non-updater system events so space-scoped events are not
+/// double-dispatched.
+#[must_use]
+pub fn extract_updater_workflow_event(event: &SystemEvent) -> Option<(&'static str, Value)> {
+    match event {
+        SystemEvent::UpdaterAvailable { .. }
+        | SystemEvent::UpdaterDownloading { .. }
+        | SystemEvent::UpdaterVerified { .. }
+        | SystemEvent::UpdaterCompleted { .. }
+        | SystemEvent::UpdaterRolledBack { .. }
+        | SystemEvent::UpdaterFailed { .. } => {
+            let payload = serde_json::to_value(event).ok()?;
+            Some((event.event_type_name(), payload))
+        }
+        _ => None,
+    }
+}
+
+/// Dispatches a single host-level [`SystemEvent`] (specifically the 6 read-only ADR-0010
+/// `updater.*` events) to all enabled `core.workflows` definitions subscribed to that event name.
+///
+/// Respects per-space `core.workflows` plugin toggles and resolves each workflow's real author
+/// principal without privilege escalation.
+pub async fn dispatch_system_event_to_workflows(
+    services: &RuntimeServices,
+    event: &SystemEvent,
+) -> usize {
+    let Some((event_type, payload)) = extract_updater_workflow_event(event) else {
+        return 0;
+    };
+
+    let workflows = match services
+        .workflows
+        .list_all_enabled_event_workflows(event_type)
+        .await
+    {
+        Ok(list) => list,
+        Err(err) => {
+            tracing::warn!(
+                event_type,
+                error = format!("{err:#}"),
+                "failed listing enabled event workflows for system event"
+            );
+            return 0;
+        }
+    };
+    if workflows.is_empty() {
+        return 0;
+    }
+
+    let mut plugin_cache: HashMap<(OrgId, SpaceId), bool> = HashMap::new();
+    let mut triggered_count = 0usize;
+
+    for wf in workflows {
+        let key = (wf.org_id, wf.space_id);
+        let enabled = match plugin_cache.get(&key).copied() {
+            Some(cached) => cached,
+            None => {
+                let state = match services
+                    .core
+                    .plugins
+                    .is_plugin_enabled(wf.org_id, Some(wf.space_id), CORE_PLUGIN_WORKFLOWS)
+                    .await
+                {
+                    Ok(flag) => flag,
+                    Err(err) => {
+                        tracing::warn!(
+                            org_id = %wf.org_id,
+                            space_id = %wf.space_id,
+                            event_type,
+                            error = format!("{err:#}"),
+                            "failed checking core.workflows plugin status for system event; skipping space"
+                        );
+                        false
+                    }
+                };
+                plugin_cache.insert(key, state);
+                state
+            }
+        };
+        if !enabled {
+            continue;
+        }
+
+        let actor = match resolve_system_principal(&services.core, wf.org_id, wf.created_by).await {
+            Ok(p) => p,
+            Err(err) => {
+                tracing::warn!(
+                    workflow_id = %wf.id,
+                    event_type,
+                    error = format!("{err:#}"),
+                    "failed resolving actor principal for system-event workflow"
+                );
+                continue;
+            }
+        };
+
+        let input = json!({
+            "event_type": event_type,
+            "space_id": wf.space_id,
+            "payload": payload,
+        });
+        match services
+            .workflows
+            .trigger_workflow_system(
+                wf.org_id,
+                wf.id,
+                WorkflowTriggerKind::Event,
+                input,
+                None,
+                Some(&actor),
+            )
+            .await
+        {
+            Ok(exec) => match handle_workflow_pending_approval(services, &actor, exec).await {
+                Ok(detail) => {
+                    publish_workflow_run_event(services, &detail);
+                    triggered_count += 1;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        workflow_id = %wf.id,
+                        event_type,
+                        error = format!("{err:#}"),
+                        "failed attaching pending approval for system-event workflow run"
+                    );
+                }
+            },
+            Err(err) => {
+                tracing::warn!(
+                    workflow_id = %wf.id,
+                    space_id = %wf.space_id,
+                    event_type,
+                    error = format!("{err:#}"),
+                    "system-event workflow execution failed"
+                );
+            }
+        }
+    }
+
+    if triggered_count > 0 {
+        tracing::info!(
+            event_type,
+            triggered_count,
+            "dispatched system event to subscribed workflows"
+        );
+    }
+    triggered_count
+}
+
+/// Spawns a dedicated `EventBus` listener that dispatches read-only `updater.*` lifecycle events
+/// to subscribed `core.workflows` definitions until `shutdown` is cancelled.
+///
+/// Subscribes synchronously before spawning so callers never race with subsequent `publish()` calls.
+#[must_use]
+pub fn spawn_system_event_workflow_dispatcher(
+    services: Arc<RuntimeServices>,
+    shutdown: CancellationToken,
+) -> JoinHandle<()> {
+    let mut rx = services.core.events.subscribe();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                () = shutdown.cancelled() => break,
+                recv_res = rx.recv() => {
+                    match recv_res {
+                        Ok(sequenced) => {
+                            let _ = dispatch_system_event_to_workflows(&services, &sequenced.event).await;
+                        }
+                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                            tracing::warn!(
+                                skipped,
+                                "system-event workflow dispatcher lagged on EventBus"
+                            );
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
+        }
+    })
 }
 
 /// Executes a single idempotent polling tick for due scheduled workflows at timestamp `now`.
@@ -419,5 +640,92 @@ mod tests {
         });
         assert_eq!(custom.poll_interval, Duration::from_secs(45));
         assert_eq!(custom.orphan_stale_after_secs, 600);
+    }
+
+    #[test]
+    fn extract_updater_workflow_event_matches_all_six_and_ignores_others() {
+        let cases = vec![
+            (
+                SystemEvent::UpdaterAvailable {
+                    target: "server".to_string(),
+                    channel: "stable".to_string(),
+                    current_version: "1.0.0".to_string(),
+                    latest_version: "1.1.0".to_string(),
+                    published_at: None,
+                    notes_summary: "New release".to_string(),
+                },
+                "updater.available",
+            ),
+            (
+                SystemEvent::UpdaterDownloading {
+                    job_id: "job-1".to_string(),
+                    target_version: "1.1.0".to_string(),
+                    source_url: "https://fdbase.com/releases/v1.1.0/fdbase.tar.gz".to_string(),
+                    size_bytes: Some(2048),
+                },
+                "updater.downloading",
+            ),
+            (
+                SystemEvent::UpdaterVerified {
+                    job_id: "job-1".to_string(),
+                    target_version: "1.1.0".to_string(),
+                    verified_sha256: "b".repeat(64),
+                },
+                "updater.verified",
+            ),
+            (
+                SystemEvent::UpdaterCompleted {
+                    job_id: "job-1".to_string(),
+                    from_version: "1.0.0".to_string(),
+                    to_version: "1.1.0".to_string(),
+                    duration_ms: 900,
+                },
+                "updater.completed",
+            ),
+            (
+                SystemEvent::UpdaterRolledBack {
+                    job_id: "job-2".to_string(),
+                    from_version: "1.1.0".to_string(),
+                    to_version: "1.0.0".to_string(),
+                    reason: "health probe failed".to_string(),
+                    backup_ref: "fdbased.bak".to_string(),
+                },
+                "updater.rolled_back",
+            ),
+            (
+                SystemEvent::UpdaterFailed {
+                    job_id: None,
+                    phase: "checking".to_string(),
+                    error_code: "check_failed".to_string(),
+                    sanitized_message: "manifest unavailable".to_string(),
+                },
+                "updater.failed",
+            ),
+        ];
+
+        for (ev, expected_name) in cases {
+            let extracted = extract_updater_workflow_event(&ev);
+            assert!(
+                extracted.is_some(),
+                "expected updater event {expected_name} to extract"
+            );
+            if let Some((name, payload)) = extracted {
+                assert_eq!(name, expected_name);
+                assert_eq!(payload["type"], expected_name);
+            }
+        }
+
+        assert!(
+            extract_updater_workflow_event(&SystemEvent::Heartbeat {
+                timestamp: Utc::now(),
+            })
+            .is_none()
+        );
+        assert!(
+            extract_updater_workflow_event(&SystemEvent::UpdateAvailable {
+                version: "1.1.0".to_string(),
+            })
+            .is_none()
+        );
     }
 }
