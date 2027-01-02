@@ -324,7 +324,7 @@ export function ServersSettingsPane(): JSX.Element {
       {/* Server Profiles Group */}
       <View class="gap-2">
         <View class="flex-row items-center justify-between px-1">
-          <Text class="text-sm font-medium text-ink-secondary">{t("settings.servers.list")}</Text>
+          <Text class="text-sm text-ink-secondary">{t("settings.servers.list")}</Text>
           <View class="flex-row items-center gap-1.5">
             <ToneButton
               variant="ghost"
@@ -427,7 +427,7 @@ export function ServersSettingsPane(): JSX.Element {
                 return (
                   <View class="px-4 py-2.5 border-t border-border flex-row items-center justify-between gap-2">
                     <View class="flex-row items-center gap-2 flex-1 min-w-0 flex-wrap">
-                      <Text class="text-base font-medium text-foreground truncate">
+                      <Text class="text-base text-foreground truncate">
                         {displayName()}
                       </Text>
                       <SettingsHiddenDetail
@@ -457,7 +457,7 @@ export function ServersSettingsPane(): JSX.Element {
       <If when={certInfo()}>
         {(cert) => (
           <View style={G2} class="rounded-[12px] bg-code-bg p-3 gap-1.5">
-            <Text class="text-sm font-medium text-foreground">SPKI SHA-256</Text>
+            <Text class="text-sm text-foreground">SPKI SHA-256</Text>
             <View class="flex-row items-center">
               <SettingsHiddenDetail
                 label={t("settings.detail.certFingerprint")}

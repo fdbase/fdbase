@@ -81,7 +81,7 @@ export function RolePresetsDrawerPane(props: RolePresetsDrawerPaneProps): JSX.El
                   >
                     <View class="flex-1 min-w-0 gap-1">
                       <View class="flex-row items-center gap-2 min-w-0">
-                        <Text class="text-base font-semibold text-foreground truncate">
+                        <Text class="text-base font-medium text-foreground truncate">
                           {bot().name}
                         </Text>
                         <Text class="text-sm font-mono text-ink-tertiary shrink-0">

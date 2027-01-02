@@ -407,7 +407,7 @@ export function ExtensionSlotHost(props: ExtensionSlotHostProps): JSX.Element {
           >
             <View class="flex-row items-center justify-between gap-2">
               <View class="flex-1 min-w-0 gap-0.5">
-                <Text class="text-base font-semibold text-foreground truncate">{node.title}</Text>
+                <Text class="text-base font-medium text-foreground truncate">{node.title}</Text>
                 <If when={Boolean(node.subtitle)}>
                   <Text class="text-sm text-ink-secondary truncate">{node.subtitle}</Text>
                 </If>
@@ -461,7 +461,7 @@ export function ExtensionSlotHost(props: ExtensionSlotHostProps): JSX.Element {
         return (
           <View testID={`ext-node-list-${pathKey}`} class="gap-1.5">
             <If when={Boolean(node.title)}>
-              <Text class="text-sm font-semibold text-ink-secondary">{node.title}</Text>
+              <Text class="text-sm font-medium text-ink-secondary">{node.title}</Text>
             </If>
             <If
               when={node.items.length > 0}
@@ -476,7 +476,7 @@ export function ExtensionSlotHost(props: ExtensionSlotHostProps): JSX.Element {
                   {(item) => (
                     <View class="flex-row items-center justify-between gap-2 rounded-[10px] bg-background border border-border px-3 py-2">
                       <View class="flex-1 min-w-0 gap-0.5">
-                        <Text class="text-base font-medium text-foreground truncate">
+                        <Text class={`text-base text-foreground truncate ${item().subtitle ? "font-medium" : ""}`}>
                           {item().title}
                         </Text>
                         <If when={Boolean(item().subtitle)}>
@@ -501,7 +501,7 @@ export function ExtensionSlotHost(props: ExtensionSlotHostProps): JSX.Element {
                             onPress={() => void dispatchAction(pluginId, item().action!)}
                             class="min-h-7 px-2.5 rounded-[6px] bg-tint-field hover:bg-tint-strong items-center justify-center"
                           >
-                            <Text class="text-base font-medium text-foreground">
+                            <Text class="text-base text-foreground">
                               {item().action!.label}
                             </Text>
                           </Button>
@@ -519,14 +519,14 @@ export function ExtensionSlotHost(props: ExtensionSlotHostProps): JSX.Element {
         return (
           <View testID={`ext-node-table-${pathKey}`} class="gap-1.5">
             <If when={Boolean(node.title)}>
-              <Text class="text-sm font-semibold text-ink-secondary">{node.title}</Text>
+              <Text class="text-sm font-medium text-ink-secondary">{node.title}</Text>
             </If>
             <View class="rounded-[10px] bg-background border border-border overflow-hidden">
               {/* Header row */}
               <View class="flex-row bg-tint-field/60 border-b border-border px-3 py-1.5 gap-2">
                 <Each of={node.columns} key={(col) => col.key}>
                   {(col) => (
-                    <Text class="flex-1 text-sm font-medium text-ink-secondary truncate">
+                    <Text class="flex-1 text-sm text-ink-secondary truncate">
                       {col().label}
                     </Text>
                   )}
@@ -608,7 +608,7 @@ export function ExtensionSlotHost(props: ExtensionSlotHostProps): JSX.Element {
               class="tint-foreground shrink-0 mt-0.5"
             />
             <View class="flex-1 min-w-0 gap-0.5">
-              <Text class="text-base font-semibold text-foreground">{node.title}</Text>
+              <Text class="text-base font-medium text-foreground">{node.title}</Text>
               <If when={Boolean(node.message)}>
                 <Text class="text-sm text-ink-secondary">{node.message}</Text>
               </If>

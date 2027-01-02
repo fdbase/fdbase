@@ -95,7 +95,7 @@ export function CalendarDayView(props: CalendarDayViewProps): JSX.Element {
                     class="rounded-full px-2.5 py-1 bg-surface hover:bg-tint-field flex-row items-center gap-1.5"
                   >
                     <View class={`h-2 w-2 rounded-full shrink-0 ${dotClass()}`} />
-                    <Text class="text-base font-medium text-foreground">{occ().title}</Text>
+                    <Text class="text-base text-foreground">{occ().title}</Text>
                   </Button>
                 );
               }}
@@ -197,7 +197,7 @@ export function CalendarDayView(props: CalendarDayViewProps): JSX.Element {
                         <View class={`h-2 w-2 rounded-full shrink-0 ${dotClass()}`} />
                         <Text
                           style={{ numberOfLines: 1 }}
-                          class="text-base font-semibold text-foreground truncate flex-1"
+                          class="text-base font-medium text-foreground truncate flex-1"
                         >
                           {occ().title}
                         </Text>
@@ -230,7 +230,7 @@ export function CalendarDayView(props: CalendarDayViewProps): JSX.Element {
       >
         <View class="flex-row items-center justify-between gap-2">
           <View class="gap-0.5">
-            <Text class="text-lg font-semibold text-foreground">{t("calendar.day.summary")}</Text>
+            <Text class="text-lg font-medium text-foreground">{t("calendar.day.summary")}</Text>
             <Text class="text-sm text-ink-tertiary tabular-nums">
               {`${t("calendar.compass.eventsCount", { count: dayOccs().length })} · ${t("calendar.day.busyDuration", { hours: scheduledHours() })}`}
             </Text>
@@ -282,7 +282,7 @@ export function CalendarDayView(props: CalendarDayViewProps): JSX.Element {
                       <View class={`h-2 w-2 rounded-full shrink-0 ${dotClass()}`} />
                       <Text
                         style={{ numberOfLines: 1 }}
-                        class="text-base font-semibold text-foreground truncate flex-1"
+                        class="text-base font-medium text-foreground truncate flex-1"
                       >
                         {occ().title}
                       </Text>

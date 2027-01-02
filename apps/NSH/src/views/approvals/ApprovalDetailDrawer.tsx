@@ -88,7 +88,7 @@ export function ApprovalDetailDrawer(props: ApprovalDetailDrawerProps): JSX.Elem
           <View class="rounded-[12px] bg-background border border-border p-3 gap-2">
             <View class="flex-row items-center justify-between gap-2">
               <Text class="text-sm text-ink-tertiary">{isZh() ? "工具 / 动作" : "Tool / Action"}</Text>
-              <Text testID="approvals-detail-tool" class="text-base font-mono font-medium text-foreground">
+              <Text testID="approvals-detail-tool" class="text-base font-mono text-foreground">
                 {props.item()!.toolName}
               </Text>
             </View>
@@ -124,7 +124,7 @@ export function ApprovalDetailDrawer(props: ApprovalDetailDrawerProps): JSX.Elem
 
           {/* Full Parameter Payload Preview */}
           <View class="gap-1.5">
-            <Text class="text-base font-semibold text-foreground">
+            <Text class="text-base font-medium text-foreground">
               {isZh() ? "参数预览" : "Parameters"}
             </Text>
             <View
@@ -140,7 +140,7 @@ export function ApprovalDetailDrawer(props: ApprovalDetailDrawerProps): JSX.Elem
           {/* Existing Decision Note if decided */}
           <If when={Boolean(props.item()!.decisionNote)}>
             <View class="rounded-[10px] bg-tint-field px-3 py-2 gap-0.5">
-              <Text class="text-sm font-medium text-ink-secondary">
+              <Text class="text-sm text-ink-secondary">
                 {isZh() ? "审批批注" : "Decision Note"}
               </Text>
               <Text testID="approvals-detail-decided-note" class="text-base text-foreground">
@@ -153,7 +153,7 @@ export function ApprovalDetailDrawer(props: ApprovalDetailDrawerProps): JSX.Elem
           <If when={props.item()!.status === "pending"}>
             <View class="gap-3 pt-1 border-t border-border">
               <View class="gap-1">
-                <Text class="text-base font-medium text-ink-secondary">
+                <Text class="text-base text-ink-secondary">
                   {isZh() ? "审批批注（可选）" : "Review Note (optional)"}
                 </Text>
                 <ToneInput

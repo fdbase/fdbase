@@ -260,6 +260,40 @@ describe('uiFontPreset helper, self-hosted assets, persistence & cross-tab sync'
     const mainTsx = readFileSync(new URL('../main.tsx', import.meta.url), 'utf8');
     expect(mainTsx).toContain('restoreUiFontPreset();');
   });
+
+  it('calibrates semantic font-weight tokens in theme.css for MiSans VF default and standard CSS presets', () => {
+    const themeCss = readFileSync(new URL('../styles/theme.css', import.meta.url), 'utf8');
+
+    // MiSans VF non-standard wght axis calibration on :root and [data-font-preset='misans']
+    expect(themeCss).toMatch(/--font-weight-regular:\s*330;/);
+    expect(themeCss).toMatch(/--font-weight-medium:\s*400;/);
+    expect(themeCss).toMatch(/--font-weight-semibold:\s*490;/);
+    expect(themeCss).toMatch(/--font-weight-bold:\s*600;/);
+    expect(themeCss).toContain("[data-font-preset='misans']");
+
+    // Standard CSS weight presets (harmony, oppo, system, mono) use 400/500/600/700
+    expect(themeCss).toContain("html[data-font-preset='harmony']");
+    expect(themeCss).toContain("html[data-font-preset='oppo']");
+    expect(themeCss).toContain("html[data-font-preset='system']");
+    expect(themeCss).toContain("html[data-font-preset='mono']");
+    expect(themeCss).toMatch(/--font-weight-regular:\s*400;/);
+    expect(themeCss).toMatch(/--font-weight-medium:\s*500;/);
+    expect(themeCss).toMatch(/--font-weight-semibold:\s*600;/);
+    expect(themeCss).toMatch(/--font-weight-bold:\s*700;/);
+
+    // Regression guard: html[data-theme='light'] / html[data-theme='dark'] must NOT declare
+    // --font-weight-* (otherwise explicit light/dark theme specificity beats non-MiSans presets).
+    const lightThemeBlock = themeCss.match(/:root,\s*html\[data-theme='light'\]\s*\{[\s\S]*?\}/);
+    expect(lightThemeBlock?.[0]).toBeDefined();
+    expect(lightThemeBlock?.[0]).not.toContain('--font-weight-');
+    const darkThemeBlock = themeCss.match(/html\[data-theme='dark'\]\s*\{[\s\S]*?\}/);
+    expect(darkThemeBlock?.[0]).toBeDefined();
+    expect(darkThemeBlock?.[0]).not.toContain('--font-weight-');
+
+    // Body uses semantic regular token, never the legacy over-bold 430
+    expect(themeCss).toMatch(/body\s*\{[\s\S]*?font-weight:\s*var\(--font-weight-regular\);/);
+    expect(themeCss).not.toMatch(/font-weight:\s*430/);
+  });
 });
 
 describe('TypographySection Global UI Font Preset controls', () => {
@@ -310,6 +344,12 @@ describe('TypographySection Global UI Font Preset controls', () => {
     expect(text).toContain('HarmonyOS Sans');
     expect(text).toContain('OPPO Sans 4.0');
     expect(text).toContain('系统原生');
+
+    const livePreview = findAllNodes(
+      container!,
+      (n) => n.getAttribute('data-testid') === 'typography-live-preview',
+    )[0];
+    expect(livePreview?.getAttribute('data-font-preset')).toBe('misans');
 
     // Reset button hidden when default
     expect(

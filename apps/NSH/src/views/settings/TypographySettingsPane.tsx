@@ -122,7 +122,7 @@ export function TypographySettingsPane(): JSX.Element {
         <View class="flex-row items-start justify-between gap-2">
           <Text
             style={{ fontFamily: stack }}
-            class="text-xl font-semibold text-foreground"
+            class="text-xl font-medium text-foreground"
           >
             Aa 永
           </Text>

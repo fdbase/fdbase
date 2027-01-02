@@ -50,7 +50,7 @@ export function CalendarMonthGrid(props: CalendarMonthGridProps): JSX.Element {
         <Each of={weekdays()} key={(label) => label}>
           {(label) => (
             <View class="flex-1 px-2">
-              <Text class="text-sm font-medium text-ink-tertiary">{label()}</Text>
+              <Text class="text-sm text-ink-tertiary">{label()}</Text>
             </View>
           )}
         </Each>
@@ -103,9 +103,9 @@ export function CalendarMonthGrid(props: CalendarMonthGridProps): JSX.Element {
                         <Text
                           class={`text-sm tabular-nums ${
                             cell().isToday
-                              ? "font-semibold text-primary-foreground"
+                              ? "font-medium text-primary-foreground"
                               : cell().inCurrentMonth
-                                ? "font-medium text-foreground"
+                                ? "text-foreground"
                                 : "text-ink-tertiary"
                           }`}
                         >
@@ -165,7 +165,7 @@ export function CalendarMonthGrid(props: CalendarMonthGridProps): JSX.Element {
                                 class={`flex-1 text-sm truncate ${
                                   isCancelled()
                                     ? "line-through text-ink-tertiary"
-                                    : "text-foreground font-medium"
+                                    : "text-foreground"
                                 }`}
                               >
                                 {occ().title}
@@ -194,7 +194,7 @@ export function CalendarMonthGrid(props: CalendarMonthGridProps): JSX.Element {
                           onPress={() => props.onOpenDay(cell().dateKey)}
                           class="px-1.5 py-0.5 rounded-xs hover:bg-tint-field self-start"
                         >
-                          <Text class="text-xs font-medium text-ink-secondary tabular-nums">
+                          <Text class="text-xs text-ink-secondary tabular-nums">
                             {t("calendar.moreCount", { count: overflowCount() })}
                           </Text>
                         </Button>

@@ -340,7 +340,7 @@ export function QuickStartOnboardingWizard(props: QuickStartOnboardingWizardProp
           label={isEn() ? `Step ${step()} / 3` : `步骤 ${step()} / 3`}
           tone="accent"
         />
-        <Text class="text-base font-semibold text-foreground">
+        <Text class="text-base font-medium text-foreground">
           {step() === 1
             ? isEn()
               ? "Local AI Tools"
@@ -813,7 +813,7 @@ export function ServerOnboardingView(props?: ServerOnboardingViewProps): JSX.Ele
           style={G2}
           class="w-[380px] max-w-full rounded-[16px] bg-surface p-5 gap-4"
         >
-          <Text class="text-base font-semibold text-foreground">
+          <Text class="text-base font-medium text-foreground">
             {t("onboarding.booting")}
           </Text>
 
@@ -848,9 +848,7 @@ export function ServerOnboardingView(props?: ServerOnboardingViewProps): JSX.Ele
                     </If>
                     <Text
                       class={`text-base truncate ${
-                        stage().status === "pending"
-                          ? "text-ink-tertiary"
-                          : "font-medium text-foreground"
+                        stage().status === "pending" ? "text-ink-tertiary" : stage().status === "active" ? "font-medium text-foreground" : "text-foreground"
                       }`}
                     >
                       {shellText(stage().labelZh, stage().labelEn)}

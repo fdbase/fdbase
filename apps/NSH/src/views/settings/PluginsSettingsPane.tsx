@@ -473,7 +473,7 @@ export function PluginsSettingsPane(): JSX.Element {
             >
               <View class="flex-row items-baseline justify-between gap-2">
                 <View class="flex-row items-baseline gap-2">
-                  <Text class="text-base font-semibold text-foreground">
+                  <Text class="text-base font-medium text-foreground">
                     {sectionTitle()}
                   </Text>
                   <Text class="text-sm text-ink-tertiary tabular-nums">

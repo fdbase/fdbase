@@ -42,7 +42,7 @@ export function ComposerGroupedMentionPopover(
                 <View class="px-2.5 pt-1 pb-0.5">
                   <Text
                     testID={`${props.testIDPrefix}-mention-group-bot`}
-                    class="text-sm font-medium text-ink-tertiary"
+                    class="text-sm text-ink-tertiary"
                   >
                     {props.isZh ? "AI 同事" : "Bots"}
                   </Text>
@@ -93,7 +93,7 @@ export function ComposerGroupedMentionPopover(
               <View class="px-2.5 pt-1 pb-0.5">
                 <Text
                   testID={`${props.testIDPrefix}-mention-group-workspace`}
-                  class="text-sm font-medium text-ink-tertiary"
+                  class="text-sm text-ink-tertiary"
                 >
                   {props.isZh ? "工作区资源" : "Workspace"}
                 </Text>

@@ -113,7 +113,7 @@ export function BackgroundTaskOutputPane(props: BackgroundTaskOutputPaneProps): 
       class="flex-1 bg-background flex-col min-h-0"
     >
       <View class="px-3 py-2 border-b border-border flex-row items-center justify-between gap-2">
-        <Text class="text-base font-medium text-ink-secondary">
+        <Text class="text-base text-ink-secondary">
           {t("agent.diff.bgShellsTab")}
         </Text>
         <View class="flex-row items-center gap-1.5">

@@ -478,7 +478,7 @@ function CommandPaletteInner(): JSX.Element {
           searchBarClass="px-4 py-3 border-b border-border"
           searchClass="text-base text-foreground placeholder:text-ink-tertiary"
           listClass="max-h-[380px] p-2"
-          groupClass="px-2.5 py-1 text-sm font-medium text-ink-tertiary"
+          groupClass="px-2.5 py-1 text-sm text-ink-tertiary"
           itemClass="rounded-[8px] px-3 py-2 text-base text-foreground transition-colors duration-100 focus:bg-tint-field hover:bg-tint-field"
           renderItem={renderCommandRow}
           empty={

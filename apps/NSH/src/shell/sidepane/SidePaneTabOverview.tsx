@@ -110,7 +110,7 @@ export function SidePaneTabOverview(): JSX.Element {
           <Scroll class="max-h-[300px]" contentClass="gap-2">
             <If when={filteredOpen().length > 0}>
               <View class="gap-0.5">
-                <Text class="px-2 py-0.5 text-sm font-medium text-ink-tertiary">
+                <Text class="px-2 py-0.5 text-sm text-ink-tertiary">
                   {t("sidepane.overviewOpenSection")}
                 </Text>
                 <Each of={filteredOpen()} key={(tab) => tab.id}>
@@ -169,7 +169,7 @@ export function SidePaneTabOverview(): JSX.Element {
                 <If when={filteredOpen().length > 0}>
                   <View class="h-[1px] bg-border my-1" />
                 </If>
-                <Text class="px-2 py-0.5 text-sm font-medium text-ink-tertiary">
+                <Text class="px-2 py-0.5 text-sm text-ink-tertiary">
                   {t("sidepane.overviewClosedSection")}
                 </Text>
                 <Each of={filteredClosed()} key={(row) => `${row.entry.tab.key}-${row.entry.closedAt}`}>

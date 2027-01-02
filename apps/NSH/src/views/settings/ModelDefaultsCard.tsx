@@ -100,7 +100,7 @@ export function ModelDefaultsCard(props: ModelDefaultsCardProps): JSX.Element {
                 size={28}
               />
             </If>
-            <Text class="text-base font-medium text-foreground truncate">
+            <Text class="text-base text-foreground truncate">
               {t("settings.ai.defaults.model")}
             </Text>
           </View>

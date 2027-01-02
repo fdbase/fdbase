@@ -59,7 +59,7 @@ export function SessionDiagnosticsPane(props: SessionDiagnosticsPaneProps): JSX.
       class="flex-1 bg-background flex-col min-h-0"
     >
       <View class="px-3 py-2 border-b border-border flex-row items-center justify-between gap-2">
-        <Text class="text-base font-medium text-ink-secondary">{t("settings.diag.title")}</Text>
+        <Text class="text-base text-ink-secondary">{t("settings.diag.title")}</Text>
         <ToneCopyButton
           text={exportSnapshot}
           label={t("settings.diag.copySnapshot")}
@@ -72,7 +72,7 @@ export function SessionDiagnosticsPane(props: SessionDiagnosticsPaneProps): JSX.
         <View style={G2} class="rounded-lg bg-surface p-3 gap-2">
           <View class="flex-row items-center justify-between gap-2">
             <Text class="text-base text-ink-secondary">{t("settings.runtime.engine")}</Text>
-            <Text class="text-sm font-medium text-foreground truncate">{props.engineLabel}</Text>
+            <Text class="text-sm text-foreground truncate">{props.engineLabel}</Text>
           </View>
           <View class="flex-row items-center justify-between gap-2">
             <Text class="text-base text-ink-secondary">{t("settings.usage.promptTokens")}</Text>

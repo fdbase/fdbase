@@ -101,7 +101,7 @@
   align-items: center;
   justify-content: center;
   font-size: var(--text-title3);
-  font-weight: 700;
+  font-weight: var(--font-weight-semibold);
 }
 
 .app-boot-text {
@@ -127,7 +127,7 @@
 .app-boot-retry-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text);
 }
 
@@ -154,7 +154,6 @@
   background-color: var(--field);
   color: var(--text);
   font-size: var(--text-body);
-  font-weight: 500;
   transition: background-color var(--hover), transform var(--press);
 }
 
@@ -169,6 +168,7 @@
 .app-boot-retry-btn.is-primary {
   background-color: var(--accent-fill);
   color: var(--on-accent);
+  font-weight: var(--font-weight-medium);
 }
 
 .app-boot-retry-btn.is-primary:hover {

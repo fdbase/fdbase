@@ -94,7 +94,7 @@ export function ChecklistPrimitive(props: ChecklistPrimitiveProps): JSX.Element 
                 class={props.inverted ? "tint-background" : "tint-foreground"}
               />
             </If>
-            <Text class={`text-xs font-medium tabular-nums leading-none ${secondaryText()}`}>
+            <Text class={`text-xs tabular-nums leading-none ${secondaryText()}`}>
               {progress().label}
             </Text>
           </View>

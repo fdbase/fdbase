@@ -353,14 +353,14 @@ export function CalendarPrimitive(props: CalendarPrimitiveProps): JSX.Element {
                   const dayTextClass = () => {
                     if (isToday()) {
                       return props.inverted
-                        ? "text-xs font-semibold tabular-nums leading-none text-foreground"
-                        : "text-xs font-semibold tabular-nums leading-none text-background";
+                        ? "text-xs font-medium tabular-nums leading-none text-foreground"
+                        : "text-xs font-medium tabular-nums leading-none text-background";
                     }
                     if (!cell().inMonth) {
                       return `text-xs tabular-nums leading-none ${outsideText()}`;
                     }
                     return `text-xs tabular-nums leading-none ${
-                      isSelected() ? `font-semibold ${primaryText()}` : primaryText()
+                      isSelected() ? `font-medium ${primaryText()}` : primaryText()
                     }`;
                   };
 

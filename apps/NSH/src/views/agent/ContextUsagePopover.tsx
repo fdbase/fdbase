@@ -179,7 +179,7 @@ export function ContextUsagePopover(props: ContextUsagePopoverProps): JSX.Elemen
             </View>
             <If when={!props.compact}>
               <Text
-                class={`text-xs font-medium tabular-nums ${
+                class={`text-xs tabular-nums ${
                   usage()?.tone === "danger"
                     ? "text-destructive"
                     : usage()?.tone === "warning"

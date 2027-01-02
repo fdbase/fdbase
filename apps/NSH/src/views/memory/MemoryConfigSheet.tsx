@@ -207,7 +207,7 @@ export function MemoryConfigSheet(props: MemoryConfigSheetProps): JSX.Element {
       <View class="gap-4" testID="memory-config-sheet">
         {/* Section 1: Storage & Recall Driver */}
         <View style={G2} class="rounded-[12px] bg-surface border border-border p-3.5 gap-3">
-          <Text class="text-base font-semibold text-foreground">
+          <Text class="text-base font-medium text-foreground">
             {t("memory.config.driverLabel")}
           </Text>
           <ToneSegmented
@@ -299,7 +299,7 @@ export function MemoryConfigSheet(props: MemoryConfigSheetProps): JSX.Element {
           class="rounded-[12px] bg-surface border border-border p-3.5 gap-2.5"
         >
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-base font-semibold text-foreground">
+            <Text class="text-base font-medium text-foreground">
               {t("memory.config.optimizerTitle")}
             </Text>
             <ToneBadge
@@ -367,7 +367,7 @@ export function MemoryConfigSheet(props: MemoryConfigSheetProps): JSX.Element {
           testID="memory-config-harness-panel"
           class="rounded-[12px] bg-surface border border-border p-3.5 gap-2.5"
         >
-          <Text class="text-base font-semibold text-foreground">
+          <Text class="text-base font-medium text-foreground">
             {t("memory.config.harnessTitle")}
           </Text>
           <View class="gap-2">

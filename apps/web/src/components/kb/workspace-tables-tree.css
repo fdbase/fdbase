@@ -21,7 +21,6 @@
   border-radius: var(--radius-s);
   color: var(--tertiary);
   font-size: var(--text-caption);
-  font-weight: 600;
   transition: background-color var(--hover), color var(--hover);
 }
 
@@ -94,7 +93,6 @@
   flex: 1;
   min-width: 0;
   font-size: var(--text-body);
-  font-weight: 500;
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;

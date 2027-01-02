@@ -49,7 +49,7 @@ export function TurnNavigatorRail(props: TurnNavigatorRailProps): JSX.Element {
                 >
                   <Text
                     class={`text-xs tabular-nums ${
-                      active() ? "font-semibold text-foreground" : "text-ink-tertiary"
+                      active() ? "font-medium text-foreground" : "text-ink-tertiary"
                     }`}
                   >
                     {String(turn().index + 1)}

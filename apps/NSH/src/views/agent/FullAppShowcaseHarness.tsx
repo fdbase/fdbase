@@ -616,7 +616,7 @@ function RuntimeWorktreeShowcaseScene(): JSX.Element {
       <View class="h-[48px] px-5 border-b border-border flex-row items-center justify-between gap-3 shrink-0">
         <View class="flex-row items-center gap-2">
           <ToneIcon name="shield" size={15} class="tint-ink-secondary" />
-          <Text class="text-base font-semibold text-foreground">
+          <Text class="text-base font-medium text-foreground">
             ContextDock · 运行时有效配置快照与 Git Worktree 审计
           </Text>
         </View>
@@ -654,7 +654,7 @@ function HarnessMcpShowcaseScene(): JSX.Element {
       <View class="h-[48px] px-5 border-b border-border flex-row items-center justify-between gap-3 shrink-0">
         <View class="flex-row items-center gap-2">
           <ToneIcon name="cpu" size={15} class="tint-ink-secondary" />
-          <Text class="text-base font-semibold text-foreground">
+          <Text class="text-base font-medium text-foreground">
             本机 Edge 引擎治理 · MCP 工具体检 · 增量更新与加密备份
           </Text>
         </View>

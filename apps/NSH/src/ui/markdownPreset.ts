@@ -6,7 +6,12 @@
  * stay 100% consistent.
  */
 import type { MarkdownOptions, TextViewClasses, TextViewStyles } from "nsh/base";
-import { resolveMonoFontFamily, type TypographyPrefs } from "../lib/typography";
+import {
+  calibrateFontWeight,
+  DEFAULT_TYPOGRAPHY,
+  resolveMonoFontFamily,
+  type TypographyPrefs,
+} from "../lib/typography";
 
 /** Unified Markdown reading classes calibrated for CJK + Latin legibility. */
 export const TONE_MARKDOWN_CLASSES: Readonly<TextViewClasses> = {
@@ -18,7 +23,7 @@ export const TONE_MARKDOWN_CLASSES: Readonly<TextViewClasses> = {
   heading3: "text-base font-semibold text-foreground",
   heading4: "text-base font-semibold text-foreground",
   heading5: "text-base font-medium text-foreground",
-  heading6: "text-base font-normal text-ink-secondary",
+  heading6: "text-base text-ink-secondary",
   strong: "font-medium text-foreground",
   code: "font-mono bg-code-bg px-1 py-0.5 rounded-xs text-sm text-foreground",
   keyboard: "font-mono bg-tint-field border border-border px-1.5 py-0.5 rounded-xs text-xs text-foreground",
@@ -96,21 +101,25 @@ export function buildToneMarkdownClasses(
 export type MarkdownTypographyInput = Pick<
   TypographyPrefs,
   "uiFontWeight" | "headingFontWeight" | "codeFontSize" | "monoFamily"
->;
+> & {
+  sansFamily?: TypographyPrefs["sansFamily"];
+};
 
 /**
  * Builds runtime `TextViewStyles` synchronized with user `TypographyPrefs`
- * (`uiFontWeight`, `headingFontWeight`, `codeFontSize`, `monoFamily`).
+ * (`sansFamily`, `uiFontWeight`, `headingFontWeight`, `codeFontSize`, `monoFamily`).
+ * Applies MiSans VF axis calibration when `sansFamily === "misans"`.
  */
 export function buildToneMarkdownStyles(
   prefs: MarkdownTypographyInput,
   overrides?: Partial<TextViewStyles>,
 ): TextViewStyles {
   const monoFont = resolveMonoFontFamily(prefs.monoFamily);
+  const sansPreset = prefs.sansFamily ?? DEFAULT_TYPOGRAPHY.sansFamily;
   const base: TextViewStyles = {
     ...TONE_MARKDOWN_STYLES,
-    root: { fontWeight: prefs.uiFontWeight },
-    heading: { fontWeight: prefs.headingFontWeight },
+    root: { fontWeight: calibrateFontWeight(prefs.uiFontWeight, sansPreset) },
+    heading: { fontWeight: calibrateFontWeight(prefs.headingFontWeight, sansPreset) },
     code: {
       fontSize: prefs.codeFontSize,
       fontFamily: monoFont,

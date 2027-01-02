@@ -101,7 +101,7 @@ export function WorkspaceSwitcherSection(props: WorkspaceSwitcherSectionProps): 
 
       <If when={expanded()}>
         <View class="rounded-[10px] bg-surface/80 border border-border p-1 gap-0.5">
-          <Text class="px-2 py-0.5 text-xs font-medium text-ink-tertiary">
+          <Text class="px-2 py-0.5 text-xs text-ink-tertiary">
             {t("nav.servers")}
           </Text>
           <Each of={servers()} key={(s) => s.id}>
@@ -141,7 +141,7 @@ export function WorkspaceSwitcherSection(props: WorkspaceSwitcherSectionProps): 
           <View class="h-[1px] bg-border my-0.5" />
 
           <View class="flex-row items-center justify-between px-2 py-0.5">
-            <Text class="text-xs font-medium text-ink-tertiary">{t("nav.spaces")}</Text>
+            <Text class="text-xs text-ink-tertiary">{t("nav.spaces")}</Text>
             <Button
               accessibilityLabel={t("nav.newSpace")}
               testID="toggle-create-space"

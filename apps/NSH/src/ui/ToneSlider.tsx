@@ -44,7 +44,7 @@ export function ToneSlider(props: ToneSliderProps): JSX.Element {
           canDec() ? "bg-tint-field hover:bg-tint-strong" : "bg-tint-group"
         }`}
       >
-        <Text class={`text-sm font-medium ${canDec() ? "text-foreground" : "text-ink-tertiary"}`}>−</Text>
+        <Text class={`text-sm ${canDec() ? "text-foreground" : "text-ink-tertiary"}`}>−</Text>
       </Button>
 
       <Slider
@@ -78,7 +78,7 @@ export function ToneSlider(props: ToneSliderProps): JSX.Element {
           canInc() ? "bg-tint-field hover:bg-tint-strong" : "bg-tint-group"
         }`}
       >
-        <Text class={`text-sm font-medium ${canInc() ? "text-foreground" : "text-ink-tertiary"}`}>+</Text>
+        <Text class={`text-sm ${canInc() ? "text-foreground" : "text-ink-tertiary"}`}>+</Text>
       </Button>
 
       <If when={Boolean(props.valueLabel)}>

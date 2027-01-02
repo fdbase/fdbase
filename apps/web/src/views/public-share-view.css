@@ -81,7 +81,7 @@
 .public-share-title {
   margin: 0;
   font-size: var(--text-large-title);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: var(--leading-tight);
   letter-spacing: -0.02em;
   color: var(--text);
@@ -151,7 +151,7 @@
 .public-share-state-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text);
 }
 
@@ -183,7 +183,7 @@
 .public-share-gate-title {
   margin: 0;
   font-size: var(--text-title);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: var(--leading-tight);
   color: var(--text);
 }
@@ -221,7 +221,6 @@
 
 .public-share-label {
   font-size: var(--text-body);
-  font-weight: 500;
   color: var(--text);
 }
 
@@ -259,7 +258,7 @@
   background-color: var(--accent-fill);
   color: var(--on-accent);
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   transition: opacity var(--hover), transform var(--press);
 }
 
@@ -287,7 +286,6 @@
   background-color: var(--field);
   color: var(--text);
   font-size: var(--text-body);
-  font-weight: 500;
   transition: background-color var(--hover), transform var(--press);
 }
 
@@ -329,7 +327,6 @@
   padding: 0 var(--space-14);
   text-align: left;
   font-size: var(--text-callout);
-  font-weight: 600;
   color: var(--secondary);
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
@@ -364,14 +361,14 @@
 
 .public-share-markdown .md-h1 {
   font-size: var(--text-title);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   margin-top: var(--space-12);
   line-height: var(--leading-tight);
 }
 
 .public-share-markdown .md-h2 {
   font-size: var(--text-title2);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   margin-top: var(--space-10);
   line-height: var(--leading-tight);
 }
@@ -379,7 +376,7 @@
 .public-share-markdown .md-h3,
 .public-share-markdown .md-h4 {
   font-size: var(--text-title3);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   margin-top: var(--space-8);
   line-height: var(--leading-tight);
 }

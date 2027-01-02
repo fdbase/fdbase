@@ -49,7 +49,7 @@ export function LocalePackDetailSection(props: LocalePackDetailSectionProps): JS
           </View>
 
           <View class="flex-1 min-w-0 gap-1">
-            <Text class="text-xl font-semibold text-foreground truncate">
+            <Text class="text-xl font-medium text-foreground truncate">
               {props.pack.specimen}
             </Text>
             <View class="flex-row items-center gap-2 flex-wrap">
@@ -72,7 +72,7 @@ export function LocalePackDetailSection(props: LocalePackDetailSectionProps): JS
         {/* Translation Coverage Bar */}
         <View testID="plugin-detail-locale-coverage" class="gap-2">
           <View class="flex-row items-center justify-between gap-3">
-            <Text class="text-xs font-medium text-foreground">
+            <Text class="text-xs text-foreground">
               {t("settings.plugins.locale.coverage", { percent: clampedPercent() })}
             </Text>
             <Text class="text-xs font-mono text-ink-secondary tabular-nums">

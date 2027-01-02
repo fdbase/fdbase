@@ -35,7 +35,7 @@ export function PagesOutlineDrawer(props: PagesOutlineDrawerProps): JSX.Element 
       onClose={() => props.onClose()}
     >
       <View class="gap-2" testID="pages-outline-section">
-        <Text class="text-sm font-medium text-ink-tertiary">{t("pages.outline")}</Text>
+        <Text class="text-sm text-ink-tertiary">{t("pages.outline")}</Text>
         <If
           when={props.headings.length > 0}
           else={<Text class="text-sm text-ink-tertiary">{t("pages.noHeadings")}</Text>}
@@ -79,7 +79,7 @@ export function PagesOutlineDrawer(props: PagesOutlineDrawerProps): JSX.Element 
 
       <If when={props.fdbEmbeds.length > 0}>
         <View class="gap-2 pt-3 border-t border-border" testID="pages-embeds-section">
-          <Text class="text-sm font-medium text-ink-tertiary">{editorCopy().embedsSection}</Text>
+          <Text class="text-sm text-ink-tertiary">{editorCopy().embedsSection}</Text>
           <View class="gap-1.5">
             <Each of={props.fdbEmbeds} key={(emb) => emb.uri}>
               {(emb) => (
@@ -105,7 +105,7 @@ export function PagesOutlineDrawer(props: PagesOutlineDrawerProps): JSX.Element 
 
       <If when={props.wikiLinks.length > 0}>
         <View class="gap-2 pt-3 border-t border-border">
-          <Text class="text-sm font-medium text-ink-tertiary">{t("pages.wikilinks")}</Text>
+          <Text class="text-sm text-ink-tertiary">{t("pages.wikilinks")}</Text>
           <View class="flex-row flex-wrap gap-1.5">
             <Each of={props.wikiLinks} key={(link) => link}>
               {(link) => (
@@ -116,7 +116,7 @@ export function PagesOutlineDrawer(props: PagesOutlineDrawerProps): JSX.Element 
                   class="px-2.5 py-1 rounded-[8px] bg-tint-field hover:bg-tint-strong active:scale-[0.98]"
                   onPress={() => props.onOpenWikiLink(link())}
                 >
-                  <Text class="text-sm font-medium text-cobalt">{`[[${link()}]]`}</Text>
+                  <Text class="text-sm text-cobalt">{`[[${link()}]]`}</Text>
                 </Button>
               )}
             </Each>
@@ -125,7 +125,7 @@ export function PagesOutlineDrawer(props: PagesOutlineDrawerProps): JSX.Element 
       </If>
 
       <View class="gap-2 pt-3 border-t border-border" testID="pages-backlinks-section">
-        <Text class="text-sm font-medium text-ink-tertiary">{t("pages.backlinks")}</Text>
+        <Text class="text-sm text-ink-tertiary">{t("pages.backlinks")}</Text>
         <If
           when={props.backlinks.length > 0}
           else={<Text class="text-sm text-ink-tertiary">{t("pages.noBacklinks")}</Text>}

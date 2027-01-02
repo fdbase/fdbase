@@ -164,7 +164,7 @@ export function MeetingSettingsPopover(props: MeetingSettingsPopoverProps): JSX.
                 <View style={G2} class="h-6 w-6 rounded-[6px] bg-cobalt/12 items-center justify-center shrink-0">
                   <ToneIcon name="mic" size={13} class="tint-cobalt" />
                 </View>
-                <Text class="flex-1 text-sm font-medium text-foreground truncate">
+                <Text class="flex-1 text-sm text-foreground truncate">
                   {isZh() ? "系统默认" : "System Default"}
                 </Text>
                 <ToneIcon name="check" size={13} class="tint-cobalt shrink-0" />

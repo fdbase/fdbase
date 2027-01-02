@@ -226,7 +226,7 @@ export function PluginIcon(props: PluginIconProps): JSX.Element {
                 } ${props.class ?? ""}`}
               >
                 <Text
-                  class={`${spec().glyphClass} font-semibold ${
+                  class={`${spec().glyphClass} font-medium ${
                     props.active ? "text-background" : "text-foreground"
                   }`}
                 >

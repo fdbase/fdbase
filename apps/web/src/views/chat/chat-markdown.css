@@ -17,7 +17,7 @@
 
 .md-root strong,
 .md-root b {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -34,28 +34,28 @@
 
 .md-root .md-h1 {
   font-size: var(--text-title2);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 .md-root .md-h2 {
   font-size: var(--text-title3);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 .md-root .md-h3,
 .md-root .md-h4 {
   font-size: var(--text-body);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 .md-root .md-h5 {
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 .md-root .md-h6 {
   font-size: var(--text-body);
-  font-weight: 400;
+  font-weight: var(--font-weight-regular);
   color: var(--secondary);
 }
 
@@ -239,7 +239,7 @@
 
 .md-tok-keyword {
   color: var(--pr-merged);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 .md-tok-string {
@@ -252,7 +252,7 @@
 
 .md-tok-title {
   color: var(--avatar-blue);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 .md-tok-type {
@@ -286,7 +286,7 @@
 
 .md-alert-title {
   font-size: var(--text-callout);
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 

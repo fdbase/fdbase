@@ -128,7 +128,7 @@ export function BotLocalHarnessSection(props: BotLocalHarnessSectionProps): JSX.
       <If when={props.enabled}>
         <View testID={`${props.testIDPrefix}-local-harness-fields`} class="gap-3">
           <View class="gap-1.5">
-            <Text class="text-base font-medium text-ink-secondary">本机执行器</Text>
+            <Text class="text-base text-ink-secondary">本机执行器</Text>
             <View class="flex-row flex-wrap items-center gap-1.5">
               <Each of={LOCAL_HARNESS_KINDS} key={(k) => k}>
                 {(kind) => {
@@ -170,7 +170,7 @@ export function BotLocalHarnessSection(props: BotLocalHarnessSectionProps): JSX.
           </View>
 
           <View class="gap-1.5">
-            <Text class="text-base font-medium text-ink-secondary">目标计算节点</Text>
+            <Text class="text-base text-ink-secondary">目标计算节点</Text>
             <View
               testID={`${props.testIDPrefix}-local-node-picker`}
               class="flex-row flex-wrap items-center gap-1.5"
@@ -241,7 +241,7 @@ export function BotLocalHarnessSection(props: BotLocalHarnessSectionProps): JSX.
           </View>
 
           <View class="gap-1.5">
-            <Text class="text-base font-medium text-ink-secondary">工作区目录</Text>
+            <Text class="text-base text-ink-secondary">工作区目录</Text>
             <If when={quickPickAllowedRoots().length > 0}>
               <View
                 testID={`${props.testIDPrefix}-local-roots-picker`}
@@ -319,7 +319,7 @@ export function BotLocalHarnessSection(props: BotLocalHarnessSectionProps): JSX.
                 />
                 <Text
                   testID={`${props.testIDPrefix}-local-concurrency-value`}
-                  class="text-base font-medium text-foreground tabular-nums min-w-[24px] text-center"
+                  class="text-base text-foreground tabular-nums min-w-[24px] text-center"
                 >
                   {String(props.maxConcurrentTasks)}
                 </Text>

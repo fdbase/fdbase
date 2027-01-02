@@ -4,6 +4,7 @@
  * 2. Runtime typography scaling, clamping, theme token generation, and `setTheme` acceptance
  * 3. `TypographySettingsPane` typography controls, live computed styles, zero-jargon preview, and Reset behavior
  */
+import { token } from "nsh";
 import { describe, expect, open, test } from "nsh/test";
 import nshConfig from "../../nsh.json";
 import themeJson from "../../theme.json";
@@ -12,9 +13,13 @@ import { canonicalizeSettingsSection } from "./store/navigation";
 import {
   applyTypographyTheme,
   buildRuntimeTheme,
+  calibrateFontWeight,
   DEFAULT_TYPOGRAPHY,
+  HEADING_FONT_WEIGHT_MAX,
+  HEADING_FONT_WEIGHT_MIN,
   isDefaultTypography,
   resolveDiffLineHeight,
+  resolveFontWeightScale,
   resolveMonoFontFamily,
   resolveSansFontFamily,
   resolveTerminalLineHeight,
@@ -23,6 +28,8 @@ import {
   UI_FONT_PRESET_OPTIONS,
   UI_FONT_SIZE_MAX,
   UI_FONT_SIZE_MIN,
+  UI_FONT_WEIGHT_MAX,
+  UI_FONT_WEIGHT_MIN,
   type UiFontPreset,
 } from "./typography";
 
@@ -190,7 +197,9 @@ describe("Runtime typography engine", () => {
     expect(theme.cssVars.theme?.["font-sans"]).toBe(resolveSansFontFamily("system"));
     expect(theme.cssVars.theme?.["font-mono"]).toBe(resolveMonoFontFamily("system"));
     expect(theme.cssVars.theme?.["font-weight-normal"]).toBe(500);
-    expect(theme.cssVars.theme?.["font-weight-semibold"]).toBe(650);
+    expect(theme.cssVars.theme?.["font-weight-medium"]).toBe(625);
+    expect(theme.cssVars.theme?.["font-weight-semibold"]).toBe(750);
+    expect(theme.cssVars.theme?.["font-weight-bold"]).toBe(850);
     expect(theme.cssVars.light?.["background"]).toBe("#FFFFFF");
     expect(theme.cssVars.dark?.["background"]).toBe(themeJson.cssVars.dark.background);
     expect(theme.cssVars.dark?.["ink-tertiary"]).toBe("#8E8E99");
@@ -240,9 +249,21 @@ describe("Runtime typography engine", () => {
     expect(resolveSansFontFamily("harmony").startsWith("'HarmonyOS Sans SC'")).toBe(true);
     expect(resolveSansFontFamily("oppo").startsWith("'OPPO Sans 4.0'")).toBe(true);
 
-    // theme.json SSOT matches default buildRuntimeTheme with zero jump between default and scaled states
+    // theme.json SSOT matches default buildRuntimeTheme (sizes + calibrated MiSans VF weights)
     const defaultBuilt = buildRuntimeTheme(DEFAULT_TYPOGRAPHY);
     expect(themeJson.cssVars.theme["font-sans"]).toBe(defaultBuilt.cssVars.theme?.["font-sans"]);
+    expect(themeJson.cssVars.theme["font-weight-normal"]).toBe(330);
+    expect(themeJson.cssVars.theme["font-weight-medium"]).toBe(400);
+    expect(themeJson.cssVars.theme["font-weight-semibold"]).toBe(490);
+    expect(themeJson.cssVars.theme["font-weight-bold"]).toBe(600);
+    for (const weightToken of [
+      "font-weight-normal",
+      "font-weight-medium",
+      "font-weight-semibold",
+      "font-weight-bold",
+    ] as const) {
+      expect(themeJson.cssVars.theme[weightToken]).toBe(defaultBuilt.cssVars.theme?.[weightToken]);
+    }
     for (const token of [
       "text-xs",
       "text-sm",
@@ -267,6 +288,87 @@ describe("Runtime typography engine", () => {
     expect(wNormal).toBeLessThan(wMedium);
     expect(wMedium).toBeLessThan(wSemibold);
     expect(wSemibold).toBeLessThan(wBold);
+  });
+
+  test("calibrates MiSans VF onto its real wght axis (330/400/490/600) while preserving standard 400/500/600/700 for HarmonyOS/OPPO/System/Mono", () => {
+    // Exact MiSans VF calibration targets
+    expect(calibrateFontWeight(400, "misans")).toBe(330);
+    expect(calibrateFontWeight(500, "misans")).toBe(400);
+    expect(calibrateFontWeight(600, "misans")).toBe(490);
+    expect(calibrateFontWeight(700, "misans")).toBe(600);
+    expect(calibrateFontWeight(400, "bundled")).toBe(330);
+
+    // Default MiSans VF weight ladder
+    const misansDefault = resolveFontWeightScale(DEFAULT_TYPOGRAPHY);
+    expect(misansDefault).toEqual({ normal: 330, medium: 400, semibold: 490, bold: 600 });
+
+    // Non-MiSans presets use standard CSS weights (400/500/600/700)
+    for (const preset of ["harmony", "oppo", "system", "mono"] as const) {
+      expect(calibrateFontWeight(400, preset)).toBe(400);
+      expect(calibrateFontWeight(500, preset)).toBe(500);
+      expect(calibrateFontWeight(600, preset)).toBe(600);
+      expect(calibrateFontWeight(700, preset)).toBe(700);
+
+      const scale = resolveFontWeightScale({ ...DEFAULT_TYPOGRAPHY, sansFamily: preset });
+      expect(scale).toEqual({ normal: 400, medium: 500, semibold: 600, bold: 700 });
+
+      const built = buildRuntimeTheme({ ...DEFAULT_TYPOGRAPHY, sansFamily: preset });
+      expect(built.cssVars.theme?.["font-weight-normal"]).toBe(400);
+      expect(built.cssVars.theme?.["font-weight-medium"]).toBe(500);
+      expect(built.cssVars.theme?.["font-weight-semibold"]).toBe(600);
+      expect(built.cssVars.theme?.["font-weight-bold"]).toBe(700);
+    }
+
+    // Live NSH runtime `setTheme(null)` <-> `setTheme(built)` consistency via `token()`
+    applyTypographyTheme(DEFAULT_TYPOGRAPHY);
+    expect(token("font-weight-normal")).toBe(330);
+    expect(token("font-weight-medium")).toBe(400);
+    expect(token("font-weight-semibold")).toBe(490);
+    expect(token("font-weight-bold")).toBe(600);
+
+    applyTypographyTheme({ ...DEFAULT_TYPOGRAPHY, sansFamily: "harmony" });
+    expect(token("font-weight-normal")).toBe(400);
+    expect(token("font-weight-medium")).toBe(500);
+    expect(token("font-weight-semibold")).toBe(600);
+    expect(token("font-weight-bold")).toBe(700);
+
+    applyTypographyTheme({ ...DEFAULT_TYPOGRAPHY, sansFamily: "oppo" });
+    expect(token("font-weight-normal")).toBe(400);
+    expect(token("font-weight-semibold")).toBe(600);
+
+    applyTypographyTheme(DEFAULT_TYPOGRAPHY);
+    expect(token("font-weight-normal")).toBe(330);
+    expect(token("font-weight-medium")).toBe(400);
+    expect(token("font-weight-semibold")).toBe(490);
+    expect(token("font-weight-bold")).toBe(600);
+
+    // Strict monotonicity across every slider combination and font preset
+    for (const preset of ["misans", "harmony", "oppo", "system", "mono"] as const) {
+      let prevNormal = 0;
+      for (let bw = UI_FONT_WEIGHT_MIN; bw <= UI_FONT_WEIGHT_MAX; bw += 50) {
+        const s = resolveFontWeightScale({
+          sansFamily: preset,
+          uiFontWeight: bw,
+          headingFontWeight: DEFAULT_TYPOGRAPHY.headingFontWeight,
+        });
+        expect(s.normal).toBeGreaterThan(prevNormal);
+        prevNormal = s.normal;
+
+        let prevSemibold = 0;
+        for (let hw = HEADING_FONT_WEIGHT_MIN; hw <= HEADING_FONT_WEIGHT_MAX; hw += 50) {
+          const combo = resolveFontWeightScale({
+            sansFamily: preset,
+            uiFontWeight: bw,
+            headingFontWeight: hw,
+          });
+          expect(combo.normal).toBeLessThan(combo.medium);
+          expect(combo.medium).toBeLessThan(combo.semibold);
+          expect(combo.semibold).toBeLessThan(combo.bold);
+          expect(combo.semibold).toBeGreaterThanOrEqual(prevSemibold);
+          prevSemibold = combo.semibold;
+        }
+      }
+    }
   });
 });
 

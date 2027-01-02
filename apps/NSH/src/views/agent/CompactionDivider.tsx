@@ -56,7 +56,7 @@ export function CompactionDivider(props: CompactionDividerProps): JSX.Element {
           class="px-3 py-1 rounded-full bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1.5 shrink-0"
         >
           <ToneIcon name="layers" size={12} class="tint-ink-tertiary shrink-0" />
-          <Text class="text-sm font-medium text-ink-secondary tabular-nums">
+          <Text class="text-sm text-ink-secondary tabular-nums">
             {capsuleLabel()}
           </Text>
           <If when={hasSummary()}>

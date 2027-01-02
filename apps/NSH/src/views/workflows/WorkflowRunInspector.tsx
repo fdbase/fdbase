@@ -122,7 +122,7 @@ export function WorkflowRunInspector(props: WorkflowRunInspectorProps): JSX.Elem
     <View testID="workflow-run-inspector" class="gap-4">
       {/* Top Toolbar */}
       <View class="flex-row items-center justify-between gap-2">
-        <Text class="text-base font-medium text-ink-secondary tabular-nums">
+        <Text class="text-base text-ink-secondary tabular-nums">
           {t("workflows.runHistoryCount", { count: props.runs().length })}
         </Text>
         <ToneButton
@@ -318,7 +318,7 @@ export function WorkflowRunInspector(props: WorkflowRunInspectorProps): JSX.Elem
                 {/* Run Input / Output Summary Wells */}
                 <View class="flex-row gap-3">
                   <View class="flex-1 min-w-0 rounded-[10px] bg-code-bg p-2.5 gap-1">
-                    <Text class="text-sm font-medium text-ink-tertiary">{t("workflows.runInputLabel")}</Text>
+                    <Text class="text-sm text-ink-tertiary">{t("workflows.runInputLabel")}</Text>
                     <Text
                       testID="workflow-run-input-json"
                       class="text-sm font-mono text-ink-secondary"
@@ -327,7 +327,7 @@ export function WorkflowRunInspector(props: WorkflowRunInspectorProps): JSX.Elem
                     </Text>
                   </View>
                   <View class="flex-1 min-w-0 rounded-[10px] bg-code-bg p-2.5 gap-1">
-                    <Text class="text-sm font-medium text-ink-tertiary">{t("workflows.runOutputLabel")}</Text>
+                    <Text class="text-sm text-ink-tertiary">{t("workflows.runOutputLabel")}</Text>
                     <Text
                       testID="workflow-run-output-json"
                       class="text-sm font-mono text-ink-secondary"
@@ -339,7 +339,7 @@ export function WorkflowRunInspector(props: WorkflowRunInspectorProps): JSX.Elem
 
                 {/* Per-Step Checkpoint Cards */}
                 <View class="gap-2.5">
-                  <Text class="text-lg font-semibold text-foreground tabular-nums">
+                  <Text class="text-lg font-medium text-foreground tabular-nums">
                     {t("workflows.stepCheckpointsTitle", { count: orderedSteps().length })}
                   </Text>
                   <Each of={orderedSteps()} key={(st) => st.id}>
@@ -391,7 +391,7 @@ export function WorkflowRunInspector(props: WorkflowRunInspectorProps): JSX.Elem
                         {/* Step Input / Output JSON */}
                         <View class="flex-row gap-2">
                           <View class="flex-1 min-w-0 rounded-[8px] bg-code-bg px-2.5 py-1.5 gap-0.5">
-                            <Text class="text-sm font-medium text-ink-tertiary">
+                            <Text class="text-sm text-ink-tertiary">
                               {t("workflows.stepInputLabel")}
                             </Text>
                             <Text class="text-sm font-mono text-ink-secondary">
@@ -399,7 +399,7 @@ export function WorkflowRunInspector(props: WorkflowRunInspectorProps): JSX.Elem
                             </Text>
                           </View>
                           <View class="flex-1 min-w-0 rounded-[8px] bg-code-bg px-2.5 py-1.5 gap-0.5">
-                            <Text class="text-sm font-medium text-ink-tertiary">
+                            <Text class="text-sm text-ink-tertiary">
                               {t("workflows.stepOutputLabel")}
                             </Text>
                             <Text class="text-sm font-mono text-ink-secondary">

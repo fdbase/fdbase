@@ -248,7 +248,7 @@ export function SkillEditorSheet(props: SkillEditorSheetProps): JSX.Element {
       {/* Curated Starter Skill Templates (Create mode only) */}
       <If when={!isEditMode()}>
         <View class="gap-2">
-          <Text class="text-sm font-medium text-ink-secondary">
+          <Text class="text-sm text-ink-secondary">
             {t("settings.plugins.skill.presetsLabel")}
           </Text>
           <View class="flex-row flex-wrap gap-1.5">
@@ -262,7 +262,7 @@ export function SkillEditorSheet(props: SkillEditorSheetProps): JSX.Element {
                   class="min-h-8 px-3 py-1 rounded-full bg-tint-field hover:bg-tint-strong border border-border flex-row items-center gap-1.5 active:scale-[0.98]"
                 >
                   <ToneIcon name="sparkles" size={12} class="tint-ink-secondary" />
-                  <Text class="text-base font-medium text-foreground">
+                  <Text class="text-base text-foreground">
                     {pickPresetText(p().name, resolvedLocale())}
                   </Text>
                 </Button>
@@ -346,7 +346,7 @@ export function SkillEditorSheet(props: SkillEditorSheetProps): JSX.Element {
         <View class="flex-row items-center justify-between gap-2">
           <View class="flex-row items-center gap-1.5">
             <ToneIcon name="shield" size={14} class="tint-ink-secondary" />
-            <Text class="text-sm font-medium text-ink-secondary">
+            <Text class="text-sm text-ink-secondary">
               {t("settings.plugins.skill.scanBtn")}
             </Text>
           </View>

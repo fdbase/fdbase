@@ -114,7 +114,7 @@ export function TableFieldCellBadge(props: TableFieldCellBadgeProps): JSX.Elemen
               const tone = () => getTagToneSpec(tag(), colorMap());
               return (
                 <View class={`px-1.5 py-0.5 rounded-[5px] shrink-0 ${tone().badgeClass}`}>
-                  <Text class={`text-xs font-medium truncate max-w-[96px] ${tone().textClass}`}>
+                  <Text class={`text-xs truncate max-w-[96px] ${tone().textClass}`}>
                     {tag()}
                   </Text>
                 </View>
@@ -165,7 +165,7 @@ export function TableFieldCellBadge(props: TableFieldCellBadgeProps): JSX.Elemen
               return (
                 <View class="flex-row items-center gap-1 pl-0.5 pr-1.5 py-0.5 rounded-full bg-tint-field border border-border shrink-0">
                   <View class="h-4 w-4 rounded-full bg-tint-strong items-center justify-center">
-                    <Text class="text-xs font-semibold text-foreground">
+                    <Text class="text-xs text-foreground">
                       {memberInitial(display())}
                     </Text>
                   </View>
@@ -225,7 +225,7 @@ export function TableFieldCellBadge(props: TableFieldCellBadgeProps): JSX.Elemen
               class="flex-row items-center gap-1 px-2 py-0.5 rounded-[6px] bg-tint-group border border-border/80"
             >
               <ToneIcon name="sigma" size={11} class="tint-ink-secondary shrink-0" />
-              <Text class="text-base font-medium text-foreground tabular-nums">{display()}</Text>
+              <Text class="text-base text-foreground tabular-nums">{display()}</Text>
             </View>
           );
         })()}
@@ -258,7 +258,7 @@ export function TableFieldCellBadge(props: TableFieldCellBadgeProps): JSX.Elemen
                 class={res().ok ? "tint-ink-secondary shrink-0" : "tint-destructive shrink-0"}
               />
               <Text
-                class={`text-base font-medium tabular-nums truncate ${
+                class={`text-base tabular-nums truncate ${
                   res().ok ? "text-foreground" : "text-destructive"
                 }`}
               >
@@ -467,7 +467,7 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
               const tone = () => getTagToneSpec(tag(), colorMap());
               return (
                 <View class={`flex-row items-center gap-1 pl-2 pr-1 py-0.5 rounded-[6px] ${tone().badgeClass}`}>
-                  <Text class={`text-xs font-medium ${tone().textClass}`}>{tag()}</Text>
+                  <Text class={`text-xs ${tone().textClass}`}>{tag()}</Text>
                   <Button
                     testID={`tables-ms-remove-${props.field.key}-${tag()}`}
                     accessibilityLabel={t("common.delete")}
@@ -541,7 +541,7 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
                         class={`px-2 py-1 rounded-[6px] flex-row items-center gap-1 active:scale-[0.96] ${tone().badgeClass}`}
                         onPress={() => toggleTag(opt())}
                       >
-                        <Text class={`text-sm font-medium ${tone().textClass}`}>{opt()}</Text>
+                        <Text class={`text-sm ${tone().textClass}`}>{opt()}</Text>
                         <If when={picked()}>
                           <ToneIcon name="check" size={10} class="tint-foreground" />
                         </If>
@@ -606,7 +606,7 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
               return (
                 <View class="flex-row items-center gap-1 pl-1 pr-1.5 py-0.5 rounded-full bg-tint-field border border-border">
                   <View class="h-4 w-4 rounded-full bg-tint-strong items-center justify-center">
-                    <Text class="text-xs font-semibold text-foreground">
+                    <Text class="text-xs text-foreground">
                       {memberInitial(display())}
                     </Text>
                   </View>
@@ -675,7 +675,7 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
                         >
                           <View class="flex-row items-center gap-2 min-w-0 flex-1">
                             <View class="h-5 w-5 rounded-full bg-tint-strong items-center justify-center shrink-0">
-                              <Text class="text-xs font-semibold text-foreground">
+                              <Text class="text-xs text-foreground">
                                 {memberInitial(member().name)}
                               </Text>
                             </View>
@@ -775,7 +775,7 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
                 >
                   <View class="flex-row items-center gap-1.5 px-1">
                     <ToneIcon name="table-2" size={12} class="tint-ink-tertiary" />
-                    <Text class="text-sm font-medium text-ink-secondary truncate">
+                    <Text class="text-sm text-ink-secondary truncate">
                       {targetTable()?.name ?? ""}
                     </Text>
                   </View>
@@ -827,7 +827,7 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
         <View class="flex-row items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] bg-tint-group border border-border/70">
           <View class="flex-row items-center gap-1.5">
             <ToneIcon name="sigma" size={13} class="tint-ink-secondary" />
-            <Text class="text-base font-semibold text-foreground tabular-nums">
+            <Text class="text-base font-medium text-foreground tabular-nums">
               {props.computedCellMap?.get(`${props.record.id}:${props.field.key}`)?.display ??
                 evaluateRollupValue(
                   props.record,
@@ -862,7 +862,7 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
                   class={res().ok ? "tint-ink-secondary shrink-0" : "tint-destructive shrink-0"}
                 />
                 <Text
-                  class={`text-base font-semibold tabular-nums truncate ${
+                  class={`text-base font-medium tabular-nums truncate ${
                     res().ok ? "text-foreground" : "text-destructive"
                   }`}
                 >

@@ -94,7 +94,7 @@ export function SkillInspectorSection(props: SkillInspectorSectionProps): JSX.El
       {/* Section A: Triggers & Security Scan Metadata */}
       <View testID="skill-inspector-meta" class="gap-2.5">
         <View class="flex-row items-center justify-between gap-3">
-          <Text class="text-lg font-semibold text-foreground">
+          <Text class="text-lg font-medium text-foreground">
             {t("settings.plugins.skill.triggersSection")}
           </Text>
           <View class="flex-row items-center gap-1.5 shrink-0">
@@ -241,7 +241,7 @@ export function SkillInspectorSection(props: SkillInspectorSectionProps): JSX.El
 
       {/* Section B: SKILL.md Full Instructions Reader */}
       <View testID="skill-inspector-content" class="gap-2.5">
-        <Text class="text-lg font-semibold text-foreground">
+        <Text class="text-lg font-medium text-foreground">
           {t("settings.plugins.skill.contentSection")}
         </Text>
         <View

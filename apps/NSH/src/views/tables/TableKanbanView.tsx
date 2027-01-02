@@ -151,7 +151,7 @@ export function TableKanbanView(props: TableKanbanViewProps): JSX.Element {
                     else={<Text class="text-base font-medium text-foreground truncate">{col().label}</Text>}
                   >
                     <View class={`px-2 py-1 rounded-[6px] ${colTone()!.badgeClass}`}>
-                      <Text class={`text-sm font-semibold truncate ${colTone()!.textClass}`}>
+                      <Text class={`text-sm font-medium truncate ${colTone()!.textClass}`}>
                         {col().label}
                       </Text>
                     </View>

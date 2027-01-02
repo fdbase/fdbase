@@ -126,7 +126,7 @@ export function LanguageGallerySubpane(props: LanguageGallerySubpaneProps): JSX.
             }`}
           >
             <Text
-              class={`text-base font-semibold ${
+              class={`text-base font-medium ${
                 isActive() ? "text-background" : "text-foreground"
               }`}
             >
@@ -138,7 +138,7 @@ export function LanguageGallerySubpane(props: LanguageGallerySubpaneProps): JSX.
             <View class="flex-row items-center gap-1.5 shrink-0">
               <If when={isSystemMatched()}>
                 <View style={G2} class="px-1.5 py-0.5 rounded-sm bg-tint-field">
-                  <Text class="text-xs font-medium text-ink-secondary">
+                  <Text class="text-xs text-ink-secondary">
                     {t("settings.language.autoTag")}
                   </Text>
                 </View>
@@ -183,7 +183,7 @@ export function LanguageGallerySubpane(props: LanguageGallerySubpaneProps): JSX.
           class="self-start h-7 px-1.5 -ml-1.5 rounded-sm flex-row items-center gap-1.5 hover:bg-tint-field"
         >
           <ToneIcon name="arrow-left" size={14} class="tint-ink-secondary" />
-          <Text class="text-xs font-medium text-ink-secondary">
+          <Text class="text-xs text-ink-secondary">
             {t("settings.language.backToGeneral")}
           </Text>
         </Button>
@@ -204,7 +204,7 @@ export function LanguageGallerySubpane(props: LanguageGallerySubpaneProps): JSX.
         <View class="min-h-[52px] px-4 py-3 flex-row items-center justify-between gap-4">
           <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
             <SettingsRowIconBadge name="laptop" />
-            <Text class="text-sm font-medium text-foreground truncate">
+            <Text class="text-sm text-foreground truncate">
               {t("settings.language.system")}
             </Text>
             <ToneBadge label={systemResolvedLocaleMeta().nativeName} tone="neutral" />
@@ -239,7 +239,7 @@ export function LanguageGallerySubpane(props: LanguageGallerySubpaneProps): JSX.
       <View class="gap-2.5">
         <View class="flex-row items-center justify-between gap-2 px-0.5">
           <View class="flex-row items-center gap-2">
-            <Text class="text-xs font-medium text-ink-tertiary">
+            <Text class="text-xs text-ink-tertiary">
               {t("settings.language.availableSection")}
             </Text>
             <View style={G2} class="px-1.5 py-0.5 rounded-sm bg-tint-field">

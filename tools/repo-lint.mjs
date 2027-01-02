@@ -19,7 +19,7 @@ import { checkApiClientSync } from './generate-api-client.mjs';
 import { runIosDesignLint } from './ios-design-lint.mjs';
 import { lintMigrationsDir } from './migrate-lint.mjs';
 import { lintSqlOwnership } from './sql-ownership-lint.mjs';
-import { checkNoHardcodedFontSize } from './typography-lint.mjs';
+import { checkNoHardcodedFontSize, checkNshFontWeightGuardrails } from './typography-lint.mjs';
 
 const BIDI_RE = /[\u202A-\u202E\u2066-\u2069]/;
 const HEX_COLOR_RE =
@@ -2146,7 +2146,7 @@ export function lintRepo({
     if (buf.includes(0)) continue; // skip binary blobs
     const content = buf.toString('utf8');
 
-    findings.push(...checkNoBidiUnicode(relPath, content), ...checkNoRawHex(relPath, content), ...checkNoHardcodedFontSize(relPath, content));
+    findings.push(...checkNoBidiUnicode(relPath, content), ...checkNoRawHex(relPath, content), ...checkNoHardcodedFontSize(relPath, content), ...checkNshFontWeightGuardrails(relPath, content));
     findings.push(...checkNoTransitionAll(relPath, content));
     findings.push(...checkNoNativeDialogs(relPath, content));
     findings.push(...checkNoCrossModDep(relPath, content));

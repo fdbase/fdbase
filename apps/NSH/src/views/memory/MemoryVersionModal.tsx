@@ -248,7 +248,7 @@ export function MemoryVersionModal(props: MemoryVersionModalProps): JSX.Element 
                     </View>
                   </View>
                   <If when={Boolean(ver().summary_line?.trim())}>
-                    <Text class="text-sm font-medium text-ink-secondary">
+                    <Text class="text-sm text-ink-secondary">
                       {ver().summary_line}
                     </Text>
                   </If>

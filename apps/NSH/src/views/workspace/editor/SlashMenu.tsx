@@ -33,7 +33,7 @@ export function SlashMenu(props: SlashMenuProps): JSX.Element {
       class="w-[272px] bg-popover border border-border rounded-[12px] shadow-md overflow-hidden flex-col"
     >
       <View class="px-3 py-1.5 border-b border-border flex-row items-center justify-between gap-2">
-        <Text class="text-sm font-medium text-ink-tertiary">{editorCopy().slashHeader}</Text>
+        <Text class="text-sm text-ink-tertiary">{editorCopy().slashHeader}</Text>
         <If when={Boolean(props.query.trim())}>
           <Text class="text-xs font-mono text-ink-secondary truncate" testID="editor-slash-query">
             {`/${props.query}`}

@@ -312,7 +312,7 @@ export function SkillsSettingsPane(props?: { readOnly?: boolean }): JSX.Element 
       {/* Skill Create / Edit / Scan Form */}
       <If when={editorOpen()}>
         <View testID="skills-editor-form" style={G2} class="rounded-xl bg-surface p-4 gap-3">
-          <Text class="text-base font-semibold text-foreground">
+          <Text class="text-base font-medium text-foreground">
             {editingSkill() ? t("settings.skills.editSkill") : t("settings.skills.addSkill")}
           </Text>
 
@@ -393,7 +393,7 @@ export function SkillsSettingsPane(props?: { readOnly?: boolean }): JSX.Element 
                   }
                 />
                 <Text
-                  class={`text-sm font-medium ${
+                  class={`text-sm ${
                     summarizeScanStatus(scanReport()!) === "safe"
                       ? "text-added"
                       : "text-destructive"

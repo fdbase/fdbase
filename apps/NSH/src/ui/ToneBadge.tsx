@@ -37,7 +37,7 @@ export function ToneBadge(props: ToneBadgeProps): JSX.Element {
         style={G2}
         class={`rounded-full px-2 py-0.5 self-start ${BG_MAP[tone()]} ${props.class ?? ""}`}
       >
-        <Text class={`text-xs font-medium tabular-nums ${TEXT_MAP[tone()]}`}>{text()}</Text>
+        <Text class={`text-xs tabular-nums ${TEXT_MAP[tone()]}`}>{text()}</Text>
       </View>
     </If>
   );

@@ -213,7 +213,7 @@ export function ProfileEditorDialog(): JSX.Element {
 
       {/* Restrained 7-Tone Swatch Selector */}
       <View class="gap-1.5">
-        <Text class="text-sm font-medium text-ink-secondary">{t("account.avatarTone")}</Text>
+        <Text class="text-sm text-ink-secondary">{t("account.avatarTone")}</Text>
         <View class="flex-row items-center gap-2">
           <Each of={TONE_OPTIONS} key={(item) => item.tone}>
             {(item) => {

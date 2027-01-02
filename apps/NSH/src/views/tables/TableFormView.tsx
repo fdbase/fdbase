@@ -197,7 +197,7 @@ export function TableFormView(props: TableFormViewProps): JSX.Element {
       <View class="h-11 px-5 border-b border-border bg-surface/60 flex-row items-center justify-between gap-2 shrink-0">
         <View class="flex-row items-center gap-2">
           <ToneIcon name="file-text" size={14} class="tint-ink-secondary" />
-          <Text class="text-base font-medium text-ink-secondary">
+          <Text class="text-base text-ink-secondary">
             {zh() ? "收集表视图" : "Form View"}
           </Text>
         </View>
@@ -244,7 +244,7 @@ export function TableFormView(props: TableFormViewProps): JSX.Element {
             class="w-full max-w-[640px] rounded-[16px] bg-panel border border-border p-6 gap-5"
           >
             <View class="gap-1.5 pb-3 border-b border-border">
-              <Text class="text-xl font-bold text-foreground" testID="tables-form-title">
+              <Text class="text-xl font-semibold text-foreground" testID="tables-form-title">
                 {cfgTitle() || props.table.name}
               </Text>
               <If when={Boolean(cfgDesc().trim())}>
@@ -288,7 +288,7 @@ export function TableFormView(props: TableFormViewProps): JSX.Element {
                           />
                           <Text class="text-base font-medium text-foreground">{field().name}</Text>
                           <If when={isFieldRequired(field())}>
-                            <Text class="text-sm font-bold text-destructive">*</Text>
+                            <Text class="text-sm font-medium text-destructive">*</Text>
                           </If>
                         </View>
                         <If
@@ -329,7 +329,7 @@ export function TableFormView(props: TableFormViewProps): JSX.Element {
                 </Each>
 
                 <If when={Boolean(validationError())}>
-                  <Text class="text-sm font-medium text-destructive" testID="tables-form-error">
+                  <Text class="text-sm text-destructive" testID="tables-form-error">
                     {validationError() ?? ""}
                   </Text>
                 </If>
@@ -355,7 +355,7 @@ export function TableFormView(props: TableFormViewProps): JSX.Element {
             contentClass="p-4 gap-3"
             testID="tables-form-builder-panel"
           >
-            <Text class="text-lg font-semibold text-foreground">
+            <Text class="text-lg font-medium text-foreground">
               {zh() ? "表单设置" : "Form Settings"}
             </Text>
             <ToneInput
@@ -391,7 +391,7 @@ export function TableFormView(props: TableFormViewProps): JSX.Element {
             />
 
             <View class="gap-1.5 pt-2 border-t border-border">
-              <Text class="text-sm font-medium text-ink-secondary">
+              <Text class="text-sm text-ink-secondary">
                 {zh() ? "显示字段与必填控制" : "Visible & Required Fields"}
               </Text>
               <Each of={editableFields()} key={(f) => `fcfg-${f.key}`}>
@@ -434,7 +434,7 @@ export function TableFormView(props: TableFormViewProps): JSX.Element {
                           );
                         }}
                       >
-                        <Text class={`text-xs font-semibold ${req() ? "text-destructive" : "text-ink-tertiary"}`}>
+                        <Text class={`text-xs ${req() ? "font-medium text-destructive" : "text-ink-tertiary"}`}>
                           {zh() ? "必填" : "Req"}
                         </Text>
                       </Button>

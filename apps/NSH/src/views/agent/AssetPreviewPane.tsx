@@ -105,7 +105,7 @@ function AssetTableBody(props: { asset: PreviewAssetItem; prefix: string; isEn: 
           <View class="min-h-9 px-3 py-1.5 bg-surface border-b border-border flex-row items-center gap-3">
             <Each of={props.asset.columns ?? []} key={(col) => col.key}>
               {(col) => (
-                <Text class={`flex-1 min-w-[80px] text-sm font-medium text-ink-secondary truncate ${col().align === "right" ? "text-right" : ""}`}>
+                <Text class={`flex-1 min-w-[80px] text-sm text-ink-secondary truncate ${col().align === "right" ? "text-right" : ""}`}>
                   {col().label}
                 </Text>
               )}
@@ -158,7 +158,7 @@ function AssetCodeBody(props: {
           </View>
           <Button testID={`${props.prefix}-code-copy`} accessibilityLabel={props.copyLabel} style={AGENT_MOTION.press} onPress={props.onCopy} class="px-2 py-1 rounded-[6px] bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1">
             <If when={props.copied}><ToneIcon name="check" size={12} class="tint-added" /></If>
-            <Text class={`text-sm font-medium ${props.copied ? "text-added" : "text-ink-secondary"}`}>{props.copyLabel}</Text>
+            <Text class={`text-sm ${props.copied ? "text-added" : "text-ink-secondary"}`}>{props.copyLabel}</Text>
           </Button>
         </View>
         <View class="px-3 py-2.5">
@@ -454,7 +454,7 @@ function RichAssetPreviewPane(props: AssetPreviewPaneProps): JSX.Element {
           <If when={Boolean(props.asset)}>
             <Button testID={`${prefix()}-copy`} accessibilityLabel={copyLabel()} style={AGENT_MOTION.press} onPress={() => void handleCopy()} class="min-h-8 px-2.5 py-1 rounded-[6px] bg-transparent hover:bg-tint-field active:scale-[0.98] flex-row items-center gap-1">
               <ToneIcon name={copied() ? "check" : "copy"} size={12} class={copied() ? "tint-added shrink-0" : "tint-ink-secondary shrink-0"} />
-              <Text class={`text-base ${copied() ? "text-added font-medium" : "text-ink-secondary"}`}>{copyLabel()}</Text>
+              <Text class={`text-base ${copied() ? "text-added" : "text-ink-secondary"}`}>{copyLabel()}</Text>
             </Button>
           </If>
           <If when={Boolean(props.asset && props.onOpenInWorkspace)}>

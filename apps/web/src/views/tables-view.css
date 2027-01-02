@@ -37,7 +37,7 @@
 .tables-roster-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: -0.01em;
   color: var(--text);
 }
@@ -57,7 +57,6 @@
   min-height: 32px;
   padding: 0 var(--space-10);
   font-size: var(--text-body);
-  font-weight: 500;
 }
 
 .tables-search-wrap {
@@ -173,6 +172,10 @@
   color: var(--text);
 }
 
+.tables-roster-row-wrap.is-selected .tables-roster-name {
+  font-weight: var(--font-weight-medium);
+}
+
 .tables-roster-body {
   flex: 1;
   min-width: 0;
@@ -183,7 +186,6 @@
 
 .tables-roster-name {
   font-size: var(--text-body);
-  font-weight: 500;
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
@@ -262,7 +264,7 @@
 .tables-empty-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text);
 }
 
@@ -274,7 +276,7 @@
   background-color: var(--accent-fill);
   color: var(--on-accent);
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   white-space: nowrap;
   flex-shrink: 0;
   display: inline-flex;
@@ -303,7 +305,6 @@
   background-color: var(--field);
   color: var(--text);
   font-size: var(--text-body);
-  font-weight: 500;
   white-space: nowrap;
   flex-shrink: 0;
   display: inline-flex;
@@ -360,7 +361,7 @@
 .tables-topbar-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: -0.01em;
   color: var(--text);
   white-space: nowrap;
@@ -393,7 +394,6 @@
   border-radius: var(--radius-pill);
   color: var(--secondary);
   font-size: var(--text-body);
-  font-weight: 500;
   white-space: nowrap;
   display: inline-flex;
   align-items: center;
@@ -409,6 +409,7 @@
 .tables-view-tab.is-active {
   background-color: var(--chip-on);
   color: var(--text);
+  font-weight: var(--font-weight-medium);
   box-shadow: var(--chip-shadow);
 }
 
@@ -527,7 +528,7 @@
 
 .tables-popover-section-title {
   font-size: var(--text-callout);
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   color: var(--secondary);
 }
 
@@ -586,7 +587,6 @@
   border-radius: var(--radius-xs);
   color: var(--secondary);
   font-size: var(--text-body);
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -597,6 +597,7 @@
 .tables-mode-seg-btn.is-active {
   background-color: var(--chip-on);
   color: var(--text);
+  font-weight: var(--font-weight-medium);
   box-shadow: var(--chip-shadow);
 }
 
@@ -708,13 +709,13 @@
   border-radius: var(--radius-pill);
   color: var(--secondary);
   font-size: var(--text-body);
-  font-weight: 500;
   transition: background-color var(--hover), color var(--hover);
 }
 
 .tables-filter-logic-btn.is-active {
   background-color: var(--chip-on);
   color: var(--text);
+  font-weight: var(--font-weight-medium);
   box-shadow: var(--chip-shadow);
 }
 
@@ -826,7 +827,6 @@
   background-color: var(--surface);
   border-bottom: 1px solid var(--border);
   border-right: 1px solid var(--border);
-  font-weight: 500;
   font-size: var(--text-callout);
   color: var(--secondary);
   text-align: left;
@@ -892,7 +892,6 @@
 
 .tables-th-required {
   color: var(--danger);
-  font-weight: 600;
   flex-shrink: 0;
 }
 
@@ -1235,7 +1234,6 @@
   background-color: var(--field);
   color: var(--text);
   font-size: var(--text-caption);
-  font-weight: 500;
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -1260,7 +1258,6 @@
   gap: var(--space-6);
   color: var(--secondary);
   font-size: var(--text-body);
-  font-weight: 500;
   transition: background-color var(--hover), color var(--hover);
 }
 
@@ -1310,7 +1307,7 @@
 
 .tables-multiselect-option.is-selected {
   background-color: var(--roster-selected);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 .tables-grid-empty-row td {
@@ -1369,7 +1366,7 @@
 
 .tables-preset-title {
   font-size: var(--text-body);
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -1390,7 +1387,6 @@
   align-items: center;
   gap: var(--space-6);
   font-size: var(--text-body);
-  font-weight: 500;
   color: var(--secondary);
 }
 
@@ -1449,7 +1445,6 @@
   background-color: var(--field);
   color: var(--tertiary);
   font-size: var(--badge-text);
-  font-weight: 500;
   flex-shrink: 0;
 }
 

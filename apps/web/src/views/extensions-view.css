@@ -27,7 +27,6 @@
 .ext-nav-label {
   padding: var(--space-4) var(--space-10) var(--space-6);
   font-size: var(--text-callout);
-  font-weight: 500;
   color: var(--tertiary);
 }
 
@@ -41,7 +40,6 @@
   border-radius: var(--radius-s);
   color: var(--secondary);
   font-size: var(--text-body);
-  font-weight: 500;
   text-align: left;
   transition: background-color var(--hover), color var(--hover);
 }
@@ -50,6 +48,10 @@
 .ext-nav-btn.is-active {
   background-color: var(--field);
   color: var(--text);
+}
+
+.ext-nav-btn.is-active {
+  font-weight: var(--font-weight-medium);
 }
 
 .ext-content {
@@ -79,7 +81,7 @@
 .ext-heading {
   margin: 0;
   font-size: var(--text-title2);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: -0.01em;
   color: var(--text);
 }
@@ -102,7 +104,7 @@
   margin: 0;
   padding-left: var(--space-2);
   font-size: var(--text-title3);
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -159,7 +161,7 @@
 
 .ext-row-title {
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -246,7 +248,6 @@
   background-color: var(--field);
   color: var(--text);
   font-size: var(--text-body);
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -273,6 +274,7 @@
 .ext-action-btn.is-primary {
   background-color: var(--accent-fill);
   color: var(--on-accent);
+  font-weight: var(--font-weight-medium);
 }
 
 .ext-action-btn.is-primary:hover:not(:disabled) {
@@ -356,7 +358,6 @@
 
 .ext-label {
   font-size: var(--text-body);
-  font-weight: 500;
   color: var(--secondary);
 }
 
@@ -434,7 +435,6 @@
   padding: var(--space-10) var(--space-12);
   border-radius: var(--radius-s);
   font-size: var(--text-body);
-  font-weight: 500;
 }
 
 .ext-scan-banner.is-safe {
@@ -532,7 +532,7 @@
 .ext-dialog-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text);
 }
 
@@ -643,7 +643,7 @@
 
 .ext-manifest-block-title {
   font-size: var(--text-body);
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 

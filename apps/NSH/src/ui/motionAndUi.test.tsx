@@ -50,10 +50,15 @@ describe("Markdown reading preset (ZC-03)", () => {
     expect(customClasses.paragraph).toBe(TONE_MARKDOWN_CLASSES.paragraph);
 
     const styles = buildToneMarkdownStyles(DEFAULT_TYPOGRAPHY);
-    expect((styles.root as { fontWeight?: number })?.fontWeight).toBe(400);
-    expect((styles.heading as { fontWeight?: number })?.fontWeight).toBe(500);
+    // Default sansFamily is "misans": calibrated onto MiSans VF real wght axis (400->330, 500->400)
+    expect((styles.root as { fontWeight?: number })?.fontWeight).toBe(330);
+    expect((styles.heading as { fontWeight?: number })?.fontWeight).toBe(400);
     expect((styles.code as { fontSize?: number })?.fontSize).toBe(13);
     expect((styles.link as { textDecorationStyle?: string })?.textDecorationStyle).toBe("dotted");
+
+    const harmonyStyles = buildToneMarkdownStyles({ ...DEFAULT_TYPOGRAPHY, sansFamily: "harmony" });
+    expect((harmonyStyles.root as { fontWeight?: number })?.fontWeight).toBe(400);
+    expect((harmonyStyles.heading as { fontWeight?: number })?.fontWeight).toBe(500);
   });
 });
 

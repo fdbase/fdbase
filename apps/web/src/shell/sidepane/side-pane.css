@@ -213,11 +213,14 @@
   color: var(--text);
 }
 
+.side-pane-tab.is-active .side-pane-tab-title {
+  font-weight: var(--font-weight-medium);
+}
+
 .side-pane-tab-title {
   flex: 1;
   min-width: 0;
   font-size: var(--text-callout);
-  font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -326,7 +329,6 @@
 .side-pane-overview-label {
   padding: var(--space-2) var(--space-8);
   font-size: var(--text-caption);
-  font-weight: 500;
   color: var(--tertiary);
 }
 
@@ -347,7 +349,7 @@
 
 .side-pane-overview-row.is-active {
   background-color: var(--roster-selected);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 .side-pane-overview-row-main {
@@ -498,7 +500,7 @@
 
 .side-pane-search-hit-title {
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -523,7 +525,7 @@
 .side-pane-section-title {
   margin: 0;
   font-size: var(--text-callout);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--secondary);
 }
 
@@ -564,7 +566,6 @@
 
 .side-pane-open-card-label {
   font-size: var(--text-body);
-  font-weight: 500;
   color: var(--text);
 }
 
@@ -617,7 +618,7 @@
 
 .side-pane-overflow-item-title {
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -658,7 +659,7 @@
 
 .side-pane-rec-title {
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -692,7 +693,7 @@
 .side-pane-content-title {
   margin: 0;
   font-size: var(--text-body);
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -711,7 +712,6 @@
   background-color: var(--field);
   color: var(--text);
   font-size: var(--text-body);
-  font-weight: 500;
   flex-shrink: 0;
   transition: background-color var(--hover), transform var(--press);
 }
@@ -765,7 +765,7 @@
 .side-pane-empty-title {
   margin: 0;
   font-size: var(--text-body);
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -788,7 +788,6 @@
 
 .side-pane-detail-label {
   font-size: var(--text-callout);
-  font-weight: 500;
   color: var(--tertiary);
 }
 
@@ -848,7 +847,7 @@
 .side-pane-diff-source-btn.is-active {
   background-color: var(--background);
   color: var(--text);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 .side-pane-diff-accordion {
@@ -892,7 +891,7 @@
 
 .side-pane-diff-filename {
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
   flex-shrink: 0;
 }
@@ -1029,7 +1028,6 @@
   background-color: var(--field);
   color: var(--secondary);
   font-size: var(--badge-text);
-  font-weight: 500;
 }
 
 .side-pane-pill.is-attention {
@@ -1061,7 +1059,6 @@
 }
 
 .side-pane-table th {
-  font-weight: 500;
   color: var(--secondary);
   background-color: var(--group);
 }

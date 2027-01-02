@@ -187,7 +187,7 @@ export function DiffFileAccordionCard(props: DiffFileAccordionCardProps): JSX.El
 
         {/* Right: Status badge, +A -D stats, and quick Stage / Unstage / Discard icon buttons */}
         <View class="flex-row items-center gap-1.5 shrink-0">
-          <Text class={`text-xs font-mono font-medium shrink-0 ${badge().className}`}>
+          <Text class={`text-xs font-mono shrink-0 ${badge().className}`}>
             {badge().char}
           </Text>
           <If when={hasStats()}>

@@ -127,7 +127,7 @@ export function TurnFileSummaryCard(props: TurnFileSummaryCardProps): JSX.Elemen
               class="min-h-7 px-2.5 py-1 rounded-full bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
             >
               <ToneIcon name="file-text" size={12} class="tint-ink-secondary shrink-0" />
-              <Text class="text-sm font-medium text-ink-secondary tabular-nums">
+              <Text class="text-sm text-ink-secondary tabular-nums">
                 {t("agent.checkpoint.summary", { count: props.files.length })}
               </Text>
               <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
@@ -206,7 +206,7 @@ export function TurnFileSummaryCard(props: TurnFileSummaryCardProps): JSX.Elemen
 
             <If when={(preflight()?.conflicts.length ?? 0) > 0}>
               <View style={G2} class="rounded-md bg-destructive/12 px-3 py-2 gap-1">
-                <Text class="text-sm font-medium text-destructive">
+                <Text class="text-sm text-destructive">
                   {t("agent.checkpoint.conflictWarning", {
                     count: preflight()?.conflicts.length ?? 0,
                   })}

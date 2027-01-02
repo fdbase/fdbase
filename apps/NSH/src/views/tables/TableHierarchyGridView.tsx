@@ -90,12 +90,12 @@ export function TableHierarchyGridView(props: TableHierarchyGridViewProps): JSX.
                 size={12}
                 class="tint-ink-tertiary shrink-0"
               />
-              <Text class="text-sm font-medium text-ink-secondary truncate">{fld().name}</Text>
+              <Text class="text-sm text-ink-secondary truncate">{fld().name}</Text>
             </View>
           )}
         </Each>
         <View class="w-[156px] h-full px-2 justify-center shrink-0">
-          <Text class="text-sm font-medium text-ink-tertiary">
+          <Text class="text-sm text-ink-tertiary">
             {zh() ? "层级操作" : "Hierarchy"}
           </Text>
         </View>
@@ -195,7 +195,7 @@ export function TableHierarchyGridView(props: TableHierarchyGridViewProps): JSX.
                   class="px-2 py-1 rounded-[5px] bg-tint-field border border-border hover:bg-tint-strong active:scale-[0.95]"
                   onPress={() => void props.onAddChildRecord(rec())}
                 >
-                  <Text class="text-sm font-medium text-foreground">
+                  <Text class="text-sm text-foreground">
                     {zh() ? "+ 子记录" : "+ Child"}
                   </Text>
                 </Button>

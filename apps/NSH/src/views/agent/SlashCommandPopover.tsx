@@ -124,11 +124,11 @@ function SlashItemRow(props: {
             size={12}
             class={isSkill() ? "tint-cobalt" : "tint-ink-secondary"}
           />
-          <Text class="text-base font-medium text-foreground font-mono shrink-0">
+          <Text class="text-base text-foreground font-mono shrink-0">
             {displayLabel()}
           </Text>
           <If when={Boolean(displayTitle())}>
-            <Text class="text-sm font-medium text-foreground truncate">
+            <Text class="text-sm text-foreground truncate">
               {displayTitle()}
             </Text>
           </If>
@@ -163,7 +163,7 @@ export function SlashCommandPopover<T extends SlashCommandEntry = SlashCommandEn
         class="w-full max-w-[780px] rounded-[14px] bg-panel border border-outline shadow-tone-m p-1.5 gap-0.5"
       >
         <View class="px-2.5 py-1 flex-row items-center justify-between gap-2">
-          <Text class="text-sm font-medium text-ink-tertiary">
+          <Text class="text-sm text-ink-tertiary">
             {isZh() ? "快捷命令" : "Commands"}
           </Text>
           <Text class="text-xs text-ink-tertiary tabular-nums">
@@ -230,10 +230,10 @@ export function SlashCommandPopover<T extends SlashCommandEntry = SlashCommandEn
                           class={isActive() ? "tint-foreground" : "tint-ink-secondary"}
                         />
                       </View>
-                      <Text class="text-base font-mono font-medium text-foreground shrink-0">
+                      <Text class="text-base font-mono text-foreground shrink-0">
                         {normalizeSlashCommand(item().command)}
                       </Text>
-                      <Text class="text-base font-medium text-foreground shrink-0">
+                      <Text class="text-base text-foreground shrink-0">
                         {title()}
                       </Text>
                       <Text class="text-sm text-ink-tertiary truncate flex-1">
@@ -285,7 +285,7 @@ export function SlashCommandPopover<T extends SlashCommandEntry = SlashCommandEn
               props.open ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
             }`}
           >
-            <Text class="text-base font-medium text-ink-secondary font-mono">/</Text>
+            <Text class="text-base text-ink-secondary font-mono">/</Text>
           </Button>
         )
       }
@@ -306,7 +306,7 @@ export function SlashCommandPopover<T extends SlashCommandEntry = SlashCommandEn
               <If when={props.commands.length > 0}>
                 <View class="gap-0.5">
                   <View class="px-2 py-0.5">
-                    <Text class="text-sm font-medium text-ink-tertiary">
+                    <Text class="text-sm text-ink-tertiary">
                       {t("agent.slash.title")}
                     </Text>
                   </View>
@@ -332,7 +332,7 @@ export function SlashCommandPopover<T extends SlashCommandEntry = SlashCommandEn
               <If when={skillsList().length > 0}>
                 <View class="gap-0.5">
                   <View class="px-2 py-0.5">
-                    <Text class="text-sm font-medium text-ink-tertiary">
+                    <Text class="text-sm text-ink-tertiary">
                       {composerLocaleText("空间 Skills", "Space Skills")}
                     </Text>
                   </View>
@@ -387,7 +387,7 @@ export function WorkspaceRefsPopover(props: WorkspaceRefsPopoverProps): JSX.Elem
             props.open ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
           }`}
         >
-          <Text class="text-base font-medium text-ink-secondary">@</Text>
+          <Text class="text-base text-ink-secondary">@</Text>
         </Button>
       }
     >
@@ -411,7 +411,7 @@ export function WorkspaceRefsPopover(props: WorkspaceRefsPopoverProps): JSX.Elem
                 {(section) => (
                   <View class="gap-0.5">
                     <View class="px-2 py-0.5">
-                      <Text class="text-sm font-medium text-ink-tertiary">{section().label}</Text>
+                      <Text class="text-sm text-ink-tertiary">{section().label}</Text>
                     </View>
                     <Each of={section().items} key={(item) => item.id}>
                       {(item) => {
@@ -428,7 +428,7 @@ export function WorkspaceRefsPopover(props: WorkspaceRefsPopoverProps): JSX.Elem
                                 : "bg-transparent hover:bg-tint-field"
                             }`}
                           >
-                            <Text class="text-base font-medium text-foreground truncate flex-1">
+                            <Text class="text-base text-foreground truncate flex-1">
                               {item().label}
                             </Text>
                             <Text class="text-sm text-ink-tertiary truncate max-w-[160px]">

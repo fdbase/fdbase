@@ -27,7 +27,7 @@ export function WorkspaceNodeDialogs(props: WorkspaceNodeDialogsProps): JSX.Elem
         footer={<View class="flex-row items-center gap-2"><ToneButton label={t("common.cancel")} variant="ghost" onPress={props.onCreateTableClose} /><ToneButton label={t("common.create")} variant="primary" busy={props.creatingTable} testID="workspace-confirm-create-table" onPress={props.onCreateTableConfirm} /></View>}>
         <ToneInput label={t("tables.tableNameLabel")} value={props.createTableName} placeholder={t("tables.tableNamePlaceholder")} error={props.createTableError} autoFocus={true} testID="workspace-create-table-input" onChange={props.onCreateTableNameChange} onSubmit={props.onCreateTableConfirm} />
         <View class="gap-1.5">
-          <Text class="text-sm font-medium text-ink-secondary">{t("tables.template")}</Text>
+          <Text class="text-sm text-ink-secondary">{t("tables.template")}</Text>
           <View class="flex-row gap-2">
             <Each of={getTableStarterPresets() as unknown as TableStarterPreset[]} key={(p) => p.key}>
               {(preset) => <ToneButton label={preset().label} variant="secondary" size="sm" selected={props.createTablePreset === preset().key} onPress={() => props.onCreateTablePresetChange(preset().key)} />}

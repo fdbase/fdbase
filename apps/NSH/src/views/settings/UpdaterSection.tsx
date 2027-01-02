@@ -425,12 +425,12 @@ export function UpdaterSection(props: UpdaterSectionProps): JSX.Element {
         <View testID="updater-release-card" class="px-4 py-3.5 border-t border-border gap-3">
           <View class="flex-row items-center justify-between gap-2 flex-wrap">
             <View class="flex-row items-center gap-2">
-              <Text class="text-base font-semibold text-foreground">
+              <Text class="text-base font-medium text-foreground">
                 {t("settings.updater.newRelease")}
               </Text>
               <Text
                 testID="updater-latest-version"
-                class="text-sm font-mono tabular-nums font-semibold text-foreground"
+                class="text-sm font-mono tabular-nums text-foreground"
               >
                 {status().latestVersion ? `v${status().latestVersion}` : "—"}
               </Text>

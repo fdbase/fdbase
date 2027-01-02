@@ -234,7 +234,7 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
       {/* Section A: Connection & Runtime Health */}
       <View testID="mcp-inspector-health" class="gap-2.5">
         <View class="flex-row items-center justify-between gap-3">
-          <Text class="text-lg font-semibold text-foreground">
+          <Text class="text-lg font-medium text-foreground">
             {t("settings.plugins.mcp.healthSection")}
           </Text>
           <View class="flex-row items-center gap-1.5">
@@ -288,7 +288,7 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
                 size={13}
                 class="tint-ink-secondary"
               />
-              <Text class="text-base font-mono font-medium text-foreground">
+              <Text class="text-base font-mono text-foreground">
                 {props.server.transport === "stdio" ? "Stdio" : "HTTP"}
               </Text>
             </View>
@@ -332,7 +332,7 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
             <Text
               class={`text-base font-mono tabular-nums ${
                 (props.server.consecutive_failures ?? 0) > 0
-                  ? "text-destructive font-medium"
+                  ? "text-destructive"
                   : "text-foreground"
               }`}
             >
@@ -385,7 +385,7 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
       {/* Section B: Interactive Tool Playground */}
       <View testID="mcp-tool-playground" class="gap-2.5">
         <View class="flex-row items-center justify-between gap-2">
-          <Text class="text-lg font-semibold text-foreground">
+          <Text class="text-lg font-medium text-foreground">
             {t("settings.plugins.mcp.playgroundTitle")}
           </Text>
           <If when={(props.server.discovered_tools ?? []).length > 0}>
@@ -503,7 +503,7 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
 
                       <If when={playgroundOutput() !== null}>
                         <View class="gap-1.5">
-                          <Text class="text-sm font-medium text-ink-secondary">
+                          <Text class="text-sm text-ink-secondary">
                             {t("settings.plugins.mcp.resultLabel")}
                           </Text>
                           <View

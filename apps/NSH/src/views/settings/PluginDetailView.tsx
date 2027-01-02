@@ -142,7 +142,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             class="flex-row items-center gap-1.5 px-2.5 h-8 rounded-sm bg-tint-field hover:bg-tint-strong shrink-0"
           >
             <ToneIcon name="chevron-left" size={14} class="tint-foreground" />
-            <Text class="text-sm font-medium text-foreground">
+            <Text class="text-sm text-foreground">
               {parentPlugin()
                 ? isZh()
                   ? "返回上级"
@@ -332,7 +332,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
           <View class="flex-row items-center justify-between rounded-[10px] bg-tint-field px-3 py-2.5">
             <View class="gap-0.5">
               <Text class="text-sm text-ink-tertiary">{isZh() ? "风险分级" : "Risk Level"}</Text>
-              <Text class="text-base font-medium text-foreground">{props.item.securityLabel}</Text>
+              <Text class="text-base text-foreground">{props.item.securityLabel}</Text>
             </View>
             <ToneBadge
               label={inferRiskLevel(props.item, isZh()).label}
@@ -375,25 +375,25 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
       <View style={G2} class="rounded-lg bg-surface border border-border flex-row overflow-hidden">
         <View class="flex-1 px-4 py-3 border-r border-border gap-1">
           <Text class="text-sm text-ink-tertiary">{t("settings.plugins.detail.specDeveloper")}</Text>
-          <Text testID="plugin-detail-spec-developer" class="text-base font-medium text-foreground truncate">
+          <Text testID="plugin-detail-spec-developer" class="text-base text-foreground truncate">
             {props.item.developer}
           </Text>
         </View>
         <View class="flex-1 px-4 py-3 border-r border-border gap-1">
           <Text class="text-sm text-ink-tertiary">{t("settings.plugins.detail.specVersion")}</Text>
-          <Text class="text-base font-medium text-foreground tabular-nums truncate">
+          <Text class="text-base text-foreground tabular-nums truncate">
             {props.item.version}
           </Text>
         </View>
         <View class="flex-1 px-4 py-3 border-r border-border gap-1">
           <Text class="text-sm text-ink-tertiary">{t("settings.plugins.detail.specRuntime")}</Text>
-          <Text class="text-base font-medium text-foreground truncate">
+          <Text class="text-base text-foreground truncate">
             {props.item.runtimeLabel}
           </Text>
         </View>
         <View class="flex-1 px-4 py-3 gap-1">
           <Text class="text-sm text-ink-tertiary">{t("settings.plugins.detail.specSecurity")}</Text>
-          <Text class="text-base font-medium text-foreground truncate">
+          <Text class="text-base text-foreground truncate">
             {props.item.securityLabel}
           </Text>
         </View>
@@ -401,7 +401,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
 
       {/* 4. Overview & Highlights */}
       <View class="gap-3">
-        <Text class="text-lg font-semibold text-foreground">
+        <Text class="text-lg font-medium text-foreground">
           {t("settings.plugins.detail.overview")}
         </Text>
         <Text class="text-base text-ink-secondary leading-relaxed">{props.item.summary}</Text>
@@ -426,7 +426,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
       <If when={childPlugins().length > 0}>
         <View testID="plugin-detail-children" class="gap-3">
           <View class="flex-row items-baseline justify-between gap-2 pb-2 border-b border-border">
-            <Text class="text-lg font-semibold text-foreground">
+            <Text class="text-lg font-medium text-foreground">
               {isZh() ? "包含的子插件" : "Included Sub-Plugins"}
             </Text>
             <Text class="text-sm text-ink-tertiary tabular-nums">
@@ -488,7 +488,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
       {/* 7. Supply Chain & Security */}
       <If when={Boolean(props.item.supplyChain || props.item.securityNote)}>
         <View class="gap-2.5">
-          <Text class="text-lg font-semibold text-foreground">
+          <Text class="text-lg font-medium text-foreground">
             {t("settings.plugins.detail.supplyChain")}
           </Text>
           <View style={G2} class="rounded-lg bg-surface border border-border p-4 gap-2">

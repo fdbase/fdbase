@@ -158,7 +158,7 @@ export function AppearanceThemeSection(): JSX.Element {
                   </View>
                   <Text
                     class={`text-xs ${
-                      selected() ? "font-semibold text-foreground" : "text-ink-secondary"
+                      selected() ? "font-medium text-foreground" : "text-ink-secondary"
                     }`}
                   >
                     {label()}
@@ -224,7 +224,7 @@ export function AppearanceThemeSection(): JSX.Element {
                     )}
                   </Each>
                 </View>
-                <Text class="text-xs font-medium text-foreground">{activePackName()}</Text>
+                <Text class="text-xs text-foreground">{activePackName()}</Text>
               </View>
             </View>
             <Text class="text-xs text-ink-tertiary">

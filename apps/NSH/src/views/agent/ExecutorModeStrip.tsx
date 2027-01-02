@@ -74,7 +74,7 @@ export function ExecutorModeStrip(props: ExecutorModeStripProps): JSX.Element {
               >
                 <Text
                   class={`text-base truncate ${
-                    active() ? "font-semibold text-foreground" : "text-ink-secondary"
+                    active() ? "font-medium text-foreground" : "text-ink-secondary"
                   }`}
                 >
                   {isZh() ? opt().zh : opt().en}

@@ -426,7 +426,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
               {/* Upper Section: Collaborative Group Rooms (`participant_bot_ids.length !== 1`) */}
               <View class="gap-1">
                 <View class="flex-row items-center justify-between px-1.5 py-0.5">
-                  <Text class="text-sm font-medium text-ink-tertiary">
+                  <Text class="text-sm text-ink-tertiary">
                     {bt("roster.group.rooms")}
                   </Text>
                   <Text class="text-xs text-ink-tertiary tabular-nums">
@@ -568,7 +568,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
               {/* Lower Section: AI Colleagues (1:1 Direct Chat) */}
               <View class="gap-1">
                 <View class="flex-row items-center justify-between px-1.5 py-0.5">
-                  <Text class="text-sm font-medium text-ink-tertiary">
+                  <Text class="text-sm text-ink-tertiary">
                     {bt("roster.group.bots")}
                   </Text>
                   <Text class="text-xs text-ink-tertiary tabular-nums">
@@ -615,7 +615,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                               <If
                                 when={Boolean(avatarIcon())}
                                 else={
-                                  <Text class="text-sm font-medium text-foreground">
+                                  <Text class="text-sm text-foreground">
                                     {avatarInitial()}
                                   </Text>
                                 }
@@ -666,7 +666,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                                 </Text>
                                 <View class="flex-row items-center gap-1.5 shrink-0">
                                   <If when={indicator() === "running"}>
-                                    <Text class="text-xs font-medium text-primary">
+                                    <Text class="text-xs text-primary">
                                       {bt("msg.streaming")}
                                     </Text>
                                   </If>
@@ -678,7 +678,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                                   <If when={bot().enabled && isOnDuty()}>
                                     <Text
                                       testID={`bots-duty-${bot().id}`}
-                                      class="text-xs font-medium text-ink-secondary"
+                                      class="text-xs text-ink-secondary"
                                     >
                                       {bt("roster.onDutyBadge")}
                                     </Text>
@@ -701,7 +701,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
             testID="bots-roster-empty-onboarding"
             class="rounded-[12px] border border-border bg-tint-group p-3 gap-2.5"
           >
-            <Text class="text-base font-semibold text-foreground">
+            <Text class="text-base font-medium text-foreground">
               {bt("wizard.title")}
             </Text>
             <View class="gap-1.5">

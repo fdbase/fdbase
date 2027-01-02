@@ -242,7 +242,7 @@ export function HomeHeaderBar(props: HomeHeaderBarProps): JSX.Element {
                 class="w-[224px] rounded-[14px] bg-popover border border-outline p-2.5 gap-2 shadow-tone-m"
               >
                 <View class="gap-1">
-                  <Text class="text-sm font-medium text-ink-secondary px-1">
+                  <Text class="text-sm text-ink-secondary px-1">
                     {isZh() ? "重命名当前桌面页" : "Rename page"}
                   </Text>
                   <View class="flex-row items-center gap-1">

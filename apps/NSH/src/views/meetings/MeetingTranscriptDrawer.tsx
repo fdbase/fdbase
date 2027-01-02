@@ -207,7 +207,7 @@ export function MeetingTranscriptDrawer(props: MeetingTranscriptDrawerProps): JS
           else={
             <View class="py-12 items-center gap-2">
               <ToneIcon name="align-left" size={18} class="tint-ink-tertiary" />
-              <Text class="text-base font-medium text-ink-secondary">
+              <Text class="text-base text-ink-secondary">
                 {isZh() ? "暂无逐字稿记录" : "No transcript yet"}
               </Text>
               <Text class="text-sm text-ink-tertiary text-center leading-relaxed px-2">
@@ -247,7 +247,7 @@ export function MeetingTranscriptDrawer(props: MeetingTranscriptDrawerProps): JS
                           class="rounded-sm px-1 py-0.5 -ml-1 hover:bg-tint-field flex-row items-center gap-1"
                           onPress={() => startInlineRename(rawSpeaker())}
                         >
-                          <Text class="text-base font-semibold text-foreground truncate">
+                          <Text class="text-base font-medium text-foreground truncate">
                             {displaySpeaker()}
                           </Text>
                           <ToneIcon name="pencil" size={10} class="tint-ink-tertiary" />
@@ -277,7 +277,7 @@ export function MeetingTranscriptDrawer(props: MeetingTranscriptDrawerProps): JS
                 class="rounded-[10px] bg-cobalt/8 border border-cobalt/20 px-3 py-2 gap-1"
               >
                 <View class="flex-row items-center justify-between">
-                  <Text class="text-sm font-medium text-cobalt">
+                  <Text class="text-sm text-cobalt">
                     {isZh() ? "实时听写中…" : "Listening…"}
                   </Text>
                   <ToneBadge label="ASR" tone="accent" />

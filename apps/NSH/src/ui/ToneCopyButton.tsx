@@ -112,10 +112,10 @@ export function ToneCopyButton(props: ToneCopyButtonProps): JSX.Element {
       <If when={!isIconOnly()}>
         <View class="relative items-center justify-center">
           {/* Invisible width reservation so Copy <-> Copied never causes horizontal layout shift */}
-          <Text class="text-base font-medium opacity-0 select-none">{widthLockLabel()}</Text>
+          <Text class="text-base opacity-0 select-none">{widthLockLabel()}</Text>
           <View class="absolute inset-0 items-center justify-center">
             <Text
-              class={`text-base font-medium truncate ${copied() ? "text-added" : "text-ink-secondary"}`}
+              class={`text-base truncate ${copied() ? "text-added" : "text-ink-secondary"}`}
             >
               {displayLabel()}
             </Text>

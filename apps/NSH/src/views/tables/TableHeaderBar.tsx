@@ -84,7 +84,7 @@ export function TableHeaderBar(props: TableHeaderBarProps): JSX.Element {
           style={{
             fontWeight: typographyPrefs().headingFontWeight,
           }}
-          class="text-3xl font-bold text-foreground truncate"
+          class="text-3xl font-semibold text-foreground truncate"
           testID="tables-active-name"
         >
           {props.activeTable()?.name ?? ""}

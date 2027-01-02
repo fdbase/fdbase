@@ -115,19 +115,52 @@ Every Accent Color preset is shared verbatim across NSH and Web. Every pair is m
 
 ## Typography
 
-Every font size is a step on the platform type ramp (`--text-*`, scaled by `--scale` when text-size scaling is active; body default `14px`, callout and menus `13px`, caption `12px`, section titles `16–18px`, page titles `20px`, body weight `430`):
+Every font size is a step on the platform type ramp (`--text-*`, scaled by `--scale` when text-size scaling is active; body default `14px`, callout and menus `13px`, caption `12px`, section titles `16–18px`, page titles `20px`, calibrated Regular body weight):
 
 | Role | Token | Default size | Weight |
 | --- | --- | --- | --- |
 | Pairing / verification code | `--text-display` | `48px` | semibold, monospace |
 | Hero / empty-state title | `--text-large-title` | `26px` | semibold |
 | Page title | `--text-title` | `20px` | semibold |
-| Major section heading | `--text-title2` | `18px` | semibold |
-| Card question, roster/panel heading | `--text-title3` | `16px` | semibold |
-| Messages, answers, row titles, table cells | `--text-body` | `14px` | regular (`430`); medium (`500`) only for chosen or primary rows |
-| Secondary line under a row, menus, compact controls | `--text-callout` | `13px` | regular |
-| Metadata, hints, timestamps, column headers | `--text-caption` | `12px` | regular, `--tertiary` or `--secondary` |
-| Fixed-size badge or compact keycap | `--badge-text` | `10px` | regular (medium for labels); does not scale with `--scale` |
+| Major section heading / dialog & sheet title | `--text-title2` | `18px` | semibold (dialog/hero) or medium (section shelf) |
+| Card title (with subtitle), roster/panel heading | `--text-title3` | `16px` | medium |
+| Messages, answers, single-line rows, table cells | `--text-body` | `14px` | regular; medium only for active/selected rows or titles paired with a subtitle |
+| Secondary line under a row, menus, secondary buttons, controls | `--text-callout` | `13px` | regular |
+| Metadata, hints, timestamps, eyebrows, column headers | `--text-caption` | `12px` | regular, `--tertiary` or `--secondary` |
+| Fixed-size badge, pill, or compact keycap | `--badge-text` | `10px` | regular; does not scale with `--scale` |
+
+### 80 / 15 / 5 CJK & Bilingual Weight Charter
+
+CJK ideographs carry high intrinsic stroke density. Overusing medium/semibold weights flattens hierarchy and makes quiet chrome feel noisy and heavy. Every NSH and Web screen enforces a strict **80 / 15 / 5** weight budget:
+
+| Weight tier | Share | Allowed UI roles |
+| --- | --- | --- |
+| **Regular** (`--font-weight-regular` / default) | **~80%** | Body prose, messages, descriptions, single-line list rows without a subtitle below them, secondary/ghost/outline/tint buttons, quiet pills/chips/badges, weak links (`See all`, `Show more`), inactive nav/tabs/menu items, table cells & column headers, form field labels, and **all** metadata, counts, timestamps, and `--tertiary` (`text-ink-tertiary`) eyebrows. |
+| **Medium** (`--font-weight-medium` / `font-medium`) | **~15%** | Active/selected nav items and tabs, the single primary CTA button (and destructive confirm CTA), card or list-row titles **only when paired with a visible subtitle/description directly underneath**, and mid-tier section/shelf headings. |
+| **Semibold** (`--font-weight-semibold` / `font-semibold`) | **<=5%** | Top-level page titles, hero/dialog/sheet/modal titles, prominent standalone KPI figures, and user-authored Markdown headings (`H1`/`H2`). |
+| **Bold** (`--font-weight-bold` / `font-bold`) | **~0%** | **Forbidden in UI chrome.** Reserved exclusively for user-authored document prose (`Markdown` / rich-text bold marks) and syntax/test fixtures. |
+
+**Automated guardrails** (`tools/typography-lint.mjs`, wired into `tools/repo-lint.mjs`):
+- Rejects `font-bold` in NSH UI chrome (`apps/NSH/src/**`, excluding tests).
+- Rejects combining `text-ink-tertiary` with `font-medium`, `font-semibold`, or `font-bold` on the same element.
+- Rejects combining `text-xs` with `font-semibold` or `font-bold` on the same element.
+- Genuine one-off exceptions require an explicit `// repo-lint-disable-next-line <rule> -- reason` comment.
+
+### `MiSans VF` Weight Calibration Contract
+
+Bundled `MiSansVF.ttf` uses a **non-standard** variable `wght` axis (`150–700`: `Normal=305`, `Regular=330`, `Medium=380`, `Demibold=450`, `Semibold=520`, `Bold=630`, `Heavy=700`). By contrast, `HarmonyOSSansSC.ttf` (`400/500/603/706`), `OPPOSans4.ttf` (`400/500/600/700`), system fonts (`SF Pro` / `PingFang SC`), and monospace fonts follow standard CSS weight semantics. Passing raw CSS `400/500/600/700` into `MiSans VF` renders every tier 1.5–2 grades too heavy.
+
+Both NSH (`apps/NSH/src/lib/typography.ts` + `apps/NSH/theme.json`) and Web (`apps/web/src/styles/theme.css`) therefore calibrate logical CSS weights onto the active font family's true visual axis:
+
+| Semantic tier | Logical CSS weight | `MiSans VF` (`misans`) | `HarmonyOS` / `OPPO` / `System` / `Mono` |
+| --- | --- | --- | --- |
+| Regular (`font-weight-normal` / `--font-weight-regular`) | `400` | **`330`** (true MiSans Regular) | `400` |
+| Medium (`font-weight-medium` / `--font-weight-medium`) | `500` | **`400`** (between MiSans Medium `380` & Demibold `450`) | `500` |
+| Semibold (`font-weight-semibold` / `--font-weight-semibold`) | `600` | **`490`** (clean Semibold, below Bold) | `600` |
+| Bold (`font-weight-bold` / `--font-weight-bold`) | `700` | **`600`** (clean Bold, below Heavy) | `700` |
+
+- **Monotonic slider curve**: NSH `calibrateFontWeight()` maps user body/heading weight sliders (`300–700`) piecewise-linearly onto MiSans VF's `150–700` axis when `sansFamily === "misans"` while preserving strict `normal < medium < semibold < bold` ordering across all presets.
+- **Boot / `setTheme(null)` SSOT parity**: `apps/NSH/theme.json` declares the calibrated MiSans VF defaults (`330 / 400 / 490 / 600`) directly in `cssVars.theme` so initial launch and `setTheme(null)` match `buildRuntimeTheme(DEFAULT_TYPOGRAPHY)` with zero visual jump, while selecting `harmony`, `oppo`, `system`, or `mono` dynamically restores standard `400 / 500 / 600 / 700`.
 
 - **Text never leaves its box**: it wraps naturally, or ends in `"…"` ([Text that fits](desktop-styles.md#text-that-fits)).
 - Weight and ink establish hierarchy; size steps stay small. Never bold body text for emphasis inside UI chrome.

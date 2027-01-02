@@ -124,7 +124,7 @@ export function PluginDetailConfigSection(props: PluginDetailConfigSectionProps)
   return (
     <View testID="plugin-detail-config" class="gap-3">
       <View class="pb-2 border-b border-border">
-        <Text class="text-lg font-semibold text-foreground">
+        <Text class="text-lg font-medium text-foreground">
           {isZh() ? "插件配置" : "Configuration"}
         </Text>
       </View>
@@ -195,7 +195,7 @@ export function PluginDetailConfigSection(props: PluginDetailConfigSectionProps)
                           class="w-full border-b border-border"
                         />
                         <View class="p-2.5 gap-0.5">
-                          <Text class="text-sm font-medium text-foreground truncate">
+                          <Text class="text-sm text-foreground truncate">
                             {swatch().label}
                           </Text>
                           <Text class="text-xs font-mono text-ink-tertiary truncate">

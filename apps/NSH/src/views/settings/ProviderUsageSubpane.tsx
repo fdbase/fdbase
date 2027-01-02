@@ -132,25 +132,25 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
       <SettingsGroupCard class="flex-row">
         <View class="flex-1 px-4 py-3 border-r border-border gap-0.5">
           <Text class="text-sm text-ink-tertiary">{t("settings.usage.totalRequests")}</Text>
-          <Text class="text-lg font-semibold text-foreground tabular-nums" testID="usage-total-requests">
+          <Text class="text-lg font-medium text-foreground tabular-nums" testID="usage-total-requests">
             {String(summary()?.total_requests ?? 0)}
           </Text>
         </View>
         <View class="flex-1 px-4 py-3 border-r border-border gap-0.5">
           <Text class="text-sm text-ink-tertiary">{t("settings.usage.promptTokens")}</Text>
-          <Text class="text-lg font-semibold text-foreground tabular-nums">
+          <Text class="text-lg font-medium text-foreground tabular-nums">
             {formatCompactTokens(summary()?.prompt_tokens ?? 0)}
           </Text>
         </View>
         <View class="flex-1 px-4 py-3 border-r border-border gap-0.5">
           <Text class="text-sm text-ink-tertiary">{t("settings.usage.completionTokens")}</Text>
-          <Text class="text-lg font-semibold text-foreground tabular-nums">
+          <Text class="text-lg font-medium text-foreground tabular-nums">
             {formatCompactTokens(summary()?.completion_tokens ?? 0)}
           </Text>
         </View>
         <View class="flex-1 px-4 py-3 gap-0.5">
           <Text class="text-sm text-ink-tertiary">{t("settings.usage.totalTokens")}</Text>
-          <Text class="text-lg font-semibold text-foreground tabular-nums" testID="usage-total-tokens">
+          <Text class="text-lg font-medium text-foreground tabular-nums" testID="usage-total-tokens">
             {formatCompactTokens(totalTokens())}
           </Text>
         </View>
@@ -167,7 +167,7 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
         {/* By Provider */}
         <If when={(summary()?.by_provider?.length ?? 0) > 0}>
           <View class="gap-1.5">
-            <Text class="text-sm font-medium text-ink-tertiary px-1">
+            <Text class="text-sm text-ink-tertiary px-1">
               {t("settings.usage.byProvider")}
             </Text>
             <View style={G2} class="rounded-[12px] bg-surface overflow-hidden">
@@ -204,7 +204,7 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
         {/* By Model */}
         <If when={(summary()?.by_model?.length ?? 0) > 0}>
           <View class="gap-1.5">
-            <Text class="text-sm font-medium text-ink-tertiary px-1">
+            <Text class="text-sm text-ink-tertiary px-1">
               {t("settings.usage.byModel")}
             </Text>
             <View style={G2} class="rounded-[12px] bg-surface overflow-hidden">
@@ -229,7 +229,7 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
         {/* By Day Trend */}
         <If when={(summary()?.by_day?.length ?? 0) > 0}>
           <View class="gap-1.5">
-            <Text class="text-sm font-medium text-ink-tertiary px-1">
+            <Text class="text-sm text-ink-tertiary px-1">
               {t("settings.usage.byDay")}
             </Text>
             <View style={G2} class="rounded-[12px] bg-surface overflow-hidden">
@@ -266,7 +266,7 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
       {/* Passive Local Edge Quota Bars — hidden when empty (ZC-22) */}
       <If when={localLimits().length > 0}>
         <View testID="usage-local-limits" class="gap-1.5">
-          <Text class="text-sm font-medium text-ink-tertiary px-1">
+          <Text class="text-sm text-ink-tertiary px-1">
             {t("settings.usage.localLimits")}
           </Text>
           <View style={G2} class="rounded-[12px] bg-surface overflow-hidden">

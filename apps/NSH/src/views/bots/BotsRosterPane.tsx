@@ -109,7 +109,7 @@ export function BotsRosterPane(props: BotsRosterPaneProps): JSX.Element {
         {/* Upper Section: Collaborative Rooms / Threads */}
         <View class="gap-1">
           <View class="flex-row items-center justify-between px-1.5 py-0.5">
-            <Text class="text-sm font-medium text-ink-tertiary">协作房间</Text>
+            <Text class="text-sm text-ink-tertiary">协作房间</Text>
             <Text class="text-xs text-ink-tertiary tabular-nums">
               {String(props.threads.length)}
             </Text>
@@ -179,7 +179,7 @@ export function BotsRosterPane(props: BotsRosterPaneProps): JSX.Element {
         {/* Lower Section: AI Colleagues (Bots) */}
         <View class="gap-1">
           <View class="flex-row items-center justify-between px-1.5 py-0.5">
-            <Text class="text-sm font-medium text-ink-tertiary">AI 同事</Text>
+            <Text class="text-sm text-ink-tertiary">AI 同事</Text>
             <Text class="text-xs text-ink-tertiary tabular-nums">
               {String(props.bots.length)}
             </Text>
@@ -229,7 +229,7 @@ export function BotsRosterPane(props: BotsRosterPaneProps): JSX.Element {
                         <If when={isOnDuty()}>
                           <Text
                             testID={`bots-duty-${bot().id}`}
-                            class="text-xs font-medium text-added shrink-0"
+                            class="text-xs text-added shrink-0"
                           >
                             值班中
                           </Text>

@@ -63,7 +63,7 @@
 .update-needed-title {
   margin: 0;
   font-size: var(--text-body);
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
   line-height: var(--leading-tight);
 }
@@ -116,7 +116,7 @@
   background-color: var(--accent-fill);
   color: var(--on-accent);
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   transition: opacity var(--hover), transform var(--press);
 }
 

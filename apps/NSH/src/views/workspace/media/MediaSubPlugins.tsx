@@ -370,7 +370,7 @@ export function PhotosMasonryView(props: PhotosMasonryViewProps): JSX.Element {
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-2">
           <ToneIcon name="image" size={15} class="tint-ink-secondary" />
-          <Text class="text-base font-semibold text-foreground">{props.title}</Text>
+          <Text class="text-base font-medium text-foreground">{props.title}</Text>
           <Text class="text-xs text-ink-tertiary tabular-nums">
             {`${filteredItems().length}`}
           </Text>
@@ -670,7 +670,7 @@ export function AudioWaveformTranscriptView(
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-2">
           <ToneIcon name="mic" size={15} class="tint-ink-secondary" />
-          <Text class="text-base font-semibold text-foreground">{props.title}</Text>
+          <Text class="text-base font-medium text-foreground">{props.title}</Text>
         </View>
         <View class="flex-row items-center gap-2">
           <Text class="text-xs text-ink-tertiary font-mono tabular-nums">
@@ -841,7 +841,7 @@ export function WhiteboardSpatialView(
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-2">
           <ToneIcon name="palette" size={15} class="tint-ink-secondary" />
-          <Text class="text-base font-semibold text-foreground">{props.title}</Text>
+          <Text class="text-base font-medium text-foreground">{props.title}</Text>
           <Text class="text-xs text-ink-tertiary tabular-nums">
             {`${cards().length}`}
           </Text>

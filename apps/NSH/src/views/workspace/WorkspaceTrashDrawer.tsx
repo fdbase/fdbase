@@ -251,7 +251,7 @@ export function WorkspaceTrashDrawer(props: WorkspaceTrashDrawerProps): JSX.Elem
                             onPress={() => void props.onRestore(item())}
                           >
                             <ToneIcon name="rotate-ccw" size={13} class="tint-ink-secondary" />
-                            <Text class="text-base font-medium text-foreground">
+                            <Text class="text-base text-foreground">
                               {isEn() ? "Restore" : "还原"}
                             </Text>
                           </Button>

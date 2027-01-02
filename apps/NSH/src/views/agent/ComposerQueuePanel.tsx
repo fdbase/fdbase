@@ -98,7 +98,7 @@ export function ComposerQueuePanel(props: ComposerQueuePanelProps): JSX.Element 
         <View class="flex-row items-center justify-between gap-2 px-1">
           <View class="flex-row items-center gap-1.5 min-w-0">
             <ToneIcon name="list-ordered" size={13} class="tint-ink-secondary shrink-0" />
-            <Text class="text-sm font-medium text-ink-secondary tabular-nums">
+            <Text class="text-sm text-ink-secondary tabular-nums">
               {t("agent.queue.count", { count: props.items.length })}
             </Text>
             <If when={Boolean(props.paused)}>
@@ -114,7 +114,7 @@ export function ComposerQueuePanel(props: ComposerQueuePanelProps): JSX.Element 
                 onPress={() => props.onTogglePaused?.()}
                 class="min-h-7 px-2.5 py-0.5 rounded-sm bg-transparent hover:bg-tint-strong active:scale-[0.97] items-center justify-center"
               >
-                <Text class="text-base font-medium text-foreground">
+                <Text class="text-base text-foreground">
                   {props.paused
                     ? composerLocaleText("恢复队列", "Resume")
                     : composerLocaleText("暂停队列", "Pause")}
@@ -151,7 +151,7 @@ export function ComposerQueuePanel(props: ComposerQueuePanelProps): JSX.Element 
                     when={isEditing()}
                     else={
                       <View class="flex-row items-center gap-2 flex-1 min-w-0">
-                        <Text class="text-xs font-medium text-ink-tertiary tabular-nums shrink-0">
+                        <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
                           {`#${idx() + 1}`}
                         </Text>
                         <Text class="text-base text-foreground truncate flex-1">{item().text}</Text>
@@ -366,7 +366,7 @@ export function ComposerTopBanners(props: {
         >
           <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
             <ToneIcon name="pencil" size={12} class="tint-cobalt shrink-0" />
-            <Text class="text-base font-medium text-foreground truncate">
+            <Text class="text-base text-foreground truncate">
               {composerLocaleText(
                 "正在编辑（Esc 取消）",
                 "Editing (Esc to cancel)",
@@ -438,7 +438,7 @@ export function ComposerEffortButton(props: {
         />
         <Text
           testID={`${props.testIDPrefix}-effort-label`}
-          class={`text-base font-medium ${
+          class={`text-base ${
             props.reasoningEffort === "off" ? "text-ink-tertiary" : "text-foreground"
           }`}
         >
@@ -489,7 +489,7 @@ export function ComposerSubmitCluster(props: {
               : "bg-tint-field hover:bg-tint-strong"
           }`}
         >
-          <Text class="text-base font-medium text-foreground">{t("agent.steerBtn")}</Text>
+          <Text class="text-base text-foreground">{t("agent.steerBtn")}</Text>
         </Button>
       </If>
 
@@ -500,7 +500,7 @@ export function ComposerSubmitCluster(props: {
           onPress={props.onEnqueuePress}
           class="min-h-8 px-3 py-1 rounded-full bg-tint-field hover:bg-tint-strong active:scale-[0.97] items-center justify-center"
         >
-          <Text class="text-base font-medium text-foreground">{t("agent.queue.enqueue")}</Text>
+          <Text class="text-base text-foreground">{t("agent.queue.enqueue")}</Text>
         </Button>
       </If>
 

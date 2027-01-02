@@ -472,7 +472,7 @@ export function CodeBlockCard(props: CodeBlockCardProps): JSX.Element {
             }`}
           >
             <Text
-              class={`text-sm font-medium ${wrapped() ? "text-foreground" : "text-ink-secondary"}`}
+              class={`text-sm ${wrapped() ? "font-medium text-foreground" : "text-ink-secondary"}`}
             >
               {t("agent.code.wrap")}
             </Text>
@@ -488,8 +488,8 @@ export function CodeBlockCard(props: CodeBlockCardProps): JSX.Element {
             }`}
           >
             <Text
-              class={`text-sm font-medium ${
-                showLineNumbers() ? "text-foreground" : "text-ink-secondary"
+              class={`text-sm ${
+                showLineNumbers() ? "font-medium text-foreground" : "text-ink-secondary"
               }`}
             >
               {t("agent.code.lineNumbers")}
@@ -503,7 +503,7 @@ export function CodeBlockCard(props: CodeBlockCardProps): JSX.Element {
               onPress={() => expandedOverride.set(isCollapsed())}
               class="min-h-7 px-2 py-0.5 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
             >
-              <Text class="text-sm font-medium text-ink-secondary tabular-nums">
+              <Text class="text-sm text-ink-secondary tabular-nums">
                 {isCollapsed()
                   ? `${t("agent.code.expand")} (${totalLines()})`
                   : t("agent.code.collapse")}
@@ -519,7 +519,7 @@ export function CodeBlockCard(props: CodeBlockCardProps): JSX.Element {
               class="min-h-7 px-2 py-0.5 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
             >
               <ToneIcon name="terminal" size={12} class="tint-ink-secondary" />
-              <Text class="text-sm font-medium text-ink-secondary">
+              <Text class="text-sm text-ink-secondary">
                 {t("agent.code.sendToTerminal")}
               </Text>
             </Button>
@@ -538,7 +538,7 @@ export function CodeBlockCard(props: CodeBlockCardProps): JSX.Element {
               class="min-h-7 px-2 py-0.5 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
             >
               <ToneIcon name="file-text" size={12} class="tint-ink-secondary" />
-              <Text class="text-sm font-medium text-ink-secondary">
+              <Text class="text-sm text-ink-secondary">
                 {t("agent.code.saveAsPage")}
               </Text>
             </Button>
@@ -593,7 +593,7 @@ export function CodeBlockCard(props: CodeBlockCardProps): JSX.Element {
           onPress={() => expandedOverride.set(true)}
           class="w-full py-2 border-t border-border bg-surface/60 hover:bg-tint-field items-center justify-center"
         >
-          <Text class="text-base font-medium text-ink-secondary tabular-nums">
+          <Text class="text-base text-ink-secondary tabular-nums">
             {isEnLocale()
               ? `${t("agent.code.expand")} (${totalLines()} lines)`
               : `${t("agent.code.expand")}（共 ${totalLines()} 行）`}
@@ -772,10 +772,10 @@ export function MessageActionBar(props: MessageActionBarProps): JSX.Element {
           class={copied() ? "tint-added shrink-0" : "tint-ink-secondary shrink-0"}
         />
         <View class="relative items-center justify-center">
-          <Text class="text-sm font-medium opacity-0 select-none">{widthLockCopyLabel()}</Text>
+          <Text class="text-sm opacity-0 select-none">{widthLockCopyLabel()}</Text>
           <View class="absolute inset-0 items-center justify-center">
             <Text
-              class={`text-sm font-medium truncate ${copied() ? "text-added" : "text-ink-secondary"}`}
+              class={`text-sm truncate ${copied() ? "text-added" : "text-ink-secondary"}`}
             >
               {copyLabel()}
             </Text>
@@ -1424,7 +1424,7 @@ export function MessageRichBody(props: MessageRichBodyProps): JSX.Element {
                     class="tint-ink-secondary shrink-0"
                   />
                   <Text class="text-xs text-ink-tertiary shrink-0">{meta().kindLabel}</Text>
-                  <Text class="text-sm font-medium text-foreground truncate">
+                  <Text class="text-sm text-foreground truncate">
                     {meta().displayName}
                   </Text>
                 </Button>

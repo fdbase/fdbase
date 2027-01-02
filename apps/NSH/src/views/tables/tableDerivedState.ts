@@ -166,7 +166,7 @@ export function createTableDerivedState(
       sortable: false,
       resizable: true,
       align: field.type === "number" ? "end" : "start",
-      headerClass: "px-2 text-sm font-medium text-ink-secondary",
+      headerClass: "px-2 text-sm text-ink-secondary",
       cellClass:
         field.type === "number"
           ? "px-0 text-base text-foreground tabular-nums"

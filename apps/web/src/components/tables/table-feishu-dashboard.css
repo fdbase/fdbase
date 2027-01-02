@@ -25,7 +25,7 @@
 .tfv-zoom-btn.is-active {
   background-color: var(--background);
   color: var(--text);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 .tfv-gantt-scroll {
@@ -51,7 +51,6 @@
 
 .tfv-gantt-label-col {
   font-size: var(--text-callout);
-  font-weight: 600;
   color: var(--secondary);
 }
 
@@ -109,7 +108,6 @@
 
 .tfv-gantt-row-name {
   font-size: var(--text-body);
-  font-weight: 500;
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
@@ -148,7 +146,6 @@
   background-color: var(--accent-fill);
   color: var(--on-accent);
   font-size: var(--badge-text);
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
   overflow: hidden;
@@ -168,7 +165,6 @@
   background-color: var(--field-strong);
   color: var(--text);
   font-size: var(--badge-text);
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: var(--space-4);
@@ -211,7 +207,7 @@
 .tfv-form-section-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -280,7 +276,6 @@
 .tfv-req-pill.is-required {
   background-color: var(--field-strong);
   color: var(--text);
-  font-weight: 500;
 }
 
 .tfv-form-paper {
@@ -301,7 +296,7 @@
 .tfv-form-paper-title {
   margin: 0;
   font-size: var(--text-title);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text);
 }
 
@@ -379,7 +374,7 @@
 .tbd-widget-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
@@ -472,7 +467,7 @@
 
 .tbd-kpi-big {
   font-size: var(--text-large-title);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text);
 }
 
@@ -511,7 +506,7 @@
 .tbd-ring-text {
   fill: var(--text);
   font-size: var(--text-callout);
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
 }
 
 .tbd-progress-stats {
@@ -522,7 +517,7 @@
 
 .tbd-progress-current {
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -733,7 +728,6 @@
 
 .tbd-embed-table th {
   color: var(--secondary);
-  font-weight: 500;
 }
 
 @media (prefers-reduced-motion: reduce) {

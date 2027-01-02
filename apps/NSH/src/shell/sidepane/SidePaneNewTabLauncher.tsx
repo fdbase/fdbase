@@ -212,7 +212,7 @@ export function SidePaneNewTabLauncher(props: SidePaneNewTabLauncherProps): JSX.
         <If when={primaryCards().length > 0 || overflowItems().length > 0}>
           <View testID="sidepane-newtab-open-section" class="gap-2.5">
             <View class="flex-row items-center justify-between">
-              <Text class="text-sm font-medium text-ink-tertiary">
+              <Text class="text-sm text-ink-tertiary">
                 {t("sidepane.newTab.openSection")}
               </Text>
               <If when={overflowItems().length > 0}>
@@ -273,7 +273,7 @@ export function SidePaneNewTabLauncher(props: SidePaneNewTabLauncherProps): JSX.
                     class="flex-1 min-w-0 rounded-[12px] bg-surface hover:bg-tint-field active:scale-[0.98] px-3 py-3.5 flex-col items-start gap-2"
                   >
                     <ToneIcon name={item().icon} size={16} class="tint-foreground" />
-                    <Text class="text-base font-medium text-foreground truncate">
+                    <Text class="text-base text-foreground truncate">
                       {item().label()}
                     </Text>
                   </Button>
@@ -286,7 +286,7 @@ export function SidePaneNewTabLauncher(props: SidePaneNewTabLauncherProps): JSX.
         {/* 3. Live Contextual `推荐` Section (completely hidden when empty) */}
         <If when={mergedRecommendations().length > 0}>
           <View testID="sidepane-newtab-recommendations" class="gap-2">
-            <Text class="text-sm font-medium text-ink-tertiary">
+            <Text class="text-sm text-ink-tertiary">
               {t("sidepane.newTab.recommendedSection")}
             </Text>
             <View class="gap-1.5">

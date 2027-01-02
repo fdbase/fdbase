@@ -102,7 +102,7 @@ export function TableInlineNewRowFooter(props: TableInlineNewRowFooterProps): JS
             onPress={() => void handleSubmit()}
           >
             <ToneIcon name="check" size={12} class="tint-foreground" />
-            <Text class="text-sm font-medium text-foreground">
+            <Text class="text-sm text-foreground">
               {tablesGridCopy().newRowEnterHint}
             </Text>
           </Button>

@@ -205,7 +205,7 @@ describe('ZCode 4th-Gen Streaming Reveal Plugin & Reading Typography', () => {
   it('verifies chat-markdown.css reading typography and reduced-motion opacity fallback with zero raw colors', () => {
     const css = readFileSync(new URL('./chat-markdown.css', import.meta.url), 'utf8');
     expect(css).toContain('line-height: 1.72;');
-    expect(css).toContain('font-weight: 500;');
+    expect(css).toContain('font-weight: var(--font-weight-medium);');
     expect(css).toContain('text-decoration: underline dotted;');
     expect(css).toContain('300ms ease-out');
     expect(css).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)/);

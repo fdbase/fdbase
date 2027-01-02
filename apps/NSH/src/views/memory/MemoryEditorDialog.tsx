@@ -232,7 +232,7 @@ export function MemoryEditorDialog(props: MemoryEditorDialogProps): JSX.Element 
       {/* Category & Tier Row */}
       <View class="flex-row items-end gap-3">
         <View class="gap-1 flex-1">
-          <Text class="text-base font-medium text-ink-secondary">{t("memory.typeLabel")}</Text>
+          <Text class="text-base text-ink-secondary">{t("memory.typeLabel")}</Text>
           <StyledSelect
             items={categorySelectItems()}
             value={draftCategory()}
@@ -243,7 +243,7 @@ export function MemoryEditorDialog(props: MemoryEditorDialogProps): JSX.Element 
           />
         </View>
         <View class="gap-1">
-          <Text class="text-base font-medium text-ink-secondary">{t("memory.tierLabel")}</Text>
+          <Text class="text-base text-ink-secondary">{t("memory.tierLabel")}</Text>
           <ToneSegmented
             items={draftTierSegments()}
             value={draftTier}
@@ -411,7 +411,7 @@ export function MemoryConflictDialog(props: MemoryConflictDialogProps): JSX.Elem
           {/* Server Latest */}
           <View style={G2} class="rounded-[12px] bg-tint-field border border-border px-3.5 py-2.5 gap-1.5">
             <View class="flex-row items-center justify-between gap-2 flex-wrap">
-              <Text class="text-sm font-medium text-ink-secondary tabular-nums">
+              <Text class="text-sm text-ink-secondary tabular-nums">
                 {t("memory.conflict.serverLabel", {
                   rev: String(props.conflictState!.conflict.current_rev),
                 })}
@@ -432,7 +432,7 @@ export function MemoryConflictDialog(props: MemoryConflictDialogProps): JSX.Elem
               </View>
             </View>
             <If when={Boolean(props.conflictState!.conflict.latest.summary_line)}>
-              <Text class="text-sm font-medium text-ink-secondary">
+              <Text class="text-sm text-ink-secondary">
                 {props.conflictState!.conflict.latest.summary_line ?? ""}
               </Text>
             </If>
@@ -444,7 +444,7 @@ export function MemoryConflictDialog(props: MemoryConflictDialogProps): JSX.Elem
           {/* My Local Changes */}
           <View style={G2} class="rounded-[12px] bg-surface border border-outline px-3.5 py-2.5 gap-1.5">
             <View class="flex-row items-center justify-between gap-2 flex-wrap">
-              <Text class="text-sm font-medium text-ink-secondary">
+              <Text class="text-sm text-ink-secondary">
                 {t("memory.conflict.mineLabel")}
               </Text>
               <View class="flex-row items-center gap-1.5">
@@ -456,7 +456,7 @@ export function MemoryConflictDialog(props: MemoryConflictDialogProps): JSX.Elem
               </View>
             </View>
             <If when={Boolean(props.conflictState!.mySummaryLine)}>
-              <Text class="text-sm font-medium text-ink-secondary">
+              <Text class="text-sm text-ink-secondary">
                 {props.conflictState!.mySummaryLine}
               </Text>
             </If>

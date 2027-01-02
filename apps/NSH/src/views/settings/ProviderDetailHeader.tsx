@@ -69,7 +69,7 @@ export function ProviderDetailHeader(props: ProviderDetailHeaderProps): JSX.Elem
                   }}
                   class="flex-row items-center gap-1.5 rounded-sm px-1 -ml-1 py-0.5 hover:bg-tint-field max-w-full"
                 >
-                  <Text class="text-base font-semibold text-foreground truncate">
+                  <Text class="text-base font-medium text-foreground truncate">
                     {props.name() || props.provider.name}
                   </Text>
                   <If when={!isReadOnly()}>

@@ -74,7 +74,7 @@
   align-items: center;
   gap: var(--space-6);
   font-size: var(--text-body);
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   color: var(--attention);
 }
 
@@ -125,7 +125,6 @@
 
 .sbox-audit-title {
   font-size: var(--text-callout);
-  font-weight: 500;
   color: var(--secondary);
 }
 

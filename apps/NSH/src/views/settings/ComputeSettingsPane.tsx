@@ -395,7 +395,7 @@ export function ComputeSettingsPane(): JSX.Element {
       <View style={G2} class="rounded-xl bg-surface overflow-hidden">
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-3">
           <View class="flex-row items-center gap-2 flex-wrap">
-            <Text class="text-base font-medium text-foreground">
+            <Text class="text-base text-foreground">
               {t("settings.compute.enableLocal")}
             </Text>
             <ToneBadge
@@ -502,7 +502,7 @@ export function ComputeSettingsPane(): JSX.Element {
         class="rounded-xl bg-surface overflow-hidden"
       >
         <View class="px-4 py-3 border-b border-border flex-row items-center justify-between gap-3">
-          <Text class="text-base font-semibold text-foreground">{t("settings.network.title")}</Text>
+          <Text class="text-base font-medium text-foreground">{t("settings.network.title")}</Text>
           <ToneSwitch
             checked={proxyEnabled()}
             accessibilityLabel={t("settings.network.enableProxy")}
@@ -572,7 +572,7 @@ export function ComputeSettingsPane(): JSX.Element {
       {/* SSH Remote Nodes */}
       <View class="gap-2">
         <View class="flex-row items-center justify-between px-1">
-          <Text class="text-sm font-medium text-ink-secondary">{t("settings.compute.sshHosts")}</Text>
+          <Text class="text-sm text-ink-secondary">{t("settings.compute.sshHosts")}</Text>
           <View class="flex-row items-center gap-1.5">
             <ToneButton
               variant="ghost"

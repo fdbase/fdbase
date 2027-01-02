@@ -45,7 +45,7 @@
 .sheet-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text);
 }
 
@@ -93,7 +93,7 @@
 
 .sheet-version-label {
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -127,7 +127,7 @@
 .sheet-section-title {
   margin: 0;
   font-size: var(--text-callout);
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   color: var(--secondary);
 }
 
@@ -183,7 +183,6 @@
   background-color: var(--field);
   color: var(--text);
   font-size: var(--text-body);
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: var(--space-4);
@@ -301,7 +300,6 @@
   background-color: var(--field);
   color: var(--text);
   font-size: var(--text-body);
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);

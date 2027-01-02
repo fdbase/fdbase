@@ -284,7 +284,7 @@ export function BackupAndSyncSection(): JSX.Element {
 
   return (
     <View testID="backup-sync-section" class="gap-2.5">
-      <Text class="text-lg font-semibold text-foreground px-1">
+      <Text class="text-lg font-medium text-foreground px-1">
         {isEn() ? "Encrypted Backup & Sync" : "加密备份与同步"}
       </Text>
 

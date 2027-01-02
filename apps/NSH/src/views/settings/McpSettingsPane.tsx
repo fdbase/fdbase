@@ -478,7 +478,7 @@ export function McpSettingsPane(props?: { readOnly?: boolean }): JSX.Element {
       {/* Add / Edit Form */}
       <If when={formOpen() && !isReadOnly()}>
         <View testID="mcp-server-form" style={G2} class="rounded-xl bg-surface p-4 gap-3">
-          <Text class="text-base font-semibold text-foreground">
+          <Text class="text-base font-medium text-foreground">
             {editingServer() ? t("settings.mcp.editServer") : t("settings.mcp.addServer")}
           </Text>
           <ToneInput label={t("settings.mcp.nameLabel")} value={srvName()} placeholder="github-mcp" testID="mcp-name-input" onChange={(v) => srvName.set(v)} />
@@ -546,7 +546,7 @@ export function McpSettingsPane(props?: { readOnly?: boolean }): JSX.Element {
                     <View class="flex-row items-start justify-between gap-3">
                       <View class="flex-1 min-w-0 gap-1">
                         <View class="flex-row items-center gap-1.5 flex-wrap">
-                          <Text class="text-base font-semibold text-foreground">{srv().name}</Text>
+                          <Text class="text-base font-medium text-foreground">{srv().name}</Text>
                           <ToneBadge label={srv().transport.toUpperCase()} tone="neutral" />
                           <ToneBadge label={health().label} tone={health().tone} />
                           <ToneBadge label={srv().space_id ? t("settings.mcp.scopeSpace") : t("settings.mcp.scopeOrg")} tone="neutral" />

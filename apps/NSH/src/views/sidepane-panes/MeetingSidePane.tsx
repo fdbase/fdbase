@@ -193,7 +193,7 @@ export function MeetingSidePane(props: MeetingSidePaneProps): JSX.Element {
               </View>
 
               <View class="gap-1.5">
-                <Text class="text-sm font-medium text-ink-secondary">
+                <Text class="text-sm text-ink-secondary">
                   {isEn() ? "Structured minutes" : "结构化纪要"}
                 </Text>
                 <If
@@ -223,7 +223,7 @@ export function MeetingSidePane(props: MeetingSidePaneProps): JSX.Element {
                 <View class="gap-2">
                   <View class="flex-row items-center gap-1.5">
                     <ToneIcon name="check-square" size={13} class="tint-ink-tertiary shrink-0" />
-                    <Text class="text-sm font-medium text-ink-secondary tabular-nums">
+                    <Text class="text-sm text-ink-secondary tabular-nums">
                       {isEn()
                         ? `Action items (${detail().action_items.length})`
                         : `待办事项 (${detail().action_items.length})`}

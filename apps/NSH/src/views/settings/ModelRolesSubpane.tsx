@@ -104,13 +104,13 @@ export function ModelRolesSubpane(props: ModelRolesSubpaneProps): JSX.Element {
           testID="model-roles-col-headers"
           class="px-4 py-2 border-b border-border bg-tint-group/40 flex-row items-center gap-2"
         >
-          <Text class="flex-1 min-w-[160px] text-sm font-medium text-ink-tertiary">
+          <Text class="flex-1 min-w-[160px] text-sm text-ink-tertiary">
             {t("settings.modelRoles.colProvider")}
           </Text>
-          <Text class="flex-1 min-w-[160px] text-sm font-medium text-ink-tertiary">
+          <Text class="flex-1 min-w-[160px] text-sm text-ink-tertiary">
             {t("settings.modelRoles.colModel")}
           </Text>
-          <Text class="w-[128px] text-sm font-medium text-ink-tertiary">
+          <Text class="w-[128px] text-sm text-ink-tertiary">
             {t("settings.modelRoles.colEffort")}
           </Text>
         </View>

@@ -177,7 +177,7 @@ export function ModeSwitchPopover(props: ModeSwitchPopoverProps): JSX.Element {
             <If when={!props.compact}>
               <Text
                 testID={`${prefix()}-mode-label`}
-                class={`text-base font-medium ${
+                class={`text-base ${
                   props.mode === "plan"
                     ? "text-cobalt"
                     : props.mode === "auto"
@@ -193,7 +193,7 @@ export function ModeSwitchPopover(props: ModeSwitchPopoverProps): JSX.Element {
       >
         <TonePopoverContent testID={`${prefix()}-mode-popover`} class="gap-1">
           <View class="px-2 py-1 flex-row items-center justify-between gap-2">
-            <Text class="text-sm font-medium text-ink-tertiary">
+            <Text class="text-sm text-ink-tertiary">
               {t("settings.permissions.modeLabel")}
             </Text>
             <Text class="text-xs text-ink-tertiary font-mono">⇧Tab</Text>

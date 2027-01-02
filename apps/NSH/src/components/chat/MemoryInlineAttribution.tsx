@@ -75,7 +75,7 @@ export function MemoryInlineAttribution(props: MemoryInlineAttributionProps): JS
           onPress={() => expanded.update((v) => !v)}
         >
           <View class="w-1.5 h-1.5 rounded-full bg-cobalt shrink-0" />
-          <Text class="text-sm font-medium text-ink-secondary tabular-nums">
+          <Text class="text-sm text-ink-secondary tabular-nums">
             {t("memory.inline.attributionPill", { count: String(props.items.length) })}
           </Text>
           <ToneIcon

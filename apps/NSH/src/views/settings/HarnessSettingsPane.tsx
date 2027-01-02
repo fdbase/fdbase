@@ -537,14 +537,14 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
       <If when={policyLocked()}>
         <View testID="harness-policy-lock-banner" style={G2} class="rounded-[12px] bg-warning/12 px-4 py-3 flex-row items-center gap-2.5">
           <ToneIcon name="lock" size={15} class="tint-attention shrink-0" />
-          <Text class="text-sm font-medium text-attention flex-1">{t("settings.scope.edgePolicyLocked")}</Text>
+          <Text class="text-sm text-attention flex-1">{t("settings.scope.edgePolicyLocked")}</Text>
         </View>
       </If>
 
       {/* Custom Engine Create/Edit Form */}
       <If when={acpFormOpen()}>
         <SettingsGroupCard testID="harness-acp-form" class="p-4 gap-3">
-          <Text class="text-base font-semibold text-foreground">
+          <Text class="text-base font-medium text-foreground">
             {editingAcpId() ? t("common.edit") : t("settings.harness.addCustomAcp")}
           </Text>
           <View class="flex-row gap-2">
@@ -612,7 +612,7 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
               <View class="flex-row items-center justify-between gap-2">
                 <Text class="text-sm text-ink-tertiary">{t("settings.runtime.engine")}</Text>
                 <View class="flex-row items-center gap-1.5">
-                  <Text class="text-base font-mono font-medium text-foreground">{runtimeSnapshot()!.engine}</Text>
+                  <Text class="text-base font-mono text-foreground">{runtimeSnapshot()!.engine}</Text>
                   <ToneBadge label={runtimeSnapshot()!.protocol} tone="neutral" />
                 </View>
               </View>
@@ -638,7 +638,7 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
 
             <View class="gap-1.5">
               <View class="flex-row items-center justify-between">
-                <Text class="text-sm font-medium text-ink-secondary">{t("settings.runtime.mountedMcp")}</Text>
+                <Text class="text-sm text-ink-secondary">{t("settings.runtime.mountedMcp")}</Text>
                 <Text class="text-sm text-ink-tertiary tabular-nums">
                   {t("settings.runtime.mcpToolsCount", { count: runtimeSnapshot()!.totalMcpTools })}
                 </Text>

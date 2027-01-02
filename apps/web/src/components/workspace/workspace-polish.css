@@ -38,7 +38,6 @@
   background: transparent;
   color: var(--secondary);
   font-size: var(--text-callout);
-  font-weight: 500;
   cursor: pointer;
   transition: background-color var(--hover), color var(--hover);
 }
@@ -88,7 +87,6 @@
   padding: var(--space-4) var(--space-8);
   color: var(--tertiary);
   font-size: var(--text-callout);
-  font-weight: 500;
 }
 
 .ws-slash-item {
@@ -128,7 +126,7 @@
 
 .ws-slash-item-title {
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -182,7 +180,7 @@
 
 .ws-callout-title {
   font-size: var(--text-body);
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -204,7 +202,7 @@
   align-items: center;
   gap: var(--space-6);
   padding: var(--space-8) var(--space-12);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
   cursor: pointer;
   list-style: none;
@@ -267,7 +265,7 @@
 
 .ws-embed-title {
   font-size: var(--text-body);
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -308,7 +306,7 @@
 
 .ws-create-menu-label {
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -351,7 +349,6 @@
   background: transparent;
   color: var(--secondary);
   font-size: var(--text-body);
-  font-weight: 500;
   cursor: pointer;
   transition: background-color var(--hover), color var(--hover);
 }
@@ -359,6 +356,7 @@
 .ws-filter-logic-btn.is-active {
   background: var(--chip-on);
   color: var(--text);
+  font-weight: var(--font-weight-medium);
   box-shadow: var(--chip-shadow);
 }
 
@@ -421,7 +419,6 @@
   background: transparent;
   color: var(--secondary);
   font-size: var(--text-body);
-  font-weight: 500;
   cursor: pointer;
   transition: background-color var(--hover), color var(--hover);
 }
@@ -429,6 +426,7 @@
 .ws-row-mode-btn.is-active {
   background: var(--chip-on);
   color: var(--text);
+  font-weight: var(--font-weight-medium);
   box-shadow: var(--chip-shadow);
 }
 

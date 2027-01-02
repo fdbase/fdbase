@@ -106,7 +106,7 @@
   background-color: var(--avatar-user);
   color: var(--avatar-fg);
   font-size: var(--text-caption);
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -151,7 +151,6 @@
 .nav-popover-section-label {
   padding: var(--space-4) var(--space-10) var(--space-6);
   font-size: var(--text-callout);
-  font-weight: 500;
   color: var(--tertiary);
 }
 
@@ -181,7 +180,7 @@
 
 .nav-more-item.is-selected {
   background-color: var(--roster-selected);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 .nav-more-item-icon {
@@ -217,7 +216,7 @@
 
 .nav-user-popover-name {
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -264,7 +263,7 @@
 
 .nav-user-popover-item.is-selected {
   background-color: var(--roster-selected);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 .nav-user-popover-item-label {

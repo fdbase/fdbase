@@ -109,6 +109,39 @@ export const LINE_HEIGHT_MULTIPLIERS: Record<LineHeightPreset, number> = {
   loose: 1.3,
 };
 
+/**
+ * Bundled `MiSansVF.ttf` uses a non-standard `wght` axis (150–700):
+ *   Normal=305, Regular=330, Medium=380, Demibold=450, Semibold=520, Bold=630, Heavy=700.
+ * Passing standard CSS 400/500/600/700 directly into MiSans VF makes every weight render
+ * 1.5–2 grades too heavy. HarmonyOS Sans SC, OPPO Sans 4.0, System, and Mono follow
+ * standard CSS weights (`400/500/600/700`).
+ *
+ * Piecewise-linear calibration curve mapping logical CSS weights (`100..900`) onto
+ * MiSans VF's real visual axis (`150..700`):
+ *   400 (Regular)  -> 330
+ *   500 (Medium)   -> 400 (between MiSans Medium 380 and Demibold 450)
+ *   600 (Semibold) -> 490 (clean Semibold, not Bold)
+ *   700 (Bold)     -> 600 (clean Bold, not Heavy)
+ */
+export const MISANS_WEIGHT_CALIBRATION_CURVE: readonly (readonly [number, number])[] = [
+  [100, 150],
+  [200, 200],
+  [300, 265],
+  [400, 330],
+  [500, 400],
+  [600, 490],
+  [700, 600],
+  [800, 660],
+  [900, 700],
+];
+
+export interface FontWeightScale {
+  readonly normal: number;
+  readonly medium: number;
+  readonly semibold: number;
+  readonly bold: number;
+}
+
 const SANS_FONT_STACKS: Record<UiFontPreset, string> = {
   misans:
     "'MiSans VF', 'MiSans', 'Inter Variable', -apple-system, 'PingFang SC', 'Hiragino Sans GB', sans-serif",
@@ -238,6 +271,72 @@ export function isDefaultTypography(prefs: TypographyPrefs): boolean {
   );
 }
 
+/**
+ * Maps a logical CSS font weight (`100..900`) onto the active font family's visual weight axis.
+ * - `"misans"`: piecewise-linear calibration onto MiSans VF's real `wght` axis (150–700) so
+ *   `400->330`, `500->400`, `600->490`, `700->600` with smooth monotonic slider behavior.
+ * - `"harmony" | "oppo" | "system" | "mono"`: standard CSS weight pass-through (`100..900`).
+ */
+export function calibrateFontWeight(
+  logicalWeight: number,
+  sansFamily: UiFontPreset | "bundled" = DEFAULT_TYPOGRAPHY.sansFamily,
+): number {
+  const clamped = Math.min(900, Math.max(100, Number.isFinite(logicalWeight) ? logicalWeight : 400));
+  const preset = sanitizeUiFontPreset(sansFamily);
+  if (preset !== "misans") {
+    return Math.round(clamped);
+  }
+  const curve = MISANS_WEIGHT_CALIBRATION_CURVE;
+  if (clamped <= curve[0][0]) return curve[0][1];
+  const last = curve[curve.length - 1];
+  if (clamped >= last[0]) return last[1];
+  for (let i = 0; i < curve.length - 1; i++) {
+    const [x0, y0] = curve[i];
+    const [x1, y1] = curve[i + 1];
+    if (clamped >= x0 && clamped <= x1) {
+      const t = (clamped - x0) / (x1 - x0);
+      return Math.round(y0 + t * (y1 - y0));
+    }
+  }
+  return last[1];
+}
+
+/**
+ * Resolves the calibrated runtime `font-weight-normal/medium/semibold/bold` ladder for a
+ * typography configuration. Always strictly monotonic (`normal < medium < semibold < bold`):
+ * - Default (`uiFontWeight=400, headingFontWeight=500`) yields `330 / 400 / 490 / 600` for
+ *   `misans` (matching `apps/NSH/theme.json` SSOT) and `400 / 500 / 600 / 700` for
+ *   `harmony` / `oppo` / `system` / `mono`.
+ */
+export function resolveFontWeightScale(
+  prefs: Pick<TypographyPrefs, "sansFamily" | "uiFontWeight" | "headingFontWeight">,
+): FontWeightScale {
+  const normalLogical = clampStepped(
+    prefs.uiFontWeight,
+    DEFAULT_TYPOGRAPHY.uiFontWeight,
+    UI_FONT_WEIGHT_MIN,
+    UI_FONT_WEIGHT_MAX,
+    50,
+  );
+  const headingLogical = clampStepped(
+    prefs.headingFontWeight,
+    DEFAULT_TYPOGRAPHY.headingFontWeight,
+    HEADING_FONT_WEIGHT_MIN,
+    HEADING_FONT_WEIGHT_MAX,
+    50,
+  );
+  const semiboldLogical = Math.min(800, Math.max(headingLogical + 100, normalLogical + 100));
+  const mediumLogical = Math.round((normalLogical + semiboldLogical) / 2);
+  const boldLogical = Math.min(900, semiboldLogical + 100);
+  const preset = sanitizeUiFontPreset(prefs.sansFamily);
+  return {
+    normal: calibrateFontWeight(normalLogical, preset),
+    medium: calibrateFontWeight(mediumLogical, preset),
+    semibold: calibrateFontWeight(semiboldLogical, preset),
+    bold: calibrateFontWeight(boldLogical, preset),
+  };
+}
+
 export function resolveSansFontFamily(preset: UiFontPreset | "bundled"): string {
   const normalized: UiFontPreset = preset === "bundled" ? "misans" : preset;
   return SANS_FONT_STACKS[normalized] ?? SANS_FONT_STACKS.misans;
@@ -322,22 +421,16 @@ export function buildRuntimeTheme(
   const cleanAccent = sanitizeAccentColor(accentColor);
   const lhScale = LINE_HEIGHT_MULTIPLIERS[prefs.lineHeight] ?? 1.0;
 
-  const normalWeight = prefs.uiFontWeight;
-  const semiboldWeight = Math.min(900, Math.max(prefs.headingFontWeight, normalWeight + 150));
-  const mediumWeight = Math.min(
-    semiboldWeight - 50,
-    Math.max(normalWeight + 50, Math.round((normalWeight + semiboldWeight) / 2)),
-  );
-  const boldWeight = Math.min(900, Math.max(semiboldWeight + 100, prefs.headingFontWeight + 100));
+  const weights = resolveFontWeightScale(prefs);
 
   const themeVars: Record<string, string | number> = {
     ...(baseThemeJson.cssVars.theme as Record<string, string | number>),
     "font-sans": resolveSansFontFamily(prefs.sansFamily),
     "font-mono": resolveMonoFontFamily(prefs.monoFamily),
-    "font-weight-normal": normalWeight,
-    "font-weight-medium": mediumWeight,
-    "font-weight-semibold": semiboldWeight,
-    "font-weight-bold": boldWeight,
+    "font-weight-normal": weights.normal,
+    "font-weight-medium": weights.medium,
+    "font-weight-semibold": weights.semibold,
+    "font-weight-bold": weights.bold,
   };
 
   for (const entry of BASE_TEXT_SCALE) {

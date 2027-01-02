@@ -310,7 +310,7 @@ export function RowAsPageModal(props: RowAsPageModalProps): JSX.Element {
               autoCorrect={false}
               spellCheck={false}
               class={`${
-                isFull ? "text-3xl font-bold" : "text-xl font-semibold"
+                isFull ? "text-3xl font-semibold" : "text-xl font-semibold"
               } text-foreground placeholder:text-ink-tertiary py-1`}
               onCompositionChange={({ composing }) => props.onComposingChange(composing)}
               onChange={({ value }) => handleTitleChange(value)}
@@ -335,7 +335,7 @@ export function RowAsPageModal(props: RowAsPageModalProps): JSX.Element {
                 size={13}
                 class="tint-ink-secondary"
               />
-              <Text class="text-sm font-medium text-ink-secondary">
+              <Text class="text-sm text-ink-secondary">
                 {copy().propertiesSection}
               </Text>
               <Text class="text-xs text-ink-tertiary tabular-nums">
@@ -374,7 +374,7 @@ export function RowAsPageModal(props: RowAsPageModalProps): JSX.Element {
                           size={12}
                           class="tint-ink-tertiary shrink-0"
                         />
-                        <Text class="text-sm font-medium text-ink-secondary truncate">
+                        <Text class="text-sm text-ink-secondary truncate">
                           {field().name}
                         </Text>
                       </View>
@@ -432,7 +432,7 @@ export function RowAsPageModal(props: RowAsPageModalProps): JSX.Element {
 
         {/* Rich Markdown Document Body */}
         <View class="gap-2 pt-2 border-t border-border">
-          <Text class="text-sm font-medium text-ink-tertiary">{t("tables.body")}</Text>
+          <Text class="text-sm text-ink-tertiary">{t("tables.body")}</Text>
           <View
             style={G2}
             class={`rounded-[12px] bg-surface p-3 ${isFull ? "min-h-[320px]" : "min-h-[180px]"}`}
@@ -546,7 +546,7 @@ export function RowAsPageModal(props: RowAsPageModalProps): JSX.Element {
                   {props.table?.name ?? ""}
                 </Text>
                 <Text class="text-sm text-ink-tertiary">/</Text>
-                <Text class="text-base font-semibold text-foreground truncate">
+                <Text class="text-base font-medium text-foreground truncate">
                   {displayTitle()}
                 </Text>
               </View>
@@ -599,7 +599,7 @@ export function RowAsPageModal(props: RowAsPageModalProps): JSX.Element {
               >
                 <ToneIcon name="chevron-left" size={14} class="tint-ink-secondary" />
                 <ToneIcon name="table-2" size={13} class="tint-ink-tertiary" />
-                <Text class="text-base font-medium text-ink-secondary truncate max-w-[200px]">
+                <Text class="text-base text-ink-secondary truncate max-w-[200px]">
                   {props.table?.name ?? tablesGridCopy().backToTable}
                 </Text>
               </Button>

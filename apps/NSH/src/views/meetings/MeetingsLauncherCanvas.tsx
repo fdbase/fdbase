@@ -224,7 +224,7 @@ export function MeetingsLauncherCanvas(props: MeetingsLauncherCanvasProps): JSX.
             >
               <View class="flex-row items-center gap-1">
                 <ToneIcon name={modeIcon()} size={13} class="tint-cobalt shrink-0" />
-                <Text class="text-sm font-medium text-foreground">{modeLabel()}</Text>
+                <Text class="text-sm text-foreground">{modeLabel()}</Text>
               </View>
               <View class="h-1 w-1 rounded-full bg-outline shrink-0" />
               <View class="flex-row items-center gap-1 min-w-0">

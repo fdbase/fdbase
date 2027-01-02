@@ -32,7 +32,6 @@
 
 .tfc-type-group-title {
   font-size: var(--text-caption);
-  font-weight: 600;
   color: var(--tertiary);
 }
 
@@ -66,7 +65,7 @@
 .tfc-type-item.is-active {
   background-color: var(--accent-fill);
   color: var(--on-accent);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 .tfc-opt-grid-2 {
@@ -98,7 +97,6 @@
 
 .tfc-currency-symbol {
   font-size: var(--text-callout);
-  font-weight: 600;
   color: var(--secondary);
   flex-shrink: 0;
 }
@@ -191,7 +189,7 @@
 .tfc-stage-step.is-current {
   background-color: var(--accent-fill);
   color: var(--on-accent);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 .tfc-stage-num {
@@ -315,7 +313,6 @@
   background-color: var(--field);
   color: var(--text);
   font-size: var(--text-body);
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: var(--space-4);
@@ -447,7 +444,6 @@
 .tfc-cell-stage-pill.is-current {
   background-color: var(--accent-fill);
   color: var(--on-accent);
-  font-weight: 500;
 }
 
 /* Grid Hierarchy Tree Column */

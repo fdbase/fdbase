@@ -252,7 +252,7 @@ export function ModelOverrideDialog(props: ModelOverrideDialogProps): JSX.Elemen
                 size={13}
                 class="tint-ink-tertiary"
               />
-              <Text class="text-base font-medium text-ink-secondary">
+              <Text class="text-base text-ink-secondary">
                 {t("settings.providers.advancedSection")}
               </Text>
             </View>
@@ -306,7 +306,7 @@ export function ModelOverrideDialog(props: ModelOverrideDialogProps): JSX.Elemen
               </View>
 
               <View class="gap-1.5">
-                <Text class="text-sm font-medium text-ink-secondary">
+                <Text class="text-sm text-ink-secondary">
                   {t("agent.effort.label")}
                 </Text>
                 <View class="flex-row flex-wrap gap-1.5">
@@ -330,7 +330,7 @@ export function ModelOverrideDialog(props: ModelOverrideDialogProps): JSX.Elemen
 
               <View class="flex-row gap-2.5 items-end">
                 <View class="flex-1 gap-1">
-                  <Text class="text-sm font-medium text-ink-secondary">
+                  <Text class="text-sm text-ink-secondary">
                     {t("settings.providers.overrideDefaultEffort")}
                   </Text>
                   <StyledSelect
@@ -720,7 +720,7 @@ export function ZeroSecretTemplateDialog(props: ZeroSecretTemplateDialogProps): 
               return (
                 <View style={G2} class="rounded-[10px] bg-surface p-2.5 flex-row items-center justify-between gap-2">
                   <View class="flex-row items-center gap-2 min-w-0 flex-1">
-                    <Text class="text-base font-medium text-foreground truncate">
+                    <Text class="text-base text-foreground truncate">
                       {entry().item.name}
                     </Text>
                     <ToneBadge

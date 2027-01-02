@@ -10,7 +10,7 @@
  * - Dedicated `SettingsView` & pre-ready onboarding: retains clean 40px `<TitleBar>` spacer.
  * - Zen mode: retains 28px draggable `<TitleBar>` + explicit exit focus pill (`⇧⌘Z`).
  */
-import { createMotion, effect, type JSX, Text, View } from "nsh";
+import { createMotion, effect, type JSX, Text, View, type ViewStyle } from "nsh";
 import { Button, ResizablePanel, ResizablePanelGroup, TitleBar } from "nsh/base";
 import { Application } from "nsh/desktop";
 import { type MessageKey, t } from "../lib/i18n";
@@ -26,8 +26,10 @@ import {
   prepareAppShutdown,
   quitConfirmOpen,
   toggleSidebarCollapsed,
+  typographyPrefs,
   zenMode,
 } from "../lib/store";
+import { resolveFontWeightScale } from "../lib/typography";
 import type { WorkbenchRoute } from "../lib/types";
 import { G2, MOTION, ToneButton, ToneDialog, ToneIcon, ToneToastHost, ToneTooltip } from "../ui";
 import { WorkbenchViewRouter } from "../views";
@@ -159,7 +161,11 @@ export function WorkbenchShell(props: WorkbenchShellProps): JSX.Element {
       : t("quit.stopAndQuit");
 
   return (
-    <View testID="workbench-shell" class="relative flex-1 bg-chrome font-sans">
+    <View
+      testID="workbench-shell"
+      class="relative flex-1 bg-chrome font-sans"
+      style={{ fontWeight: resolveFontWeightScale(typographyPrefs()).normal } as ViewStyle}
+    >
       {/* Zen Mode 28px draggable bar */}
       <If when={zenMode()}>
         <TitleBar

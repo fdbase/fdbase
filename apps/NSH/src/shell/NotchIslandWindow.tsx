@@ -18,6 +18,8 @@ import {
   wakeCount,
 } from "nsh";
 import { displays, GlobalShortcut, Window } from "nsh/desktop";
+import { typographyPrefs } from "../lib/store";
+import { resolveFontWeightScale } from "../lib/typography";
 import { G2, ToneButton } from "../ui";
 import { ToneThinkingOrb } from "../ui/ToneThinkingOrb";
 import {
@@ -149,7 +151,16 @@ export function NotchIslandSurface(props: NotchIslandSurfaceProps): JSX.Element 
   };
 
   return (
-    <View testID="notch-island-root" class="w-full h-full items-center justify-start" style={{ pointerEvents: "box-none" }}>
+    <View
+      testID="notch-island-root"
+      class="w-full h-full items-center justify-start"
+      style={
+        {
+          pointerEvents: "box-none",
+          fontWeight: resolveFontWeightScale(typographyPrefs()).normal,
+        } as ViewStyle
+      }
+    >
       <If when={snapshot().expanded}>
         <View
           testID="notch-island-expanded"
@@ -170,7 +181,7 @@ export function NotchIslandSurface(props: NotchIslandSurfaceProps): JSX.Element 
               <View class="flex-row items-center justify-between gap-2">
                 <View class="flex-row items-center gap-2 flex-1">
                   <View class="w-2 h-2 rounded-full bg-warning" />
-                  <Text class="text-base font-semibold text-foreground line-clamp-1" style={{ numberOfLines: 1 }}>
+                  <Text class="text-base font-medium text-foreground line-clamp-1" style={{ numberOfLines: 1 }}>
                     {snapshot().approval?.title ?? ""}
                   </Text>
                 </View>
@@ -195,7 +206,7 @@ export function NotchIslandSurface(props: NotchIslandSurfaceProps): JSX.Element 
               <View class="flex-row items-center justify-between gap-2">
                 <View class="flex-row items-center gap-2">
                   <View class="w-2 h-2 rounded-full bg-dot-failed" />
-                  <Text class="text-base font-semibold text-foreground">{snapshot().recording?.label ?? "正在录音"}</Text>
+                  <Text class="text-base font-medium text-foreground">{snapshot().recording?.label ?? "正在录音"}</Text>
                 </View>
                 <Text class="text-xs font-mono text-ink-secondary">{formatIslandDuration(snapshot().recording?.elapsedSeconds ?? 0)}</Text>
               </View>
@@ -212,7 +223,7 @@ export function NotchIslandSurface(props: NotchIslandSurfaceProps): JSX.Element 
           <If when={snapshot().mode === "voice" && Boolean(snapshot().voice)}>
             <View testID="notch-panel-voice" class="flex-1 justify-between gap-2">
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-base font-semibold text-foreground">{snapshot().voice?.phase === "transcribing" ? "正在转写语音" : "正在聆听"}</Text>
+                <Text class="text-base font-medium text-foreground">{snapshot().voice?.phase === "transcribing" ? "正在转写语音" : "正在聆听"}</Text>
                 <ToneThinkingOrb size="sm" tone="neutral" active={snapshot().animationsActive} screenAwake={notchScreenAwake()} label="语音处理中" testID="notch-voice-orb" />
               </View>
               <Text class="text-sm text-ink-secondary line-clamp-2" style={{ numberOfLines: 2 }}>
@@ -225,7 +236,7 @@ export function NotchIslandSurface(props: NotchIslandSurfaceProps): JSX.Element 
           <If when={snapshot().mode === "reminder" && Boolean(snapshot().reminder)}>
             <View testID="notch-panel-reminder" class="flex-1 justify-between gap-2">
               <View class="gap-1">
-                <Text class="text-base font-semibold text-foreground line-clamp-1" style={{ numberOfLines: 1 }}>{snapshot().reminder?.title ?? ""}</Text>
+                <Text class="text-base font-medium text-foreground line-clamp-1" style={{ numberOfLines: 1 }}>{snapshot().reminder?.title ?? ""}</Text>
                 <If when={Boolean(snapshot().reminder?.subtitle)}>
                   <Text class="text-sm text-ink-secondary line-clamp-2" style={{ numberOfLines: 2 }}>{snapshot().reminder?.subtitle ?? ""}</Text>
                 </If>
@@ -259,7 +270,7 @@ export function NotchIslandSurface(props: NotchIslandSurfaceProps): JSX.Element 
         >
           <View class="flex-row items-center gap-1.5">
             <View class={`w-2 h-2 rounded-full ${snapshot().mode === "recording" ? "bg-dot-failed" : snapshot().mode === "approval" ? "bg-warning" : "bg-foreground"}`} />
-            <Text class="text-xs font-medium text-foreground">
+            <Text class="text-xs text-foreground">
               {snapshot().mode === "recording" ? formatIslandDuration(snapshot().recording?.elapsedSeconds ?? 0) : snapshot().mode === "voice" ? "聆听中" : (snapshot().reminder?.title ?? "提醒")}
             </Text>
           </View>

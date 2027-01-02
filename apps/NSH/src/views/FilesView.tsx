@@ -920,7 +920,7 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
                   />
                 </If>
                 <Text
-                  class="text-base font-semibold text-foreground truncate"
+                  class="text-base font-medium text-foreground truncate"
                   testID="files-preview-title"
                 >
                   {selectedItem()?.name ?? ""}
@@ -1018,7 +1018,7 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
                 <View class="flex-1 flex-col overflow-hidden" testID="files-preview-code">
                   <View class="h-9 shrink-0 px-4 bg-surface border-b border-border flex-row items-center justify-between gap-2">
                     <View class="flex-row items-center gap-2.5 min-w-0">
-                      <Text class="text-sm font-medium text-ink-secondary">
+                      <Text class="text-sm text-ink-secondary">
                         {codePreviewLanguage()}
                       </Text>
                       <If when={Boolean(previewTextMetrics())}>

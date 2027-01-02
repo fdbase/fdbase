@@ -179,7 +179,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
             </If>
             <View class="flex-row items-center justify-between gap-2">
               <If when={Boolean(spec.delta)}>
-                <Text class={`text-xs font-medium tabular-nums ${deltaToneClass}`}>
+                <Text class={`text-xs tabular-nums ${deltaToneClass}`}>
                   {spec.delta ?? ""}
                 </Text>
               </If>
@@ -319,7 +319,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
                       >
                         {seg().label}
                       </Text>
-                      <Text class={`text-xs font-medium tabular-nums shrink-0 ${primaryText()}`}>
+                      <Text class={`text-xs tabular-nums shrink-0 ${primaryText()}`}>
                         {`${seg().current}/${seg().total}`}
                       </Text>
                     </View>
@@ -455,7 +455,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
                   <Text
                     class={
                       isHeading
-                        ? `text-base font-semibold ${primaryText()}`
+                        ? `text-base font-medium ${primaryText()}`
                         : `text-base leading-relaxed ${mutedText()}`
                     }
                   >

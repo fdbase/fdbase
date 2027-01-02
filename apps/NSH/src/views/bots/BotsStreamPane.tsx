@@ -337,7 +337,7 @@ function BotAvatarBadge(props: {
       <If
         when={Boolean(avatarIcon())}
         else={
-          <Text class="text-xs font-semibold text-foreground">{initial()}</Text>
+          <Text class="text-xs text-foreground">{initial()}</Text>
         }
       >
         <ToneIcon name={avatarIcon()!} size={12} class="tint-foreground" />
@@ -353,7 +353,7 @@ function DateDividerRow(props: { dateKey: string; label: string }): JSX.Element 
       class="w-full py-2 flex-row items-center gap-3"
     >
       <View class="flex-1 h-[1px] bg-border" />
-      <Text class="text-xs font-medium text-ink-tertiary tabular-nums shrink-0">
+      <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
         {props.label}
       </Text>
       <View class="flex-1 h-[1px] bg-border" />
@@ -589,7 +589,7 @@ function BotInlineApprovalCard(props: {
                 : "tint-destructive shrink-0"
             }
           />
-          <Text class="text-sm font-medium text-foreground truncate">
+          <Text class="text-sm text-foreground truncate">
             {presentation().title}
           </Text>
           <If when={Boolean(presentation().toolCode)}>
@@ -599,7 +599,7 @@ function BotInlineApprovalCard(props: {
           </If>
         </View>
         <Text
-          class={`text-xs font-medium shrink-0 ${
+          class={`text-xs shrink-0 ${
             props.approval.status === "approved"
               ? "text-added"
               : "text-destructive"
@@ -643,7 +643,7 @@ function MentionHighlightText(props: { text: string }): JSX.Element {
               }
             >
               <View class="px-1.5 py-0.5 rounded-full bg-tint-strong border border-border">
-                <Text class="text-sm font-medium text-foreground">
+                <Text class="text-sm text-foreground">
                   {part().value}
                 </Text>
               </View>
@@ -741,7 +741,7 @@ function BotMessageRow(props: {
                 fallbackName={props.senderLabel}
               />
             </If>
-            <Text class="text-sm font-medium text-ink-secondary">
+            <Text class="text-sm text-ink-secondary">
               {props.senderLabel}
             </Text>
             <If when={Boolean(props.senderHarnessBadge)}>
@@ -813,7 +813,7 @@ function BotMessageRow(props: {
                       <Each of={parsed()?.mentions ?? []} key={(slug) => slug}>
                         {(slug) => (
                           <View class="px-1.5 py-0.5 rounded-full bg-tint-strong border border-border">
-                            <Text class="text-sm font-medium text-foreground">
+                            <Text class="text-sm text-foreground">
                               {`@${slug()}`}
                             </Text>
                           </View>
@@ -986,7 +986,7 @@ function BotStreamingRow(props: {
     >
       <View class="flex-row items-center gap-2 px-1">
         <BotAvatarBadge bot={props.bot} fallbackName={props.draft.bot_name} />
-        <Text class="text-sm font-medium text-ink-secondary">
+        <Text class="text-sm text-ink-secondary">
           {`${props.draft.bot_name} (@${props.draft.bot_slug})`}
         </Text>
         <ToneBadge
@@ -1639,7 +1639,7 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
                 when={invertedRows().length > 0}
                 else={
                   <View class="flex-1 w-full max-w-[780px] items-center justify-center px-5 gap-3">
-                    <Text class="text-base font-medium text-foreground">
+                    <Text class="text-base text-foreground">
                       {props.messagesLoading
                         ? "加载消息中…"
                         : isDirectChat() && props.participantBots[0]
@@ -1917,7 +1917,7 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
             style={G2}
             class="rounded-lg bg-tint-group border border-border px-3 py-2 gap-1"
           >
-            <Text class="text-sm font-medium text-ink-secondary">已保留中断前的部分回复</Text>
+            <Text class="text-sm text-ink-secondary">已保留中断前的部分回复</Text>
             <Text class="text-base text-foreground leading-relaxed">
               {props.partialContent ?? ""}
             </Text>
@@ -1959,7 +1959,7 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
               onPress={() => props.onClearQueued?.()}
               class="px-2 py-1 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97]"
             >
-              <Text class="text-base font-medium text-ink-secondary">
+              <Text class="text-base text-ink-secondary">
                 {bt("msg.clearQueue")}
               </Text>
             </Button>

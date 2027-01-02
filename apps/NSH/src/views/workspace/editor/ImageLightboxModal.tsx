@@ -200,7 +200,7 @@ export function ImageLightboxModal(props: ImageLightboxModalProps): JSX.Element 
             <View class="flex-row flex-wrap items-center justify-between gap-3">
               {/* Alignment selector */}
               <View class="flex-row items-center gap-2">
-                <Text class="text-sm font-medium text-ink-tertiary">
+                <Text class="text-sm text-ink-tertiary">
                   {editorCopy().imageAlignLabel}
                 </Text>
                 <View class="flex-row items-center bg-tint-group p-0.5 rounded-[8px] gap-0.5">
@@ -236,7 +236,7 @@ export function ImageLightboxModal(props: ImageLightboxModalProps): JSX.Element 
 
               {/* Width presets */}
               <View class="flex-row items-center gap-2">
-                <Text class="text-sm font-medium text-ink-tertiary">
+                <Text class="text-sm text-ink-tertiary">
                   {editorCopy().imageWidthLabel}
                 </Text>
                 <View class="flex-row items-center bg-tint-group p-0.5 rounded-[8px] gap-0.5">
@@ -273,7 +273,7 @@ export function ImageLightboxModal(props: ImageLightboxModalProps): JSX.Element 
 
             {/* Caption input + actions */}
             <View class="flex-row items-center gap-2">
-              <Text class="text-sm font-medium text-ink-tertiary shrink-0">
+              <Text class="text-sm text-ink-tertiary shrink-0">
                 {editorCopy().imageCaptionLabel}
               </Text>
               <Input

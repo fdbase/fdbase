@@ -113,8 +113,8 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
             <Text
               class={`text-sm truncate ${
                 props.sortDirection
-                  ? "font-semibold text-foreground"
-                  : "font-medium text-ink-secondary"
+                  ? "font-medium text-foreground"
+                  : "text-ink-secondary"
               }`}
             >
               {props.field.name}
@@ -244,7 +244,7 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
                   onPress={() => runAndClose(() => props.onBatchAiFill?.(props.field))}
                 >
                   <ToneIcon name="sparkles" size={14} class="tint-cobalt shrink-0" />
-                  <Text class="text-base text-cobalt font-medium flex-1">批量 AI 填充</Text>
+                  <Text class="text-base text-cobalt flex-1">批量 AI 填充</Text>
                 </Button>
               </If>
 
@@ -299,7 +299,7 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
                       onPress={handleDeleteClick}
                     >
                       <ToneIcon name="trash-2" size={12} class="tint-destructive shrink-0" />
-                      <Text class="text-sm font-semibold text-destructive">
+                      <Text class="text-sm font-medium text-destructive">
                         {copy().confirmDeleteInline}
                       </Text>
                     </Button>
@@ -386,7 +386,7 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
         >
           <View class="flex-row items-center gap-2 flex-1 min-w-0">
             <ToneIcon name="sparkles" size={14} class="tint-cobalt shrink-0" />
-            <Text class="text-base text-cobalt font-medium truncate">批量 AI 填充</Text>
+            <Text class="text-base text-cobalt truncate">批量 AI 填充</Text>
           </View>
         </MenuItem>
       </If>
@@ -491,7 +491,7 @@ export function HiddenColumnsPopover(props: HiddenColumnsPopoverProps): JSX.Elem
           />
           <If when={hiddenCount() > 0}>
             <Text
-              class="text-xs font-medium text-foreground tabular-nums"
+              class="text-xs text-foreground tabular-nums"
               testID="tables-hidden-columns-badge"
             >
               {`${hiddenCount()}`}
@@ -502,7 +502,7 @@ export function HiddenColumnsPopover(props: HiddenColumnsPopoverProps): JSX.Elem
     >
       <View class="gap-1.5" testID="tables-columns-visibility-popover">
         <View class="flex-row items-center justify-between px-1.5 pt-0.5">
-          <Text class="text-sm font-medium text-ink-secondary">
+          <Text class="text-sm text-ink-secondary">
             {tablesGridCopy().columnsButton}
           </Text>
           <If when={hiddenCount() > 0}>
@@ -515,7 +515,7 @@ export function HiddenColumnsPopover(props: HiddenColumnsPopoverProps): JSX.Elem
                 open.set(false);
               }}
             >
-              <Text class="text-sm font-medium text-foreground">
+              <Text class="text-sm text-foreground">
                 {tablesGridCopy().showAllColumns}
               </Text>
             </Button>

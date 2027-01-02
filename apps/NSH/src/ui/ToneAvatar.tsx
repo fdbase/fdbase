@@ -208,7 +208,7 @@ export function ToneAvatar(props: ToneAvatarProps): JSX.Element {
           else={
             <Text
               style={isInk() ? undefined : { color: swatch().fg }}
-              class={`font-semibold ${FONT_CLASS[sizeKey()]} ${isInk() ? "text-foreground" : ""}`}
+              class={`font-medium ${FONT_CLASS[sizeKey()]} ${isInk() ? "text-foreground" : ""}`}
             >
               {initials()}
             </Text>

@@ -84,8 +84,8 @@ export function CalendarWeekView(props: CalendarWeekViewProps): JSX.Element {
                 class="flex-1 py-1.5 rounded-md items-center gap-1 hover:bg-tint-field"
               >
                 <Text
-                  class={`text-sm font-medium ${
-                    day().isToday ? "text-primary" : "text-ink-tertiary"
+                  class={`text-sm ${
+                    day().isToday ? "font-medium text-primary" : "text-ink-tertiary"
                   }`}
                 >
                   {weekdays()[day().weekdayIndex]}
@@ -96,8 +96,8 @@ export function CalendarWeekView(props: CalendarWeekViewProps): JSX.Element {
                   }`}
                 >
                   <Text
-                    class={`text-base font-semibold tabular-nums ${
-                      day().isToday ? "text-primary-foreground" : "text-foreground"
+                    class={`text-base tabular-nums ${
+                      day().isToday ? "font-medium text-primary-foreground" : "text-foreground"
                     }`}
                   >
                     {String(day().dayNumber)}
@@ -143,7 +143,7 @@ export function CalendarWeekView(props: CalendarWeekViewProps): JSX.Element {
                             <View class={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass()}`} />
                             <Text
                               style={{ numberOfLines: 1 }}
-                              class="text-sm font-medium text-foreground truncate flex-1"
+                              class="text-sm text-foreground truncate flex-1"
                             >
                               {occ().title}
                             </Text>

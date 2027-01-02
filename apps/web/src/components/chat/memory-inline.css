@@ -19,7 +19,6 @@
   background-color: var(--field);
   color: var(--secondary);
   font-size: var(--text-callout);
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: var(--space-4);
@@ -86,7 +85,6 @@
   background-color: var(--field);
   color: var(--secondary);
   font-size: var(--badge-text);
-  font-weight: 500;
   white-space: nowrap;
 }
 
@@ -176,7 +174,6 @@
   background-color: var(--field);
   color: var(--secondary);
   font-size: var(--text-body);
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: var(--space-4);
@@ -209,7 +206,6 @@
   background-color: var(--field);
   color: var(--secondary);
   font-size: var(--text-callout);
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: var(--space-4);
@@ -261,7 +257,7 @@
 .mem-save-popover-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text);
 }
 
@@ -295,7 +291,6 @@
 
 .mem-save-label {
   font-size: var(--text-body);
-  font-weight: 500;
   color: var(--secondary);
 }
 
@@ -371,7 +366,7 @@
   background-color: var(--accent-fill);
   color: var(--on-accent);
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   display: inline-flex;
   align-items: center;
   gap: var(--space-4);
@@ -394,7 +389,6 @@
   background-color: var(--field);
   color: var(--secondary);
   font-size: var(--text-body);
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: var(--space-4);
@@ -452,7 +446,7 @@
 .mem-dream-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text);
   display: inline-flex;
   align-items: center;
@@ -558,7 +552,6 @@
 
 .mem-dream-quote-label {
   font-size: var(--badge-text);
-  font-weight: 500;
   color: var(--tertiary);
 }
 

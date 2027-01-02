@@ -55,8 +55,8 @@ const BUSY_VARIANT_CLASSES: Record<ToneButtonVariant, string> = {
 
 const TEXT_CLASSES: Record<ToneButtonVariant, string> = {
   primary: "text-primary-foreground font-medium",
-  secondary: "text-foreground font-normal",
-  ghost: "text-foreground font-normal",
+  secondary: "text-foreground",
+  ghost: "text-foreground",
   danger: "text-destructive-foreground font-medium",
 };
 
@@ -130,7 +130,7 @@ export function ToneButton(props: ToneButtonProps): JSX.Element {
         <If when={Boolean(props.children)}>{props.children}</If>
         <If when={Boolean(props.label)}>
           <Text
-            class={`${TEXT_SIZE_CLASSES[size()]} ${TEXT_CLASSES[variant()]} ${props.disabled && !props.busy ? "text-ink-tertiary" : ""}`}
+            class={`${TEXT_SIZE_CLASSES[size()]} ${props.disabled && !props.busy ? "text-ink-tertiary" : TEXT_CLASSES[variant()]}`}
           >
             {props.label}
           </Text>

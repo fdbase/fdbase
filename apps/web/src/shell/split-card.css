@@ -81,7 +81,7 @@ body.col-resizing,
 .roster-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   letter-spacing: -0.01em;
   color: var(--text);
 }
@@ -164,7 +164,7 @@ body.col-resizing,
   gap: var(--space-8);
   padding: var(--space-4) var(--space-8) var(--space-6);
   font-size: var(--text-callout);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -195,7 +195,7 @@ body.col-resizing,
 
 .roster-group-status {
   font-size: var(--text-caption);
-  font-weight: 400;
+  font-weight: var(--font-weight-regular);
   color: var(--tertiary);
   flex-shrink: 0;
 }
@@ -257,7 +257,7 @@ body.col-resizing,
 
 .roster-item-title {
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
@@ -281,7 +281,6 @@ body.col-resizing,
 
 .roster-attention-text {
   font-size: var(--text-callout);
-  font-weight: 500;
   color: var(--attention);
   line-height: var(--leading-tight);
   white-space: nowrap;
@@ -363,7 +362,6 @@ body.col-resizing,
 .roster-filter-section-label {
   padding: var(--space-4) var(--space-10);
   font-size: var(--text-caption);
-  font-weight: 500;
   color: var(--tertiary);
 }
 
@@ -394,7 +392,7 @@ body.col-resizing,
 
 .roster-filter-option.is-selected {
   background-color: var(--roster-selected);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 .roster-filter-option-left {
@@ -485,7 +483,7 @@ body.col-resizing,
 .roster-dialog-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text);
 }
 
@@ -535,7 +533,6 @@ body.col-resizing,
 
 .roster-dialog-label {
   font-size: var(--text-body);
-  font-weight: 500;
   color: var(--secondary);
 }
 
@@ -574,7 +571,6 @@ body.col-resizing,
   background-color: var(--field);
   color: var(--text);
   font-size: var(--text-body);
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -599,6 +595,7 @@ body.col-resizing,
 .roster-dialog-btn.is-primary {
   background-color: var(--accent-fill);
   color: var(--on-accent);
+  font-weight: var(--font-weight-medium);
 }
 
 .roster-dialog-btn.is-primary:hover:not(:disabled) {

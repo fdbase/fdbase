@@ -157,7 +157,7 @@ export function UserAccountPopover(): JSX.Element {
         onPress={openProfileEditor}
         class="w-full flex-row items-center justify-between gap-2 rounded-[8px] px-2.5 py-2 hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring"
       >
-        <Text class="text-sm font-medium text-foreground truncate">
+        <Text class="text-sm text-foreground truncate">
           {currentUser().name}
         </Text>
         <ToneIcon name="chevron-right" size={14} class="tint-ink-tertiary shrink-0" />

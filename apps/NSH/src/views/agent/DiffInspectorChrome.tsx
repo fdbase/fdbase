@@ -270,7 +270,7 @@ export function DiffFilterBar(props: DiffFilterBarProps): JSX.Element {
             size={12}
             class={props.copiedPatch ? "tint-added shrink-0" : "tint-ink-secondary shrink-0"}
           />
-          <Text class={`text-base ${props.copiedPatch ? "text-added font-medium" : "text-ink-secondary"}`}>
+          <Text class={`text-base ${props.copiedPatch ? "text-added" : "text-ink-secondary"}`}>
             {copyLabel()}
           </Text>
         </Button>

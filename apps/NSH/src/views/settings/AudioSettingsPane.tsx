@@ -396,7 +396,7 @@ export function AudioSettingsPane(): JSX.Element {
       {/* Offline Spool Queue (only show items when present) */}
       <If when={spoolItems().length > 0}>
         <View class="gap-2">
-          <Text class="text-sm font-medium text-ink-secondary px-1">{t("settings.audio.spoolQueue")}</Text>
+          <Text class="text-sm text-ink-secondary px-1">{t("settings.audio.spoolQueue")}</Text>
           <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
             <Each of={spoolItems()} key={(item) => item.id}>
               {(item, idx) => (
@@ -438,7 +438,7 @@ export function AudioSettingsPane(): JSX.Element {
       {/* Watch Folders Group */}
       <View class="gap-2">
         <View class="flex-row items-center justify-between px-1">
-          <Text class="text-sm font-medium text-ink-secondary">{t("settings.audio.watchFolders")}</Text>
+          <Text class="text-sm text-ink-secondary">{t("settings.audio.watchFolders")}</Text>
           <ToneButton
             variant="secondary"
             size="sm"

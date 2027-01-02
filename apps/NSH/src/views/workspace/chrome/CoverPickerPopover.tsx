@@ -424,7 +424,7 @@ export function CoverPickerPopover(props: CoverPickerPopoverProps): JSX.Element 
             class="px-3 py-2.5 border-t border-border bg-surface/60 gap-2"
           >
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-sm font-medium text-foreground">
+              <Text class="text-sm text-foreground">
                 {chromeCopy().coverCropLabel}
               </Text>
               <Text class="text-sm text-ink-tertiary">

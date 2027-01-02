@@ -51,7 +51,7 @@ export function SubagentInspectorPane(props: SubagentInspectorPaneProps): JSX.El
         <Scroll class="flex-1" contentClass="p-3 gap-3">
           <If when={Boolean(props.step?.args)}>
             <View style={G2} class="rounded-md bg-surface p-3 gap-1">
-              <Text class="text-sm font-medium text-ink-tertiary">{t("agent.tools.args")}</Text>
+              <Text class="text-sm text-ink-tertiary">{t("agent.tools.args")}</Text>
               <Text class="text-sm font-mono text-foreground">{props.step?.args}</Text>
             </View>
           </If>
@@ -69,7 +69,7 @@ export function SubagentInspectorPane(props: SubagentInspectorPaneProps): JSX.El
 
           <If when={Boolean(props.step?.output || props.step?.error)}>
             <View style={G2} class="rounded-md bg-surface p-3 gap-1">
-              <Text class="text-sm font-medium text-ink-tertiary">
+              <Text class="text-sm text-ink-tertiary">
                 {props.step?.error ? t("agent.tools.error") : t("agent.tools.output")}
               </Text>
               <Text

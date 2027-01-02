@@ -11,7 +11,6 @@
   background-color: var(--field);
   color: var(--text);
   font-size: var(--text-body);
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);
@@ -46,7 +45,7 @@
 
 .exec-chip-meta {
   color: var(--tertiary);
-  font-weight: 400;
+  font-weight: var(--font-weight-regular);
   min-width: 0;
 }
 
@@ -85,7 +84,6 @@
   gap: var(--space-4);
   padding: 0 var(--space-6);
   font-size: var(--text-caption);
-  font-weight: 500;
   color: var(--tertiary);
 }
 
@@ -149,7 +147,7 @@
 
 .exec-chip-option.is-selected {
   background-color: var(--field-strong);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 
 .exec-chip-option-text {
@@ -178,7 +176,6 @@
   padding: 0 var(--space-8);
   border-radius: var(--radius-pill);
   font-size: var(--text-body);
-  font-weight: 500;
   color: var(--secondary);
   transition: background-color var(--hover), color var(--hover);
 }
@@ -190,6 +187,7 @@
 .exec-chip-seg-btn.is-active {
   background-color: var(--background);
   color: var(--text);
+  font-weight: var(--font-weight-medium);
 }
 
 .exec-chip-advanced {
@@ -208,7 +206,6 @@
   border-radius: var(--radius-xs);
   color: var(--tertiary);
   font-size: var(--text-caption);
-  font-weight: 500;
   transition: background-color var(--hover), color var(--hover);
 }
 

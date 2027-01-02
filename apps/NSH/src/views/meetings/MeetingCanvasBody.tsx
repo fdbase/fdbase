@@ -221,7 +221,7 @@ export function MeetingCanvasBody(props: MeetingCanvasBodyProps): JSX.Element {
             {/* Section 1: Summary */}
             <View class="gap-2.5">
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-lg font-semibold text-foreground">
+                <Text class="text-lg font-medium text-foreground">
                   {isZh() ? "会议摘要" : "Summary"}
                 </Text>
                 <If
@@ -271,7 +271,7 @@ export function MeetingCanvasBody(props: MeetingCanvasBodyProps): JSX.Element {
             <View class="gap-2.5">
               <View class="flex-row items-center justify-between gap-2">
                 <View class="flex-row items-center gap-2">
-                  <Text class="text-lg font-semibold text-foreground">
+                  <Text class="text-lg font-medium text-foreground">
                     {isZh() ? "待办清单" : "Action Items"}
                   </Text>
                   <Text class="text-xs text-ink-tertiary tabular-nums">
@@ -350,7 +350,7 @@ export function MeetingCanvasBody(props: MeetingCanvasBodyProps): JSX.Element {
             <View class="gap-2.5">
               <View class="flex-row items-center justify-between gap-2">
                 <View class="flex-row items-center gap-2">
-                  <Text class="text-lg font-semibold text-foreground">
+                  <Text class="text-lg font-medium text-foreground">
                     {isZh() ? "关键决策" : "Key Decisions"}
                   </Text>
                   <Text class="text-xs text-ink-tertiary tabular-nums">

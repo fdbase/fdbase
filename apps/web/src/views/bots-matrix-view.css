@@ -60,7 +60,7 @@
 
 .bots-sidebar-title {
   font-size: var(--text-title3);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text);
   white-space: nowrap;
 }
@@ -131,7 +131,6 @@
 }
 
 .bots-section-title {
-  font-weight: 500;
   color: var(--secondary);
 }
 
@@ -156,7 +155,6 @@
   align-items: center;
   gap: var(--space-6);
   min-width: 0;
-  font-weight: 500;
   color: var(--secondary);
 }
 
@@ -204,7 +202,7 @@
 
 .bots-item-name {
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   line-height: var(--leading-tight);
   color: var(--text);
 }
@@ -326,7 +324,7 @@
 
 .bots-header-title {
   font-size: var(--text-body);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: var(--leading-tight);
   color: var(--text);
 }
@@ -408,7 +406,7 @@
 
 .bots-empty-title {
   font-size: var(--text-title2);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text);
 }
 
@@ -499,7 +497,7 @@
 
 .bots-message-sender {
   font-size: var(--text-callout);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -567,7 +565,6 @@
   box-shadow: var(--shadow-m);
   color: var(--text);
   font-size: var(--text-body);
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);
@@ -615,7 +612,6 @@
   align-items: center;
   gap: var(--space-6);
   font-size: var(--text-caption);
-  font-weight: 600;
   color: var(--attention);
   flex-shrink: 0;
 }
@@ -687,7 +683,6 @@
   padding: 0 var(--space-14);
   border-radius: var(--radius-pill);
   font-size: var(--text-body);
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -708,6 +703,7 @@
 .bots-inline-approval-approve {
   background-color: var(--accent-fill);
   color: var(--on-accent);
+  font-weight: var(--font-weight-medium);
 }
 
 .bots-inline-approval-reject:active:not(:disabled),
@@ -749,7 +745,6 @@
   background-color: var(--field);
   color: var(--secondary);
   font-size: var(--text-caption);
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
 }
@@ -840,13 +835,13 @@
   align-items: center;
   gap: var(--space-6);
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
 .bots-mention-option-handle {
   font-size: var(--text-caption);
-  font-weight: 430;
+  font-weight: var(--font-weight-regular);
   color: var(--tertiary);
 }
 
@@ -1049,7 +1044,6 @@
   padding: 0 var(--space-8);
   border-radius: var(--radius-pill);
   font-size: var(--text-body);
-  font-weight: 500;
   color: var(--secondary);
   text-align: center;
   white-space: nowrap;
@@ -1063,6 +1057,7 @@
 .bots-inspector-tab.is-active {
   background-color: var(--chip-on);
   color: var(--text);
+  font-weight: var(--font-weight-medium);
   box-shadow: var(--chip-shadow);
 }
 
@@ -1093,7 +1088,7 @@
 
 .bots-inspector-section-title {
   font-size: var(--text-callout);
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   color: var(--secondary);
 }
 
@@ -1125,7 +1120,7 @@
 
 .bots-profile-name {
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -1176,7 +1171,7 @@
 .bots-matrix-plugin-name,
 .bots-task-title {
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -1212,7 +1207,6 @@
   background-color: var(--field);
   color: var(--secondary);
   font-size: var(--text-callout);
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: var(--space-4);
@@ -1238,7 +1232,7 @@
 .bots-pill-toggle:disabled {
   background-color: var(--field);
   color: var(--secondary);
-  font-weight: 400;
+  font-weight: var(--font-weight-regular);
   opacity: 0.4;
   cursor: not-allowed;
 }
@@ -1279,7 +1273,7 @@
   background-color: var(--field);
   border-color: var(--stroke-strong);
   color: var(--secondary);
-  font-weight: 400;
+  font-weight: var(--font-weight-regular);
 }
 
 .bots-form-actions {
@@ -1296,7 +1290,7 @@
   background-color: var(--accent-fill);
   color: var(--on-accent);
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);
@@ -1354,7 +1348,7 @@
 
 .bots-dialog-preview-name {
   font-size: var(--text-body);
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -1376,7 +1370,6 @@
   background-color: var(--field);
   color: var(--secondary);
   font-size: var(--text-callout);
-  font-weight: 500;
   transition: background-color var(--hover), color var(--hover);
 }
 
@@ -1470,7 +1463,6 @@
 }
 
 .bots-trigger-sop-badge {
-  font-weight: 500;
   color: var(--text);
   white-space: nowrap;
   flex-shrink: 0;
@@ -1601,7 +1593,6 @@
   background: var(--field);
   color: var(--secondary);
   font-size: var(--text-caption);
-  font-weight: 500;
   cursor: pointer;
   transition: background var(--hover), color var(--hover);
 }
@@ -1794,7 +1785,6 @@
   min-width: 24px;
   text-align: center;
   font-size: var(--text-body);
-  font-weight: 500;
   color: var(--text);
 }
 
@@ -1859,7 +1849,6 @@
   background-color: var(--group);
   color: var(--secondary);
   font-size: var(--badge-text);
-  font-weight: 500;
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -1899,7 +1888,7 @@
 }
 
 .bots-diff-card-summary {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 

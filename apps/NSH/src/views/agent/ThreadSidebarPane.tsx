@@ -444,7 +444,7 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
                   <View class="w-full gap-0.5">
                     <Text
                       testID={`agent-thread-group-${group().bucket}`}
-                      class="px-3 pt-2 pb-1 text-sm font-medium text-ink-tertiary"
+                      class="px-3 pt-2 pb-1 text-sm text-ink-tertiary"
                     >
                       {groupHeaderLabel(group().bucket)}
                     </Text>
@@ -508,7 +508,7 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
           class="mx-2 mb-2 px-2.5 py-2 rounded-md bg-panel border border-outline gap-2 shrink-0"
         >
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-sm font-medium text-foreground tabular-nums">
+            <Text class="text-sm text-foreground tabular-nums">
               {t("agent.threads.selectedCount", { count: selectedIds().length })}
             </Text>
             <View class="flex-row items-center gap-1">

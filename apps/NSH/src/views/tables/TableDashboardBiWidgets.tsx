@@ -81,11 +81,11 @@ export function BiWidgetCard(props: BiWidgetCardProps): JSX.Element {
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
           <ToneIcon name="layout-dashboard" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-lg font-semibold text-foreground truncate">{props.widget.title}</Text>
+          <Text class="text-lg font-medium text-foreground truncate">{props.widget.title}</Text>
         </View>
         <View class="flex-row items-center gap-1 shrink-0">
           <View class="px-1.5 py-0.5 rounded-[4px] bg-tint-group">
-            <Text class="text-xs font-medium text-ink-tertiary">{props.widget.type}</Text>
+            <Text class="text-xs text-ink-tertiary">{props.widget.type}</Text>
           </View>
           <If when={props.editMode}>
             <Button
@@ -110,7 +110,7 @@ export function BiWidgetCard(props: BiWidgetCardProps): JSX.Element {
       {/* 1. KPI Card */}
       <If when={props.widget.type === "kpi"}>
         <View class="py-3 gap-1">
-          <Text class="text-3xl font-bold text-foreground tabular-nums">
+          <Text class="text-3xl font-semibold text-foreground tabular-nums">
             {String(props.data.primaryValue ?? 0)}
           </Text>
           <Text class="text-sm text-ink-tertiary">
@@ -130,7 +130,7 @@ export function BiWidgetCard(props: BiWidgetCardProps): JSX.Element {
           return (
             <View class="py-2 gap-2">
               <View class="flex-row items-baseline justify-between">
-                <Text class="text-2xl font-bold text-foreground tabular-nums">{`${pct()}%`}</Text>
+                <Text class="text-2xl font-semibold text-foreground tabular-nums">{`${pct()}%`}</Text>
                 <Text class="text-sm text-ink-secondary tabular-nums">
                   {`${cur()} / ${target()}`}
                 </Text>
@@ -209,7 +209,7 @@ export function BiWidgetCard(props: BiWidgetCardProps): JSX.Element {
                 <View class="gap-1">
                   <View class="flex-row items-center justify-between gap-2">
                     <Text class="text-base text-foreground truncate flex-1">{bucket().label}</Text>
-                    <Text class="text-sm font-medium text-ink-secondary tabular-nums">
+                    <Text class="text-sm text-ink-secondary tabular-nums">
                       {String(bucket().value)}
                     </Text>
                   </View>
@@ -302,9 +302,9 @@ export function BiWidgetCard(props: BiWidgetCardProps): JSX.Element {
                   <Text
                     class={`${
                       idx() < 3
-                        ? "text-base font-bold text-cobalt"
+                        ? "text-base font-medium text-cobalt"
                         : idx() < 8
-                          ? "text-sm font-semibold text-foreground"
+                          ? "text-sm text-foreground"
                           : "text-xs text-ink-secondary"
                     }`}
                   >

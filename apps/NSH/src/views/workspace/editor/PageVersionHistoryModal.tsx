@@ -314,7 +314,7 @@ export function PageVersionHistoryModal(props: PageVersionHistoryModalProps): JS
                             onPress={() => void loadDetailFor(v())}
                           >
                             <View class="w-full flex-row items-center justify-between gap-2">
-                              <Text class="text-xs font-mono font-semibold text-foreground tabular-nums">
+                              <Text class="text-xs font-mono text-foreground tabular-nums">
                                 {`v${v().version_num}`}
                               </Text>
                               <Text class="text-xs text-ink-tertiary tabular-nums">

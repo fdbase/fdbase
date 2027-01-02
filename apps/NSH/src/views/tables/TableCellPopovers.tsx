@@ -300,7 +300,7 @@ export function TableCellPopoverEditor(props: TableCellPopoverEditorProps): JSX.
                     onPress={() => void handleSelectPick(opt(), false)}
                   >
                     <View class={`px-2 py-0.5 rounded-[5px] ${tone().badgeClass}`}>
-                      <Text class={`text-sm font-medium ${tone().textClass}`}>{opt()}</Text>
+                      <Text class={`text-sm ${tone().textClass}`}>{opt()}</Text>
                     </View>
                     <If when={picked()}>
                       <ToneIcon name="check" size={12} class="tint-foreground shrink-0" />
@@ -317,7 +317,7 @@ export function TableCellPopoverEditor(props: TableCellPopoverEditorProps): JSX.
                 onPress={() => void handleSelectPick(searchDraft().trim(), true)}
               >
                 <ToneIcon name="plus" size={13} class="tint-foreground" />
-                <Text class="text-base font-medium text-foreground truncate">
+                <Text class="text-base text-foreground truncate">
                   {copy().createOption(searchDraft().trim())}
                 </Text>
               </Button>
@@ -443,11 +443,11 @@ export function TableCellPopoverEditor(props: TableCellPopoverEditorProps): JSX.
                     >
                       <View class="flex-row items-center gap-2 min-w-0 flex-1">
                         <View class="h-5 w-5 rounded-full bg-tint-strong items-center justify-center shrink-0">
-                          <Text class="text-xs font-semibold text-foreground">
+                          <Text class="text-xs text-foreground">
                             {memberInitial(member().name)}
                           </Text>
                         </View>
-                        <Text class="text-base font-medium text-foreground truncate flex-1">
+                        <Text class="text-base text-foreground truncate flex-1">
                           {member().name}
                         </Text>
                       </View>

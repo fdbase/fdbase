@@ -46,7 +46,6 @@
   height: 26px;
   border-radius: var(--radius-pill);
   font-size: var(--text-body);
-  font-weight: 500;
   color: var(--secondary);
   display: inline-flex;
   align-items: center;
@@ -61,6 +60,7 @@
 .meet-segmented-btn.is-active {
   background-color: var(--chip-on);
   color: var(--text);
+  font-weight: var(--font-weight-medium);
   box-shadow: var(--chip-shadow);
 }
 
@@ -124,7 +124,7 @@
   background-color: var(--accent-fill);
   color: var(--on-accent);
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);
@@ -148,7 +148,6 @@
   background-color: var(--field);
   color: var(--text);
   font-size: var(--text-body);
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);
@@ -172,7 +171,7 @@
   background-color: var(--danger-fill);
   color: var(--on-danger);
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);
@@ -262,7 +261,7 @@
 
 .meet-recorder-clock {
   font-size: var(--text-caption);
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
   min-width: 40px;
   text-align: center;
@@ -352,7 +351,7 @@
 
 .meet-card-title {
   font-size: var(--text-body);
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
@@ -367,7 +366,6 @@
   background-color: var(--field);
   color: var(--secondary);
   font-size: var(--badge-text);
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
@@ -422,7 +420,6 @@
   background-color: var(--field);
   color: var(--text);
   font-size: var(--badge-text);
-  font-weight: 500;
 }
 
 .meet-empty {
@@ -478,7 +475,6 @@
   padding: 0 var(--space-12);
   border-radius: var(--radius-pill);
   font-size: var(--text-body);
-  font-weight: 500;
   color: var(--secondary);
   transition: background-color var(--hover), color var(--hover);
 }
@@ -490,6 +486,7 @@
 .meet-detail-tab.is-active {
   background-color: var(--chip-on);
   color: var(--text);
+  font-weight: var(--font-weight-medium);
   box-shadow: var(--chip-shadow);
 }
 
@@ -520,7 +517,6 @@
   padding: 0 var(--space-10);
   border-radius: var(--radius-pill);
   font-size: var(--text-body);
-  font-weight: 500;
   color: var(--secondary);
   display: inline-flex;
   align-items: center;
@@ -535,6 +531,7 @@
 .meet-mode-btn.is-active {
   background-color: var(--chip-on);
   color: var(--text);
+  font-weight: var(--font-weight-medium);
   box-shadow: var(--chip-shadow);
 }
 
@@ -584,7 +581,6 @@
   padding: 0 var(--space-8);
   border-radius: var(--radius-pill);
   font-size: var(--badge-text);
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
@@ -627,7 +623,6 @@
 
 .meet-label {
   font-size: var(--text-body);
-  font-weight: 500;
   color: var(--secondary);
 }
 
@@ -711,7 +706,7 @@
 
 .meet-audio-name {
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
   word-break: break-all;
 }
@@ -907,7 +902,6 @@
   background-color: var(--field);
   color: var(--text);
   font-size: var(--text-callout);
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: var(--space-4);
@@ -967,7 +961,7 @@
 
 .meet-action-title {
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
   word-break: break-word;
 }
@@ -992,7 +986,6 @@
   background-color: var(--field);
   color: var(--secondary);
   font-size: var(--badge-text);
-  font-weight: 500;
 }
 
 .meet-priority-pill.is-high {

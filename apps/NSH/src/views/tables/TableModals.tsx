@@ -174,7 +174,7 @@ export function TableModals(props: TableModalsProps): JSX.Element {
           onSubmit={props.onConfirmCreateTable}
         />
         <View class="gap-1.5">
-          <Text class="text-base font-medium text-ink-secondary">{t("tables.template")}</Text>
+          <Text class="text-base text-ink-secondary">{t("tables.template")}</Text>
           <View class="flex-row gap-2">
             <Each of={getTableStarterPresets() as unknown as TableStarterPreset[]} key={(p) => p.key}>
               {(preset) => (
@@ -391,7 +391,7 @@ export function TableModals(props: TableModalsProps): JSX.Element {
         </If>
         <If when={!parsedImport().error && parsedImport().records.length > 0}>
           <View class="px-2.5 py-2 rounded-[8px] bg-surface border border-border gap-1" testID="tables-import-preview">
-            <Text class="text-sm font-medium text-foreground tabular-nums">
+            <Text class="text-sm text-foreground tabular-nums">
               {zh()
                 ? `已解析 ${parsedImport().records.length} 条记录，匹配字段：${parsedImport().matchedHeaders.join("、")}`
                 : `Parsed ${parsedImport().records.length} rows · Matched: ${parsedImport().matchedHeaders.join(", ")}`}

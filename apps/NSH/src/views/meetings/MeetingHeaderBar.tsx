@@ -74,7 +74,7 @@ export function MeetingHeaderBar(props: MeetingHeaderBarProps): JSX.Element {
         <If when={props.recording()}>
           <View class="flex-row items-center gap-1.5 rounded-full bg-destructive/12 px-2.5 py-0.5">
             <View class={`h-1.5 w-1.5 rounded-full ${props.paused() ? "bg-warning" : "bg-destructive"}`} />
-            <Text class="text-xs font-medium text-foreground">
+            <Text class="text-xs text-foreground">
               {props.paused() ? (isZh() ? "已暂停" : "Paused") : (isZh() ? "录音中" : "Recording")}
             </Text>
           </View>
@@ -113,7 +113,7 @@ export function MeetingHeaderBar(props: MeetingHeaderBarProps): JSX.Element {
                 class="min-h-8 py-1 rounded-md border border-border bg-background hover:bg-tint-field px-2.5 flex-row items-center gap-1.5"
               >
                 <ToneIcon name="external-link" size={13} class="tint-ink-secondary" />
-                <Text class="text-base font-medium text-foreground">
+                <Text class="text-base text-foreground">
                   {dispatchDoneCount() > 0
                     ? (isZh() ? `已分发 (${dispatchDoneCount()}/3)` : `Dispatched (${dispatchDoneCount()}/3)`)
                     : (isZh() ? "分发" : "Dispatch")}
@@ -195,7 +195,7 @@ export function MeetingHeaderBar(props: MeetingHeaderBarProps): JSX.Element {
           onPress={() => props.onToggleTranscript()}
         >
           <ToneIcon name="panel-right" size={14} class="tint-ink-secondary" />
-          <Text class="text-base font-medium text-foreground tabular-nums">
+          <Text class="text-base text-foreground tabular-nums">
             {props.segmentCount() > 0
               ? (isZh() ? `逐字稿 (${props.segmentCount()})` : `Transcript (${props.segmentCount()})`)
               : (isZh() ? "逐字稿" : "Transcript")}

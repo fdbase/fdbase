@@ -129,7 +129,7 @@ export function TableFeishuFieldEditor(props: TableFeishuFieldEditorProps): JSX.
       <If when={props.kind === "currency"}>
         <View class="flex-row items-center gap-1.5">
           <View class="h-8 px-2 rounded-[7px] bg-tint-field border border-border items-center justify-center shrink-0">
-            <Text class="text-sm font-semibold text-ink-secondary">
+            <Text class="text-sm text-ink-secondary">
               {currencySymbolForCode(props.meta?.currency?.currencyCode)}
             </Text>
           </View>
@@ -160,7 +160,7 @@ export function TableFeishuFieldEditor(props: TableFeishuFieldEditorProps): JSX.
                 <View class="flex-1 h-2.5 rounded-full bg-tint-strong overflow-hidden">
                   <View style={{ width: `${prog().percent}%` }} class="h-full rounded-full bg-cobalt" />
                 </View>
-                <Text class="text-sm font-semibold tabular-nums text-foreground shrink-0">
+                <Text class="text-sm font-medium tabular-nums text-foreground shrink-0">
                   {prog().label || "0%"}
                 </Text>
               </View>
@@ -348,8 +348,8 @@ export function TableFeishuFieldEditor(props: TableFeishuFieldEditorProps): JSX.
                       onPress={() => props.onValueChange(props.field.key, stage())}
                     >
                       <Text
-                        class={`text-sm font-medium ${
-                          active() ? tone().textClass : "text-ink-secondary"
+                        class={`text-sm ${
+                          active() ? `font-medium ${tone().textClass}` : "text-ink-secondary"
                         }`}
                       >
                         {stage()}
@@ -426,7 +426,7 @@ export function TableFeishuFieldEditor(props: TableFeishuFieldEditorProps): JSX.
         }
       >
         <View class="flex-row items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] bg-tint-group border border-border/70">
-          <Text class="text-base font-medium text-foreground truncate">
+          <Text class="text-base text-foreground truncate">
             {props.kind === "lookup"
               ? parseLookupValues(props.value).join(" · ") || "—"
               : formatSystemFieldDisplay(

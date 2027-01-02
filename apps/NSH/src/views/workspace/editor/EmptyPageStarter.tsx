@@ -116,7 +116,7 @@ export function EmptyPageStarter(props: EmptyPageStarterProps): JSX.Element {
               }}
             >
               <ToneIcon name="table-2" size={13} class="tint-ink-secondary" />
-              <Text class="text-base font-medium text-foreground">
+              <Text class="text-base text-foreground">
                 {editorCopy().starterTable}
               </Text>
             </Button>
@@ -134,7 +134,7 @@ export function EmptyPageStarter(props: EmptyPageStarterProps): JSX.Element {
               }}
             >
               <ToneIcon name="upload" size={13} class="tint-ink-secondary" />
-              <Text class="text-base font-medium text-foreground">
+              <Text class="text-base text-foreground">
                 {editorCopy().starterUpload}
               </Text>
             </Button>
@@ -157,7 +157,7 @@ export function EmptyPageStarter(props: EmptyPageStarterProps): JSX.Element {
               size={13}
               class={templatesOpen() ? "tint-foreground" : "tint-ink-secondary"}
             />
-            <Text class="text-base font-medium text-foreground">
+            <Text class="text-base text-foreground">
               {editorCopy().starterTemplate}
             </Text>
           </Button>
@@ -169,7 +169,7 @@ export function EmptyPageStarter(props: EmptyPageStarterProps): JSX.Element {
             style={{ ...G2, ...MOTION.popover }}
             class="rounded-[12px] bg-surface border border-border p-3 flex-col gap-2"
           >
-            <Text class="text-sm font-medium text-ink-tertiary">
+            <Text class="text-sm text-ink-tertiary">
               {editorCopy().starterTemplatesHeading}
             </Text>
             <View class="flex-row flex-wrap gap-2">

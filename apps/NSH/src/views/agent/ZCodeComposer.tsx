@@ -1362,7 +1362,7 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
                             : "bg-transparent hover:bg-tint-field"
                         }`}
                       >
-                        <Text class="text-base font-medium text-ink-secondary">@</Text>
+                        <Text class="text-base text-ink-secondary">@</Text>
                       </Button>
                     }
                   >
@@ -1485,7 +1485,7 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
                   testID={`${props.testIDPrefix}-esc-hint`}
                   class="px-2 py-0.5 rounded-full bg-tint-field"
                 >
-                  <Text class="text-xs font-medium text-ink-secondary">
+                  <Text class="text-xs text-ink-secondary">
                     再按一次 Esc 停止
                   </Text>
                 </View>

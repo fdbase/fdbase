@@ -474,14 +474,14 @@ export function TableFilterSortBar(props: TableFilterSortBarProps): JSX.Element 
           <View class="flex-row items-center justify-between gap-2">
             <View class="flex-row items-center gap-2">
               <ToneIcon name="filter" size={13} class="tint-ink-secondary" />
-              <Text class="text-sm font-medium text-ink-secondary">{copy().filtersTitle}</Text>
+              <Text class="text-sm text-ink-secondary">{copy().filtersTitle}</Text>
               <Button
                 testID="tables-adv-filter-root-op"
                 style={MOTION.press}
                 class="px-2 py-1 rounded-[5px] bg-tint-strong hover:bg-tint-field active:scale-[0.96]"
                 onPress={handleToggleRootOp}
               >
-                <Text class="text-sm font-semibold text-foreground">
+                <Text class="text-sm font-medium text-foreground">
                   {props.filterGroup?.op === "or" ? copy().orLabel : copy().andLabel}
                 </Text>
               </Button>
@@ -565,7 +565,7 @@ export function TableFilterSortBar(props: TableFilterSortBarProps): JSX.Element 
                           }))
                         }
                       >
-                        <Text class="text-sm font-medium text-foreground">
+                        <Text class="text-sm text-foreground">
                           {(entry() as TableFilterGroup).op === "or"
                             ? copy().orLabel
                             : copy().andLabel}
@@ -691,7 +691,7 @@ export function TableFilterSortBar(props: TableFilterSortBarProps): JSX.Element 
           testID="tables-adv-sort-bar"
         >
           <ToneIcon name="arrow-up-down" size={13} class="tint-ink-secondary" />
-          <Text class="text-sm font-medium text-ink-secondary">{copy().sortsTitle}</Text>
+          <Text class="text-sm text-ink-secondary">{copy().sortsTitle}</Text>
           <Each of={[...props.sorts]} key={(rule, i) => `sort-${i}-${rule.field}`}>
             {(rule, idx) => (
               <View

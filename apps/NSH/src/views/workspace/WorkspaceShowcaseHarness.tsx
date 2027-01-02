@@ -259,7 +259,7 @@ function MediaShowcaseScene(): JSX.Element {
         <View class="flex-col gap-1.5" testID="showcase-media-fallback-section">
           <View class="flex-row items-center gap-1.5">
             <ToneIcon name="shield" size={13} class="tint-ink-secondary" />
-            <Text class="text-sm font-medium text-ink-secondary">
+            <Text class="text-sm text-ink-secondary">
               插件停用优雅降级（ext.videos 已停用，自动回退为 core.workspace 原件卡）
             </Text>
           </View>

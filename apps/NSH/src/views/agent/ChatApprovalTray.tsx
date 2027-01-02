@@ -50,7 +50,7 @@ export function ChatApprovalTray(props: ChatApprovalTrayProps): JSX.Element {
           <View class="w-full max-w-[780px] gap-1.5">
             <If when={totalPendingApprovals() > 1}>
               <View class="flex-row items-center justify-between px-1">
-                <Text class="text-sm font-medium text-ink-secondary tabular-nums">
+                <Text class="text-sm text-ink-secondary tabular-nums">
                   {resolvedLocale() === "en"
                     ? `${totalPendingApprovals()} pending approvals`
                     : `${totalPendingApprovals()} 项待审批操作`}

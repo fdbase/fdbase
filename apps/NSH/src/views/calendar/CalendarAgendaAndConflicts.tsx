@@ -63,7 +63,7 @@ export function CalendarConflictsSheet(props: CalendarConflictsSheetProps): JSX.
                       }}
                       class="rounded-sm bg-panel px-2.5 py-1.5 hover:bg-tint-field flex-row items-center justify-between gap-2"
                     >
-                      <Text class="text-base font-medium text-foreground truncate flex-1">
+                      <Text class="text-base text-foreground truncate flex-1">
                         {conflict().event_a.title}
                       </Text>
                       <ToneIcon name="pencil" size={13} class="tint-ink-secondary shrink-0" />
@@ -76,7 +76,7 @@ export function CalendarConflictsSheet(props: CalendarConflictsSheetProps): JSX.
                       }}
                       class="rounded-sm bg-panel px-2.5 py-1.5 hover:bg-tint-field flex-row items-center justify-between gap-2"
                     >
-                      <Text class="text-base font-medium text-foreground truncate flex-1">
+                      <Text class="text-base text-foreground truncate flex-1">
                         {conflict().event_b.title}
                       </Text>
                       <ToneIcon name="pencil" size={13} class="tint-ink-secondary shrink-0" />

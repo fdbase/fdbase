@@ -420,7 +420,7 @@ export function Sidebar(): JSX.Element {
           >
             <View class="h-2 w-2 rounded-full bg-destructive shrink-0" />
             <If when={isExpanded()}>
-              <Text class="text-xs font-medium text-foreground tabular-nums truncate">
+              <Text class="text-xs text-foreground tabular-nums truncate">
                 {`${t("nav.recording")} · ${formatDuration(recordingSeconds())}`}
               </Text>
             </If>

@@ -115,7 +115,7 @@ export function MemoryGovernancePanel(props: MemoryGovernancePanelProps): JSX.El
         {/* Row 1: Memory Driver Switcher + Flat Single-Layer Personal Cross-Space Opt-In */}
         <View class="flex-row items-center justify-between gap-4 flex-wrap">
           <View class="flex-row items-center gap-2 flex-wrap">
-            <Text class="text-base font-semibold text-foreground">{t("memory.gov.driverTitle")}</Text>
+            <Text class="text-base font-medium text-foreground">{t("memory.gov.driverTitle")}</Text>
             <ToneSegmented
               items={driverSegments()}
               value={currentDriverSignal}
@@ -181,7 +181,7 @@ export function MemoryGovernancePanel(props: MemoryGovernancePanelProps): JSX.El
         >
           <View class="flex-row items-center justify-between gap-3 flex-wrap">
             <View class="flex-row items-center gap-2 flex-1 min-w-[300px]">
-              <Text class="text-base font-semibold text-foreground shrink-0">
+              <Text class="text-base font-medium text-foreground shrink-0">
                 {t("memory.gov.strategyTitle")}
               </Text>
               <View class="min-w-[300px] w-[320px]">
@@ -214,13 +214,13 @@ export function MemoryGovernancePanel(props: MemoryGovernancePanelProps): JSX.El
           <View testID="memory-policy-params" class="flex-row items-center gap-1.5 flex-wrap">
             <View class="rounded-[8px] bg-tint-field px-2.5 py-1.5 flex-row items-center gap-1.5">
               <Text class="text-sm text-ink-tertiary">{t("memory.gov.paramHotCap")}</Text>
-              <Text class="text-base font-mono font-medium text-foreground tabular-nums">
+              <Text class="text-base font-mono text-foreground tabular-nums">
                 {`${activeStrategy().policy.hot_token_cap} tok`}
               </Text>
             </View>
             <View class="rounded-[8px] bg-tint-field px-2.5 py-1.5 flex-row items-center gap-1.5">
               <Text class="text-sm text-ink-tertiary">{t("memory.gov.paramAutoDream")}</Text>
-              <Text class="text-base font-medium text-foreground">
+              <Text class="text-base text-foreground">
                 {activeStrategy().policy.auto_dream
                   ? t("memory.gov.valOn")
                   : t("memory.gov.valOff")}
@@ -228,13 +228,13 @@ export function MemoryGovernancePanel(props: MemoryGovernancePanelProps): JSX.El
             </View>
             <View class="rounded-[8px] bg-tint-field px-2.5 py-1.5 flex-row items-center gap-1.5">
               <Text class="text-sm text-ink-tertiary">{t("memory.gov.paramWriteMode")}</Text>
-              <Text class="text-base font-medium text-foreground">
+              <Text class="text-base text-foreground">
                 {formatWriteMode(activeStrategy().policy.write_mode)}
               </Text>
             </View>
             <View class="rounded-[8px] bg-tint-field px-2.5 py-1.5 flex-row items-center gap-1.5">
               <Text class="text-sm text-ink-tertiary">{t("memory.gov.paramRetention")}</Text>
-              <Text class="text-base font-medium text-foreground tabular-nums">
+              <Text class="text-base text-foreground tabular-nums">
                 {t("memory.gov.valDays", {
                   days: String(activeStrategy().policy.retention_days),
                 })}
@@ -242,13 +242,13 @@ export function MemoryGovernancePanel(props: MemoryGovernancePanelProps): JSX.El
             </View>
             <View class="rounded-[8px] bg-tint-field px-2.5 py-1.5 flex-row items-center gap-1.5">
               <Text class="text-sm text-ink-tertiary">{t("memory.gov.paramRedact")}</Text>
-              <Text class="text-base font-medium text-foreground">
+              <Text class="text-base text-foreground">
                 {formatRedactMode(activeStrategy().policy.redact_mode)}
               </Text>
             </View>
             <View class="rounded-[8px] bg-tint-field px-2.5 py-1.5 flex-row items-center gap-1.5">
               <Text class="text-sm text-ink-tertiary">{t("memory.gov.paramKinds")}</Text>
-              <Text class="text-base font-medium text-foreground">
+              <Text class="text-base text-foreground">
                 {formatAllowedKinds(activeStrategy().policy.allowed_kinds)}
               </Text>
             </View>
@@ -272,7 +272,7 @@ export function MemoryGovernancePanel(props: MemoryGovernancePanelProps): JSX.El
           class="rounded-[12px] bg-panel border border-border px-3 py-2 gap-1.5"
         >
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-base font-semibold text-foreground">{t("memory.gov.dreamTitle")}</Text>
+            <Text class="text-base font-medium text-foreground">{t("memory.gov.dreamTitle")}</Text>
             <Text class="text-xs text-ink-tertiary tabular-nums">
               {t("memory.gov.dreamRunsCount", { count: String(props.dreamRuns.length) })}
             </Text>
@@ -360,7 +360,7 @@ export function MemoryGovernancePanel(props: MemoryGovernancePanelProps): JSX.El
             class="w-full flex-row items-center justify-between gap-2 py-0.5"
             onPress={() => metricsExpanded.update((v) => !v)}
           >
-            <Text class="text-base font-semibold text-foreground">{t("memory.gov.metricsTitle")}</Text>
+            <Text class="text-base font-medium text-foreground">{t("memory.gov.metricsTitle")}</Text>
             <View class="flex-row items-center gap-2">
               <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
                 {`${props.metrics.hot_tokens_used}/${props.metrics.hot_token_cap} tok · ${props.metrics.prompt_cache_hit_rate_pct}% cache`}
@@ -377,31 +377,31 @@ export function MemoryGovernancePanel(props: MemoryGovernancePanelProps): JSX.El
             <View testID="memory-e7-metrics-grid" class="flex-row items-stretch gap-2 flex-wrap pt-0.5">
               <View class="flex-1 min-w-[120px] rounded-[8px] bg-tint-field px-2.5 py-1.5 gap-0.5">
                 <Text class="text-sm text-ink-tertiary">{t("memory.gov.metricRecall")}</Text>
-                <Text class="text-base font-semibold text-foreground tabular-nums">
+                <Text class="text-base font-medium text-foreground tabular-nums">
                   {`${props.metrics.recall_hit_rate_pct}%`}
                 </Text>
               </View>
               <View class="flex-1 min-w-[120px] rounded-[8px] bg-tint-field px-2.5 py-1.5 gap-0.5">
                 <Text class="text-sm text-ink-tertiary">{t("memory.gov.metricFalseReject")}</Text>
-                <Text class="text-base font-semibold text-foreground tabular-nums">
+                <Text class="text-base font-medium text-foreground tabular-nums">
                   {`${props.metrics.write_false_reject_rate_pct}%`}
                 </Text>
               </View>
               <View class="flex-1 min-w-[120px] rounded-[8px] bg-tint-field px-2.5 py-1.5 gap-0.5">
                 <Text class="text-sm text-ink-tertiary">{t("memory.gov.metricHotWater")}</Text>
-                <Text class="text-base font-semibold text-foreground tabular-nums">
+                <Text class="text-base font-medium text-foreground tabular-nums">
                   {`${props.metrics.hot_utilization_pct}%`}
                 </Text>
               </View>
               <View class="flex-1 min-w-[120px] rounded-[8px] bg-tint-field px-2.5 py-1.5 gap-0.5">
                 <Text class="text-sm text-ink-tertiary">{t("memory.gov.metricCacheHit")}</Text>
-                <Text class="text-base font-semibold text-foreground tabular-nums">
+                <Text class="text-base font-medium text-foreground tabular-nums">
                   {`${props.metrics.prompt_cache_hit_rate_pct}%`}
                 </Text>
               </View>
               <View class="flex-1 min-w-[120px] rounded-[8px] bg-tint-field px-2.5 py-1.5 gap-0.5">
                 <Text class="text-sm text-ink-tertiary">{t("memory.gov.metricDreamAdopt")}</Text>
-                <Text class="text-base font-semibold text-foreground tabular-nums">
+                <Text class="text-base font-medium text-foreground tabular-nums">
                   {`${props.metrics.dream_adoption_rate_pct}%`}
                 </Text>
               </View>

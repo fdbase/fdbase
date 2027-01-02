@@ -101,7 +101,7 @@ export function TableFeishuCellBadge(props: TableFeishuCellBadgeProps): JSX.Elem
     <View class="flex-1 flex-row items-center gap-1 min-w-0 overflow-hidden">
       {/* Currency */}
       <If when={props.kind === "currency"}>
-        <Text class="flex-1 text-base text-right font-medium tabular-nums text-foreground truncate">
+        <Text class="flex-1 text-base text-right tabular-nums text-foreground truncate">
           {formatCurrencyValue(rawVal(), props.meta)}
         </Text>
       </If>
@@ -118,7 +118,7 @@ export function TableFeishuCellBadge(props: TableFeishuCellBadgeProps): JSX.Elem
                   class="h-full rounded-full bg-cobalt"
                 />
               </View>
-              <Text class="text-sm font-medium tabular-nums text-ink-secondary shrink-0">
+              <Text class="text-sm tabular-nums text-ink-secondary shrink-0">
                 {prog().label || "0%"}
               </Text>
             </View>
@@ -176,7 +176,7 @@ export function TableFeishuCellBadge(props: TableFeishuCellBadgeProps): JSX.Elem
         <If when={Boolean(rawVal())}>
           <View class="flex-row items-center gap-1 min-w-0 max-w-full">
             <View class="px-1 py-0.5 rounded-[4px] bg-tint-strong shrink-0">
-              <Text class="text-xs font-semibold text-ink-secondary">
+              <Text class="text-xs text-ink-secondary">
                 {(props.meta?.barcode?.format ?? "code128").toUpperCase()}
               </Text>
             </View>
@@ -248,7 +248,7 @@ export function TableFeishuCellBadge(props: TableFeishuCellBadgeProps): JSX.Elem
                       <Text
                         class={`text-xs truncate max-w-[68px] ${
                           active()
-                            ? `font-semibold ${tone().textClass}`
+                            ? `font-medium ${tone().textClass}`
                             : passed()
                               ? "text-cobalt"
                               : "text-ink-tertiary"
@@ -328,7 +328,7 @@ export function TableFeishuCellBadge(props: TableFeishuCellBadgeProps): JSX.Elem
         <Text
           class={`text-xs truncate ${
             props.kind === "auto_number"
-              ? "font-mono font-medium text-foreground bg-tint-group px-1.5 py-0.5 rounded-[4px]"
+              ? "font-mono text-foreground bg-tint-group px-1.5 py-0.5 rounded-[4px]"
               : "text-ink-tertiary tabular-nums"
           }`}
         >
@@ -352,7 +352,7 @@ export function TableFeishuCellBadge(props: TableFeishuCellBadgeProps): JSX.Elem
           onPress={() => void runAsyncAction(() => props.onTriggerButton?.(props.record, props.field))}
         >
           <ToneIcon name="zap" size={12} class="tint-cobalt shrink-0" />
-          <Text class="text-sm font-medium text-cobalt truncate">
+          <Text class="text-sm text-cobalt truncate">
             {actionBusy()
               ? zh() ? "执行中…" : "Running…"
               : props.meta?.button?.label || props.field.name}
@@ -374,7 +374,7 @@ export function TableFeishuCellBadge(props: TableFeishuCellBadgeProps): JSX.Elem
             onPress={() => void runAsyncAction(() => props.onAiFillCell?.(props.record, props.field))}
           >
             <ToneIcon name="sparkles" size={11} class="tint-cobalt shrink-0" />
-            <Text class="text-sm font-medium text-ink-secondary">
+            <Text class="text-sm text-ink-secondary">
               {actionBusy() ? "…" : zh() ? "AI 填充" : "AI Fill"}
             </Text>
           </Button>

@@ -410,7 +410,7 @@ export function TrustSettingsPane(): JSX.Element {
       <View testID="trust-permission-mode-card" style={G2} class="rounded-xl bg-surface p-4 gap-3">
         <View class="flex-row items-center gap-2.5">
           <SettingsRowIconBadge name="shield" />
-          <Text class="text-base font-semibold text-foreground">
+          <Text class="text-base font-medium text-foreground">
             {t("settings.permissions.modeLabel")}
           </Text>
         </View>
@@ -425,7 +425,7 @@ export function TrustSettingsPane(): JSX.Element {
 
       {/* Workspace Persistent Permission Whitelist Rules (ZC-12) */}
       <View testID="trust-permission-rules-section" class="gap-2.5">
-        <Text class="text-lg font-semibold text-foreground px-1">
+        <Text class="text-lg font-medium text-foreground px-1">
           {t("settings.permissions.rulesTitle")}
         </Text>
 

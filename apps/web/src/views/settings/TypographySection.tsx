@@ -65,6 +65,7 @@ export function TypographySection() {
           className="settings-typo-preview"
           aria-live="polite"
           data-testid="typography-live-preview"
+          data-font-preset={activeFontPresetOption.value}
           style={{ fontFamily: activeFontPresetOption.fontStack }}
         >
           <div className="settings-typo-preview-bar">
@@ -231,6 +232,7 @@ export function TypographySection() {
                   <div className="settings-font-family-head">
                     <span
                       className="settings-font-family-specimen"
+                      data-font-preset={option.value}
                       style={{ fontFamily: option.fontStack }}
                       aria-hidden="true"
                     >

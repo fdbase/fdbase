@@ -70,7 +70,7 @@ export function AgentHubSidebarSections(props: AgentHubSidebarSectionsProps): JS
           <ToneIcon name="star" size={13} class="tint-warning shrink-0" />
           <Text
             class={`text-base truncate ${
-              supervisorSelected() ? "font-semibold text-foreground" : "font-medium text-foreground"
+              supervisorSelected() ? "font-medium text-foreground" : "text-foreground"
             }`}
           >
             {isZh() ? "总管" : "Super Agent"}
@@ -95,7 +95,7 @@ export function AgentHubSidebarSections(props: AgentHubSidebarSectionsProps): JS
         >
           <View class="flex-row items-center gap-2 min-w-0 flex-1">
             <ToneIcon name="bell" size={13} class="tint-ink-secondary shrink-0" />
-            <Text class="text-base font-medium text-foreground truncate">
+            <Text class="text-base text-foreground truncate">
               {isZh() ? "需要我处理" : "Needs You"}
             </Text>
           </View>
@@ -109,7 +109,7 @@ export function AgentHubSidebarSections(props: AgentHubSidebarSectionsProps): JS
       {/* 3. Conditional "后台进行中" Worker Sub-Conversations */}
       <If when={props.workers.length > 0}>
         <View testID="agent-hub-workers-section" class="pt-1.5 border-t border-border gap-0.5">
-          <Text class="px-3 pt-1 pb-0.5 text-sm font-medium text-ink-tertiary">
+          <Text class="px-3 pt-1 pb-0.5 text-sm text-ink-tertiary">
             {isZh() ? "后台进行中" : "Background Workers"}
           </Text>
           <Each of={props.workers} key={(w) => w.conversation.id}>
@@ -183,7 +183,7 @@ export function AgentHubSidebarSections(props: AgentHubSidebarSectionsProps): JS
               }`}
             >
               <ToneIcon name="users" size={12} class="tint-ink-secondary shrink-0" />
-              <Text class="text-base font-medium text-foreground truncate">
+              <Text class="text-base text-foreground truncate">
                 {isZh() ? "专职岗位" : "Roles"}
               </Text>
             </Button>
@@ -201,7 +201,7 @@ export function AgentHubSidebarSections(props: AgentHubSidebarSectionsProps): JS
               }`}
             >
               <ToneIcon name="workflow" size={12} class="tint-ink-secondary shrink-0" />
-              <Text class="text-base font-medium text-foreground truncate">
+              <Text class="text-base text-foreground truncate">
                 {isZh() ? "工作流" : "Workflows"}
               </Text>
             </Button>

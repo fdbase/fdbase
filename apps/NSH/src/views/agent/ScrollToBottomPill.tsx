@@ -68,7 +68,7 @@ export function ScrollToBottomPill(props: ScrollToBottomPillProps): JSX.Element 
             />
           </If>
           <ToneIcon name="chevron-down" size={12} class="tint-foreground shrink-0" />
-          <Text class="text-base font-medium text-foreground">
+          <Text class="text-base text-foreground">
             {t("agent.scrollToBottom")}
           </Text>
           <If when={unread() > 0}>
@@ -76,7 +76,7 @@ export function ScrollToBottomPill(props: ScrollToBottomPillProps): JSX.Element 
               testID="scroll-bottom-unread-badge"
               class="px-1.5 py-0.5 rounded-full bg-tint-strong shrink-0"
             >
-              <Text class="text-xs font-medium text-foreground tabular-nums">
+              <Text class="text-xs text-foreground tabular-nums">
                 {unread() > 99 ? "99+" : String(unread())}
               </Text>
             </View>

@@ -252,7 +252,7 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
       {/* Curated Ecosystem Presets (Create Mode Only) */}
       <If when={!props.editing}>
         <View class="gap-2">
-          <Text class="text-sm font-medium text-ink-secondary">
+          <Text class="text-sm text-ink-secondary">
             {t("settings.plugins.mcp.presetsLabel")}
           </Text>
           <View class="flex-row flex-wrap gap-2">
@@ -274,7 +274,7 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
                     size={12}
                     class="tint-ink-secondary"
                   />
-                  <Text class="text-base font-medium text-foreground">{preset().name}</Text>
+                  <Text class="text-base text-foreground">{preset().name}</Text>
                 </Button>
               )}
             </Each>
@@ -304,7 +304,7 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
 
       {/* Transport Protocol Selector */}
       <View class="gap-1.5">
-        <Text class="text-sm font-medium text-ink-secondary">
+        <Text class="text-sm text-ink-secondary">
           {t("settings.plugins.mcp.fieldTransport")}
         </Text>
         <View class="flex-row items-center gap-2">
@@ -330,8 +330,8 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
               class={transport() === "http" ? "tint-primary-foreground" : "tint-ink-secondary"}
             />
             <Text
-              class={`text-base font-medium ${
-                transport() === "http" ? "text-primary-foreground" : "text-foreground"
+              class={`text-base ${
+                transport() === "http" ? "font-medium text-primary-foreground" : "text-foreground"
               }`}
             >
               HTTP
@@ -359,8 +359,8 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
               class={transport() === "stdio" ? "tint-primary-foreground" : "tint-ink-secondary"}
             />
             <Text
-              class={`text-base font-medium ${
-                transport() === "stdio" ? "text-primary-foreground" : "text-foreground"
+              class={`text-base ${
+                transport() === "stdio" ? "font-medium text-primary-foreground" : "text-foreground"
               }`}
             >
               Stdio
@@ -438,7 +438,7 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
         style={G2}
         class="rounded-[12px] bg-surface border border-border px-3.5 py-2.5 flex-row items-center justify-between gap-3"
       >
-        <Text class="flex-1 text-base font-medium text-foreground">
+        <Text class="flex-1 text-base text-foreground">
           {t("settings.plugins.mcp.fieldAllowPrivate")}
         </Text>
         <ToneSwitch

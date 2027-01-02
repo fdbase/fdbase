@@ -179,7 +179,7 @@ export function MemoryDetailInspector(props: MemoryDetailInspectorProps): JSX.El
                   class="flex-row items-center gap-1 rounded-full bg-cobalt/12 px-2 py-0.5"
                 >
                   <ToneIcon name="star-filled" size={11} class="tint-cobalt" />
-                  <Text class="text-xs font-medium text-cobalt">{t("memory.rail.pinned")}</Text>
+                  <Text class="text-xs text-cobalt">{t("memory.rail.pinned")}</Text>
                 </View>
               </If>
               <If when={redactionCount() > 0}>
@@ -188,7 +188,7 @@ export function MemoryDetailInspector(props: MemoryDetailInspectorProps): JSX.El
                   class="flex-row items-center gap-1 rounded-full bg-warning/15 px-2 py-0.5"
                 >
                   <ToneIcon name="lock" size={11} class="tint-attention" />
-                  <Text class="text-xs font-medium text-attention tabular-nums">
+                  <Text class="text-xs text-attention tabular-nums">
                     {t("memory.redactedBadge", { count: String(redactionCount()) })}
                   </Text>
                 </View>
@@ -311,7 +311,7 @@ export function MemoryDetailInspector(props: MemoryDetailInspectorProps): JSX.El
 
           {/* 3. Metadata Section */}
           <View class="border-t border-border pt-4 gap-2">
-            <Text class="text-sm font-medium text-ink-tertiary">
+            <Text class="text-sm text-ink-tertiary">
               {t("memory.inspector.metadata")}
             </Text>
 
@@ -360,7 +360,7 @@ export function MemoryDetailInspector(props: MemoryDetailInspectorProps): JSX.El
 
           {/* 4. Provenance, Timestamps & Recall Section */}
           <View class="border-t border-border pt-4 gap-2">
-            <Text class="text-sm font-medium text-ink-tertiary">
+            <Text class="text-sm text-ink-tertiary">
               {t("memory.inspector.provenance")}
             </Text>
 
@@ -415,7 +415,7 @@ export function MemoryDetailInspector(props: MemoryDetailInspectorProps): JSX.El
                   <View class="flex-row items-center justify-between gap-2">
                     <View class="flex-row items-center gap-1">
                       <ToneIcon name="sparkles" size={12} class="tint-cobalt" />
-                      <Text class="text-sm font-medium text-cobalt tabular-nums">
+                      <Text class="text-sm text-cobalt tabular-nums">
                         {t("memory.recall.score", {
                           pct: props.recallHit ? formatRecallPercent(props.recallHit.score) : "0",
                         })}

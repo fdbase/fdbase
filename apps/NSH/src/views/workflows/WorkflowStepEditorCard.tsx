@@ -200,7 +200,7 @@ export function WorkflowStepEditorCard(props: WorkflowStepEditorCardProps): JSX.
 
       {/* Step Kind Picker (8 kinds) */}
       <View class="gap-1">
-        <Text class="text-base font-medium text-ink-secondary">{t("workflows.stepKindLabel")}</Text>
+        <Text class="text-base text-ink-secondary">{t("workflows.stepKindLabel")}</Text>
         <View class="flex-row flex-wrap gap-1">
           <Each of={ALL_STEP_KINDS} key={(k) => k}>
             {(k) => {

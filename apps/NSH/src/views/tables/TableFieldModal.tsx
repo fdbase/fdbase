@@ -182,7 +182,7 @@ export function TableFieldModal(props: TableFieldModalProps): JSX.Element {
       />
 
       <View class="gap-1">
-        <Text class="text-base font-medium text-ink-secondary">{t("tables.fieldTypeLabel")}</Text>
+        <Text class="text-base text-ink-secondary">{t("tables.fieldTypeLabel")}</Text>
         <StyledSelect
           items={fieldTypeItems()}
           value={props.newFieldType}
@@ -196,7 +196,7 @@ export function TableFieldModal(props: TableFieldModalProps): JSX.Element {
       {/* Option Add / Rename / Color Palette Picker (select, multi_select, stage) */}
       <If when={props.newFieldType === "select" || props.newFieldType === "multi_select" || props.newFieldType === "stage"}>
         <View class="gap-2 rounded-[10px] border border-border bg-surface/60 p-2.5" testID="tables-field-options-palette">
-          <Text class="text-sm font-medium text-ink-secondary">
+          <Text class="text-sm text-ink-secondary">
             {zh() ? "选项与色板配置" : "Options & Palette"}
           </Text>
           <View class="flex-row items-center gap-1.5">
@@ -230,7 +230,7 @@ export function TableFieldModal(props: TableFieldModalProps): JSX.Element {
                       class="flex-row items-center gap-1.5 px-2 py-1 rounded-[7px] bg-background border border-border/70"
                     >
                       <View class={`px-1.5 py-0.5 rounded-[5px] shrink-0 ${spec().badgeClass}`}>
-                        <Text class={`text-xs font-medium ${spec().textClass}`}>
+                        <Text class={`text-xs ${spec().textClass}`}>
                           {opt().color}
                         </Text>
                       </View>
@@ -252,7 +252,7 @@ export function TableFieldModal(props: TableFieldModalProps): JSX.Element {
                               }`}
                               onPress={() => handleCycleOptionColor(idx(), pal().canonicalColor)}
                             >
-                              <Text class={`text-xs font-semibold ${pal().textClass}`}>
+                              <Text class={`text-xs font-medium ${pal().textClass}`}>
                                 {pal().canonicalColor.slice(0, 1).toUpperCase()}
                               </Text>
                             </Button>
@@ -406,7 +406,7 @@ export function TableFieldModal(props: TableFieldModalProps): JSX.Element {
             >
               <Text
                 class={`text-sm tabular-nums ${
-                  formulaPreview()!.ok ? "text-ink-secondary" : "text-destructive font-medium"
+                  formulaPreview()!.ok ? "text-ink-secondary" : "text-destructive"
                 }`}
               >
                 {formulaPreview()!.ok

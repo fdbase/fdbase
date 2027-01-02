@@ -3,7 +3,7 @@
 .ws-create-menu { display: flex; flex-direction: column; gap: var(--space-2); }
 .ws-create-menu-icon { display: inline-flex; align-items: center; justify-content: center; color: var(--secondary); margin-top: var(--space-2); flex-shrink: 0; }
 .ws-create-menu-sep { height: 1px; margin: var(--space-4) var(--space-6); background-color: var(--border); }
-.ws-create-menu-group-label { padding: var(--space-4) var(--space-10) var(--space-2); font-size: var(--text-caption); font-weight: 500; color: var(--tertiary); }
+.ws-create-menu-group-label { padding: var(--space-4) var(--space-10) var(--space-2); font-size: var(--text-caption); color: var(--tertiary); }
 .ws-create-menu-empty { padding: var(--space-12) var(--space-10); text-align: center; font-size: var(--text-callout); color: var(--tertiary); }
 
 /* Tree Row Hover Quick-Add (+) */
@@ -40,12 +40,12 @@
 .ws-empty-starter-card:disabled { opacity: 0.4; cursor: not-allowed; }
 .ws-empty-starter-card-top { display: flex; align-items: center; gap: var(--space-6); min-width: 0; }
 .ws-empty-starter-icon { display: inline-flex; align-items: center; justify-content: center; color: var(--secondary); flex-shrink: 0; }
-.ws-empty-starter-title { font-size: var(--text-body); font-weight: 500; color: var(--text); }
+.ws-empty-starter-title { font-size: var(--text-body); font-weight: var(--font-weight-medium); color: var(--text); }
 .ws-empty-starter-desc { font-size: var(--text-callout); color: var(--tertiary); line-height: var(--leading-tight); }
 .ws-empty-starter-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-8); }
 .ws-empty-starter-chip {
   height: 30px; padding: 0 var(--space-12); border-radius: var(--radius-pill);
-  background-color: var(--field); color: var(--secondary); font-size: var(--text-callout); font-weight: 500;
+  background-color: var(--field); color: var(--secondary); font-size: var(--text-callout);
   display: inline-flex; align-items: center; gap: var(--space-6);
   transition: background-color var(--hover), color var(--hover), transform var(--press);
 }

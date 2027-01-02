@@ -23,7 +23,7 @@ export function ToneCard(props: ToneCardProps): JSX.Element {
         <View class="flex-row items-center justify-between gap-3">
           <View class="flex-1 gap-0.5">
             <If when={Boolean(props.title)}>
-              <Text class="text-base font-semibold text-foreground">{props.title}</Text>
+              <Text class="text-base font-medium text-foreground">{props.title}</Text>
             </If>
             <If when={Boolean(props.subtitle)}>
               <Text class="text-sm text-ink-secondary">{props.subtitle}</Text>

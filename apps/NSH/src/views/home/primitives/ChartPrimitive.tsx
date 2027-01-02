@@ -166,8 +166,8 @@ export function ChartPrimitive(props: ChartPrimitiveProps): JSX.Element {
   const barFillClass = () => (props.inverted ? "fill-background" : "fill-foreground");
   const barLabelClass = () =>
     props.inverted
-      ? "text-xs font-medium tabular-nums text-background/85"
-      : "text-xs font-medium tabular-nums text-ink-secondary";
+      ? "text-xs tabular-nums text-background/85"
+      : "text-xs tabular-nums text-ink-secondary";
   const lineClass = () =>
     props.inverted
       ? "stroke-background fill-background"
@@ -232,14 +232,14 @@ export function ChartPrimitive(props: ChartPrimitiveProps): JSX.Element {
               {focusSummary()?.label ?? ""}
             </Text>
             <Text
-              class={`text-sm font-semibold tabular-nums shrink-0 ${
-                focusSummary()?.isFocused ? primaryText() : secondaryText()
+              class={`text-sm tabular-nums shrink-0 ${
+                focusSummary()?.isFocused ? `font-medium ${primaryText()}` : secondaryText()
               }`}
             >
               {focusSummary()?.valueText ?? ""}
             </Text>
             <If when={Boolean(focusSummary()?.shareText)}>
-              <Text class={`text-xs font-medium tabular-nums shrink-0 ${mutedText()}`}>
+              <Text class={`text-xs tabular-nums shrink-0 ${mutedText()}`}>
                 {focusSummary()?.shareText ?? ""}
               </Text>
             </If>
@@ -342,8 +342,8 @@ export function ChartPrimitive(props: ChartPrimitiveProps): JSX.Element {
                         onPress={() => toggleFocus(idx())}
                       >
                         <Text
-                          class={`text-sm font-medium leading-none ${
-                            active() ? chipActiveText() : secondaryText()
+                          class={`text-sm leading-none ${
+                            active() ? `font-medium ${chipActiveText()}` : secondaryText()
                           }`}
                         >
                           {truncateChartLabel(pt().x, count())}
@@ -417,13 +417,13 @@ export function ChartPrimitive(props: ChartPrimitiveProps): JSX.Element {
                         <Text
                           style={{ numberOfLines: 1 }}
                           class={`text-sm line-clamp-1 truncate flex-1 ${
-                            active() ? `font-semibold ${primaryText()}` : secondaryText()
+                            active() ? `font-medium ${primaryText()}` : secondaryText()
                           }`}
                         >
                           {pt().x}
                         </Text>
                       </View>
-                      <Text class={`text-sm font-medium tabular-nums shrink-0 ${primaryText()}`}>
+                      <Text class={`text-sm tabular-nums shrink-0 ${primaryText()}`}>
                         {formatCompactNumber(pt().y, resolvedLocale())}
                       </Text>
                     </Button>

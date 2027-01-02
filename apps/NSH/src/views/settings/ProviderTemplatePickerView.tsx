@@ -181,7 +181,7 @@ export function ProviderTemplatePickerView(
             {(group) => (
               <View class="gap-2">
                 <View class="flex-row items-center gap-2 px-0.5">
-                  <Text class="text-sm font-medium text-ink-secondary">{group().title}</Text>
+                  <Text class="text-sm text-ink-secondary">{group().title}</Text>
                   <View style={G2} class="px-1.5 py-0.5 rounded-sm bg-tint-field">
                     <Text class="text-xs text-ink-tertiary tabular-nums">
                       {String(group().count)}

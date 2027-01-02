@@ -34,7 +34,7 @@ export function EffectiveRuntimePane(props: EffectiveRuntimePaneProps): JSX.Elem
       class="flex-1 bg-background flex-col min-h-0"
     >
       <View class="px-3 py-2 border-b border-border flex-row items-center justify-between gap-2">
-        <Text class="text-base font-medium text-ink-secondary">
+        <Text class="text-base text-ink-secondary">
           {t("settings.runtime.title")}
         </Text>
         <View class="flex-row items-center gap-1.5">
@@ -133,7 +133,7 @@ export function EffectiveRuntimePane(props: EffectiveRuntimePaneProps): JSX.Elem
           {/* Allowed Roots */}
           <If when={(props.snapshot?.allowedRoots.length ?? 0) > 0}>
             <View style={G2} class="rounded-lg bg-surface p-3 gap-1.5">
-              <Text class="text-base font-medium text-ink-secondary">
+              <Text class="text-base text-ink-secondary">
                 {t("settings.runtime.allowedRoots")}
               </Text>
               <Each of={props.snapshot?.allowedRoots ?? []} key={(r) => r}>
@@ -147,7 +147,7 @@ export function EffectiveRuntimePane(props: EffectiveRuntimePaneProps): JSX.Elem
           {/* Mounted MCP Servers */}
           <View style={G2} class="rounded-lg bg-surface p-3 gap-1.5">
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-base font-medium text-ink-secondary">
+              <Text class="text-base text-ink-secondary">
                 {t("settings.runtime.mountedMcp")}
               </Text>
               <Text class="text-xs text-ink-tertiary tabular-nums">
@@ -169,7 +169,7 @@ export function EffectiveRuntimePane(props: EffectiveRuntimePaneProps): JSX.Elem
           {/* Applied Env (Redacted) */}
           <If when={(props.snapshot?.appliedEnv.length ?? 0) > 0}>
             <View style={G2} class="rounded-lg bg-surface p-3 gap-1.5">
-              <Text class="text-base font-medium text-ink-secondary">
+              <Text class="text-base text-ink-secondary">
                 {t("settings.runtime.appliedEnv")}
               </Text>
               <Each of={props.snapshot?.appliedEnv ?? []} key={(e) => e.key}>
@@ -188,7 +188,7 @@ export function EffectiveRuntimePane(props: EffectiveRuntimePaneProps): JSX.Elem
           {/* Blocked Env */}
           <If when={(props.snapshot?.blockedEnv.length ?? 0) > 0}>
             <View style={G2} class="rounded-lg bg-destructive/8 p-3 gap-1.5">
-              <Text class="text-base font-medium text-destructive">
+              <Text class="text-base text-destructive">
                 {t("settings.runtime.blockedEnv")}
               </Text>
               <Each of={props.snapshot?.blockedEnv ?? []} key={(e) => e.key}>

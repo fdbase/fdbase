@@ -35,7 +35,7 @@
 .dcard-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -120,7 +120,7 @@
 
 .dcard-metric-value {
   font-size: var(--text-title2);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   color: var(--text);
   font-variant-numeric: tabular-nums;
 }
@@ -185,7 +185,6 @@
   background-color: var(--field);
   color: var(--text);
   font-size: var(--text-body);
-  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);
@@ -203,6 +202,7 @@
 .dcard-btn.is-primary {
   background-color: var(--accent-fill);
   color: var(--on-accent);
+  font-weight: var(--font-weight-medium);
 }
 
 .dcard-btn.is-hitl {

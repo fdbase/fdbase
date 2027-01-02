@@ -224,7 +224,7 @@ export function SettingsView(): JSX.Element {
           <Each of={[...SETTINGS_NAV_GROUPS]} key={(g) => g.id}>
             {(group) => (
               <View testID={`settings-group-${group().id}`} class="gap-0.5">
-                <Text class="px-2.5 pb-1 text-xs font-medium text-ink-tertiary">
+                <Text class="px-2.5 pb-1 text-xs text-ink-tertiary">
                   {t(group().labelKey)}
                 </Text>
                 <Each of={[...group().items]} key={(s) => s.id}>

@@ -1216,7 +1216,7 @@ export function MemoryView(): JSX.Element {
               <Text
                 class={`text-xs font-mono tabular-nums px-1.5 py-0.5 rounded-full ${
                   staleFilter() === "stale_only"
-                    ? "bg-warning/20 text-warning font-semibold"
+                    ? "bg-warning/20 text-warning"
                     : "bg-tint-strong text-ink-secondary"
                 }`}
               >
@@ -1290,7 +1290,7 @@ export function MemoryView(): JSX.Element {
         >
           <View class="flex-row items-center gap-2 flex-wrap flex-1 min-w-0">
             <ToneIcon name="sparkles" size={13} class="tint-cobalt shrink-0" />
-            <Text class="text-sm font-medium text-foreground tabular-nums">
+            <Text class="text-sm text-foreground tabular-nums">
               {t("memory.recall.banner", {
                 count: String(recallResult()?.entries.length ?? 0),
               })}
@@ -1389,7 +1389,7 @@ export function MemoryView(): JSX.Element {
                             style={G2}
                             class="rounded-[16px] border border-border bg-surface px-6 py-10 items-center gap-3"
                           >
-                            <Text class="text-base font-medium text-ink-secondary">
+                            <Text class="text-base text-ink-secondary">
                               {t("memory.emptyFiltered")}
                             </Text>
                             <ToneButton
@@ -1438,7 +1438,7 @@ export function MemoryView(): JSX.Element {
                     class="shrink-0 self-start mx-6 mb-4 px-4 py-2.5 rounded-[14px] border border-border bg-surface flex-row items-center gap-3 flex-wrap"
                   >
                     <View class="flex-row items-center gap-2">
-                      <Text class="text-base font-semibold text-foreground tabular-nums">
+                      <Text class="text-base font-medium text-foreground tabular-nums">
                         {t("memory.select.count", { count: String(selectedIds().length) })}
                       </Text>
                       <ToneButton

@@ -169,10 +169,10 @@ function SingleToolCard(props: {
               status={props.step.status}
               isLive={props.step.isLive ?? props.isLive}
             />
-            <Text class="text-xs font-medium text-ink-tertiary shrink-0">
+            <Text class="text-xs text-ink-tertiary shrink-0">
               {toolCategoryLabel(category())}
             </Text>
-            <Text class="text-sm font-medium text-foreground truncate flex-1">
+            <Text class="text-sm text-foreground truncate flex-1">
               {headline()}
             </Text>
             <If when={props.step.name && props.step.name !== headline()}>
@@ -199,9 +199,9 @@ function SingleToolCard(props: {
             <Text
               class={`text-xs ${
                 props.step.status === "failed"
-                  ? "text-destructive font-medium"
+                  ? "text-destructive"
                   : props.step.status === "running" || props.step.status === "pending_approval"
-                    ? "text-attention font-medium"
+                    ? "text-attention"
                     : "text-ink-tertiary"
               }`}
             >
@@ -379,7 +379,7 @@ function ReadSearchGroupCard(props: {
         class="self-start max-w-full min-h-7 px-2.5 py-1 rounded-full bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
       >
         <ToolStatusGlyph status={props.block.status} isLive={props.isLive} />
-        <Text class="text-sm font-medium text-ink-secondary tabular-nums truncate">
+        <Text class="text-sm text-ink-secondary tabular-nums truncate">
           {summaryText()}
         </Text>
         <If when={Boolean(durationLabel())}>
@@ -570,7 +570,7 @@ export function ToolGroupBlock(props: ToolGroupBlockProps): JSX.Element {
                 testID={
                   props.testIDPrefix ? `${props.testIDPrefix}-turn-work-label` : undefined
                 }
-                class="text-sm font-medium text-ink-secondary tabular-nums truncate"
+                class="text-sm text-ink-secondary tabular-nums truncate"
               >
                 {turnRollupLabel()}
               </Text>

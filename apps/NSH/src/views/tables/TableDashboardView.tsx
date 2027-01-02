@@ -196,7 +196,7 @@ export function TableDashboardView(props: TableDashboardViewProps): JSX.Element 
       <View class="flex-row items-center justify-between px-6 py-3 border-b border-border/60 gap-2">
         <View class="flex-row items-center gap-2 min-w-0">
           <ToneIcon name="layout-dashboard" size={14} class="tint-ink-secondary" />
-          <Text class="text-sm font-medium text-ink-secondary truncate tabular-nums" testID="table-dashboard-subtitle">
+          <Text class="text-sm text-ink-secondary truncate tabular-nums" testID="table-dashboard-subtitle">
             {isZh()
               ? `${props.table.name} · BI 仪表盘（${props.records.length} 条记录 · ${activeWidgets().length} 个组件）`
               : `${props.table.name} · BI Dashboard (${props.records.length} records · ${activeWidgets().length} widgets)`}

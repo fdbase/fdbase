@@ -332,7 +332,7 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
                     class={isInverted() ? "tint-background/85" : "tint-foreground"}
                   />
                 </View>
-                <Text class={`text-base font-semibold text-center ${titleColor()}`}>
+                <Text class={`text-base font-medium text-center ${titleColor()}`}>
                   {t("widget.state.lockedTitle")}
                 </Text>
                 <Text class={`text-sm leading-snug text-center ${secondaryColor()}`}>
@@ -474,11 +474,11 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
                   onPress={() => props.onResize?.(sz())}
                 >
                   <Text
-                    class={`text-sm font-medium tabular-nums ${
+                    class={`text-sm tabular-nums ${
                       props.widget.size === sz()
                         ? isInverted()
-                          ? "text-foreground"
-                          : "text-background"
+                          ? "font-medium text-foreground"
+                          : "font-medium text-background"
                         : titleColor()
                     }`}
                   >

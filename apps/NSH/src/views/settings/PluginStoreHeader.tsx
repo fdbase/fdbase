@@ -169,7 +169,7 @@ export function PluginStoreHeader(props: PluginStoreHeaderProps): JSX.Element {
             {/* Registry Source Metadata */}
             <View class="px-2.5 py-1 gap-1.5">
               <View class="flex-row items-center justify-between">
-                <Text class="text-xs font-medium text-ink-tertiary">
+                <Text class="text-xs text-ink-tertiary">
                   {t("settings.plugins.sourceTitle")}
                 </Text>
                 <Text class="text-xs font-mono text-foreground">registry.fdbase.com</Text>
@@ -206,7 +206,7 @@ export function PluginStoreHeader(props: PluginStoreHeaderProps): JSX.Element {
                 >
                   <Text
                     class={`text-sm ${
-                      active() ? "font-semibold text-foreground" : "font-medium text-ink-secondary"
+                      active() ? "font-medium text-foreground" : "text-ink-secondary"
                     }`}
                   >
                     {tab().label}
@@ -234,8 +234,8 @@ export function PluginStoreHeader(props: PluginStoreHeaderProps): JSX.Element {
             <Text
               class={`text-sm ${
                 !isSearching() && props.activeTab === "installed"
-                  ? "font-semibold text-foreground"
-                  : "font-medium text-ink-secondary"
+                  ? "font-medium text-foreground"
+                  : "text-ink-secondary"
               }`}
             >
               {t("settings.plugins.tab.installed")}

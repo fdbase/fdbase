@@ -1136,3 +1136,78 @@ test('repo-lint rejects hardcoded px UI font sizes in NSH and Web outside theme.
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('repo-lint enforces NSH font-weight guardrails (no-nsh-font-bold, no-nsh-tertiary-weighted, no-nsh-xs-semibold)', () => {
+  const dir = makeTempDir();
+  try {
+    writeFile(
+      dir,
+      'apps/NSH/src/views/Violations.tsx',
+      [
+        'export const BadBold = () => <Text class="text-xl font-bold text-foreground">Title</Text>;',
+        'export const BadTertiary = () => <Text class="text-sm font-medium text-ink-tertiary">Meta</Text>;',
+        'export const BadTemplateTertiary = (disabled: boolean) => (',
+        '  <Text class={`text-sm font-medium ${disabled ? "text-ink-tertiary" : "text-foreground"}`}>-</Text>',
+        ');',
+        'export const BadXsSemibold = () => <Text class="text-xs font-semibold text-foreground">Pill</Text>;',
+        'export const BadTemplateXs = (sm: boolean) => (',
+        '  <Text class={`${sm ? "text-xs" : "text-sm"} font-semibold text-ink-secondary`}>AB</Text>',
+        ');',
+      ].join('\n') + '\n',
+    );
+    writeFile(
+      dir,
+      'apps/NSH/src/views/ValidAndEscaped.tsx',
+      [
+        // Mutually exclusive ternary branches must NOT trigger false positives
+        'export const GoodTernary = (active: boolean) => (',
+        '  <Text class={`text-sm ${active ? "font-medium text-foreground" : "text-ink-tertiary"}`}>Tab</Text>',
+        ');',
+        // placeholder:text-ink-tertiary must NOT trigger text-ink-tertiary rule
+        'export const GoodPlaceholder = () => (',
+        '  <Input class="text-xl font-semibold text-foreground placeholder:text-ink-tertiary" />',
+        ');',
+        // JSX text apostrophes & regex literals containing backticks must NOT desync scanning
+        'const FENCE_RE = /```[a-z]*\\n?/g;',
+        'const SHELL_RE = /[;|`<>]/;',
+        'export const GoodApostrophe = () => (',
+        '  <View><Text>Don\'t panic</Text><Text class={`text-base ${FENCE_RE ? "font-medium" : ""} text-foreground`}>Title</Text><Text class="text-sm text-ink-tertiary">Sub</Text></View>',
+        ');',
+        // Escape hatch via repo-lint-disable-next-line
+        '// repo-lint-disable-next-line no-nsh-font-bold -- user document bold mark',
+        'export const EscapedBold = () => <Text class="font-bold text-foreground">Doc</Text>;',
+        '// repo-lint-disable-next-line no-nsh-tertiary-weighted -- intentional test escape',
+        'export const EscapedTert = () => <Text class="text-sm font-medium text-ink-tertiary">Note</Text>;',
+        '// repo-lint-disable-next-line no-nsh-xs-semibold -- intentional test escape',
+        'export const EscapedXs = () => <Text class="text-xs font-semibold text-foreground">KPI</Text>;',
+      ].join('\n') + '\n',
+    );
+    // Test files are exempt from UI chrome weight lints
+    writeFile(
+      dir,
+      'apps/NSH/src/views/Sample.test.tsx',
+      'export const T = () => <Text class="text-xs font-bold text-ink-tertiary">test</Text>;\n',
+    );
+
+    const allFindings = lintRepo({ rootDir: dir, staged: false });
+    const weightRules = new Set([
+      'no-nsh-font-bold',
+      'no-nsh-tertiary-weighted',
+      'no-nsh-xs-semibold',
+    ]);
+    const findings = allFindings.filter((f) => weightRules.has(f.rule));
+    assert.equal(findings.length, 5, `expected 5 findings, got: ${JSON.stringify(findings)}`);
+    assert.deepEqual(
+      findings.map((f) => [f.file, f.rule, f.line]),
+      [
+        ['apps/NSH/src/views/Violations.tsx', 'no-nsh-font-bold', 1],
+        ['apps/NSH/src/views/Violations.tsx', 'no-nsh-tertiary-weighted', 2],
+        ['apps/NSH/src/views/Violations.tsx', 'no-nsh-tertiary-weighted', 4],
+        ['apps/NSH/src/views/Violations.tsx', 'no-nsh-xs-semibold', 6],
+        ['apps/NSH/src/views/Violations.tsx', 'no-nsh-xs-semibold', 8],
+      ],
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

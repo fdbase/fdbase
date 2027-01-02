@@ -314,7 +314,7 @@ export function TableCalendarView(props: TableCalendarViewProps): JSX.Element {
         <Each of={weekdayLabels()} key={(w) => `wk-${w}`}>
           {(dayName) => (
             <View class="flex-1 px-1">
-              <Text class="text-sm font-medium text-ink-secondary text-center">{dayName()}</Text>
+              <Text class="text-sm text-ink-secondary text-center">{dayName()}</Text>
             </View>
           )}
         </Each>
@@ -343,9 +343,9 @@ export function TableCalendarView(props: TableCalendarViewProps): JSX.Element {
                           <Text
                             class={`text-xs tabular-nums ${
                               cell().isToday
-                                ? "font-semibold text-background"
+                                ? "font-medium text-background"
                                 : cell().inCurrentMonth
-                                  ? "font-medium text-foreground"
+                                  ? "text-foreground"
                                   : "text-ink-tertiary"
                             }`}
                           >
@@ -395,7 +395,7 @@ export function TableCalendarView(props: TableCalendarViewProps): JSX.Element {
         <If when={grid().undated.length > 0}>
           <View class="gap-2" testID="tables-calendar-undated">
             <View class="flex-row items-center gap-2">
-              <Text class="text-base font-semibold text-ink-secondary">{t("tables.undated")}</Text>
+              <Text class="text-base text-ink-secondary">{t("tables.undated")}</Text>
               <ToneBadge label={`${grid().undated.length}`} tone="neutral" />
             </View>
             <View class="gap-1">

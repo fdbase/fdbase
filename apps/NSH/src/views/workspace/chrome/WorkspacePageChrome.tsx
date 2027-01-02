@@ -411,7 +411,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                   >
                     <View class="flex-row items-center gap-1.5">
                       <ToneIcon name="type" size={13} class="tint-ink-tertiary" />
-                      <Text class="text-sm font-medium text-ink-tertiary">{chromeCopy().fontSizeLabel}</Text>
+                      <Text class="text-sm text-ink-tertiary">{chromeCopy().fontSizeLabel}</Text>
                     </View>
                     <View class="flex-row items-center gap-1 bg-tint-group rounded-[8px] p-0.5">
                       <Each of={FONT_SIZE_OPTIONS} key={(sz) => sz}>
@@ -738,7 +738,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                       style={MOTION.hover}
                       class="min-h-7 px-2.5 py-1 items-center justify-center hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-ring"
                     >
-                      <Text class="text-base font-medium text-white">{chromeCopy().changeCover}</Text>
+                      <Text class="text-base text-white">{chromeCopy().changeCover}</Text>
                     </Button>
                   }
                 />
@@ -751,7 +751,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                   class="min-h-7 px-2.5 py-1 items-center justify-center hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-ring"
                   onPress={enterReposition}
                 >
-                  <Text class="text-base font-medium text-white">{chromeCopy().repositionCover}</Text>
+                  <Text class="text-base text-white">{chromeCopy().repositionCover}</Text>
                 </Button>
 
                 <View class="w-[1px] h-3.5 bg-white/20" />
@@ -762,7 +762,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                   class="min-h-7 px-2.5 py-1 items-center justify-center hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-ring"
                   onPress={() => props.onChangeCover?.(null, 0.5)}
                 >
-                  <Text class="text-base font-medium text-white">{chromeCopy().removeCover}</Text>
+                  <Text class="text-base text-white">{chromeCopy().removeCover}</Text>
                 </Button>
               </View>
             </If>

@@ -98,7 +98,7 @@ export function ThreadSearchHitList(props: ThreadSearchHitListProps): JSX.Elemen
                       />
                       <Text
                         class={`text-base truncate flex-1 min-w-0 ${
-                          isActive() ? "font-semibold text-foreground" : "font-medium text-foreground"
+                          isActive() ? "font-medium text-foreground" : "text-foreground"
                         }`}
                       >
                         {hit().conversationTitle}

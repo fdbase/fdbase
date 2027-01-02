@@ -439,7 +439,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                   testID={`gallery-added-count-${src().source_id}`}
                                   class="px-1.5 py-0.5 rounded-full bg-tint-group"
                                 >
-                                  <Text class="text-xs font-medium text-ink-secondary tabular-nums">
+                                  <Text class="text-xs text-ink-secondary tabular-nums">
                                     {isZhLocale()
                                       ? `已添加 · ${addedCount()}`
                                       : `Added · ${addedCount()}`}
@@ -481,8 +481,8 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                 onPress={() => setSelectedSize(src().source_id, sz())}
                               >
                                 <Text
-                                  class={`text-sm font-medium ${
-                                    active ? "text-background" : "text-foreground"
+                                  class={`text-sm ${
+                                    active ? "font-medium text-background" : "text-foreground"
                                   }`}
                                 >
                                   {sz()}
@@ -518,7 +518,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
             <View style={G2} class="rounded-[16px] bg-surface border border-border/60 p-4 gap-3.5">
               {/* Table Selector */}
               <View class="gap-1.5">
-                <Text class="text-base font-medium text-ink-secondary">
+                <Text class="text-base text-ink-secondary">
                   {t("widget.tableSelectLabel")}
                 </Text>
                 <View class="flex-row flex-wrap gap-1.5">
@@ -544,8 +544,8 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                           }}
                         >
                           <Text
-                            class={`text-base font-medium ${
-                              isSelected ? "text-background" : "text-foreground"
+                            class={`text-base ${
+                              isSelected ? "font-medium text-background" : "text-foreground"
                             }`}
                           >
                             {tb().name}
@@ -568,7 +568,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
 
               {/* Chart Style */}
               <View class="gap-1.5">
-                <Text class="text-base font-medium text-ink-secondary">
+                <Text class="text-base text-ink-secondary">
                   {t("widget.tableChartType")}
                 </Text>
                 <ToneSegmented
@@ -585,7 +585,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
 
               {/* Aggregation Operator (always allows count; numeric ops require numeric columns) */}
               <View class="gap-1.5">
-                <Text class="text-base font-medium text-ink-secondary">
+                <Text class="text-base text-ink-secondary">
                   {t("widget.tableAggOp")}
                 </Text>
                 <ToneSegmented
@@ -652,7 +652,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
               {/* Group-by Field (strictly select / multi_select / date / text / boolean) */}
               <If when={groupableFields().length > 0}>
                 <View class="gap-1.5" testID="gallery-table-group-fields">
-                  <Text class="text-base font-medium text-ink-secondary">
+                  <Text class="text-base text-ink-secondary">
                     {t("widget.tableGroupBy")}
                   </Text>
                   <View class="flex-row flex-wrap gap-1.5">
@@ -705,7 +705,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
 
               {/* Size Picker */}
               <View class="gap-1.5">
-                <Text class="text-base font-medium text-ink-secondary">
+                <Text class="text-base text-ink-secondary">
                   {t("widget.sizeLabel")}
                 </Text>
                 <ToneSegmented
@@ -771,7 +771,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
             <View class="gap-4" testID="gallery-plugin-list">
               <If when={corePluginSources().length > 0}>
                 <View class="gap-2.5">
-                  <Text class="text-sm font-medium text-ink-tertiary px-0.5">
+                  <Text class="text-sm text-ink-tertiary px-0.5">
                     {t("widget.plugin.coreGroup")}
                   </Text>
                   <Each of={corePluginSources()} key={(item) => item.source_id}>
@@ -803,8 +803,8 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                               <View class="flex-1 min-w-0 gap-0.5">
                                 <View class="flex-row items-center gap-1.5 flex-wrap">
                                   <Text
-                                    class={`text-base font-medium truncate ${
-                                      isDisabled ? "text-ink-secondary" : "text-foreground"
+                                    class={`text-base truncate ${
+                                      isDisabled ? "text-ink-secondary" : "font-medium text-foreground"
                                     }`}
                                   >
                                     {src().title}
@@ -817,7 +817,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                       testID={`gallery-added-count-${src().source_id}`}
                                       class="px-1.5 py-0.5 rounded-full bg-tint-group"
                                     >
-                                      <Text class="text-xs font-medium text-ink-secondary tabular-nums">
+                                      <Text class="text-xs text-ink-secondary tabular-nums">
                                         {isZhLocale()
                                           ? `已添加 · ${addedCount()}`
                                           : `Added · ${addedCount()}`}
@@ -884,9 +884,9 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                     }}
                                   >
                                     <Text
-                                      class={`text-sm font-medium ${
+                                      class={`text-sm ${
                                         active
-                                          ? "text-background"
+                                          ? "font-medium text-background"
                                           : isDisabled
                                             ? "text-ink-tertiary"
                                             : "text-foreground"
@@ -908,7 +908,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
 
               <If when={externalPluginSources().length > 0}>
                 <View class="gap-2.5">
-                  <Text class="text-sm font-medium text-ink-tertiary px-0.5">
+                  <Text class="text-sm text-ink-tertiary px-0.5">
                     {t("widget.plugin.externalGroup")}
                   </Text>
                   <Each of={externalPluginSources()} key={(item) => item.source_id}>
@@ -940,8 +940,8 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                               <View class="flex-1 min-w-0 gap-0.5">
                                 <View class="flex-row items-center gap-1.5 flex-wrap">
                                   <Text
-                                    class={`text-base font-medium truncate ${
-                                      isDisabled ? "text-ink-secondary" : "text-foreground"
+                                    class={`text-base truncate ${
+                                      isDisabled ? "text-ink-secondary" : "font-medium text-foreground"
                                     }`}
                                   >
                                     {src().title}
@@ -954,7 +954,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                       testID={`gallery-added-count-${src().source_id}`}
                                       class="px-1.5 py-0.5 rounded-full bg-tint-group"
                                     >
-                                      <Text class="text-xs font-medium text-ink-secondary tabular-nums">
+                                      <Text class="text-xs text-ink-secondary tabular-nums">
                                         {isZhLocale()
                                           ? `已添加 · ${addedCount()}`
                                           : `Added · ${addedCount()}`}
@@ -1021,9 +1021,9 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                     }}
                                   >
                                     <Text
-                                      class={`text-sm font-medium ${
+                                      class={`text-sm ${
                                         active
-                                          ? "text-background"
+                                          ? "font-medium text-background"
                                           : isDisabled
                                             ? "text-ink-tertiary"
                                             : "text-foreground"

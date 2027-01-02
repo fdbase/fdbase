@@ -69,7 +69,7 @@ export function StreamStatusStrip(props: StreamStatusStripProps): JSX.Element {
     >
       <View class="flex-row items-center gap-2 flex-1 min-w-0">
         <ToneIcon name={STAGE_ICONS[props.stage]} size={13} class="tint-ink-secondary shrink-0" />
-        <Text testID={`${prefix()}-stage`} class="text-sm font-medium text-foreground truncate flex-1 min-w-0">
+        <Text testID={`${prefix()}-stage`} class="text-sm text-foreground truncate flex-1 min-w-0">
           {stageLabel()}
         </Text>
       </View>

@@ -357,7 +357,7 @@ export function ProviderDetailView(props: ProviderDetailViewProps): JSX.Element 
         class="self-start min-h-8 px-2 -ml-2 rounded-sm flex-row items-center gap-1.5 hover:bg-tint-field"
       >
         <ToneIcon name="arrow-left" size={14} class="tint-ink-secondary" />
-        <Text class="text-sm font-medium text-ink-secondary">
+        <Text class="text-sm text-ink-secondary">
           {t("settings.models.backToModels")}
         </Text>
       </Button>
@@ -417,7 +417,7 @@ export function ProviderDetailView(props: ProviderDetailViewProps): JSX.Element 
           </View>
 
           <View class="gap-1">
-            <Text class="text-sm font-medium text-ink-secondary">{t("settings.providers.kindLabel")}</Text>
+            <Text class="text-sm text-ink-secondary">{t("settings.providers.kindLabel")}</Text>
             <StyledSelect
               items={kindItems()}
               value={formKind()}
@@ -429,7 +429,7 @@ export function ProviderDetailView(props: ProviderDetailViewProps): JSX.Element 
 
           <View class="gap-1">
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-sm font-medium text-ink-secondary">{t("settings.providers.apiKeyLabel")}</Text>
+              <Text class="text-sm text-ink-secondary">{t("settings.providers.apiKeyLabel")}</Text>
               <View class="flex-row items-center gap-1.5">
                 <View class={`w-1.5 h-1.5 rounded-full ${props.provider.has_api_key ? "bg-added" : "bg-ink-tertiary"}`} />
                 <Text class={`text-sm ${props.provider.has_api_key ? "text-added" : "text-ink-tertiary"}`}>
@@ -521,7 +521,7 @@ export function ProviderDetailView(props: ProviderDetailViewProps): JSX.Element 
               class="min-h-8 px-1.5 rounded-sm flex-row items-center gap-1.5 hover:bg-tint-field"
             >
               <ToneIcon name={formAdvancedOpen() ? "chevron-down" : "chevron-right"} size={13} class="tint-ink-tertiary" />
-              <Text class="text-base font-medium text-ink-secondary">{t("settings.providers.advancedSection")}</Text>
+              <Text class="text-base text-ink-secondary">{t("settings.providers.advancedSection")}</Text>
             </Button>
             <If when={formAdvancedOpen()}>
               <ProviderAdvancedFields

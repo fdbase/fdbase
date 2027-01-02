@@ -88,7 +88,7 @@ export function ModelCatalogSubpane(props: ModelCatalogSubpaneProps): JSX.Elemen
                     size={18}
                     framed={false}
                   />
-                  <Text class="text-base font-mono font-medium text-foreground truncate">
+                  <Text class="text-base font-mono text-foreground truncate">
                     {model().display_name || model().id}
                   </Text>
                   <If when={model().is_default}>

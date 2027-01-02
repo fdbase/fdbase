@@ -180,7 +180,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
                                   <Text
                                     class={`text-xs ${
                                       isCurrentMonth()
-                                        ? "font-semibold text-foreground"
+                                        ? "font-medium text-foreground"
                                         : "text-ink-secondary"
                                     }`}
                                   >
@@ -238,7 +238,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
                     <Each of={narrowWeekdays()} key={(w, idx) => `mw-${idx}-${w}`}>
                       {(w) => (
                         <View class="flex-1 items-center">
-                          <Text class="text-xs font-medium text-ink-tertiary">{w()}</Text>
+                          <Text class="text-xs text-ink-tertiary">{w()}</Text>
                         </View>
                       )}
                     </Each>
@@ -276,7 +276,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
                                 >
                                   <Text
                                     class={`text-xs tabular-nums ${tile().text} ${
-                                      cell().isToday || count() > 0 ? "font-semibold" : "font-normal"
+                                      cell().isToday || count() > 0 ? "font-medium" : "font-normal"
                                     }`}
                                   >
                                     {String(cell().dayNumber)}
@@ -325,13 +325,13 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
                               <Text
                                 class={`text-xs ${
                                   day().isToday || isSelected()
-                                    ? "font-semibold text-foreground"
+                                    ? "font-medium text-foreground"
                                     : "text-ink-tertiary"
                                 }`}
                               >
                                 {narrowWeekdays()[day().weekdayIndex]}
                               </Text>
-                              <Text class="text-xs font-medium text-foreground tabular-nums">
+                              <Text class="text-xs text-foreground tabular-nums">
                                 {String(day().dayNumber)}
                               </Text>
                               <If when={day().isToday}>
@@ -417,7 +417,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
         {/* 2. Quiet Calendar Filter List */}
         <If when={props.calendars().length > 0}>
           <View testID="cal-filter-bar" class="gap-1 pt-1">
-            <Text class="px-2 pb-0.5 text-xs font-medium text-ink-tertiary">
+            <Text class="px-2 pb-0.5 text-xs text-ink-tertiary">
               {t("calendar.compass.calendars")}
             </Text>
 
@@ -434,7 +434,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
               <Text
                 class={`text-sm ${
                   props.selectedCalendarId() === null
-                    ? "font-semibold text-foreground"
+                    ? "font-medium text-foreground"
                     : "text-ink-secondary"
                 }`}
               >
@@ -464,7 +464,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
                       <Text
                         style={{ numberOfLines: 1 }}
                         class={`text-sm truncate flex-1 ${
-                          isSelected() ? "font-semibold text-foreground" : "text-ink-secondary"
+                          isSelected() ? "font-medium text-foreground" : "text-ink-secondary"
                         }`}
                       >
                         {cal().name}

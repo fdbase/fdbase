@@ -246,7 +246,7 @@ export function ProviderCreateView(props: ProviderCreateViewProps): JSX.Element 
           class="self-start min-h-8 px-2 -ml-2 rounded-sm flex-row items-center gap-1.5 hover:bg-tint-field"
         >
           <ToneIcon name="arrow-left" size={14} class="tint-ink-secondary" />
-          <Text class="text-sm font-medium text-ink-secondary">
+          <Text class="text-sm text-ink-secondary">
             {studioText("backToTemplates")}
           </Text>
         </Button>
@@ -277,7 +277,7 @@ export function ProviderCreateView(props: ProviderCreateViewProps): JSX.Element 
               onChange={(v) => formName.set(v)}
             />
             <View class="w-[220px] gap-1">
-              <Text class="text-sm font-medium text-ink-secondary">
+              <Text class="text-sm text-ink-secondary">
                 {t("settings.providers.kindLabel")}
               </Text>
               <StyledSelect

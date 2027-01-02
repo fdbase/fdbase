@@ -665,7 +665,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
           <View testID="bots-settings-drawer" class="gap-5">
             <If when={props.bots.length > 1}>
               <View class="gap-1.5">
-                <Text class="text-base font-medium text-ink-secondary">切换同事</Text>
+                <Text class="text-base text-ink-secondary">切换同事</Text>
                 <View class="flex-row flex-wrap gap-1.5">
                   <Each of={props.bots} key={(b) => b.id}>
                     {(bot) => (
@@ -690,7 +690,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
               <View class="gap-5">
                 {/* Section 1: Identity Profile & Dedicated Model (ZC-22) */}
                 <View testID="bots-section-identity" class="gap-3">
-                  <Text class="text-base font-medium text-ink-secondary">身份档案与模型</Text>
+                  <Text class="text-base text-ink-secondary">身份档案与模型</Text>
 
                   {/* Curated Monochrome Icon Avatar Picker */}
                   <View class="flex-row items-center flex-wrap gap-1.5">
@@ -765,7 +765,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                           size={12}
                           class="tint-ink-tertiary"
                         />
-                        <Text class="text-base font-medium text-ink-secondary">系统提示词</Text>
+                        <Text class="text-base text-ink-secondary">系统提示词</Text>
                       </Button>
                       <Text class="text-xs text-ink-tertiary tabular-nums">
                         {`${promptDraft().length} 字`}
@@ -785,7 +785,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                   {/* ZC-22: Dedicated Bot Model Selector */}
                   <View testID="bots-model-binding-section" class="gap-1.5">
                     <View class="flex-row items-center justify-between gap-2">
-                      <Text class="text-base font-medium text-ink-secondary">专属模型</Text>
+                      <Text class="text-base text-ink-secondary">专属模型</Text>
                       <If when={Boolean(props.onOpenSettings)}>
                         <ToneButton
                           size="sm"
@@ -834,7 +834,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                   testID="bots-section-harness"
                   class="gap-2.5 border-t border-border pt-4"
                 >
-                  <Text class="text-base font-medium text-ink-secondary">Harness 执行引擎</Text>
+                  <Text class="text-base text-ink-secondary">Harness 执行引擎</Text>
 
                   {/* Pinned ZeroClaw (Recommended) */}
                   <Button
@@ -968,7 +968,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                   {/* ZC-22: Dynamic PG17 MCP Servers Binding */}
                   <View testID="bots-mcp-binding-section" class="gap-2">
                     <View class="flex-row items-center justify-between gap-2">
-                      <Text class="text-base font-medium text-ink-secondary">
+                      <Text class="text-base text-ink-secondary">
                         MCP 服务
                       </Text>
                       <If when={Boolean(props.onOpenSettings)}>
@@ -1032,7 +1032,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                                     }`}
                                   >
                                     <Text
-                                      class={`text-sm font-medium ${
+                                      class={`text-sm ${
                                         srv().hitlRequired
                                           ? "text-attention"
                                           : "text-ink-secondary"
@@ -1059,7 +1059,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                   </View>
 
                   <View class="flex-row items-center justify-between pt-1">
-                    <Text class="text-base font-medium text-ink-secondary">
+                    <Text class="text-base text-ink-secondary">
                       权限矩阵
                     </Text>
                     <If when={props.bindingsLoading}>
@@ -1150,7 +1150,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                                 }`}
                               >
                                 <Text
-                                  class={`text-sm font-medium ${
+                                  class={`text-sm ${
                                     row().hitlRequired
                                       ? "text-attention"
                                       : "text-ink-secondary"
@@ -1180,7 +1180,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                           size={12}
                           class="tint-ink-tertiary"
                         />
-                        <Text class="text-base font-medium text-ink-secondary">权限试算</Text>
+                        <Text class="text-base text-ink-secondary">权限试算</Text>
                       </Button>
 
                       <If when={evalOpen()}>
@@ -1267,7 +1267,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                     class="gap-2 border-t border-border pt-4"
                   >
                     <View class="flex-row items-center justify-between">
-                      <Text class="text-base font-medium text-ink-secondary">
+                      <Text class="text-base text-ink-secondary">
                         空间技能
                       </Text>
                       <Text class="text-xs text-ink-tertiary tabular-nums">
@@ -1365,7 +1365,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                   </View>
 
                   <View class="border-t border-border pt-3 gap-3">
-                    <Text class="text-base font-medium text-ink-secondary">状态与危险操作</Text>
+                    <Text class="text-base text-ink-secondary">状态与危险操作</Text>
 
                     <View class="flex-row items-center justify-between gap-3">
                       <View class="gap-0.5 flex-1">
@@ -1444,7 +1444,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
               testID="bots-work-capsule-bar"
               class="flex-row items-center justify-between rounded-[10px] bg-tint-group px-3 py-2 gap-2"
             >
-              <Text class="text-sm font-medium text-foreground truncate flex-1">
+              <Text class="text-sm text-foreground truncate flex-1">
                 {summarizeWorkCapsule(
                   props.tasks as BotTeamTaskWithWorkCapsule[],
                   props.pendingApprovalCount ?? 0,
@@ -1488,7 +1488,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
 
             {/* Full Delegation Form */}
             <View class="rounded-lg border border-border bg-tint-group p-3 gap-2.5">
-              <Text class="text-base font-medium text-ink-secondary">协作派活</Text>
+              <Text class="text-base text-ink-secondary">协作派活</Text>
               <If when={props.bots.length > 0}>
                 <View class="gap-2">
                   <View class="gap-1">
@@ -1586,7 +1586,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
             {/* Task List */}
             <View class="gap-2">
               <View class="flex-row items-center justify-between">
-                <Text class="text-base font-medium text-ink-secondary">空间协作任务</Text>
+                <Text class="text-base text-ink-secondary">空间协作任务</Text>
                 <Text class="text-xs text-ink-tertiary tabular-nums">
                   {`${filteredTasks().length} 项`}
                 </Text>

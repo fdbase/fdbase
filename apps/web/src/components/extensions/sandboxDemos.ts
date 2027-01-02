@@ -122,7 +122,6 @@ export const SANDBOX_BRIDGE_DEMO_SRCDOC = `<!doctype html>
     cursor: pointer;
     font: inherit;
     font-size: var(--type-caption);
-    font-weight: 500;
     padding: 5px 10px;
     border-radius: 999px;
     border: 1px solid var(--border);

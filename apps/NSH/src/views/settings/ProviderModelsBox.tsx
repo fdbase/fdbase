@@ -109,7 +109,7 @@ export function ProviderModelsBox(props: ProviderModelsBoxProps): JSX.Element {
     <View class="gap-2">
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-1.5">
-          <Text class="text-sm font-medium text-ink-secondary">
+          <Text class="text-sm text-ink-secondary">
             {t("settings.providers.modelsLabel")}
           </Text>
           <View style={G2} class="px-1.5 py-0.5 rounded-sm bg-tint-field">

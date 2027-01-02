@@ -198,7 +198,7 @@ function CalendarManagerDialogInner(props: InnerProps): JSX.Element {
         </View>
 
         <View class="gap-1">
-          <Text class="text-base font-medium text-ink-secondary">{t("calendar.mgr.color")}</Text>
+          <Text class="text-base text-ink-secondary">{t("calendar.mgr.color")}</Text>
           <View class="flex-row items-center gap-2 flex-wrap">
             <Each of={CALENDAR_COLOR_OPTIONS} key={(opt) => opt.id}>
               {(opt) => {

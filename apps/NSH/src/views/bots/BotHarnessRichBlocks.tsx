@@ -297,7 +297,7 @@ export function DiffPatchCollapsible(props: {
               return (
                 <View class="rounded-[8px] border border-border bg-background overflow-hidden">
                   <View class="px-2.5 py-1.5 border-b border-border flex-row items-center justify-between gap-2">
-                    <Text class="text-sm font-mono font-medium text-foreground truncate flex-1">
+                    <Text class="text-sm font-mono text-foreground truncate flex-1">
                       {patch().path}
                     </Text>
                     <View class="flex-row items-center gap-2 shrink-0">
@@ -315,7 +315,7 @@ export function DiffPatchCollapsible(props: {
                         <Text
                           class={`text-sm ${
                             copiedPath() === patch().path
-                              ? "text-added font-medium"
+                              ? "text-added"
                               : "text-ink-tertiary"
                           }`}
                         >

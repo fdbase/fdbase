@@ -39,7 +39,7 @@ export function WorkflowDagTimeline(props: WorkflowDagTimelineProps): JSX.Elemen
               {/* Layer Stage Header */}
               <View class="flex-row items-center gap-2">
                 <View class="min-h-7 py-0.5 px-2.5 rounded-full bg-tint-field items-center justify-center">
-                  <Text class="text-sm font-medium text-ink-secondary tabular-nums">
+                  <Text class="text-sm text-ink-secondary tabular-nums">
                     {t("workflows.dagLayerLabel", { index: layer().depth + 1 })}
                   </Text>
                 </View>
@@ -157,7 +157,7 @@ export function WorkflowDagTimeline(props: WorkflowDagTimelineProps): JSX.Elemen
 
                         {/* Formatted Config Preview Well */}
                         <View class="rounded-[10px] bg-code-bg px-3 py-2 gap-1">
-                          <Text class="text-sm font-medium text-ink-tertiary">
+                          <Text class="text-sm text-ink-tertiary">
                             {t("workflows.configPreviewLabel")}
                           </Text>
                           <Text class="text-sm font-mono text-ink-secondary">

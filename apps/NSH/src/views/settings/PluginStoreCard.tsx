@@ -72,7 +72,6 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
           active={isActivePack()}
           size="md"
         />
-
         <View class="flex-1 min-w-0 gap-0.5">
           <View class="flex-row items-center gap-1.5 min-w-0">
             <Text class="text-base font-medium text-foreground truncate">

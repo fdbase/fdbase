@@ -2016,7 +2016,7 @@ export function WorkspaceView(): JSX.Element {
                         style={MOTION.chevron}
                         class={`tint-ink-tertiary ${favoritesExpanded() ? "rotate-90" : ""}`}
                       />
-                      <Text class="text-xs font-medium text-ink-tertiary">
+                      <Text class="text-xs text-ink-tertiary">
                         {t("workspace.favorites")}
                       </Text>
                     </Button>
@@ -2093,7 +2093,7 @@ export function WorkspaceView(): JSX.Element {
                     </If>
 
                     <View class="px-2 pt-2 pb-0.5">
-                      <Text class="text-xs font-medium text-ink-tertiary">
+                      <Text class="text-xs text-ink-tertiary">
                         {t("workspace.allItems")}
                       </Text>
                     </View>
@@ -2415,7 +2415,7 @@ export function WorkspaceView(): JSX.Element {
             onPress={() => handleOpenTrash()}
           >
             <ToneIcon name="trash-2" size={14} class="tint-ink-tertiary shrink-0" />
-            <Text class="text-xs font-medium text-ink-secondary flex-1 truncate">
+            <Text class="text-xs text-ink-secondary flex-1 truncate">
               {isEn() ? "Trash" : "回收站"}
             </Text>
             <If when={trashItems().length > 0}>

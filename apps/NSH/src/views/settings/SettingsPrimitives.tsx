@@ -49,7 +49,7 @@ export function SettingsSubpageHeader(props: SettingsSubpageHeaderProps): JSX.El
         class="self-start min-h-8 px-2 -ml-2 rounded-sm flex-row items-center gap-1.5 hover:bg-tint-field"
       >
         <ToneIcon name="arrow-left" size={14} class="tint-ink-secondary" />
-        <Text class="text-sm font-medium text-ink-secondary">{props.backLabel}</Text>
+        <Text class="text-sm text-ink-secondary">{props.backLabel}</Text>
       </Button>
       <View class="flex-row items-center justify-between gap-4 flex-wrap">
         <Text class="text-xl font-semibold text-foreground">{props.title}</Text>
@@ -84,7 +84,7 @@ export function SettingsNavRow(props: SettingsNavRowProps): JSX.Element {
     >
       <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
         <SettingsRowIconBadge name={props.icon} />
-        <Text class="text-base font-medium text-foreground truncate">{props.title}</Text>
+        <Text class="text-base text-foreground truncate">{props.title}</Text>
       </View>
       <View class="flex-row items-center gap-2 shrink-0">
         <If when={Boolean(props.badge)}>{props.badge}</If>
@@ -106,7 +106,7 @@ export interface SettingsSectionHeadingProps {
 export function SettingsSectionHeading(props: SettingsSectionHeadingProps): JSX.Element {
   return (
     <View testID={props.testID} class="flex-row items-center justify-between gap-3 px-1">
-      <Text class="text-xs font-medium text-ink-tertiary">{props.title}</Text>
+      <Text class="text-xs text-ink-tertiary">{props.title}</Text>
       <If when={Boolean(props.accessory)}>
         <View class="flex-row items-center gap-1.5 shrink-0">{props.accessory}</View>
       </If>

@@ -334,7 +334,7 @@ export function ProviderBrandIcon(props: ProviderBrandIconProps): JSX.Element {
                 }
               >
                 <Text
-                  class={`${size() >= 24 ? "text-sm" : "text-xs"} font-semibold text-ink-secondary`}
+                  class={`${size() >= 24 ? "text-sm" : "text-xs"} font-medium text-ink-secondary`}
                 >
                   {monogram()}
                 </Text>
@@ -368,7 +368,7 @@ export function ProviderBrandIcon(props: ProviderBrandIconProps): JSX.Element {
               }
             >
               <Text
-                class={`${size() >= 32 ? "text-sm" : "text-xs"} font-semibold text-ink-secondary`}
+                class={`${size() >= 32 ? "text-sm" : "text-xs"} font-medium text-ink-secondary`}
               >
                 {monogram()}
               </Text>

@@ -181,7 +181,7 @@ export function CalendarEventSidePane(props: CalendarEventSidePaneProps): JSX.El
                 <View class="gap-2">
                   <View class="flex-row items-center gap-1.5">
                     <ToneIcon name="users" size={13} class="tint-ink-tertiary shrink-0" />
-                    <Text class="text-sm font-medium text-ink-secondary tabular-nums">
+                    <Text class="text-sm text-ink-secondary tabular-nums">
                       {isEn() ? `Attendees (${ev().attendees.length})` : `参会人 (${ev().attendees.length})`}
                     </Text>
                   </View>
@@ -199,7 +199,7 @@ export function CalendarEventSidePane(props: CalendarEventSidePaneProps): JSX.El
 
               <If when={ev().description.trim().length > 0}>
                 <View class="gap-1.5">
-                  <Text class="text-sm font-medium text-ink-secondary">
+                  <Text class="text-sm text-ink-secondary">
                     {isEn() ? "Notes" : "备注"}
                   </Text>
                   <View style={G2} class="rounded-[10px] bg-tint-field p-3">
@@ -219,7 +219,7 @@ export function CalendarEventSidePane(props: CalendarEventSidePaneProps): JSX.El
                 <View class="gap-2">
                   <View class="flex-row items-center gap-1.5">
                     <ToneIcon name="link" size={13} class="tint-ink-tertiary shrink-0" />
-                    <Text class="text-sm font-medium text-ink-secondary tabular-nums">
+                    <Text class="text-sm text-ink-secondary tabular-nums">
                       {isEn()
                         ? `Linked assets (${ev().linked_uris.length})`
                         : `关联工作区资产 (${ev().linked_uris.length})`}

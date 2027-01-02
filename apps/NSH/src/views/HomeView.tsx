@@ -240,11 +240,11 @@ export function HomeView(): JSX.Element {
           >
             <View class="flex-row items-center justify-between gap-3">
               <View class="flex-row items-center gap-2.5 min-w-0">
-                <Text class="text-lg font-semibold text-foreground">
+                <Text class="text-lg font-medium text-foreground">
                   {t("home.checklist.title")}
                 </Text>
                 <Text
-                  class="text-xs font-medium text-ink-tertiary tabular-nums"
+                  class="text-xs text-ink-tertiary tabular-nums"
                   testID="home-onboarding-progress"
                 >
                   {t("home.checklist.progress", {
@@ -301,8 +301,8 @@ export function HomeView(): JSX.Element {
                             when={step().done}
                             else={
                               <Text
-                                class={`text-xs font-medium tabular-nums ${
-                                  step().isPrimary ? "text-background" : "text-ink-secondary"
+                                class={`text-xs tabular-nums ${
+                                  step().isPrimary ? "font-medium text-background" : "text-ink-secondary"
                                 }`}
                               >
                                 {String(index() + 1)}
@@ -313,7 +313,7 @@ export function HomeView(): JSX.Element {
                           </If>
                         </View>
                         <Text
-                          class={`text-base font-medium truncate flex-1 ${
+                          class={`text-base truncate flex-1 ${
                             step().done ? "text-ink-secondary" : "text-foreground"
                           }`}
                         >
@@ -493,7 +493,7 @@ export function HomeView(): JSX.Element {
             }
           />
           <View class="gap-1.5">
-            <Text class="text-base font-medium text-ink-secondary">
+            <Text class="text-base text-ink-secondary">
               {isZhLocale() ? "初始布局模板" : "Starter template"}
             </Text>
             <View class="gap-1.5">

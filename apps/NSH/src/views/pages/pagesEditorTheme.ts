@@ -53,7 +53,7 @@ export function buildPageEditorClasses(fontSize: ChromeFontSize) {
       table: "my-3 border border-border rounded-[8px] overflow-hidden",
       tableRow: "border-b border-border",
       tableHeader:
-        "bg-surface px-3 py-2 text-sm font-medium text-ink-secondary border-r border-border",
+        "bg-surface px-3 py-2 text-sm text-ink-secondary border-r border-border",
       tableCell: "px-3 py-2 text-base text-foreground border-r border-border",
       image: "rounded-[8px] my-2 max-w-full",
     },

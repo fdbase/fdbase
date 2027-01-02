@@ -76,7 +76,7 @@ export function CalendarYearView(props: CalendarYearViewProps): JSX.Element {
                       class="flex-row items-center justify-between rounded-xs px-1 py-0.5 hover:bg-tint-field"
                     >
                       <Text
-                        class={`text-lg font-semibold ${
+                        class={`text-lg font-medium ${
                           isCurrentMonth() ? "text-primary" : "text-foreground"
                         }`}
                       >
@@ -129,7 +129,7 @@ export function CalendarYearView(props: CalendarYearViewProps): JSX.Element {
                                       <Text
                                         class={`text-xs tabular-nums ${tile().text} ${
                                           cell().isToday || count() > 0
-                                            ? "font-semibold"
+                                            ? "font-medium"
                                             : "font-normal"
                                         }`}
                                       >

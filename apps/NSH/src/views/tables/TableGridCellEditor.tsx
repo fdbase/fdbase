@@ -317,7 +317,7 @@ export function TableGridCellEditor(props: TableGridCellEditorProps): JSX.Elemen
               const tone = () => getTagToneSpec(formattedText(), colorMap());
               return (
                 <View class={`px-2 py-0.5 rounded-[6px] max-w-full ${tone().badgeClass}`}>
-                  <Text class={`text-xs font-medium truncate ${tone().textClass}`}>
+                  <Text class={`text-xs truncate ${tone().textClass}`}>
                     {formattedText()}
                   </Text>
                 </View>
@@ -354,7 +354,7 @@ export function TableGridCellEditor(props: TableGridCellEditorProps): JSX.Elemen
                 : isLink()
                   ? "text-cobalt"
                   : props.isPrimaryColumn
-                    ? "font-medium text-foreground"
+                    ? "text-foreground"
                     : "text-foreground"
           }`}
         >
@@ -372,7 +372,7 @@ export function TableGridCellEditor(props: TableGridCellEditorProps): JSX.Elemen
           onPress={() => props.onOpenRowPage(props.record)}
         >
           <ToneIcon name="panel-right" size={12} class="tint-ink-secondary" />
-          <Text class="text-sm font-medium text-ink-secondary">
+          <Text class="text-sm text-ink-secondary">
             {tablesGridCopy().openRowBtn}
           </Text>
         </Button>

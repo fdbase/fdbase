@@ -348,7 +348,7 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
 
         {/* Calendar Selector */}
         <View class="gap-1.5">
-          <Text class="text-base font-medium text-ink-secondary">{t("calendar.event.calendar")}</Text>
+          <Text class="text-base text-ink-secondary">{t("calendar.event.calendar")}</Text>
           <View class="flex-row items-center gap-1.5 flex-wrap">
             <Each of={props.calendars()} key={(c) => c.id}>
               {(cal) => {
@@ -434,7 +434,7 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
 
         {/* RRULE Presets */}
         <View class="gap-1.5">
-          <Text class="text-base font-medium text-ink-secondary">{t("calendar.event.repeat")}</Text>
+          <Text class="text-base text-ink-secondary">{t("calendar.event.repeat")}</Text>
           <View class="flex-row items-center gap-1.5 flex-wrap">
             <Each of={rruleOptions} key={(opt) => opt.value}>
               {(opt) => {
@@ -450,7 +450,7 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
                         : "bg-tint-group hover:bg-tint-field"
                     }`}
                   >
-                    <Text class={`text-base ${selected() ? "font-semibold text-foreground" : "text-ink-secondary"}`}>
+                    <Text class={`text-base ${selected() ? "font-medium text-foreground" : "text-ink-secondary"}`}>
                       {t(opt().labelKey)}
                     </Text>
                   </Button>
@@ -472,7 +472,7 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
         {/* EXDATE chips */}
         <If when={exdates().length > 0}>
           <View class="gap-1.5">
-            <Text class="text-sm font-medium text-ink-secondary">{t("calendar.event.exdates")}</Text>
+            <Text class="text-sm text-ink-secondary">{t("calendar.event.exdates")}</Text>
             <View class="flex-row items-center gap-1.5 flex-wrap">
               <Each of={exdates()} key={(d) => d}>
                 {(d) => (
@@ -495,7 +495,7 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
 
         {/* Transparency & Status */}
         <View class="gap-1.5">
-          <Text class="text-base font-medium text-ink-secondary">{t("calendar.event.transparency")}</Text>
+          <Text class="text-base text-ink-secondary">{t("calendar.event.transparency")}</Text>
           <ToneSegmented
             testID="cal-event-transparency"
             size="sm"
@@ -506,7 +506,7 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
         </View>
 
         <View class="gap-1.5">
-          <Text class="text-base font-medium text-ink-secondary">{t("calendar.event.status")}</Text>
+          <Text class="text-base text-ink-secondary">{t("calendar.event.status")}</Text>
           <ToneSegmented
             testID="cal-event-status"
             size="sm"

@@ -135,8 +135,8 @@ export function SettingsOptionCards<T extends string>(
                     />
                   </If>
                   <Text
-                    class={`text-sm font-medium truncate ${
-                      isSelected() ? "text-foreground" : "text-ink-secondary"
+                    class={`text-sm truncate ${
+                      isSelected() ? "font-medium text-foreground" : "text-ink-secondary"
                     }`}
                   >
                     {item().title}
@@ -156,8 +156,8 @@ export function SettingsOptionCards<T extends string>(
                   />
                 </View>
                 <Text
-                  class={`text-sm font-medium text-center truncate max-w-full ${
-                    isSelected() ? "text-foreground" : "text-ink-secondary"
+                  class={`text-sm text-center truncate max-w-full ${
+                    isSelected() ? "font-medium text-foreground" : "text-ink-secondary"
                   }`}
                 >
                   {item().title}
@@ -174,14 +174,14 @@ export function SettingsOptionCards<T extends string>(
                     style={
                       item().glyphFontFamily ? { fontFamily: item().glyphFontFamily } : undefined
                     }
-                    class="text-lg font-semibold text-foreground"
+                    class="text-lg font-medium text-foreground"
                   >
                     {item().glyph}
                   </Text>
                 </View>
                 <Text
-                  class={`text-sm font-medium text-center truncate max-w-full ${
-                    isSelected() ? "text-foreground" : "text-ink-secondary"
+                  class={`text-sm text-center truncate max-w-full ${
+                    isSelected() ? "font-medium text-foreground" : "text-ink-secondary"
                   }`}
                 >
                   {item().title}
@@ -203,8 +203,8 @@ export function SettingsOptionCards<T extends string>(
                   />
                 </View>
                 <Text
-                  class={`text-sm font-medium text-center truncate max-w-full ${
-                    isSelected() ? "text-foreground" : "text-ink-secondary"
+                  class={`text-sm text-center truncate max-w-full ${
+                    isSelected() ? "font-medium text-foreground" : "text-ink-secondary"
                   }`}
                 >
                   {item().title}

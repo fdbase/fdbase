@@ -191,7 +191,7 @@ export function WorkflowRunSidePane(props: WorkflowRunSidePaneProps): JSX.Elemen
               </If>
 
               <View class="gap-2">
-                <Text class="text-sm font-medium text-ink-secondary tabular-nums">
+                <Text class="text-sm text-ink-secondary tabular-nums">
                   {isEn() ? `Steps (${orderedSteps().length})` : `执行步骤 (${orderedSteps().length})`}
                 </Text>
                 <If
@@ -260,7 +260,7 @@ export function WorkflowRunSidePane(props: WorkflowRunSidePaneProps): JSX.Elemen
               <If when={hasNonEmptyPayload(run().output_json)}>
                 <View class="gap-1.5">
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-sm font-medium text-ink-secondary">
+                    <Text class="text-sm text-ink-secondary">
                       {isEn() ? "Output & Logs" : "运行产物与日志"}
                     </Text>
                     <ToneCopyButton

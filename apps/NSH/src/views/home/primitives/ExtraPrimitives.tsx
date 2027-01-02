@@ -173,7 +173,7 @@ export function MiniTablePrimitive(props: MiniTablePrimitiveProps): JSX.Element 
               {(col, idx) => (
                 <Text
                   style={{ numberOfLines: 1 }}
-                  class={`flex-1 min-w-0 text-xs font-medium line-clamp-1 truncate ${secondaryText()} ${
+                  class={`flex-1 min-w-0 text-xs line-clamp-1 truncate ${secondaryText()} ${
                     numericFlags()[idx()] ? "text-right" : "text-left"
                   }`}
                 >

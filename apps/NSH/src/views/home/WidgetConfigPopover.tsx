@@ -94,7 +94,7 @@ export function WidgetConfigPopover(props: WidgetConfigPopoverProps): JSX.Elemen
         {/* 1. Inline Card Rename */}
         <If when={Boolean(props.onRename)}>
           <View class="gap-1">
-            <Text class="text-sm font-medium text-ink-secondary px-1">
+            <Text class="text-sm text-ink-secondary px-1">
               {isZh() ? "卡片名称" : "Card title"}
             </Text>
             <View class="flex-row items-center gap-1">
@@ -128,7 +128,7 @@ export function WidgetConfigPopover(props: WidgetConfigPopoverProps): JSX.Elemen
         {/* 2. Size Chip Selector */}
         <If when={Boolean(props.onResize)}>
           <View class="gap-1">
-            <Text class="text-sm font-medium text-ink-secondary px-1">
+            <Text class="text-sm text-ink-secondary px-1">
               {t("widget.menu.resize")}
             </Text>
             <View class="flex-row flex-wrap gap-1">
@@ -149,8 +149,8 @@ export function WidgetConfigPopover(props: WidgetConfigPopoverProps): JSX.Elemen
                     }}
                   >
                     <Text
-                      class={`text-sm font-medium tabular-nums ${
-                        props.size === sz() ? "text-background" : "text-foreground"
+                      class={`text-sm tabular-nums ${
+                        props.size === sz() ? "font-medium text-background" : "text-foreground"
                       }`}
                     >
                       {sz()}
@@ -171,7 +171,7 @@ export function WidgetConfigPopover(props: WidgetConfigPopoverProps): JSX.Elemen
           <View class="gap-1.5">
             <If when={Boolean(props.onSurfaceChange)}>
               <View class="gap-1">
-                <Text class="text-sm font-medium text-ink-secondary px-1">
+                <Text class="text-sm text-ink-secondary px-1">
                   {isZh() ? "外观底面" : "Surface"}
                 </Text>
                 <Button
@@ -215,7 +215,7 @@ export function WidgetConfigPopover(props: WidgetConfigPopoverProps): JSX.Elemen
 
             <If when={Boolean(props.onDensityChange)}>
               <View class="gap-1">
-                <Text class="text-sm font-medium text-ink-secondary px-1">
+                <Text class="text-sm text-ink-secondary px-1">
                   {isZh() ? "排版密度" : "Density"}
                 </Text>
                 <View class="flex-row gap-1">
@@ -234,8 +234,8 @@ export function WidgetConfigPopover(props: WidgetConfigPopoverProps): JSX.Elemen
                     }}
                   >
                     <Text
-                      class={`text-sm font-medium ${
-                        !isCompact() ? "text-background" : "text-foreground"
+                      class={`text-sm ${
+                        !isCompact() ? "font-medium text-background" : "text-foreground"
                       }`}
                     >
                       {isZh() ? "舒适" : "Comfortable"}
@@ -256,8 +256,8 @@ export function WidgetConfigPopover(props: WidgetConfigPopoverProps): JSX.Elemen
                     }}
                   >
                     <Text
-                      class={`text-sm font-medium ${
-                        isCompact() ? "text-background" : "text-foreground"
+                      class={`text-sm ${
+                        isCompact() ? "font-medium text-background" : "text-foreground"
                       }`}
                     >
                       {isZh() ? "紧凑" : "Compact"}
