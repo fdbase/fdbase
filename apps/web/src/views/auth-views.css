@@ -110,7 +110,7 @@
 .auth-title {
   margin: 0;
   font-size: var(--text-title);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   line-height: var(--leading-tight);
   letter-spacing: -0.015em;
   color: var(--text);
@@ -523,7 +523,6 @@
 .setup-step-item.is-active {
   background-color: var(--field-strong);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
 }
 
 .setup-step-item.is-done {
@@ -586,7 +585,6 @@
 .setup-mode-tab.is-active {
   background-color: var(--surface);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
 }
 
 .setup-import-list,
@@ -669,7 +667,6 @@
 
 .setup-import-result-name {
   color: var(--text);
-  font-weight: var(--font-weight-medium);
 }
 
 .setup-import-result-meta {

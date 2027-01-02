@@ -188,7 +188,7 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
           onPress={props.onTurnIntoH1}
         >
           <Text
-            class={`text-base ${props.format.headingLevel === 1 ? "font-semibold text-foreground" : "text-ink-secondary"}`}
+            class={`text-base ${props.format.headingLevel === 1 ? "text-foreground" : "text-ink-secondary"}`}
           >
             H1
           </Text>
@@ -203,7 +203,7 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
           onPress={props.onTurnIntoH2}
         >
           <Text
-            class={`text-base ${props.format.headingLevel === 2 ? "font-semibold text-foreground" : "text-ink-secondary"}`}
+            class={`text-base ${props.format.headingLevel === 2 ? "text-foreground" : "text-ink-secondary"}`}
           >
             H2
           </Text>
@@ -218,7 +218,7 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
           onPress={props.onTurnIntoParagraph}
         >
           <Text
-            class={`text-base ${props.format.headingLevel === 0 ? "font-medium text-foreground" : "text-ink-secondary"}`}
+            class={`text-base ${props.format.headingLevel === 0 ? "text-foreground" : "text-ink-secondary"}`}
           >
             P
           </Text>
@@ -235,7 +235,7 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
           onPress={props.onToggleBold}
         >
           <Text
-            class={`text-base ${props.format.bold ? "font-semibold text-foreground" : "text-ink-secondary"}`}
+            class={`text-base ${props.format.bold ? "text-foreground" : "text-ink-secondary"}`}
           >
             B
           </Text>
@@ -250,7 +250,7 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
           onPress={props.onToggleItalic}
         >
           <Text
-            class={`text-base italic ${props.format.italic ? "font-medium text-foreground" : "text-ink-secondary"}`}
+            class={`text-base italic ${props.format.italic ? "text-foreground" : "text-ink-secondary"}`}
           >
             I
           </Text>
@@ -265,7 +265,7 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
           onPress={props.onToggleStrike}
         >
           <Text
-            class={`text-base line-through ${props.format.strike ? "font-medium text-foreground" : "text-ink-secondary"}`}
+            class={`text-base line-through ${props.format.strike ? "text-foreground" : "text-ink-secondary"}`}
           >
             S
           </Text>
@@ -319,7 +319,7 @@ export function SelectionBubbleBar(props: SelectionBubbleBarProps): JSX.Element 
               class={aiOpen() ? "tint-foreground" : "tint-ink-secondary"}
             />
             <Text
-              class={`text-base ${aiOpen() ? "font-medium text-foreground" : "text-ink-secondary"}`}
+              class={`text-base ${aiOpen() ? "text-foreground" : "text-ink-secondary"}`}
             >
               {editorCopy().bubbleAskAi}
             </Text>

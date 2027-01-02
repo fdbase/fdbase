@@ -208,9 +208,9 @@ export function MemorySidebarRail(props: MemorySidebarRailProps): JSX.Element {
                     <Text
                       class={`text-base truncate ${
                         isHotAccent()
-                          ? "font-medium text-cobalt"
+                          ? "text-cobalt"
                           : active()
-                            ? "font-medium text-foreground"
+                            ? "text-foreground"
                             : "text-ink-secondary"
                       }`}
                     >
@@ -241,7 +241,7 @@ export function MemorySidebarRail(props: MemorySidebarRailProps): JSX.Element {
           class="rounded-[12px] border border-border bg-tint-field/50 px-2.5 py-2.5 gap-2"
         >
           <View class="flex-row items-center justify-between gap-1.5">
-            <Text class="text-sm font-medium text-foreground truncate">
+            <Text class="text-sm text-foreground truncate">
               {t("memory.budget.title")}
             </Text>
             <ToneBadge
@@ -298,7 +298,7 @@ export function MemorySidebarRail(props: MemorySidebarRailProps): JSX.Element {
               <Text
                 class={`text-base truncate ${
                   props.topicFilter === null
-                    ? "font-medium text-foreground"
+                    ? "text-foreground"
                     : "text-ink-secondary"
                 }`}
               >
@@ -365,7 +365,7 @@ export function MemorySidebarRail(props: MemorySidebarRailProps): JSX.Element {
                         <Text
                           class={`text-base truncate ${
                             groupSelected()
-                              ? "font-medium text-foreground"
+                              ? "text-foreground"
                               : "text-ink-secondary"
                           }`}
                         >
@@ -413,7 +413,7 @@ export function MemorySidebarRail(props: MemorySidebarRailProps): JSX.Element {
                                 <Text
                                   class={`text-base truncate ${
                                     childSelected()
-                                      ? "font-medium text-foreground"
+                                      ? "text-foreground"
                                       : "text-ink-secondary"
                                   }`}
                                 >
@@ -466,7 +466,7 @@ export function MemorySidebarRail(props: MemorySidebarRailProps): JSX.Element {
                 <Text
                   class={`text-base truncate ${
                     props.topicFilter === UNCATEGORIZED_TOPIC
-                      ? "font-medium text-foreground"
+                      ? "text-foreground"
                       : "text-ink-secondary"
                   }`}
                 >
@@ -519,7 +519,7 @@ export function MemorySidebarRail(props: MemorySidebarRailProps): JSX.Element {
                     <Text
                       class={`text-base truncate ${
                         active()
-                          ? "font-medium text-foreground"
+                          ? "text-foreground"
                           : "text-ink-secondary"
                       }`}
                     >

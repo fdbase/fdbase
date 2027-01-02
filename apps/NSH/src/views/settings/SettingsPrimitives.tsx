@@ -21,7 +21,7 @@ export interface SettingsPageHeaderProps {
 export function SettingsPageHeader(props: SettingsPageHeaderProps): JSX.Element {
   return (
     <View testID={props.testID} class="flex-row items-center justify-between gap-4 flex-wrap">
-      <Text class="text-2xl font-semibold text-foreground">{props.title}</Text>
+      <Text class="text-2xl font-medium text-foreground">{props.title}</Text>
       <If when={Boolean(props.actions)}>
         <View class="flex-row items-center gap-2 shrink-0 flex-wrap">{props.actions}</View>
       </If>
@@ -52,7 +52,7 @@ export function SettingsSubpageHeader(props: SettingsSubpageHeaderProps): JSX.El
         <Text class="text-sm text-ink-secondary">{props.backLabel}</Text>
       </Button>
       <View class="flex-row items-center justify-between gap-4 flex-wrap">
-        <Text class="text-xl font-semibold text-foreground">{props.title}</Text>
+        <Text class="text-xl font-medium text-foreground">{props.title}</Text>
         <If when={Boolean(props.actions)}>
           <View class="flex-row items-center gap-2 shrink-0 flex-wrap">{props.actions}</View>
         </If>

@@ -124,7 +124,7 @@ export function ModelRolesSubpane(props: ModelRolesSubpaneProps): JSX.Element {
                   idx() < MODEL_ROLE_KEYS.length - 1 ? "border-b border-border" : ""
                 }`}
               >
-                <Text class="text-base font-medium text-foreground">
+                <Text class="text-base text-foreground">
                   {t(`settings.modelRoles.role.${role()}` as MessageKey)}
                 </Text>
                 <View class="flex-row gap-2 flex-wrap">

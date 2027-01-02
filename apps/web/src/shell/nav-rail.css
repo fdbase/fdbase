@@ -106,7 +106,6 @@
   background-color: var(--avatar-user);
   color: var(--avatar-fg);
   font-size: var(--text-caption);
-  font-weight: var(--font-weight-medium);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -180,7 +179,6 @@
 
 .nav-more-item.is-selected {
   background-color: var(--roster-selected);
-  font-weight: var(--font-weight-medium);
 }
 
 .nav-more-item-icon {
@@ -263,7 +261,6 @@
 
 .nav-user-popover-item.is-selected {
   background-color: var(--roster-selected);
-  font-weight: var(--font-weight-medium);
 }
 
 .nav-user-popover-item-label {

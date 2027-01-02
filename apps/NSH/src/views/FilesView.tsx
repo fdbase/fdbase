@@ -696,7 +696,7 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
         testID="files-top-bar"
       >
         <View class="flex-row items-center gap-3 min-w-0">
-          <Text class="text-lg font-semibold text-foreground">{t("files.title")}</Text>
+          <Text class="text-lg font-medium text-foreground">{t("files.title")}</Text>
           <ToneSegmented
             items={faceSegments()}
             value={activeFace}
@@ -839,7 +839,7 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
                             onPress={() => handleOpenItem(item())}
                           >
                             <FileTypeIcon name={item().name} isDir={item().isDir} size={18} />
-                            <Text class="text-base font-medium text-foreground truncate w-full">
+                            <Text class="text-base text-foreground truncate w-full">
                               {item().name}
                             </Text>
                             <View class="flex-row items-center justify-between w-full gap-1">
@@ -920,7 +920,7 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
                   />
                 </If>
                 <Text
-                  class="text-base font-medium text-foreground truncate"
+                  class="text-base text-foreground truncate"
                   testID="files-preview-title"
                 >
                   {selectedItem()?.name ?? ""}

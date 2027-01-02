@@ -189,9 +189,7 @@ export function SettingsView(): JSX.Element {
           class={selected() ? "tint-foreground" : "tint-ink-secondary"}
         />
         <Text
-          class={`text-sm truncate flex-1 ${
-            selected() ? "font-medium text-foreground" : "text-foreground"
-          }`}
+          class="text-sm truncate flex-1 text-foreground"
         >
           {t(item().labelKey)}
         </Text>

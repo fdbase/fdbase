@@ -175,8 +175,8 @@ html[data-theme='light'] {
   --layout: 0.3s var(--spring);
   --edge-size: 48px;
 
-  /* Typography — Tone UI Self-Hosted Bilingual Font Stack (default: MiSans VF) */
-  --font: 'Tone CJK Punct Web', 'Tone Sans', 'Tone CJK Sans', 'Inter Variable', 'MiSans VF', 'MiSans',
+  /* Typography — Tone UI Self-Hosted Bilingual Font Stack (default: HarmonyOS Sans SC) */
+  --font: 'Tone CJK Punct Harmony', 'Tone Sans', 'Tone CJK Harmony', 'HarmonyOS Sans SC', 'HarmonyOS Sans', 'Inter Variable',
     -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', sans-serif;
   --mono: 'Tone Mono', 'IBM Plex Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, 'DejaVu Sans Mono', monospace;
   --font-sans: var(--font);
@@ -186,19 +186,11 @@ html[data-theme='light'] {
 }
 
 /* Semantic weight ladder — kept outside html[data-theme='light'] so explicit light/dark
-   theme attributes can never outrank non-MiSans font presets.
+   theme attributes can never outrank font presets.
+   Default (:root) & standard CSS-weight presets (harmony, oppo, system, mono) use 400/500/600/700;
    MiSans VF uses a non-standard wght axis (Regular=330, Medium=380, Demibold=450, Semibold=520, Bold=630),
-   so default (:root) & misans map regular/medium/semibold/bold to 330/400/490/600;
-   standard CSS-weight presets (harmony, oppo, system, mono) use 400/500/600/700. */
+   so [data-font-preset='misans'] calibrates regular/medium/semibold/bold to 330/400/490/600. */
 :root,
-html[data-font-preset='misans'],
-[data-font-preset='misans'] {
-  --font-weight-regular: 330;
-  --font-weight-medium: 400;
-  --font-weight-semibold: 490;
-  --font-weight-bold: 600;
-}
-
 html[data-font-preset='harmony'],
 html[data-font-preset='oppo'],
 html[data-font-preset='system'],
@@ -211,6 +203,14 @@ html[data-font-preset='mono'],
   --font-weight-medium: 500;
   --font-weight-semibold: 600;
   --font-weight-bold: 700;
+}
+
+html[data-font-preset='misans'],
+[data-font-preset='misans'] {
+  --font-weight-regular: 330;
+  --font-weight-medium: 400;
+  --font-weight-semibold: 490;
+  --font-weight-bold: 600;
 }
 
 html[data-theme='light'] {

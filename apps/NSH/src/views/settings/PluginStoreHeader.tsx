@@ -57,7 +57,7 @@ export function PluginStoreHeader(props: PluginStoreHeaderProps): JSX.Element {
     <View testID="plugins-store-header" class="gap-3.5">
       {/* Row 1: Title + Search + Overflow Menu */}
       <View class="flex-row items-center justify-between gap-4">
-        <Text class="text-2xl font-semibold text-foreground shrink-0">
+        <Text class="text-2xl font-medium text-foreground shrink-0">
           {t("settings.plugins.storeTitle")}
         </Text>
 
@@ -206,7 +206,7 @@ export function PluginStoreHeader(props: PluginStoreHeaderProps): JSX.Element {
                 >
                   <Text
                     class={`text-sm ${
-                      active() ? "font-medium text-foreground" : "text-ink-secondary"
+                      active() ? "text-foreground" : "text-ink-secondary"
                     }`}
                   >
                     {tab().label}
@@ -234,7 +234,7 @@ export function PluginStoreHeader(props: PluginStoreHeaderProps): JSX.Element {
             <Text
               class={`text-sm ${
                 !isSearching() && props.activeTab === "installed"
-                  ? "font-medium text-foreground"
+                  ? "text-foreground"
                   : "text-ink-secondary"
               }`}
             >

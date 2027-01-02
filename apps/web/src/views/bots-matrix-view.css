@@ -60,7 +60,7 @@
 
 .bots-sidebar-title {
   font-size: var(--text-title3);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   color: var(--text);
   white-space: nowrap;
 }
@@ -324,7 +324,7 @@
 
 .bots-header-title {
   font-size: var(--text-body);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   line-height: var(--leading-tight);
   color: var(--text);
 }
@@ -406,7 +406,7 @@
 
 .bots-empty-title {
   font-size: var(--text-title2);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -1057,7 +1057,6 @@
 .bots-inspector-tab.is-active {
   background-color: var(--chip-on);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
   box-shadow: var(--chip-shadow);
 }
 

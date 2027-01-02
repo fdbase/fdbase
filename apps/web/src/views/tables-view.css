@@ -37,7 +37,7 @@
 .tables-roster-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   letter-spacing: -0.01em;
   color: var(--text);
 }
@@ -172,10 +172,6 @@
   color: var(--text);
 }
 
-.tables-roster-row-wrap.is-selected .tables-roster-name {
-  font-weight: var(--font-weight-medium);
-}
-
 .tables-roster-body {
   flex: 1;
   min-width: 0;
@@ -264,7 +260,7 @@
 .tables-empty-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -361,7 +357,7 @@
 .tables-topbar-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   letter-spacing: -0.01em;
   color: var(--text);
   white-space: nowrap;
@@ -409,7 +405,6 @@
 .tables-view-tab.is-active {
   background-color: var(--chip-on);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
   box-shadow: var(--chip-shadow);
 }
 
@@ -597,7 +592,6 @@
 .tables-mode-seg-btn.is-active {
   background-color: var(--chip-on);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
   box-shadow: var(--chip-shadow);
 }
 
@@ -715,7 +709,6 @@
 .tables-filter-logic-btn.is-active {
   background-color: var(--chip-on);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
   box-shadow: var(--chip-shadow);
 }
 
@@ -1307,7 +1300,6 @@
 
 .tables-multiselect-option.is-selected {
   background-color: var(--roster-selected);
-  font-weight: var(--font-weight-medium);
 }
 
 .tables-grid-empty-row td {

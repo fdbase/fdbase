@@ -318,7 +318,6 @@
 .tmv-cal-day-num.is-today {
   background-color: var(--accent-fill);
   color: var(--on-accent);
-  font-weight: var(--font-weight-medium);
 }
 
 .tmv-cal-day-count {
@@ -549,7 +548,7 @@
 
 .tmv-kpi-value {
   font-size: var(--text-title);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 

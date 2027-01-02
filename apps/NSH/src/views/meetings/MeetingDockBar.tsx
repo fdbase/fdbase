@@ -125,7 +125,7 @@ export function MeetingDockBar(props: MeetingDockBarProps): JSX.Element {
                 style={recDotMotion.style}
                 class={`h-2 w-2 rounded-full ${props.paused() ? "bg-warning" : "bg-destructive"}`}
               />
-              <Text testID="meetings-duration-readout" class="text-base font-mono font-medium text-foreground tabular-nums">
+              <Text testID="meetings-duration-readout" class="text-base font-mono text-foreground tabular-nums">
                 {formatDurationSec(props.durationSec())}
               </Text>
             </View>

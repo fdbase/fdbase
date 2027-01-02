@@ -154,7 +154,7 @@ export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
       <View class="h-[46px] px-3.5 border-b border-outline/40 flex-row items-center justify-between gap-1.5">
         <View class="flex-row items-center gap-1.5 min-w-0 pl-0.5">
           <ToneIcon name="mic" size={14} class="tint-ink-secondary shrink-0" />
-          <Text class="text-lg font-semibold text-foreground truncate">
+          <Text class="text-lg font-medium text-foreground truncate">
             {isZh() ? "会议" : "Meetings"}
           </Text>
           <If when={props.serverMeetings().length > 0}>
@@ -306,7 +306,7 @@ export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
                           <Text
                             class={`text-base flex-1 truncate ${
                               isSelected()
-                                ? "font-medium text-foreground"
+                                ? "text-foreground"
                                 : "text-foreground/90"
                             }`}
                           >
@@ -390,7 +390,7 @@ export function MeetingsSidebar(props: MeetingsSidebarProps): JSX.Element {
                       class="rounded-[8px] bg-background border border-border px-2.5 py-2 flex-row items-center justify-between gap-2"
                     >
                       <View class="flex-1 min-w-0 gap-0.5">
-                        <Text class="text-base font-medium text-foreground truncate">
+                        <Text class="text-base text-foreground truncate">
                           {item().title || item().id}
                         </Text>
                         <Text class="text-xs text-ink-tertiary tabular-nums">

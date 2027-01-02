@@ -213,10 +213,6 @@
   color: var(--text);
 }
 
-.side-pane-tab.is-active .side-pane-tab-title {
-  font-weight: var(--font-weight-medium);
-}
-
 .side-pane-tab-title {
   flex: 1;
   min-width: 0;
@@ -349,7 +345,6 @@
 
 .side-pane-overview-row.is-active {
   background-color: var(--roster-selected);
-  font-weight: var(--font-weight-medium);
 }
 
 .side-pane-overview-row-main {
@@ -847,7 +842,6 @@
 .side-pane-diff-source-btn.is-active {
   background-color: var(--background);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
 }
 
 .side-pane-diff-accordion {
@@ -891,7 +885,6 @@
 
 .side-pane-diff-filename {
   font-size: var(--text-body);
-  font-weight: var(--font-weight-medium);
   color: var(--text);
   flex-shrink: 0;
 }

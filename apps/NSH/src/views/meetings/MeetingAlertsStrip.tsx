@@ -61,7 +61,7 @@ export function MeetingAlertsStrip(props: MeetingAlertsStripProps): JSX.Element 
             class="flex-row items-center justify-between gap-3 rounded-[10px] bg-cobalt/12 border border-cobalt/35 px-3.5 py-2"
           >
             <View class="flex-1 min-w-0 gap-0.5">
-              <Text class="text-base font-medium text-foreground">
+              <Text class="text-base text-foreground">
                 {isZh()
                   ? `检测到正在进行中的 ${props.detectedMeeting()!.appName}（绝不自动偷录）`
                   : `Active ${props.detectedMeeting()!.appName} session detected (never auto-records)`}

@@ -134,7 +134,7 @@ export function TypographySettingsPane(): JSX.Element {
         </View>
 
         <View class="gap-0.5 items-start min-w-0">
-          <Text class="text-sm font-medium text-foreground">
+          <Text class="text-sm text-foreground">
             {t(opt.labelKey)}
           </Text>
           <Text class="text-xs text-ink-tertiary">

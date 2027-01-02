@@ -257,7 +257,7 @@ export function AudioSettingsPane(): JSX.Element {
 
   return (
     <View class="gap-5">
-      <Text class="text-2xl font-semibold text-foreground">{t("settings.audio.title")}</Text>
+      <Text class="text-2xl font-medium text-foreground">{t("settings.audio.title")}</Text>
 
       {/* Main Recording + PIPL Consent Group */}
       <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">

@@ -434,7 +434,7 @@ export function ExtensionSlotHost(props: ExtensionSlotHostProps): JSX.Element {
           >
             <Text class="text-sm text-ink-tertiary">{node.label}</Text>
             <View class="flex-row items-baseline gap-1.5">
-              <Text class="text-xl font-semibold text-foreground tabular-nums">{node.value}</Text>
+              <Text class="text-xl font-medium text-foreground tabular-nums">{node.value}</Text>
               <If when={Boolean(node.unit)}>
                 <Text class="text-sm text-ink-secondary">{node.unit}</Text>
               </If>

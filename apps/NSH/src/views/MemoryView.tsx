@@ -1031,7 +1031,7 @@ export function MemoryView(): JSX.Element {
             <ToneIcon name="panel-left" size={15} />
           </Button>
 
-          <Text class="text-xl font-semibold text-foreground">{t("memory.title")}</Text>
+          <Text class="text-xl font-medium text-foreground">{t("memory.title")}</Text>
 
           <View
             testID="memory-hot-tokens"
@@ -1207,7 +1207,7 @@ export function MemoryView(): JSX.Element {
           >
             <Text
               class={`text-base ${
-                staleFilter() === "stale_only" ? "font-medium text-warning" : "text-ink-secondary"
+                staleFilter() === "stale_only" ? "text-warning" : "text-ink-secondary"
               }`}
             >
               {t("memory.stale.filterOnly")}
@@ -1438,7 +1438,7 @@ export function MemoryView(): JSX.Element {
                     class="shrink-0 self-start mx-6 mb-4 px-4 py-2.5 rounded-[14px] border border-border bg-surface flex-row items-center gap-3 flex-wrap"
                   >
                     <View class="flex-row items-center gap-2">
-                      <Text class="text-base font-medium text-foreground tabular-nums">
+                      <Text class="text-base text-foreground tabular-nums">
                         {t("memory.select.count", { count: String(selectedIds().length) })}
                       </Text>
                       <ToneButton

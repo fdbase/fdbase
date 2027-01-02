@@ -136,7 +136,7 @@ export function SettingsOptionCards<T extends string>(
                   </If>
                   <Text
                     class={`text-sm truncate ${
-                      isSelected() ? "font-medium text-foreground" : "text-ink-secondary"
+                      isSelected() ? "text-foreground" : "text-ink-secondary"
                     }`}
                   >
                     {item().title}
@@ -157,7 +157,7 @@ export function SettingsOptionCards<T extends string>(
                 </View>
                 <Text
                   class={`text-sm text-center truncate max-w-full ${
-                    isSelected() ? "font-medium text-foreground" : "text-ink-secondary"
+                    isSelected() ? "text-foreground" : "text-ink-secondary"
                   }`}
                 >
                   {item().title}
@@ -181,7 +181,7 @@ export function SettingsOptionCards<T extends string>(
                 </View>
                 <Text
                   class={`text-sm text-center truncate max-w-full ${
-                    isSelected() ? "font-medium text-foreground" : "text-ink-secondary"
+                    isSelected() ? "text-foreground" : "text-ink-secondary"
                   }`}
                 >
                   {item().title}
@@ -204,7 +204,7 @@ export function SettingsOptionCards<T extends string>(
                 </View>
                 <Text
                   class={`text-sm text-center truncate max-w-full ${
-                    isSelected() ? "font-medium text-foreground" : "text-ink-secondary"
+                    isSelected() ? "text-foreground" : "text-ink-secondary"
                   }`}
                 >
                   {item().title}

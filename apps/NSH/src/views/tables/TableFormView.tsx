@@ -244,7 +244,7 @@ export function TableFormView(props: TableFormViewProps): JSX.Element {
             class="w-full max-w-[640px] rounded-[16px] bg-panel border border-border p-6 gap-5"
           >
             <View class="gap-1.5 pb-3 border-b border-border">
-              <Text class="text-xl font-semibold text-foreground" testID="tables-form-title">
+              <Text class="text-xl font-medium text-foreground" testID="tables-form-title">
                 {cfgTitle() || props.table.name}
               </Text>
               <If when={Boolean(cfgDesc().trim())}>
@@ -286,9 +286,9 @@ export function TableFormView(props: TableFormViewProps): JSX.Element {
                             size={13}
                             class="tint-ink-tertiary"
                           />
-                          <Text class="text-base font-medium text-foreground">{field().name}</Text>
+                          <Text class="text-base text-foreground">{field().name}</Text>
                           <If when={isFieldRequired(field())}>
-                            <Text class="text-sm font-medium text-destructive">*</Text>
+                            <Text class="text-sm text-destructive">*</Text>
                           </If>
                         </View>
                         <If
@@ -434,7 +434,7 @@ export function TableFormView(props: TableFormViewProps): JSX.Element {
                           );
                         }}
                       >
-                        <Text class={`text-xs ${req() ? "font-medium text-destructive" : "text-ink-tertiary"}`}>
+                        <Text class={`text-xs ${req() ? "text-destructive" : "text-ink-tertiary"}`}>
                           {zh() ? "必填" : "Req"}
                         </Text>
                       </Button>

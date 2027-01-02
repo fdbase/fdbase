@@ -21,7 +21,7 @@ export function TablesSidebar(props: TablesSidebarProps): JSX.Element {
     <If when={!props.hideSidebar}>
       <View class="w-[272px] bg-sidebar border-r border-border flex-col" testID="tables-sidebar">
         <View class="h-[46px] px-4 flex-row items-center justify-between gap-2 border-b border-outline/40">
-          <Text class="text-lg font-semibold text-foreground">{t("tables.title")}</Text>
+          <Text class="text-lg font-medium text-foreground">{t("tables.title")}</Text>
           <Button
             testID="tables-create-table-btn"
             accessibilityLabel={t("tables.newTable")}
@@ -59,9 +59,7 @@ export function TablesSidebar(props: TablesSidebarProps): JSX.Element {
                     class={props.activeTableId() === tbl().id ? "tint-foreground" : "tint-ink-tertiary"}
                   />
                   <Text
-                    class={`text-base truncate flex-1 ${
-                      props.activeTableId() === tbl().id ? "font-medium text-foreground" : "text-foreground"
-                    }`}
+                    class="text-base truncate flex-1 text-foreground"
                   >
                     {tbl().name}
                   </Text>

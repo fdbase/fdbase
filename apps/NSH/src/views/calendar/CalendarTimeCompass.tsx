@@ -180,7 +180,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
                                   <Text
                                     class={`text-xs ${
                                       isCurrentMonth()
-                                        ? "font-medium text-foreground"
+                                        ? "text-foreground"
                                         : "text-ink-secondary"
                                     }`}
                                   >
@@ -275,9 +275,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
                                   }`}
                                 >
                                   <Text
-                                    class={`text-xs tabular-nums ${tile().text} ${
-                                      cell().isToday || count() > 0 ? "font-medium" : "font-normal"
-                                    }`}
+                                    class={`text-xs tabular-nums ${tile().text}`}
                                   >
                                     {String(cell().dayNumber)}
                                   </Text>
@@ -325,7 +323,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
                               <Text
                                 class={`text-xs ${
                                   day().isToday || isSelected()
-                                    ? "font-medium text-foreground"
+                                    ? "text-foreground"
                                     : "text-ink-tertiary"
                                 }`}
                               >
@@ -434,7 +432,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
               <Text
                 class={`text-sm ${
                   props.selectedCalendarId() === null
-                    ? "font-medium text-foreground"
+                    ? "text-foreground"
                     : "text-ink-secondary"
                 }`}
               >
@@ -464,7 +462,7 @@ export function CalendarTimeCompass(props: CalendarTimeCompassProps): JSX.Elemen
                       <Text
                         style={{ numberOfLines: 1 }}
                         class={`text-sm truncate flex-1 ${
-                          isSelected() ? "font-medium text-foreground" : "text-ink-secondary"
+                          isSelected() ? "text-foreground" : "text-ink-secondary"
                         }`}
                       >
                         {cal().name}

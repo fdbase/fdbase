@@ -82,7 +82,7 @@
 
 .cal-range-label {
   font-size: var(--text-title3);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   color: var(--text);
   letter-spacing: -0.01em;
   margin-left: var(--space-4);
@@ -126,7 +126,6 @@
 .cal-segmented-btn.is-active {
   background-color: var(--chip-on);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
   box-shadow: var(--chip-shadow);
 }
 
@@ -378,7 +377,6 @@
 .cal-day-num.is-today-badge {
   background-color: var(--accent-fill);
   color: var(--on-accent);
-  font-weight: var(--font-weight-medium);
 }
 
 .cal-day-events {
@@ -1213,7 +1211,6 @@
 
 .cal-manage-item-name {
   font-size: var(--text-body);
-  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -1378,7 +1375,7 @@
 .cal-empty-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 

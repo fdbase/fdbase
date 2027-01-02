@@ -81,7 +81,7 @@ export function MeetingTranscriptDrawer(props: MeetingTranscriptDrawerProps): JS
       {/* Compact 46px Drawer Header */}
       <View class="h-[46px] px-4 border-b border-outline/40 flex-row items-center justify-between gap-2 shrink-0">
         <View class="flex-row items-center gap-2 min-w-0">
-          <Text class="text-lg font-semibold text-foreground">
+          <Text class="text-lg font-medium text-foreground">
             {isZh() ? "逐字稿" : "Transcript"}
           </Text>
           <Text class="text-xs text-ink-tertiary tabular-nums">
@@ -247,7 +247,7 @@ export function MeetingTranscriptDrawer(props: MeetingTranscriptDrawerProps): JS
                           class="rounded-sm px-1 py-0.5 -ml-1 hover:bg-tint-field flex-row items-center gap-1"
                           onPress={() => startInlineRename(rawSpeaker())}
                         >
-                          <Text class="text-base font-medium text-foreground truncate">
+                          <Text class="text-base text-foreground truncate">
                             {displaySpeaker()}
                           </Text>
                           <ToneIcon name="pencil" size={10} class="tint-ink-tertiary" />

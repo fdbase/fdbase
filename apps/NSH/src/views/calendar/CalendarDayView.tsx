@@ -197,7 +197,7 @@ export function CalendarDayView(props: CalendarDayViewProps): JSX.Element {
                         <View class={`h-2 w-2 rounded-full shrink-0 ${dotClass()}`} />
                         <Text
                           style={{ numberOfLines: 1 }}
-                          class="text-base font-medium text-foreground truncate flex-1"
+                          class="text-base text-foreground truncate flex-1"
                         >
                           {occ().title}
                         </Text>
@@ -282,7 +282,7 @@ export function CalendarDayView(props: CalendarDayViewProps): JSX.Element {
                       <View class={`h-2 w-2 rounded-full shrink-0 ${dotClass()}`} />
                       <Text
                         style={{ numberOfLines: 1 }}
-                        class="text-base font-medium text-foreground truncate flex-1"
+                        class="text-base text-foreground truncate flex-1"
                       >
                         {occ().title}
                       </Text>

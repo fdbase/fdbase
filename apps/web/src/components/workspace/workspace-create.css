@@ -40,7 +40,7 @@
 .ws-empty-starter-card:disabled { opacity: 0.4; cursor: not-allowed; }
 .ws-empty-starter-card-top { display: flex; align-items: center; gap: var(--space-6); min-width: 0; }
 .ws-empty-starter-icon { display: inline-flex; align-items: center; justify-content: center; color: var(--secondary); flex-shrink: 0; }
-.ws-empty-starter-title { font-size: var(--text-body); font-weight: var(--font-weight-medium); color: var(--text); }
+.ws-empty-starter-title { font-size: var(--text-body); color: var(--text); }
 .ws-empty-starter-desc { font-size: var(--text-callout); color: var(--tertiary); line-height: var(--leading-tight); }
 .ws-empty-starter-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-8); }
 .ws-empty-starter-chip {

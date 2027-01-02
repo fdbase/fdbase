@@ -106,7 +106,7 @@ export function WorkspaceMemoryPreview(props: WorkspaceMemoryPreviewProps): JSX.
             <If when={breadcrumbs().length > 0} else={
               <View class="flex-row items-center gap-1.5 min-w-0">
                 <ToneIcon name="brain" size={14} class="tint-ink-secondary shrink-0" />
-                <Text class="text-base font-medium text-foreground truncate">{props.node.title_cache}</Text>
+                <Text class="text-base text-foreground truncate">{props.node.title_cache}</Text>
               </View>
             }>
               <Each of={breadcrumbs()} key={(crumb) => crumb.id}>
@@ -118,7 +118,7 @@ export function WorkspaceMemoryPreview(props: WorkspaceMemoryPreviewProps): JSX.
                       <If when={!isLast() && Boolean(props.onSelectBreadcrumb)} else={
                         <View class="flex-row items-center gap-1 min-w-0">
                           <ToneIcon name={isLast() ? "file-text" : "brain"} size={13} class="tint-ink-secondary shrink-0" />
-                          <Text class="text-base font-medium text-foreground truncate" testID={isLast() ? "memory-projection-title" : undefined}>{crumb().title}</Text>
+                          <Text class="text-base text-foreground truncate" testID={isLast() ? "memory-projection-title" : undefined}>{crumb().title}</Text>
                         </View>
                       }>
                         <Button style={MOTION.hover} class="px-1.5 py-0.5 rounded-[5px] hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring min-w-0" onPress={() => props.onSelectBreadcrumb?.(crumb().id)}>
@@ -163,7 +163,7 @@ export function WorkspaceMemoryPreview(props: WorkspaceMemoryPreviewProps): JSX.
                 <View class="flex-row items-center justify-between gap-2 flex-wrap">
                   <View class="flex-row items-center gap-2 min-w-0">
                     <ToneIcon name="brain" size={15} class="tint-ink-secondary shrink-0" />
-                    <Text class="text-lg font-semibold font-mono text-foreground truncate">{props.node.title_cache}</Text>
+                    <Text class="text-lg font-medium font-mono text-foreground truncate">{props.node.title_cache}</Text>
                     <If when={parsedTarget()?.kind === "hot_doc"}><ToneBadge label={strategySlug()} tone="neutral" /></If>
                   </View>
                   <Text class="text-xs font-mono text-ink-tertiary tabular-nums shrink-0">

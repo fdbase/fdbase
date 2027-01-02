@@ -81,7 +81,7 @@ body.col-resizing,
 .roster-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   letter-spacing: -0.01em;
   color: var(--text);
 }
@@ -392,7 +392,6 @@ body.col-resizing,
 
 .roster-filter-option.is-selected {
   background-color: var(--roster-selected);
-  font-weight: var(--font-weight-medium);
 }
 
 .roster-filter-option-left {
@@ -483,7 +482,7 @@ body.col-resizing,
 .roster-dialog-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 

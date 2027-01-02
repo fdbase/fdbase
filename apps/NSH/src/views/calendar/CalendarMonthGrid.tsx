@@ -103,7 +103,7 @@ export function CalendarMonthGrid(props: CalendarMonthGridProps): JSX.Element {
                         <Text
                           class={`text-sm tabular-nums ${
                             cell().isToday
-                              ? "font-medium text-primary-foreground"
+                              ? "text-primary-foreground"
                               : cell().inCurrentMonth
                                 ? "text-foreground"
                                 : "text-ink-tertiary"

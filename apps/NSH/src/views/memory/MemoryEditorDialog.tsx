@@ -280,7 +280,7 @@ export function MemoryEditorDialog(props: MemoryEditorDialogProps): JSX.Element 
                   >
                     <Text
                       class={`text-sm font-mono ${
-                        isActive() ? "text-cobalt font-medium" : "text-ink-secondary"
+                        isActive() ? "text-cobalt" : "text-ink-secondary"
                       }`}
                     >
                       {path()}

@@ -50,7 +50,6 @@
 .approvals-seg-btn.is-active {
   background-color: var(--chip-on);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
   box-shadow: var(--chip-shadow);
 }
 
@@ -134,7 +133,7 @@
 .approvals-empty-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -346,7 +345,7 @@
 .approval-title {
   margin: 0;
   font-size: var(--text-title2);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   letter-spacing: -0.01em;
   color: var(--text);
 }

@@ -302,7 +302,7 @@ export function HomeView(): JSX.Element {
                             else={
                               <Text
                                 class={`text-xs tabular-nums ${
-                                  step().isPrimary ? "font-medium text-background" : "text-ink-secondary"
+                                  step().isPrimary ? "text-background" : "text-ink-secondary"
                                 }`}
                               >
                                 {String(index() + 1)}
@@ -345,7 +345,7 @@ export function HomeView(): JSX.Element {
               class="rounded-[20px] bg-surface border border-border/60 px-6 py-10 items-center gap-4"
             >
               <ToneIcon name="blocks" size={24} />
-              <Text class="text-lg font-semibold text-foreground text-center max-w-[420px]">
+              <Text class="text-lg font-medium text-foreground text-center max-w-[420px]">
                 {t("home.emptyTitle")}
               </Text>
               <View class="flex-row items-center gap-2 flex-wrap justify-center">

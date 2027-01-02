@@ -97,9 +97,7 @@ export function ThreadRosterRow(props: ThreadRosterRowProps): JSX.Element {
                   <ToneIcon name="star" size={11} class="tint-warning shrink-0" />
                 </If>
                 <Text
-                  class={`text-base truncate flex-1 min-w-0 ${
-                    props.active ? "font-medium text-foreground" : "text-foreground"
-                  }`}
+                  class="text-base truncate flex-1 min-w-0 text-foreground"
                 >
                   {props.item.title}
                 </Text>

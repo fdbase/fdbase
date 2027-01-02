@@ -18,14 +18,14 @@ import {
 } from "./themeEngine";
 import type { AccentColor } from "./types";
 
-export type UiFontPreset = "misans" | "harmony" | "oppo" | "system" | "mono";
+export type UiFontPreset = "harmony" | "oppo" | "misans" | "system" | "mono";
 export type MonoFontPreset = "bundled" | "system";
 export type LineHeightPreset = "compact" | "normal" | "relaxed" | "loose";
 
 export type UiFontPresetLabelKey =
-  | "settings.typography.sans.misans"
   | "settings.typography.sans.harmony"
   | "settings.typography.sans.oppo"
+  | "settings.typography.sans.misans"
   | "settings.typography.sans.system"
   | "settings.typography.sans.mono";
 
@@ -38,12 +38,6 @@ export interface UiFontPresetOption {
 
 export const UI_FONT_PRESET_OPTIONS: readonly UiFontPresetOption[] = [
   {
-    value: "misans",
-    labelKey: "settings.typography.sans.misans",
-    glyph: "Aa",
-    testID: "typography-sans-opt-misans",
-  },
-  {
     value: "harmony",
     labelKey: "settings.typography.sans.harmony",
     glyph: "Aa",
@@ -54,6 +48,12 @@ export const UI_FONT_PRESET_OPTIONS: readonly UiFontPresetOption[] = [
     labelKey: "settings.typography.sans.oppo",
     glyph: "Aa",
     testID: "typography-sans-opt-oppo",
+  },
+  {
+    value: "misans",
+    labelKey: "settings.typography.sans.misans",
+    glyph: "Aa",
+    testID: "typography-sans-opt-misans",
   },
   {
     value: "system",
@@ -81,7 +81,7 @@ export interface TypographyPrefs {
 }
 
 export const DEFAULT_TYPOGRAPHY: TypographyPrefs = {
-  sansFamily: "misans",
+  sansFamily: "harmony",
   monoFamily: "bundled",
   uiFontSize: 14,
   uiFontWeight: 400,
@@ -143,18 +143,18 @@ export interface FontWeightScale {
 }
 
 const SANS_FONT_STACKS: Record<UiFontPreset, string> = {
-  misans:
-    "'MiSans VF', 'MiSans', 'Inter Variable', -apple-system, 'PingFang SC', 'Hiragino Sans GB', sans-serif",
   harmony:
     "'HarmonyOS Sans SC', 'HarmonyOS Sans', 'Inter Variable', -apple-system, 'PingFang SC', 'Hiragino Sans GB', sans-serif",
   oppo: "'OPPO Sans 4.0', 'OPPO Sans', 'Inter Variable', -apple-system, 'PingFang SC', 'Hiragino Sans GB', sans-serif",
+  misans:
+    "'MiSans VF', 'MiSans', 'Inter Variable', -apple-system, 'PingFang SC', 'Hiragino Sans GB', sans-serif",
   system:
     "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', sans-serif",
-  mono: "'IBM Plex Mono', 'MiSans VF', 'SF Mono', Menlo, monospace",
+  mono: "'IBM Plex Mono', 'HarmonyOS Sans SC', 'SF Mono', Menlo, monospace",
 };
 
 const MONO_FONT_STACKS: Record<MonoFontPreset, string> = {
-  bundled: "'IBM Plex Mono', 'MiSans VF', 'SF Mono', Menlo, monospace",
+  bundled: "'IBM Plex Mono', 'HarmonyOS Sans SC', 'SF Mono', Menlo, monospace",
   system: "'SF Mono', Menlo, Monaco, 'PingFang SC', monospace",
 };
 
@@ -205,9 +205,9 @@ function isUiFontPreset(v: unknown): v is UiFontPreset {
   return v === "misans" || v === "harmony" || v === "oppo" || v === "system" || v === "mono";
 }
 
-/** Normalizes raw UI font preset input, transparently migrating legacy `"bundled"` → `"misans"`. */
+/** Normalizes raw UI font preset input, transparently migrating legacy `"bundled"` → `"harmony"`. */
 export function sanitizeUiFontPreset(v: unknown): UiFontPreset {
-  if (v === "bundled") return "misans";
+  if (v === "bundled") return "harmony";
   return isUiFontPreset(v) ? v : DEFAULT_TYPOGRAPHY.sansFamily;
 }
 
@@ -304,9 +304,9 @@ export function calibrateFontWeight(
 /**
  * Resolves the calibrated runtime `font-weight-normal/medium/semibold/bold` ladder for a
  * typography configuration. Always strictly monotonic (`normal < medium < semibold < bold`):
- * - Default (`uiFontWeight=400, headingFontWeight=500`) yields `330 / 400 / 490 / 600` for
- *   `misans` (matching `apps/NSH/theme.json` SSOT) and `400 / 500 / 600 / 700` for
- *   `harmony` / `oppo` / `system` / `mono`.
+ * - Default (`uiFontWeight=400, headingFontWeight=500`) yields `400 / 500 / 600 / 700` for
+ *   `harmony` (default, matching `apps/NSH/theme.json` SSOT), `oppo`, `system`, and `mono`,
+ *   and `330 / 400 / 490 / 600` when the user manually selects `misans`.
  */
 export function resolveFontWeightScale(
   prefs: Pick<TypographyPrefs, "sansFamily" | "uiFontWeight" | "headingFontWeight">,
@@ -338,8 +338,8 @@ export function resolveFontWeightScale(
 }
 
 export function resolveSansFontFamily(preset: UiFontPreset | "bundled"): string {
-  const normalized: UiFontPreset = preset === "bundled" ? "misans" : preset;
-  return SANS_FONT_STACKS[normalized] ?? SANS_FONT_STACKS.misans;
+  const normalized: UiFontPreset = preset === "bundled" ? "harmony" : preset;
+  return SANS_FONT_STACKS[normalized] ?? SANS_FONT_STACKS.harmony;
 }
 
 export function resolveMonoFontFamily(preset: MonoFontPreset): string {

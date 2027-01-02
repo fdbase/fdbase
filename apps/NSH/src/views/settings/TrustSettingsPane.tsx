@@ -314,7 +314,7 @@ export function TrustSettingsPane(): JSX.Element {
 
   return (
     <View testID="trust-settings-pane" class="gap-5">
-      <Text class="text-2xl font-semibold text-foreground">{t("settings.trust.title")}</Text>
+      <Text class="text-2xl font-medium text-foreground">{t("settings.trust.title")}</Text>
 
       {/* Grant Trusted Folder Card */}
       <View style={G2} class="rounded-xl bg-surface p-4 gap-3">
@@ -365,7 +365,7 @@ export function TrustSettingsPane(): JSX.Element {
                 class={`min-h-[52px] px-4 py-3 flex-row items-center justify-between gap-3 flex-wrap ${idx() < folders().length - 1 ? "border-b border-border" : ""}`}
               >
                 <View class="flex-1 min-w-[180px] gap-0.5">
-                  <Text class="text-base font-medium text-foreground truncate">
+                  <Text class="text-base text-foreground truncate">
                     {folder().label || folder().path}
                   </Text>
                   <If when={Boolean(folder().label)}>
@@ -410,7 +410,7 @@ export function TrustSettingsPane(): JSX.Element {
       <View testID="trust-permission-mode-card" style={G2} class="rounded-xl bg-surface p-4 gap-3">
         <View class="flex-row items-center gap-2.5">
           <SettingsRowIconBadge name="shield" />
-          <Text class="text-base font-medium text-foreground">
+          <Text class="text-base text-foreground">
             {t("settings.permissions.modeLabel")}
           </Text>
         </View>
@@ -503,7 +503,7 @@ export function TrustSettingsPane(): JSX.Element {
                   <View class="flex-1 min-w-0 gap-0.5">
                     <View class="flex-row items-center gap-2 flex-wrap">
                       <ToneBadge label={ruleKindLabel(rule().kind)} tone="neutral" />
-                      <Text class="text-base font-mono font-medium text-foreground">
+                      <Text class="text-base font-mono text-foreground">
                         {rule().pattern}
                       </Text>
                     </View>

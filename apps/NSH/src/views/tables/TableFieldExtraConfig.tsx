@@ -434,7 +434,7 @@ export function TableFieldExtraConfig(props: TableFieldExtraConfigProps): JSX.El
                           props.onPatchDraft({ aiSourceFields: next });
                         }}
                       >
-                        <Text class={`text-sm ${picked() ? "text-cobalt font-medium" : "text-foreground"}`}>
+                        <Text class={`text-sm ${picked() ? "text-cobalt" : "text-foreground"}`}>
                           {fld().name}
                         </Text>
                       </Button>

@@ -198,7 +198,7 @@ export function TableGridView(props: TableGridViewProps): JSX.Element {
                       size={13}
                       class="tint-ink-secondary"
                     />
-                    <Text class="text-base font-medium text-foreground">{sec().label}</Text>
+                    <Text class="text-base text-foreground">{sec().label}</Text>
                     <ToneBadge label={`${sec().records.length}`} tone="neutral" />
                   </View>
                 </Button>

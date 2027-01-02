@@ -518,7 +518,6 @@
 .approval-inbox-approve-btn {
   background-color: var(--field);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
 }
 
 .approval-inbox-approve-btn:hover:not(:disabled) {

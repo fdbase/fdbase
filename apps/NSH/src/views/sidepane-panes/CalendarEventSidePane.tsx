@@ -153,7 +153,7 @@ export function CalendarEventSidePane(props: CalendarEventSidePaneProps): JSX.El
           return (
             <Scroll class="flex-1" contentClass="p-4 gap-4">
               <View class="gap-1.5">
-                <Text class="text-lg font-semibold text-foreground">{ev().title}</Text>
+                <Text class="text-lg font-medium text-foreground">{ev().title}</Text>
                 <View class="flex-row items-center gap-2 flex-wrap">
                   <ToneIcon name="clock" size={13} class="tint-ink-tertiary shrink-0" />
                   <Text class="text-sm text-ink-secondary tabular-nums">

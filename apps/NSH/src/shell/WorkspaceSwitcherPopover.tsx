@@ -124,9 +124,7 @@ export function WorkspaceSwitcherSection(props: WorkspaceSwitcherSectionProps): 
                     class="tint-ink-secondary shrink-0"
                   />
                   <Text
-                    class={`text-sm text-foreground truncate ${
-                      srv().id === activeServer()?.id ? "font-medium" : ""
-                    }`}
+                    class="text-sm text-foreground truncate"
                   >
                     {srv().name}
                   </Text>
@@ -166,9 +164,7 @@ export function WorkspaceSwitcherSection(props: WorkspaceSwitcherSectionProps): 
                 }`}
               >
                 <Text
-                  class={`text-sm text-foreground truncate ${
-                    sp().id === activeSpaceId() ? "font-medium" : ""
-                  }`}
+                  class="text-sm text-foreground truncate"
                 >
                   {sp().name}
                 </Text>

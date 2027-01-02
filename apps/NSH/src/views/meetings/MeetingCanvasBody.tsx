@@ -91,7 +91,7 @@ export function MeetingCanvasBody(props: MeetingCanvasBodyProps): JSX.Element {
             autoCorrect={false}
             spellCheck={false}
             accessibilityLabel={isZh() ? "会议标题" : "Meeting title"}
-            class="min-h-11 py-1 text-2xl font-semibold text-foreground placeholder:text-ink-tertiary bg-transparent"
+            class="min-h-11 py-1 text-2xl font-medium text-foreground placeholder:text-ink-tertiary bg-transparent"
             onCompositionChange={({ composing }) => {
               titleComposing = composing;
             }}

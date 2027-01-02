@@ -88,7 +88,7 @@ export function LocalePackDetailSection(props: LocalePackDetailSectionProps): JS
             >
               <Text
                 testID="plugin-detail-locale-glyph"
-                class="text-2xl font-semibold text-foreground"
+                class="text-2xl font-medium text-foreground"
               >
                 {props.pack.scriptGlyph}
               </Text>
@@ -145,7 +145,7 @@ export function LocalePackDetailSection(props: LocalePackDetailSectionProps): JS
                 <Text
                   testID="plugin-detail-locale-glyph"
                   style={{ color: "#1E222B" }}
-                  class="text-sm font-semibold"
+                  class="text-sm font-medium"
                 >
                   {props.pack.scriptGlyph}
                 </Text>
@@ -153,7 +153,7 @@ export function LocalePackDetailSection(props: LocalePackDetailSectionProps): JS
               <Text
                 testID="plugin-detail-locale-landmark"
                 style={{ color: "#525A68" }}
-                class="text-xs font-medium tracking-wide"
+                class="text-xs tracking-wide"
               >
                 {isZh() ? postcard()!.landmarkZh : postcard()!.landmarkEn}
               </Text>
@@ -162,12 +162,12 @@ export function LocalePackDetailSection(props: LocalePackDetailSectionProps): JS
             <View class="gap-1.5">
               <Text
                 style={{ color: "#1A1E26" }}
-                class="text-2xl font-semibold leading-tight"
+                class="text-2xl font-medium leading-tight"
               >
                 {props.pack.specimen}
               </Text>
               <View class="flex-row items-center gap-2 flex-wrap">
-                <Text style={{ color: "#3A414E" }} class="text-sm font-medium">
+                <Text style={{ color: "#3A414E" }} class="text-sm">
                   {props.pack.nativeName}
                 </Text>
                 <If when={props.pack.englishName !== props.pack.nativeName}>

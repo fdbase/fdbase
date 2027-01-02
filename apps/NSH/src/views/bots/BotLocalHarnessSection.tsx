@@ -154,7 +154,7 @@ export function BotLocalHarnessSection(props: BotLocalHarnessSectionProps): JSX.
                       <EngineIcon engineId={localHarnessEngineIconId(kind())} size={13} />
                       <Text
                         class={`text-base ${
-                          active() ? "font-medium text-foreground" : "text-ink-secondary"
+                          active() ? "text-foreground" : "text-ink-secondary"
                         }`}
                       >
                         {formatLocalHarnessLabel(kind())}
@@ -190,7 +190,7 @@ export function BotLocalHarnessSection(props: BotLocalHarnessSectionProps): JSX.
                 <Text
                   class={`text-base ${
                     !props.computeNodeId.trim()
-                      ? "font-medium text-foreground"
+                      ? "text-foreground"
                       : "text-ink-secondary"
                   }`}
                 >
@@ -219,7 +219,7 @@ export function BotLocalHarnessSection(props: BotLocalHarnessSectionProps): JSX.
                       />
                       <Text
                         class={`text-base ${
-                          selected() ? "font-medium text-foreground" : "text-ink-secondary"
+                          selected() ? "text-foreground" : "text-ink-secondary"
                         }`}
                       >
                         {node().name}
@@ -264,7 +264,7 @@ export function BotLocalHarnessSection(props: BotLocalHarnessSectionProps): JSX.
                       >
                         <Text
                           class={`text-sm font-mono ${
-                            selected() ? "font-medium text-foreground" : "text-ink-secondary"
+                            selected() ? "text-foreground" : "text-ink-secondary"
                           }`}
                         >
                           {root()}

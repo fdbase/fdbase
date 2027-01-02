@@ -255,7 +255,7 @@ export function MemoryConfigSheet(props: MemoryConfigSheetProps): JSX.Element {
                     >
                       <Text
                         class={`text-sm font-mono ${
-                          isActive() ? "text-cobalt font-medium" : "text-ink-secondary"
+                          isActive() ? "text-cobalt" : "text-ink-secondary"
                         }`}
                       >
                         {slug()}
@@ -378,7 +378,7 @@ export function MemoryConfigSheet(props: MemoryConfigSheetProps): JSX.Element {
                   class="rounded-[10px] bg-tint-field border border-border px-3 py-2 gap-1"
                 >
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-base font-medium text-foreground">{spec().name}</Text>
+                    <Text class="text-base text-foreground">{spec().name}</Text>
                     <ToneBadge label={t(spec().statusKey)} tone={spec().tone} />
                   </View>
                   <Text class="text-sm text-ink-secondary">{t(spec().descKey)}</Text>

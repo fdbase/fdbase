@@ -180,7 +180,7 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
                       class={`px-4 py-2.5 gap-1.5 ${idx() < (summary()?.by_provider?.length ?? 0) - 1 ? "border-b border-border" : ""}`}
                     >
                       <View class="flex-row items-center justify-between gap-2">
-                        <Text class="text-base font-medium text-foreground truncate">
+                        <Text class="text-base text-foreground truncate">
                           {row().provider_name}
                         </Text>
                         <Text class="text-sm text-ink-secondary tabular-nums shrink-0">
@@ -289,7 +289,7 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
                   >
                     <View class="flex-row items-center justify-between gap-2">
                       <View class="flex-row items-center gap-2 min-w-0">
-                        <Text class="text-base font-medium text-foreground truncate">
+                        <Text class="text-base text-foreground truncate">
                           {limit().provider}
                         </Text>
                         <If when={Boolean(limit().windowLabel)}>

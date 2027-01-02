@@ -112,7 +112,7 @@ export function LocalDiscoverySubpane(props: LocalDiscoverySubpaneProps): JSX.El
         when={Boolean(props.onBack)}
         else={
           <View class="flex-row items-center justify-between gap-3">
-            <Text class="text-xl font-semibold text-foreground">
+            <Text class="text-xl font-medium text-foreground">
               {t("settings.models.entry.discovery")}
             </Text>
             <View class="flex-row items-center gap-1.5">{headerActions}</View>
@@ -167,7 +167,7 @@ export function LocalDiscoverySubpane(props: LocalDiscoverySubpaneProps): JSX.El
                         kind={srv().protocol}
                         size={28}
                       />
-                      <Text class="text-base font-medium text-foreground">{srv().engine}</Text>
+                      <Text class="text-base text-foreground">{srv().engine}</Text>
                       <ToneBadge
                         label={
                           online()

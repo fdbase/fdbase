@@ -121,7 +121,7 @@ export function MemoryDetailInspector(props: MemoryDetailInspectorProps): JSX.El
       <View class="h-[48px] px-4 border-b border-border flex-row items-center justify-between gap-2 shrink-0">
         <View class="flex-row items-center gap-2">
           <ToneIcon name="file-text" size={15} />
-          <Text class="text-lg font-semibold text-foreground">{t("memory.inspector.title")}</Text>
+          <Text class="text-lg font-medium text-foreground">{t("memory.inspector.title")}</Text>
         </View>
         <View class="flex-row items-center gap-1">
           <If when={Boolean(props.entry)}>
@@ -196,7 +196,7 @@ export function MemoryDetailInspector(props: MemoryDetailInspectorProps): JSX.El
             </View>
 
             <If when={showSummary()}>
-              <Text class="text-base font-medium text-foreground leading-snug">
+              <Text class="text-base text-foreground leading-snug">
                 {props.entry?.summary_line?.trim() ?? ""}
               </Text>
             </If>

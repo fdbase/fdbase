@@ -848,7 +848,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                     }`}
                   >
                     <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
-                      <Text class="text-base font-medium text-foreground">ZeroClaw</Text>
+                      <Text class="text-base text-foreground">ZeroClaw</Text>
                       <ToneBadge label="推荐" tone="accent" />
                     </View>
                     <If when={engineDraft() === "zeroclaw"}>
@@ -883,7 +883,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                             <Text
                               class={`text-base ${
                                 isSelected()
-                                  ? "font-medium text-foreground"
+                                  ? "text-foreground"
                                   : "text-ink-secondary"
                               }`}
                             >
@@ -1008,7 +1008,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                                           : "bg-ink-tertiary"
                                     }`}
                                   />
-                                  <Text class="text-base font-medium text-foreground truncate">
+                                  <Text class="text-base text-foreground truncate">
                                     {srv().name}
                                   </Text>
                                 </View>
@@ -1087,7 +1087,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                         >
                           <View class="flex-row items-center justify-between gap-2">
                             <View class="min-w-0 flex-1 gap-0.5">
-                              <Text class="text-base font-medium text-foreground truncate">
+                              <Text class="text-base text-foreground truncate">
                                 {row().label}
                               </Text>
                               <Text class="text-xs font-mono text-ink-tertiary truncate">
@@ -1127,7 +1127,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                                       <Text
                                         class={`text-sm ${
                                           row().accessLevel === lvl().value
-                                            ? "font-medium text-foreground"
+                                            ? "text-foreground"
                                             : "text-ink-secondary"
                                         }`}
                                       >
@@ -1300,7 +1300,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                                   class="w-full flex-row items-center justify-between gap-2"
                                 >
                                   <View class="min-w-0 flex-1 gap-0.5">
-                                    <Text class="text-base font-medium text-foreground truncate">
+                                    <Text class="text-base text-foreground truncate">
                                       {skill().name}
                                     </Text>
                                     <If when={Boolean(skill().slug)}>
@@ -1607,7 +1607,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                           class="rounded-lg border border-border bg-background p-3 gap-1.5"
                         >
                           <View class="flex-row items-center justify-between gap-2">
-                            <Text class="text-base font-medium text-foreground flex-1">
+                            <Text class="text-base text-foreground flex-1">
                               {task().title}
                             </Text>
                             <View class="flex-row items-center gap-1 shrink-0">

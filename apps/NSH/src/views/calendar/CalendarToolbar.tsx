@@ -71,7 +71,7 @@ export function CalendarToolbar(props: CalendarToolbarProps): JSX.Element {
         <Text
           testID="cal-period-heading"
           style={{ numberOfLines: 1 }}
-          class="text-xl font-semibold text-foreground tabular-nums truncate"
+          class="text-xl font-medium text-foreground tabular-nums truncate"
         >
           {periodLabel()}
         </Text>

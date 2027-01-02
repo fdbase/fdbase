@@ -68,11 +68,7 @@ export function AgentHubSidebarSections(props: AgentHubSidebarSectionsProps): JS
       >
         <View class="flex-row items-center gap-2 min-w-0 flex-1">
           <ToneIcon name="star" size={13} class="tint-warning shrink-0" />
-          <Text
-            class={`text-base truncate ${
-              supervisorSelected() ? "font-medium text-foreground" : "text-foreground"
-            }`}
-          >
+          <Text class="text-base truncate text-foreground">
             {isZh() ? "总管" : "Super Agent"}
           </Text>
         </View>

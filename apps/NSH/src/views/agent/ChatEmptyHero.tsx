@@ -43,7 +43,7 @@ export function ChatEmptyHero(props: ChatEmptyHeroProps): JSX.Element {
       <View class="w-full max-w-[560px] items-center gap-2">
         <Text
           testID={`${prefix()}-greeting`}
-          class="text-2xl font-semibold text-foreground text-center"
+          class="text-2xl font-medium text-foreground text-center"
         >
           {props.greeting}
         </Text>
@@ -71,7 +71,7 @@ export function ChatEmptyHero(props: ChatEmptyHeroProps): JSX.Element {
                 onPress={() => props.onSelectPrompt(item().prompt, item())}
                 class="px-3.5 py-2.5 rounded-[12px] bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-col items-start justify-center gap-0.5 max-w-[290px] focus-visible:outline-2 focus-visible:outline-ring"
               >
-                <Text class="text-base font-medium text-foreground truncate max-w-full">
+                <Text class="text-base text-foreground truncate max-w-full">
                   {item().label}
                 </Text>
                 <If when={Boolean(item().hint?.trim())}>

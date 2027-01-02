@@ -352,11 +352,7 @@ export function Sidebar(): JSX.Element {
                                 size={16}
                                 class={isSelected() ? "tint-foreground" : "tint-ink-secondary"}
                               />
-                              <Text
-                                class={`text-sm truncate text-foreground ${
-                                  isSelected() ? "font-medium" : ""
-                                }`}
-                              >
+                              <Text class="text-sm truncate text-foreground">
                                 {t(item().labelKey)}
                               </Text>
                             </View>
@@ -511,11 +507,7 @@ export function Sidebar(): JSX.Element {
                 size={16}
                 class={notificationsOpen() ? "tint-foreground" : "tint-ink-secondary"}
               />
-              <Text
-                class={`text-sm truncate text-foreground ${
-                  notificationsOpen() ? "font-medium" : ""
-                }`}
-              >
+              <Text class="text-sm truncate text-foreground">
                 {t("nav.notifications")}
               </Text>
             </View>

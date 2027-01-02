@@ -141,7 +141,7 @@ export function IconPickerPopover(props: IconPickerPopoverProps): JSX.Element {
                   >
                     <Text
                       class={`text-sm ${
-                        isActive() ? "font-medium text-foreground" : "text-ink-secondary"
+                        isActive() ? "text-foreground" : "text-ink-secondary"
                       }`}
                     >
                       {isEn() ? cat().labelEn : cat().labelZh}

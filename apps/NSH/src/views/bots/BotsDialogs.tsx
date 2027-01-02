@@ -282,7 +282,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
                       <Text class="text-base">{preset().avatarEmoji}</Text>
                       <Text
                         class={`text-base ${
-                          active() ? "font-medium text-foreground" : "text-ink-secondary"
+                          active() ? "text-foreground" : "text-ink-secondary"
                         }`}
                       >
                         {preset().label}
@@ -357,7 +357,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
                     </If>
                     <Text
                       class={`text-sm ${
-                        picked() ? "font-medium text-foreground" : "text-ink-secondary"
+                        picked() ? "text-foreground" : "text-ink-secondary"
                       }`}
                     >
                       {cap().label}

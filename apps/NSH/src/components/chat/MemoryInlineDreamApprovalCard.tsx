@@ -126,7 +126,7 @@ export function MemoryInlineDreamApprovalCard(
               }`}
             >
               <If when={allSelected()}>
-                <Text class="text-xs font-medium text-primary-foreground">✓</Text>
+                <Text class="text-xs text-primary-foreground">✓</Text>
               </If>
             </View>
             <Text class="text-base text-ink-secondary">{t("memory.inline.dreamSelectAll")}</Text>
@@ -166,7 +166,7 @@ export function MemoryInlineDreamApprovalCard(
                         }`}
                       >
                         <If when={checked()}>
-                          <Text class="text-xs font-medium text-primary-foreground">✓</Text>
+                          <Text class="text-xs text-primary-foreground">✓</Text>
                         </If>
                       </View>
                     </If>

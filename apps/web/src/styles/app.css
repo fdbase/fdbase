@@ -101,7 +101,7 @@
   align-items: center;
   justify-content: center;
   font-size: var(--text-title3);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
 }
 
 .app-boot-text {
@@ -127,7 +127,7 @@
 .app-boot-retry-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 

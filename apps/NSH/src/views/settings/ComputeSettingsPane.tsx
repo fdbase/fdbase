@@ -371,7 +371,7 @@ export function ComputeSettingsPane(): JSX.Element {
 
   return (
     <View testID="compute-settings-pane" class="gap-5">
-      <Text class="text-2xl font-semibold text-foreground">{t("settings.compute.title")}</Text>
+      <Text class="text-2xl font-medium text-foreground">{t("settings.compute.title")}</Text>
 
       {/* Enterprise Policy Lock Notice (ZC-30) */}
       <If when={locks().anyLocked}>
@@ -382,7 +382,7 @@ export function ComputeSettingsPane(): JSX.Element {
         >
           <ToneIcon name="lock" size={15} class="tint-attention shrink-0" />
           <View class="flex-1 gap-0.5">
-            <Text class="text-base font-medium text-attention">
+            <Text class="text-base text-attention">
               {t("settings.scope.edgePolicyLocked")}
             </Text>
             <Text class="text-sm text-ink-secondary">
@@ -661,7 +661,7 @@ export function ComputeSettingsPane(): JSX.Element {
                   class={`min-h-[48px] px-4 py-2.5 flex-row items-center justify-between gap-2 ${idx() < sshNodes().length - 1 ? "border-b border-border" : ""}`}
                 >
                   <View class="flex-1 min-w-0 gap-0.5">
-                    <Text class="text-base font-medium text-foreground">
+                    <Text class="text-base text-foreground">
                       {node().label || node().name}
                     </Text>
                     <Text class="text-sm font-mono text-ink-tertiary tabular-nums">

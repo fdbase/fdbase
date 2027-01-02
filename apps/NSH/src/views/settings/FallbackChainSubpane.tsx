@@ -204,7 +204,7 @@ export function FallbackChainSubpane(props?: FallbackChainSubpaneProps): JSX.Ele
         when={Boolean(props?.onBack)}
         else={
           <View class="flex-row items-center justify-between gap-3">
-            <Text class="text-xl font-semibold text-foreground">
+            <Text class="text-xl font-medium text-foreground">
               {t("settings.models.entry.fallback")}
             </Text>
             <View class="flex-row items-center gap-1.5">{headerActions}</View>
@@ -305,7 +305,7 @@ export function FallbackChainSubpane(props?: FallbackChainSubpaneProps): JSX.Ele
                           label={t("settings.fallback.priority", { n: String(idx() + 1) })}
                           tone="neutral"
                         />
-                        <Text class="text-base font-medium text-foreground truncate">
+                        <Text class="text-base text-foreground truncate">
                           {displayTitle()}
                         </Text>
                         <ToneBadge label={badge().label} tone={badge().tone} />

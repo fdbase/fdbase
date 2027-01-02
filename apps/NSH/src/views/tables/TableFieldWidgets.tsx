@@ -680,7 +680,7 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
                               </Text>
                             </View>
                             <View class="min-w-0 flex-1">
-                              <Text class="text-base font-medium text-foreground truncate">
+                              <Text class="text-base text-foreground truncate">
                                 {member().name}
                               </Text>
                               <If when={Boolean(member().email)}>
@@ -827,7 +827,7 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
         <View class="flex-row items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] bg-tint-group border border-border/70">
           <View class="flex-row items-center gap-1.5">
             <ToneIcon name="sigma" size={13} class="tint-ink-secondary" />
-            <Text class="text-base font-medium text-foreground tabular-nums">
+            <Text class="text-base text-foreground tabular-nums">
               {props.computedCellMap?.get(`${props.record.id}:${props.field.key}`)?.display ??
                 evaluateRollupValue(
                   props.record,
@@ -862,7 +862,7 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
                   class={res().ok ? "tint-ink-secondary shrink-0" : "tint-destructive shrink-0"}
                 />
                 <Text
-                  class={`text-base font-medium tabular-nums truncate ${
+                  class={`text-base tabular-nums truncate ${
                     res().ok ? "text-foreground" : "text-destructive"
                   }`}
                 >

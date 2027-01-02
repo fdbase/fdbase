@@ -104,7 +104,7 @@ export function TableGalleryView(props: TableGalleryViewProps): JSX.Element {
 
               {/* Card Title + Property Rows */}
               <View class="w-full px-3.5 py-3 gap-2">
-                <Text class="text-base font-medium text-foreground truncate">
+                <Text class="text-base text-foreground truncate">
                   {getRecordTitle(rec(), props.table.fields)}
                 </Text>
                 <View class="gap-1 w-full">

@@ -653,7 +653,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                 preflight().blocked ? "bg-destructive" : "bg-warning"
               }`}
             />
-            <Text class="text-base font-medium text-foreground">
+            <Text class="text-base text-foreground">
               {preflight().blocked ? "上线预检未通过：缺少可用模型供应商" : "值班上线提醒"}
             </Text>
           </View>
@@ -1192,7 +1192,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                             accessibilityLabel={triggerStatusLabel(dotStatus())}
                             class={`h-2 w-2 rounded-full shrink-0 ${triggerStatusDotClass(dotStatus())}`}
                           />
-                          <Text class="text-base font-medium text-foreground truncate flex-1">
+                          <Text class="text-base text-foreground truncate flex-1">
                             {trig().name}
                           </Text>
                         </View>

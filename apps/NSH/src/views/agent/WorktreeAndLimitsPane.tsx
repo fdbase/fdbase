@@ -258,7 +258,7 @@ export function WorktreeInspectorPane(props: WorktreeInspectorPaneProps): JSX.El
                   >
                     <View class="flex-row items-center justify-between gap-2">
                       <View class="flex-1 min-w-0 gap-0.5">
-                        <Text class="text-base font-medium text-foreground truncate">
+                        <Text class="text-base text-foreground truncate">
                           {wt().branch}
                         </Text>
                         <Text class="text-sm font-mono text-ink-tertiary truncate">

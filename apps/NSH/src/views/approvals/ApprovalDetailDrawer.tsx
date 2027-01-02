@@ -79,7 +79,7 @@ export function ApprovalDetailDrawer(props: ApprovalDetailDrawerProps): JSX.Elem
                 }
               />
             </View>
-            <Text testID="approvals-detail-title" class="text-lg font-semibold text-foreground">
+            <Text testID="approvals-detail-title" class="text-lg font-medium text-foreground">
               {props.item()!.title}
             </Text>
           </View>
@@ -124,7 +124,7 @@ export function ApprovalDetailDrawer(props: ApprovalDetailDrawerProps): JSX.Elem
 
           {/* Full Parameter Payload Preview */}
           <View class="gap-1.5">
-            <Text class="text-base font-medium text-foreground">
+            <Text class="text-base text-foreground">
               {isZh() ? "参数预览" : "Parameters"}
             </Text>
             <View

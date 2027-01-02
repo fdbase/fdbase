@@ -256,7 +256,7 @@ export function TableCalendarView(props: TableCalendarViewProps): JSX.Element {
           </Button>
           <Text
             testID="tables-calendar-month-label"
-            class="text-lg font-semibold text-foreground tabular-nums min-w-[112px] text-center"
+            class="text-lg font-medium text-foreground tabular-nums min-w-[112px] text-center"
           >
             {monthHeading()}
           </Text>
@@ -343,7 +343,7 @@ export function TableCalendarView(props: TableCalendarViewProps): JSX.Element {
                           <Text
                             class={`text-xs tabular-nums ${
                               cell().isToday
-                                ? "font-medium text-background"
+                                ? "text-background"
                                 : cell().inCurrentMonth
                                   ? "text-foreground"
                                   : "text-ink-tertiary"

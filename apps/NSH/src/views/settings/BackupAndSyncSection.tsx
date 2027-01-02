@@ -355,7 +355,7 @@ export function BackupAndSyncSection(): JSX.Element {
                   class="rounded-[12px] bg-background border border-border p-3 gap-1"
                 >
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-base font-medium text-foreground">
+                    <Text class="text-base text-foreground">
                       {`${isEn() ? "Backup ID" : "备份编号"}: ${bk().backupId}`}
                     </Text>
                     <ToneBadge
@@ -438,7 +438,7 @@ export function BackupAndSyncSection(): JSX.Element {
                   class="rounded-[12px] bg-background border border-border p-3 gap-1"
                 >
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-base font-medium text-foreground">
+                    <Text class="text-base text-foreground">
                       {`${ver().backupId} · ${ver().engine.toUpperCase()}`}
                     </Text>
                     <ToneBadge
@@ -461,7 +461,7 @@ export function BackupAndSyncSection(): JSX.Element {
                   class="rounded-[12px] bg-background border border-border p-3 gap-1"
                 >
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-base font-medium text-foreground">
+                    <Text class="text-base text-foreground">
                       {isEn() ? `Restored ${rest().backupId}` : `已恢复 ${rest().backupId}`}
                     </Text>
                     <ToneBadge
@@ -534,7 +534,7 @@ export function BackupAndSyncSection(): JSX.Element {
                   class="rounded-[12px] bg-background border border-border p-3 gap-1"
                 >
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-base font-medium text-foreground">
+                    <Text class="text-base text-foreground">
                       {`${res().backupId} → ${res().serverUrl}`}
                     </Text>
                     <ToneBadge

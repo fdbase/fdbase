@@ -50,7 +50,7 @@
 .agent-hub-pane-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -285,7 +285,7 @@
 .agent-role-drawer-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -451,10 +451,6 @@
 .hub-submode-btn.is-active {
   background-color: var(--field-strong);
   color: var(--text);
-}
-
-.hub-submode-btn.is-active {
-  font-weight: var(--font-weight-medium);
 }
 
 .hub-worker-spin {

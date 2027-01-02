@@ -114,9 +114,7 @@ export function MoveNodeDialog(props: MoveNodeDialogProps): JSX.Element {
                 class={selectedParentId() === null ? "tint-foreground" : "tint-ink-tertiary"}
               />
               <Text
-                class={`text-base truncate flex-1 ${
-                  selectedParentId() === null ? "font-medium text-foreground" : "text-foreground"
-                }`}
+                class="text-base truncate flex-1 text-foreground"
               >
                 {t("workspace.moveDialog.root")}
               </Text>
@@ -150,9 +148,7 @@ export function MoveNodeDialog(props: MoveNodeDialogProps): JSX.Element {
                 <View class="flex-row items-center gap-2 min-w-0 flex-1">
                   <WorkspaceNodeIcon node={targetNode()} selected={isSelected()} size={14} />
                   <Text
-                    class={`text-base truncate flex-1 ${
-                      isSelected() ? "font-medium text-foreground" : "text-foreground"
-                    }`}
+                    class="text-base truncate flex-1 text-foreground"
                   >
                     {targetNode().title_cache || t("pages.untitled")}
                   </Text>

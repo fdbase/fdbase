@@ -50,7 +50,7 @@
 .chat-empty-title {
   margin: 0;
   font-size: var(--text-title);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   line-height: var(--leading-tight);
   color: var(--text);
 }
@@ -97,7 +97,6 @@
 
 .chat-starter-title {
   font-size: var(--text-body);
-  font-weight: var(--font-weight-medium);
   line-height: var(--leading-tight);
   color: var(--text);
 }
@@ -171,7 +170,7 @@
 .chat-thread-welcome-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -782,7 +781,7 @@
 .md-h3,
 .md-h4 {
   margin: var(--space-4) 0 0;
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   line-height: var(--leading-tight);
   color: var(--text);
 }
@@ -1361,7 +1360,6 @@
 
 .composer-skill-chip-slug {
   font-family: var(--mono);
-  font-weight: var(--font-weight-medium);
   color: var(--text);
   flex-shrink: 0;
 }
@@ -1446,7 +1444,6 @@
 .composer-slash-cmd {
   font-family: var(--mono);
   font-size: var(--text-callout);
-  font-weight: var(--font-weight-medium);
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;

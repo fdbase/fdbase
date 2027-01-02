@@ -44,7 +44,7 @@ export function ExecutorModeStrip(props: ExecutorModeStripProps): JSX.Element {
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-1.5">
           <ToneIcon name="shield" size={13} class="tint-ink-secondary" />
-          <Text class="text-base font-medium text-foreground">
+          <Text class="text-base text-foreground">
             {isZh() ? "审批档位" : "Approval Mode"}
           </Text>
         </View>
@@ -74,7 +74,7 @@ export function ExecutorModeStrip(props: ExecutorModeStripProps): JSX.Element {
               >
                 <Text
                   class={`text-base truncate ${
-                    active() ? "font-medium text-foreground" : "text-ink-secondary"
+                    active() ? "text-foreground" : "text-ink-secondary"
                   }`}
                 >
                   {isZh() ? opt().zh : opt().en}

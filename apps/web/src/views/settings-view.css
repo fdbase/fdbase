@@ -23,7 +23,7 @@
 .settings-heading {
   margin: 0;
   font-size: var(--text-title);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   letter-spacing: -0.015em;
   line-height: var(--leading-tight);
   color: var(--text);
@@ -110,7 +110,6 @@
   background-color: var(--chip-on);
   box-shadow: var(--chip-shadow);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
 }
 
 /* Pill action buttons — fill OR border, never both */
@@ -307,7 +306,7 @@
 .live-settings-nav-btn:hover,
 .live-settings-nav-btn.is-active { color: var(--text); }
 .live-settings-nav-btn:hover { background-color: var(--field); }
-.live-settings-nav-btn.is-active { background-color: var(--field-strong); font-weight: var(--font-weight-medium); }
+.live-settings-nav-btn.is-active { background-color: var(--field-strong); }
 .live-settings-nav-btn:hover .live-settings-nav-icon,
 .live-settings-nav-btn.is-active .live-settings-nav-icon { color: var(--text); }
 
@@ -344,7 +343,6 @@
   background-color: var(--avatar-user);
   color: var(--avatar-fg);
   font-size: var(--text-caption);
-  font-weight: var(--font-weight-medium);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -639,7 +637,7 @@
 
 .settings-stat-value {
   font-size: var(--text-title2);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   color: var(--text);
   letter-spacing: -0.01em;
 }
@@ -784,7 +782,7 @@
 .settings-dialog-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -1673,7 +1671,7 @@
 .settings-typo-preview-heading {
   margin: 0;
   font-size: var(--text-title2);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   line-height: var(--leading-tight);
   letter-spacing: -0.015em;
   color: var(--text);
@@ -1776,7 +1774,6 @@
 .settings-font-preset-btn.is-active {
   background-color: var(--accent-fill);
   color: var(--on-accent);
-  font-weight: var(--font-weight-medium);
 }
 
 /* Global UI Font Preset Selector — Spacious 2x2 Grid (Fill only, zero double border) */
@@ -1992,7 +1989,6 @@
   background-color: var(--chip-on);
   box-shadow: var(--chip-shadow);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
 }
 
 .settings-accent-dot {

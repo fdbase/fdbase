@@ -77,7 +77,7 @@ export function CompactionDivider(props: CompactionDividerProps): JSX.Element {
           class="w-full rounded-[12px] bg-surface px-3.5 py-2.5 gap-1.5"
         >
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-base font-medium text-foreground">
+            <Text class="text-base text-foreground">
               {isEn() ? "Context summary" : "上下文摘要"}
             </Text>
             <If when={Boolean(props.createdAt)}>

@@ -221,7 +221,7 @@ export function WorkspaceTrashDrawer(props: WorkspaceTrashDrawerProps): JSX.Elem
                           class="tint-ink-secondary shrink-0"
                         />
                         <View class="flex-1 min-w-0 gap-0.5">
-                          <Text class="text-base font-medium text-foreground truncate">
+                          <Text class="text-base text-foreground truncate">
                             {title()}
                           </Text>
                           <View class="flex-row items-center gap-1.5">

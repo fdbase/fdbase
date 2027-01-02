@@ -113,7 +113,7 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
             <Text
               class={`text-sm truncate ${
                 props.sortDirection
-                  ? "font-medium text-foreground"
+                  ? "text-foreground"
                   : "text-ink-secondary"
               }`}
             >
@@ -299,7 +299,7 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
                       onPress={handleDeleteClick}
                     >
                       <ToneIcon name="trash-2" size={12} class="tint-destructive shrink-0" />
-                      <Text class="text-sm font-medium text-destructive">
+                      <Text class="text-sm text-destructive">
                         {copy().confirmDeleteInline}
                       </Text>
                     </Button>

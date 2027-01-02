@@ -87,38 +87,42 @@ describe('uiFontPreset helper, self-hosted assets, persistence & cross-tab sync'
     vi.restoreAllMocks();
   });
 
-  it('sanitizes all 4 Tone UI presets and transparently migrates legacy bundled -> misans', () => {
+  it('sanitizes all 4 Tone UI presets and transparently migrates legacy bundled -> harmony', () => {
+    expect(UI_FONT_PRESET_DEFAULT).toBe('harmony');
     expect(UI_FONT_PRESET_OPTIONS.map((o) => o.value)).toEqual([
-      'misans',
       'harmony',
       'oppo',
+      'misans',
       'system',
     ]);
     expect(sanitizeUiFontPreset(undefined)).toBe(UI_FONT_PRESET_DEFAULT);
     expect(sanitizeUiFontPreset(null)).toBe(UI_FONT_PRESET_DEFAULT);
     expect(sanitizeUiFontPreset('')).toBe(UI_FONT_PRESET_DEFAULT);
     expect(sanitizeUiFontPreset('unknown')).toBe(UI_FONT_PRESET_DEFAULT);
-    expect(sanitizeUiFontPreset('bundled')).toBe('misans');
-    expect(sanitizeUiFontPreset(' BUNDLED ')).toBe('misans');
+    expect(sanitizeUiFontPreset('bundled')).toBe('harmony');
+    expect(sanitizeUiFontPreset(' BUNDLED ')).toBe('harmony');
     expect(sanitizeUiFontPreset('harmony')).toBe('harmony');
+    expect(sanitizeUiFontPreset('misans')).toBe('misans');
     expect(sanitizeUiFontPreset('OPPO')).toBe('oppo');
     expect(sanitizeUiFontPreset('system')).toBe('system');
 
-    expect(isDefaultUiFontPreset('misans')).toBe(true);
-    expect(isDefaultUiFontPreset('harmony')).toBe(false);
-    expect(resolveUiFontStack('bundled')).toBe(UI_FONT_PRESET_STACKS.misans);
+    expect(isDefaultUiFontPreset('harmony')).toBe(true);
+    expect(isDefaultUiFontPreset('misans')).toBe(false);
+    expect(resolveUiFontStack('bundled')).toBe(UI_FONT_PRESET_STACKS.harmony);
     expect(resolveUiFontStack('harmony')).toContain('Tone CJK Harmony');
+    expect(resolveUiFontStack('harmony')).toContain('HarmonyOS Sans SC');
     expect(resolveUiFontStack('oppo')).toContain('Tone CJK OPPO');
+    expect(resolveUiFontStack('misans')).toContain('Tone CJK Sans');
     expect(resolveUiFontStack('system')).toContain('PingFang SC');
   });
 
   it('reads and writes localStorage safely and tolerates storage errors', () => {
     const storage = createMemoryStorage();
-    expect(readStoredUiFontPreset(storage)).toBe('misans');
-
-    expect(writeStoredUiFontPreset('harmony', storage)).toBe('harmony');
-    expect(storage.getItem(UI_FONT_PRESET_STORAGE_KEY)).toBe('harmony');
     expect(readStoredUiFontPreset(storage)).toBe('harmony');
+
+    expect(writeStoredUiFontPreset('misans', storage)).toBe('misans');
+    expect(storage.getItem(UI_FONT_PRESET_STORAGE_KEY)).toBe('misans');
+    expect(readStoredUiFontPreset(storage)).toBe('misans');
 
     const brokenStorage: Pick<Storage, 'getItem' | 'setItem'> = {
       getItem() {
@@ -128,7 +132,7 @@ describe('uiFontPreset helper, self-hosted assets, persistence & cross-tab sync'
         throw new Error('QuotaExceededError');
       },
     };
-    expect(readStoredUiFontPreset(brokenStorage)).toBe('misans');
+    expect(readStoredUiFontPreset(brokenStorage)).toBe('harmony');
     expect(writeStoredUiFontPreset('oppo', brokenStorage)).toBe('oppo');
   });
 
@@ -163,7 +167,7 @@ describe('uiFontPreset helper, self-hosted assets, persistence & cross-tab sync'
       setProperty;
 
     const storage = createMemoryStorage({
-      [UI_FONT_PRESET_STORAGE_KEY]: 'harmony',
+      [UI_FONT_PRESET_STORAGE_KEY]: 'misans',
     });
     Object.defineProperty(window, 'localStorage', {
       value: storage,
@@ -190,10 +194,10 @@ describe('uiFontPreset helper, self-hosted assets, persistence & cross-tab sync'
 
     try {
       const restored = restoreUiFontPreset(storage, document);
-      expect(restored).toBe('harmony');
+      expect(restored).toBe('misans');
       expect(setProperty).toHaveBeenCalledWith(
         UI_FONT_CSS_VAR,
-        UI_FONT_PRESET_STACKS.harmony,
+        UI_FONT_PRESET_STACKS.misans,
       );
 
       const observed: UiFontPreset[] = [];
@@ -219,15 +223,15 @@ describe('uiFontPreset helper, self-hosted assets, persistence & cross-tab sync'
       for (const listener of storageListeners) {
         listener({ key: null, newValue: null } as StorageEvent);
       }
-      expect(observed).toEqual(['oppo', 'misans']);
+      expect(observed).toEqual(['oppo', 'harmony']);
 
       setUiFontPreset('system', storage, document);
       expect(storage.getItem(UI_FONT_PRESET_STORAGE_KEY)).toBe('system');
-      expect(observed).toEqual(['oppo', 'misans', 'system']);
+      expect(observed).toEqual(['oppo', 'harmony', 'system']);
 
       resetUiFontPreset(storage, document);
-      expect(storage.getItem(UI_FONT_PRESET_STORAGE_KEY)).toBe('misans');
-      expect(observed).toEqual(['oppo', 'misans', 'system', 'misans']);
+      expect(storage.getItem(UI_FONT_PRESET_STORAGE_KEY)).toBe('harmony');
+      expect(observed).toEqual(['oppo', 'harmony', 'system', 'harmony']);
 
       unsubscribe();
     } finally {
@@ -261,28 +265,28 @@ describe('uiFontPreset helper, self-hosted assets, persistence & cross-tab sync'
     expect(mainTsx).toContain('restoreUiFontPreset();');
   });
 
-  it('calibrates semantic font-weight tokens in theme.css for MiSans VF default and standard CSS presets', () => {
+  it('calibrates semantic font-weight tokens in theme.css for HarmonyOS default (400/500/600/700) and MiSans VF override', () => {
     const themeCss = readFileSync(new URL('../styles/theme.css', import.meta.url), 'utf8');
 
-    // MiSans VF non-standard wght axis calibration on :root and [data-font-preset='misans']
-    expect(themeCss).toMatch(/--font-weight-regular:\s*330;/);
-    expect(themeCss).toMatch(/--font-weight-medium:\s*400;/);
-    expect(themeCss).toMatch(/--font-weight-semibold:\s*490;/);
-    expect(themeCss).toMatch(/--font-weight-bold:\s*600;/);
-    expect(themeCss).toContain("[data-font-preset='misans']");
+    // Default :root font stack prioritizes HarmonyOS Sans SC matching UI_FONT_PRESET_STACKS.harmony
+    expect(themeCss).toMatch(/--font:\s*'Tone CJK Punct Harmony',\s*'Tone Sans',\s*'Tone CJK Harmony',\s*'HarmonyOS Sans SC',\s*'HarmonyOS Sans'/);
 
-    // Standard CSS weight presets (harmony, oppo, system, mono) use 400/500/600/700
+    // Default (:root) & standard CSS weight presets (harmony, oppo, system, mono) use 400/500/600/700
+    expect(themeCss).toMatch(
+      /:root,[\s\S]*?html\[data-font-preset='harmony'\][\s\S]*?--font-weight-regular:\s*400;[\s\S]*?--font-weight-medium:\s*500;[\s\S]*?--font-weight-semibold:\s*600;[\s\S]*?--font-weight-bold:\s*700;/,
+    );
     expect(themeCss).toContain("html[data-font-preset='harmony']");
     expect(themeCss).toContain("html[data-font-preset='oppo']");
     expect(themeCss).toContain("html[data-font-preset='system']");
     expect(themeCss).toContain("html[data-font-preset='mono']");
-    expect(themeCss).toMatch(/--font-weight-regular:\s*400;/);
-    expect(themeCss).toMatch(/--font-weight-medium:\s*500;/);
-    expect(themeCss).toMatch(/--font-weight-semibold:\s*600;/);
-    expect(themeCss).toMatch(/--font-weight-bold:\s*700;/);
+
+    // MiSans VF non-standard wght axis calibration strictly scoped to [data-font-preset='misans']
+    expect(themeCss).toMatch(
+      /html\[data-font-preset='misans'\],\s*\[data-font-preset='misans'\]\s*\{[\s\S]*?--font-weight-regular:\s*330;[\s\S]*?--font-weight-medium:\s*400;[\s\S]*?--font-weight-semibold:\s*490;[\s\S]*?--font-weight-bold:\s*600;/,
+    );
 
     // Regression guard: html[data-theme='light'] / html[data-theme='dark'] must NOT declare
-    // --font-weight-* (otherwise explicit light/dark theme specificity beats non-MiSans presets).
+    // --font-weight-* (otherwise explicit light/dark theme specificity beats font presets).
     const lightThemeBlock = themeCss.match(/:root,\s*html\[data-theme='light'\]\s*\{[\s\S]*?\}/);
     expect(lightThemeBlock?.[0]).toBeDefined();
     expect(lightThemeBlock?.[0]).not.toContain('--font-weight-');
@@ -333,23 +337,23 @@ describe('TypographySection Global UI Font Preset controls', () => {
     teardownDom = null;
   });
 
-  it('renders all 4 font presets, switches live, persists to localStorage, and resets to MiSans VF', async () => {
+  it('renders all 4 font presets, switches live, persists to localStorage, and resets to HarmonyOS Sans', async () => {
     await act(async () => {
       root!.render(<TypographySection />);
     });
 
     const text = collectText(container!);
     expect(text).toContain('字体方案');
-    expect(text).toContain('MiSans VF');
     expect(text).toContain('HarmonyOS Sans');
     expect(text).toContain('OPPO Sans 4.0');
+    expect(text).toContain('MiSans VF');
     expect(text).toContain('系统原生');
 
     const livePreview = findAllNodes(
       container!,
       (n) => n.getAttribute('data-testid') === 'typography-live-preview',
     )[0];
-    expect(livePreview?.getAttribute('data-font-preset')).toBe('misans');
+    expect(livePreview?.getAttribute('data-font-preset')).toBe('harmony');
 
     // Reset button hidden when default
     expect(
@@ -359,23 +363,23 @@ describe('TypographySection Global UI Font Preset controls', () => {
       ),
     ).toHaveLength(0);
 
-    // Select HarmonyOS Sans
-    const harmonyBtn = findAllNodes(
+    // Select MiSans VF
+    const misansBtn = findAllNodes(
       container!,
-      (n) => n.getAttribute('data-testid') === 'ui-font-preset-harmony',
+      (n) => n.getAttribute('data-testid') === 'ui-font-preset-misans',
     )[0];
-    expect(harmonyBtn).toBeDefined();
+    expect(misansBtn).toBeDefined();
     await act(async () => {
-      (getReactProps(harmonyBtn).onClick as () => void)();
+      (getReactProps(misansBtn).onClick as () => void)();
     });
-    expect(storage.getItem(UI_FONT_PRESET_STORAGE_KEY)).toBe('harmony');
+    expect(storage.getItem(UI_FONT_PRESET_STORAGE_KEY)).toBe('misans');
     expect(setPropertySpy).toHaveBeenCalledWith(
       UI_FONT_CSS_VAR,
-      UI_FONT_PRESET_STACKS.harmony,
+      UI_FONT_PRESET_STACKS.misans,
     );
     expect(setPropertySpy).toHaveBeenCalledWith(
       UI_FONT_SANS_CSS_VAR,
-      UI_FONT_PRESET_STACKS.harmony,
+      UI_FONT_PRESET_STACKS.misans,
     );
 
     // Select OPPO Sans 4.0
@@ -392,7 +396,7 @@ describe('TypographySection Global UI Font Preset controls', () => {
       UI_FONT_PRESET_STACKS.oppo,
     );
 
-    // Reset back to default MiSans VF via page-level Reset button
+    // Reset back to default HarmonyOS Sans via page-level Reset button
     const resetBtn = findAllNodes(
       container!,
       (n) => n.getAttribute('data-testid') === 'typography-reset-btn',
@@ -401,10 +405,10 @@ describe('TypographySection Global UI Font Preset controls', () => {
     await act(async () => {
       (getReactProps(resetBtn).onClick as () => void)();
     });
-    expect(storage.getItem(UI_FONT_PRESET_STORAGE_KEY)).toBe('misans');
+    expect(storage.getItem(UI_FONT_PRESET_STORAGE_KEY)).toBe('harmony');
     expect(setPropertySpy).toHaveBeenCalledWith(
       UI_FONT_CSS_VAR,
-      UI_FONT_PRESET_STACKS.misans,
+      UI_FONT_PRESET_STACKS.harmony,
     );
   });
 });

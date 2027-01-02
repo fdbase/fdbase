@@ -60,7 +60,6 @@
 .meet-segmented-btn.is-active {
   background-color: var(--chip-on);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
   box-shadow: var(--chip-shadow);
 }
 
@@ -261,7 +260,6 @@
 
 .meet-recorder-clock {
   font-size: var(--text-caption);
-  font-weight: var(--font-weight-medium);
   color: var(--text);
   min-width: 40px;
   text-align: center;
@@ -486,7 +484,6 @@
 .meet-detail-tab.is-active {
   background-color: var(--chip-on);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
   box-shadow: var(--chip-shadow);
 }
 
@@ -531,7 +528,6 @@
 .meet-mode-btn.is-active {
   background-color: var(--chip-on);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
   box-shadow: var(--chip-shadow);
 }
 

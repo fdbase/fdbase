@@ -254,7 +254,7 @@ export function ServersSettingsPane(): JSX.Element {
             <SettingsRowIconBadge name="database" />
             <View class="flex-1 min-w-0 gap-1">
               <View class="flex-row items-center gap-2 flex-wrap">
-                <Text class="text-base font-medium text-foreground">{t("settings.servers.localPg")}</Text>
+                <Text class="text-base text-foreground">{t("settings.servers.localPg")}</Text>
                 <ToneBadge label={phaseBadge().label} tone={phaseBadge().tone} />
               </View>
               <If when={Boolean(localServerStatus().url)}>
@@ -358,7 +358,7 @@ export function ServersSettingsPane(): JSX.Element {
                     <SettingsRowIconBadge name={srv().isLocal ? "server" : "globe"} />
                     <View class="flex-1 min-w-0 gap-1">
                       <View class="flex-row items-center gap-2 flex-wrap">
-                        <Text class="text-base font-medium text-foreground">{srv().name}</Text>
+                        <Text class="text-base text-foreground">{srv().name}</Text>
                         <If when={isCurrent()}>
                           <ToneBadge label={t("settings.servers.current")} tone="accent" />
                         </If>

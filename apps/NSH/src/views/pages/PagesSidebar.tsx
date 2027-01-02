@@ -62,7 +62,7 @@ export function PagesSidebar(props: PagesSidebarProps): JSX.Element {
   return (
     <View class="w-[272px] bg-sidebar border-r border-border flex-col" testID="pages-sidebar">
       <View class="h-[46px] px-4 border-b border-outline/40 flex-row items-center justify-between gap-2">
-        <Text class="text-lg font-semibold text-foreground">{t("pages.title")}</Text>
+        <Text class="text-lg font-medium text-foreground">{t("pages.title")}</Text>
         <View class="flex-row items-center gap-1.5">
           <Button
             testID="pages-search-toggle"

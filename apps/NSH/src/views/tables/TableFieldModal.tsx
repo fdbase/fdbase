@@ -252,7 +252,7 @@ export function TableFieldModal(props: TableFieldModalProps): JSX.Element {
                               }`}
                               onPress={() => handleCycleOptionColor(idx(), pal().canonicalColor)}
                             >
-                              <Text class={`text-xs font-medium ${pal().textClass}`}>
+                              <Text class={`text-xs ${pal().textClass}`}>
                                 {pal().canonicalColor.slice(0, 1).toUpperCase()}
                               </Text>
                             </Button>

@@ -274,7 +274,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                           <ChromeIconView icon={crumb().icon} size={14} />
                         </If>
                         <Text
-                          class="text-base font-medium text-foreground truncate max-w-[260px]"
+                          class="text-base text-foreground truncate max-w-[260px]"
                           testID="pages-breadcrumb-current"
                         >
                           {crumb().title}
@@ -431,7 +431,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                               <Text
                                 class={`text-base ${
                                   isCurrent()
-                                    ? "font-medium text-foreground"
+                                    ? "text-foreground"
                                     : "text-ink-secondary"
                                 }`}
                               >

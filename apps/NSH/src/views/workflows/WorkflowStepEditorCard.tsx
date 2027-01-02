@@ -232,7 +232,7 @@ export function WorkflowStepEditorCard(props: WorkflowStepEditorCardProps): JSX.
                 >
                   <Text
                     class={`text-sm ${
-                      active() ? "font-medium text-foreground" : "text-ink-secondary"
+                      active() ? "text-foreground" : "text-ink-secondary"
                     }`}
                   >
                     {stepKindLabel(k())}

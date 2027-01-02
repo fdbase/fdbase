@@ -168,7 +168,7 @@ export function MeetingSidePane(props: MeetingSidePaneProps): JSX.Element {
           return (
             <Scroll class="flex-1" contentClass="p-4 gap-4">
               <View class="gap-1.5">
-                <Text class="text-lg font-semibold text-foreground">{meeting().title}</Text>
+                <Text class="text-lg font-medium text-foreground">{meeting().title}</Text>
                 <View class="flex-row items-center gap-3 flex-wrap">
                   <If when={Boolean(meeting().started_at)}>
                     <View class="flex-row items-center gap-1">
@@ -296,7 +296,7 @@ export function MeetingSidePane(props: MeetingSidePaneProps): JSX.Element {
                           {(seg) => (
                             <View class="gap-0.5">
                               <View class="flex-row items-center gap-2">
-                                <Text class="text-sm font-medium text-foreground">{seg().speaker_label}</Text>
+                                <Text class="text-sm text-foreground">{seg().speaker_label}</Text>
                                 <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
                                   {formatSegmentTime(seg().start_ms)}
                                 </Text>

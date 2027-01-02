@@ -351,7 +351,7 @@ export function ComposerTopBanners(props: {
           class="rounded-md bg-panel border border-dashed border-cobalt py-3 px-4 items-center justify-center gap-1"
         >
           <ToneIcon name="upload" size={16} class="tint-cobalt" />
-          <Text class="text-base font-medium text-foreground">
+          <Text class="text-base text-foreground">
             {t("agent.composer.dropFilesHint")}
           </Text>
           <Text class="text-sm text-ink-tertiary">{t("agent.composer.attachLimitHint")}</Text>

@@ -135,7 +135,7 @@ export function MemoryHotDocView(props: MemoryHotDocViewProps): JSX.Element {
           <View class="gap-0.5 flex-1 min-w-0">
             <View class="flex-row items-center gap-2 flex-wrap">
               <ToneIcon name="file-text" size={15} class="tint-cobalt" />
-              <Text class="text-lg font-semibold text-foreground">{t("memory.hotDoc.title")}</Text>
+              <Text class="text-lg font-medium text-foreground">{t("memory.hotDoc.title")}</Text>
               <ToneBadge label={budgetStatusLabel()} tone={budgetTone()} />
             </View>
             <Text class="text-sm text-ink-secondary tabular-nums">
@@ -167,7 +167,7 @@ export function MemoryHotDocView(props: MemoryHotDocViewProps): JSX.Element {
             {/* Paper Meta Header */}
             <View class="pb-3 border-b border-border flex-row items-center justify-between gap-2 flex-wrap">
               <View class="flex-row items-center gap-2">
-                <Text class="text-lg font-semibold font-mono text-foreground">MEMORY.md</Text>
+                <Text class="text-lg font-medium font-mono text-foreground">MEMORY.md</Text>
                 <ToneBadge label={props.strategySlug || "memory-default"} tone="neutral" />
               </View>
               <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
@@ -183,7 +183,7 @@ export function MemoryHotDocView(props: MemoryHotDocViewProps): JSX.Element {
                   <View class="flex-row items-center justify-between gap-2 pt-1">
                     <View class="flex-row items-center gap-1.5">
                       <Text class="text-sm font-mono text-ink-tertiary">##</Text>
-                      <Text class="text-lg font-semibold text-foreground">{sec().label}</Text>
+                      <Text class="text-lg font-medium text-foreground">{sec().label}</Text>
                       <Text class="text-xs text-ink-tertiary tabular-nums">
                         {`(${sec().items.length})`}
                       </Text>
@@ -225,7 +225,7 @@ export function MemoryHotDocView(props: MemoryHotDocViewProps): JSX.Element {
 
                               <View class="flex-1 min-w-0 gap-1">
                                 <If when={hasSummary()}>
-                                  <Text class="text-base font-medium text-foreground leading-snug">
+                                  <Text class="text-base text-foreground leading-snug">
                                     {item().summary_line?.trim() ?? ""}
                                   </Text>
                                 </If>

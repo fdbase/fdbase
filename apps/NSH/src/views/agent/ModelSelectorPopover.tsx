@@ -102,7 +102,7 @@ function ModelOptionRow(props: {
         <View class="flex-1 min-w-0 gap-0.5 items-start">
           <View class="flex-row items-center gap-1.5 max-w-full">
             <ProviderBrandIcon modelId={props.model.id} preferModel={true} name={props.model.provider_name} kind={props.model.provider_kind} size={15} framed={false} />
-            <Text class="text-base font-medium text-foreground truncate">{props.model.display_name || props.model.id}</Text>
+            <Text class="text-base text-foreground truncate">{props.model.display_name || props.model.id}</Text>
             <If when={props.model.is_default}><ToneBadge label={t("agent.model.defaultBadge")} tone="accent" /></If>
           </View>
 
@@ -352,7 +352,7 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
         >
           <View class="flex-row items-center gap-1.5">
             <ToneIcon name="clock" size={13} class="tint-foreground shrink-0" />
-            <Text class="text-base font-medium text-foreground flex-1 min-w-0 truncate">
+            <Text class="text-base text-foreground flex-1 min-w-0 truncate">
               {props.runningMode
                 ? `下一轮生效（当前运行：${props.runningMode}）`
                 : "下一轮生效"}
@@ -469,7 +469,7 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
                 >
                   <View class="flex-row items-center gap-2 flex-1 min-w-0">
                     <EngineIcon engineId="space:default" size={15} />
-                    <Text class={`text-base truncate ${props.selectedEngineId === "space:default" && !props.selectedModelId ? "font-medium text-foreground" : "text-foreground"}`}>
+                    <Text class="text-base truncate text-foreground">
                       {t("agent.spaceModel")}
                     </Text>
                   </View>
@@ -498,7 +498,7 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
                     >
                       <View class="flex-row items-center gap-2 flex-1 min-w-0">
                         <EngineIcon engineId={resolveAgentEngineIconId(agent().id)} size={15} />
-                        <Text class={`text-base truncate ${props.selectedEngineId === key() ? "font-medium text-foreground" : "text-foreground"}`}>
+                        <Text class="text-base truncate text-foreground">
                           {formatHarnessAgentName(agent())}
                         </Text>
                       </View>
@@ -603,7 +603,7 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
           <View class="flex-row items-center justify-between gap-2">
             <View class="flex-row items-center gap-1.5">
               <ToneIcon name="brain" size={13} class="tint-ink-secondary" />
-              <Text class="text-base font-medium text-foreground">{t("agent.effort.label")}</Text>
+              <Text class="text-base text-foreground">{t("agent.effort.label")}</Text>
             </View>
             <Text class="text-sm text-ink-secondary tabular-nums">
               {effortLevelLabel(props.reasoningEffort ?? effortLevels()[0] ?? "off")}

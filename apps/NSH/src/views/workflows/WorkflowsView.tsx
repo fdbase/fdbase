@@ -130,7 +130,7 @@ export function WorkflowsView(): JSX.Element {
                 <View class="flex-row items-center gap-2 flex-wrap">
                   <Text
                     testID="workflow-detail-name"
-                    class="text-xl font-semibold text-foreground truncate"
+                    class="text-xl font-medium text-foreground truncate"
                   >
                     {ctrl.selectedWorkflow()!.name}
                   </Text>

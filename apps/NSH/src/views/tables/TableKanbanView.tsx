@@ -151,7 +151,7 @@ export function TableKanbanView(props: TableKanbanViewProps): JSX.Element {
                     else={<Text class="text-base font-medium text-foreground truncate">{col().label}</Text>}
                   >
                     <View class={`px-2 py-1 rounded-[6px] ${colTone()!.badgeClass}`}>
-                      <Text class={`text-sm font-medium truncate ${colTone()!.textClass}`}>
+                      <Text class={`text-sm truncate ${colTone()!.textClass}`}>
                         {col().label}
                       </Text>
                     </View>
@@ -179,7 +179,7 @@ export function TableKanbanView(props: TableKanbanViewProps): JSX.Element {
                             class="items-start gap-1 hover:opacity-85 transition-opacity duration-150"
                             onPress={() => props.onOpenRow(rec())}
                           >
-                            <Text class="text-base font-medium text-foreground">
+                            <Text class="text-base text-foreground">
                               {getRecordTitle(rec(), props.table.fields)}
                             </Text>
                             <If when={Boolean(rec().body_markdown?.trim())}>

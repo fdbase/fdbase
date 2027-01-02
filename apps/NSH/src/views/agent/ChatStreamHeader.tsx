@@ -37,7 +37,7 @@ export function ChatStreamHeader(props: ChatStreamHeaderProps): JSX.Element {
     <>
       <View class="h-[52px] px-5 flex-row items-center justify-between gap-3 shrink-0">
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
-          <Text testID="agent-chat-title" class="text-lg font-semibold text-foreground truncate">
+          <Text testID="agent-chat-title" class="text-lg font-medium text-foreground truncate">
             {props.title}
           </Text>
           <If when={props.streamExit.visible}>

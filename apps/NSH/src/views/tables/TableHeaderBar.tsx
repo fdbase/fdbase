@@ -84,7 +84,7 @@ export function TableHeaderBar(props: TableHeaderBarProps): JSX.Element {
           style={{
             fontWeight: typographyPrefs().headingFontWeight,
           }}
-          class="text-3xl font-semibold text-foreground truncate"
+          class="text-3xl font-medium text-foreground truncate"
           testID="tables-active-name"
         >
           {props.activeTable()?.name ?? ""}
@@ -118,7 +118,7 @@ export function TableHeaderBar(props: TableHeaderBarProps): JSX.Element {
             <Text
               class={`text-base ${
                 props.activeSavedViewId() === null
-                  ? "font-medium text-foreground"
+                  ? "text-foreground"
                   : "text-ink-secondary"
               }`}
             >
@@ -144,7 +144,7 @@ export function TableHeaderBar(props: TableHeaderBarProps): JSX.Element {
                   >
                     <Text
                       class={`text-base ${
-                        isActive() ? "font-medium text-foreground" : "text-ink-secondary"
+                        isActive() ? "text-foreground" : "text-ink-secondary"
                       }`}
                     >
                       {sv().name}

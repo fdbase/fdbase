@@ -356,7 +356,6 @@
 .ws-filter-logic-btn.is-active {
   background: var(--chip-on);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
   box-shadow: var(--chip-shadow);
 }
 
@@ -426,7 +425,6 @@
 .ws-row-mode-btn.is-active {
   background: var(--chip-on);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
   box-shadow: var(--chip-shadow);
 }
 

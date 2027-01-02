@@ -175,7 +175,7 @@ export function DiffFileAccordionCard(props: DiffFileAccordionCardProps): JSX.El
             class="tint-ink-tertiary shrink-0"
           />
           <FileTypeIcon name={props.file.path} size={13} />
-          <Text class="text-base font-mono font-medium text-foreground truncate shrink-0 max-w-[220px]">
+          <Text class="text-base font-mono text-foreground truncate shrink-0 max-w-[220px]">
             {parts().fileName}
           </Text>
           <If when={parts().dirPath.length > 0}>

@@ -251,7 +251,7 @@ export function DiffPatchCollapsible(props: {
       >
         <View class="flex-row items-center gap-2 min-w-0 flex-1">
           <ToneIcon name="git-branch" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-base font-medium text-foreground truncate">{headline()}</Text>
+          <Text class="text-base text-foreground truncate">{headline()}</Text>
         </View>
         <View class="flex-row items-center gap-2 shrink-0">
           <Text class="text-xs font-mono text-added tabular-nums">{`+${totalAdded()}`}</Text>

@@ -167,7 +167,7 @@ export function CoverPickerPopover(props: CoverPickerPopoverProps): JSX.Element 
             >
               <Text
                 class={`text-base ${
-                  activeTab() === "gallery" ? "font-medium text-foreground" : "text-ink-secondary"
+                  activeTab() === "gallery" ? "text-foreground" : "text-ink-secondary"
                 }`}
               >
                 {chromeCopy().coverTabGallery}
@@ -183,7 +183,7 @@ export function CoverPickerPopover(props: CoverPickerPopoverProps): JSX.Element 
             >
               <Text
                 class={`text-base ${
-                  activeTab() === "gradient" ? "font-medium text-foreground" : "text-ink-secondary"
+                  activeTab() === "gradient" ? "text-foreground" : "text-ink-secondary"
                 }`}
               >
                 {chromeCopy().coverTabGradient}
@@ -199,7 +199,7 @@ export function CoverPickerPopover(props: CoverPickerPopoverProps): JSX.Element 
             >
               <Text
                 class={`text-base ${
-                  activeTab() === "custom" ? "font-medium text-foreground" : "text-ink-secondary"
+                  activeTab() === "custom" ? "text-foreground" : "text-ink-secondary"
                 }`}
               >
                 {chromeCopy().coverTabCustom}
@@ -250,7 +250,7 @@ export function CoverPickerPopover(props: CoverPickerPopoverProps): JSX.Element 
             >
               <Text
                 class={`text-sm ${
-                  themeFilter() === "all" ? "font-medium text-foreground" : "text-ink-tertiary"
+                  themeFilter() === "all" ? "text-foreground" : "text-ink-tertiary"
                 }`}
               >
                 {chromeCopy().coverThemeAll}
@@ -271,7 +271,7 @@ export function CoverPickerPopover(props: CoverPickerPopoverProps): JSX.Element 
               />
               <Text
                 class={`text-sm ${
-                  themeFilter() === "light" ? "font-medium text-foreground" : "text-ink-tertiary"
+                  themeFilter() === "light" ? "text-foreground" : "text-ink-tertiary"
                 }`}
               >
                 {chromeCopy().coverThemeLight}
@@ -292,7 +292,7 @@ export function CoverPickerPopover(props: CoverPickerPopoverProps): JSX.Element 
               />
               <Text
                 class={`text-sm ${
-                  themeFilter() === "dark" ? "font-medium text-foreground" : "text-ink-tertiary"
+                  themeFilter() === "dark" ? "text-foreground" : "text-ink-tertiary"
                 }`}
               >
                 {chromeCopy().coverThemeDark}

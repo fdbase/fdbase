@@ -63,9 +63,7 @@ export function PagesOutlineDrawer(props: PagesOutlineDrawerProps): JSX.Element 
                     onPress={() => props.onJumpToHeading(heading())}
                   >
                     <Text
-                      class={`text-base truncate ${
-                        isActiveHeading() ? "font-medium text-foreground" : "text-foreground"
-                      }`}
+                      class="text-base truncate text-foreground"
                     >
                       {heading().text}
                     </Text>

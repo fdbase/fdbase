@@ -25,7 +25,6 @@
 .tfv-zoom-btn.is-active {
   background-color: var(--background);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
 }
 
 .tfv-gantt-scroll {
@@ -296,7 +295,7 @@
 .tfv-form-paper-title {
   margin: 0;
   font-size: var(--text-title);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -467,7 +466,7 @@
 
 .tbd-kpi-big {
   font-size: var(--text-large-title);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -506,7 +505,6 @@
 .tbd-ring-text {
   fill: var(--text);
   font-size: var(--text-callout);
-  font-weight: var(--font-weight-medium);
 }
 
 .tbd-progress-stats {
@@ -517,7 +515,6 @@
 
 .tbd-progress-current {
   font-size: var(--text-body);
-  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 

@@ -70,7 +70,6 @@
 .cal-compass-tab.is-active {
   background-color: var(--chip-on);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
   box-shadow: var(--chip-shadow);
 }
 
@@ -247,7 +246,6 @@
 .cal-year-day[data-heat='4'] {
   background-color: var(--cal-heat-4);
   color: var(--white);
-  font-weight: var(--font-weight-medium);
 }
 
 .cal-compass-tile.is-today {
@@ -318,7 +316,6 @@
 .cal-compass-week-head.is-today .cal-compass-week-dow,
 .cal-compass-week-head.is-selected .cal-compass-week-dow {
   color: var(--text);
-  font-weight: var(--font-weight-medium);
 }
 
 .cal-compass-week-num {
@@ -435,7 +432,6 @@
 .cal-clock-num {
   fill: var(--cal-dial-ink-strong);
   font-size: var(--text-caption);
-  font-weight: var(--font-weight-medium);
 }
 
 .cal-clock-hour-hand {
@@ -566,7 +562,6 @@
 .cal-compass-cal-row.is-active {
   background-color: var(--field-strong);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
 }
 
 .cal-compass-cal-name {

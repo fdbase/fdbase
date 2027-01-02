@@ -530,7 +530,7 @@ export function LocalImportDryRunDialog(props: LocalImportDryRunDialogProps): JS
                 <View style={G2} class="rounded-[12px] bg-surface p-3 gap-2">
                   <View class="flex-row items-center justify-between gap-2">
                     <View class="flex-row items-center gap-2 min-w-0">
-                      <Text class="text-base font-medium text-foreground truncate">
+                      <Text class="text-base text-foreground truncate">
                         {cand().providerName}
                       </Text>
                       <ToneBadge

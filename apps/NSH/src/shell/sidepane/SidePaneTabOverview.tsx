@@ -138,9 +138,7 @@ export function SidePaneTabOverview(): JSX.Element {
                           />
                           <View class="flex-1 min-w-0">
                             <Text
-                              class={`text-base truncate ${
-                                isActive() ? "font-medium text-foreground" : "text-foreground"
-                              }`}
+                              class="text-base truncate text-foreground"
                             >
                               {tab().title}
                             </Text>

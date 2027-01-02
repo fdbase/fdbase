@@ -66,7 +66,7 @@ export function HomeHeaderBar(props: HomeHeaderBarProps): JSX.Element {
       {/* Top Row: Space Title + Soft Date / Greeting Subtitle + Controls */}
       <View class="flex-row items-center justify-between gap-4 flex-wrap">
         <View class="gap-0.5">
-          <Text class="text-2xl font-semibold text-foreground" testID="home-space-title">
+          <Text class="text-2xl font-medium text-foreground" testID="home-space-title">
             {props.spaceName}
           </Text>
           <Text class="text-sm text-ink-tertiary tabular-nums" testID="home-greeting">

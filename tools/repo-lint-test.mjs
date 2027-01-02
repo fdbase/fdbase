@@ -1139,7 +1139,7 @@ test('repo-lint rejects hardcoded px UI font sizes in NSH and Web outside theme.
   }
 });
 
-test('repo-lint enforces NSH font-weight guardrails (no-nsh-font-bold, no-nsh-tertiary-weighted, no-nsh-xs-semibold)', () => {
+test('repo-lint enforces NSH font-weight guardrails (no-nsh-font-semibold, no-nsh-font-bold, no-nsh-tertiary-weighted, no-nsh-xs-semibold)', () => {
   const dir = makeTempDir();
   try {
     writeFile(
@@ -1147,6 +1147,7 @@ test('repo-lint enforces NSH font-weight guardrails (no-nsh-font-bold, no-nsh-te
       'apps/NSH/src/views/Violations.tsx',
       [
         'export const BadBold = () => <Text class="text-xl font-bold text-foreground">Title</Text>;',
+        'export const BadSemibold = () => <Text class="text-lg font-semibold text-foreground">Header</Text>;',
         'export const BadTertiary = () => <Text class="text-sm font-medium text-ink-tertiary">Meta</Text>;',
         'export const BadTemplateTertiary = (disabled: boolean) => (',
         '  <Text class={`text-sm font-medium ${disabled ? "text-ink-tertiary" : "text-foreground"}`}>-</Text>',
@@ -1167,7 +1168,7 @@ test('repo-lint enforces NSH font-weight guardrails (no-nsh-font-bold, no-nsh-te
         ');',
         // placeholder:text-ink-tertiary must NOT trigger text-ink-tertiary rule
         'export const GoodPlaceholder = () => (',
-        '  <Input class="text-xl font-semibold text-foreground placeholder:text-ink-tertiary" />',
+        '  <Input class="text-xl font-medium text-foreground placeholder:text-ink-tertiary" />',
         ');',
         // JSX text apostrophes & regex literals containing backticks must NOT desync scanning
         'const FENCE_RE = /```[a-z]*\\n?/g;',
@@ -1175,38 +1176,55 @@ test('repo-lint enforces NSH font-weight guardrails (no-nsh-font-bold, no-nsh-te
         'export const GoodApostrophe = () => (',
         '  <View><Text>Don\'t panic</Text><Text class={`text-base ${FENCE_RE ? "font-medium" : ""} text-foreground`}>Title</Text><Text class="text-sm text-ink-tertiary">Sub</Text></View>',
         ');',
-        // Escape hatch via repo-lint-disable-next-line
+        // Escape hatches via repo-lint-disable-next-line
         '// repo-lint-disable-next-line no-nsh-font-bold -- user document bold mark',
         'export const EscapedBold = () => <Text class="font-bold text-foreground">Doc</Text>;',
+        '// repo-lint-disable-next-line no-nsh-font-semibold -- user document heading',
+        'export const EscapedSemibold = () => <Text class="text-xl font-semibold text-foreground">H1</Text>;',
         '// repo-lint-disable-next-line no-nsh-tertiary-weighted -- intentional test escape',
         'export const EscapedTert = () => <Text class="text-sm font-medium text-ink-tertiary">Note</Text>;',
-        '// repo-lint-disable-next-line no-nsh-xs-semibold -- intentional test escape',
+        '// repo-lint-disable-next-line no-nsh-xs-semibold no-nsh-font-semibold -- intentional test escape',
         'export const EscapedXs = () => <Text class="text-xs font-semibold text-foreground">KPI</Text>;',
       ].join('\n') + '\n',
+    );
+    // Pure Markdown/RichEditor prose theme files are allowlisted for font-semibold
+    writeFile(
+      dir,
+      'apps/NSH/src/ui/markdownPreset.ts',
+      'export const MD = { heading1: "text-xl font-semibold text-foreground" };\n',
+    );
+    writeFile(
+      dir,
+      'apps/NSH/src/views/pages/pagesEditorTheme.ts',
+      'export const PG = { h1: "text-2xl font-semibold text-foreground", bold: "font-semibold text-foreground" };\n',
     );
     // Test files are exempt from UI chrome weight lints
     writeFile(
       dir,
       'apps/NSH/src/views/Sample.test.tsx',
-      'export const T = () => <Text class="text-xs font-bold text-ink-tertiary">test</Text>;\n',
+      'export const T = () => <Text class="text-xs font-bold font-semibold text-ink-tertiary">test</Text>;\n',
     );
 
     const allFindings = lintRepo({ rootDir: dir, staged: false });
     const weightRules = new Set([
+      'no-nsh-font-semibold',
       'no-nsh-font-bold',
       'no-nsh-tertiary-weighted',
       'no-nsh-xs-semibold',
     ]);
     const findings = allFindings.filter((f) => weightRules.has(f.rule));
-    assert.equal(findings.length, 5, `expected 5 findings, got: ${JSON.stringify(findings)}`);
+    assert.equal(findings.length, 8, `expected 8 findings, got: ${JSON.stringify(findings)}`);
     assert.deepEqual(
       findings.map((f) => [f.file, f.rule, f.line]),
       [
         ['apps/NSH/src/views/Violations.tsx', 'no-nsh-font-bold', 1],
-        ['apps/NSH/src/views/Violations.tsx', 'no-nsh-tertiary-weighted', 2],
-        ['apps/NSH/src/views/Violations.tsx', 'no-nsh-tertiary-weighted', 4],
-        ['apps/NSH/src/views/Violations.tsx', 'no-nsh-xs-semibold', 6],
-        ['apps/NSH/src/views/Violations.tsx', 'no-nsh-xs-semibold', 8],
+        ['apps/NSH/src/views/Violations.tsx', 'no-nsh-font-semibold', 2],
+        ['apps/NSH/src/views/Violations.tsx', 'no-nsh-tertiary-weighted', 3],
+        ['apps/NSH/src/views/Violations.tsx', 'no-nsh-tertiary-weighted', 5],
+        ['apps/NSH/src/views/Violations.tsx', 'no-nsh-font-semibold', 7],
+        ['apps/NSH/src/views/Violations.tsx', 'no-nsh-xs-semibold', 7],
+        ['apps/NSH/src/views/Violations.tsx', 'no-nsh-font-semibold', 9],
+        ['apps/NSH/src/views/Violations.tsx', 'no-nsh-xs-semibold', 9],
       ],
     );
   } finally {

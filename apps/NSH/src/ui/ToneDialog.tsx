@@ -82,7 +82,7 @@ export function ToneDialog(props: ToneDialogProps): JSX.Element {
       >
         <View class="flex-row items-start justify-between gap-3">
           <View class="gap-1 flex-1 min-w-0">
-            <Text class="text-lg font-semibold text-foreground">{props.title}</Text>
+            <Text class="text-lg font-medium text-foreground">{props.title}</Text>
             <If when={Boolean(props.description)}>
               <Text class="text-sm text-ink-secondary">{props.description}</Text>
             </If>

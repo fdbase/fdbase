@@ -32,7 +32,7 @@ test("navigates across sidebar routes, history back/forward, inspector, and comm
   expect(app.texts()).toContain("route:home");
   const baseStyle = app.spanStyle("text:route:home");
   expect(baseStyle.fontFamily).toContain("Inter Variable");
-  expect(baseStyle.fontFamily).toContain("MiSans VF");
+  expect(baseStyle.fontFamily).toContain("HarmonyOS Sans SC");
 
   await app.press("id:nav-meetings");
   expect(app.texts()).toContain("route:meetings");

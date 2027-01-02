@@ -152,11 +152,7 @@ export function BotsRosterPane(props: BotsRosterPaneProps): JSX.Element {
                             />
                           </If>
                           <Text
-                            class={`text-base truncate flex-1 ${
-                              isSelected()
-                                ? "font-medium text-foreground"
-                                : "text-foreground"
-                            }`}
+                            class="text-base truncate flex-1 text-foreground"
                           >
                             {th().title}
                           </Text>
@@ -216,7 +212,7 @@ export function BotsRosterPane(props: BotsRosterPaneProps): JSX.Element {
                             testID={`bots-dot-${bot().id}`}
                             class={`h-2 w-2 rounded-full shrink-0 ${attentionDotClass(dot(), bot().enabled)}`}
                           />
-                          <Text class="text-base font-medium text-foreground truncate">
+                          <Text class="text-base text-foreground truncate">
                             {bot().name}
                           </Text>
                         </View>

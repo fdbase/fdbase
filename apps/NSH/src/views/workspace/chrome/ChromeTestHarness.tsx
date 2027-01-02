@@ -85,7 +85,7 @@ function ChromeTestHarness() {
         onDelete={() => deleteCount.update((n) => n + 1)}
         headerSlot={
           <View class="pl-12 pr-2 pb-2" testID="harness-title-slot">
-            <Text class="text-2xl font-semibold text-foreground">架构设计文档</Text>
+            <Text class="text-2xl font-medium text-foreground">架构设计文档</Text>
           </View>
         }
       >

@@ -365,7 +365,7 @@
 
 .wf-canvas-title {
   font-size: var(--text-title3);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -756,7 +756,6 @@
 .wf-seg-btn.is-active {
   background-color: var(--field-strong);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
 }
 
 /* Run Ledger Drawer */

@@ -270,7 +270,7 @@ export function TimelinePrimitive(props: TimelinePrimitiveProps): JSX.Element {
                     <View class="flex-row items-baseline justify-between gap-2 min-w-0">
                       <Text
                         style={{ numberOfLines: 1 }}
-                        class={`text-sm font-medium line-clamp-1 truncate flex-1 ${primaryText()}`}
+                        class={`text-sm line-clamp-1 truncate flex-1 ${primaryText()}`}
                       >
                         {node().title}
                       </Text>

@@ -21,7 +21,7 @@ mount(() => (
     <Text testID="probe-normal" class="text-base font-normal text-foreground">
       probe-normal
     </Text>
-    <Text testID="probe-semibold" class="text-xl font-semibold text-foreground">
+    <Text testID="probe-semibold" class="text-xl font-medium text-foreground">
       probe-semibold
     </Text>
     <Text testID="probe-state" class="text-xs text-ink-tertiary">

@@ -248,7 +248,7 @@ export function TableFeishuCellBadge(props: TableFeishuCellBadgeProps): JSX.Elem
                       <Text
                         class={`text-xs truncate max-w-[68px] ${
                           active()
-                            ? `font-medium ${tone().textClass}`
+                            ? `${tone().textClass}`
                             : passed()
                               ? "text-cobalt"
                               : "text-ink-tertiary"

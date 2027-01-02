@@ -431,7 +431,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                           <ToneIcon name={resolveIconName(src().icon, "blocks")} size={16} />
                           <View class="flex-1 min-w-0">
                             <View class="flex-row items-center gap-1.5 flex-wrap">
-                              <Text class="text-base font-medium text-foreground truncate">
+                              <Text class="text-base text-foreground truncate">
                                 {src().title}
                               </Text>
                               <If when={addedCount() > 0}>
@@ -482,7 +482,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                               >
                                 <Text
                                   class={`text-sm ${
-                                    active ? "font-medium text-background" : "text-foreground"
+                                    active ? "text-background" : "text-foreground"
                                   }`}
                                 >
                                   {sz()}
@@ -545,7 +545,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                         >
                           <Text
                             class={`text-base ${
-                              isSelected ? "font-medium text-background" : "text-foreground"
+                              isSelected ? "text-background" : "text-foreground"
                             }`}
                           >
                             {tb().name}
@@ -804,7 +804,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                 <View class="flex-row items-center gap-1.5 flex-wrap">
                                   <Text
                                     class={`text-base truncate ${
-                                      isDisabled ? "text-ink-secondary" : "font-medium text-foreground"
+                                      isDisabled ? "text-ink-secondary" : "text-foreground"
                                     }`}
                                   >
                                     {src().title}
@@ -886,7 +886,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                     <Text
                                       class={`text-sm ${
                                         active
-                                          ? "font-medium text-background"
+                                          ? "text-background"
                                           : isDisabled
                                             ? "text-ink-tertiary"
                                             : "text-foreground"
@@ -941,7 +941,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                 <View class="flex-row items-center gap-1.5 flex-wrap">
                                   <Text
                                     class={`text-base truncate ${
-                                      isDisabled ? "text-ink-secondary" : "font-medium text-foreground"
+                                      isDisabled ? "text-ink-secondary" : "text-foreground"
                                     }`}
                                   >
                                     {src().title}
@@ -1023,7 +1023,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                     <Text
                                       class={`text-sm ${
                                         active
-                                          ? "font-medium text-background"
+                                          ? "text-background"
                                           : isDisabled
                                             ? "text-ink-tertiary"
                                             : "text-foreground"

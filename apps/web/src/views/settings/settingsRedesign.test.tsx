@@ -507,7 +507,7 @@ describe('SettingsView redesign: sidebar, split sections, search jump & back-to-
       (n) => n.getAttribute('data-testid') === 'appearance-typography-summary',
     )[0];
     expect(drilldownSummary).toBeDefined();
-    expect(collectText(drilldownSummary)).toContain('MiSans VF');
+    expect(collectText(drilldownSummary)).toContain('HarmonyOS Sans');
     expect(collectText(drilldownSummary)).toContain('14px');
 
     const previewImgs = findAllNodes(
@@ -678,9 +678,9 @@ describe('SettingsView redesign: sidebar, split sections, search jump & back-to-
     );
     expect(fontPresetRadios).toHaveLength(4);
     expect(fontPresetRadios.map((card) => collectText(card))).toEqual([
-      expect.stringContaining('MiSans VF'),
       expect.stringContaining('HarmonyOS Sans'),
       expect.stringContaining('OPPO Sans 4.0'),
+      expect.stringContaining('MiSans VF'),
       expect.stringContaining('系统原生'),
     ]);
   });

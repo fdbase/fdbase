@@ -450,7 +450,7 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
                         : "bg-tint-group hover:bg-tint-field"
                     }`}
                   >
-                    <Text class={`text-base ${selected() ? "font-medium text-foreground" : "text-ink-secondary"}`}>
+                    <Text class={`text-base ${selected() ? "text-foreground" : "text-ink-secondary"}`}>
                       {t(opt().labelKey)}
                     </Text>
                   </Button>

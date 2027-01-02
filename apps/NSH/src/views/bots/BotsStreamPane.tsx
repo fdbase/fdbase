@@ -464,7 +464,7 @@ function BotInlineApprovalCard(props: {
                   props.approval.risk_level === "high" ? "bg-destructive" : "bg-warning"
                 }`}
               />
-              <Text class="text-base font-medium text-foreground truncate">
+              <Text class="text-base text-foreground truncate">
                 {presentation().title}
               </Text>
               <If when={Boolean(presentation().toolCode)}>
@@ -1536,7 +1536,7 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
           </If>
           <Text
             testID="bots-active-title"
-            class="text-base font-semibold text-foreground truncate"
+            class="text-base font-medium text-foreground truncate"
           >
             {props.activeThread?.title ??
               (props.selectedBot ? props.selectedBot.name : "AI 同事协作工作台")}
@@ -2039,7 +2039,7 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
         >
           <View class="w-full max-w-[440px] rounded-xl border border-outline bg-panel px-6 py-8 items-center gap-2 shadow-tone-m">
             <ToneIcon name="upload" size={22} class="tint-foreground" />
-            <Text class="text-base font-medium text-foreground">
+            <Text class="text-base text-foreground">
               {t("agent.composer.dropFilesHint")}
             </Text>
             <Text class="text-sm text-ink-secondary">

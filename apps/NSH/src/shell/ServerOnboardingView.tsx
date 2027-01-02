@@ -340,7 +340,7 @@ export function QuickStartOnboardingWizard(props: QuickStartOnboardingWizardProp
           label={isEn() ? `Step ${step()} / 3` : `步骤 ${step()} / 3`}
           tone="accent"
         />
-        <Text class="text-base font-medium text-foreground">
+        <Text class="text-base text-foreground">
           {step() === 1
             ? isEn()
               ? "Local AI Tools"
@@ -848,7 +848,7 @@ export function ServerOnboardingView(props?: ServerOnboardingViewProps): JSX.Ele
                     </If>
                     <Text
                       class={`text-base truncate ${
-                        stage().status === "pending" ? "text-ink-tertiary" : stage().status === "active" ? "font-medium text-foreground" : "text-foreground"
+                        stage().status === "pending" ? "text-ink-tertiary" : "text-foreground"
                       }`}
                     >
                       {shellText(stage().labelZh, stage().labelEn)}
@@ -870,7 +870,7 @@ export function ServerOnboardingView(props?: ServerOnboardingViewProps): JSX.Ele
 
       <If when={bootState() === "local_failed"}>
         <View testID="boot-local-failed-state" class="w-[400px] max-w-full gap-4">
-          <Text class="text-xl font-semibold text-foreground">{t("onboarding.localFailedTitle")}</Text>
+          <Text class="text-xl font-medium text-foreground">{t("onboarding.localFailedTitle")}</Text>
           <View style={G2} class="rounded-[16px] bg-surface p-4 gap-3">
             <If when={Boolean(bootError())}>
               <Text class="text-sm text-destructive">{bootError()}</Text>
@@ -899,7 +899,7 @@ export function ServerOnboardingView(props?: ServerOnboardingViewProps): JSX.Ele
       <If when={bootState() === "onboarding"}>
         <Scroll class="w-full max-w-[540px]" contentClass="gap-4 py-2">
           <View class="flex-row items-center justify-between gap-3">
-            <Text class="text-xl font-semibold text-foreground">
+            <Text class="text-xl font-medium text-foreground">
               {mode() === "quickstart"
                 ? isEn()
                   ? "Quickstart"

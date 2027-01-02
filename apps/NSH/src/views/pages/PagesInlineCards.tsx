@@ -109,7 +109,7 @@ export function PagesInlineCards(props: PagesInlineCardsProps): JSX.Element {
               <View class="flex-row items-center justify-between gap-2">
                 <View class="flex-row items-center gap-1.5">
                   <ToneIcon name="workflow" size={14} class="tint-ink-secondary" />
-                  <Text class="text-base font-medium text-foreground">
+                  <Text class="text-base text-foreground">
                     {`Mermaid · ${dia().diagramType}`}
                   </Text>
                 </View>

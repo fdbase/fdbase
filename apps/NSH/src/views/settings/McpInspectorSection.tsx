@@ -361,7 +361,7 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
               <View class="flex-1 min-w-0 flex-row items-center gap-2">
                 <ToneIcon name="alert-circle" size={14} class="tint-attention" />
                 <View class="flex-1 min-w-0 gap-0.5">
-                  <Text class="text-sm font-medium text-attention">
+                  <Text class="text-sm text-attention">
                     {t("settings.plugins.status.circuitOpen")}
                   </Text>
                   <Text class="text-xs font-mono text-ink-secondary tabular-nums truncate">
@@ -450,7 +450,7 @@ export function McpInspectorSection(props: McpInspectorSectionProps): JSX.Elemen
                         />
                       </View>
                       <View class="flex-1 min-w-0 gap-1">
-                        <Text class="text-base font-mono font-medium text-foreground">
+                        <Text class="text-base font-mono text-foreground">
                           {tool().name}
                         </Text>
                         <If when={Boolean(tool().description)}>

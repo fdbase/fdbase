@@ -229,7 +229,7 @@ export function ModeSwitchPopover(props: ModeSwitchPopoverProps): JSX.Element {
                     </View>
                     <View class="flex-1 min-w-0 gap-0.5 items-start">
                       <View class="flex-row items-center gap-1.5 flex-wrap">
-                        <Text class="text-base font-medium text-foreground">{spec().title()}</Text>
+                        <Text class="text-base text-foreground">{spec().title()}</Text>
                         <If when={Boolean(badge())}>
                           <ToneBadge
                             label={badge()?.label ?? ""}

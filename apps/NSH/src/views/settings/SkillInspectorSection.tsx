@@ -179,7 +179,7 @@ export function SkillInspectorSection(props: SkillInspectorSectionProps): JSX.El
                       label={String(rescanReport()?.findings.length ?? 0)}
                       tone="danger"
                     />
-                    <Text class="flex-1 text-base font-medium text-foreground">
+                    <Text class="flex-1 text-base text-foreground">
                       {t("settings.plugins.skill.scanFailed", {
                         count: rescanReport()?.findings.length ?? 0,
                       })}
@@ -201,7 +201,7 @@ export function SkillInspectorSection(props: SkillInspectorSectionProps): JSX.El
                               label={finding().severity.toUpperCase()}
                               tone={severityTone(finding().severity)}
                             />
-                            <Text class="text-sm font-mono font-medium text-foreground">
+                            <Text class="text-sm font-mono text-foreground">
                               {finding().rule_id}
                             </Text>
                             <Text class="text-xs text-ink-tertiary tabular-nums">

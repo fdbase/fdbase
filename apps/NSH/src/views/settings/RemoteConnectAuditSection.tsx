@@ -23,7 +23,7 @@ export function RemoteConnectAuditSection(props: RemoteConnectAuditSectionProps)
     <View class="gap-4">
       <SettingsGroupCard testID="rc-devices-card">
         <View class="px-4 py-2.5 border-b border-border flex-row items-center justify-between">
-          <Text class="text-xs font-medium text-ink-secondary">{props.isEn ? "Authorized Devices (Host L1 Authority)" : "已授权设备（宿主 L1 本地权威）"}</Text>
+          <Text class="text-xs text-ink-secondary">{props.isEn ? "Authorized Devices (Host L1 Authority)" : "已授权设备（宿主 L1 本地权威）"}</Text>
           <Text class="text-xs text-ink-tertiary tabular-nums">{String(props.devices.length)}</Text>
         </View>
         <If when={props.devices.length > 0} else={<View class="px-4 py-3"><Text class="text-xs text-ink-tertiary">{props.isEn ? "No paired remote devices yet." : "暂无已配对的远程设备。"}</Text></View>}>
@@ -32,7 +32,7 @@ export function RemoteConnectAuditSection(props: RemoteConnectAuditSectionProps)
               <View testID={`rc-device-row-${dev().id}`} class={`px-4 py-2.5 flex-row items-center justify-between gap-3 ${idx() < props.devices.length - 1 ? "border-b border-border" : ""}`}>
                 <View class="flex-1 min-w-0 gap-1">
                   <View class="flex-row items-center gap-2 flex-wrap">
-                    <Text class="text-sm font-medium text-foreground">{dev().name}</Text>
+                    <Text class="text-sm text-foreground">{dev().name}</Text>
                     <ToneBadge
                       label={dev().status === "active" ? (props.isEn ? "Active" : "在线") : dev().status === "logged_out" ? (props.isEn ? "Logged Out (Key Kept)" : "日常登出（保留密钥）") : (props.isEn ? "Revoked" : "已撤权")}
                       tone={dev().status === "active" ? "success" : dev().status === "revoked" ? "danger" : "neutral"}
@@ -55,7 +55,7 @@ export function RemoteConnectAuditSection(props: RemoteConnectAuditSectionProps)
 
       <SettingsGroupCard testID="rc-outbound-card">
         <View class="px-4 py-2.5 border-b border-border flex-row items-center justify-between gap-2">
-          <Text class="text-xs font-medium text-ink-secondary">{props.isEn ? "Outbound Endpoint Inventory" : "外联端点透明清单"}</Text>
+          <Text class="text-xs text-ink-secondary">{props.isEn ? "Outbound Endpoint Inventory" : "外联端点透明清单"}</Text>
           <ToneButton variant="secondary" size="sm" busy={props.runningNetcheck} label={props.isEn ? "Run netcheck" : "运行 netcheck"} testID="rc-netcheck-run-btn" onPress={() => props.onRunNetcheck()} />
         </View>
         <If when={props.outboundEndpoints.length > 0} else={<View testID="rc-outbound-empty" class="px-4 py-3"><Text class="text-xs text-ink-tertiary">{props.isEn ? "0 outbound endpoints — silent local-only posture." : "0 个出站端点 · 当前处于静默本地状态。"}</Text></View>}>
@@ -76,7 +76,7 @@ export function RemoteConnectAuditSection(props: RemoteConnectAuditSectionProps)
             <View class="flex-row items-center justify-between gap-2">
               <View class="flex-row items-center gap-1.5">
                 <ToneIcon name="activity" size={13} class="tint-ink-secondary" />
-                <Text class="text-xs font-medium text-foreground">netcheck</Text>
+                <Text class="text-xs text-foreground">netcheck</Text>
               </View>
               <Text class="text-xs font-mono text-ink-tertiary tabular-nums">{props.netcheck?.checkedAt ?? ""}</Text>
             </View>

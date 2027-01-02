@@ -349,31 +349,31 @@ export function MemoryImportModal(props: MemoryImportModalProps): JSX.Element {
           <Text class="text-lg font-medium text-foreground">{t("memory.import.reportTitle")}</Text>
           <View class="flex-row items-stretch gap-2">
             <View class="flex-1 rounded-[8px] bg-surface border border-border/70 px-2 py-2 items-center gap-0.5">
-              <Text class="text-base font-medium text-foreground tabular-nums">
+              <Text class="text-base text-foreground tabular-nums">
                 {String(report()!.imported_count)}
               </Text>
               <Text class="text-sm text-ink-tertiary">{t("memory.import.statImported")}</Text>
             </View>
             <View class="flex-1 rounded-[8px] bg-surface border border-border/70 px-2 py-2 items-center gap-0.5">
-              <Text class="text-base font-medium text-foreground tabular-nums">
+              <Text class="text-base text-foreground tabular-nums">
                 {String(report()!.dedup_skipped_count)}
               </Text>
               <Text class="text-sm text-ink-tertiary">{t("memory.import.statDedup")}</Text>
             </View>
             <View class="flex-1 rounded-[8px] bg-surface border border-border/70 px-2 py-2 items-center gap-0.5">
-              <Text class="text-base font-medium text-foreground tabular-nums">
+              <Text class="text-base text-foreground tabular-nums">
                 {String(report()!.tombstone_skipped_count)}
               </Text>
               <Text class="text-sm text-ink-tertiary">{t("memory.import.statTombstone")}</Text>
             </View>
             <View class="flex-1 rounded-[8px] bg-surface border border-border/70 px-2 py-2 items-center gap-0.5">
-              <Text class="text-base font-medium text-destructive tabular-nums">
+              <Text class="text-base text-destructive tabular-nums">
                 {String(report()!.blocked_count)}
               </Text>
               <Text class="text-sm text-ink-tertiary">{t("memory.import.statBlocked")}</Text>
             </View>
             <View class="flex-1 rounded-[8px] bg-surface border border-border/70 px-2 py-2 items-center gap-0.5">
-              <Text class="text-base font-medium text-attention tabular-nums">
+              <Text class="text-base text-attention tabular-nums">
                 {String(report()!.redacted_line_count)}
               </Text>
               <Text class="text-sm text-ink-tertiary">{t("memory.import.statRedacted")}</Text>
@@ -450,7 +450,7 @@ export function MemoryImportModal(props: MemoryImportModalProps): JSX.Element {
                               }`}
                             >
                               <If when={isChecked()}>
-                                <Text class="text-xs font-medium text-primary-foreground">✓</Text>
+                                <Text class="text-xs text-primary-foreground">✓</Text>
                               </If>
                             </View>
                             <Text class="text-base text-foreground truncate">

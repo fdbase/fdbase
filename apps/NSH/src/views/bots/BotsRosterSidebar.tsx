@@ -361,7 +361,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
             <Text
               class={`text-sm ${
                 activeFilter() === "all"
-                  ? "font-medium text-foreground"
+                  ? "text-foreground"
                   : "text-ink-secondary"
               }`}
             >
@@ -385,7 +385,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
             <Text
               class={`text-sm tabular-nums ${
                 activeFilter() === "pending_approval" || pendingApprovalCount() > 0
-                  ? "font-medium text-foreground"
+                  ? "text-foreground"
                   : "text-ink-tertiary"
               }`}
             >
@@ -405,7 +405,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
             <Text
               class={`text-sm tabular-nums ${
                 activeFilter() === "duty"
-                  ? "font-medium text-foreground"
+                  ? "text-foreground"
                   : "text-ink-secondary"
               }`}
             >
@@ -496,11 +496,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                                     />
                                   </If>
                                   <Text
-                                    class={`text-base truncate flex-1 ${
-                                      isSelected()
-                                        ? "font-medium text-foreground"
-                                        : "text-foreground"
-                                    }`}
+                                    class="text-base truncate flex-1 text-foreground"
                                   >
                                     {th().title}
                                   </Text>
@@ -638,7 +634,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                                       class={`h-2 w-2 rounded-full shrink-0 ${indicatorDotClass(indicator())}`}
                                     />
                                   </If>
-                                  <Text class="text-base font-medium text-foreground truncate">
+                                  <Text class="text-base text-foreground truncate">
                                     {bot().name}
                                   </Text>
                                 </View>
@@ -717,7 +713,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                       <Text class="text-sm">{preset().avatarEmoji}</Text>
                     </View>
                     <View class="flex-1 min-w-0 gap-0.5">
-                      <Text class="text-base font-medium text-foreground truncate">
+                      <Text class="text-base text-foreground truncate">
                         {preset().label}
                       </Text>
                       <Text class="text-sm text-ink-tertiary truncate">

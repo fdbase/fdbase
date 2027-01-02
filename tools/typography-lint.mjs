@@ -3,11 +3,13 @@
  * 1. `no-hardcoded-font-size`: rejects hardcoded pixel UI font sizes in NSH (`text-[Npx]`)
  *    and Web (`font-size: Npx` outside `theme.css`) so every UI surface scales cleanly with
  *    the user's dynamic `uiFontSize` setting.
- * 2. `no-nsh-font-bold`: rejects `font-bold` in NSH UI chrome (`apps/NSH/src/**`, excluding tests)
- *    per the 80/15/5 CJK/Bilingual weight charter (`docs/design/visual-language.md`).
- * 3. `no-nsh-tertiary-weighted`: rejects combining `text-ink-tertiary` with `font-medium`,
+ * 2. `no-nsh-font-semibold`: rejects `font-semibold` across NSH UI chrome (`apps/NSH/src/**`,
+ *    excluding tests and pure Markdown/rich-text prose theme files) per the Strict Two-Tier
+ *    UI Weight System (`docs/design/visual-language.md`).
+ * 3. `no-nsh-font-bold`: rejects `font-bold` in NSH UI chrome (`apps/NSH/src/**`, excluding tests).
+ * 4. `no-nsh-tertiary-weighted`: rejects combining `text-ink-tertiary` with `font-medium`,
  *    `font-semibold`, or `font-bold` on the same element in NSH UI chrome.
- * 4. `no-nsh-xs-semibold`: rejects combining `text-xs` with `font-semibold` or `font-bold`
+ * 5. `no-nsh-xs-semibold`: rejects combining `text-xs` with `font-semibold` or `font-bold`
  *    on the same element in NSH UI chrome.
  */
 import path from 'node:path';
@@ -15,11 +17,21 @@ import path from 'node:path';
 const NSH_HARDCODED_FONT_SIZE_RE = /\btext-\[\d+(?:\.\d+)?px\]/g;
 const WEB_HARDCODED_FONT_SIZE_RE = /\bfont-size\s*:\s*\d+(?:\.\d+)?px\b/gi;
 
+const NSH_FONT_SEMIBOLD_RE = /(?<![\w-])font-semibold(?![\w-])/;
 const NSH_FONT_BOLD_RE = /(?<![\w-])font-bold(?![\w-])/;
 const NSH_TERTIARY_INK_RE = /(?<![:\w-])text-ink-tertiary(?:\/\d+)?(?![\w-])/;
 const NSH_WEIGHTED_RE = /(?<![:\w-])font-(?:medium|semibold|bold)(?![\w-])/;
 const NSH_TEXT_XS_RE = /(?<![:\w-])text-xs(?![\w-])/;
 const NSH_HEAVY_WEIGHT_RE = /(?<![:\w-])font-(?:semibold|bold)(?![\w-])/;
+
+/**
+ * Pure Markdown / rich-text prose theme files that intentionally map document headings
+ * and bold marks to `font-semibold` (zero UI chrome).
+ */
+const NSH_PROSE_FONT_SEMIBOLD_ALLOWLIST = new Set([
+  'apps/NSH/src/ui/markdownPreset.ts',
+  'apps/NSH/src/views/pages/pagesEditorTheme.ts',
+]);
 
 function toPosix(p) {
   return p.split(path.sep).join('/');
@@ -352,7 +364,10 @@ function isDisabledForSpan(lines, startLine, endLine, ruleName) {
 }
 
 /**
- * Enforces deterministic NSH UI font-weight guardrails (80/15/5 weight charter):
+ * Enforces deterministic NSH UI font-weight guardrails (Strict Two-Tier UI Weight System):
+ *  - `no-nsh-font-semibold`: forbids `font-semibold` in `apps/NSH/src/**` UI chrome
+ *    (pure Markdown/rich-text prose theme files are allowlisted; one-off prose blocks use
+ *    `// repo-lint-disable-next-line no-nsh-font-semibold -- <reason>`)
  *  - `no-nsh-font-bold`: forbids `font-bold` in `apps/NSH/src/**` UI chrome
  *  - `no-nsh-tertiary-weighted`: forbids `text-ink-tertiary` + `font-medium|semibold|bold` on the same element
  *  - `no-nsh-xs-semibold`: forbids `text-xs` + `font-semibold|bold` on the same element
@@ -363,6 +378,7 @@ export function checkNshFontWeightGuardrails(relPath, content) {
   if (isTestFile(p)) return [];
   if (p.startsWith('apps/NSH/src/lib/i18n/')) return [];
 
+  const allowProseSemibold = NSH_PROSE_FONT_SEMIBOLD_ALLOWLIST.has(p);
   const lines = content.split(/\r?\n/);
   const expressions = extractClassExpressions(content);
   const findings = [];
@@ -376,11 +392,15 @@ export function checkNshFontWeightGuardrails(relPath, content) {
   }
 
   for (const expr of expressions) {
+    let hitSemibold = false;
     let hitBold = false;
     let hitTertiaryWeighted = false;
     let hitXsSemibold = false;
 
     for (const candidate of expr.candidates) {
+      if (!allowProseSemibold && !hitSemibold && NSH_FONT_SEMIBOLD_RE.test(candidate)) {
+        hitSemibold = true;
+      }
       if (!hitBold && NSH_FONT_BOLD_RE.test(candidate)) {
         hitBold = true;
       }
@@ -400,11 +420,22 @@ export function checkNshFontWeightGuardrails(relPath, content) {
       }
     }
 
+    if (
+      hitSemibold &&
+      !isDisabledForSpan(lines, expr.line, expr.endLine, 'no-nsh-font-semibold')
+    ) {
+      emit(
+        'no-nsh-font-semibold',
+        expr.line,
+        `"font-semibold" is forbidden in NSH UI chrome (Strict Two-Tier UI Weight System: Regular 400 + Medium 500 only). Fix: downgrade to "font-medium" (titles, section headings, paired card titles, primary CTA, KPIs) or Regular (omit weight class). Escape hatch for document prose: // repo-lint-disable-next-line no-nsh-font-semibold -- <reason>.`,
+      );
+    }
+
     if (hitBold && !isDisabledForSpan(lines, expr.line, expr.endLine, 'no-nsh-font-bold')) {
       emit(
         'no-nsh-font-bold',
         expr.line,
-        `"font-bold" is forbidden in NSH UI chrome (80/15/5 weight charter). Fix: downgrade to "font-semibold" (page/hero/dialog titles or KPIs only), "font-medium" (active controls/paired titles), or Regular (omit weight class). Escape hatch: // repo-lint-disable-next-line no-nsh-font-bold -- <reason>.`,
+        `"font-bold" is forbidden in NSH UI chrome (Strict Two-Tier UI Weight System: Regular 400 + Medium 500 only). Fix: downgrade to "font-medium" (titles, section headings, primary CTA, KPIs) or Regular (omit weight class). Escape hatch: // repo-lint-disable-next-line no-nsh-font-bold -- <reason>.`,
       );
     }
 
@@ -426,7 +457,7 @@ export function checkNshFontWeightGuardrails(relPath, content) {
       emit(
         'no-nsh-xs-semibold',
         expr.line,
-        `Combining "text-xs" with font-semibold/font-bold is forbidden in NSH UI chrome (12px CJK glyphs blur when over-weighted). Fix: remove the weight class for quiet captions/pills or downgrade to "font-medium" only when active/selected. Escape hatch: // repo-lint-disable-next-line no-nsh-xs-semibold -- <reason>.`,
+        `Combining "text-xs" with font-semibold/font-bold is forbidden in NSH UI chrome (12px CJK glyphs blur when over-weighted). Fix: remove the weight class for quiet captions/pills or downgrade to "font-medium" only when strictly warranted. Escape hatch: // repo-lint-disable-next-line no-nsh-xs-semibold -- <reason>.`,
       );
     }
   }

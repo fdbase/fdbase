@@ -766,7 +766,7 @@ function SopStepCard(props: SopStepCardProps): JSX.Element {
           <If
             when={!props.readOnly}
             else={
-              <Text class="text-base font-medium text-foreground flex-1 min-w-0 truncate">
+              <Text class="text-base text-foreground flex-1 min-w-0 truncate">
                 {props.node.title || (props.isEn ? "Untitled step" : "未命名步骤")}
               </Text>
             }
@@ -881,7 +881,7 @@ function SopStepCard(props: SopStepCardProps): JSX.Element {
               <Text
                 class={`text-sm ${
                   boundTools().length === 0
-                    ? "font-medium text-foreground"
+                    ? "text-foreground"
                     : "text-ink-secondary"
                 }`}
               >
@@ -911,7 +911,7 @@ function SopStepCard(props: SopStepCardProps): JSX.Element {
                     <Text
                       class={`text-sm font-mono ${
                         isBound()
-                          ? "font-medium text-foreground"
+                          ? "text-foreground"
                           : "text-ink-secondary"
                       }`}
                     >
@@ -976,7 +976,7 @@ function SopStepCard(props: SopStepCardProps): JSX.Element {
                       <Text
                         class={`text-sm ${
                           isActive()
-                            ? "font-medium text-foreground"
+                            ? "text-foreground"
                             : "text-ink-secondary"
                         }`}
                       >

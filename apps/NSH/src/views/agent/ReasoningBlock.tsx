@@ -253,7 +253,7 @@ export function ReasoningBlock(props: ReasoningBlockProps): JSX.Element {
           <Text
             testID={props.testIDPrefix ? `${props.testIDPrefix}-reasoning-label` : undefined}
             class={`text-sm tabular-nums shrink-0 ${
-              props.streaming ? "font-medium text-foreground" : "text-ink-secondary"
+              props.streaming ? "text-foreground" : "text-ink-secondary"
             }`}
           >
             {headerLabel()}

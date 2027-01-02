@@ -241,7 +241,7 @@ export function ApprovalsView(props: ApprovalsViewProps = {}): JSX.Element {
     <View testID="approvals-view" class="gap-5">
       {/* Header + Refresh */}
       <View class="flex-row items-center justify-between gap-4">
-        <Text class="text-xl font-semibold text-foreground">
+        <Text class="text-xl font-medium text-foreground">
           {isZh() ? "审批记录" : "Approval Log"}
         </Text>
         <ToneButton
@@ -371,7 +371,7 @@ export function ApprovalsView(props: ApprovalsViewProps = {}): JSX.Element {
                         <If when={item().status === "pending"}>
                           <View class="h-2 w-2 rounded-full bg-warning shrink-0" />
                         </If>
-                        <Text class="flex-1 text-base font-medium text-foreground truncate">
+                        <Text class="flex-1 text-base text-foreground truncate">
                           {item().title}
                         </Text>
                       </View>

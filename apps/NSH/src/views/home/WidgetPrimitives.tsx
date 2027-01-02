@@ -155,7 +155,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
           <View class="flex-1 justify-between gap-2" testID="primitive-stat">
             <View class="gap-1">
               <View class="flex-row items-baseline gap-1.5">
-                <Text class={`text-3xl font-semibold tabular-nums ${primaryText()}`}>
+                <Text class={`text-3xl font-medium tabular-nums ${primaryText()}`}>
                   {spec.value}
                 </Text>
                 <If when={Boolean(spec.unit)}>
@@ -208,7 +208,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
                     {item().label}
                   </Text>
                   <View class="flex-row items-baseline gap-1.5">
-                    <Text class={`text-xl font-semibold tabular-nums ${primaryText()}`}>
+                    <Text class={`text-xl font-medium tabular-nums ${primaryText()}`}>
                       {item().value}
                     </Text>
                     <If when={Boolean(item().delta)}>
@@ -235,7 +235,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
               {spec.label}
             </Text>
             <View class="flex-row items-baseline gap-1.5">
-              <Text class={`text-4xl font-semibold tabular-nums ${primaryText()}`}>
+              <Text class={`text-4xl font-medium tabular-nums ${primaryText()}`}>
                 {info.value}
               </Text>
               <Text class={`text-sm ${secondaryText()}`}>{info.unitLabel}</Text>
@@ -263,7 +263,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
           <View class="flex-1 min-h-0 justify-between gap-2 overflow-hidden" testID="primitive-progress">
             <View class="gap-1.5">
               <View class="flex-row items-baseline justify-between gap-2 min-w-0">
-                <Text class={`text-3xl font-semibold tabular-nums ${primaryText()}`}>{pct}%</Text>
+                <Text class={`text-3xl font-medium tabular-nums ${primaryText()}`}>{pct}%</Text>
                 <Text
                   style={{ numberOfLines: 1 }}
                   class={`text-xs tabular-nums line-clamp-1 truncate ${mutedText()}`}

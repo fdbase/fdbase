@@ -165,7 +165,7 @@ export function WorkflowRunSidePane(props: WorkflowRunSidePaneProps): JSX.Elemen
           return (
             <Scroll class="flex-1" contentClass="p-4 gap-4">
               <View class="gap-1.5">
-                <Text class="text-lg font-semibold text-foreground">{displayWorkflowName()}</Text>
+                <Text class="text-lg font-medium text-foreground">{displayWorkflowName()}</Text>
                 <View class="flex-row items-center gap-3 flex-wrap">
                   <View class="flex-row items-center gap-1">
                     <ToneIcon name={triggerKindIcon(run().trigger_kind)} size={12} class="tint-ink-tertiary shrink-0" />
@@ -218,7 +218,7 @@ export function WorkflowRunSidePane(props: WorkflowRunSidePaneProps): JSX.Elemen
                             >
                               <View class="flex-row items-center gap-2 min-w-0 flex-1">
                                 <ToneIcon name={stepKindIcon(step().kind)} size={13} class="tint-ink-secondary shrink-0" />
-                                <Text class="text-base font-medium text-foreground truncate">
+                                <Text class="text-base text-foreground truncate">
                                   {step().step_name || step().step_key}
                                 </Text>
                               </View>

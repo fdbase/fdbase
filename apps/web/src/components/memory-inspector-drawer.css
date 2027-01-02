@@ -36,7 +36,6 @@
 .mem-tab-btn.is-active {
   background-color: var(--chip-on);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
   box-shadow: var(--chip-shadow);
 }
 
@@ -186,7 +185,6 @@
 .mem-tier-tab.is-active {
   background-color: var(--field-strong);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
 }
 
 .mem-budget-pill {
@@ -1079,7 +1077,7 @@
 .mem-metric-value {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 

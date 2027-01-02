@@ -75,9 +75,7 @@ export function BlockActionMenu(props: BlockActionMenuProps): JSX.Element {
                   />
                 </View>
                 <Text
-                  class={`text-base flex-1 truncate ${
-                    isCurrent() ? "font-medium text-foreground" : "text-foreground"
-                  }`}
+                  class="text-base flex-1 truncate text-foreground"
                 >
                   {opt().label()}
                 </Text>

@@ -142,7 +142,7 @@ export function MeetingSettingsPopover(props: MeetingSettingsPopoverProps): JSX.
                   <Text
                     style={{ numberOfLines: 1 }}
                     class={`text-sm truncate ${
-                      isSelected() ? "font-medium text-foreground" : "text-ink-secondary"
+                      isSelected() ? "text-foreground" : "text-ink-secondary"
                     }`}
                   >
                     {tile().label}
@@ -212,7 +212,7 @@ export function MeetingSettingsPopover(props: MeetingSettingsPopoverProps): JSX.
                     <Text
                       style={{ numberOfLines: 1 }}
                       class={`flex-1 min-w-0 text-sm truncate text-left ${
-                        isSelected() ? "font-medium text-foreground" : "text-ink-secondary"
+                        isSelected() ? "text-foreground" : "text-ink-secondary"
                       }`}
                     >
                       {formatAudioDeviceName(dev().name)}
@@ -275,7 +275,7 @@ export function MeetingSettingsPopover(props: MeetingSettingsPopoverProps): JSX.
                   class={props.speechEnabled() ? "tint-cobalt" : "tint-ink-secondary"}
                 />
               </View>
-              <Text class="text-sm font-medium text-foreground truncate">
+              <Text class="text-sm text-foreground truncate">
                 {isZh() ? "实时听写" : "Live Dictation"}
               </Text>
               <If when={props.speechActive()}>

@@ -132,9 +132,7 @@ export function UserAccountPopover(): JSX.Element {
                 statusRingClass="border-chrome"
               />
               <Text
-                class={`text-sm text-foreground truncate text-left ${
-                  isTriggerHighlighted() ? "font-medium" : ""
-                }`}
+                class="text-sm text-foreground truncate text-left"
               >
                 {currentUser().name}
               </Text>
@@ -191,9 +189,7 @@ export function UserAccountPopover(): JSX.Element {
               class={isSettingsActive() ? "tint-foreground shrink-0" : "tint-ink-secondary shrink-0"}
             />
             <Text
-              class={`text-sm truncate ${
-                isSettingsActive() ? "font-medium text-foreground" : "text-foreground"
-              }`}
+              class="text-sm truncate text-foreground"
             >
               {t("nav.settings")}
             </Text>

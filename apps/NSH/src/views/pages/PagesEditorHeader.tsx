@@ -50,7 +50,7 @@ export function PagesEditorHeader(props: PagesEditorHeaderProps): JSX.Element {
           fontWeight: typographyPrefs().headingFontWeight,
           letterSpacing: 0.2,
         }}
-        class="text-3xl font-semibold text-foreground placeholder:text-ink-tertiary bg-transparent py-1"
+        class="text-3xl font-medium text-foreground placeholder:text-ink-tertiary bg-transparent py-1"
         onCompositionChange={({ composing }) => props.onTitleCompositionChange(composing)}
         onChange={({ value }) => props.onTitleChange(value)}
         onSubmit={() => props.onTitleSubmit()}

@@ -7,20 +7,20 @@
  * zero network fetch until selected.
  */
 
-export type UiFontPreset = 'misans' | 'harmony' | 'oppo' | 'system';
+export type UiFontPreset = 'harmony' | 'oppo' | 'misans' | 'system';
 
 export const UI_FONT_PRESET_STORAGE_KEY = 'fdbase_ui_font_preset';
 export const UI_FONT_CSS_VAR = '--font';
 export const UI_FONT_SANS_CSS_VAR = '--font-sans';
-export const UI_FONT_PRESET_DEFAULT: UiFontPreset = 'misans';
+export const UI_FONT_PRESET_DEFAULT: UiFontPreset = 'harmony';
 
 export const UI_FONT_PRESET_STACKS: Readonly<Record<UiFontPreset, string>> = {
+  harmony:
+    "'Tone CJK Punct Harmony', 'Tone Sans', 'Tone CJK Harmony', 'HarmonyOS Sans SC', 'HarmonyOS Sans', 'Inter Variable', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', sans-serif",
+  oppo:
+    "'Tone CJK Punct OPPO', 'Tone Sans', 'Tone CJK OPPO', 'OPPO Sans 4.0', 'OPPO Sans', 'Inter Variable', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', sans-serif",
   misans:
     "'Tone CJK Punct Web', 'Tone Sans', 'Tone CJK Sans', 'Inter Variable', 'MiSans VF', 'MiSans', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', sans-serif",
-  harmony:
-    "'Tone CJK Punct Harmony', 'Tone Sans', 'Tone CJK Harmony', 'Inter Variable', 'HarmonyOS Sans SC', 'HarmonyOS Sans', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', sans-serif",
-  oppo:
-    "'Tone CJK Punct OPPO', 'Tone Sans', 'Tone CJK OPPO', 'Inter Variable', 'OPPO Sans 4.0', 'OPPO Sans', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', sans-serif",
   system:
     "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', sans-serif",
 };
@@ -35,16 +35,9 @@ export interface UiFontPresetOption {
 
 export const UI_FONT_PRESET_OPTIONS: readonly UiFontPresetOption[] = [
   {
-    value: 'misans',
-    label: 'MiSans VF',
-    subtitle: '默认 · 清晰均衡',
-    specimen: 'Aa 永',
-    fontStack: UI_FONT_PRESET_STACKS.misans,
-  },
-  {
     value: 'harmony',
     label: 'HarmonyOS Sans',
-    subtitle: '鸿蒙黑体 · 优雅人文',
+    subtitle: '默认 · 清晰克制',
     specimen: 'Aa 永',
     fontStack: UI_FONT_PRESET_STACKS.harmony,
   },
@@ -54,6 +47,13 @@ export const UI_FONT_PRESET_OPTIONS: readonly UiFontPresetOption[] = [
     subtitle: '现代简洁 · 通透易读',
     specimen: 'Aa 永',
     fontStack: UI_FONT_PRESET_STACKS.oppo,
+  },
+  {
+    value: 'misans',
+    label: 'MiSans VF',
+    subtitle: '小米黑体 · 清晰均衡',
+    specimen: 'Aa 永',
+    fontStack: UI_FONT_PRESET_STACKS.misans,
   },
   {
     value: 'system',
@@ -84,12 +84,12 @@ function getDefaultDocument(): Document | null {
   return typeof document !== 'undefined' ? document : null;
 }
 
-/** Normalizes any raw input into a valid `UiFontPreset`, transparently migrating `"bundled"` → `"misans"`. */
+/** Normalizes any raw input into a valid `UiFontPreset`, transparently migrating `"bundled"` → `"harmony"`. */
 export function sanitizeUiFontPreset(raw: unknown): UiFontPreset {
   if (typeof raw !== 'string') return UI_FONT_PRESET_DEFAULT;
   const normalized = raw.trim().toLowerCase();
-  if (normalized === 'bundled' || normalized === 'misans') return 'misans';
-  if (normalized === 'harmony') return 'harmony';
+  if (normalized === 'bundled' || normalized === 'harmony') return 'harmony';
+  if (normalized === 'misans') return 'misans';
   if (normalized === 'oppo') return 'oppo';
   if (normalized === 'system') return 'system';
   return UI_FONT_PRESET_DEFAULT;
@@ -209,7 +209,7 @@ export function setUiFontPreset(
   return sanitized;
 }
 
-/** Resets global UI font preset back to MiSans VF default. */
+/** Resets global UI font preset back to HarmonyOS Sans default. */
 export function resetUiFontPreset(
   storage: Pick<Storage, 'setItem'> | null = getDefaultStorage(),
   doc: Document | null = getDefaultDocument(),

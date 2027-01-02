@@ -314,16 +314,16 @@ export function CalendarClockDial(props: CalendarClockDialProps): JSX.Element {
 
         {/* 4. Cardinal clock typography (12, 3, 6, 9) */}
         <View style={{ position: "absolute", left: CX - 14, top: 1, width: 28 }} class="items-center">
-          <Text class="text-xs font-medium text-foreground/85 tabular-nums">12</Text>
+          <Text class="text-xs text-foreground/85 tabular-nums">12</Text>
         </View>
         <View style={{ position: "absolute", left: DIAL_SIZE - 16, top: CY - 8, width: 16 }} class="items-center">
-          <Text class="text-xs font-medium text-foreground/85 tabular-nums">3</Text>
+          <Text class="text-xs text-foreground/85 tabular-nums">3</Text>
         </View>
         <View style={{ position: "absolute", left: CX - 10, top: DIAL_SIZE - 16, width: 20 }} class="items-center">
-          <Text class="text-xs font-medium text-foreground/85 tabular-nums">6</Text>
+          <Text class="text-xs text-foreground/85 tabular-nums">6</Text>
         </View>
         <View style={{ position: "absolute", left: 1, top: CY - 8, width: 16 }} class="items-center">
-          <Text class="text-xs font-medium text-foreground/85 tabular-nums">9</Text>
+          <Text class="text-xs text-foreground/85 tabular-nums">9</Text>
         </View>
 
         {/* 5. Classic Analog Clock Hands + Center Pinion Cap */}

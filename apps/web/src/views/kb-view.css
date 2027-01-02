@@ -35,7 +35,7 @@
 .kb-roster-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   letter-spacing: -0.01em;
   color: var(--text);
 }
@@ -188,10 +188,6 @@
   color: var(--text);
 }
 
-.kb-tree-row-wrap.is-selected .kb-tree-title {
-  font-weight: var(--font-weight-medium);
-}
-
 .kb-tree-body {
   flex: 1;
   min-width: 0;
@@ -335,7 +331,7 @@
 .kb-empty-title {
   margin: 0;
   font-size: var(--text-title3);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 
@@ -453,7 +449,7 @@
   background: transparent;
   color: var(--text);
   font-size: var(--text-title3);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   letter-spacing: -0.01em;
   padding: var(--space-2) var(--space-4);
   margin-left: calc(-1 * var(--space-4));
@@ -516,7 +512,6 @@
 .kb-segmented-btn.is-active {
   background-color: var(--chip-on);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
   box-shadow: var(--chip-shadow);
 }
 
@@ -656,7 +651,7 @@
 
 .kb-file-name {
   font-size: var(--text-title3);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   color: var(--text);
   word-break: break-all;
 }
@@ -724,7 +719,7 @@
 .ws-readonly-pill { padding: var(--space-2) var(--space-6); border-radius: var(--radius-pill); background-color: var(--field); color: var(--tertiary); font-size: var(--badge-text); flex-shrink: 0; }
 .ws-save-status { font-size: var(--text-callout); color: var(--tertiary); white-space: nowrap; flex-shrink: 0; }
 .ws-save-status.is-unsaved { color: var(--attention); }
-.ws-memory-preview-title { font-size: var(--text-title3); font-weight: var(--font-weight-semibold); color: var(--text); }
+.ws-memory-preview-title { font-size: var(--text-title3); font-weight: var(--font-weight-medium); color: var(--text); }
 .kb-topbar-btn.is-danger-text { color: var(--danger); }
 .ws-drawer-sheet { width: min(460px, 100vw); }
 .ws-version-sheet { width: min(720px, 100vw); }

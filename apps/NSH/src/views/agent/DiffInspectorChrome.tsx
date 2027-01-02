@@ -236,7 +236,7 @@ export function DiffFilterBar(props: DiffFilterBarProps): JSX.Element {
                   active() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
                 }`}
               >
-                <Text class={`text-sm ${active() ? "text-foreground font-medium" : "text-ink-secondary"}`}>
+                <Text class={`text-sm ${active() ? "text-foreground" : "text-ink-secondary"}`}>
                   {tab().label}
                 </Text>
                 <If when={tab().count !== undefined}>

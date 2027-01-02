@@ -412,7 +412,7 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
             <View class="w-8 h-8 rounded-[8px] bg-tint-field items-center justify-center shrink-0">
               <EngineIcon engineId={card().id} size={17} />
             </View>
-            <Text class="text-base font-medium text-foreground truncate">{card().displayName}</Text>
+            <Text class="text-base text-foreground truncate">{card().displayName}</Text>
             <If when={Boolean(versionText())}>
               <Text class="text-xs font-mono tabular-nums text-ink-tertiary shrink-0">
                 {versionText()}

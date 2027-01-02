@@ -167,7 +167,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                 </Text>
               </Button>
               <Text class="text-sm text-ink-tertiary">/</Text>
-              <Text class="text-sm font-medium text-foreground truncate">
+              <Text class="text-sm text-foreground truncate">
                 {props.item.title}
               </Text>
             </View>
@@ -216,7 +216,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
           />
           <View class="flex-1 min-w-0 gap-1">
             <View class="flex-row items-center gap-2 flex-wrap">
-              <Text testID="plugin-detail-title" class="text-2xl font-semibold text-foreground">
+              <Text testID="plugin-detail-title" class="text-2xl font-medium text-foreground">
                 {props.item.title}
               </Text>
               <If when={isActivePack()}>

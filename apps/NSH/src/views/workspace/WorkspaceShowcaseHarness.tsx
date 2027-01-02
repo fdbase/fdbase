@@ -222,7 +222,7 @@ function MediaShowcaseScene(): JSX.Element {
       <View class="h-[46px] shrink-0 px-5 border-b border-border bg-background flex-row items-center justify-between gap-3">
         <View class="flex-row items-center gap-2">
           <ToneIcon name="layers" size={15} class="tint-ink-secondary" />
-          <Text class="text-lg font-semibold text-foreground">
+          <Text class="text-lg font-medium text-foreground">
             全媒体知识子插件 · ADR-0005
           </Text>
           <ToneBadge label="4 扩展 + 优雅降级" tone="neutral" />

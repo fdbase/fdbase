@@ -53,7 +53,7 @@ export function NeedsYouPanel(props: NeedsYouPanelProps): JSX.Element {
       <View class="h-[52px] px-5 border-b border-border flex-row items-center justify-between gap-3 shrink-0">
         <View class="flex-row items-center gap-2 min-w-0">
           <View class="w-2 h-2 rounded-full bg-warning shrink-0" />
-          <Text class="text-lg font-semibold text-foreground truncate">
+          <Text class="text-lg font-medium text-foreground truncate">
             {isZh() ? "需要我处理" : "Needs You"}
           </Text>
         </View>
@@ -152,7 +152,7 @@ export function NeedsYouPanel(props: NeedsYouPanelProps): JSX.Element {
                       <View class="flex-1 min-w-0 gap-1">
                         <View class="flex-row items-center gap-2">
                           <View class="w-2 h-2 rounded-full bg-warning shrink-0" />
-                          <Text class="text-base font-medium text-foreground truncate">
+                          <Text class="text-base text-foreground truncate">
                             {worker().conversation.title}
                           </Text>
                         </View>
@@ -190,7 +190,7 @@ export function NeedsYouPanel(props: NeedsYouPanelProps): JSX.Element {
                       <View class="flex-row items-center gap-2 flex-1 min-w-0">
                         <ToneIcon name="workflow" size={14} class="tint-ink-secondary shrink-0" />
                         <View class="flex-1 min-w-0 gap-0.5">
-                          <Text class="text-base font-medium text-foreground truncate">
+                          <Text class="text-base text-foreground truncate">
                             {wf().trigger_source || wf().workflow_id}
                           </Text>
                           <Text class="text-xs text-ink-tertiary tabular-nums">

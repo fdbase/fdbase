@@ -191,7 +191,7 @@ export function TableGanttView(props: TableGanttViewProps): JSX.Element {
                     >
                       <Text
                         class={`text-xs tabular-nums truncate ${
-                          tk().isToday ? "font-medium text-cobalt" : "text-ink-tertiary"
+                          tk().isToday ? "text-cobalt" : "text-ink-tertiary"
                         }`}
                       >
                         {tk().label}

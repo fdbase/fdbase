@@ -288,7 +288,7 @@ export function SkillsSettingsPane(props?: { readOnly?: boolean }): JSX.Element 
     <View testID="skills-settings-pane" class="gap-5">
       {/* Header */}
       <View class="flex-row items-center justify-between gap-3 flex-wrap">
-        <Text class="text-2xl font-semibold text-foreground">{t("settings.skills.title")}</Text>
+        <Text class="text-2xl font-medium text-foreground">{t("settings.skills.title")}</Text>
         <View class="flex-row items-center gap-1.5 shrink-0">
           <ToneButton
             variant="ghost"
@@ -417,7 +417,7 @@ export function SkillsSettingsPane(props?: { readOnly?: boolean }): JSX.Element 
                           <View class="flex-row items-center justify-between gap-2">
                             <View class="flex-row items-center gap-1.5 flex-wrap">
                               <ToneBadge label={badge().label} tone={badge().tone} />
-                              <Text class="text-sm font-mono font-medium text-foreground">
+                              <Text class="text-sm font-mono text-foreground">
                                 {finding().rule_id}
                               </Text>
                               <Text class="text-sm text-ink-tertiary">{finding().category}</Text>
@@ -490,7 +490,7 @@ export function SkillsSettingsPane(props?: { readOnly?: boolean }): JSX.Element 
               >
                 <View class="flex-1 min-w-0 gap-1">
                   <View class="flex-row items-center gap-1.5 flex-wrap">
-                    <Text class="text-base font-medium text-foreground">{skill().name}</Text>
+                    <Text class="text-base text-foreground">{skill().name}</Text>
                     <Text class="text-sm font-mono text-ink-tertiary">{skill().slug}</Text>
                     <ToneBadge
                       label={skill().scan_status || "ok"}

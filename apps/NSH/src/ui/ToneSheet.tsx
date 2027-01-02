@@ -40,7 +40,7 @@ export function ToneSheet(props: ToneSheetProps): JSX.Element {
     >
       <View class="flex-row items-center justify-between px-4 py-3 border-b border-border gap-2">
         <View class="flex-1 gap-0.5">
-          <Text class="text-lg font-semibold text-foreground truncate">{props.title}</Text>
+          <Text class="text-lg font-medium text-foreground truncate">{props.title}</Text>
           <If when={Boolean(props.subtitle)}>
             <Text class="text-sm text-ink-secondary truncate">{props.subtitle}</Text>
           </If>

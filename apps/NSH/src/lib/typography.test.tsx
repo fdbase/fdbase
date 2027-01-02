@@ -82,7 +82,7 @@ describe("Runtime typography engine", () => {
     });
     expect(UI_FONT_SIZE_MIN).toBe(12);
     expect(UI_FONT_SIZE_MAX).toBe(20);
-    expect(sanitized.sansFamily).toBe("misans");
+    expect(sanitized.sansFamily).toBe("harmony");
     expect(sanitized.monoFamily).toBe("system");
     expect(sanitized.uiFontSize).toBe(20);
     expect(sanitized.uiFontWeight).toBe(450);
@@ -211,31 +211,31 @@ describe("Runtime typography engine", () => {
     expect(() => applyTypographyTheme(DEFAULT_TYPOGRAPHY)).not.toThrow();
   });
 
-  test("resolves all 5 Tone UI font presets and transparently migrates legacy bundled -> misans", () => {
+  test("resolves all 5 Tone UI font presets and transparently migrates legacy bundled -> harmony", () => {
     expect(UI_FONT_PRESET_OPTIONS.map((o) => o.value)).toEqual([
-      "misans",
       "harmony",
       "oppo",
+      "misans",
       "system",
       "mono",
     ]);
 
-    // Legacy "bundled" migrates transparently to "misans"
-    expect(sanitizeUiFontPreset("bundled")).toBe("misans");
+    // Legacy "bundled" migrates transparently to "harmony"
+    expect(sanitizeUiFontPreset("bundled")).toBe("harmony");
     const migrated = sanitizeTypographyPrefs({ sansFamily: "bundled" });
-    expect(migrated.sansFamily).toBe("misans");
+    expect(migrated.sansFamily).toBe("harmony");
     expect(isDefaultTypography(migrated)).toBe(true);
-    expect(resolveSansFontFamily("bundled")).toBe(resolveSansFontFamily("misans"));
+    expect(resolveSansFontFamily("bundled")).toBe(resolveSansFontFamily("harmony"));
 
     const expectedSubstrings: Record<UiFontPreset, string> = {
-      misans: "'MiSans VF'",
       harmony: "'HarmonyOS Sans SC'",
       oppo: "'OPPO Sans 4.0'",
+      misans: "'MiSans VF'",
       system: "'PingFang SC'",
       mono: "'IBM Plex Mono'",
     };
 
-    for (const preset of ["misans", "harmony", "oppo", "system", "mono"] as const) {
+    for (const preset of ["harmony", "oppo", "misans", "system", "mono"] as const) {
       const sanitized = sanitizeTypographyPrefs({ sansFamily: preset });
       expect(sanitized.sansFamily).toBe(preset);
       const stack = resolveSansFontFamily(preset);
@@ -245,17 +245,18 @@ describe("Runtime typography engine", () => {
     }
 
     // Primary CJK typeface leads each CJK preset so Latin, digits, and Han glyphs share one weight curve
-    expect(resolveSansFontFamily("misans").startsWith("'MiSans VF'")).toBe(true);
     expect(resolveSansFontFamily("harmony").startsWith("'HarmonyOS Sans SC'")).toBe(true);
     expect(resolveSansFontFamily("oppo").startsWith("'OPPO Sans 4.0'")).toBe(true);
+    expect(resolveSansFontFamily("misans").startsWith("'MiSans VF'")).toBe(true);
 
-    // theme.json SSOT matches default buildRuntimeTheme (sizes + calibrated MiSans VF weights)
+    // theme.json SSOT matches default buildRuntimeTheme (HarmonyOS Sans SC + standard 400/500/600/700 weights)
     const defaultBuilt = buildRuntimeTheme(DEFAULT_TYPOGRAPHY);
     expect(themeJson.cssVars.theme["font-sans"]).toBe(defaultBuilt.cssVars.theme?.["font-sans"]);
-    expect(themeJson.cssVars.theme["font-weight-normal"]).toBe(330);
-    expect(themeJson.cssVars.theme["font-weight-medium"]).toBe(400);
-    expect(themeJson.cssVars.theme["font-weight-semibold"]).toBe(490);
-    expect(themeJson.cssVars.theme["font-weight-bold"]).toBe(600);
+    expect(themeJson.cssVars.theme["font-mono"]).toBe(defaultBuilt.cssVars.theme?.["font-mono"]);
+    expect(themeJson.cssVars.theme["font-weight-normal"]).toBe(400);
+    expect(themeJson.cssVars.theme["font-weight-medium"]).toBe(500);
+    expect(themeJson.cssVars.theme["font-weight-semibold"]).toBe(600);
+    expect(themeJson.cssVars.theme["font-weight-bold"]).toBe(700);
     for (const weightToken of [
       "font-weight-normal",
       "font-weight-medium",
@@ -290,17 +291,21 @@ describe("Runtime typography engine", () => {
     expect(wSemibold).toBeLessThan(wBold);
   });
 
-  test("calibrates MiSans VF onto its real wght axis (330/400/490/600) while preserving standard 400/500/600/700 for HarmonyOS/OPPO/System/Mono", () => {
-    // Exact MiSans VF calibration targets
+  test("preserves standard 400/500/600/700 for default HarmonyOS/OPPO/System/Mono while calibrating manual MiSans VF onto 330/400/490/600", () => {
+    // Exact MiSans VF calibration targets when manually selected
     expect(calibrateFontWeight(400, "misans")).toBe(330);
     expect(calibrateFontWeight(500, "misans")).toBe(400);
     expect(calibrateFontWeight(600, "misans")).toBe(490);
     expect(calibrateFontWeight(700, "misans")).toBe(600);
-    expect(calibrateFontWeight(400, "bundled")).toBe(330);
+    expect(calibrateFontWeight(400, "bundled")).toBe(400);
 
-    // Default MiSans VF weight ladder
-    const misansDefault = resolveFontWeightScale(DEFAULT_TYPOGRAPHY);
-    expect(misansDefault).toEqual({ normal: 330, medium: 400, semibold: 490, bold: 600 });
+    // Default HarmonyOS Sans SC weight ladder uses standard CSS weights
+    const defaultScale = resolveFontWeightScale(DEFAULT_TYPOGRAPHY);
+    expect(defaultScale).toEqual({ normal: 400, medium: 500, semibold: 600, bold: 700 });
+
+    // Manual MiSans VF weight ladder calibrates onto MiSans VF real wght axis
+    const misansScale = resolveFontWeightScale({ ...DEFAULT_TYPOGRAPHY, sansFamily: "misans" });
+    expect(misansScale).toEqual({ normal: 330, medium: 400, semibold: 490, bold: 600 });
 
     // Non-MiSans presets use standard CSS weights (400/500/600/700)
     for (const preset of ["harmony", "oppo", "system", "mono"] as const) {
@@ -321,29 +326,29 @@ describe("Runtime typography engine", () => {
 
     // Live NSH runtime `setTheme(null)` <-> `setTheme(built)` consistency via `token()`
     applyTypographyTheme(DEFAULT_TYPOGRAPHY);
-    expect(token("font-weight-normal")).toBe(330);
-    expect(token("font-weight-medium")).toBe(400);
-    expect(token("font-weight-semibold")).toBe(490);
-    expect(token("font-weight-bold")).toBe(600);
-
-    applyTypographyTheme({ ...DEFAULT_TYPOGRAPHY, sansFamily: "harmony" });
     expect(token("font-weight-normal")).toBe(400);
     expect(token("font-weight-medium")).toBe(500);
     expect(token("font-weight-semibold")).toBe(600);
     expect(token("font-weight-bold")).toBe(700);
+
+    applyTypographyTheme({ ...DEFAULT_TYPOGRAPHY, sansFamily: "misans" });
+    expect(token("font-weight-normal")).toBe(330);
+    expect(token("font-weight-medium")).toBe(400);
+    expect(token("font-weight-semibold")).toBe(490);
+    expect(token("font-weight-bold")).toBe(600);
 
     applyTypographyTheme({ ...DEFAULT_TYPOGRAPHY, sansFamily: "oppo" });
     expect(token("font-weight-normal")).toBe(400);
     expect(token("font-weight-semibold")).toBe(600);
 
     applyTypographyTheme(DEFAULT_TYPOGRAPHY);
-    expect(token("font-weight-normal")).toBe(330);
-    expect(token("font-weight-medium")).toBe(400);
-    expect(token("font-weight-semibold")).toBe(490);
-    expect(token("font-weight-bold")).toBe(600);
+    expect(token("font-weight-normal")).toBe(400);
+    expect(token("font-weight-medium")).toBe(500);
+    expect(token("font-weight-semibold")).toBe(600);
+    expect(token("font-weight-bold")).toBe(700);
 
     // Strict monotonicity across every slider combination and font preset
-    for (const preset of ["misans", "harmony", "oppo", "system", "mono"] as const) {
+    for (const preset of ["harmony", "oppo", "misans", "system", "mono"] as const) {
       let prevNormal = 0;
       for (let bw = UI_FONT_WEIGHT_MIN; bw <= UI_FONT_WEIGHT_MAX; bw += 50) {
         const s = resolveFontWeightScale({
@@ -382,7 +387,7 @@ describe("TypographySettingsPane typography controls", () => {
   test("updates font size, body/heading weights, line-height, and mono preset live and resets to defaults", async () => {
     const app = await open("../views/settings/AppearanceTestHarness.tsx", DESKTOP_VIEWPORT);
 
-    expect(app.texts()).toContain("size:14|bw:400|hw:500|lh:normal|sans:misans|mono:bundled");
+    expect(app.texts()).toContain("size:14|bw:400|hw:500|lh:normal|sans:harmony|mono:bundled");
     const joinedInitial = app.texts().join(" ");
     // Editorial specimen preview has zero developer jargon
     expect(joinedInitial).toContain("清晨纪要 · 产品设计评审");
@@ -401,13 +406,13 @@ describe("TypographySettingsPane typography controls", () => {
     expect(initialPreviewBody.fontSize).toBe(14);
     expect(initialPreviewBody.fontWeight).toBe(400);
 
-    // Switch between Tone UI CJK font presets (HarmonyOS Sans, OPPO Sans 4.0)
-    await app.press("id:typography-sans-opt-harmony");
-    await app.waitFor("text:size:14|bw:400|hw:500|lh:normal|sans:harmony|mono:bundled");
+    // Switch between Tone UI CJK font presets (OPPO Sans 4.0, MiSans VF, back to default HarmonyOS Sans)
     await app.press("id:typography-sans-opt-oppo");
     await app.waitFor("text:size:14|bw:400|hw:500|lh:normal|sans:oppo|mono:bundled");
     await app.press("id:typography-sans-opt-misans");
     await app.waitFor("text:size:14|bw:400|hw:500|lh:normal|sans:misans|mono:bundled");
+    await app.press("id:typography-sans-opt-harmony");
+    await app.waitFor("text:size:14|bw:400|hw:500|lh:normal|sans:harmony|mono:bundled");
 
     // Bump UI font size (+1 -> 15px), body weight (+50 -> 450), heading weight (+50 -> 550), line-height -> relaxed, mono -> system
     await app.press("id:typography-ui-size-slider-inc");
@@ -416,7 +421,7 @@ describe("TypographySettingsPane typography controls", () => {
     await app.press("id:typography-lh-relaxed");
     await app.press("id:typography-mono-opt-system");
 
-    await app.waitFor("text:size:15|bw:450|hw:550|lh:relaxed|sans:misans|mono:system");
+    await app.waitFor("text:size:15|bw:450|hw:550|lh:relaxed|sans:harmony|mono:system");
 
     const updatedProbe = app.spanStyle("text:probe-normal");
     const updatedSemibold = app.spanStyle("text:probe-semibold");
@@ -436,7 +441,7 @@ describe("TypographySettingsPane typography controls", () => {
     // Reset button appears when customized and restores defaults
     await app.waitFor("id:typography-reset-btn");
     await app.press("id:typography-reset-btn");
-    await app.waitFor("text:size:14|bw:400|hw:500|lh:normal|sans:misans|mono:bundled");
+    await app.waitFor("text:size:14|bw:400|hw:500|lh:normal|sans:harmony|mono:bundled");
 
     const resetProbe = app.spanStyle("text:probe-normal");
     expect(resetProbe.fontSize).toBe(14);
@@ -459,11 +464,11 @@ describe("TypographySettingsPane typography controls", () => {
 
     // Bump font size, then pick Emerald accent -> font size stays 15px
     await app.press("id:typography-ui-size-slider-inc");
-    await app.waitFor("text:size:15|bw:400|hw:500|lh:normal|sans:misans|mono:bundled");
+    await app.waitFor("text:size:15|bw:400|hw:500|lh:normal|sans:harmony|mono:bundled");
 
     await app.press("id:accent-swatch-emerald");
     await app.waitFor("text:pack:tone-paper-light|accent:emerald|route:home::");
-    expect(app.texts()).toContain("size:15|bw:400|hw:500|lh:normal|sans:misans|mono:bundled");
+    expect(app.texts()).toContain("size:15|bw:400|hw:500|lh:normal|sans:harmony|mono:bundled");
 
     // Switch to Cobalt and back to Follow Theme
     await app.press("id:accent-swatch-cobalt");

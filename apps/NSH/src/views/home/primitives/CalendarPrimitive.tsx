@@ -275,7 +275,7 @@ export function CalendarPrimitive(props: CalendarPrimitiveProps): JSX.Element {
         <View class="flex-row items-center gap-1.5 min-w-0">
           <Text
             testID={`${idPrefix}-month-label`}
-            class={`text-sm font-medium tabular-nums leading-none ${primaryText()}`}
+            class={`text-sm tabular-nums leading-none ${primaryText()}`}
           >
             {`${viewYear()}年${viewMonth() + 1}月`}
           </Text>
@@ -353,15 +353,13 @@ export function CalendarPrimitive(props: CalendarPrimitiveProps): JSX.Element {
                   const dayTextClass = () => {
                     if (isToday()) {
                       return props.inverted
-                        ? "text-xs font-medium tabular-nums leading-none text-foreground"
-                        : "text-xs font-medium tabular-nums leading-none text-background";
+                        ? "text-xs tabular-nums leading-none text-foreground"
+                        : "text-xs tabular-nums leading-none text-background";
                     }
                     if (!cell().inMonth) {
                       return `text-xs tabular-nums leading-none ${outsideText()}`;
                     }
-                    return `text-xs tabular-nums leading-none ${
-                      isSelected() ? `font-medium ${primaryText()}` : primaryText()
-                    }`;
+                    return `text-xs tabular-nums leading-none ${primaryText()}`;
                   };
 
                   return (

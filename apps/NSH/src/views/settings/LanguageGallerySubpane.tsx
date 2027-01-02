@@ -126,7 +126,7 @@ export function LanguageGallerySubpane(props: LanguageGallerySubpaneProps): JSX.
             }`}
           >
             <Text
-              class={`text-base font-medium ${
+              class={`text-base ${
                 isActive() ? "text-background" : "text-foreground"
               }`}
             >
@@ -152,7 +152,7 @@ export function LanguageGallerySubpane(props: LanguageGallerySubpaneProps): JSX.
 
         {/* Bottom metadata: native endonym, greeting specimen & BCP 47 code */}
         <View class="gap-0.5 items-start min-w-0">
-          <Text class="text-sm font-medium text-foreground truncate max-w-full">
+          <Text class="text-sm text-foreground truncate max-w-full">
             {loc.nativeName}
           </Text>
           <Text class="text-xs text-ink-secondary truncate max-w-full">
@@ -189,7 +189,7 @@ export function LanguageGallerySubpane(props: LanguageGallerySubpaneProps): JSX.
         </Button>
 
         <View class="flex-row items-center justify-between gap-3">
-          <Text class="text-xl font-semibold text-foreground">
+          <Text class="text-xl font-medium text-foreground">
             {t("settings.language.galleryTitle")}
           </Text>
           <ToneBadge

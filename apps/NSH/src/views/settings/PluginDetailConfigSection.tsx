@@ -431,7 +431,7 @@ export function PluginDetailConfigSection(props: PluginDetailConfigSectionProps)
                         class={`px-4 py-3 gap-1 ${idx() < (props.item.tools?.length ?? 0) - 1 ? "border-b border-border" : ""}`}
                       >
                         <View class="flex-row items-center justify-between gap-2">
-                          <Text class="text-base font-mono font-medium text-foreground">
+                          <Text class="text-base font-mono text-foreground">
                             {tool().name}
                           </Text>
                           <ToneBadge

@@ -39,7 +39,7 @@ describe("Settings visual cards & progressive-disclosure details", () => {
     await app.waitFor("id:appearance-mode-dark");
     await app.waitFor("id:appearance-typography-entry-btn");
     expect(app.shows("id:typography-sans-select")).toBe(false);
-    expect(app.texts()).toContain("MiSans VF · 14px");
+    expect(app.texts()).toContain("HarmonyOS Sans · 14px");
 
     // Drill down from Appearance -> dedicated Typography settings page
     await app.press("id:appearance-typography-entry-btn");

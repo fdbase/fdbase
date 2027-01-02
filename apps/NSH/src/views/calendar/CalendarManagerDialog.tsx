@@ -132,7 +132,7 @@ function CalendarManagerDialogInner(props: InnerProps): JSX.Element {
                 <View class={`h-2.5 w-2.5 rounded-full shrink-0 ${resolveCalendarDotClass(cal().color)}`} />
                 <View class="min-w-0 flex-1">
                   <View class="flex-row items-center gap-1.5">
-                    <Text class="text-base font-medium text-foreground truncate">{cal().name}</Text>
+                    <Text class="text-base text-foreground truncate">{cal().name}</Text>
                     <If when={cal().is_default}>
                       <ToneBadge label={t("calendar.mgr.defaultBadge")} tone="accent" />
                     </If>

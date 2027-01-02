@@ -481,7 +481,7 @@ export function TableFilterSortBar(props: TableFilterSortBarProps): JSX.Element 
                 class="px-2 py-1 rounded-[5px] bg-tint-strong hover:bg-tint-field active:scale-[0.96]"
                 onPress={handleToggleRootOp}
               >
-                <Text class="text-sm font-medium text-foreground">
+                <Text class="text-sm text-foreground">
                   {props.filterGroup?.op === "or" ? copy().orLabel : copy().andLabel}
                 </Text>
               </Button>

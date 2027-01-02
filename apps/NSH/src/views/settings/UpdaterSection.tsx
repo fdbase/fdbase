@@ -526,7 +526,7 @@ export function UpdaterSection(props: UpdaterSectionProps): JSX.Element {
           testID="updater-error-banner"
           class="px-4 py-3 border-t border-border bg-background gap-1"
         >
-          <Text class="text-base font-medium text-destructive">{effectiveError() ?? ""}</Text>
+          <Text class="text-base text-destructive">{effectiveError() ?? ""}</Text>
           <Text class="text-sm text-ink-secondary">{t("settings.updater.rollbackNotice")}</Text>
         </View>
       </If>

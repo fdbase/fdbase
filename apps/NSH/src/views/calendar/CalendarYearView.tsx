@@ -127,11 +127,7 @@ export function CalendarYearView(props: CalendarYearViewProps): JSX.Element {
                                       }`}
                                     >
                                       <Text
-                                        class={`text-xs tabular-nums ${tile().text} ${
-                                          cell().isToday || count() > 0
-                                            ? "font-medium"
-                                            : "font-normal"
-                                        }`}
+                                        class={`text-xs tabular-nums ${tile().text}`}
                                       >
                                         {String(cell().day)}
                                       </Text>

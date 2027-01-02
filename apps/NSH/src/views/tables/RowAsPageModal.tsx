@@ -310,7 +310,7 @@ export function RowAsPageModal(props: RowAsPageModalProps): JSX.Element {
               autoCorrect={false}
               spellCheck={false}
               class={`${
-                isFull ? "text-3xl font-semibold" : "text-xl font-semibold"
+                isFull ? "text-3xl font-medium" : "text-xl font-medium"
               } text-foreground placeholder:text-ink-tertiary py-1`}
               onCompositionChange={({ composing }) => props.onComposingChange(composing)}
               onChange={({ value }) => handleTitleChange(value)}
@@ -451,12 +451,15 @@ export function RowAsPageModal(props: RowAsPageModalProps): JSX.Element {
                 placeholder: "text-ink-tertiary",
                 selection: "bg-tint-strong",
                 nodes: {
+                  // repo-lint-disable-next-line no-nsh-font-semibold -- document prose
                   "heading[level=1]": "text-xl font-semibold text-foreground",
+                  // repo-lint-disable-next-line no-nsh-font-semibold -- document prose
                   "heading[level=2]": "text-lg font-semibold text-foreground",
                   paragraph: "text-base text-foreground",
                   codeBlock: "bg-code-bg rounded-md p-2.5 font-mono text-sm text-foreground",
                 },
                 marks: {
+                  // repo-lint-disable-next-line no-nsh-font-semibold -- document prose
                   bold: "font-semibold text-foreground",
                   code: "bg-code-bg px-1 rounded-sm font-mono text-sm text-foreground",
                   link: "text-cobalt underline",
@@ -546,9 +549,7 @@ export function RowAsPageModal(props: RowAsPageModalProps): JSX.Element {
                   {props.table?.name ?? ""}
                 </Text>
                 <Text class="text-sm text-ink-tertiary">/</Text>
-                <Text class="text-base font-medium text-foreground truncate">
-                  {displayTitle()}
-                </Text>
+                <Text class="text-base text-foreground truncate">{displayTitle()}</Text>
               </View>
               <View class="flex-row items-center gap-1 shrink-0">
                 <RowModeSwitcher mode={props.mode} onModeChange={props.onModeChange} />
@@ -604,9 +605,7 @@ export function RowAsPageModal(props: RowAsPageModalProps): JSX.Element {
                 </Text>
               </Button>
               <Text class="text-sm text-ink-tertiary select-none">/</Text>
-              <Text class="text-base font-medium text-foreground truncate max-w-[280px]">
-                {displayTitle()}
-              </Text>
+              <Text class="text-base text-foreground truncate max-w-[280px]">{displayTitle()}</Text>
             </View>
 
             <View class="flex-row items-center gap-1.5 shrink-0">

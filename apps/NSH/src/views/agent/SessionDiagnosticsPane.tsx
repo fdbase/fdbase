@@ -121,7 +121,7 @@ export function SessionDiagnosticsPane(props: SessionDiagnosticsPaneProps): JSX.
                   }`}
                 >
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-base font-medium text-foreground tabular-nums">
+                    <Text class="text-base text-foreground tabular-nums">
                       {`#${metric().turnIndex + 1} · ${metric().model || props.engineLabel}`}
                     </Text>
                     <Text class="text-xs font-mono text-ink-tertiary tabular-nums">

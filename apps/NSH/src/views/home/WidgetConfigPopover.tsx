@@ -150,7 +150,7 @@ export function WidgetConfigPopover(props: WidgetConfigPopoverProps): JSX.Elemen
                   >
                     <Text
                       class={`text-sm tabular-nums ${
-                        props.size === sz() ? "font-medium text-background" : "text-foreground"
+                        props.size === sz() ? "text-background" : "text-foreground"
                       }`}
                     >
                       {sz()}
@@ -235,7 +235,7 @@ export function WidgetConfigPopover(props: WidgetConfigPopoverProps): JSX.Elemen
                   >
                     <Text
                       class={`text-sm ${
-                        !isCompact() ? "font-medium text-background" : "text-foreground"
+                        !isCompact() ? "text-background" : "text-foreground"
                       }`}
                     >
                       {isZh() ? "舒适" : "Comfortable"}
@@ -257,7 +257,7 @@ export function WidgetConfigPopover(props: WidgetConfigPopoverProps): JSX.Elemen
                   >
                     <Text
                       class={`text-sm ${
-                        isCompact() ? "font-medium text-background" : "text-foreground"
+                        isCompact() ? "text-background" : "text-foreground"
                       }`}
                     >
                       {isZh() ? "紧凑" : "Compact"}

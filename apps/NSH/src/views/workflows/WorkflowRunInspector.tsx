@@ -62,7 +62,7 @@ function StepHitlResumeBox(props: StepHitlResumeBoxProps): JSX.Element {
     >
       <View class="flex-row items-center gap-2">
         <View class="h-2 w-2 rounded-full bg-warning shrink-0" />
-        <Text class="text-base font-medium text-attention flex-1">
+        <Text class="text-base text-attention flex-1">
           {t("workflows.hitlWaitingPrompt")}
         </Text>
       </View>
@@ -355,7 +355,7 @@ export function WorkflowRunInspector(props: WorkflowRunInspectorProps): JSX.Elem
                             <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
                               {`#${stepRun().step_order + 1}`}
                             </Text>
-                            <Text class="text-base font-medium text-foreground truncate">
+                            <Text class="text-base text-foreground truncate">
                               {stepRun().step_name}
                             </Text>
                             <Text class="text-xs font-mono text-ink-tertiary truncate">

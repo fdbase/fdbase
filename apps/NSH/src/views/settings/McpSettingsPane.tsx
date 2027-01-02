@@ -455,7 +455,7 @@ export function McpSettingsPane(props?: { readOnly?: boolean }): JSX.Element {
     <View testID="mcp-settings-pane" class="gap-5">
       {/* Header */}
       <View class="flex-row items-center justify-between gap-3 flex-wrap">
-        <Text class="text-2xl font-semibold text-foreground">{t("settings.mcp.title")}</Text>
+        <Text class="text-2xl font-medium text-foreground">{t("settings.mcp.title")}</Text>
         <View class="flex-row items-center gap-1.5 shrink-0">
           <ToneButton variant="ghost" size="sm" label={t("common.refresh")} busy={loading()} onPress={() => void loadServers()} />
           <If when={!isReadOnly()}>
@@ -546,7 +546,7 @@ export function McpSettingsPane(props?: { readOnly?: boolean }): JSX.Element {
                     <View class="flex-row items-start justify-between gap-3">
                       <View class="flex-1 min-w-0 gap-1">
                         <View class="flex-row items-center gap-1.5 flex-wrap">
-                          <Text class="text-base font-medium text-foreground">{srv().name}</Text>
+                          <Text class="text-base text-foreground">{srv().name}</Text>
                           <ToneBadge label={srv().transport.toUpperCase()} tone="neutral" />
                           <ToneBadge label={health().label} tone={health().tone} />
                           <ToneBadge label={srv().space_id ? t("settings.mcp.scopeSpace") : t("settings.mcp.scopeOrg")} tone="neutral" />
@@ -631,7 +631,7 @@ export function McpSettingsPane(props?: { readOnly?: boolean }): JSX.Element {
                               >
                                 <View class="flex-1 min-w-0 gap-0.5">
                                   <View class="flex-row items-center gap-1.5 flex-wrap">
-                                    <Text class="text-base font-mono font-medium text-foreground">{tool().name}</Text>
+                                    <Text class="text-base font-mono text-foreground">{tool().name}</Text>
                                     <If when={tool().read_only}>
                                       <ToneBadge label={t("settings.mcp.toolReadOnly")} tone="neutral" />
                                     </If>
@@ -727,7 +727,7 @@ export function McpSettingsPane(props?: { readOnly?: boolean }): JSX.Element {
                 <View testID={`mcp-import-row-${row().entry.name}`} class="rounded-md bg-surface px-3 py-2.5 gap-2">
                   <View class="flex-row items-center justify-between gap-2">
                     <View class="flex-row items-center gap-1.5 min-w-0">
-                      <Text class="text-base font-medium text-foreground truncate">{row().entry.name}</Text>
+                      <Text class="text-base text-foreground truncate">{row().entry.name}</Text>
                       <ToneBadge label={row().entry.transport.toUpperCase()} tone="neutral" />
                     </View>
                     <ToneBadge

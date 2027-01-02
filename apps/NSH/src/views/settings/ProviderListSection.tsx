@@ -129,7 +129,7 @@ export function ProviderListSection(props: ProviderListSectionProps): JSX.Elemen
                       />
                       <View class="flex-1 min-w-0 gap-0.5 items-start">
                         <View class="flex-row items-center gap-2 flex-wrap">
-                          <Text class="text-base font-medium text-foreground truncate">
+                          <Text class="text-base text-foreground truncate">
                             {prov().name}
                           </Text>
                           <If when={prov().is_default}>

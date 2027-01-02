@@ -58,7 +58,7 @@ export function WorkflowsSidebarRail(props: WorkflowsSidebarRailProps): JSX.Elem
       {/* 54px Roster Header */}
       <View class="h-[54px] px-3.5 flex-row items-center justify-between gap-2 shrink-0">
         <View class="flex-row items-center gap-2 min-w-0">
-          <Text class="text-lg font-semibold text-foreground truncate">
+          <Text class="text-lg font-medium text-foreground truncate">
             {t("workflows.title")}
           </Text>
           <Text
@@ -119,7 +119,7 @@ export function WorkflowsSidebarRail(props: WorkflowsSidebarRailProps): JSX.Elem
                 >
                   <Text
                     class={`text-sm ${
-                      active() ? "font-medium text-foreground" : "text-ink-secondary"
+                      active() ? "text-foreground" : "text-ink-secondary"
                     }`}
                   >
                     {chip().label()}
@@ -175,11 +175,7 @@ export function WorkflowsSidebarRail(props: WorkflowsSidebarRailProps): JSX.Elem
                   >
                     <View class="flex-row items-center gap-1.5 w-full min-w-0">
                       <Text
-                        class={`text-base truncate flex-1 ${
-                          isSelected()
-                            ? "font-medium text-foreground"
-                            : "text-foreground"
-                        }`}
+                        class="text-base truncate flex-1 text-foreground"
                       >
                         {wf().name}
                       </Text>

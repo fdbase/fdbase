@@ -160,7 +160,7 @@ export function TableFeishuFieldEditor(props: TableFeishuFieldEditorProps): JSX.
                 <View class="flex-1 h-2.5 rounded-full bg-tint-strong overflow-hidden">
                   <View style={{ width: `${prog().percent}%` }} class="h-full rounded-full bg-cobalt" />
                 </View>
-                <Text class="text-sm font-medium tabular-nums text-foreground shrink-0">
+                <Text class="text-sm tabular-nums text-foreground shrink-0">
                   {prog().label || "0%"}
                 </Text>
               </View>
@@ -349,7 +349,7 @@ export function TableFeishuFieldEditor(props: TableFeishuFieldEditorProps): JSX.
                     >
                       <Text
                         class={`text-sm ${
-                          active() ? `font-medium ${tone().textClass}` : "text-ink-secondary"
+                          active() ? `${tone().textClass}` : "text-ink-secondary"
                         }`}
                       >
                         {stage()}

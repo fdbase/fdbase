@@ -181,7 +181,7 @@ export function NotchIslandSurface(props: NotchIslandSurfaceProps): JSX.Element 
               <View class="flex-row items-center justify-between gap-2">
                 <View class="flex-row items-center gap-2 flex-1">
                   <View class="w-2 h-2 rounded-full bg-warning" />
-                  <Text class="text-base font-medium text-foreground line-clamp-1" style={{ numberOfLines: 1 }}>
+                  <Text class="text-base text-foreground line-clamp-1" style={{ numberOfLines: 1 }}>
                     {snapshot().approval?.title ?? ""}
                   </Text>
                 </View>
@@ -206,7 +206,7 @@ export function NotchIslandSurface(props: NotchIslandSurfaceProps): JSX.Element 
               <View class="flex-row items-center justify-between gap-2">
                 <View class="flex-row items-center gap-2">
                   <View class="w-2 h-2 rounded-full bg-dot-failed" />
-                  <Text class="text-base font-medium text-foreground">{snapshot().recording?.label ?? "正在录音"}</Text>
+                  <Text class="text-base text-foreground">{snapshot().recording?.label ?? "正在录音"}</Text>
                 </View>
                 <Text class="text-xs font-mono text-ink-secondary">{formatIslandDuration(snapshot().recording?.elapsedSeconds ?? 0)}</Text>
               </View>
@@ -223,7 +223,7 @@ export function NotchIslandSurface(props: NotchIslandSurfaceProps): JSX.Element 
           <If when={snapshot().mode === "voice" && Boolean(snapshot().voice)}>
             <View testID="notch-panel-voice" class="flex-1 justify-between gap-2">
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-base font-medium text-foreground">{snapshot().voice?.phase === "transcribing" ? "正在转写语音" : "正在聆听"}</Text>
+                <Text class="text-base text-foreground">{snapshot().voice?.phase === "transcribing" ? "正在转写语音" : "正在聆听"}</Text>
                 <ToneThinkingOrb size="sm" tone="neutral" active={snapshot().animationsActive} screenAwake={notchScreenAwake()} label="语音处理中" testID="notch-voice-orb" />
               </View>
               <Text class="text-sm text-ink-secondary line-clamp-2" style={{ numberOfLines: 2 }}>

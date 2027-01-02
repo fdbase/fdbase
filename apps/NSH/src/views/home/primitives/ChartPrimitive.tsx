@@ -233,7 +233,7 @@ export function ChartPrimitive(props: ChartPrimitiveProps): JSX.Element {
             </Text>
             <Text
               class={`text-sm tabular-nums shrink-0 ${
-                focusSummary()?.isFocused ? `font-medium ${primaryText()}` : secondaryText()
+                focusSummary()?.isFocused ? `${primaryText()}` : secondaryText()
               }`}
             >
               {focusSummary()?.valueText ?? ""}
@@ -343,7 +343,7 @@ export function ChartPrimitive(props: ChartPrimitiveProps): JSX.Element {
                       >
                         <Text
                           class={`text-sm leading-none ${
-                            active() ? `font-medium ${chipActiveText()}` : secondaryText()
+                            active() ? `${chipActiveText()}` : secondaryText()
                           }`}
                         >
                           {truncateChartLabel(pt().x, count())}
@@ -385,7 +385,7 @@ export function ChartPrimitive(props: ChartPrimitiveProps): JSX.Element {
                 />
               </Plot>
               <View class="absolute inset-0 items-center justify-center pointer-events-none">
-                <Text class={`text-base font-semibold tabular-nums ${primaryText()}`}>
+                <Text class={`text-base font-medium tabular-nums ${primaryText()}`}>
                   {centerValueText()}
                 </Text>
               </View>
@@ -417,7 +417,7 @@ export function ChartPrimitive(props: ChartPrimitiveProps): JSX.Element {
                         <Text
                           style={{ numberOfLines: 1 }}
                           class={`text-sm line-clamp-1 truncate flex-1 ${
-                            active() ? `font-medium ${primaryText()}` : secondaryText()
+                            active() ? `${primaryText()}` : secondaryText()
                           }`}
                         >
                           {pt().x}

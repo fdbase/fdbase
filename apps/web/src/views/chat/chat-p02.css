@@ -102,7 +102,6 @@
 
 .chat-attachment-name {
   font-size: var(--text-callout);
-  font-weight: var(--font-weight-medium);
   color: var(--text);
 }
 

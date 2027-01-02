@@ -120,7 +120,7 @@
 
 .dcard-metric-value {
   font-size: var(--text-title2);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   color: var(--text);
   font-variant-numeric: tabular-nums;
 }

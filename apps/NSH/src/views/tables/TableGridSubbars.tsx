@@ -185,7 +185,7 @@ export function TableInlineEditBar(props: TableInlineEditBarProps): JSX.Element 
                 >
                   <Text
                     class={`text-sm ${
-                      isPicked() ? "font-medium text-foreground" : "text-ink-secondary"
+                      isPicked() ? "text-foreground" : "text-ink-secondary"
                     }`}
                   >
                     {field().name}

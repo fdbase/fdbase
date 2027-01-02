@@ -331,7 +331,7 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
             />
             <Text
               class={`text-base ${
-                transport() === "http" ? "font-medium text-primary-foreground" : "text-foreground"
+                transport() === "http" ? "text-primary-foreground" : "text-foreground"
               }`}
             >
               HTTP
@@ -360,7 +360,7 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
             />
             <Text
               class={`text-base ${
-                transport() === "stdio" ? "font-medium text-primary-foreground" : "text-foreground"
+                transport() === "stdio" ? "text-primary-foreground" : "text-foreground"
               }`}
             >
               Stdio

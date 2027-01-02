@@ -61,7 +61,7 @@ export function ToneSegmented<T extends string = string>(
                 style={{ numberOfLines: 1 }}
                 class={`line-clamp-1 truncate text-center ${textSize()} ${
                   isSelected()
-                    ? "font-medium text-foreground"
+                    ? "text-foreground"
                     : "text-ink-secondary hover:text-foreground"
                 }`}
               >

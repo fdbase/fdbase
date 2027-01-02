@@ -316,7 +316,7 @@ export function AskUserQuestionCard(props: AskUserQuestionCardProps): JSX.Elemen
                         }`}
                       >
                         <View class="flex-1 min-w-0 gap-0.5">
-                          <Text class="text-base font-medium text-foreground">{opt().label}</Text>
+                          <Text class="text-base text-foreground">{opt().label}</Text>
                           <If when={Boolean(opt().description)}>
                             <Text class="text-sm text-ink-secondary">{opt().description}</Text>
                           </If>

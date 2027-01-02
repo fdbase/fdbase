@@ -382,7 +382,7 @@ export function SkillEditorSheet(props: SkillEditorSheetProps): JSX.Element {
                       label={String(scanReport()?.findings.length ?? 0)}
                       tone="danger"
                     />
-                    <Text class="flex-1 text-base font-medium text-foreground">
+                    <Text class="flex-1 text-base text-foreground">
                       {t("settings.plugins.skill.scanFailed", {
                         count: scanReport()?.findings.length ?? 0,
                       })}
@@ -404,7 +404,7 @@ export function SkillEditorSheet(props: SkillEditorSheetProps): JSX.Element {
                               label={finding().severity.toUpperCase()}
                               tone={severityTone(finding().severity)}
                             />
-                            <Text class="text-sm font-mono font-medium text-foreground">
+                            <Text class="text-sm font-mono text-foreground">
                               {finding().rule_id}
                             </Text>
                             <Text class="text-xs text-ink-tertiary tabular-nums">

@@ -31,7 +31,7 @@ export function BotsSseReconnectBanner(props: SseReconnectBannerProps): JSX.Elem
         <View class="rounded-lg bg-surface border border-outline px-3 py-2 flex-row flex-wrap items-center justify-between gap-2">
           <View class="flex-row items-center gap-2 min-w-0 flex-1">
             <View class="w-2 h-2 rounded-full bg-warning shrink-0" />
-            <Text class="text-base font-medium text-foreground">
+            <Text class="text-base text-foreground">
               {props.status === "reconnecting"
                 ? t("agent.stream.reconnecting", { attempt: String(Math.max(1, props.attempt)) })
                 : t("agent.stream.disconnected")}
@@ -188,7 +188,7 @@ export function BotsInlineRecoveryBanner(props: BotsInlineRecoveryBannerProps): 
           <View class="flex-row flex-wrap items-center justify-between gap-2">
             <View class="flex-row items-center gap-2 min-w-0 flex-1">
               <View class="w-2 h-2 rounded-full bg-destructive shrink-0" />
-              <Text class="text-base font-medium text-foreground tabular-nums">
+              <Text class="text-base text-foreground tabular-nums">
                 {headline()}
               </Text>
             </View>

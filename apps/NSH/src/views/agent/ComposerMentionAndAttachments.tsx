@@ -69,7 +69,7 @@ export function ComposerGroupedMentionPopover(
                           class="tint-ink-secondary shrink-0"
                         />
                       </If>
-                      <Text class="text-base font-medium text-foreground truncate">
+                      <Text class="text-base text-foreground truncate">
                         {opt().label}
                       </Text>
                     </View>
@@ -119,7 +119,7 @@ export function ComposerGroupedMentionPopover(
                           size={13}
                           class="tint-ink-secondary shrink-0"
                         />
-                        <Text class="text-base font-medium text-foreground truncate">
+                        <Text class="text-base text-foreground truncate">
                           {opt().label}
                         </Text>
                       </View>

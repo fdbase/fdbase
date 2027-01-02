@@ -110,7 +110,7 @@ export function BiWidgetCard(props: BiWidgetCardProps): JSX.Element {
       {/* 1. KPI Card */}
       <If when={props.widget.type === "kpi"}>
         <View class="py-3 gap-1">
-          <Text class="text-3xl font-semibold text-foreground tabular-nums">
+          <Text class="text-3xl font-medium text-foreground tabular-nums">
             {String(props.data.primaryValue ?? 0)}
           </Text>
           <Text class="text-sm text-ink-tertiary">
@@ -130,7 +130,7 @@ export function BiWidgetCard(props: BiWidgetCardProps): JSX.Element {
           return (
             <View class="py-2 gap-2">
               <View class="flex-row items-baseline justify-between">
-                <Text class="text-2xl font-semibold text-foreground tabular-nums">{`${pct()}%`}</Text>
+                <Text class="text-2xl font-medium text-foreground tabular-nums">{`${pct()}%`}</Text>
                 <Text class="text-sm text-ink-secondary tabular-nums">
                   {`${cur()} / ${target()}`}
                 </Text>
@@ -302,7 +302,7 @@ export function BiWidgetCard(props: BiWidgetCardProps): JSX.Element {
                   <Text
                     class={`${
                       idx() < 3
-                        ? "text-base font-medium text-cobalt"
+                        ? "text-base text-cobalt"
                         : idx() < 8
                           ? "text-sm text-foreground"
                           : "text-xs text-ink-secondary"

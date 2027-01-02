@@ -1823,7 +1823,7 @@ export function WorkspaceView(): JSX.Element {
           testID="workspace-sidebar-topbar"
         >
           <View class="flex-row items-center gap-1 min-w-0 flex-1">
-            <Text class="text-base font-semibold text-foreground truncate">
+            <Text class="text-base font-medium text-foreground truncate">
               {t("workspace.title")}
             </Text>
             <View class="flex-row items-center gap-0.5 shrink-0 ml-1" testID="workspace-nav-history">
@@ -1960,7 +1960,7 @@ export function WorkspaceView(): JSX.Element {
                     >
                       <Text
                         class={`text-xs ${
-                          active() ? "font-medium text-foreground" : "text-ink-secondary"
+                          active() ? "text-foreground" : "text-ink-secondary"
                         }`}
                       >
                         {capsule().label}
@@ -2075,11 +2075,7 @@ export function WorkspaceView(): JSX.Element {
                                       size={14}
                                     />
                                     <Text
-                                      class={`text-sm truncate flex-1 ${
-                                        isSelected()
-                                          ? "font-medium text-foreground"
-                                          : "text-foreground"
-                                      }`}
+                                      class="text-sm truncate flex-1 text-foreground"
                                     >
                                       {favNode().title_cache || t("pages.untitled")}
                                     </Text>
@@ -2279,9 +2275,7 @@ export function WorkspaceView(): JSX.Element {
                               size={14}
                             />
                             <Text
-                              class={`text-sm truncate flex-1 ${
-                                isSelected() ? "font-medium text-foreground" : "text-foreground"
-                              }`}
+                              class="text-sm truncate flex-1 text-foreground"
                             >
                               {currentNode()?.title_cache || entry.label}
                             </Text>

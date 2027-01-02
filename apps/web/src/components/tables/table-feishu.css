@@ -65,7 +65,6 @@
 .tfc-type-item.is-active {
   background-color: var(--accent-fill);
   color: var(--on-accent);
-  font-weight: var(--font-weight-medium);
 }
 
 .tfc-opt-grid-2 {
@@ -189,7 +188,6 @@
 .tfc-stage-step.is-current {
   background-color: var(--accent-fill);
   color: var(--on-accent);
-  font-weight: var(--font-weight-medium);
 }
 
 .tfc-stage-num {

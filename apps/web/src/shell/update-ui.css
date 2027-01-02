@@ -173,7 +173,7 @@
 .updater-live-toast-title {
   margin: 0;
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   color: var(--text);
   line-height: var(--leading-tight);
 }
@@ -198,7 +198,6 @@
   padding: 0 var(--space-8);
   border-radius: var(--radius-xs);
   font-size: var(--text-caption);
-  font-weight: 500;
   color: var(--secondary);
   transition: background-color var(--hover), color var(--hover);
 }

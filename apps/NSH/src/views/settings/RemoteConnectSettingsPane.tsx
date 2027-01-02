@@ -99,7 +99,7 @@ export function RemoteConnectSettingsPane(props: RemoteConnectSettingsPaneProps)
             <SettingsRowIconBadge name="globe" />
             <View class="flex-1 min-w-0 gap-0.5">
               <View class="flex-row items-center gap-2 flex-wrap">
-                <Text class="text-sm font-semibold text-foreground">{isEn() ? "Instance Remote Connect" : "实例级远程连接总开关"}</Text>
+                <Text class="text-sm font-medium text-foreground">{isEn() ? "Instance Remote Connect" : "实例级远程连接总开关"}</Text>
                 <ToneBadge label="core.connect" tone="neutral" />
               </View>
               <Text class="text-xs text-ink-secondary">
@@ -124,7 +124,7 @@ export function RemoteConnectSettingsPane(props: RemoteConnectSettingsPaneProps)
             <SettingsRowIconBadge name="server" />
             <View class="flex-1 min-w-0 gap-0.5">
               <View class="flex-row items-center gap-2 flex-wrap">
-                <Text class="text-sm font-medium text-foreground">connect.lan</Text>
+                <Text class="text-sm text-foreground">connect.lan</Text>
                 <ToneBadge label={lanEff() ? (isEn() ? "Direct · LAN" : "直连 · LAN") : (isEn() ? "Inactive" : "未启用")} tone={lanEff() ? "success" : "neutral"} />
               </View>
               <Text class="text-xs text-ink-tertiary">{isEn() ? "_fdbase._tcp mDNS discovery (container bridges filtered)" : "_fdbase._tcp 局域网发现（自动过滤容器/虚拟机网桥）"}</Text>
@@ -139,7 +139,7 @@ export function RemoteConnectSettingsPane(props: RemoteConnectSettingsPaneProps)
             <SettingsRowIconBadge name="shield" />
             <View class="flex-1 min-w-0 gap-0.5">
               <View class="flex-row items-center gap-2 flex-wrap">
-                <Text class="text-sm font-medium text-foreground">connect.tailscale</Text>
+                <Text class="text-sm text-foreground">connect.tailscale</Text>
                 <ToneBadge
                   label={tsEff() ? (state().tailscaleIp ? `${isEn() ? "Direct · Tailscale" : "直连 · Tailscale"} (${state().tailscaleIp})` : isEn() ? "Ready" : "就绪") : isEn() ? "Inactive" : "未启用"}
                   tone={tsEff() && state().tailscaleIp ? "success" : "neutral"}
@@ -159,7 +159,7 @@ export function RemoteConnectSettingsPane(props: RemoteConnectSettingsPaneProps)
                 <SettingsRowIconBadge name="link" />
                 <View class="flex-1 min-w-0 gap-0.5">
                   <View class="flex-row items-center gap-2 flex-wrap">
-                    <Text class="text-sm font-medium text-foreground">connect.cloud</Text>
+                    <Text class="text-sm text-foreground">connect.cloud</Text>
                     <View testID="rc-cloud-status-badge">
                       <ToneBadge label={cloudStatusLabel()} tone={state().masterEnabled && state().cloudState === "active" ? "accent" : "neutral"} />
                     </View>
@@ -197,7 +197,7 @@ export function RemoteConnectSettingsPane(props: RemoteConnectSettingsPaneProps)
               <SettingsRowIconBadge name="cable" />
               <View class="flex-1 min-w-0 gap-0.5">
                 <View class="flex-row items-center gap-2 flex-wrap">
-                  <Text class="text-sm font-medium text-foreground">connect.self_relay</Text>
+                  <Text class="text-sm text-foreground">connect.self_relay</Text>
                   <ToneBadge label={selfRelayEff() ? (isEn() ? "Enabled" : "已启用") : (isEn() ? "Off" : "已关闭")} tone={selfRelayEff() ? "accent" : "neutral"} />
                 </View>
                 <Text class="text-xs text-ink-tertiary">{isEn() ? "Zero-account self-hosted fdbase-relay URL + one-time token" : "零账号自建 fdbase-relay 地址与一次性凭证"}</Text>
@@ -220,7 +220,7 @@ export function RemoteConnectSettingsPane(props: RemoteConnectSettingsPaneProps)
               <SettingsRowIconBadge name="terminal" />
               <View class="flex-1 min-w-0 gap-0.5">
                 <View class="flex-row items-center gap-2 flex-wrap">
-                  <Text class="text-sm font-medium text-foreground">connect.ssh</Text>
+                  <Text class="text-sm text-foreground">connect.ssh</Text>
                   <View testID="rc-ssh-status-badge">
                     <ToneBadge
                       label={state().sshTunnelPhase === "connected" ? (isEn() ? "Tunnel Verified" : "隧道已校验") : state().sshTunnelPhase === "error" ? (isEn() ? "Tunnel Error" : "隧道异常") : isEn() ? "Idle" : "空闲"}

@@ -472,7 +472,7 @@ export function CodeBlockCard(props: CodeBlockCardProps): JSX.Element {
             }`}
           >
             <Text
-              class={`text-sm ${wrapped() ? "font-medium text-foreground" : "text-ink-secondary"}`}
+              class={`text-sm ${wrapped() ? "text-foreground" : "text-ink-secondary"}`}
             >
               {t("agent.code.wrap")}
             </Text>
@@ -489,7 +489,7 @@ export function CodeBlockCard(props: CodeBlockCardProps): JSX.Element {
           >
             <Text
               class={`text-sm ${
-                showLineNumbers() ? "font-medium text-foreground" : "text-ink-secondary"
+                showLineNumbers() ? "text-foreground" : "text-ink-secondary"
               }`}
             >
               {t("agent.code.lineNumbers")}
@@ -1047,7 +1047,7 @@ export function InlineApprovalCard(props: {
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
           <View class={`w-2 h-2 rounded-full shrink-0 ${dotClass()}`} />
-          <Text class="text-base font-medium text-foreground truncate">{presentation().title}</Text>
+          <Text class="text-base text-foreground truncate">{presentation().title}</Text>
           <If when={Boolean(presentation().toolCode)}>
             <Text class="text-xs font-mono text-ink-tertiary shrink-0">
               {presentation().toolCode ?? ""}

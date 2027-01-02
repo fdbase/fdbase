@@ -114,7 +114,7 @@ export function ImageLightboxModal(props: ImageLightboxModalProps): JSX.Element 
         <View class="h-[48px] px-4 border-b border-border flex-row items-center justify-between gap-3">
           <View class="flex-row items-center gap-2 min-w-0 flex-1">
             <ToneIcon name="image" size={15} class="tint-ink-secondary" />
-            <Text class="text-lg font-semibold text-foreground truncate">
+            <Text class="text-lg font-medium text-foreground truncate">
               {caption().trim() || editorCopy().imageLightboxTitle}
             </Text>
           </View>
@@ -222,7 +222,7 @@ export function ImageLightboxModal(props: ImageLightboxModalProps): JSX.Element 
                         >
                           <Text
                             class={`text-base ${
-                              active() ? "font-medium text-foreground" : "text-ink-secondary"
+                              active() ? "text-foreground" : "text-ink-secondary"
                             }`}
                           >
                             {alignLabel(opt())}
@@ -258,7 +258,7 @@ export function ImageLightboxModal(props: ImageLightboxModalProps): JSX.Element 
                         >
                           <Text
                             class={`text-base tabular-nums ${
-                              active() ? "font-medium text-foreground" : "text-ink-secondary"
+                              active() ? "text-foreground" : "text-ink-secondary"
                             }`}
                           >
                             {`${preset()}%`}

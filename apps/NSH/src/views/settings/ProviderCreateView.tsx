@@ -260,7 +260,7 @@ export function ProviderCreateView(props: ProviderCreateViewProps): JSX.Element 
             modelId={formDefaultModel()}
             size={30}
           />
-          <Text class="text-xl font-semibold text-foreground truncate">{heading()}</Text>
+          <Text class="text-xl font-medium text-foreground truncate">{heading()}</Text>
         </View>
       </View>
 
@@ -415,7 +415,7 @@ export function ProviderCreateView(props: ProviderCreateViewProps): JSX.Element 
                 class="rounded-[12px] bg-background border border-border p-3 gap-2"
               >
                 <View class="flex-row items-center justify-between gap-2">
-                  <Text class="text-base font-medium text-foreground tabular-nums">
+                  <Text class="text-base text-foreground tabular-nums">
                     {t("settings.providers.selectFetchedModels")}
                   </Text>
                   <ToneButton

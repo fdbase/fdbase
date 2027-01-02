@@ -168,7 +168,6 @@
   background: var(--chip-on);
   box-shadow: var(--chip-shadow);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
 }
 
 .outlined-card {
@@ -227,7 +226,6 @@
   background: var(--chip-on);
   box-shadow: var(--chip-shadow);
   color: var(--text);
-  font-weight: var(--font-weight-medium);
 }
 
 .card-section {

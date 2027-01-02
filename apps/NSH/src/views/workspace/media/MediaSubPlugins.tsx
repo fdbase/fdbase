@@ -268,7 +268,7 @@ export function MediaPluginFallbackCard(
             <ToneIcon name="file" size={16} class="tint-ink-secondary" />
           </View>
           <View class="flex-1 min-w-0 flex-col gap-0.5">
-            <Text class="text-base font-medium text-foreground truncate">
+            <Text class="text-base text-foreground truncate">
               {props.file.fileName}
             </Text>
             <Text class="text-xs text-ink-tertiary tabular-nums truncate">
@@ -390,7 +390,7 @@ export function PhotosMasonryView(props: PhotosMasonryViewProps): JSX.Element {
                 >
                   <Text
                     class={`text-base ${
-                      activeTag() === tag() ? "font-medium text-foreground" : "text-ink-secondary"
+                      activeTag() === tag() ? "text-foreground" : "text-ink-secondary"
                     }`}
                   >
                     {tag() === "all" ? (isEn() ? "All" : "全部") : tag()}
@@ -586,7 +586,7 @@ export function VideoSubtitlePlayerView(
                 </Text>
                 <Text
                   class={`text-base flex-1 ${
-                    isCurrent() ? "font-medium text-foreground" : "text-ink-secondary"
+                    isCurrent() ? "text-foreground" : "text-ink-secondary"
                   }`}
                 >
                   {cue().text}
@@ -750,7 +750,7 @@ export function AudioWaveformTranscriptView(
                 onPress={() => seekTo(block().startSec)}
               >
                 <View class="w-full flex-row items-center justify-between gap-2">
-                  <Text class="text-base font-medium text-foreground">{block().speaker}</Text>
+                  <Text class="text-base text-foreground">{block().speaker}</Text>
                   <Text class="text-xs text-ink-tertiary font-mono tabular-nums">
                     {formatMediaTimestamp(block().startSec)}
                   </Text>
@@ -918,7 +918,7 @@ export function WhiteboardSpatialView(
                 <If when={Boolean(card().group)}>
                   <Text class="text-xs text-ink-tertiary">{card().group ?? ""}</Text>
                 </If>
-                <Text class="text-base font-medium text-foreground">{card().title}</Text>
+                <Text class="text-base text-foreground">{card().title}</Text>
               </Button>
             );
           }}

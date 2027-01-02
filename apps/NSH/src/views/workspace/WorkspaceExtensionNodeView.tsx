@@ -49,7 +49,7 @@ export function WorkspaceExtensionNodeView(props: WorkspaceExtensionNodeViewProp
             <If when={breadcrumbs().length > 0} else={
               <View class="flex-row items-center gap-1.5 min-w-0">
                 <WorkspaceNodeIcon node={props.node} selected={true} size={14} />
-                <Text class="text-base font-medium text-foreground truncate">{props.node.title_cache || t("pages.untitled")}</Text>
+                <Text class="text-base text-foreground truncate">{props.node.title_cache || t("pages.untitled")}</Text>
               </View>
             }>
               <Each of={breadcrumbs()} key={(crumb) => crumb.id}>
@@ -61,7 +61,7 @@ export function WorkspaceExtensionNodeView(props: WorkspaceExtensionNodeViewProp
                       <If when={!isLast() && Boolean(props.onSelectBreadcrumb)} else={
                         <View class="flex-row items-center gap-1.5 min-w-0">
                           <WorkspaceNodeIcon node={props.node} selected={true} size={13} />
-                          <Text class="text-base font-medium text-foreground truncate" testID={isLast() ? "extension-node-breadcrumb-title" : undefined}>{crumb().title}</Text>
+                          <Text class="text-base text-foreground truncate" testID={isLast() ? "extension-node-breadcrumb-title" : undefined}>{crumb().title}</Text>
                         </View>
                       }>
                         <Button style={MOTION.hover} class="px-1.5 py-0.5 rounded-[5px] hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring min-w-0" onPress={() => props.onSelectBreadcrumb?.(crumb().id)}>
@@ -92,7 +92,7 @@ export function WorkspaceExtensionNodeView(props: WorkspaceExtensionNodeViewProp
               <WorkspaceNodeIcon node={props.node} selected={true} size={20} />
             </View>
             <View class="flex-1 min-w-0 gap-1.5">
-              <Text class="text-xl font-semibold text-foreground" testID="extension-node-title">{props.node.title_cache || t("pages.untitled")}</Text>
+              <Text class="text-xl font-medium text-foreground" testID="extension-node-title">{props.node.title_cache || t("pages.untitled")}</Text>
               <View class="flex-row flex-wrap items-center gap-2">
                 <ToneBadge label={props.node.provider_plugin} tone="neutral" />
                 <ToneBadge label={props.node.node_kind} tone="neutral" />

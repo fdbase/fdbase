@@ -158,7 +158,7 @@ export function AppearanceThemeSection(): JSX.Element {
                   </View>
                   <Text
                     class={`text-xs ${
-                      selected() ? "font-medium text-foreground" : "text-ink-secondary"
+                      selected() ? "text-foreground" : "text-ink-secondary"
                     }`}
                   >
                     {label()}
@@ -177,7 +177,7 @@ export function AppearanceThemeSection(): JSX.Element {
         >
           <View class="flex-row items-center gap-2">
             <View class="h-6 px-2.5 rounded-sm bg-primary items-center justify-center">
-              <Text class="text-xs font-medium text-primary-foreground">
+              <Text class="text-xs text-primary-foreground">
                 {copy().accentPreviewPrimary}
               </Text>
             </View>

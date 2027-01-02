@@ -477,8 +477,8 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
                     class={`text-sm tabular-nums ${
                       props.widget.size === sz()
                         ? isInverted()
-                          ? "font-medium text-foreground"
-                          : "font-medium text-background"
+                          ? "text-foreground"
+                          : "text-background"
                         : titleColor()
                     }`}
                   >

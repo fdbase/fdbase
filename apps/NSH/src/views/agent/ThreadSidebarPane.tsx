@@ -266,7 +266,7 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
     >
       {/* 52px single-row roster header */}
       <View class="h-[52px] px-4 flex-row items-center justify-between gap-2 shrink-0">
-        <Text class="text-lg font-semibold text-foreground truncate">
+        <Text class="text-lg font-medium text-foreground truncate">
           {t("agent.threads.title")}
         </Text>
         <View class="flex-row items-center gap-1.5 shrink-0">
