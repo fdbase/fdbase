@@ -56,6 +56,11 @@ import {
   toggleDisabledTool,
 } from "./McpSettingsPane";
 import {
+  OFFICIAL_PLUGIN_COVERS,
+  pickPluginCoverCaption,
+  resolvePluginCover,
+} from "./pluginCovers";
+import {
   groupSkillFindingsBySeverity,
   parseSkillTriggers,
   summarizeScanStatus,
@@ -224,6 +229,39 @@ describe("Plugin Marketplace icon coverage & strict Plugin Contract merge", () =
     // Sub-capability core.agent.harness resolves to dedicated core-harness SVG
     expect(resolvePluginIconKey("core.agent.harness")).toBe("core-harness");
     expect(Boolean(PLUGIN_ICON_ASSETS["core-harness"])).toBe(true);
+  });
+
+  test("resolves all 16 official humanistic watercolor covers across locales, core modules, and theme packs", () => {
+    expect(Object.keys(OFFICIAL_PLUGIN_COVERS).length).toBe(16);
+
+    // 5 official language packs
+    expect(resolvePluginCover("fdbase.locale.zh-cn")?.key).toBe("zh-cn");
+    expect(resolvePluginCover("locale-en")?.key).toBe("en");
+    expect(resolvePluginCover({ localePack: { locale: "zh-TW" } })?.key).toBe("zh-tw");
+    expect(resolvePluginCover({ id: "fdbase.locale.ja", slug: "locale-ja" })?.key).toBe("ja");
+    expect(resolvePluginCover("ko")?.key).toBe("ko");
+    expect(resolvePluginCover("zh-tw")?.captionZh).toBe("江南园林 · 月洞翠竹");
+    expect(pickPluginCoverCaption(OFFICIAL_PLUGIN_COVERS["zh-tw"], "zh-TW")).toBe("江南园林 · 月洞翠竹");
+    expect(pickPluginCoverCaption(OFFICIAL_PLUGIN_COVERS["zh-tw"], "en")).toBe("Jiangnan Garden · Moon Gate");
+
+    // 8 official core plugins (including core.agent.harness sub-capability)
+    for (const core of CORE_PLUGIN_META) {
+      const cover = resolvePluginCover({ id: core.id, moduleId: core.moduleId });
+      expect(cover?.key).toBe(core.id);
+      expect(cover?.tone).toBe("warm");
+      expect(Boolean(cover?.image)).toBe(true);
+    }
+    expect(resolvePluginCover("core.agent.harness")?.key).toBe("core.harness");
+    expect(resolvePluginCover("core.harness")?.captionZh).toBe("星象浑仪 · 铜枢机巧");
+
+    // 3 official theme packs with distinct tones
+    expect(resolvePluginCover("fdbase.theme.tone-paper-light")?.tone).toBe("warm");
+    expect(resolvePluginCover("tone-obsidian-dark")?.tone).toBe("dark");
+    expect(resolvePluginCover("tone-slate-pro")?.tone).toBe("cool");
+
+    // Third-party / unknown plugins gracefully return null
+    expect(resolvePluginCover("ext-custom-linter")).toBeNull();
+    expect(resolvePluginCover("community.locale.fr")).toBeNull();
   });
 
   test("includes only installable plugins (core, sidecar, theme, locale) and strictly excludes templates, harnesses, MCP, and skills", () => {
@@ -714,16 +752,34 @@ describe("Unified VS Code-Style Plugin Marketplace & Recursive Detail Page (head
     await app.press("id:plugin-detail-apply-locale-btn");
     await app.waitFor("text:語言包");
 
-    // Verify detail specimen, coverage, and hidden filePath reveal
+    // Verify editorial cover, overlapping icon stamp, specimen, colophon & hidden filePath reveal
+    await app.waitFor("id:plugin-detail-cover");
+    await app.waitFor("id:plugin-detail-icon-stamp");
+    await app.waitFor("id:plugin-detail-locale-landmark");
+    await app.waitFor("id:plugin-detail-locale-specimen");
+    await app.waitFor("id:plugin-detail-developer");
+    await app.waitFor("id:plugin-detail-spec-developer");
+    await app.waitFor("id:plugin-detail-colophon");
     await app.waitFor("id:plugin-detail-locale-glyph");
     await app.waitFor("id:plugin-detail-locale-bcp47");
     await app.waitFor("id:plugin-detail-locale-coverage");
     await app.waitFor("id:plugin-detail-locale-filepath");
+    expect(app.texts()).toContain("江南园林 · 月洞翠竹");
     expect(app.texts()).toContain("繁");
     expect(app.texts().join(" ")).not.toContain("/tmp/fdbase-headless/plugins/locales/zh-TW.json");
     await app.press("id:plugin-detail-locale-filepath-reveal");
     await app.waitFor("id:plugin-detail-locale-filepath-value");
     expect(app.texts().join(" ")).toContain("/tmp/fdbase-headless/plugins/locales/zh-TW.json");
+    await app.press("id:plugin-detail-back");
+    await app.waitFor("id:plugins-channel-locale");
+
+    // Uninstalled plugin detail omits duplicate "Install to configure" box while preserving specimen & colophon
+    await app.press("id:plugin-card-open-locale-ja");
+    await app.waitFor("id:plugin-detail-cover");
+    await app.waitFor("id:plugin-detail-locale-specimen");
+    await app.waitFor("id:plugin-detail-colophon");
+    expect(app.shows("id:plugin-detail-config")).toBe(false);
+    expect(app.shows("id:plugin-detail-config-install-btn")).toBe(false);
     await app.press("id:plugin-detail-back");
     await app.waitFor("id:plugins-channel-locale");
 

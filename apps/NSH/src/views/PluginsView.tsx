@@ -1,8 +1,10 @@
 /**
  * PluginsView — First-level full-screen Plugin Marketplace route (`⌘7`).
- * Shares the exact same ZCode-style store & detail view as Settings → Plugins.
+ * Store browse list preserves its centered `px-10 py-8` & `max-w-[1000px]` frame,
+ * while opening any plugin detail renders `PluginDetailView` edge-to-edge full-bleed
+ * at the very top of the scroll canvas.
  */
-import { type JSX, Scroll, View } from "nsh";
+import { type JSX, Scroll } from "nsh";
 import { PluginsSettingsPane } from "./settings/PluginsSettingsPane";
 
 export function PluginsView(): JSX.Element {
@@ -10,11 +12,9 @@ export function PluginsView(): JSX.Element {
     <Scroll
       testID="plugins-view"
       class="flex-1 bg-background"
-      contentClass="px-10 py-8 items-center"
+      contentClass="w-full"
     >
-      <View class="w-full max-w-[1000px]">
-        <PluginsSettingsPane />
-      </View>
+      <PluginsSettingsPane fullBleed={true} />
     </Scroll>
   );
 }

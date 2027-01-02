@@ -54,7 +54,12 @@ import { PluginPermissionDialog } from "./PluginPermissionDialog";
 import { PluginStoreCard } from "./PluginStoreCard";
 import { PluginStoreHeader, type PluginStoreTab } from "./PluginStoreHeader";
 
-export function PluginsSettingsPane(): JSX.Element {
+export interface PluginsSettingsPaneProps {
+  /** True when mounted edge-to-edge in top-level `PluginsView`; false when embedded inside Settings. */
+  fullBleed?: boolean;
+}
+
+export function PluginsSettingsPane(props: PluginsSettingsPaneProps): JSX.Element {
   const backendPlugins = signal<PluginItem[]>([]);
   const extensionCatalog = signal<UnifiedExtensionEntry[]>([]);
 
@@ -421,104 +426,109 @@ export function PluginsSettingsPane(): JSX.Element {
   };
 
   return (
-    <View testID="plugins-store-pane" class="gap-6 pb-8">
+    <View
+      testID="plugins-store-pane"
+      class={props.fullBleed ? "w-full" : "gap-6 pb-8"}
+    >
       <If
         when={selectedPlugin() !== null}
         else={
-          <View class="gap-5">
-            <PluginStoreHeader
-              activeTab={activeTab()}
-              installedCount={installedTopLevelItems().length}
-              searchDraft={searchDraft()}
-              searchQuery={searchQuery()}
-              loading={loading()}
-              hotReloading={hotReloading()}
-              hotReloadStatus={hotReloadStatus()}
-              importingLocale={importingLocale()}
-              morePopoverOpen={morePopoverOpen()}
-              onSelectTab={selectTab}
-              onSearchDraftChange={(val) => searchDraft.set(val)}
-              onSearchCommit={(val) => searchQuery.set(val)}
-              onClearSearch={clearSearch}
-              onMorePopoverChange={(open) => morePopoverOpen.set(open)}
-              onRefresh={() => void loadAll()}
-              onHotReload={() => void handleHotReload()}
-              onImportLocale={() => void localeActions.importFromFile()}
-            />
+          <View class={props.fullBleed ? "w-full px-10 py-8 items-center" : "w-full"}>
+            <View class={props.fullBleed ? "w-full max-w-[1000px] gap-5" : "gap-5"}>
+              <PluginStoreHeader
+                activeTab={activeTab()}
+                installedCount={installedTopLevelItems().length}
+                searchDraft={searchDraft()}
+                searchQuery={searchQuery()}
+                loading={loading()}
+                hotReloading={hotReloading()}
+                hotReloadStatus={hotReloadStatus()}
+                importingLocale={importingLocale()}
+                morePopoverOpen={morePopoverOpen()}
+                onSelectTab={selectTab}
+                onSearchDraftChange={(val) => searchDraft.set(val)}
+                onSearchCommit={(val) => searchQuery.set(val)}
+                onClearSearch={clearSearch}
+                onMorePopoverChange={(open) => morePopoverOpen.set(open)}
+                onRefresh={() => void loadAll()}
+                onHotReload={() => void handleHotReload()}
+                onImportLocale={() => void localeActions.importFromFile()}
+              />
 
-            {/* Unified Section Heading + Single 2-Column Card Grid */}
-            <View
-              testID={isSearching() ? "plugins-search-results" : `plugins-channel-${activeTab()}`}
-              class="gap-3"
-            >
-              <View class="flex-row items-baseline justify-between gap-2">
-                <View class="flex-row items-baseline gap-2">
-                  <Text class="text-base font-medium text-foreground">
-                    {sectionTitle()}
-                  </Text>
-                  <Text class="text-sm text-ink-tertiary tabular-nums">
-                    {visibleItems().length}
-                  </Text>
-                </View>
-              </View>
-
-              <If
-                when={visibleItems().length > 0}
-                else={
-                  <ToneEmpty
-                    title={
-                      isSearching()
-                        ? t("settings.plugins.emptyFiltered")
-                        : t("settings.plugins.empty")
-                    }
-                    description={
-                      isSearching()
-                        ? t("settings.plugins.emptyFilteredDesc")
-                        : isZh()
-                          ? "该分类下暂无可安装插件。"
-                          : "No plugins available in this category yet."
-                    }
-                    actionLabel={
-                      isSearching()
-                        ? t("settings.plugins.clearFilters")
-                        : activeTab() !== "all"
-                          ? t("settings.plugins.tab.all")
-                          : undefined
-                    }
-                    onAction={
-                      isSearching()
-                        ? clearSearch
-                        : activeTab() !== "all"
-                          ? () => selectTab("all")
-                          : undefined
-                    }
-                  />
-                }
+              {/* Unified Section Heading + Single 2-Column Card Grid */}
+              <View
+                testID={isSearching() ? "plugins-search-results" : `plugins-channel-${activeTab()}`}
+                class="gap-3"
               >
-                <View
-                  testID="plugins-unified-grid"
-                  style={G2}
-                  class="rounded-[12px] border border-border bg-surface overflow-hidden"
-                >
-                  <Each of={visibleItems()} key={(item) => item.id}>
-                    {(item, idx) => {
-                      const stats = () => childStatsFor(item());
-                      return (
-                        <PluginStoreCard
-                          item={item()}
-                          childCount={stats().total}
-                          installedChildCount={stats().installed}
-                          isLast={idx() === visibleItems().length - 1}
-                          busy={isBusy(item().id)}
-                          onSelect={openDetail}
-                          onInstall={(target) => void handleInstall(target)}
-                          onUninstall={(target) => void handleUninstall(target)}
-                        />
-                      );
-                    }}
-                  </Each>
+                <View class="flex-row items-baseline justify-between gap-2">
+                  <View class="flex-row items-baseline gap-2">
+                    <Text class="text-base font-medium text-foreground">
+                      {sectionTitle()}
+                    </Text>
+                    <Text class="text-sm text-ink-tertiary tabular-nums">
+                      {visibleItems().length}
+                    </Text>
+                  </View>
                 </View>
-              </If>
+
+                <If
+                  when={visibleItems().length > 0}
+                  else={
+                    <ToneEmpty
+                      title={
+                        isSearching()
+                          ? t("settings.plugins.emptyFiltered")
+                          : t("settings.plugins.empty")
+                      }
+                      description={
+                        isSearching()
+                          ? t("settings.plugins.emptyFilteredDesc")
+                          : isZh()
+                            ? "该分类下暂无可安装插件。"
+                            : "No plugins available in this category yet."
+                      }
+                      actionLabel={
+                        isSearching()
+                          ? t("settings.plugins.clearFilters")
+                          : activeTab() !== "all"
+                            ? t("settings.plugins.tab.all")
+                            : undefined
+                      }
+                      onAction={
+                        isSearching()
+                          ? clearSearch
+                          : activeTab() !== "all"
+                            ? () => selectTab("all")
+                            : undefined
+                      }
+                    />
+                  }
+                >
+                  <View
+                    testID="plugins-unified-grid"
+                    style={G2}
+                    class="rounded-[12px] border border-border bg-surface overflow-hidden"
+                  >
+                    <Each of={visibleItems()} key={(item) => item.id}>
+                      {(item, idx) => {
+                        const stats = () => childStatsFor(item());
+                        return (
+                          <PluginStoreCard
+                            item={item()}
+                            childCount={stats().total}
+                            installedChildCount={stats().installed}
+                            isLast={idx() === visibleItems().length - 1}
+                            busy={isBusy(item().id)}
+                            onSelect={openDetail}
+                            onInstall={(target) => void handleInstall(target)}
+                            onUninstall={(target) => void handleUninstall(target)}
+                          />
+                        );
+                      }}
+                    </Each>
+                  </View>
+                </If>
+              </View>
             </View>
           </View>
         }
@@ -526,6 +536,7 @@ export function PluginsSettingsPane(): JSX.Element {
         <PluginDetailView
           item={selectedPlugin()!}
           allItems={allStoreItems()}
+          fullBleed={Boolean(props.fullBleed)}
           busy={isBusy(selectedPlugin()!.id)}
           isBusy={isBusy}
           onBack={closeDetail}

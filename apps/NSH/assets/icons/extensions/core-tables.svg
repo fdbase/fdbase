@@ -1,19 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
   <defs>
     <linearGradient id="bg" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#15A383"/>
-      <stop offset="100%" stop-color="#0C6B57"/>
-    </linearGradient>
-    <linearGradient id="rim" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.04"/>
+      <stop offset="0%" stop-color="#FFFDF9"/>
+      <stop offset="100%" stop-color="#EFECE4"/>
     </linearGradient>
   </defs>
   <rect width="48" height="48" rx="11" fill="url(#bg)"/>
-  <rect x="0.75" y="0.75" width="46.5" height="46.5" rx="10.25" stroke="url(#rim)" stroke-width="1.2"/>
-  <rect x="11.5" y="13" width="25" height="6.5" rx="2.5" fill="#FFFFFF"/>
-  <rect x="11.5" y="21.5" width="11.5" height="5.75" rx="2" fill="#FFFFFF" fill-opacity="0.58"/>
-  <rect x="25" y="21.5" width="11.5" height="5.75" rx="2" fill="#FFFFFF" fill-opacity="0.38"/>
-  <rect x="11.5" y="29.25" width="11.5" height="5.75" rx="2" fill="#FFFFFF" fill-opacity="0.38"/>
-  <rect x="25" y="29.25" width="11.5" height="5.75" rx="2" fill="#FFFFFF" fill-opacity="0.58"/>
+  <rect x="0.75" y="0.75" width="46.5" height="46.5" rx="10.25" stroke="#D8D3C8" stroke-width="1.2"/>
+  <!-- Classical Scholar Apothecary Cabinet (3x3 Specimen Drawers) -->
+  <!-- Cornice Top Rail -->
+  <path d="M10.2 11.4H37.8" stroke="#242934" stroke-width="2.2" stroke-linecap="round"/>
+  <!-- Main Wooden Cabinet Frame -->
+  <rect x="12" y="12.6" width="24" height="23.2" rx="1.8" fill="#EAE4D8" stroke="#242934" stroke-width="1.9"/>
+  <!-- Subtle Highlighted Center & Corner Specimen Drawer Faces -->
+  <rect x="20.6" y="20.9" width="6.8" height="6.6" rx="0.5" fill="#FFFDF9"/>
+  <rect x="12.8" y="13.4" width="6.6" height="6.4" rx="0.5" fill="#4B7568" fill-opacity="0.18"/>
+  <!-- 3x3 Grid Lattice Dividers -->
+  <path d="M20 12.6V35.8M28 12.6V35.8M12 20.3H36M12 28.1H36" stroke="#242934" stroke-width="1.5"/>
+  <!-- Tiny Brass / Amber Drawer Pulls (Row 1, Row 2, Row 3) -->
+  <path d="M14.8 16.5H17.2M22.8 16.5H25.2M30.8 16.5H33.2" stroke="#C97A34" stroke-width="1.6" stroke-linecap="round"/>
+  <path d="M14.8 24.2H17.2M30.8 24.2H33.2" stroke="#C97A34" stroke-width="1.6" stroke-linecap="round"/>
+  <circle cx="24" cy="24.2" r="1.45" fill="#C97A34"/>
+  <path d="M14.8 31.9H17.2M22.8 31.9H25.2M30.8 31.9H33.2" stroke="#C97A34" stroke-width="1.6" stroke-linecap="round"/>
+  <!-- Cabinet Low Feet & Baseline -->
+  <path d="M14.2 35.8V37.6M33.8 35.8V37.6" stroke="#242934" stroke-width="1.9" stroke-linecap="round"/>
+  <path d="M10.5 37.8H37.5" stroke="#8C95A4" stroke-width="1.5" stroke-linecap="round"/>
 </svg>

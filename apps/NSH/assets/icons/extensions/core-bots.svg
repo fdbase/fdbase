@@ -1,19 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
   <defs>
     <linearGradient id="bg" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#8B5CF6"/>
-      <stop offset="100%" stop-color="#5627B8"/>
-    </linearGradient>
-    <linearGradient id="rim" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.04"/>
+      <stop offset="0%" stop-color="#FFFDF9"/>
+      <stop offset="100%" stop-color="#EFECE4"/>
     </linearGradient>
   </defs>
   <rect width="48" height="48" rx="11" fill="url(#bg)"/>
-  <rect x="0.75" y="0.75" width="46.5" height="46.5" rx="10.25" stroke="url(#rim)" stroke-width="1.2"/>
-  <circle cx="24" cy="24" r="11.5" stroke="#FFFFFF" stroke-opacity="0.38" stroke-width="2"/>
-  <circle cx="15.5" cy="17" r="4" fill="#FFFFFF" fill-opacity="0.55"/>
-  <circle cx="32.5" cy="17" r="4" fill="#FFFFFF" fill-opacity="0.55"/>
-  <circle cx="24" cy="33" r="4" fill="#FFFFFF" fill-opacity="0.55"/>
-  <circle cx="24" cy="23.5" r="5.5" fill="#FFFFFF"/>
+  <rect x="0.75" y="0.75" width="46.5" height="46.5" rx="10.25" stroke="#D8D3C8" stroke-width="1.2"/>
+  <!-- Scholar's Carved Jade/Ink Seal Stamp (Fu Dou Yin Niu) & Square Cinnabar Impression -->
+  <!-- Carved Stepped Jade Seal Knob (Yin Niu) -->
+  <circle cx="24" cy="10.4" r="1.8" fill="#52837C" stroke="#242934" stroke-width="1.4"/>
+  <path d="M20.2 15.8L21.8 12.2H26.2L27.8 15.8H20.2Z" fill="#52837C" stroke="#242934" stroke-width="1.5" stroke-linejoin="round"/>
+  <!-- Carved Seal Pillar Body & Shoulders -->
+  <path d="M18.2 15.8H29.8L31.4 18.2V28.4H16.6V18.2L18.2 15.8Z" fill="#242934"/>
+  <!-- Jade Collar Accent & Engraved Vertical Seal Monogram -->
+  <path d="M18.6 18.6H29.4" stroke="#52837C" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M21 21.8H27M24 21.8V26.2M20.6 26.2H27.4" stroke="#FFFDF9" stroke-opacity="0.88" stroke-width="1.35" stroke-linecap="round"/>
+  <!-- Crisp Cinnabar Seal Impression Pad / Square Stamp Mark Below -->
+  <path d="M14.4 30.8H33.6L35.4 37.2H12.6L14.4 30.8Z" fill="#B85042" fill-opacity="0.14" stroke="#B85042" stroke-width="1.6" stroke-linejoin="round"/>
+  <path d="M17.8 33.4H22.2M25.8 33.4H30.2M24 32.3V35.8M19.8 35.6H28.2" stroke="#B85042" stroke-width="1.3" stroke-linecap="round"/>
 </svg>

@@ -1,19 +1,23 @@
 /**
- * PluginDetailView — Single unified VS Code-inspired detail page for EVERY plugin kind
+ * PluginDetailView — Serene Notion-style Editorial Book Page for every plugin kind
  * (Core parent, Core child, Third-party extension, Theme pack, and Language pack).
  *
- * Structure (100% consistent across all plugins):
- * 1. Top Breadcrumb Bar (supports recursive `Store / Parent / Child` navigation)
- * 2. Unified Hero Header (Icon, Title, Tagline, Developer + Permissions + Install/Uninstall CTA)
- * 3. 4-Column Specs Strip (Developer / Version / Type / Security)
- * 4. Overview & Highlights
- * 5. Included Sub-Plugins (for parent plugins — renders the exact same `PluginStoreCard`)
- * 6. Configuration Section (`PluginDetailConfigSection`)
- * 7. Supply Chain & Security Metadata
+ * Editorial Anatomy:
+ * 1. True Full-Bleed Top Cover (`h-[224px]`) for all 16 official plugins with crisp
+ *    bookbinding hairline seam (`border-b border-border`), dark-mode calm veil on bright
+ *    covers, floating translucent Back/Breadcrumb pill, optional Hot Reload pill, and
+ *    bottom-right artistic colophon caption (serene `h-[96px]` surface band for 3rd-party).
+ * 2. Overlapping Stamp Icon (`-mt-[36px]`, `zIndex: 10`) anchoring cover to reading page.
+ * 3. Centered Book-Column (`max-w-[720px]`) with Title, ONE primary action + quiet
+ *    Permissions ghost link, and single refined editorial metadata line.
+ * 4. Frameless, Breathable Narrative: About & highlights, Locale book-quote specimen or
+ *    Theme palette swatches, Included Sub-Plugins, Configuration (only when installed /
+ *    relevant), and a dignified small-type Book Colophon at the bottom.
  *
- * Strictly obeys NSH fine-grained reactivity (never destructures `props`, zero nested Buttons).
+ * Strictly obeys NSH fine-grained reactivity (never destructures `props`, zero nested Buttons)
+ * and the Two-Tier Weight Charter (zero `font-semibold`/`font-bold`).
  */
-import { type JSX, signal, Text, View } from "nsh";
+import { colorScheme, Image, type JSX, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
 import {
@@ -23,14 +27,19 @@ import {
   type StorePluginItem,
   type StorePluginKind,
 } from "../../lib/pluginCatalog";
-import { PluginIcon, ToneBadge, ToneButton, ToneDialog, ToneIcon } from "../../ui";
+import { PluginIcon, ToneBadge, ToneButton, ToneIcon } from "../../ui";
 import { AGENT_MOTION, G2 } from "../agent/motionPresets";
+import { LocalePackDetailSection } from "./LocalePackDetailSection";
+import { pickPluginCoverCaption, resolvePluginCover } from "./pluginCovers";
+import { PluginDetailColophon, PluginDetailPermissionModal } from "./PluginDetailColophon";
 import { PluginDetailConfigSection } from "./PluginDetailConfigSection";
 import { PluginStoreCard } from "./PluginStoreCard";
 
 export interface PluginDetailViewProps {
   item: StorePluginItem;
   allItems: StorePluginItem[];
+  /** True when mounted edge-to-edge in top-level `PluginsView`; false when embedded inside Settings. */
+  fullBleed?: boolean;
   busy?: boolean;
   isBusy: (id: string) => boolean;
   onBack: () => void;
@@ -59,39 +68,15 @@ function categoryBreadcrumbLabel(kind: StorePluginKind): string {
   }
 }
 
-function inferNetworkPolicyLabel(item: StorePluginItem, isZh: boolean): string {
-  if (item.publicRoutes && item.publicRoutes.length > 0) {
-    return isZh
-      ? `受控白名单外联 (${item.publicRoutes.join(", ")})`
-      : `Allowlist outbound (${item.publicRoutes.join(", ")})`;
-  }
-  const sec = `${item.securityLabel} ${item.securityNote ?? ""}`.toLowerCase();
-  if (sec.includes("allowlist") || sec.includes("outbound") || sec.includes("外联")) {
-    return isZh ? "受控白名单外联 (allowlist)" : "Allowlist outbound (allowlist)";
-  }
-  return isZh ? "禁止外网出站 (none · 本地沙箱)" : "No outbound network (none · local sandbox)";
-}
-
-function inferRiskLevel(
-  item: StorePluginItem,
-  isZh: boolean,
-): { label: string; tone: "neutral" | "warning" | "danger" } {
-  const hasWriteTool = (item.tools ?? []).some((tool) => tool.risk === "write_requires_approval");
-  if (hasWriteTool) {
-    return {
-      label: isZh ? "中风险 · 含写操作（需审批）" : "Medium Risk · Write tools (HITL)",
-      tone: "warning",
-    };
-  }
-  return {
-    label: isZh ? "低风险 · 沙箱隔离" : "Low Risk · Sandboxed",
-    tone: "neutral",
-  };
-}
-
 export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
-  const isZh = () => resolvedLocale() === "zh-CN";
+  const isZh = () => resolvedLocale().toLowerCase().startsWith("zh");
   const permDialogOpen = signal(false);
+
+  const cover = () => resolvePluginCover(props.item);
+  const hasCover = () => cover() !== null;
+  const isDarkScheme = () => colorScheme() === "dark";
+  const isDarkCover = () => cover()?.tone === "dark";
+  const useDarkGlassPill = () => (hasCover() ? isDarkCover() : isDarkScheme());
 
   const parentPlugin = () => resolveParentPlugin(props.item, props.allItems);
   const childPlugins = () => resolveChildPlugins(props.item, props.allItems);
@@ -109,20 +94,98 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
     return undefined;
   };
 
+  // Translucent floating glass styling tuned for warm/cool watercolor vs obsidian-dark covers
+  const pillSurfaceStyle = () =>
+    useDarkGlassPill()
+      ? {
+          backgroundColor: "rgba(18, 20, 26, 0.68)",
+          borderColor: "rgba(255, 255, 255, 0.14)",
+        }
+      : {
+          backgroundColor: "rgba(255, 253, 249, 0.78)",
+          borderColor: "rgba(30, 34, 43, 0.10)",
+        };
+
+  const pillInkColor = () => (useDarkGlassPill() ? "#F2F2F5" : "#1E222B");
+  const pillMutedInkColor = () =>
+    useDarkGlassPill() ? "rgba(242, 242, 245, 0.72)" : "rgba(30, 34, 43, 0.64)";
+  const pillDividerColor = () =>
+    useDarkGlassPill() ? "rgba(242, 242, 245, 0.36)" : "rgba(30, 34, 43, 0.32)";
+  const pillIconTintClass = () =>
+    useDarkGlassPill()
+      ? isDarkScheme()
+        ? "tint-foreground"
+        : "tint-background"
+      : isDarkScheme()
+        ? "tint-background"
+        : "tint-foreground";
+  const pillBtnHoverClass = () =>
+    useDarkGlassPill() ? "hover:bg-white/15" : "hover:bg-black/5";
+
+  const coverFrameClass = () => {
+    const heightClass = hasCover() ? "h-[224px]" : "h-[96px]";
+    const edgeClass = props.fullBleed
+      ? "border-b border-border"
+      : "rounded-[14px] border border-border";
+    return `relative w-full ${heightClass} ${edgeClass} overflow-hidden bg-surface`;
+  };
+
   return (
-    <View testID="plugin-detail-view" class="gap-6 pb-8">
-      {/* 1. Top Breadcrumb Bar (supports Store / Parent / Child) */}
-      <View class="flex-row items-center justify-between gap-3">
-        <View class="flex-row items-center gap-2 min-w-0 flex-1">
+    <View testID="plugin-detail-view" class="w-full">
+      {/* 1. Full-Bleed Watercolor Cover (16 official plugins) or Serene Quiet Band (3rd-party) */}
+      <View testID="plugin-detail-cover" class={coverFrameClass()}>
+        <If when={hasCover()}>
+          <Image
+            src={cover()!.image}
+            style={{
+              position: "absolute",
+              top: 0,
+              left: 0,
+              width: "100%",
+              height: "100%",
+              objectFit: "cover",
+            }}
+          />
+
+          {/* Restful uniform dark-mode veil on bright covers (zero gradient clash) */}
+          <If when={isDarkScheme() && !isDarkCover()}>
+            <View
+              testID="plugin-detail-cover-dark-veil"
+              style={{
+                position: "absolute",
+                top: 0,
+                left: 0,
+                right: 0,
+                bottom: 0,
+                backgroundColor: "rgba(7, 7, 8, 0.24)",
+                pointerEvents: "none",
+              }}
+            />
+          </If>
+        </If>
+
+        {/* Top-Left Translucent Glass Pill: Back + Breadcrumb */}
+        <View
+          style={{
+            ...G2,
+            ...pillSurfaceStyle(),
+            position: "absolute",
+            top: 14,
+            left: 16,
+            zIndex: 15,
+            maxWidth: "70%",
+          }}
+          class="flex-row items-center gap-1 h-8 px-2 rounded-full border"
+        >
           <Button
             testID="plugin-detail-back"
             accessibilityLabel={t("settings.plugins.action.backToStore")}
             style={AGENT_MOTION.hover}
             onPress={() => props.onBack()}
-            class="flex-row items-center gap-1.5 px-2.5 h-8 rounded-sm bg-tint-field hover:bg-tint-strong shrink-0"
+            class={`flex-row items-center gap-1 px-1.5 h-6 rounded-full bg-transparent shrink-0 ${pillBtnHoverClass()}`}
           >
-            <ToneIcon name="chevron-left" size={14} class="tint-foreground" />
-            <Text class="text-sm text-foreground">
+            <ToneIcon name="chevron-left" size={14} class={pillIconTintClass()} />
+            <Text style={{ color: pillInkColor() }} class="text-sm">
               {parentPlugin()
                 ? isZh()
                   ? "返回上级"
@@ -134,87 +197,172 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
           <If
             when={parentPlugin() !== null}
             else={
-              <View class="flex-row items-center gap-2 min-w-0">
-                <Text class="text-sm text-ink-tertiary">/</Text>
-                <Text testID="plugin-detail-breadcrumb-group" class="text-sm text-ink-secondary truncate">
+              <View class="flex-row items-center gap-1.5 pr-1.5 min-w-0">
+                <Text style={{ color: pillDividerColor() }} class="text-xs">
+                  /
+                </Text>
+                <Text
+                  testID="plugin-detail-breadcrumb-group"
+                  style={{ color: pillMutedInkColor() }}
+                  class="text-sm truncate"
+                >
                   {categoryBreadcrumbLabel(props.item.kind)}
                 </Text>
               </View>
             }
           >
-            <View class="flex-row items-center gap-1.5 min-w-0">
-              <Text class="text-sm text-ink-tertiary">/</Text>
+            <View class="flex-row items-center gap-1 pr-1.5 min-w-0">
+              <Text style={{ color: pillDividerColor() }} class="text-xs">
+                /
+              </Text>
               <Button
                 testID="plugin-detail-breadcrumb-root"
                 onPress={() => props.onBackToRoot()}
-                class="px-1.5 py-0.5 rounded-sm bg-transparent hover:bg-tint-field shrink-0"
+                class={`px-1.5 h-6 rounded-full items-center justify-center bg-transparent shrink-0 ${pillBtnHoverClass()}`}
               >
-                <Text class="text-sm text-ink-secondary">
+                <Text style={{ color: pillMutedInkColor() }} class="text-sm">
                   {t("settings.plugins.storeTitle")}
                 </Text>
               </Button>
-              <Text class="text-sm text-ink-tertiary">/</Text>
+              <Text style={{ color: pillDividerColor() }} class="text-xs">
+                /
+              </Text>
               <Button
                 testID="plugin-detail-breadcrumb-parent"
                 onPress={() => {
                   const p = parentPlugin();
                   if (p) props.onSelectPlugin(p);
                 }}
-                class="px-1.5 py-0.5 rounded-sm bg-transparent hover:bg-tint-field shrink-0"
+                class={`px-1.5 h-6 rounded-full items-center justify-center bg-transparent shrink-0 ${pillBtnHoverClass()}`}
               >
-                <Text class="text-sm text-ink-secondary truncate">
+                <Text style={{ color: pillMutedInkColor() }} class="text-sm truncate">
                   {parentPlugin()?.title ?? ""}
                 </Text>
               </Button>
-              <Text class="text-sm text-ink-tertiary">/</Text>
-              <Text class="text-sm text-foreground truncate">
+              <Text style={{ color: pillDividerColor() }} class="text-xs">
+                /
+              </Text>
+              <Text style={{ color: pillInkColor() }} class="text-sm truncate">
                 {props.item.title}
               </Text>
             </View>
           </If>
         </View>
 
-        <View class="flex-row items-center gap-2 shrink-0">
-          <If when={Boolean(props.hotReloadStatus)}>
-            <Text testID="plugin-detail-hot-reload-status" class="text-xs font-mono text-ink-tertiary">
-              {props.hotReloadStatus}
-            </Text>
-          </If>
-          <If when={Boolean(props.onHotReload)}>
-            <ToneButton
-              variant="secondary"
-              size="sm"
+        {/* Top-Right Compact Hot Reload Glass Pill (only when onHotReload is provided) */}
+        <If when={Boolean(props.onHotReload)}>
+          <View
+            style={{
+              position: "absolute",
+              top: 14,
+              right: 16,
+              zIndex: 15,
+            }}
+            class="flex-row items-center gap-2"
+          >
+            <If when={Boolean(props.hotReloadStatus)}>
+              <View
+                style={{ ...G2, ...pillSurfaceStyle() }}
+                class="h-8 px-2.5 rounded-full border items-center justify-center"
+              >
+                <Text
+                  testID="plugin-detail-hot-reload-status"
+                  style={{ color: pillMutedInkColor() }}
+                  class="text-xs font-mono"
+                >
+                  {props.hotReloadStatus}
+                </Text>
+              </View>
+            </If>
+            <Button
               testID="plugin-detail-hot-reload-btn"
               disabled={Boolean(props.hotReloading)}
-              label={
-                props.hotReloading
+              accessibilityLabel={isZh() ? "热重载" : "Hot Reload"}
+              style={{ ...G2, ...pillSurfaceStyle(), ...AGENT_MOTION.hover }}
+              onPress={() => props.onHotReload?.()}
+              class={`h-8 px-3 rounded-full border items-center justify-center ${pillBtnHoverClass()}`}
+            >
+              <Text style={{ color: pillInkColor() }} class="text-xs">
+                {props.hotReloading
                   ? isZh()
                     ? "重载中…"
                     : "Reloading…"
                   : isZh()
                     ? "热重载"
-                    : "Hot Reload"
+                    : "Hot Reload"}
+              </Text>
+            </Button>
+          </View>
+        </If>
+
+        {/* Bottom-Right Whisper-Quiet Artistic Colophon Caption */}
+        <If when={hasCover()}>
+          <View
+            style={{
+              position: "absolute",
+              bottom: 12,
+              right: 16,
+              zIndex: 10,
+              backgroundColor: isDarkCover()
+                ? "rgba(18, 20, 26, 0.56)"
+                : "rgba(255, 253, 249, 0.72)",
+              borderColor: isDarkCover()
+                ? "rgba(255, 255, 255, 0.12)"
+                : "rgba(30, 34, 43, 0.08)",
+              pointerEvents: "none",
+            }}
+            class="px-2.5 py-0.5 rounded-full border"
+          >
+            <Text
+              testID={
+                props.item.kind === "locale"
+                  ? "plugin-detail-locale-landmark"
+                  : "plugin-detail-cover-caption"
               }
-              onPress={() => props.onHotReload?.()}
-            />
-          </If>
-        </View>
+              style={{
+                color: isDarkCover()
+                  ? "rgba(242, 242, 245, 0.84)"
+                  : "rgba(30, 34, 43, 0.72)",
+              }}
+              class="text-xs tracking-wide"
+            >
+              {pickPluginCoverCaption(cover()!, resolvedLocale())}
+            </Text>
+          </View>
+        </If>
       </View>
 
-      {/* 2. Unified Hero Header */}
-      <View class="flex-row items-start justify-between gap-5">
-        <View class="flex-1 min-w-0 flex-row items-start gap-4">
-          <PluginIcon
-            id={props.item.id}
-            slug={props.item.slug}
-            moduleId={props.item.moduleId}
-            iconKey={props.item.iconKey}
-            category={props.item.kind}
-            glyph={props.item.localePack?.scriptGlyph}
-            active={isActivePack()}
-            size="lg"
-          />
-          <View class="flex-1 min-w-0 gap-1">
+      {/* 2. Centered Book-Column Reading Flow */}
+      <View
+        class={
+          props.fullBleed
+            ? "max-w-[720px] w-full self-center px-8 pb-16"
+            : "max-w-[720px] w-full self-center px-6 pb-12"
+        }
+      >
+        {/* Notion Overlapping Stamp Icon anchoring cover seam to crisp reading page */}
+        <View
+          testID="plugin-detail-icon-stamp"
+          style={{ marginTop: -36, zIndex: 10 }}
+          class="self-start mb-3"
+        >
+          <View style={G2} class="p-1.5 rounded-[16px] bg-background border border-border">
+            <PluginIcon
+              id={props.item.id}
+              slug={props.item.slug}
+              moduleId={props.item.moduleId}
+              iconKey={props.item.iconKey}
+              category={props.item.kind}
+              glyph={props.item.localePack?.scriptGlyph}
+              active={isActivePack()}
+              size="lg"
+            />
+          </View>
+        </View>
+
+        {/* 3. Title, Refined Metadata Line & Single Primary Action Row */}
+        <View class="flex-row items-start justify-between gap-5">
+          <View class="flex-1 min-w-0 gap-1.5">
             <View class="flex-row items-center gap-2 flex-wrap">
               <Text testID="plugin-detail-title" class="text-2xl font-medium text-foreground">
                 {props.item.title}
@@ -229,271 +377,213 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                 <ToneBadge label={isZh() ? "随父插件卸载" : "Parent uninstalled"} tone="warning" />
               </If>
             </View>
-            <Text class="text-base text-ink-secondary">{props.item.tagline}</Text>
-            <Text testID="plugin-detail-developer" class="text-sm text-ink-tertiary pt-0.5">
-              {t("settings.plugins.detail.developerLine", { developer: props.item.developer })} · {props.item.version}
+
+            <Text class="text-base text-ink-secondary leading-relaxed">
+              {props.item.tagline}
             </Text>
+
+            {/* Single Refined Editorial Metadata Line (replaces bulky 4-column Specs Box) */}
+            <View
+              testID="plugin-detail-developer"
+              class="flex-row items-center gap-1.5 flex-wrap pt-1"
+            >
+              <Text testID="plugin-detail-spec-developer" class="text-sm text-ink-tertiary">
+                {props.item.developer}
+              </Text>
+              <Text class="text-sm text-ink-tertiary">·</Text>
+              <Text class="text-sm text-ink-tertiary tabular-nums">
+                {props.item.version}
+              </Text>
+              <Text class="text-sm text-ink-tertiary">·</Text>
+              <Text class="text-sm text-ink-tertiary">
+                {props.item.runtimeLabel}
+              </Text>
+              <Text class="text-sm text-ink-tertiary">·</Text>
+              <Text class="text-sm text-ink-tertiary">
+                {props.item.securityLabel}
+              </Text>
+              <If when={Boolean(props.item.localePack)}>
+                <Text class="text-sm text-ink-tertiary">·</Text>
+                <Text class="text-sm text-ink-tertiary tabular-nums">
+                  {isZh()
+                    ? `${props.item.localePack!.entriesCount.toLocaleString("en-US")} 词条`
+                    : `${props.item.localePack!.entriesCount.toLocaleString("en-US")} strings`}
+                </Text>
+                <Text class="text-sm text-ink-tertiary">·</Text>
+                <Text class="text-sm text-ink-tertiary tabular-nums">
+                  {formatPackageBytes(props.item.localePack!.sizeBytes)}
+                </Text>
+              </If>
+            </View>
+          </View>
+
+          {/* Right Action Cluster: Quiet Ghost Permissions + ONE Primary Action Button */}
+          <View class="shrink-0 flex-row items-center gap-1.5 pt-0.5">
+            <ToneButton
+              variant="ghost"
+              size="sm"
+              testID="plugin-detail-permissions-btn"
+              label={isZh() ? "权限审查" : "Permissions"}
+              onPress={() => permDialogOpen.set(true)}
+            />
+
+            <If
+              when={props.item.installed}
+              else={
+                <ToneButton
+                  variant="primary"
+                  testID="plugin-detail-install-btn"
+                  busy={Boolean(props.busy)}
+                  disabled={Boolean(props.busy) || isInheritedOff()}
+                  tooltip={
+                    isInheritedOff()
+                      ? isZh()
+                        ? "请先安装父插件"
+                        : "Install the parent plugin first"
+                      : undefined
+                  }
+                  label={t("settings.plugins.locale.install")}
+                  onPress={() => props.onInstall(props.item)}
+                />
+              }
+            >
+              <ToneButton
+                variant="secondary"
+                testID="plugin-detail-uninstall-btn"
+                busy={Boolean(props.busy)}
+                disabled={Boolean(props.busy) || !props.item.canUninstall}
+                tooltip={uninstallGuardTooltip()}
+                label={t("settings.plugins.locale.uninstall")}
+                onPress={() => props.onUninstall(props.item)}
+              />
+            </If>
           </View>
         </View>
 
-        {/* Unified Action Bar: Permissions + Install / Uninstall */}
-        <View class="shrink-0 flex-row items-center gap-2 pt-1">
-          <ToneButton
-            variant="secondary"
-            testID="plugin-detail-permissions-btn"
-            label={isZh() ? "权限审查" : "Permissions"}
-            onPress={() => permDialogOpen.set(true)}
-          />
+        {/* 4. Frameless Book Narrative: About / Overview, Highlights, Locale Specimen, Theme Palette */}
+        <View class="mt-6 pt-5 border-t border-border gap-3.5">
+          <Text class="text-base font-medium text-foreground">
+            {t("settings.plugins.detail.overview")}
+          </Text>
+          <Text class="text-base text-foreground/85 leading-relaxed">
+            {props.item.summary}
+          </Text>
 
+          <If when={Boolean(props.item.highlights && props.item.highlights.length > 0)}>
+            <View class="gap-2.5 pt-1">
+              <Each of={props.item.highlights ?? []} key={(h) => h}>
+                {(bullet) => (
+                  <View class="flex-row items-start gap-2.5">
+                    <View class="pt-1">
+                      <ToneIcon name="check" size={13} class="tint-ink-tertiary" />
+                    </View>
+                    <Text class="flex-1 text-base text-foreground/85 leading-relaxed">
+                      {bullet()}
+                    </Text>
+                  </View>
+                )}
+              </Each>
+            </View>
+          </If>
+
+          {/* Locale Pack Editorial Book-Quote Specimen */}
+          <If when={props.item.kind === "locale" && Boolean(props.item.localePack)}>
+            <LocalePackDetailSection pack={props.item.localePack!} />
+          </If>
+
+          {/* Theme Palette Specimen Swatches (unconditional preview directly on the open page) */}
           <If
-            when={props.item.installed}
-            else={
-              <ToneButton
-                variant="primary"
-                testID="plugin-detail-install-btn"
-                busy={Boolean(props.busy)}
-                disabled={Boolean(props.busy) || isInheritedOff()}
-                tooltip={
-                  isInheritedOff()
-                    ? isZh()
-                      ? "请先安装父插件"
-                      : "Install the parent plugin first"
-                    : undefined
-                }
-                label={t("settings.plugins.locale.install")}
-                onPress={() => props.onInstall(props.item)}
-              />
+            when={
+              props.item.kind === "theme" &&
+              Boolean(props.item.paletteSwatches && props.item.paletteSwatches.length > 0)
             }
           >
-            <ToneButton
-              variant="secondary"
-              testID="plugin-detail-uninstall-btn"
-              busy={Boolean(props.busy)}
-              disabled={Boolean(props.busy) || !props.item.canUninstall}
-              tooltip={uninstallGuardTooltip()}
-              label={t("settings.plugins.locale.uninstall")}
-              onPress={() => props.onUninstall(props.item)}
-            />
+            <View testID="plugin-detail-palette" class="flex-row gap-3 pt-2">
+              <Each of={props.item.paletteSwatches ?? []} key={(s) => s.token}>
+                {(swatch) => (
+                  <View class="flex-1 min-w-0 gap-1.5">
+                    <View
+                      style={{ ...G2, backgroundColor: swatch().hex, height: 40 }}
+                      class="w-full rounded-[8px] border border-border"
+                    />
+                    <View class="gap-0.5">
+                      <Text class="text-xs text-foreground truncate">{swatch().label}</Text>
+                      <Text class="text-xs font-mono text-ink-tertiary truncate">
+                        {swatch().token}
+                      </Text>
+                    </View>
+                  </View>
+                )}
+              </Each>
+            </View>
           </If>
         </View>
+
+        {/* 5. Included Sub-Plugins (frameless list with subtle dividers reusing PluginStoreCard) */}
+        <If when={childPlugins().length > 0}>
+          <View testID="plugin-detail-children" class="mt-6 pt-5 border-t border-border gap-3">
+            <View class="flex-row items-baseline justify-between gap-2">
+              <Text class="text-base font-medium text-foreground">
+                {isZh() ? "包含的子插件" : "Included Sub-Plugins"}
+              </Text>
+              <Text class="text-xs text-ink-tertiary tabular-nums">
+                {isZh()
+                  ? `已安装 ${installedChildCount()} / ${childPlugins().length}`
+                  : `${installedChildCount()} / ${childPlugins().length} installed`}
+              </Text>
+            </View>
+
+            <If when={!props.item.installed}>
+              <View class="border-l-2 border-border pl-3.5 py-0.5">
+                <Text class="text-sm text-ink-secondary">
+                  {isZh()
+                    ? "此父插件当前未安装；安装后以下已安装的子插件将一并恢复生效。"
+                    : "This parent plugin is not installed; once installed, its sub-plugins become active."}
+                </Text>
+              </View>
+            </If>
+
+            <View class="-mx-4">
+              <Each of={childPlugins()} key={(child) => child.id}>
+                {(child, idx) => (
+                  <PluginStoreCard
+                    item={child()}
+                    isLast={idx() === childPlugins().length - 1}
+                    busy={props.isBusy(child().id)}
+                    onSelect={props.onSelectPlugin}
+                    onInstall={props.onInstall}
+                    onUninstall={props.onUninstall}
+                  />
+                )}
+              </Each>
+            </View>
+          </View>
+        </If>
+
+        {/* 6. Configuration Section (only when installed / parent guard / sidecar CLI command) */}
+        <PluginDetailConfigSection
+          item={props.item}
+          parentPlugin={parentPlugin()}
+          busy={props.busy}
+          onSelectPlugin={props.onSelectPlugin}
+          onInstall={props.onInstall}
+          onOpenRoute={props.onOpenRoute}
+          onApplyTheme={props.onApplyTheme}
+          onApplyLocale={props.onApplyLocale}
+        />
+
+        {/* 7. Quiet Book Colophon (书尾版权页) */}
+        <PluginDetailColophon item={props.item} />
       </View>
 
       {/* Sandbox Permission Review Modal */}
-      <ToneDialog
-        open={permDialogOpen()}
-        testID="plugin-permission-dialog"
-        title={isZh() ? `权限审查 · ${props.item.title}` : `Permission Review · ${props.item.title}`}
-        onClose={() => permDialogOpen.set(false)}
-        footer={
-          <View class="flex-row items-center justify-end gap-2">
-            <ToneButton
-              variant="secondary"
-              size="sm"
-              testID="plugin-permission-cancel-btn"
-              label={isZh() ? "关闭" : "Close"}
-              onPress={() => permDialogOpen.set(false)}
-            />
-            <If when={!props.item.installed && !isInheritedOff()}>
-              <ToneButton
-                variant="primary"
-                size="sm"
-                testID="plugin-permission-confirm-btn"
-                label={isZh() ? "确认授权并安装" : "Approve & Install"}
-                onPress={() => {
-                  permDialogOpen.set(false);
-                  props.onInstall(props.item);
-                }}
-              />
-            </If>
-          </View>
-        }
-      >
-        <View class="gap-3">
-          <View class="flex-row items-center justify-between rounded-[10px] bg-tint-field px-3 py-2.5">
-            <View class="gap-0.5">
-              <Text class="text-sm text-ink-tertiary">{isZh() ? "风险分级" : "Risk Level"}</Text>
-              <Text class="text-base text-foreground">{props.item.securityLabel}</Text>
-            </View>
-            <ToneBadge
-              label={inferRiskLevel(props.item, isZh()).label}
-              tone={inferRiskLevel(props.item, isZh()).tone}
-            />
-          </View>
-
-          <View class="rounded-[10px] border border-border bg-surface p-3 gap-2">
-            <View class="flex-row items-center justify-between gap-3">
-              <Text class="text-sm text-ink-tertiary">{isZh() ? "网络策略" : "Network Policy"}</Text>
-              <Text testID="plugin-perm-network" class="text-base font-mono text-foreground">
-                {inferNetworkPolicyLabel(props.item, isZh())}
-              </Text>
-            </View>
-            <View class="flex-row items-center justify-between gap-3">
-              <Text class="text-sm text-ink-tertiary">{isZh() ? "文件与空间范围" : "Space & File Scopes"}</Text>
-              <Text testID="plugin-perm-scopes" class="text-base font-mono text-foreground">
-                {props.item.scopes?.length
-                  ? props.item.scopes.join(", ")
-                  : isZh()
-                    ? "当前 Space 隔离沙箱"
-                    : "Active Space sandbox only"}
-              </Text>
-            </View>
-            <View class="flex-row items-center justify-between gap-3">
-              <Text class="text-sm text-ink-tertiary">{isZh() ? "UI 声明式插槽" : "Declarative UI Slots"}</Text>
-              <Text testID="plugin-perm-slots" class="text-base font-mono text-foreground">
-                {props.item.uiSlots?.length
-                  ? props.item.uiSlots.join(", ")
-                  : isZh()
-                    ? "无 UI 插槽声明"
-                    : "No UI slots declared"}
-              </Text>
-            </View>
-          </View>
-        </View>
-      </ToneDialog>
-
-      {/* 3. Unified 4-Column Specs Strip */}
-      <View style={G2} class="rounded-lg bg-surface border border-border flex-row overflow-hidden">
-        <View class="flex-1 px-4 py-3 border-r border-border gap-1">
-          <Text class="text-sm text-ink-tertiary">{t("settings.plugins.detail.specDeveloper")}</Text>
-          <Text testID="plugin-detail-spec-developer" class="text-base text-foreground truncate">
-            {props.item.developer}
-          </Text>
-        </View>
-        <View class="flex-1 px-4 py-3 border-r border-border gap-1">
-          <Text class="text-sm text-ink-tertiary">{t("settings.plugins.detail.specVersion")}</Text>
-          <Text class="text-base text-foreground tabular-nums truncate">
-            {props.item.version}
-          </Text>
-        </View>
-        <View class="flex-1 px-4 py-3 border-r border-border gap-1">
-          <Text class="text-sm text-ink-tertiary">{t("settings.plugins.detail.specRuntime")}</Text>
-          <Text class="text-base text-foreground truncate">
-            {props.item.runtimeLabel}
-          </Text>
-        </View>
-        <View class="flex-1 px-4 py-3 gap-1">
-          <Text class="text-sm text-ink-tertiary">{t("settings.plugins.detail.specSecurity")}</Text>
-          <Text class="text-base text-foreground truncate">
-            {props.item.securityLabel}
-          </Text>
-        </View>
-      </View>
-
-      {/* 4. Overview & Highlights */}
-      <View class="gap-3">
-        <Text class="text-lg font-medium text-foreground">
-          {t("settings.plugins.detail.overview")}
-        </Text>
-        <Text class="text-base text-ink-secondary leading-relaxed">{props.item.summary}</Text>
-
-        <If when={Boolean(props.item.highlights && props.item.highlights.length > 0)}>
-          <View style={G2} class="rounded-lg bg-surface border border-border p-4 gap-2.5 mt-1">
-            <Each of={props.item.highlights ?? []} key={(h) => h}>
-              {(bullet) => (
-                <View class="flex-row items-start gap-2.5">
-                  <View class="pt-0.5">
-                    <ToneIcon name="check" size={14} class="tint-ink-secondary" />
-                  </View>
-                  <Text class="flex-1 text-base text-foreground">{bullet()}</Text>
-                </View>
-              )}
-            </Each>
-          </View>
-        </If>
-      </View>
-
-      {/* 5. Recursive Sub-Plugins Section (for Parent Plugins — reuses exact same PluginStoreCard) */}
-      <If when={childPlugins().length > 0}>
-        <View testID="plugin-detail-children" class="gap-3">
-          <View class="flex-row items-baseline justify-between gap-2 pb-2 border-b border-border">
-            <Text class="text-lg font-medium text-foreground">
-              {isZh() ? "包含的子插件" : "Included Sub-Plugins"}
-            </Text>
-            <Text class="text-sm text-ink-tertiary tabular-nums">
-              {isZh()
-                ? `已安装 ${installedChildCount()} / ${childPlugins().length}`
-                : `${installedChildCount()} / ${childPlugins().length} installed`}
-            </Text>
-          </View>
-
-          <If when={!props.item.installed}>
-            <View class="rounded-lg border border-border bg-tint-field/60 px-3.5 py-2.5">
-              <Text class="text-sm text-ink-secondary">
-                {isZh()
-                  ? "此父插件当前未安装；安装后以下已安装的子插件将一并恢复生效。"
-                  : "This parent plugin is not installed; once installed, its sub-plugins become active."}
-              </Text>
-            </View>
-          </If>
-
-          <View style={G2} class="rounded-[12px] border border-border bg-surface overflow-hidden">
-            <Each of={childPlugins()} key={(child) => child.id}>
-              {(child, idx) => (
-                <PluginStoreCard
-                  item={child()}
-                  isLast={idx() === childPlugins().length - 1}
-                  busy={props.isBusy(child().id)}
-                  onSelect={props.onSelectPlugin}
-                  onInstall={props.onInstall}
-                  onUninstall={props.onUninstall}
-                />
-              )}
-            </Each>
-          </View>
-        </View>
-      </If>
-
-      {/* 6. Unified Configuration Section */}
-      <PluginDetailConfigSection
+      <PluginDetailPermissionModal
         item={props.item}
-        parentPlugin={parentPlugin()}
-        busy={props.busy}
-        onSelectPlugin={props.onSelectPlugin}
-        onInstall={props.onInstall}
-        onOpenRoute={props.onOpenRoute}
-        onApplyTheme={props.onApplyTheme}
-        onApplyLocale={props.onApplyLocale}
+        open={permDialogOpen()}
+        inheritedDisabled={isInheritedOff()}
+        onClose={() => permDialogOpen.set(false)}
+        onApproveInstall={props.onInstall}
       />
-
-      {/* 7. Supply Chain & Security */}
-      <If when={Boolean(props.item.supplyChain || props.item.securityNote)}>
-        <View class="gap-2.5">
-          <Text class="text-lg font-medium text-foreground">
-            {t("settings.plugins.detail.supplyChain")}
-          </Text>
-          <View style={G2} class="rounded-lg bg-surface border border-border p-4 gap-2">
-            <If when={Boolean(props.item.securityNote)}>
-              <Text class="text-sm text-ink-secondary">{props.item.securityNote}</Text>
-            </If>
-            <If when={Boolean(props.item.supplyChain)}>
-              <View class="gap-1.5 pt-1">
-                <View class="flex-row items-center justify-between gap-4">
-                  <Text class="text-sm text-ink-tertiary">
-                    {t("settings.plugins.detail.signature")}
-                  </Text>
-                  <Text class="text-sm font-mono text-foreground">
-                    {props.item.supplyChain!.signature}
-                  </Text>
-                </View>
-                <View class="flex-row items-center justify-between gap-4">
-                  <Text class="text-sm text-ink-tertiary">
-                    {t("settings.plugins.detail.packageSize")}
-                  </Text>
-                  <Text class="text-sm font-mono text-foreground tabular-nums">
-                    {formatPackageBytes(props.item.supplyChain!.sizeBytes)}
-                  </Text>
-                </View>
-                <View class="flex-row items-center justify-between gap-4">
-                  <Text class="text-sm text-ink-tertiary">SHA-256</Text>
-                  <Text class="text-xs font-mono text-ink-secondary truncate">
-                    {props.item.supplyChain!.sha256.slice(0, 24)}…
-                  </Text>
-                </View>
-              </View>
-            </If>
-          </View>
-        </View>
-      </If>
     </View>
   );
 }

@@ -1,19 +1,30 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
   <defs>
     <linearGradient id="bg" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#14A3C7"/>
-      <stop offset="100%" stop-color="#0A5C80"/>
-    </linearGradient>
-    <linearGradient id="rim" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.04"/>
+      <stop offset="0%" stop-color="#FFFDF9"/>
+      <stop offset="100%" stop-color="#EFECE4"/>
     </linearGradient>
   </defs>
   <rect width="48" height="48" rx="11" fill="url(#bg)"/>
-  <rect x="0.75" y="0.75" width="46.5" height="46.5" rx="10.25" stroke="url(#rim)" stroke-width="1.2"/>
-  <rect x="17.5" y="10.5" width="18" height="23" rx="3.5" fill="#FFFFFF" fill-opacity="0.34"/>
-  <rect x="12.5" y="14.5" width="19" height="23" rx="3.5" fill="#FFFFFF"/>
-  <rect x="16.5" y="20" width="11" height="2.4" rx="1.2" fill="#0E7CA1"/>
-  <rect x="16.5" y="25" width="11" height="2.4" rx="1.2" fill="#0E7CA1" fill-opacity="0.58"/>
-  <rect x="16.5" y="30" width="7.5" height="2.4" rx="1.2" fill="#0E7CA1" fill-opacity="0.38"/>
+  <rect x="0.75" y="0.75" width="46.5" height="46.5" rx="10.25" stroke="#D8D3C8" stroke-width="1.2"/>
+  <!-- Classical Rolled Scroll & Stacked Thread-Bound Book Volumes -->
+  <!-- Scroll Wooden Roller Knobs -->
+  <rect x="10" y="15.1" width="3.5" height="3.8" rx="1.1" fill="#5A6475"/>
+  <rect x="34.5" y="15.1" width="3.5" height="3.8" rx="1.1" fill="#5A6475"/>
+  <!-- Rolled Calligraphy Scroll Body -->
+  <rect x="13" y="13.2" width="22" height="7.6" rx="3.4" fill="#FFFDF9" stroke="#242934" stroke-width="1.8"/>
+  <circle cx="31.2" cy="17" r="2.1" stroke="#6E7785" stroke-width="1.2"/>
+  <circle cx="31.2" cy="17" r="0.7" fill="#6E7785"/>
+  <!-- Upper Thread-Bound Book Volume -->
+  <rect x="13.2" y="22.8" width="23.2" height="5.8" rx="1.3" fill="#EAE4D8" stroke="#242934" stroke-width="1.8"/>
+  <rect x="14.1" y="23.7" width="3.4" height="4" rx="0.5" fill="#4B7568"/>
+  <path d="M19.8 25.7H34" stroke="#8C95A4" stroke-width="1.2" stroke-linecap="round"/>
+  <!-- Bottom Thread-Bound Book Volume -->
+  <rect x="11.4" y="29.6" width="24.2" height="6" rx="1.4" fill="#242934"/>
+  <rect x="16.2" y="31.1" width="17.8" height="3" rx="0.6" fill="#FFFDF9" fill-opacity="0.9"/>
+  <path d="M13.8 31.1V34.1" stroke="#EAE4D8" stroke-opacity="0.7" stroke-width="1.1" stroke-linecap="round"/>
+  <!-- Restrained Cinnabar Bookmark Ribbon -->
+  <path d="M22.3 13.2H25.7V27.6L24 25.9L22.3 27.6V13.2Z" fill="#B85042"/>
+  <!-- Scholar's Desk Baseline -->
+  <path d="M10 37.6H38" stroke="#8C95A4" stroke-width="1.6" stroke-linecap="round"/>
 </svg>

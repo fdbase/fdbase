@@ -1,17 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
   <defs>
     <linearGradient id="bg" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#455064"/>
-      <stop offset="100%" stop-color="#1E2430"/>
-    </linearGradient>
-    <linearGradient id="rim" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.3"/>
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.04"/>
+      <stop offset="0%" stop-color="#FFFDF9"/>
+      <stop offset="100%" stop-color="#EFECE4"/>
     </linearGradient>
   </defs>
   <rect width="48" height="48" rx="11" fill="url(#bg)"/>
-  <rect x="0.75" y="0.75" width="46.5" height="46.5" rx="10.25" stroke="url(#rim)" stroke-width="1.2"/>
-  <rect x="11.5" y="13.5" width="25" height="21" rx="4.5" fill="#FFFFFF" fill-opacity="0.22" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="1.6"/>
-  <path d="M17.5 20.5L21.5 24L17.5 27.5" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M24.5 27.5H30.5" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round"/>
+  <rect x="0.75" y="0.75" width="46.5" height="46.5" rx="10.25" stroke="#D8D3C8" stroke-width="1.2"/>
+  <!-- Classical Antique Astronomical Armillary Sphere (Hun Tian Yi) -->
+  <!-- Warm Star Accent & Quiet Companion Star -->
+  <circle cx="34.6" cy="12.2" r="2.1" fill="#C97A34"/>
+  <circle cx="12.8" cy="14.2" r="1.1" fill="#8C95A4"/>
+  <!-- Polar Axis Rod -->
+  <path d="M18.8 11.4L29.2 31.8" stroke="#242934" stroke-width="1.5" stroke-linecap="round"/>
+  <!-- Outer Celestial Meridian Ring -->
+  <circle cx="24" cy="21.6" r="10.6" stroke="#242934" stroke-width="1.9"/>
+  <!-- Perpendicular Meridian Ring -->
+  <ellipse cx="24" cy="21.6" rx="4.7" ry="10.5" transform="rotate(14 24 21.6)" stroke="#6E7785" stroke-width="1.35"/>
+  <!-- Tilted Ecliptic Ring -->
+  <ellipse cx="24" cy="21.6" rx="10.5" ry="4.1" transform="rotate(-27 24 21.6)" stroke="#4B7568" stroke-width="1.65"/>
+  <!-- Central Core Sphere -->
+  <circle cx="24" cy="21.6" r="2.2" fill="#242934"/>
+  <!-- Refined Pedestal Cradle & Base -->
+  <path d="M24 32.2V35.2" stroke="#242934" stroke-width="1.9" stroke-linecap="round"/>
+  <path d="M16 37.2C18.4 35.4 21 34.8 24 34.8C27 34.8 29.6 35.4 32 37.2" stroke="#242934" stroke-width="1.8" stroke-linecap="round"/>
+  <path d="M13 38H35" stroke="#8C95A4" stroke-width="1.4" stroke-linecap="round"/>
 </svg>

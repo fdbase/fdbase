@@ -1,6 +1,11 @@
 /**
- * PluginDetailConfigSection — Unified per-plugin configuration section rendered inside
- * `PluginDetailView` for Core parent/child plugins, Theme packs, Language packs, and Extensions.
+ * PluginDetailConfigSection — Frameless, editorial per-plugin configuration section
+ * rendered inside `PluginDetailView` only when the plugin is installed and configurable,
+ * when a child plugin needs its parent opened (`isInheritedOff`), or when a Sidecar
+ * extension exposes a CLI install command reference.
+ *
+ * Strictly avoids rendering an empty "Install to configure" placeholder box with a
+ * duplicate primary Install button when the plugin is not installed.
  *
  * Strictly obeys NSH fine-grained reactivity (never destructures `props`).
  */
@@ -12,7 +17,6 @@ import { navigate, pushToast } from "../../lib/store";
 import type { CanonicalSettingsSection } from "../../lib/types";
 import { ToneBadge, ToneButton, ToneCopyButton } from "../../ui";
 import { G2 } from "../agent/motionPresets";
-import { LocalePackDetailSection } from "./LocalePackDetailSection";
 
 export interface PluginDetailConfigSectionProps {
   item: StorePluginItem;
@@ -114,112 +118,54 @@ const CORE_CONFIG_LINKS: Readonly<Record<string, readonly CoreConfigLink[]>> = {
 };
 
 export function PluginDetailConfigSection(props: PluginDetailConfigSectionProps): JSX.Element {
-  const isZh = () => resolvedLocale() === "zh-CN";
+  const isZh = () => resolvedLocale().toLowerCase().startsWith("zh");
   const isInheritedOff = () => Boolean(props.item.inheritedDisabled);
   const coreConfigLinks = () =>
     props.item.kind === "core"
       ? (CORE_CONFIG_LINKS[normalizePluginAlias(props.item.id)] ?? [])
       : [];
 
+  const hasInstallCommand = () =>
+    props.item.kind === "plugin" && Boolean(props.item.installCommand);
+
+  const shouldRenderSection = () =>
+    Boolean(props.item.installed || isInheritedOff() || hasInstallCommand());
+
   return (
-    <View testID="plugin-detail-config" class="gap-4">
-      {/* Unconditional Cultural Postcard / Theme Palette Preview (visible even before installing) */}
-      <If when={props.item.kind === "locale" && Boolean(props.item.localePack)}>
-        <LocalePackDetailSection pack={props.item.localePack!} />
-      </If>
+    <If when={shouldRenderSection()}>
+      <View testID="plugin-detail-config" class="mt-6 pt-5 border-t border-border gap-3">
+        <If when={props.item.installed || isInheritedOff()}>
+          <Text class="text-base font-medium text-foreground">
+            {isZh() ? "配置与使用" : "Configuration"}
+          </Text>
 
-      <If
-        when={
-          props.item.kind === "theme" &&
-          Boolean(props.item.paletteSwatches && props.item.paletteSwatches.length > 0)
-        }
-      >
-        <View testID="plugin-detail-palette" class="flex-row gap-2.5">
-          <Each of={props.item.paletteSwatches ?? []} key={(s) => s.token}>
-            {(swatch) => (
-              <View
-                style={G2}
-                class="flex-1 min-w-0 rounded-lg bg-surface border border-border overflow-hidden"
-              >
-                <View
-                  style={{ backgroundColor: swatch().hex, height: 44 }}
-                  class="w-full border-b border-border"
-                />
-                <View class="p-2.5 gap-0.5">
-                  <Text class="text-sm text-foreground truncate">
-                    {swatch().label}
-                  </Text>
-                  <Text class="text-xs font-mono text-ink-tertiary truncate">
-                    {swatch().token}
-                  </Text>
-                </View>
+          <If
+            when={!isInheritedOff()}
+            else={
+              <View class="border-l-2 border-border pl-4 py-1 flex-row items-center justify-between gap-4">
+                <Text class="text-sm text-ink-secondary flex-1">
+                  {isZh()
+                    ? `父插件「${props.parentPlugin?.title ?? ""}」尚未安装，安装父插件后此子插件配置才会生效。`
+                    : `Parent plugin "${props.parentPlugin?.title ?? ""}" is not installed. Install it first to activate this sub-plugin.`}
+                </Text>
+                <If when={props.parentPlugin !== null}>
+                  <ToneButton
+                    variant="secondary"
+                    size="sm"
+                    testID="plugin-detail-open-parent-btn"
+                    label={isZh() ? "查看父插件" : "View Parent"}
+                    onPress={() => {
+                      if (props.parentPlugin) props.onSelectPlugin(props.parentPlugin);
+                    }}
+                  />
+                </If>
               </View>
-            )}
-          </Each>
-        </View>
-      </If>
-
-      <View class="pb-2 border-b border-border">
-        <Text class="text-lg font-medium text-foreground">
-          {isZh() ? "插件配置" : "Configuration"}
-        </Text>
-      </View>
-
-      <If
-        when={props.item.installed}
-        else={
-          <View
-            style={G2}
-            class="rounded-lg border border-border bg-surface p-4 flex-row items-center justify-between gap-4"
+            }
           >
-            <Text class="text-sm text-ink-secondary flex-1">
-              {isZh()
-                ? `安装「${props.item.title}」后，可在此详情页进行配置与管理。`
-                : `Install "${props.item.title}" to configure it here.`}
-            </Text>
-            <ToneButton
-              variant="primary"
-              size="sm"
-              testID="plugin-detail-config-install-btn"
-              busy={Boolean(props.busy)}
-              disabled={Boolean(props.busy) || isInheritedOff()}
-              label={t("settings.plugins.locale.install")}
-              onPress={() => props.onInstall(props.item)}
-            />
-          </View>
-        }
-      >
-        <If
-          when={!isInheritedOff()}
-          else={
-            <View
-              style={G2}
-              class="rounded-lg border border-border bg-surface p-4 flex-row items-center justify-between gap-4"
-            >
-              <Text class="text-sm text-ink-secondary flex-1">
-                {isZh()
-                  ? `父插件「${props.parentPlugin?.title ?? ""}」尚未安装，安装父插件后此子插件配置才会生效。`
-                  : `Parent plugin "${props.parentPlugin?.title ?? ""}" is not installed. Install it first to activate this sub-plugin.`}
-              </Text>
-              <If when={props.parentPlugin !== null}>
-                <ToneButton
-                  variant="secondary"
-                  size="sm"
-                  testID="plugin-detail-open-parent-btn"
-                  label={isZh() ? "查看父插件" : "View Parent"}
-                  onPress={() => {
-                    if (props.parentPlugin) props.onSelectPlugin(props.parentPlugin);
-                  }}
-                />
-              </If>
-            </View>
-          }
-        >
-          {/* Theme Configuration */}
-          <If when={props.item.kind === "theme"}>
-            <View class="gap-3">
-              <View style={G2} class="rounded-lg border border-border bg-surface overflow-hidden">
-                <View class="px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
+            {/* Theme Pack Configuration (frameless rows with subtle dividers) */}
+            <If when={props.item.kind === "theme"}>
+              <View>
+                <View class="py-3 border-b border-border flex-row items-center justify-between gap-4">
                   <View class="flex-1 min-w-0 gap-0.5">
                     <Text class="text-base font-medium text-foreground">
                       {isZh() ? "启用为当前主题" : "Active Appearance Theme"}
@@ -246,7 +192,7 @@ export function PluginDetailConfigSection(props: PluginDetailConfigSectionProps)
                   </If>
                 </View>
 
-                <View class="px-4 py-3 flex-row items-center justify-between gap-4">
+                <View class="py-3 flex-row items-center justify-between gap-4">
                   <View class="flex-1 min-w-0 gap-0.5">
                     <Text class="text-base font-medium text-foreground">
                       {isZh() ? "主题色与外观偏好" : "Accent Color & Appearance"}
@@ -258,206 +204,212 @@ export function PluginDetailConfigSection(props: PluginDetailConfigSectionProps)
                     </Text>
                   </View>
                   <ToneButton
-                    variant="secondary"
+                    variant="ghost"
                     size="sm"
                     label={isZh() ? "前往外观设置" : "Appearance Settings"}
                     onPress={() => navigate("settings", { settingsSection: "appearance" })}
                   />
                 </View>
               </View>
-            </View>
-          </If>
+            </If>
 
-          {/* Language Pack Configuration */}
-          <If when={props.item.kind === "locale" && Boolean(props.item.localePack)}>
-            <View style={G2} class="rounded-lg border border-border bg-surface px-4 py-3 flex-row items-center justify-between gap-4">
-              <View class="flex-1 min-w-0 gap-0.5">
-                <Text class="text-base font-medium text-foreground">
-                  {isZh() ? "启用为当前界面语言" : "Active Display Language"}
-                </Text>
-                <Text class="text-xs text-ink-tertiary">
-                  {isZh()
-                    ? "切换后立即生效，无需重启桌面应用"
-                    : "Applies immediately across the app without restarting"}
-                </Text>
-              </View>
-              <If
-                when={Boolean(props.item.localePack?.isActive)}
-                else={
-                  <ToneButton
-                    variant="primary"
-                    size="sm"
-                    testID="plugin-detail-apply-locale-btn"
-                    busy={Boolean(props.busy)}
-                    disabled={Boolean(props.busy)}
-                    label={t("settings.plugins.locale.useNow")}
-                    onPress={() => props.onApplyLocale?.(props.item)}
-                  />
-                }
-              >
-                <ToneBadge label={t("settings.plugins.locale.active")} tone="accent" />
-              </If>
-            </View>
-          </If>
-
-          {/* Core / Child Plugin Configuration */}
-          <If when={props.item.kind === "core"}>
-            <View class="gap-3">
-              <View style={G2} class="rounded-lg border border-border bg-surface overflow-hidden">
-                <View
-                  class={`px-4 py-3 flex-row items-center justify-between gap-4 ${
-                    props.item.openRoute || coreConfigLinks().length > 0 ? "border-b border-border" : ""
-                  }`}
-                >
-                  <View class="flex-1 min-w-0 gap-0.5">
-                    <Text class="text-base font-medium text-foreground">
-                      {isZh() ? "空间作用域" : "Workspace Scope"}
-                    </Text>
-                    <Text class="text-xs text-ink-tertiary">
-                      {isZh()
-                        ? "已在当前空间安装生效；卸载仅隐藏入口，底层 PG17 数据零丢失"
-                        : "Installed for the active space; uninstalling hides UI while preserving PG17 data"}
-                    </Text>
-                  </View>
-                  <ToneBadge label={t("settings.plugins.tab.installed")} tone="success" />
+            {/* Language Pack Configuration (single serene row) */}
+            <If when={props.item.kind === "locale" && Boolean(props.item.localePack)}>
+              <View class="py-2 flex-row items-center justify-between gap-4">
+                <View class="flex-1 min-w-0 gap-0.5">
+                  <Text class="text-base font-medium text-foreground">
+                    {isZh() ? "启用为当前界面语言" : "Active Display Language"}
+                  </Text>
+                  <Text class="text-xs text-ink-tertiary">
+                    {isZh()
+                      ? "切换后立即生效，无需重启桌面应用"
+                      : "Applies immediately across the app without restarting"}
+                  </Text>
                 </View>
+                <If
+                  when={Boolean(props.item.localePack?.isActive)}
+                  else={
+                    <ToneButton
+                      variant="primary"
+                      size="sm"
+                      testID="plugin-detail-apply-locale-btn"
+                      busy={Boolean(props.busy)}
+                      disabled={Boolean(props.busy)}
+                      label={t("settings.plugins.locale.useNow")}
+                      onPress={() => props.onApplyLocale?.(props.item)}
+                    />
+                  }
+                >
+                  <ToneBadge label={t("settings.plugins.locale.active")} tone="accent" />
+                </If>
+              </View>
+            </If>
 
-                <If when={Boolean(props.item.openRoute)}>
+            {/* Core / Child Plugin Configuration */}
+            <If when={props.item.kind === "core"}>
+              <View class="gap-3">
+                <View>
                   <View
-                    class={`px-4 py-3 flex-row items-center justify-between gap-4 ${
-                      coreConfigLinks().length > 0 ? "border-b border-border" : ""
+                    class={`py-3 flex-row items-center justify-between gap-4 ${
+                      props.item.openRoute || coreConfigLinks().length > 0
+                        ? "border-b border-border"
+                        : ""
                     }`}
                   >
                     <View class="flex-1 min-w-0 gap-0.5">
                       <Text class="text-base font-medium text-foreground">
-                        {isZh() ? "打开功能工作台" : "Open Workbench"}
+                        {isZh() ? "空间作用域" : "Workspace Scope"}
                       </Text>
                       <Text class="text-xs text-ink-tertiary">
                         {isZh()
-                          ? `直接进入「${props.item.title}」主界面`
-                          : `Jump directly to "${props.item.title}"`}
+                          ? "已在当前空间安装生效；卸载仅隐藏入口，底层 PG17 数据零丢失"
+                          : "Installed for the active space; uninstalling hides UI while preserving PG17 data"}
                       </Text>
                     </View>
-                    <ToneButton
-                      variant="secondary"
-                      size="sm"
-                      testID="plugin-detail-open-btn"
-                      label={t("common.open")}
-                      onPress={() => props.onOpenRoute?.(props.item)}
-                    />
+                    <ToneBadge label={t("settings.plugins.tab.installed")} tone="success" />
                   </View>
-                </If>
 
-                <Each of={coreConfigLinks()} key={(link) => link.id}>
-                  {(link, idx) => (
+                  <If when={Boolean(props.item.openRoute)}>
                     <View
-                      class={`px-4 py-3 flex-row items-center justify-between gap-4 ${
-                        idx() < coreConfigLinks().length - 1 ? "border-b border-border" : ""
+                      class={`py-3 flex-row items-center justify-between gap-4 ${
+                        coreConfigLinks().length > 0 ? "border-b border-border" : ""
                       }`}
                     >
                       <View class="flex-1 min-w-0 gap-0.5">
                         <Text class="text-base font-medium text-foreground">
-                          {isZh() ? link().labelZh : link().labelEn}
+                          {isZh() ? "打开功能工作台" : "Open Workbench"}
                         </Text>
                         <Text class="text-xs text-ink-tertiary">
-                          {isZh() ? link().hintZh : link().hintEn}
+                          {isZh()
+                            ? `直接进入「${props.item.title}」主界面`
+                            : `Jump directly to "${props.item.title}"`}
                         </Text>
                       </View>
                       <ToneButton
                         variant="secondary"
                         size="sm"
-                        testID={`plugin-detail-config-link-${link().id}`}
-                        label={isZh() ? "配置" : "Configure"}
-                        onPress={() => navigate("settings", { settingsSection: link().section })}
+                        testID="plugin-detail-open-btn"
+                        label={t("common.open")}
+                        onPress={() => props.onOpenRoute?.(props.item)}
                       />
                     </View>
-                  )}
-                </Each>
-              </View>
+                  </If>
 
-              <If
-                when={Boolean(
-                  (props.item.capabilities && props.item.capabilities.length > 0) ||
-                    (props.item.uiSlots && props.item.uiSlots.length > 0),
-                )}
-              >
-                <View class="flex-row flex-wrap gap-2">
-                  <Each of={props.item.capabilities ?? []} key={(c) => `cap:${c}`}>
-                    {(cap) => <ToneBadge label={cap()} tone="neutral" />}
-                  </Each>
-                  <Each of={props.item.uiSlots ?? []} key={(s) => `slot:${s}`}>
-                    {(slot) => <ToneBadge label={slot()} tone="accent" />}
-                  </Each>
-                </View>
-              </If>
-            </View>
-          </If>
-
-          {/* Third-Party Extension Configuration */}
-          <If when={props.item.kind === "plugin"}>
-            <View class="gap-3">
-              <View style={G2} class="rounded-lg border border-border bg-surface p-4 gap-2.5">
-                <View class="flex-row items-center justify-between gap-4">
-                  <Text class="text-sm text-ink-tertiary">
-                    {t("settings.plugins.detail.specRuntime")}
-                  </Text>
-                  <Text class="text-sm font-mono text-foreground">{props.item.runtimeLabel}</Text>
-                </View>
-                <If when={Boolean(props.item.resourceEnvelope)}>
-                  <View class="flex-row items-center justify-between gap-4">
-                    <Text class="text-sm text-ink-tertiary">
-                      {t("settings.plugins.detail.resourceEnvelope")}
-                    </Text>
-                    <Text class="text-sm font-mono text-foreground">{props.item.resourceEnvelope}</Text>
-                  </View>
-                </If>
-                <If when={Boolean(props.item.scopes && props.item.scopes.length > 0)}>
-                  <View class="flex-row items-center justify-between gap-4">
-                    <Text class="text-sm text-ink-tertiary">
-                      {t("settings.plugins.detail.scopes")}
-                    </Text>
-                    <Text class="text-sm font-mono text-foreground">
-                      {(props.item.scopes ?? []).join(", ")}
-                    </Text>
-                  </View>
-                </If>
-              </View>
-
-              <If when={Boolean(props.item.tools && props.item.tools.length > 0)}>
-                <View testID="plugin-detail-tools" style={G2} class="rounded-lg bg-surface border border-border overflow-hidden">
-                  <Each of={props.item.tools ?? []} key={(tool) => tool.name}>
-                    {(tool, idx) => (
+                  <Each of={coreConfigLinks()} key={(link) => link.id}>
+                    {(link, idx) => (
                       <View
-                        class={`px-4 py-3 gap-1 ${idx() < (props.item.tools?.length ?? 0) - 1 ? "border-b border-border" : ""}`}
+                        class={`py-3 flex-row items-center justify-between gap-4 ${
+                          idx() < coreConfigLinks().length - 1 ? "border-b border-border" : ""
+                        }`}
                       >
-                        <View class="flex-row items-center justify-between gap-2">
-                          <Text class="text-base font-mono text-foreground">
-                            {tool().name}
+                        <View class="flex-1 min-w-0 gap-0.5">
+                          <Text class="text-base font-medium text-foreground">
+                            {isZh() ? link().labelZh : link().labelEn}
                           </Text>
-                          <ToneBadge
-                            label={
-                              tool().risk === "write_requires_approval"
-                                ? t("settings.plugins.detail.riskApproval")
-                                : t("settings.plugins.detail.riskReadOnly")
-                            }
-                            tone={tool().risk === "write_requires_approval" ? "warning" : "neutral"}
-                          />
+                          <Text class="text-xs text-ink-tertiary">
+                            {isZh() ? link().hintZh : link().hintEn}
+                          </Text>
                         </View>
-                        <Text class="text-sm text-ink-secondary">{tool().description}</Text>
+                        <ToneButton
+                          variant="ghost"
+                          size="sm"
+                          testID={`plugin-detail-config-link-${link().id}`}
+                          label={isZh() ? "配置" : "Configure"}
+                          onPress={() => navigate("settings", { settingsSection: link().section })}
+                        />
                       </View>
                     )}
                   </Each>
                 </View>
-              </If>
-            </View>
+
+                <If
+                  when={Boolean(
+                    (props.item.capabilities && props.item.capabilities.length > 0) ||
+                      (props.item.uiSlots && props.item.uiSlots.length > 0),
+                  )}
+                >
+                  <View class="flex-row flex-wrap gap-1.5 pt-1">
+                    <Each of={props.item.capabilities ?? []} key={(c) => `cap:${c}`}>
+                      {(cap) => <ToneBadge label={cap()} tone="neutral" />}
+                    </Each>
+                    <Each of={props.item.uiSlots ?? []} key={(s) => `slot:${s}`}>
+                      {(slot) => <ToneBadge label={slot()} tone="accent" />}
+                    </Each>
+                  </View>
+                </If>
+              </View>
+            </If>
+
+            {/* Third-Party Extension Configuration */}
+            <If when={props.item.kind === "plugin"}>
+              <View class="gap-3">
+                <View class="gap-2 py-1">
+                  <View class="flex-row items-center justify-between gap-4">
+                    <Text class="text-sm text-ink-tertiary">
+                      {t("settings.plugins.detail.specRuntime")}
+                    </Text>
+                    <Text class="text-sm font-mono text-foreground">{props.item.runtimeLabel}</Text>
+                  </View>
+                  <If when={Boolean(props.item.resourceEnvelope)}>
+                    <View class="flex-row items-center justify-between gap-4">
+                      <Text class="text-sm text-ink-tertiary">
+                        {t("settings.plugins.detail.resourceEnvelope")}
+                      </Text>
+                      <Text class="text-sm font-mono text-foreground">
+                        {props.item.resourceEnvelope}
+                      </Text>
+                    </View>
+                  </If>
+                  <If when={Boolean(props.item.scopes && props.item.scopes.length > 0)}>
+                    <View class="flex-row items-center justify-between gap-4">
+                      <Text class="text-sm text-ink-tertiary">
+                        {t("settings.plugins.detail.scopes")}
+                      </Text>
+                      <Text class="text-sm font-mono text-foreground">
+                        {(props.item.scopes ?? []).join(", ")}
+                      </Text>
+                    </View>
+                  </If>
+                </View>
+
+                <If when={Boolean(props.item.tools && props.item.tools.length > 0)}>
+                  <View testID="plugin-detail-tools" class="border-t border-border">
+                    <Each of={props.item.tools ?? []} key={(tool) => tool.name}>
+                      {(tool, idx) => (
+                        <View
+                          class={`py-3 gap-1 ${idx() < (props.item.tools?.length ?? 0) - 1 ? "border-b border-border" : ""}`}
+                        >
+                          <View class="flex-row items-center justify-between gap-2">
+                            <Text class="text-base font-mono text-foreground">
+                              {tool().name}
+                            </Text>
+                            <ToneBadge
+                              label={
+                                tool().risk === "write_requires_approval"
+                                  ? t("settings.plugins.detail.riskApproval")
+                                  : t("settings.plugins.detail.riskReadOnly")
+                              }
+                              tone={tool().risk === "write_requires_approval" ? "warning" : "neutral"}
+                            />
+                          </View>
+                          <Text class="text-sm text-ink-secondary">{tool().description}</Text>
+                        </View>
+                      )}
+                    </Each>
+                  </View>
+                </If>
+              </View>
+            </If>
           </If>
         </If>
-      </If>
 
-      {/* Optional CLI command reference for Sidecar extensions */}
-      <If when={props.item.kind === "plugin" && Boolean(props.item.installCommand)}>
-        <View testID="plugin-detail-install-box" style={G2} class="rounded-lg bg-surface border border-border p-4 gap-2">
-          <View class="flex-row items-center justify-between gap-3">
+        {/* Optional CLI command reference for Sidecar extensions */}
+        <If when={hasInstallCommand()}>
+          <View
+            testID="plugin-detail-install-box"
+            style={G2}
+            class="rounded-[10px] bg-tint-field px-3.5 py-2.5 flex-row items-center justify-between gap-3"
+          >
             <Text class="flex-1 text-sm font-mono text-foreground">
               {props.item.installCommand}
             </Text>
@@ -473,8 +425,8 @@ export function PluginDetailConfigSection(props: PluginDetailConfigSectionProps)
               }
             />
           </View>
-        </View>
-      </If>
-    </View>
+        </If>
+      </View>
+    </If>
   );
 }
