@@ -30,7 +30,7 @@ export function CommAvatar({ kind, seed, label, avatarUrl, size = 'md', thinking
   if (kind === 'topic') {
     return (
       <span className={cls} data-avatar-kind="topic" aria-hidden="true">
-        <Hash size={size === 'sm' ? 11 : size === 'lg' ? 18 : 15} strokeWidth={1.9} />
+        <Hash size={size === 'sm' ? 11 : size === 'lg' ? 24 : 18} strokeWidth={1.9} />
       </span>
     );
   }

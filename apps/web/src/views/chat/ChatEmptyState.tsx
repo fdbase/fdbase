@@ -1,4 +1,4 @@
-import { Bot, PanelRight, Plus } from 'lucide-react';
+import { PanelRight, Plus } from 'lucide-react';
 import type { ConversationSummary } from '../../api/types';
 import { CodyncAvatar } from '../../components/codync-avatar';
 import { useSidePaneOptional } from '../../shell/sidepane';
@@ -7,7 +7,7 @@ import { STARTER_PROMPTS, type StarterPrompt } from './types';
 interface ChatEmptyStateProps {
   readonly activeSpaceName: string;
   readonly startingStarterId: string | null;
-  readonly botsAvailable: boolean;
+  readonly botsAvailable?: boolean;
   readonly onLaunchStarter: (starter: StarterPrompt) => void;
   readonly onCreateConversation?: () => void;
   readonly onOpenBots?: () => void;
@@ -16,10 +16,8 @@ interface ChatEmptyStateProps {
 export function ChatEmptyState({
   activeSpaceName,
   startingStarterId,
-  botsAvailable,
   onLaunchStarter,
   onCreateConversation,
-  onOpenBots,
 }: ChatEmptyStateProps) {
   const sidePane = useSidePaneOptional();
   return (
@@ -33,7 +31,7 @@ export function ChatEmptyState({
         />
 
         <div className="chat-empty-heading">
-          <h2 className="chat-empty-title">开始新协作</h2>
+          <h2 className="chat-empty-title">开始新沟通</h2>
         </div>
 
         <div
@@ -69,17 +67,7 @@ export function ChatEmptyState({
               onClick={onCreateConversation}
             >
               <Plus size={15} strokeWidth={2} />
-              <span>新建对话</span>
-            </button>
-          ) : null}
-          {botsAvailable && onOpenBots ? (
-            <button
-              type="button"
-              className="chat-empty-secondary"
-              onClick={onOpenBots}
-            >
-              <Bot size={14} strokeWidth={1.75} />
-              <span>专职岗位</span>
+              <span>新建沟通</span>
             </button>
           ) : null}
           {sidePane ? (
@@ -115,7 +103,7 @@ export function ChatThreadWelcome({
         size="lg"
       />
       <h3 className="chat-thread-welcome-title">
-        {conversation.title || '新对话'}
+        {conversation.title || '新沟通'}
       </h3>
       <div className="chat-welcome-chips">
         {STARTER_PROMPTS.slice(0, 3).map((starter) => (

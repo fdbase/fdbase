@@ -15,6 +15,16 @@ vi.mock('../../primitives', () => ({
     Positioner: () => null,
     Popup: () => null,
   },
+  Dialog: {
+    Root: ({ open, children }: { open?: boolean; children?: ReactNode }) => (open ? <div>{children}</div> : null),
+    Portal: ({ children }: { children?: ReactNode }) => children,
+    Backdrop: () => null,
+    Popup: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+    Title: ({ children }: { children?: ReactNode }) => <h2>{children}</h2>,
+    Description: ({ children }: { children?: ReactNode }) => <p>{children}</p>,
+    Close: ({ children }: { children?: ReactNode }) => <button type="button">{children}</button>,
+  },
+  Select: () => null,
 }));
 import {
   applyOptimisticPluginToggle,
@@ -26,6 +36,7 @@ import {
   AgentHubSidebarTop,
 } from '../../shell/AgentHubSidebarSections';
 import { NavRail } from '../../shell/NavRail';
+import { SplitCard } from '../../shell/SplitCard';
 import { installMiniDom } from '../../test/miniDom';
 import { InlineApprovalCard } from '../../views/chat/InlineApprovalCard';
 import { ZCodeComposer } from '../../views/chat/ZCodeComposer';
@@ -114,6 +125,10 @@ describe('ADR-0008 Web Frontend (Parent-Child Plugins, Unified AI Hub, 5-Constit
   beforeEach(() => {
     vi.clearAllMocks();
     const dom = installMiniDom();
+    (document.body as unknown as { classList?: { add: () => void; remove: () => void } }).classList = {
+      add: () => {},
+      remove: () => {},
+    };
     container = dom.container;
     teardownDom = dom.teardown;
     root = createRoot(dom.container);
@@ -225,77 +240,101 @@ describe('ADR-0008 Web Frontend (Parent-Child Plugins, Unified AI Hub, 5-Constit
     expect(ariaLabels).not.toContain('工作流引擎');
   });
 
-  it('renders unified AI Hub sidebar with pinned Super Agent, conditional Needs You, and conditional Workers', async () => {
+  it('routes unified AI Hub signals into SplitCard 48px WeChat Icon Rail without legacy stacked rows', async () => {
     const onOpenSupervisor = vi.fn();
     const onOpenNeedsYou = vi.fn();
     const onOpenWorker = vi.fn();
 
-    // Case A: 0 needsYou & 0 active workers -> only Supervisor shows (quiet by default!)
+    // Case A: 0 needsYou & workflows disabled -> quiet 待处理 (no amber dot), no 工作流 icon, zero legacy stacked bars
     await act(async () => {
       root!.render(
-        <>
-          <AgentHubSidebarTop
-            hubMode="chat"
-            selectedConversationId={null}
-            supervisorConversationId="sup-1"
-            supervisorDot={null}
-            supervisorCapsule={null}
-            needsYouCount={0}
-            activeWorkers={[]}
-            onOpenSupervisor={onOpenSupervisor}
-            onOpenNeedsYou={onOpenNeedsYou}
-            onOpenWorker={onOpenWorker}
-          />
-          <AgentHubSidebarFooter
-            botsEnabled
-            workflowsEnabled={false}
-            roleDrawerOpen={false}
-            workflowsActive={false}
-            onToggleRoleDrawer={vi.fn()}
-            onToggleWorkflows={vi.fn()}
-          />
-        </>,
+        <SplitCard
+          spaces={[]}
+          conversations={[]}
+          agentHubTop={
+            <AgentHubSidebarTop
+              hubMode="chat"
+              selectedConversationId={null}
+              supervisorConversationId="sup-1"
+              supervisorDot={null}
+              supervisorCapsule={null}
+              needsYouCount={0}
+              activeWorkers={[]}
+              onOpenSupervisor={onOpenSupervisor}
+              onOpenNeedsYou={onOpenNeedsYou}
+              onOpenWorker={onOpenWorker}
+            />
+          }
+          agentHubFooter={
+            <AgentHubSidebarFooter
+              botsEnabled
+              workflowsEnabled={false}
+              roleDrawerOpen={false}
+              workflowsActive={false}
+              onToggleRoleDrawer={vi.fn()}
+              onToggleWorkflows={vi.fn()}
+            />
+          }
+          mainContent={<div>canvas</div>}
+        />,
       );
     });
 
     let text = collectText(container);
-    expect(text).toContain('总管（Super Agent）');
+    expect(text).not.toContain('总管（Super Agent）');
     expect(text).not.toContain('需要我处理');
-    expect(text).not.toContain('后台进行中');
-    expect(text).toContain('专职岗位');
-    expect(text).not.toContain('自动化');
+    expect(text).not.toContain('专职岗位');
+    expect(findNodes(container, (n) => (n.attributes as Map<string, string> | undefined)?.get('data-comm-needs-you-dot') !== undefined)).toHaveLength(0);
+    expect(findNodes(container, (n) => (n.attributes as Map<string, string> | undefined)?.get('data-comm-rail') === 'workflows')).toHaveLength(0);
 
-    // Case B: needsYou > 0 & 1 active worker -> both appear with single semantic dots (no numeric badges)
+    // Case B: needsYou > 0 & active worker -> amber dot lights up on 待处理 rail icon and worker lives in flat Messages list
     const workerConv = makeConv({ id: 'wrk-1', title: '修复登录鉴权 Bug', conversation_kind: 'worker', worker_status: 'running' });
     await act(async () => {
       root!.render(
-        <AgentHubSidebarTop
-          hubMode="chat"
-          selectedConversationId={null}
-          supervisorConversationId="sup-1"
-          supervisorDot="needs_you"
-          supervisorCapsule={null}
-          needsYouCount={2}
-          activeWorkers={[
-            {
-              conversation: workerConv,
-              parent_conversation_id: 'sup-1',
-              status: 'running',
-              dot_priority: 'needs_you',
-            },
-          ]}
-          onOpenSupervisor={onOpenSupervisor}
-          onOpenNeedsYou={onOpenNeedsYou}
-          onOpenWorker={onOpenWorker}
+        <SplitCard
+          spaces={[]}
+          conversations={[workerConv]}
+          agentHubTop={
+            <AgentHubSidebarTop
+              hubMode="chat"
+              selectedConversationId={null}
+              supervisorConversationId="sup-1"
+              supervisorDot="needs_you"
+              supervisorCapsule={null}
+              needsYouCount={2}
+              activeWorkers={[
+                {
+                  conversation: workerConv,
+                  parent_conversation_id: 'sup-1',
+                  status: 'running',
+                  dot_priority: 'needs_you',
+                },
+              ]}
+              onOpenSupervisor={onOpenSupervisor}
+              onOpenNeedsYou={onOpenNeedsYou}
+              onOpenWorker={onOpenWorker}
+            />
+          }
+          agentHubFooter={
+            <AgentHubSidebarFooter
+              botsEnabled
+              workflowsEnabled
+              roleDrawerOpen={false}
+              workflowsActive={false}
+              onToggleRoleDrawer={vi.fn()}
+              onToggleWorkflows={vi.fn()}
+            />
+          }
+          mainContent={<div>canvas</div>}
         />,
       );
     });
 
     text = collectText(container);
-    expect(text).toContain('需要我处理');
-    expect(text).toContain('后台进行中');
     expect(text).toContain('修复登录鉴权 Bug');
     expect(text).not.toContain('[2]');
+    expect(findNodes(container, (n) => (n.attributes as Map<string, string> | undefined)?.get('data-comm-needs-you-dot') !== undefined)).toHaveLength(1);
+    expect(findNodes(container, (n) => (n.attributes as Map<string, string> | undefined)?.get('data-comm-rail') === 'workflows')).toHaveLength(1);
   });
 
   it('collapses settled InlineApprovalCard into muted 1-line confirmation and DiffPatchArtifactCard by default', async () => {

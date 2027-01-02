@@ -6,11 +6,13 @@ import type {
 import type { QueuedComposerMessage } from '../hooks/streamCoalescer';
 import { useChatCanvas } from '../hooks/useChatCanvas';
 import type { NavSection } from '../shell/NavRail';
+import { CommParticipantsDialog } from '../shell/CommParticipantsDialog';
 import { buildSidePaneDescriptorForArtifact, useSidePaneOptional } from '../shell/sidepane';
 import { useAppConversations, useAppWorkspace } from '../state/app-store';
 import { ChatArtifactSplitPane } from './chat/ChatArtifactSplitPane';
 import { ChatComposerPanel } from './chat/ChatComposerPanel';
 import { ChatEmptyState } from './chat/ChatEmptyState';
+import { ChatHeader } from './chat/ChatHeader';
 import { ChatMessageList } from './chat/ChatMessageList';
 import { ChatSessionSidebar } from './chat/ChatSessionSidebar';
 import { ChatThreadDrawer } from './chat/ChatThreadDrawer';
@@ -44,7 +46,7 @@ export function LiveChatCanvas({
   conversation, onCreateConversation, onSelectConversation, onJumpToApprovals,
   onOpenDocument, onOpenTable, onNavigateSection, onNavigateFdbUri,
 }: LiveChatCanvasProps) {
-  const { activeSpaceId, spaces, isPluginEnabled } = useAppWorkspace();
+  const { activeSpaceId, spaces } = useAppWorkspace();
   const { conversations } = useAppConversations();
   const sidePane = useSidePaneOptional();
   const attachmentsCtrl = useChatAttachments(conversation?.id ?? null);
@@ -54,6 +56,7 @@ export function LiveChatCanvas({
   const [submitPhase, setSubmitPhase] = useState<'idle' | 'submitting'>('idle');
   const [stoppedPrompt, setStoppedPrompt] = useState<string | null>(null);
   const [activeThreadRoot, setActiveThreadRoot] = useState<MessageView | null>(null);
+  const [participantsTarget, setParticipantsTarget] = useState<ConversationSummary | null>(null);
 
   const chat = useChatCanvas(conversation, {
     onLocalSlashCommand: (action) => {
@@ -83,7 +86,7 @@ export function LiveChatCanvas({
     onReasoningEffortChange: chat.setReasoningEffort, onPermissionModeChange: extras.setPermissionMode,
   });
 
-  useEffect(() => { pendingSteerRef.current = false; pendingSteerContextRef.current = ''; setStoppedPrompt(null); setActiveThreadRoot(null); }, [conversation?.id]);
+  useEffect(() => { pendingSteerRef.current = false; pendingSteerContextRef.current = ''; setStoppedPrompt(null); setActiveThreadRoot(null); setParticipantsTarget(null); }, [conversation?.id]);
 
   const handleQueueMessage = useCallback(() => {
     const extraBlocks = combineComposerContextBlocks(
@@ -225,17 +228,7 @@ export function LiveChatCanvas({
 
   if (!conversation) {
     const activeSpaceName = spaces.find((s) => s.id === activeSpaceId)?.name ?? spaces[0]?.name ?? '本地工作区';
-    const botsAvailable = isPluginEnabled('core.bots') && Boolean(onNavigateSection);
-    return (
-      <ChatEmptyState
-        activeSpaceName={activeSpaceName}
-        startingStarterId={session.startingStarterId}
-        botsAvailable={botsAvailable}
-        onLaunchStarter={(starter) => void session.handleLaunchStarter(starter)}
-        onCreateConversation={onCreateConversation}
-        onOpenBots={() => onNavigateSection?.('bots')}
-      />
-    );
+    return <ChatEmptyState activeSpaceName={activeSpaceName} startingStarterId={session.startingStarterId} onLaunchStarter={(starter) => void session.handleLaunchStarter(starter)} onCreateConversation={onCreateConversation} />;
   }
 
   const isAnyStreaming = session.isLocalEngineSelected ? session.activeLocalRunId !== null : chat.isStreaming;
@@ -262,6 +255,11 @@ export function LiveChatCanvas({
       />
 
       <div className="chat-main-column">
+        <ChatHeader
+          conversation={conversation} sessionSearchOpen={session.sessionSearchOpen} hasSidePane={Boolean(sidePane)}
+          onToggleSessionSearch={() => (session.sessionSearchOpen ? session.closeSessionSearch() : session.openSessionSearch())}
+          onOpenParticipants={() => setParticipantsTarget(conversation)} onOpenSidePane={sidePane?.openNewTab}
+        />
         <ChatMessageList
           streamContainerRef={chat.streamContainerRef} conversation={conversation} messages={chat.messages}
           loadingMessages={chat.loadingMessages} loadError={chat.loadError} hasMoreHistory={chat.hasMoreHistory}
@@ -378,14 +376,8 @@ export function LiveChatCanvas({
         />
       </div>
 
-      {activeThreadRoot ? (
-        <ChatThreadDrawer
-          conversationId={conversation.id}
-          rootMessage={activeThreadRoot}
-          onClose={() => setActiveThreadRoot(null)}
-        />
-      ) : null}
-
+      {activeThreadRoot ? <ChatThreadDrawer conversationId={conversation.id} rootMessage={activeThreadRoot} onClose={() => setActiveThreadRoot(null)} /> : null}
+      <CommParticipantsDialog conversation={participantsTarget} onClose={() => setParticipantsTarget(null)} />
       {!sidePane ? (
         <ChatArtifactSplitPane artifact={session.splitPaneArtifact} diffDecisions={session.diffDecisions} onDecideDiff={session.handleDecideDiff} onOpenDocument={onOpenDocument} onOpenTable={onOpenTable} onClose={() => session.setSplitPaneArtifact(null)} />
       ) : null}
@@ -394,6 +386,4 @@ export function LiveChatCanvas({
 }
 
 export type ChatCanvasProps = LiveChatCanvasProps;
-export function ChatCanvas(props: ChatCanvasProps) {
-  return <LiveChatCanvas {...props} />;
-}
+export function ChatCanvas(props: ChatCanvasProps) { return <LiveChatCanvas {...props} />; }

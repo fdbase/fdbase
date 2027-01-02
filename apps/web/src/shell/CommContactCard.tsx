@@ -1,15 +1,17 @@
 import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { GitMerge, MessageSquare, Plus, Save, Trash2, X } from 'lucide-react';
+import { GitMerge, MessageSquare, Plus, Save, Trash2 } from 'lucide-react';
+import { formatHarnessEngineLabel } from '../api/bots';
 import { humanizeApiError } from '../api/client';
 import {
   addChannelBinding, addConversationParticipant, deleteChannelBinding,
   mergeCommIdentities, updateCommIdentity, type CommIdentityView, type CommProtocol,
 } from '../api/comm';
 import { createConversation } from '../api/endpoints';
-import type { ConversationSummary } from '../api/types';
+import type { ConversationSummary, SpaceId } from '../api/types';
 import { guardFormImeEnter } from '../lib/ime';
 import { Select } from '../primitives';
 import { CommAvatar, CommChannelGlyph } from './CommAvatar';
+import type { UnifiedContactItem } from './commContactsTypes';
 
 const stopImeKey = (e: KeyboardEvent<HTMLInputElement>) => {
   if ((e.nativeEvent.isComposing || e.keyCode === 229) && (e.key === 'Enter' || e.key === 'Escape')) e.stopPropagation();
@@ -20,17 +22,20 @@ const PROTOCOLS: { value: CommProtocol; label: string }[] = [
 ];
 
 export interface CommContactCardProps {
-  readonly identity: CommIdentityView;
+  readonly contact: UnifiedContactItem;
+  readonly spaceId: SpaceId | null;
   readonly allIdentities: readonly CommIdentityView[];
-  readonly onClose: () => void;
   readonly onIdentityUpdated: (updated: CommIdentityView) => void;
   readonly onIdentityMerged: (merged: CommIdentityView, removedId: string) => void;
   readonly onStartDirectMessage: (conv: ConversationSummary) => void;
+  readonly onOpenSupervisor: () => void;
 }
 
 export function CommContactCard({
-  identity, allIdentities, onClose, onIdentityUpdated, onIdentityMerged, onStartDirectMessage,
+  contact, spaceId, allIdentities, onIdentityUpdated, onIdentityMerged, onStartDirectMessage, onOpenSupervisor,
 }: CommContactCardProps) {
+  const identity = contact.kind === 'identity' ? contact.identity : null;
+  const bot = contact.kind === 'bot' ? contact.bot : null;
   const [phase, setPhase] = useState<'idle' | 'saving' | 'messaging' | 'merging' | 'binding'>('idle');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -38,14 +43,14 @@ export function CommContactCard({
   const [adapterId, setAdapterId] = useState('imap');
   const [handle, setHandle] = useState('');
   const [mergeSourceId, setMergeSourceId] = useState('');
-  const [aiProfileDraft, setAiProfileDraft] = useState(() => JSON.stringify(identity.ai_profile_json ?? {}, null, 2));
+  const [aiProfileDraft, setAiProfileDraft] = useState(() => JSON.stringify(identity?.ai_profile_json ?? {}, null, 2));
 
   useEffect(() => {
     setError(null); setNotice(null); setMergeSourceId(''); setHandle('');
-    setAiProfileDraft(JSON.stringify(identity.ai_profile_json ?? {}, null, 2));
-  }, [identity.id, identity.ai_profile_json]);
+    setAiProfileDraft(JSON.stringify(identity?.ai_profile_json ?? {}, null, 2));
+  }, [contact.id, identity?.ai_profile_json]);
 
-  const mergeCandidates = useMemo(() => allIdentities.filter((i) => i.id !== identity.id), [allIdentities, identity.id]);
+  const mergeCandidates = useMemo(() => (identity ? allIdentities.filter((i) => i.id !== identity.id) : []), [allIdentities, identity]);
 
   const runAction = async (next: 'saving' | 'messaging' | 'merging' | 'binding', fn: () => Promise<void>) => {
     if (phase !== 'idle') return;
@@ -53,15 +58,28 @@ export function CommContactCard({
     try { await fn(); } catch (err) { setError(humanizeApiError(err)); } finally { setPhase('idle'); }
   };
 
-  const handleQuickMessage = () => void runAction('messaging', async () => {
-    const created = await createConversation({ space_id: identity.space_id, title: identity.display_name, agent_name: identity.kind === 'agent' ? identity.display_name : null });
-    await addConversationParticipant(created.id, { identity_id: identity.id, member_role: identity.kind === 'agent' ? 'agent' : 'member' }).catch(() => {});
-    onStartDirectMessage(created);
-  });
+  const handleQuickMessage = () => {
+    if (contact.kind === 'supervisor') { onOpenSupervisor(); return; }
+    if (bot) {
+      const targetSpaceId = bot.space_id || spaceId;
+      if (!targetSpaceId) return;
+      void runAction('messaging', async () => {
+        const created = await createConversation({ space_id: targetSpaceId, title: bot.display_name, agent_name: bot.display_name, model_override: bot.model_hint ?? null });
+        onStartDirectMessage(created);
+      });
+      return;
+    }
+    if (!identity) return;
+    void runAction('messaging', async () => {
+      const created = await createConversation({ space_id: identity.space_id, title: identity.display_name, agent_name: identity.kind === 'agent' ? identity.display_name : null });
+      await addConversationParticipant(created.id, { identity_id: identity.id, member_role: identity.kind === 'agent' ? 'agent' : 'member' }).catch(() => { /* best effort */ });
+      onStartDirectMessage(created);
+    });
+  };
 
   const handleAddBinding = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!handle.trim()) return;
+    if (!identity || !handle.trim()) return;
     void runAction('binding', async () => {
       const b = await addChannelBinding(identity.space_id, identity.id, { protocol, adapter_id: protocol === 'native' ? 'native' : adapterId.trim() || protocol, external_handle: handle.trim() });
       setHandle(''); setNotice('渠道绑定已添加');
@@ -69,22 +87,26 @@ export function CommContactCard({
     });
   };
 
-  const handleDeleteBinding = (bindingId: string) => void runAction('binding', async () => {
-    await deleteChannelBinding(identity.space_id, identity.id, bindingId);
-    onIdentityUpdated({ ...identity, channel_bindings: (identity.channel_bindings ?? []).filter((b) => b.id !== bindingId) });
-  });
+  const handleDeleteBinding = (bindingId: string) => {
+    if (!identity) return;
+    void runAction('binding', async () => {
+      await deleteChannelBinding(identity.space_id, identity.id, bindingId);
+      onIdentityUpdated({ ...identity, channel_bindings: (identity.channel_bindings ?? []).filter((b) => b.id !== bindingId) });
+    });
+  };
 
   const handleSaveAiProfile = () => {
+    if (!identity) return;
     let parsed: unknown;
     try { parsed = JSON.parse(aiProfileDraft.trim() || '{}'); } catch { setError('ai_profile_json 格式无效，请输入合法 JSON'); return; }
     void runAction('saving', async () => {
       const updated = await updateCommIdentity(identity.space_id, identity.id, { ai_profile_json: parsed });
-      setNotice('AI 画像配置已保存'); onIdentityUpdated(updated);
+      setNotice('AI 配置已保存'); onIdentityUpdated(updated);
     });
   };
 
   const handleMerge = () => {
-    if (!mergeSourceId) return;
+    if (!identity || !mergeSourceId) return;
     const removed = mergeSourceId;
     void runAction('merging', async () => {
       const merged = await mergeCommIdentities(identity.space_id, identity.id, removed);
@@ -92,28 +114,39 @@ export function CommContactCard({
     });
   };
 
-  const bindings = identity.channel_bindings ?? [];
+  const isAgent = contact.kind === 'supervisor' || contact.kind === 'bot' || identity?.kind === 'agent';
+  const bindings = identity?.channel_bindings ?? [];
 
   return (
-    <aside className="comm-contact-card" aria-label="联系人全息名片" data-comm-contact-card={identity.id}>
-      <div className="comm-contact-card-header">
-        <h2 className="comm-contact-card-heading">联系人名片</h2>
-        <button type="button" className="comm-icon-btn" aria-label="关闭名片" onClick={onClose}><X size={15} strokeWidth={1.75} /></button>
-      </div>
-      <div className="comm-contact-card-body">
+    <section className="wechat-contact-stage" aria-label="联系人全息名片" data-comm-contact-card={contact.id}>
+      <div className="wechat-contact-card">
         {error ? <div className="roster-dialog-error" role="alert">{error}</div> : null}
         {notice ? <div className="comm-inline-status" role="status">{notice}</div> : null}
-        <div className="comm-contact-hero">
-          <CommAvatar kind={identity.kind === 'agent' ? 'agent' : 'human'} seed={identity.display_name || identity.id} label={identity.display_name} avatarUrl={identity.avatar_url} size="lg" />
-          <div className="comm-contact-hero-info">
-            <h3 className="comm-contact-hero-name truncate">{identity.display_name}</h3>
-            <p className="comm-contact-hero-bio">{identity.bio || '未填写个人简介'}</p>
+        <header className="wechat-contact-hero">
+          <CommAvatar kind={isAgent ? 'agent' : 'human'} seed={contact.displayName || contact.id} label={contact.displayName} avatarUrl={identity?.avatar_url} size="lg" />
+          <div className="wechat-contact-hero-info">
+            <h2 className="wechat-contact-name">{contact.displayName}</h2>
+            <p className="wechat-contact-bio">{contact.bio || '未填写简介'}</p>
           </div>
-        </div>
-        <button type="button" className="roster-dialog-btn is-primary" data-comm-send-dm="" disabled={phase !== 'idle'} onClick={handleQuickMessage}>
-          <MessageSquare size={14} strokeWidth={1.75} aria-hidden="true" />
-          <span>{phase === 'messaging' ? '正在打开会话…' : '发消息'}</span>
-        </button>
+        </header>
+        <div className="wechat-contact-divider" />
+        {contact.kind === 'supervisor' ? (
+          <section className="comm-contact-section" aria-label="能力配置">
+            <h3 className="comm-contact-section-title">能力概览</h3>
+            <div className="comm-binding-row"><span className="comm-binding-handle">全站跨模块调度与日常对话协同</span></div>
+          </section>
+        ) : null}
+        {bot ? (
+          <section className="comm-contact-section" aria-label="AI 配置">
+            <h3 className="comm-contact-section-title">AI 配置</h3>
+            <div className="comm-binding-list">
+              <div className="comm-binding-row"><span className="comm-binding-sub">标识</span><span className="comm-binding-handle">@{bot.handle}</span></div>
+              <div className="comm-binding-row"><span className="comm-binding-sub">执行引擎</span><span className="comm-binding-handle">{formatHarnessEngineLabel(bot.local_harness_binding?.harness ?? bot.harness_engine ?? bot.model_hint)}</span></div>
+              {bot.system_prompt ? <div className="comm-binding-row"><span className="comm-binding-sub">角色提示</span><span className="comm-binding-handle truncate">{bot.system_prompt}</span></div> : null}
+            </div>
+          </section>
+        ) : null}
+        {identity ? <>
 
         <section className="comm-contact-section" aria-label="渠道绑定">
           <h4 className="comm-contact-section-title">渠道绑定</h4>
@@ -166,7 +199,14 @@ export function CommContactCard({
             </div>
           </section>
         ) : null}
+        </> : null}
+        <div className="wechat-contact-divider" />
+        <div className="wechat-contact-cta-bar">
+          <button type="button" className="wechat-contact-primary-btn" data-comm-send-dm="" disabled={phase !== 'idle'} onClick={handleQuickMessage}>
+            <MessageSquare size={15} strokeWidth={1.75} aria-hidden="true" /><span>{phase === 'messaging' ? '正在打开会话…' : '发消息'}</span>
+          </button>
+        </div>
       </div>
-    </aside>
+    </section>
   );
 }

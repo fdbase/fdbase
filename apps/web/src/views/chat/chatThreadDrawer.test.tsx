@@ -7,11 +7,17 @@ import { installMiniDom } from '../../test/miniDom';
 const mocks = vi.hoisted(() => ({
   getConversationThread: vi.fn(),
   postConversationThreadMessage: vi.fn(),
+  listConversationParticipants: vi.fn<() => Promise<unknown[]>>(async () => []),
 }));
 
 vi.mock('../../api/comm', () => ({
   getConversationThread: mocks.getConversationThread,
   postConversationThreadMessage: mocks.postConversationThreadMessage,
+  listConversationParticipants: mocks.listConversationParticipants,
+}));
+
+vi.mock('../../primitives', () => ({
+  ActionTooltip: ({ children }: { children?: unknown }) => children,
 }));
 
 vi.mock('../../components/chat/MemoryChatSlotBridge', () => ({
@@ -20,6 +26,7 @@ vi.mock('../../components/chat/MemoryChatSlotBridge', () => ({
   MemoryMessageSaveSlot: () => null,
 }));
 
+import { ChatHeader } from './ChatHeader';
 import { ChatMessageItem } from './ChatMessageItem';
 import { ChatThreadDrawer } from './ChatThreadDrawer';
 
@@ -212,5 +219,38 @@ describe('ADR-0012 ChatThreadDrawer & implicit message visuals', () => {
     expect(threadBtn).toBeDefined();
     await act(async () => { (getReactProps(threadBtn).onClick as () => void)(); });
     expect(onOpenThread).toHaveBeenCalledWith(extInternalMsg);
+  });
+
+  it('renders 52px single-row ChatHeader with group title, member count, and minimal actions', async () => {
+    mocks.listConversationParticipants.mockResolvedValueOnce([
+      { conversation_id: 'conv-g', identity_id: 'u-1', org_id: 'org-1', space_id: 'sp-1', member_role: 'member', display_name: '甲', identity_kind: 'internal', joined_at: '2026-01-01T00:00:00Z' },
+      { conversation_id: 'conv-g', identity_id: 'u-2', org_id: 'org-1', space_id: 'sp-1', member_role: 'agent', display_name: '总管', identity_kind: 'agent', joined_at: '2026-01-01T00:00:00Z' },
+    ]);
+    const groupConv: ConversationSummary = { ...CONV, id: 'conv-g', title: '发布协作群', space_kind: 'group' };
+    const onSearch = vi.fn();
+    const onMembers = vi.fn();
+
+    await act(async () => {
+      root!.render(
+        <ChatHeader
+          conversation={groupConv} sessionSearchOpen={false} hasSidePane={false}
+          onToggleSessionSearch={onSearch} onOpenParticipants={onMembers}
+        />,
+      );
+      await Promise.resolve();
+    });
+
+    const header = findAllNodes(container, (n) => getAttr(n, 'data-chat-wechat-header') !== null)[0];
+    expect(header).toBeDefined();
+    const text = collectText(header);
+    expect(text).toContain('发布协作群');
+    expect(text).toContain('(2)');
+    for (const forbidden of ['[AI]', '[外部]', '[微信]', '返回总管', '返回对话']) {
+      expect(text).not.toContain(forbidden);
+    }
+
+    const membersBtn = findAllNodes(header, (n) => getAttr(n, 'aria-label') === '会话成员')[0];
+    await act(async () => { (getReactProps(membersBtn).onClick as () => void)(); });
+    expect(onMembers).toHaveBeenCalledTimes(1);
   });
 });

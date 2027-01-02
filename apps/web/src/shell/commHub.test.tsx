@@ -1,6 +1,7 @@
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BotSummary } from '../api/botsTypes';
 import type { CommIdentityView, ConversationSummary, SpaceSummary } from '../api/types';
 import { installMiniDom } from '../test/miniDom';
 
@@ -23,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   listConversationParticipants: vi.fn(async () => []),
   addConversationParticipant: vi.fn(),
   removeConversationParticipant: vi.fn(async () => {}),
+  listBots: vi.fn(async (): Promise<BotSummary[]> => []),
 }));
 
 vi.mock('../api/endpoints', () => ({
@@ -44,11 +46,18 @@ vi.mock('../api/comm', () => ({
   removeConversationParticipant: mocks.removeConversationParticipant,
 }));
 
+vi.mock('../api/bots', () => ({
+  listBots: mocks.listBots,
+  formatHarnessEngineLabel: (engine?: string | null) => (engine === 'claude' ? '本机 Claude Code' : '云端 ZeroClaw'),
+}));
+
 vi.mock('../primitives', () => {
-  const Pass = ({ children, className }: { children?: ReactNode; className?: string }) => (
-    <div className={className}>{children}</div>
-  );
+  const Pass = ({ children, className, ...rest }: Record<string, unknown> & { children?: ReactNode; className?: string }) => {
+    const clean = Object.fromEntries(Object.entries(rest).filter(([k]) => k.startsWith('data-') || k.startsWith('aria-') || k === 'role'));
+    return <div className={className} {...clean}>{children}</div>;
+  };
   return {
+    ActionTooltip: ({ children }: { children?: ReactNode }) => <>{children}</>,
     Popover: {
       Root: ({ open, children }: { open?: boolean; children?: ReactNode }) => (
         <div data-popover-open={open ? 'true' : 'false'}>{children}</div>
@@ -83,6 +92,7 @@ vi.mock('../primitives', () => {
   };
 });
 
+import { AgentHubSidebarFooter, AgentHubSidebarTop } from './AgentHubSidebarSections';
 import { SplitCard } from './SplitCard';
 
 type DomRec = Record<string, unknown>;
@@ -92,9 +102,7 @@ function collectText(node: unknown): string {
   const rec = node as DomRec;
   if (rec.nodeType === 3) return String(rec.nodeValue ?? '');
   const children = Array.isArray(rec.childNodes) ? rec.childNodes : [];
-  if (children.length === 0 && typeof rec.textContent === 'string') {
-    return rec.textContent;
-  }
+  if (children.length === 0 && typeof rec.textContent === 'string') return rec.textContent;
   return children.map(collectText).join('');
 }
 
@@ -108,8 +116,7 @@ function findAllNodes(node: unknown, predicate: (n: DomRec) => boolean, out: Dom
 }
 
 function getAttr(node: DomRec, name: string): string | null {
-  const attrs = node.attributes as Map<string, string> | undefined;
-  return attrs?.get(name) ?? null;
+  return (node.attributes as Map<string, string> | undefined)?.get(name) ?? null;
 }
 
 function getReactProps(node: DomRec): Record<string, unknown> {
@@ -155,7 +162,14 @@ const IDENTITIES: CommIdentityView[] = [
   },
 ];
 
-describe('ADR-0012 Web Communication Hub (SplitCard three sub-views & implicit visuals)', () => {
+const BOTS: BotSummary[] = [
+  {
+    id: 'bot-sec', space_id: 'sp-1', handle: 'sec-auditor', display_name: '安全审计官',
+    description: '代码安全与依赖巡检', harness_engine: 'claude', enabled: true,
+  },
+];
+
+describe('ADR-0012 Web WeChat 3-Column Communication Hub', () => {
   let root: Root | null = null;
   let teardownDom: (() => void) | null = null;
   let container: HTMLElement | null = null;
@@ -171,6 +185,7 @@ describe('ADR-0012 Web Communication Hub (SplitCard three sub-views & implicit v
     container = dom.container;
     root = createRoot(dom.container);
     mocks.listCommIdentities.mockResolvedValue(IDENTITIES);
+    mocks.listBots.mockResolvedValue(BOTS);
   });
 
   afterEach(async () => {
@@ -183,42 +198,81 @@ describe('ADR-0012 Web Communication Hub (SplitCard three sub-views & implicit v
     container = null;
   });
 
-  it('switches between 消息, 话题, and 联系人 sub-tabs and filters #topic channels cleanly', async () => {
+  it('renders 48px WeChat Icon Rail, 52px search+[+] header, 64px rows, and removes all legacy stacked bars', async () => {
     const convs: ConversationSummary[] = [
       makeConv({ id: 'conv-ai', title: '研发助手', agent_name: '研发助手', pinned: true, worker_status: 'running' }),
       makeConv({ id: 'conv-group', title: '发布协作群', space_kind: 'group' }),
       makeConv({ id: 'conv-topic', title: '架构评审', space_kind: 'topic', topic_slug: 'arch-review' }),
       makeConv({ id: 'conv-folded', title: '系统账单通知', muted_folded: true }),
     ];
+    const onOpenNeedsYou = vi.fn();
+    const onToggleWorkflows = vi.fn();
 
     await act(async () => {
       root!.render(
-        <SplitCard spaces={SPACES} conversations={convs} selectedConversationId="conv-ai" mainContent={<div>canvas</div>} />,
+        <SplitCard
+          spaces={SPACES} conversations={convs} selectedConversationId="conv-ai"
+          agentHubTop={
+            <AgentHubSidebarTop
+              hubMode="chat" selectedConversationId="conv-ai" supervisorConversationId={null}
+              supervisorDot={null} supervisorCapsule={null} needsYouCount={2} activeWorkers={[]}
+              onOpenSupervisor={vi.fn()} onOpenNeedsYou={onOpenNeedsYou} onOpenWorker={vi.fn()}
+            />
+          }
+          agentHubFooter={
+            <AgentHubSidebarFooter
+              botsEnabled workflowsEnabled roleDrawerOpen={false} workflowsActive={false}
+              onToggleRoleDrawer={vi.fn()} onToggleWorkflows={onToggleWorkflows}
+            />
+          }
+          mainContent={<div>canvas</div>}
+        />,
       );
     });
 
+    // 48px Icon Rail: top 消息 / 联系人 / 话题 + bottom 待处理 (with amber dot) & 工作流
+    expect(findAllNodes(container, (n) => getAttr(n, 'data-comm-icon-rail') !== null)).toHaveLength(1);
     const tabs = findAllNodes(container, (n) => getAttr(n, 'role') === 'tab');
-    expect(tabs.map(collectText)).toEqual(['消息', '话题', '联系人']);
+    expect(tabs.map((t) => getAttr(t, 'aria-label'))).toEqual(['消息', '联系人', '话题']);
+    expect(findAllNodes(container, (n) => getAttr(n, 'data-comm-needs-you-dot') !== null)).toHaveLength(1);
 
-    // Messages view: pinned AI (circular breathing), group (3x3), topic (#), folded hidden until toggled
+    // 52px single-row header with Search + [+] menu actions
+    expect(findAllNodes(container, (n) => getAttr(n, 'data-wechat-list-header') !== null)).toHaveLength(1);
+    const plusMenuText = collectText(findAllNodes(container, (n) => getAttr(n, 'data-wechat-plus-menu') !== null)[0]);
+    expect(plusMenuText).toContain('新建沟通');
+    expect(plusMenuText).toContain('建群');
+    expect(plusMenuText).toContain('建话题');
+    expect(plusMenuText).toContain('加联系人');
+
+    // Legacy stacked bars & time headers completely absent
+    expect(findAllNodes(container, (n) => (getAttr(n, 'class') ?? '').includes('comm-subnav'))).toHaveLength(0);
+    const fullText = collectText(container);
+    for (const removed of ['总管（Super Agent）', '需要我处理', '专职岗位', '昨天', '近 7 天', '返回总管', '返回对话', '[AI]', '[外部]', '[微信]']) {
+      expect(fullText).not.toContain(removed);
+    }
+
+    // Pinned zone, avatar shapes, and single 64px folded row
+    expect(findAllNodes(container, (n) => getAttr(n, 'data-comm-pinned-zone') !== null)).toHaveLength(1);
     expect(findAllNodes(container, (n) => getAttr(n, 'data-avatar-kind') === 'agent' && getAttr(n, 'data-thinking') === 'true')).toHaveLength(1);
     expect(findAllNodes(container, (n) => getAttr(n, 'data-avatar-kind') === 'group')).toHaveLength(1);
     expect(findAllNodes(container, (n) => getAttr(n, 'data-avatar-kind') === 'topic')).toHaveLength(1);
-    expect(collectText(container)).not.toContain('系统账单通知');
+    expect(fullText).toContain('折叠的沟通');
+    expect(findAllNodes(container, (n) => getAttr(n, 'data-comm-conv-id') === 'conv-folded')).toHaveLength(0);
 
-    // Expand folded low-frequency section
+    // Expand folded row
     const foldToggle = findAllNodes(container, (n) => getAttr(n, 'data-comm-folded-toggle') !== null)[0];
-    expect(foldToggle).toBeDefined();
     await act(async () => { (getReactProps(foldToggle).onClick as () => void)(); });
-    expect(collectText(container)).toContain('系统账单通知');
+    expect(findAllNodes(container, (n) => getAttr(n, 'data-comm-conv-id') === 'conv-folded')).toHaveLength(1);
 
-    // Zero raw text tags assertion across messages
-    const msgText = collectText(container);
-    for (const forbidden of ['[AI]', '[外部]', '[微信]', '[飞书]', '[邮件]']) {
-      expect(msgText).not.toContain(forbidden);
-    }
+    // Bottom rail actions invoke callbacks
+    const needsYouBtn = findAllNodes(container, (n) => getAttr(n, 'data-comm-rail') === 'needs_you')[0];
+    const workflowsBtn = findAllNodes(container, (n) => getAttr(n, 'data-comm-rail') === 'workflows')[0];
+    await act(async () => { (getReactProps(needsYouBtn).onClick as () => void)(); });
+    await act(async () => { (getReactProps(workflowsBtn).onClick as () => void)(); });
+    expect(onOpenNeedsYou).toHaveBeenCalledTimes(1);
+    expect(onToggleWorkflows).toHaveBeenCalledTimes(1);
 
-    // Switch to 话题 tab: only space_kind === 'topic' appears
+    // Switch to 话题 tab
     const topicsTab = findAllNodes(container, (n) => getAttr(n, 'data-comm-subtab') === 'topics')[0];
     await act(async () => { (getReactProps(topicsTab).onClick as () => void)(); });
     const topicRows = findAllNodes(container, (n) => getAttr(n, 'data-comm-topic-id') !== null);
@@ -226,7 +280,7 @@ describe('ADR-0012 Web Communication Hub (SplitCard three sub-views & implicit v
     expect(collectText(topicRows[0])).toContain('架构评审');
   });
 
-  it('allows freely unpinning AI conversations and folding conversations via updateConversation PATCH', async () => {
+  it('allows freely unpinning AI conversations via updateConversation PATCH', async () => {
     const aiConv = makeConv({ id: 'conv-ai', title: '小微助手', agent_name: '小微助手', pinned: true });
     mocks.updateConversation.mockResolvedValueOnce({ ...aiConv, pinned: false });
     const onUpdated = vi.fn();
@@ -248,11 +302,8 @@ describe('ADR-0012 Web Communication Hub (SplitCard three sub-views & implicit v
     expect(onUpdated).toHaveBeenCalledWith(expect.objectContaining({ id: 'conv-ai', pinned: false }));
   });
 
-  it('renders Contacts holographic card with channel bindings, ai_profile_json save, and quick message with zero text tags', async () => {
-    mocks.updateCommIdentity.mockResolvedValueOnce({
-      ...IDENTITIES[0],
-      ai_profile_json: { tone: 'warm' },
-    });
+  it('unifies Supervisor, specialist Bots, and human/external contacts into Contacts with centered holographic card', async () => {
+    mocks.updateCommIdentity.mockResolvedValueOnce({ ...IDENTITIES[0], ai_profile_json: { tone: 'warm' } });
     const createdDm = makeConv({ id: 'conv-dm-lin', title: '林客户' });
     mocks.createConversation.mockResolvedValueOnce(createdDm);
     mocks.addConversationParticipant.mockResolvedValueOnce({
@@ -267,36 +318,45 @@ describe('ADR-0012 Web Communication Hub (SplitCard three sub-views & implicit v
       );
     });
 
-    // Switch to 联系人 tab
     const contactsTab = findAllNodes(container, (n) => getAttr(n, 'data-comm-subtab') === 'contacts')[0];
     await act(async () => {
       (getReactProps(contactsTab).onClick as () => void)();
       await Promise.resolve();
+      await Promise.resolve();
     });
 
     expect(mocks.listCommIdentities).toHaveBeenCalledWith('sp-1', { q: null }, expect.any(AbortSignal));
+    expect(mocks.listBots).toHaveBeenCalledWith('sp-1', expect.any(AbortSignal));
+
+    // Supervisor + Specialist Bot + External Human + AI Identity all coexist as equals
+    expect(findAllNodes(container, (n) => getAttr(n, 'data-comm-contact-kind') === 'supervisor')).toHaveLength(1);
+    expect(findAllNodes(container, (n) => getAttr(n, 'data-comm-contact-kind') === 'bot')).toHaveLength(1);
     expect(findAllNodes(container, (n) => getAttr(n, 'data-comm-channel') === 'email')).toHaveLength(1);
-    expect(findAllNodes(container, (n) => getAttr(n, 'data-avatar-kind') === 'human')).toHaveLength(1);
-    expect(findAllNodes(container, (n) => getAttr(n, 'data-avatar-kind') === 'agent')).toHaveLength(1);
+    expect(collectText(container)).toContain('总管');
+    expect(collectText(container)).toContain('安全审计官');
 
-    // Click contact to open holographic card
-    const humanRowBtn = findAllNodes(container, (n) => n.tagName === 'BUTTON' && collectText(n).includes('林客户'))[0];
-    await act(async () => { (getReactProps(humanRowBtn).onClick as () => void)(); });
+    // Click specialist bot -> centered holographic profile card shows engine & 发消息
+    const botBtn = findAllNodes(container, (n) => n.tagName === 'BUTTON' && collectText(n).includes('安全审计官'))[0];
+    await act(async () => { (getReactProps(botBtn).onClick as () => void)(); });
+    const botCard = findAllNodes(container, (n) => getAttr(n, 'data-comm-contact-card') === 'bot:bot-sec')[0];
+    expect(botCard).toBeDefined();
+    expect(collectText(botCard)).toContain('@sec-auditor');
+    expect(collectText(botCard)).toContain('发消息');
 
+    // Click external human contact -> centered card with bindings, AI config save & quick DM
+    const humanBtn = findAllNodes(container, (n) => n.tagName === 'BUTTON' && collectText(n).includes('林客户'))[0];
+    await act(async () => { (getReactProps(humanBtn).onClick as () => void)(); });
     const card = findAllNodes(container, (n) => getAttr(n, 'data-comm-contact-card') === 'id-human')[0];
     expect(card).toBeDefined();
     const cardText = collectText(card);
     expect(cardText).toContain('lin@partner.example');
-    for (const forbidden of ['[AI]', '[外部]', '[微信]']) {
+    for (const forbidden of ['[AI]', '[外部]', '[微信]', '返回总管', '返回对话']) {
       expect(cardText).not.toContain(forbidden);
     }
 
-    // Save ai_profile_json
     const profileTextarea = findAllNodes(card, (n) => n.tagName === 'TEXTAREA')[0];
     await act(async () => {
-      (getReactProps(profileTextarea).onChange as (e: { target: { value: string } }) => void)({
-        target: { value: '{"tone":"warm"}' },
-      });
+      (getReactProps(profileTextarea).onChange as (e: { target: { value: string } }) => void)({ target: { value: '{"tone":"warm"}' } });
     });
     const saveBtn = findAllNodes(card, (n) => getAttr(n, 'data-comm-save-profile') !== null)[0];
     await act(async () => {
@@ -305,7 +365,6 @@ describe('ADR-0012 Web Communication Hub (SplitCard three sub-views & implicit v
     });
     expect(mocks.updateCommIdentity).toHaveBeenCalledWith('sp-1', 'id-human', { ai_profile_json: { tone: 'warm' } });
 
-    // One-click send message
     const dmBtn = findAllNodes(card, (n) => getAttr(n, 'data-comm-send-dm') !== null)[0];
     await act(async () => {
       (getReactProps(dmBtn).onClick as () => void)();
@@ -317,7 +376,7 @@ describe('ADR-0012 Web Communication Hub (SplitCard three sub-views & implicit v
     expect(onSelect).toHaveBeenCalledWith('conv-dm-lin');
   });
 
-  it('creates a #topic channel and manages its participants via /conversations/{id}/participants', async () => {
+  it('manages #topic participants cleanly via /conversations/{id}/participants', async () => {
     const topicConv = makeConv({ id: 'conv-topic-1', title: '发布协调', space_kind: 'topic', topic_slug: 'release' });
     mocks.listConversationParticipants.mockResolvedValueOnce([]);
     mocks.addConversationParticipant.mockResolvedValueOnce({
@@ -326,16 +385,12 @@ describe('ADR-0012 Web Communication Hub (SplitCard three sub-views & implicit v
     });
 
     await act(async () => {
-      root!.render(
-        <SplitCard spaces={SPACES} conversations={[topicConv]} mainContent={<div>canvas</div>} />,
-      );
+      root!.render(<SplitCard spaces={SPACES} conversations={[topicConv]} mainContent={<div>canvas</div>} />);
     });
 
     const topicsTab = findAllNodes(container, (n) => getAttr(n, 'data-comm-subtab') === 'topics')[0];
     await act(async () => { (getReactProps(topicsTab).onClick as () => void)(); });
-
     const membersBtn = findAllNodes(container, (n) => getAttr(n, 'aria-label') === '发布协调 成员管理')[0];
-    expect(membersBtn).toBeDefined();
     await act(async () => {
       (getReactProps(membersBtn).onClick as () => void)();
       await Promise.resolve();
@@ -345,23 +400,23 @@ describe('ADR-0012 Web Communication Hub (SplitCard three sub-views & implicit v
     expect(mocks.listConversationParticipants).toHaveBeenCalledWith('conv-topic-1');
     const agentOption = findAllNodes(container, (n) => getAttr(n, 'data-select-option') === 'id-agent')[0];
     await act(async () => { (getReactProps(agentOption).onClick as () => void)(); });
-
     const addBtn = findAllNodes(container, (n) => n.tagName === 'BUTTON' && collectText(n).includes('添加'))[0];
     await act(async () => {
       (getReactProps(addBtn).onClick as () => void)();
       await Promise.resolve();
     });
 
-    expect(mocks.addConversationParticipant).toHaveBeenCalledWith('conv-topic-1', {
-      identity_id: 'id-agent',
-      member_role: 'agent',
-    });
-    expect(collectText(container)).toContain('研发助手');
+    expect(mocks.addConversationParticipant).toHaveBeenCalledWith('conv-topic-1', { identity_id: 'id-agent', member_role: 'agent' });
   });
 
-  it('enforces visual-language.md in comm-hub.css (zero gradients, dashed outline with transparent fill for internal_only)', () => {
+  it('enforces WeChat 3-column geometry and visual-language.md guardrails in comm-hub.css', () => {
     const css = readFileSync(new URL('./comm-hub.css', import.meta.url), 'utf8');
     expect(css).not.toMatch(/gradient\s*\(/i);
+    expect(css).not.toContain('.comm-subnav');
+    expect(css).toContain('width: 48px');
+    expect(css).toContain('height: 52px');
+    expect(css).toContain('height: 64px');
+    expect(css).toContain('width: 40px; height: 40px');
     expect(css).toContain('border: 1px dashed var(--outline)');
     expect(css).toContain('background-color: transparent');
     expect(css).toContain('border-radius: 50%');
