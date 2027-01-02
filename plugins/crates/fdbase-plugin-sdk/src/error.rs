@@ -37,3 +37,9 @@ pub enum SdkError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }
+
+impl From<fdbase_ext_schema::SchemaError> for SdkError {
+    fn from(err: fdbase_ext_schema::SchemaError) -> Self {
+        Self::InvalidManifest(err.to_string())
+    }
+}

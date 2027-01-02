@@ -2072,6 +2072,25 @@ export function checkNshNoEmojiInUi(relPath, content) {
   return findings;
 }
 
+const SDK_SCHEMA_SSOT_RE =
+  /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum)\s+(ManifestV2|UiSlot|PluginGrade|PluginDriver|PluginCapabilitySlot|PluginWidgetDecl|PluginWidgetQuickActions|PgIsolationMode|NetworkPolicy|RuntimeTier|TransportType|RuntimeSpec|VaultSecretDecl|PermissionsSpec|EventHooksSpec|ResourceQuotaSpec|ToolDescriptor|ToolRiskLevel)\b/;
+
+export function checkPluginSdkSchemaSsot(relPath, content) {
+  const p = toPosix(relPath);
+  if (!p.startsWith('plugins/crates/fdbase-plugin-sdk/src/') || !p.endsWith('.rs')) return [];
+  const lines = content.split(/\r?\n/);
+  const inTest = computeRustCfgTestLines(lines);
+  const findings = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = !inTest[i] && SDK_SCHEMA_SSOT_RE.exec(lines[i]);
+    if (m) findings.push({
+      rule: 'plugin-sdk-schema-ssot', file: p, line: i + 1,
+      message: `Duplicate schema type "${m[1]}" in fdbase-plugin-sdk. Fix: re-export from fdbase_ext_schema (ADR-0013 SSOT).`,
+    });
+  }
+  return findings;
+}
+
 export function lintRepo({
   rootDir = process.cwd(),
   staged = false,
@@ -2138,6 +2157,7 @@ export function lintRepo({
     findings.push(...checkNshNoPopoverTriggerOnPress(relPath, content));
     findings.push(...checkNshNoEmojiInUi(relPath, content));
     findings.push(...checkNoRawPromptInDocs(relPath, content));
+    findings.push(...checkPluginSdkSchemaSsot(relPath, content));
 
     const disableHits = checkDisableNeedsReason(relPath, content);
     const disableCap = LEGACY_DISABLE_REASON_CAPS[relPath] ?? 0;

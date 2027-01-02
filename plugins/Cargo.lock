@@ -205,10 +205,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fdbase-ext-schema"
+version = "1.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "fdbase-plugin-sdk"
 version = "1.0.0"
 dependencies = [
  "chrono",
+ "fdbase-ext-schema",
  "futures-util",
  "semver",
  "serde",

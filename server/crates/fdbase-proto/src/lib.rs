@@ -447,6 +447,12 @@ impl AppError {
     }
 }
 
+impl From<fdbase_ext_schema::SchemaError> for AppError {
+    fn from(err: fdbase_ext_schema::SchemaError) -> Self {
+        Self::BadRequest(err.to_string())
+    }
+}
+
 /// Wire error payload returned by HTTP endpoints.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ErrorBody {

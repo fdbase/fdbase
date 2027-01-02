@@ -16,6 +16,9 @@ pub const MAX_WIRE_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum allowed inbound event recursion depth.
 pub const WIRE_MAX_EVENT_DEPTH: u32 = 3;
 
+/// JSON-RPC method invoked by the host to resolve a declarative home widget (ADR-0004 §6).
+pub const WIDGET_RESOLVE_METHOD: &str = "widget.resolve";
+
 /// Standard JSON-RPC 2.0 error codes.
 pub mod rpc_code {
     pub const PARSE_ERROR: i32 = -32700;
@@ -142,24 +145,7 @@ impl WireFrame {
     }
 }
 
-/// Risk classification of a plugin tool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolRiskLevel {
-    ReadOnly,
-    WriteRequiresApproval,
-}
-
-/// Descriptor for a tool registered by a Wire v2 plugin.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolDescriptor {
-    pub name: String,
-    #[serde(default)]
-    pub module_id: String,
-    pub description: String,
-    pub risk_level: ToolRiskLevel,
-    pub parameters_schema: Value,
-}
+pub use fdbase_ext_schema::{ToolDescriptor, ToolRiskLevel};
 
 /// Parameters for `plugin.register` sent from plugin to host upon connecting.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,6 +188,17 @@ pub struct WireRpcCancelParams {
     pub id: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// Parameters for `widget.resolve` sent from host to plugin (ADR-0004 §6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireWidgetResolveParams {
+    pub space_id: String,
+    pub widget_id: String,
+    pub widget_type: String,
+    pub size: String,
+    #[serde(default)]
+    pub config: Value,
 }
 
 /// Parameters for `http.invoke` sent from host to plugin.

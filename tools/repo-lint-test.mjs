@@ -30,6 +30,7 @@ import {
   checkNshNoEmojiInUi,
   checkNshNoPopoverTriggerOnPress,
   checkOpenApiSync,
+  checkPluginSdkSchemaSsot,
   checkSecretFile,
   checkSseShapeContract,
   checkWhatsNewBudget,
@@ -1519,4 +1520,30 @@ test('locale-packs-parity detects missing/mismatched keys and checksum drift, an
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('plugin-sdk-schema-ssot blocks duplicate schema definitions in fdbase-plugin-sdk', () => {
+  const bad = [
+    'pub struct ManifestV2 { pub id: String }',
+    'pub enum UiSlot { HomeWidget }',
+    '#[cfg(test)]',
+    'mod tests {',
+    '    struct ManifestV2 {}',
+    '}',
+  ].join('\n');
+  const hits = checkPluginSdkSchemaSsot('plugins/crates/fdbase-plugin-sdk/src/manifest.rs', bad);
+  assert.equal(hits.length, 2);
+  assert.equal(hits[0].rule, 'plugin-sdk-schema-ssot');
+  assert.match(hits[0].message, /ManifestV2/);
+  assert.match(hits[1].message, /UiSlot/);
+
+  const ok = 'pub use fdbase_ext_schema::{ManifestV2, UiSlot};\n';
+  assert.deepEqual(
+    checkPluginSdkSchemaSsot('plugins/crates/fdbase-plugin-sdk/src/manifest.rs', ok),
+    [],
+  );
+  assert.deepEqual(
+    checkPluginSdkSchemaSsot('server/crates/fdbase-ext-schema/src/types.rs', bad),
+    [],
+  );
 });

@@ -20,10 +20,10 @@ use tokio_util::sync::CancellationToken;
 use crate::error::SdkError;
 use crate::manifest::ManifestV2;
 use crate::protocol::{
-    MAX_WIRE_FRAME_BYTES, ToolDescriptor, WIRE_JSONRPC_VERSION, WIRE_MAX_EVENT_DEPTH,
-    WireChannelAck, WireChannelCardActionParams, WireChannelInboundParams,
-    WireChannelOutboundParams, WireFrame, WireHttpInvokeParams, WireHttpInvokeResult, WireIdKey,
-    WireRegisterParams, WireRpcCancelParams, WireToolInvokeParams, WireToolResultParams, rpc_code,
+    MAX_WIRE_FRAME_BYTES, ToolDescriptor, WIRE_MAX_EVENT_DEPTH, WireChannelAck,
+    WireChannelCardActionParams, WireChannelInboundParams, WireChannelOutboundParams, WireFrame,
+    WireHttpInvokeParams, WireHttpInvokeResult, WireIdKey, WireRegisterParams,
+    WireToolInvokeParams, WireToolResultParams, WireWidgetResolveParams, rpc_code,
 };
 
 /// Header carrying the plugin authentication token during the WebSocket upgrade.
@@ -64,6 +64,18 @@ pub type ChannelOutboundFn = Arc<
 
 /// Async handler for `plugin.health` probes from the host.
 pub type HealthFn = Arc<dyn Fn() -> BoxFuture<Result<Value, SdkError>> + Send + Sync>;
+
+/// Async handler for `widget.resolve` requests from the host (ADR-0004 §6).
+pub type WidgetResolveFn = Arc<
+    dyn Fn(WireWidgetResolveParams, CancellationToken) -> BoxFuture<Result<Value, SdkError>>
+        + Send
+        + Sync,
+>;
+
+/// Async handler for custom host-to-plugin JSON-RPC 2.0 methods (e.g. custom widget
+/// `data_endpoint` methods or `plugin.dev_reload`).
+pub type CustomRpcFn =
+    Arc<dyn Fn(Value, CancellationToken) -> BoxFuture<Result<Value, SdkError>> + Send + Sync>;
 
 /// Configuration for [`WireClient`].
 #[derive(Debug, Clone)]
@@ -112,13 +124,14 @@ impl WireClientConfig {
     }
 }
 
-struct RegisteredTool {
-    descriptor: ToolDescriptor,
-    handler: ToolFn,
+pub(crate) struct RegisteredTool {
+    pub(crate) descriptor: ToolDescriptor,
+    pub(crate) handler: ToolFn,
 }
 
-type PendingHostCalls = Arc<Mutex<HashMap<WireIdKey, oneshot::Sender<Result<Value, SdkError>>>>>;
-type InFlightTasks = Arc<Mutex<HashMap<WireIdKey, CancellationToken>>>;
+pub(crate) type PendingHostCalls =
+    Arc<Mutex<HashMap<WireIdKey, oneshot::Sender<Result<Value, SdkError>>>>>;
+pub(crate) type InFlightTasks = Arc<Mutex<HashMap<WireIdKey, CancellationToken>>>;
 
 struct ActiveSession {
     outbound_tx: mpsc::Sender<WireFrame>,
@@ -245,6 +258,8 @@ pub struct WireClientBuilder {
     http_handler: Option<HttpFn>,
     channel_outbound_handler: Option<ChannelOutboundFn>,
     health_handler: Option<HealthFn>,
+    widget_resolve_handler: Option<WidgetResolveFn>,
+    custom_rpc_handlers: HashMap<String, CustomRpcFn>,
 }
 
 impl WireClientBuilder {
@@ -257,6 +272,8 @@ impl WireClientBuilder {
             http_handler: None,
             channel_outbound_handler: None,
             health_handler: None,
+            widget_resolve_handler: None,
+            custom_rpc_handlers: HashMap::new(),
         }
     }
 
@@ -295,6 +312,21 @@ impl WireClientBuilder {
         self
     }
 
+    /// Registers an async handler for incoming `widget.resolve` requests.
+    #[must_use]
+    pub fn on_widget_resolve(mut self, handler: WidgetResolveFn) -> Self {
+        self.widget_resolve_handler = Some(handler);
+        self
+    }
+
+    /// Registers a generic async handler for a custom host-to-plugin JSON-RPC 2.0 method
+    /// (for example a custom `PluginWidgetDecl::data_endpoint` or `plugin.dev_reload`).
+    #[must_use]
+    pub fn on_rpc(mut self, method: impl Into<String>, handler: CustomRpcFn) -> Self {
+        self.custom_rpc_handlers.insert(method.into(), handler);
+        self
+    }
+
     /// Validates configuration and manifest (if present), returning a ready [`WireClient`].
     pub fn build(self) -> Result<WireClient, SdkError> {
         if self.config.endpoint.trim().is_empty() {
@@ -327,6 +359,8 @@ impl WireClientBuilder {
             http_handler: self.http_handler,
             channel_outbound_handler: self.channel_outbound_handler,
             health_handler: self.health_handler,
+            widget_resolve_handler: self.widget_resolve_handler,
+            custom_rpc_handlers: Arc::new(self.custom_rpc_handlers),
             active_session: Arc::new(RwLock::new(None)),
             default_rpc_timeout: default_timeout,
         })
@@ -335,11 +369,13 @@ impl WireClientBuilder {
 
 /// Pure-Rust Wire v2 WebSocket sidecar client.
 pub struct WireClient {
-    config: WireClientConfig,
-    tools: Arc<HashMap<String, RegisteredTool>>,
-    http_handler: Option<HttpFn>,
-    channel_outbound_handler: Option<ChannelOutboundFn>,
-    health_handler: Option<HealthFn>,
+    pub(crate) config: WireClientConfig,
+    pub(crate) tools: Arc<HashMap<String, RegisteredTool>>,
+    pub(crate) http_handler: Option<HttpFn>,
+    pub(crate) channel_outbound_handler: Option<ChannelOutboundFn>,
+    pub(crate) health_handler: Option<HealthFn>,
+    pub(crate) widget_resolve_handler: Option<WidgetResolveFn>,
+    pub(crate) custom_rpc_handlers: Arc<HashMap<String, CustomRpcFn>>,
     active_session: Arc<RwLock<Option<Arc<ActiveSession>>>>,
     default_rpc_timeout: Duration,
 }
@@ -374,7 +410,7 @@ impl WireClient {
         if let Some(ref manifest) = self.config.manifest
             && let Err(err) = manifest.validate()
         {
-            return (false, Err(err));
+            return (false, Err(err.into()));
         }
 
         let max_bytes = self.config.effective_max_frame_bytes();
@@ -778,435 +814,6 @@ impl WireClient {
             }
         }
     }
-
-    async fn dispatch_frame(
-        &self,
-        frame: WireFrame,
-        outbound_tx: &mpsc::Sender<WireFrame>,
-        pending_host_calls: &PendingHostCalls,
-        in_flight: &InFlightTasks,
-        session_shutdown: &CancellationToken,
-    ) {
-        if frame.jsonrpc != WIRE_JSONRPC_VERSION {
-            let _ = outbound_tx
-                .send(WireFrame::err_result(
-                    frame.id,
-                    rpc_code::INVALID_REQUEST,
-                    format!("unsupported jsonrpc version '{}'", frame.jsonrpc),
-                ))
-                .await;
-            return;
-        }
-
-        let Some(method) = frame.method else {
-            // Response frame for a pending plugin -> host RPC.
-            if let Some(key) = frame.id.as_ref().and_then(WireIdKey::from_value) {
-                let sender = {
-                    let mut guard = pending_host_calls.lock().await;
-                    guard.remove(&key)
-                };
-                if let Some(tx) = sender {
-                    let outcome = if let Some(rpc_err) = frame.error {
-                        Err(SdkError::Rpc {
-                            code: rpc_err.code,
-                            message: rpc_err.message,
-                        })
-                    } else {
-                        Ok(frame.result.unwrap_or(Value::Null))
-                    };
-                    let _ = tx.send(outcome);
-                }
-            }
-            return;
-        };
-
-        match method.as_str() {
-            "rpc.cancel" => {
-                self.handle_rpc_cancel(frame.id, frame.params, outbound_tx, in_flight)
-                    .await;
-            }
-            "plugin.health" => {
-                self.handle_plugin_health(frame.id, outbound_tx, in_flight, session_shutdown)
-                    .await;
-            }
-            "tool.invoke" => {
-                self.handle_tool_invoke(
-                    frame.id,
-                    frame.params,
-                    outbound_tx,
-                    in_flight,
-                    session_shutdown,
-                )
-                .await;
-            }
-            "http.invoke" => {
-                self.handle_http_invoke(
-                    frame.id,
-                    frame.params,
-                    outbound_tx,
-                    in_flight,
-                    session_shutdown,
-                )
-                .await;
-            }
-            "channel.outbound" => {
-                self.handle_channel_outbound(
-                    frame.id,
-                    frame.params,
-                    outbound_tx,
-                    in_flight,
-                    session_shutdown,
-                )
-                .await;
-            }
-            other => {
-                if frame.id.is_some() {
-                    let _ = outbound_tx
-                        .send(WireFrame::err_result(
-                            frame.id,
-                            rpc_code::METHOD_NOT_FOUND,
-                            format!("method '{other}' not found"),
-                        ))
-                        .await;
-                }
-            }
-        }
-    }
-
-    async fn handle_rpc_cancel(
-        &self,
-        id: Option<Value>,
-        params: Option<Value>,
-        outbound_tx: &mpsc::Sender<WireFrame>,
-        in_flight: &Arc<Mutex<HashMap<WireIdKey, CancellationToken>>>,
-    ) {
-        let Some(raw) = params else {
-            let _ = outbound_tx
-                .send(WireFrame::err_result(
-                    id,
-                    rpc_code::INVALID_PARAMS,
-                    "missing rpc.cancel params",
-                ))
-                .await;
-            return;
-        };
-        let parsed: WireRpcCancelParams = match serde_json::from_value(raw) {
-            Ok(p) => p,
-            Err(err) => {
-                let _ = outbound_tx
-                    .send(WireFrame::err_result(
-                        id,
-                        rpc_code::INVALID_PARAMS,
-                        format!("invalid rpc.cancel params: {err}"),
-                    ))
-                    .await;
-                return;
-            }
-        };
-
-        let cancelled = if let Some(target_key) = WireIdKey::from_value(&parsed.id) {
-            let token = {
-                let mut guard = in_flight.lock().await;
-                guard.remove(&target_key)
-            };
-            if let Some(tok) = token {
-                tok.cancel();
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-
-        if id.is_some() {
-            let _ = outbound_tx
-                .send(WireFrame::ok_result(id, json!({ "cancelled": cancelled })))
-                .await;
-        }
-    }
-
-    async fn handle_plugin_health(
-        &self,
-        id: Option<Value>,
-        outbound_tx: &mpsc::Sender<WireFrame>,
-        in_flight: &InFlightTasks,
-        session_shutdown: &CancellationToken,
-    ) {
-        let Some(ref handler) = self.health_handler else {
-            let _ = outbound_tx
-                .send(WireFrame::ok_result(
-                    id,
-                    json!({
-                        "ok": true,
-                        "plugin_id": self.config.plugin_id,
-                        "version": self.config.version,
-                    }),
-                ))
-                .await;
-            return;
-        };
-
-        let handler = Arc::clone(handler);
-        let req_token = session_shutdown.child_token();
-        let id_key = id.as_ref().and_then(WireIdKey::from_value);
-        if let Some(ref key) = id_key {
-            let mut guard = in_flight.lock().await;
-            guard.insert(key.clone(), req_token.clone());
-        }
-
-        let out_tx = outbound_tx.clone();
-        let in_flight_ref = Arc::clone(in_flight);
-        // Spawn off the read loop so slow custom health probes never block inbound frames.
-        tokio::spawn(async move {
-            let resp = tokio::select! {
-                () = req_token.cancelled() => {
-                    WireFrame::err_result(id, rpc_code::CANCELLED, "health probe cancelled")
-                }
-                outcome = handler() => match outcome {
-                    Ok(val) => WireFrame::ok_result(id, val),
-                    Err(err) => WireFrame::err_result(id, rpc_code::INTERNAL_ERROR, err.to_string()),
-                }
-            };
-            if let Some(ref key) = id_key {
-                let mut guard = in_flight_ref.lock().await;
-                guard.remove(key);
-            }
-            let _ = out_tx.send(resp).await;
-        });
-    }
-
-    async fn handle_tool_invoke(
-        &self,
-        id: Option<Value>,
-        params: Option<Value>,
-        outbound_tx: &mpsc::Sender<WireFrame>,
-        in_flight: &Arc<Mutex<HashMap<WireIdKey, CancellationToken>>>,
-        session_shutdown: &CancellationToken,
-    ) {
-        let Some(raw) = params else {
-            let _ = outbound_tx
-                .send(WireFrame::err_result(
-                    id,
-                    rpc_code::INVALID_PARAMS,
-                    "missing tool.invoke params",
-                ))
-                .await;
-            return;
-        };
-        let invoke: WireToolInvokeParams = match serde_json::from_value(raw) {
-            Ok(p) => p,
-            Err(err) => {
-                let _ = outbound_tx
-                    .send(WireFrame::err_result(
-                        id,
-                        rpc_code::INVALID_PARAMS,
-                        format!("invalid tool.invoke params: {err}"),
-                    ))
-                    .await;
-                return;
-            }
-        };
-
-        let Some(registered) = self.tools.get(&invoke.tool_name) else {
-            let _ = outbound_tx
-                .send(WireFrame::err_result(
-                    id,
-                    rpc_code::METHOD_NOT_FOUND,
-                    format!("tool '{}' not registered", invoke.tool_name),
-                ))
-                .await;
-            return;
-        };
-
-        let handler = Arc::clone(&registered.handler);
-        let req_token = session_shutdown.child_token();
-        let id_key = id.as_ref().and_then(WireIdKey::from_value);
-        if let Some(ref key) = id_key {
-            let mut guard = in_flight.lock().await;
-            guard.insert(key.clone(), req_token.clone());
-        }
-
-        let out_tx = outbound_tx.clone();
-        let in_flight_ref = Arc::clone(in_flight);
-        tokio::spawn(async move {
-            let outcome = handler(invoke, req_token.clone()).await;
-            if let Some(ref key) = id_key {
-                let mut guard = in_flight_ref.lock().await;
-                guard.remove(key);
-            }
-            let frame = match outcome {
-                Ok(res) => match serde_json::to_value(res) {
-                    Ok(val) => WireFrame::ok_result(id, val),
-                    Err(err) => WireFrame::err_result(
-                        id,
-                        rpc_code::INTERNAL_ERROR,
-                        format!("serialize tool result: {err}"),
-                    ),
-                },
-                Err(SdkError::Cancelled) => {
-                    WireFrame::err_result(id, rpc_code::CANCELLED, "request cancelled")
-                }
-                Err(SdkError::Rpc { code, message }) => WireFrame::err_result(id, code, message),
-                Err(err) => WireFrame::err_result(id, rpc_code::INTERNAL_ERROR, err.to_string()),
-            };
-            let _ = out_tx.send(frame).await;
-        });
-    }
-
-    async fn handle_http_invoke(
-        &self,
-        id: Option<Value>,
-        params: Option<Value>,
-        outbound_tx: &mpsc::Sender<WireFrame>,
-        in_flight: &Arc<Mutex<HashMap<WireIdKey, CancellationToken>>>,
-        session_shutdown: &CancellationToken,
-    ) {
-        let Some(ref handler) = self.http_handler else {
-            let _ = outbound_tx
-                .send(WireFrame::err_result(
-                    id,
-                    rpc_code::METHOD_NOT_FOUND,
-                    "http.invoke handler not registered",
-                ))
-                .await;
-            return;
-        };
-        let Some(raw) = params else {
-            let _ = outbound_tx
-                .send(WireFrame::err_result(
-                    id,
-                    rpc_code::INVALID_PARAMS,
-                    "missing http.invoke params",
-                ))
-                .await;
-            return;
-        };
-        let invoke: WireHttpInvokeParams = match serde_json::from_value(raw) {
-            Ok(p) => p,
-            Err(err) => {
-                let _ = outbound_tx
-                    .send(WireFrame::err_result(
-                        id,
-                        rpc_code::INVALID_PARAMS,
-                        format!("invalid http.invoke params: {err}"),
-                    ))
-                    .await;
-                return;
-            }
-        };
-
-        let handler = Arc::clone(handler);
-        let req_token = session_shutdown.child_token();
-        let id_key = id.as_ref().and_then(WireIdKey::from_value);
-        if let Some(ref key) = id_key {
-            let mut guard = in_flight.lock().await;
-            guard.insert(key.clone(), req_token.clone());
-        }
-
-        let out_tx = outbound_tx.clone();
-        let in_flight_ref = Arc::clone(in_flight);
-        tokio::spawn(async move {
-            let outcome = handler(invoke, req_token).await;
-            if let Some(ref key) = id_key {
-                let mut guard = in_flight_ref.lock().await;
-                guard.remove(key);
-            }
-            let frame = match outcome {
-                Ok(res) => match serde_json::to_value(res) {
-                    Ok(val) => WireFrame::ok_result(id, val),
-                    Err(err) => WireFrame::err_result(
-                        id,
-                        rpc_code::INTERNAL_ERROR,
-                        format!("serialize http result: {err}"),
-                    ),
-                },
-                Err(SdkError::Cancelled) => {
-                    WireFrame::err_result(id, rpc_code::CANCELLED, "request cancelled")
-                }
-                Err(SdkError::Rpc { code, message }) => WireFrame::err_result(id, code, message),
-                Err(err) => WireFrame::err_result(id, rpc_code::INTERNAL_ERROR, err.to_string()),
-            };
-            let _ = out_tx.send(frame).await;
-        });
-    }
-
-    async fn handle_channel_outbound(
-        &self,
-        id: Option<Value>,
-        params: Option<Value>,
-        outbound_tx: &mpsc::Sender<WireFrame>,
-        in_flight: &Arc<Mutex<HashMap<WireIdKey, CancellationToken>>>,
-        session_shutdown: &CancellationToken,
-    ) {
-        let Some(ref handler) = self.channel_outbound_handler else {
-            let _ = outbound_tx
-                .send(WireFrame::err_result(
-                    id,
-                    rpc_code::METHOD_NOT_FOUND,
-                    "channel.outbound handler not registered",
-                ))
-                .await;
-            return;
-        };
-        let Some(raw) = params else {
-            let _ = outbound_tx
-                .send(WireFrame::err_result(
-                    id,
-                    rpc_code::INVALID_PARAMS,
-                    "missing channel.outbound params",
-                ))
-                .await;
-            return;
-        };
-        let invoke: WireChannelOutboundParams = match serde_json::from_value(raw) {
-            Ok(p) => p,
-            Err(err) => {
-                let _ = outbound_tx
-                    .send(WireFrame::err_result(
-                        id,
-                        rpc_code::INVALID_PARAMS,
-                        format!("invalid channel.outbound params: {err}"),
-                    ))
-                    .await;
-                return;
-            }
-        };
-
-        let handler = Arc::clone(handler);
-        let req_token = session_shutdown.child_token();
-        let id_key = id.as_ref().and_then(WireIdKey::from_value);
-        if let Some(ref key) = id_key {
-            let mut guard = in_flight.lock().await;
-            guard.insert(key.clone(), req_token.clone());
-        }
-
-        let out_tx = outbound_tx.clone();
-        let in_flight_ref = Arc::clone(in_flight);
-        tokio::spawn(async move {
-            let outcome = handler(invoke, req_token).await;
-            if let Some(ref key) = id_key {
-                let mut guard = in_flight_ref.lock().await;
-                guard.remove(key);
-            }
-            let frame = match outcome {
-                Ok(res) => match serde_json::to_value(res) {
-                    Ok(val) => WireFrame::ok_result(id, val),
-                    Err(err) => WireFrame::err_result(
-                        id,
-                        rpc_code::INTERNAL_ERROR,
-                        format!("serialize channel.outbound ack: {err}"),
-                    ),
-                },
-                Err(SdkError::Cancelled) => {
-                    WireFrame::err_result(id, rpc_code::CANCELLED, "request cancelled")
-                }
-                Err(SdkError::Rpc { code, message }) => WireFrame::err_result(id, code, message),
-                Err(err) => WireFrame::err_result(id, rpc_code::INTERNAL_ERROR, err.to_string()),
-            };
-            let _ = out_tx.send(frame).await;
-        });
-    }
 }
 
 fn serialize_frame(frame: &WireFrame, max_bytes: usize) -> Result<String, SdkError> {
@@ -1260,6 +867,7 @@ mod tests {
     use tokio::sync::Notify;
 
     use super::*;
+    use crate::protocol::WIDGET_RESOLVE_METHOD;
 
     fn test_client() -> Result<WireClient, SdkError> {
         let cfg = WireClientConfig::new(
@@ -1401,6 +1009,93 @@ mod tests {
         assert_eq!(
             second_reply.result.as_ref().map(|r| &r["probe"]),
             Some(&json!("slow"))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dispatches_widget_resolve_and_custom_rpc_methods()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let cfg = WireClientConfig::new(
+            "ws://127.0.0.1:9999/api/v1/ext/wire/ws",
+            "test-token",
+            "sdk-widget-test",
+            "1.0.0",
+        );
+        let client = WireClient::builder(cfg)
+            .on_widget_resolve(Arc::new(|params, _cancel| {
+                Box::pin(async move {
+                    Ok(json!({
+                        "status": "ok",
+                        "widget_id": params.widget_id,
+                        "widget_type": params.widget_type,
+                        "size": params.size,
+                    }))
+                })
+            }))
+            .on_rpc(
+                "widget.matrix_summary",
+                Arc::new(|params, _cancel| {
+                    Box::pin(async move { Ok(json!({ "custom": true, "echo": params })) })
+                }),
+            )
+            .build()?;
+
+        let (tx, mut rx) = mpsc::channel(8);
+        let pending: PendingHostCalls = Arc::new(Mutex::new(HashMap::new()));
+        let in_flight: InFlightTasks = Arc::new(Mutex::new(HashMap::new()));
+        let shutdown = CancellationToken::new();
+
+        let widget_req = WireFrame::request(
+            "w-1",
+            WIDGET_RESOLVE_METHOD,
+            json!({
+                "space_id": "sp-1",
+                "widget_id": "card-1",
+                "widget_type": "summary",
+                "size": "2x1",
+                "config": { "limit": 5 }
+            }),
+        );
+        client
+            .dispatch_frame(widget_req, &tx, &pending, &in_flight, &shutdown)
+            .await;
+        let widget_reply = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await?
+            .ok_or("expected widget.resolve reply")?;
+        assert_eq!(widget_reply.id, Some(json!("w-1")));
+        assert_eq!(
+            widget_reply.result.as_ref().map(|r| &r["widget_type"]),
+            Some(&json!("summary"))
+        );
+
+        let custom_req = WireFrame::request(
+            "c-1",
+            "widget.matrix_summary",
+            json!({ "space_id": "sp-1" }),
+        );
+        client
+            .dispatch_frame(custom_req, &tx, &pending, &in_flight, &shutdown)
+            .await;
+        let custom_reply = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await?
+            .ok_or("expected custom rpc reply")?;
+        assert_eq!(custom_reply.id, Some(json!("c-1")));
+        assert_eq!(
+            custom_reply.result.as_ref().map(|r| &r["custom"]),
+            Some(&json!(true))
+        );
+
+        let unknown_req = WireFrame::request("u-1", "unknown.method", json!({}));
+        client
+            .dispatch_frame(unknown_req, &tx, &pending, &in_flight, &shutdown)
+            .await;
+        let unknown_reply = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await?
+            .ok_or("expected method not found reply")?;
+        assert_eq!(
+            unknown_reply.error.as_ref().map(|e| e.code),
+            Some(rpc_code::METHOD_NOT_FOUND)
         );
         Ok(())
     }

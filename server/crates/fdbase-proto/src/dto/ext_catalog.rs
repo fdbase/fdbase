@@ -1,64 +1,9 @@
 //! Unified Extension Catalog DTOs unifying builtin, sidecar, MCP, skill, and harness
 //! plugins under a single ADR-0002 identity model, plus ADR-0004 `PluginWidgetDecl`.
 
-use std::collections::HashMap;
-
+pub use fdbase_ext_schema::{PluginWidgetDecl, PluginWidgetQuickActions};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-
-/// Optional quick actions advertised on a plugin's home widget chrome (ADR-0004 §6).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct PluginWidgetQuickActions {
-    #[serde(
-        default,
-        alias = "createCommand",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub create_command: Option<String>,
-    #[serde(default, alias = "openRoute", skip_serializing_if = "Option::is_none")]
-    pub open_route: Option<String>,
-}
-
-fn default_widget_render_mode() -> String {
-    "declarative".to_string()
-}
-
-fn default_widget_size() -> String {
-    "1x1".to_string()
-}
-
-/// Declarative home widget contribution advertised by a plugin manifest (ADR-0004 §6).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct PluginWidgetDecl {
-    pub id: String,
-    pub title: HashMap<String, String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<HashMap<String, String>>,
-    #[serde(default = "default_widget_render_mode", alias = "renderMode")]
-    pub render_mode: String,
-    #[serde(default, alias = "supportedSizes")]
-    pub supported_sizes: Vec<String>,
-    #[serde(default = "default_widget_size", alias = "defaultSize")]
-    pub default_size: String,
-    #[serde(
-        default,
-        alias = "quickActions",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub quick_actions: Option<PluginWidgetQuickActions>,
-    #[serde(
-        default,
-        alias = "configSchema",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub config_schema: Option<serde_json::Value>,
-    #[serde(
-        default,
-        alias = "dataEndpoint",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub data_endpoint: Option<String>,
-}
 
 /// Single entry in the unified extension catalog (`GET /api/v1/extensions/catalog`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -97,6 +42,8 @@ pub struct UnifiedExtensionCatalogResponse {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
 
     #[test]

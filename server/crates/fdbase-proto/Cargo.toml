@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 chrono.workspace = true
+fdbase-ext-schema = { workspace = true, features = ["utoipa"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

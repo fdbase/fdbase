@@ -1176,6 +1176,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "ed25519-dalek",
+ "fdbase-ext-schema",
  "fdbase-platform",
  "fdbase-proto",
  "flate2",
@@ -1193,6 +1194,16 @@ dependencies = [
  "utoipa",
  "uuid",
  "wasmtime",
+]
+
+[[package]]
+name = "fdbase-ext-schema"
+version = "1.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "utoipa",
 ]
 
 [[package]]
@@ -1373,6 +1384,7 @@ name = "fdbase-proto"
 version = "1.0.0"
 dependencies = [
  "chrono",
+ "fdbase-ext-schema",
  "serde",
  "serde_json",
  "thiserror",

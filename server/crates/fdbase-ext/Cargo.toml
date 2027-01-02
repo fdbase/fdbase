@@ -11,6 +11,7 @@ workspace = true
 base64.workspace = true
 chrono.workspace = true
 ed25519-dalek.workspace = true
+fdbase-ext-schema = { workspace = true, features = ["utoipa"] }
 fdbase-platform.workspace = true
 fdbase-proto.workspace = true
 flate2.workspace = true

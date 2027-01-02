@@ -39,6 +39,9 @@ fn sample_manifest() -> ManifestV2 {
         driver: None,
         capability_slots: Vec::new(),
         ui_slots: Vec::new(),
+        widgets: Vec::new(),
+        depends_on: Vec::new(),
+        parent_plugin: None,
         runtime: RuntimeSpec {
             tier: RuntimeTier::Sidecar,
             transport: TransportType::ReverseWs,

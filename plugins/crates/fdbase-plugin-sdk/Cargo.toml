@@ -11,6 +11,7 @@ path = "src/bin/fdbase-echo-sidecar.rs"
 
 [dependencies]
 chrono = { version = "0.4", features = ["serde"] }
+fdbase-ext-schema = { path = "../../../server/crates/fdbase-ext-schema" }
 futures-util = "0.3"
 semver = "1"
 serde = { version = "1", features = ["derive"] }

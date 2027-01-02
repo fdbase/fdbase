@@ -39,10 +39,10 @@ pub use connect_driver::{
 };
 pub use fitout::{FitoutService, MAX_FITOUT_LIST_LIMIT};
 pub use manifest::{
-    EventHooksSpec, MANIFEST_SCHEMA_VERSION_V2, MAX_PUBLIC_ROUTES, ManifestV2, NetworkPolicy,
-    PermissionsSpec, PgIsolationMode, PluginCapabilitySlot, PluginDriver, PluginGrade,
-    PluginWidgetDecl, PluginWidgetQuickActions, ResourceQuotaSpec, RuntimeSpec, RuntimeTier,
-    TransportType, UiSlot, VaultSecretDecl, validate_constitution,
+    EventHooksSpec, MANIFEST_SCHEMA_VERSION_V2, MAX_DEPENDS_ON, MAX_PUBLIC_ROUTES, ManifestV2,
+    NetworkPolicy, PermissionsSpec, PgIsolationMode, PluginCapabilitySlot, PluginDriver,
+    PluginGrade, PluginWidgetDecl, PluginWidgetQuickActions, ResourceQuotaSpec, RuntimeSpec,
+    RuntimeTier, SchemaError, TransportType, UiSlot, VaultSecretDecl, validate_constitution,
     validate_manifest_parent_hierarchy, validate_parent_plugin,
 };
 pub use mcp::{

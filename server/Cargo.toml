@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/fdbase-proto",
+    "crates/fdbase-ext-schema",
     "crates/fdbase-connect-proto",
     "crates/fdbase-comm-sync",
     "crates/fdbase-platform",
@@ -38,6 +39,7 @@ expect_used = "deny"
 [workspace.dependencies]
 # Internal workspace crates
 fdbase-proto = { path = "crates/fdbase-proto" }
+fdbase-ext-schema = { path = "crates/fdbase-ext-schema" }
 fdbase-connect-proto = { path = "crates/fdbase-connect-proto" }
 fdbase-platform = { path = "crates/fdbase-platform" }
 fdbase-calendar-sync = { path = "crates/fdbase-calendar-sync" }

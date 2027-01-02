@@ -1,0 +1,20 @@
+[package]
+name = "fdbase-ext-schema"
+version = "1.0.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Single-source-of-truth (SSOT) extension manifest schema and constitution validator for FDBase server and plugin SDK"
+
+[features]
+default = []
+utoipa = ["dep:utoipa"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+utoipa = { version = "5", optional = true }
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
