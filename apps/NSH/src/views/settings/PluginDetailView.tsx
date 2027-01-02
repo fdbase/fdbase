@@ -257,7 +257,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             </If>
           </If>
 
-          {/* Language Pack CTA (all 5 packs equal) */}
+          {/* Language Pack CTA (official & local/community packs equal) */}
           <If when={props.item.kind === "locale" && Boolean(props.item.localePack)}>
             <If
               when={Boolean(props.item.localePack?.installed)}
@@ -265,6 +265,8 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                 <ToneButton
                   variant="primary"
                   testID="plugin-detail-install-locale-btn"
+                  busy={Boolean(props.busy)}
+                  disabled={Boolean(props.busy)}
                   label={t("settings.plugins.locale.install")}
                   onPress={() => props.onInstallLocale?.(props.item)}
                 />
@@ -275,6 +277,8 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                   <ToneButton
                     variant="primary"
                     testID="plugin-detail-apply-locale-btn"
+                    busy={Boolean(props.busy)}
+                    disabled={Boolean(props.busy)}
                     label={t("settings.plugins.locale.useNow")}
                     onPress={() => props.onApplyLocale?.(props.item)}
                   />
@@ -282,7 +286,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                 <ToneButton
                   variant="secondary"
                   testID="plugin-detail-uninstall-locale-btn"
-                  disabled={!props.item.localePack?.canUninstall}
+                  disabled={Boolean(props.busy) || !props.item.localePack?.canUninstall}
                   tooltip={!props.item.localePack?.canUninstall ? t("settings.plugins.locale.lastLocaleGuard") : undefined}
                   accessibilityLabel={
                     props.item.localePack?.canUninstall

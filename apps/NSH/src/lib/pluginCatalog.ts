@@ -7,7 +7,7 @@
  * - Live merge with `/api/v1/plugins`, `/api/v1/extensions/catalog`, and local CLI Harnesses.
  */
 import type { PluginIconKey } from "../ui/PluginIcon";
-import { DEFAULT_INSTALLED_LOCALES, type LocaleId, type MessageKey } from "./i18n";
+import type { LocaleId, LocalePackDescriptor, MessageKey } from "./i18n";
 import { isSamePluginId, resolveBackendPluginHierarchy } from "./pluginHierarchy";
 import { buildLocalePackStoreItems, type StoreLocalePackMeta } from "./pluginLocaleCatalog";
 import type {
@@ -652,6 +652,7 @@ export interface MergePluginStoreInput {
   fitoutInstalls?: FitoutInstallSummary[];
   activeThemeSlug?: string | null;
   installedLocales?: readonly LocaleId[];
+  installedPacks?: readonly LocalePackDescriptor[];
   activeLocale?: LocaleId;
 }
 
@@ -729,7 +730,7 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
   const {
     backendPlugins, extensionCatalog, harnesses, locale,
     mcpServers, skills, fitoutInstalls, activeThemeSlug,
-    installedLocales, activeLocale,
+    installedLocales, installedPacks, activeLocale,
   } = input;
   const isZh = locale === "zh-CN";
   const items: StorePluginItem[] = [];
@@ -905,11 +906,12 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
     });
   }
 
-  // 2.2. 5 Equal G0 Declarative Language Packs
+  // 2.2. G0 Declarative Language Packs (Official + Disk Community Packs)
   items.push(
     ...buildLocalePackStoreItems({
       locale,
-      installedLocales: installedLocales ?? DEFAULT_INSTALLED_LOCALES,
+      installedLocales,
+      installedPacks,
       activeLocale: activeLocale ?? locale,
     }),
   );

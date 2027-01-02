@@ -5,9 +5,8 @@
 import { batch, setColorScheme, Storage } from "nsh";
 import { apiClient, configureApiClient } from "../api";
 import {
-  applyPersistedInstalledLocales,
   applyPersistedLocale,
-  PREF_INSTALLED_LOCALES,
+  hydrateLocalePacksFromDisk,
   PREF_LOCALE,
   t,
 } from "../i18n";
@@ -77,7 +76,6 @@ export async function restorePersistedPreferences(): Promise<DesktopPrefs> {
       savedSidebar,
       savedRoute,
       savedLocale,
-      savedInstalledLocales,
       savedBoundsRaw,
       savedSpace,
       savedNavOrderRaw,
@@ -91,10 +89,10 @@ export async function restorePersistedPreferences(): Promise<DesktopPrefs> {
       Storage.getItem(PREF_SIDEBAR).catch(() => null),
       Storage.getItem(PREF_ROUTE).catch(() => null),
       Storage.getItem(PREF_LOCALE).catch(() => null),
-      Storage.getItem(PREF_INSTALLED_LOCALES).catch(() => null),
       Storage.getItem(PREF_WINDOW_BOUNDS).catch(() => null),
       Storage.getItem(PREF_SPACE).catch(() => null),
       Storage.getItem(PREF_NAV_ORDER).catch(() => null),
+      hydrateLocalePacksFromDisk().catch(() => undefined),
       loadUserProfileOverrides().catch(() => undefined),
     ]);
     const mode = prefs.appearanceMode ?? savedAppearance;
@@ -132,7 +130,6 @@ export async function restorePersistedPreferences(): Promise<DesktopPrefs> {
     } catch {
       // ignore in headless environments without theme host
     }
-    applyPersistedInstalledLocales(savedInstalledLocales);
     applyPersistedLocale(prefs.locale ?? savedLocale);
     if (
       savedSidebarMode === "expanded" ||

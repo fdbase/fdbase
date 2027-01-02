@@ -1,0 +1,36 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "locale",
+  "id": "fdbase.locale.ko",
+  "slug": "locale-ko",
+  "version": "1.0.0",
+  "minHostVersion": "0.3.0",
+  "tier": "tier1",
+  "status": "published",
+  "certification": "gold",
+  "locale": "ko",
+  "bcp47": "ko-KR",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Korean Language Pack",
+    "zh-CN": "韩语语言包"
+  },
+  "description": {
+    "en": "Official G0 declarative Korean (ko-KR) UI language pack for FDBase.",
+    "zh-CN": "FDBase 官方 G0 声明式韩语（ko-KR）界面语言包。"
+  },
+  "artifacts": {
+    "localeJson": {
+      "url": "https://github.com/fdbase/plugins/releases/download/locales-v1.0.0/ko.json",
+      "sha256": "925598fb91f2b77439447b8d0fc28e072c861f25c38ea1c357147258f9db11ff",
+      "sizeBytes": 152946,
+      "maxSizeBytes": 16777216
+    }
+  }
+}

@@ -2,6 +2,17 @@
  * Unit & headless UI integration tests for the ZCode-aligned Plugin Marketplace & Detail View.
  */
 import { describe, expect, open, type StubResponse, test } from "nsh/test";
+import {
+  installedLocaleIds,
+  installedLocalePacks,
+  installLocalePack,
+  installLocalePackFromJson,
+  parseLocalePackJson,
+  resetLocalePacksForTest,
+  resolvedLocale,
+  setLocalePreference,
+  t,
+} from "../../lib/i18n";
 import { nativeBridge, setNativeBridgeForTest } from "../../lib/native";
 import {
   CORE_PLUGIN_META,
@@ -9,6 +20,7 @@ import {
   OFFICIAL_REGISTRY_ENTRIES,
   PLUGIN_MARKET_GROUP_ORDER,
 } from "../../lib/pluginCatalog";
+import { createLocalePackActions } from "../../lib/pluginLocaleCatalog";
 import type {
   CliAgentDiagnostic,
   HarnessAgentInfo,
@@ -303,6 +315,142 @@ describe("Plugin Marketplace icon coverage & catalog merge", () => {
     expect(soloJa?.localePack?.installed).toBe(true);
     expect(soloJa?.localePack?.isActive).toBe(true);
     expect(soloJa?.localePack?.canUninstall).toBe(false);
+
+    // Third-party community disk pack (fr) merges dynamically into locales channel with local/community origin & filePath
+    const frPack = parseLocalePackJson(
+      JSON.stringify({
+        schema_version: "fdbase.locale.pack/v1",
+        id: "community.locale.fr",
+        locale: "fr",
+        version: "1.0.0",
+        nativeName: "Français",
+        englishName: "French",
+        scriptGlyph: "Fr",
+        specimen: "Bonjour, le monde",
+        bcp47: "fr-FR",
+        matchPrefixes: ["fr"],
+        messages: { "settings.plugins.tab.locale": "Packs de langue" },
+      }),
+      { filePath: "/Users/test/Library/Application Support/FDBase/plugins/locales/fr.json" },
+    );
+    const mergedWithCommunity = mergePluginStoreCatalog({
+      backendPlugins: [],
+      extensionCatalog: [],
+      harnesses: [],
+      locale: "zh-CN",
+      installedLocales: ["zh-CN", "en", "fr"],
+      installedPacks: [frPack],
+      activeLocale: "fr",
+    });
+    const frItem = mergedWithCommunity.find((i) => i.id === "community.locale.fr");
+    const zhOfficial = mergedWithCommunity.find((i) => i.id === "fdbase.locale.zh-cn");
+    expect(zhOfficial?.originLabel).toBe("FDBase 官方 · G0 声明式语言包");
+    expect(frItem?.kind).toBe("locale");
+    expect(frItem?.marketGroup).toBe("locales");
+    expect(frItem?.slug).toBe("locale-fr");
+    expect(frItem?.title).toBe("Français");
+    expect(frItem?.originLabel).toBe("本地/社区 · G0 声明式语言包");
+    expect(frItem?.localePack?.isOfficial).toBe(false);
+    expect(frItem?.localePack?.installed).toBe(true);
+    expect(frItem?.localePack?.isActive).toBe(true);
+    expect(frItem?.localePack?.canUninstall).toBe(true);
+    expect(frItem?.localePack?.scriptGlyph).toBe("Fr");
+    expect(frItem?.localePack?.filePath).toBe(
+      "/Users/test/Library/Application Support/FDBase/plugins/locales/fr.json",
+    );
+  });
+
+  test("executes async disk-backed createLocalePackActions for third-party file import, live switch, uninstalling zh-CN/en, and LAST_LOCALE_GUARD", async () => {
+    const frJson = JSON.stringify({
+      schema_version: "fdbase.locale.pack/v1",
+      id: "community.locale.fr",
+      locale: "fr",
+      version: "1.0.0",
+      nativeName: "Français",
+      englishName: "French",
+      scriptGlyph: "Fr",
+      specimen: "Bonjour, le monde",
+      bcp47: "fr-FR",
+      matchPrefixes: ["fr"],
+      messages: { "settings.plugins.tab.locale": "Packs de langue" },
+    });
+
+    setNativeBridgeForTest({
+      localePackInstallFile: async (sourcePath) => {
+        if (sourcePath !== "/tmp/community/fr.json") {
+          throw new Error(`FILE_OPEN_FAILED: ${sourcePath}`);
+        }
+        return nativeBridge.localePackInstallJson(frJson);
+      },
+    });
+    resetLocalePacksForTest();
+
+    const busy = new Set<string>();
+    let importing = false;
+    const toasts: Array<{ title: string; severity: string }> = [];
+    const uninstalledCommunity: string[] = [];
+
+    const actions = createLocalePackActions({
+      isZh: () => resolvedLocale() === "zh-CN",
+      isBusy: (id) => busy.has(id),
+      setBusy: (id, v) => {
+        if (v) busy.add(id);
+        else busy.delete(id);
+      },
+      isImporting: () => importing,
+      setImporting: (v) => {
+        importing = v;
+      },
+      pickFile: async () => "/tmp/community/fr.json",
+      notify: (toast) => toasts.push({ title: toast.title, severity: toast.severity }),
+      onUninstalledCommunityPack: (id) => uninstalledCommunity.push(id),
+    });
+
+    try {
+      await actions.importFromFile();
+      expect(installedLocaleIds()).toEqual(["zh-CN", "en", "fr"]);
+
+      const buildItem = (pluginId: string) =>
+        mergePluginStoreCatalog({
+          backendPlugins: [],
+          extensionCatalog: [],
+          harnesses: [],
+          locale: resolvedLocale(),
+          installedLocales: installedLocaleIds(),
+          installedPacks: installedLocalePacks(),
+          activeLocale: resolvedLocale(),
+        }).find((i) => i.id === pluginId)!;
+
+      // Activate fr live
+      await actions.apply(buildItem("community.locale.fr"));
+      expect(resolvedLocale()).toBe("fr");
+      expect(t("settings.plugins.tab.locale")).toBe("Packs de langue");
+
+      // Uninstall zh-CN and en -> fr remains alone
+      await actions.uninstall(buildItem("fdbase.locale.zh-cn"));
+      await actions.uninstall(buildItem("fdbase.locale.en"));
+      expect(installedLocaleIds()).toEqual(["fr"]);
+
+      // Attempting to uninstall sole remaining fr triggers LAST_LOCALE_GUARD warning
+      await actions.uninstall(buildItem("community.locale.fr"));
+      expect(installedLocaleIds()).toEqual(["fr"]);
+      expect(toasts[toasts.length - 1]?.severity).toBe("warning");
+
+      // Install ja, then uninstall fr cleanly -> notifies community removal callback
+      await installLocalePack("ja");
+      await actions.uninstall(buildItem("community.locale.fr"));
+      expect(installedLocaleIds()).toEqual(["ja"]);
+      expect(resolvedLocale()).toBe("ja");
+      expect(uninstalledCommunity).toEqual(["community.locale.fr"]);
+
+      // Also verify direct JSON install helper round-trip
+      const frAgain = await installLocalePackFromJson(frJson);
+      expect(frAgain.id).toBe("fr");
+      setLocalePreference("zh-CN", false);
+    } finally {
+      setNativeBridgeForTest(null);
+      resetLocalePacksForTest();
+    }
   });
 });
 
@@ -722,6 +870,7 @@ describe("Plugin Marketplace App Store UI & Detail Page (headless)", () => {
     await app.waitFor("id:plugins-store-pane");
     await app.press("id:plugins-tab-locale");
     await app.waitFor("id:plugins-section-locales");
+    await app.waitFor("id:plugins-locale-import-btn");
 
     // Default installed: zh-CN (active) & en; zh-TW / ja / ko available for install
     await app.waitFor("id:plugin-locale-active-locale-zh-cn");
@@ -739,16 +888,22 @@ describe("Plugin Marketplace App Store UI & Detail Page (headless)", () => {
     await app.waitFor("id:plugin-locale-active-locale-zh-tw");
     await app.waitFor("text:語言包");
 
-    // Open zh-TW detail view and verify specimen, glyph, BCP 47, coverage
+    // Open zh-TW detail view and verify specimen, glyph, BCP 47, coverage, and hidden disk filePath
     await app.press("id:plugin-card-open-locale-zh-tw");
     await app.waitFor("id:plugin-detail-locale-section");
     await app.waitFor("id:plugin-detail-locale-glyph");
     await app.waitFor("id:plugin-detail-locale-bcp47");
     await app.waitFor("id:plugin-detail-locale-coverage");
+    await app.waitFor("id:plugin-detail-locale-filepath");
     expect(app.texts()).toContain("繁");
     expect(app.texts()).toContain("zh-TW");
     expect(app.texts()).toContain("你好，世界");
     expect(app.texts().some((txt) => txt.includes("100%"))).toBe(true);
+    // Raw disk path is concealed by SettingsHiddenDetail until revealed on demand
+    expect(app.texts().join(" ")).not.toContain("/tmp/fdbase-headless/plugins/locales/zh-TW.json");
+    await app.press("id:plugin-detail-locale-filepath-reveal");
+    await app.waitFor("id:plugin-detail-locale-filepath-value");
+    expect(app.texts().join(" ")).toContain("/tmp/fdbase-headless/plugins/locales/zh-TW.json");
     await app.press("id:plugin-detail-back");
     await app.waitFor("id:plugins-section-locales");
 

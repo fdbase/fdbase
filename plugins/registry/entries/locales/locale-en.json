@@ -1,0 +1,36 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "locale",
+  "id": "fdbase.locale.en",
+  "slug": "locale-en",
+  "version": "1.0.0",
+  "minHostVersion": "0.3.0",
+  "tier": "tier1",
+  "status": "published",
+  "certification": "gold",
+  "locale": "en",
+  "bcp47": "en-US",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "English Language Pack",
+    "zh-CN": "英语语言包"
+  },
+  "description": {
+    "en": "Official G0 declarative English (en-US) UI language pack for FDBase.",
+    "zh-CN": "FDBase 官方 G0 声明式英语（en-US）界面语言包。"
+  },
+  "artifacts": {
+    "localeJson": {
+      "url": "https://github.com/fdbase/plugins/releases/download/locales-v1.0.0/en.json",
+      "sha256": "895471bf0d0e75eb56efb4292a4061c6a0f57ee23f733a18efd846a34f0d07a9",
+      "sizeBytes": 138109,
+      "maxSizeBytes": 16777216
+    }
+  }
+}

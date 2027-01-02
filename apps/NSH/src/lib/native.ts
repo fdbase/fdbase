@@ -11,6 +11,13 @@ import {
   createSpeechDictationHeadlessDefaults,
   type NativeAudioStartRequest,
 } from "./nativeAudioHelpers";
+import {
+  createLocalePackHeadlessDefaults,
+  type InstalledLocalePackFile,
+  type LocalePacksListResponse,
+  type LocalePackUninstallResponse,
+} from "./nativeLocalePackHelpers";
+export type { InstalledLocalePackFile, LocalePacksListResponse, LocalePackUninstallResponse };
 import type {
   AddWorkspacePermissionRuleRequest,
   AudioDevice,
@@ -167,9 +174,13 @@ export interface NativeBridge {
   oidcRedeemManual(serverId: string, code: string): Promise<OidcLoginResult>;
   oidcCancel(serverId?: string): Promise<boolean>;
 
-  // Atomic desktop prefs, diagnostics, trusted proxy/CA & safe OS shell plumbing
+  // Atomic desktop prefs, locale pack plugins, diagnostics, trusted proxy/CA & safe OS shell plumbing
   appStateGet(): Promise<DesktopPrefs>;
   appStatePatch(patch: Partial<DesktopPrefs>): Promise<DesktopPrefs>;
+  localePacksList(): Promise<LocalePacksListResponse>;
+  localePackInstallJson(rawJson: string): Promise<InstalledLocalePackFile>;
+  localePackInstallFile(sourcePath: string): Promise<InstalledLocalePackFile>;
+  localePackUninstall(localeOrPluginId: string): Promise<LocalePackUninstallResponse>;
   desktopSnapshot(serverId?: string): Promise<DesktopSnapshot>;
   diagnosticsPreferences(): Promise<DiagnosticsPreferences>;
   diagnosticsPreferencesPatch(patch: DiagnosticsPreferencesPatch): Promise<DiagnosticsPreferences>;
@@ -631,6 +642,13 @@ const defaultBridge: NativeBridge = {
 
   appStateGet: () => invokeRaw<DesktopPrefs>("appStateGet", []),
   appStatePatch: (patch) => invokeRaw<DesktopPrefs>("appStatePatch", [JSON.stringify(patch)]),
+  localePacksList: () => invokeRaw<LocalePacksListResponse>("localePacksList", []),
+  localePackInstallJson: (rawJson) =>
+    invokeRaw<InstalledLocalePackFile>("localePackInstallJson", [rawJson]),
+  localePackInstallFile: (sourcePath) =>
+    invokeRaw<InstalledLocalePackFile>("localePackInstallFile", [sourcePath]),
+  localePackUninstall: (localeOrPluginId) =>
+    invokeRaw<LocalePackUninstallResponse>("localePackUninstall", [localeOrPluginId]),
   desktopSnapshot: (serverId) =>
     invokeRaw<DesktopSnapshot>("desktopSnapshot", [serverId ?? null]),
   diagnosticsPreferences: () => invokeRaw<DiagnosticsPreferences>("diagnosticsPreferences", []),
@@ -1008,81 +1026,20 @@ function createWaveAHeadlessTestDefaults(): Partial<NativeBridge> {
       return { ...diagPrefs };
     },
     fallbackClearHealth: async () => true,
-    worktreeAudit: async (repoRoot) => ({
-      repoRoot,
-      entries: [],
-      totalDiskBytes: 0,
-      managedDiskBytes: 0,
-      orphanCount: 0,
-      prunableCount: 0,
-    }),
-    worktreeCleanupOrphans: async () => ({
-      removedThreadIds: [],
-      skippedOccupiedIds: [],
-      pruned: true,
-      freedBytes: 0,
-    }),
-    gitStage: async (repoRoot, paths) => ({
-      ok: true,
-      repoRoot,
-      affectedPaths: paths ?? [],
-      all: !paths || paths.length === 0,
-    }),
-    gitUnstage: async (repoRoot, paths) => ({
-      ok: true,
-      repoRoot,
-      affectedPaths: paths ?? [],
-      all: !paths || paths.length === 0,
-    }),
-    gitDiscard: async (repoRoot, opts) => ({
-      ok: true,
-      repoRoot,
-      affectedPaths: opts?.paths ?? [],
-      all: !opts?.paths || opts.paths.length === 0,
-    }),
-    gitCommit: async (repoRoot, message) => ({
-      repoRoot,
-      sha: "0000000000000000000000000000000000000000",
-      shortSha: "0000000",
-      message,
-    }),
-    gitCheckpointCreate: async (repoRoot, opts) => ({
-      checkpointId: `ckpt-${Date.now()}`,
-      repoRoot,
-      headSha: "0000000000000000000000000000000000000000",
-      label: opts?.label ?? null,
-      createdAt: new Date().toISOString(),
-      files: [],
-    }),
-    gitCheckpointRollback: async (_repoRoot, req) => ({
-      checkpointId: req.checkpointId,
-      dryRun: Boolean(req.dryRun),
-      applied: !req.dryRun,
-      headMatched: true,
-      restoredFiles: [],
-      removedFiles: [],
-      conflicts: [],
-    }),
+    worktreeAudit: async (repoRoot) => ({ repoRoot, entries: [], totalDiskBytes: 0, managedDiskBytes: 0, orphanCount: 0, prunableCount: 0 }),
+    worktreeCleanupOrphans: async () => ({ removedThreadIds: [], skippedOccupiedIds: [], pruned: true, freedBytes: 0 }),
+    gitStage: async (repoRoot, paths) => ({ ok: true, repoRoot, affectedPaths: paths ?? [], all: !paths || paths.length === 0 }),
+    gitUnstage: async (repoRoot, paths) => ({ ok: true, repoRoot, affectedPaths: paths ?? [], all: !paths || paths.length === 0 }),
+    gitDiscard: async (repoRoot, opts) => ({ ok: true, repoRoot, affectedPaths: opts?.paths ?? [], all: !opts?.paths || opts.paths.length === 0 }),
+    gitCommit: async (repoRoot, message) => ({ repoRoot, sha: "0000000000000000000000000000000000000000", shortSha: "0000000", message }),
+    gitCheckpointCreate: async (repoRoot, opts) => ({ checkpointId: `ckpt-${Date.now()}`, repoRoot, headSha: "0000000000000000000000000000000000000000", label: opts?.label ?? null, createdAt: new Date().toISOString(), files: [] }),
+    gitCheckpointRollback: async (_repoRoot, req) => ({ checkpointId: req.checkpointId, dryRun: Boolean(req.dryRun), applied: !req.dryRun, headMatched: true, restoredFiles: [], removedFiles: [], conflicts: [] }),
     backgroundShellList: async () => [],
-    backgroundShellTail: async (taskId) => ({
-      taskId,
-      running: false,
-      exitCode: 0,
-      totalBytes: 0,
-      tailBytes: 0,
-      truncated: false,
-      watchdogKilled: false,
-      content: "",
-    }),
+    backgroundShellTail: async (taskId) => ({ taskId, running: false, exitCode: 0, totalBytes: 0, tailBytes: 0, truncated: false, watchdogKilled: false, content: "" }),
     backgroundShellCancel: async () => false,
-    discoveryImportProbe: async () => ({
-      probedAt: new Date().toISOString(),
-      candidates: [],
-      newCount: 0,
-      conflictCount: 0,
-      defaultConflictAction: "skip",
-    }),
+    discoveryImportProbe: async () => ({ probedAt: new Date().toISOString(), candidates: [], newCount: 0, conflictCount: 0, defaultConflictAction: "skip" }),
     ...createSpeechDictationHeadlessDefaults(),
+    ...createLocalePackHeadlessDefaults(),
   };
 }
 

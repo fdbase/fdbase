@@ -3,11 +3,12 @@
  * rendered inside `PluginDetailView` for G0 declarative Language Pack plugins.
  */
 import { type JSX, Text, View } from "nsh";
-import { t } from "../../lib/i18n";
+import { resolvedLocale, t } from "../../lib/i18n";
 import { formatPackageBytes } from "../../lib/pluginCatalog";
 import type { StoreLocalePackMeta } from "../../lib/pluginLocaleCatalog";
 import { ToneIcon } from "../../ui";
 import { G2 } from "../agent/motionPresets";
+import { SettingsHiddenDetail } from "./SettingsVisualCards";
 
 export interface LocalePackDetailSectionProps {
   pack: StoreLocalePackMeta;
@@ -15,6 +16,10 @@ export interface LocalePackDetailSectionProps {
 
 export function LocalePackDetailSection(props: LocalePackDetailSectionProps): JSX.Element {
   const clampedPercent = () => Math.min(100, Math.max(0, props.pack.coveragePercent));
+  const isZh = () => {
+    const loc = resolvedLocale();
+    return loc === "zh-CN" || loc === "zh-TW" || loc.toLowerCase().startsWith("zh");
+  };
 
   return (
     <View testID="plugin-detail-locale-section" class="gap-4">
@@ -104,6 +109,19 @@ export function LocalePackDetailSection(props: LocalePackDetailSectionProps): JS
               {formatPackageBytes(props.pack.sizeBytes)}
             </Text>
           </View>
+          <If when={Boolean(props.pack.installed && props.pack.filePath)}>
+            <View class="flex-row items-center justify-between gap-4">
+              <Text class="text-xs text-ink-tertiary">
+                {isZh() ? "本地路径" : "Disk Path"}
+              </Text>
+              <SettingsHiddenDetail
+                testID="plugin-detail-locale-filepath"
+                label={isZh() ? "本地语言包文件" : "Local Pack File"}
+                value={props.pack.filePath ?? ""}
+                icon="folder"
+              />
+            </View>
+          </If>
         </View>
       </View>
 

@@ -206,9 +206,10 @@ class BuildIndexTest(unittest.TestCase):
         self.assertEqual(doc1["counts"]["plugins"], 0)
         self.assertEqual(doc1["counts"]["templates"], 3)
         self.assertEqual(doc1["counts"]["themes"], 3)
+        self.assertEqual(doc1["counts"]["locales"], 5)
         self.assertEqual(doc1["counts"]["presets"], 1)
-        self.assertEqual(doc1["counts"]["total"], 6)
-        self.assertEqual(doc1["counts"]["published"], 5)
+        self.assertEqual(doc1["counts"]["total"], 11)
+        self.assertEqual(doc1["counts"]["published"], 10)
 
         tmpl_by_slug = {t["slug"]: t for t in doc1["templates"]}
         self.assertEqual(
@@ -223,6 +224,16 @@ class BuildIndexTest(unittest.TestCase):
 
         theme_slugs = {th["slug"] for th in doc1["themes"]}
         self.assertEqual(theme_slugs, {"enterprise-slate", "tone-dark", "tone-light"})
+
+        locale_slugs = {loc["slug"] for loc in doc1["locales"]}
+        self.assertEqual(
+            locale_slugs,
+            {"locale-en", "locale-ja", "locale-ko", "locale-zh-cn", "locale-zh-tw"},
+        )
+        for loc in doc1["locales"]:
+            self.assertEqual(loc["tier"], "tier1")
+            self.assertEqual(loc["species"], "locale")
+            self.assertIn("localeJson", loc["artifacts"])
 
     def test_02_rejects_duplicate_slug_across_species(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -700,10 +711,10 @@ class BuildIndexTest(unittest.TestCase):
             self.assertTrue(any("private key block" in e for e in leak_errs))
 
     def test_20_adr0005_four_species_lock_voice_categories_and_device_card_cap(self) -> None:
-        # ADR-0005 four-species boundary MUST remain immutable
+        # Registry species directories (plugins, templates, themes, G0 declarative locales)
         self.assertEqual(
             build_index.SPECIES_DIRS,
-            {"plugin": "plugins", "template": "templates", "theme": "themes"},
+            {"plugin": "plugins", "template": "templates", "theme": "themes", "locale": "locales"},
         )
         self.assertIn("asr", build_index.ALLOWED_PLUGIN_CATEGORIES)
         self.assertIn("audio_bridge", build_index.ALLOWED_PLUGIN_CATEGORIES)
@@ -1350,6 +1361,39 @@ class BuildIndexTest(unittest.TestCase):
             legacy_prev.write_text(json.dumps({"contentSha256": doc["contentSha256"]}), encoding="utf-8")
             doc_boot = build_index.build_index_document(REPO_ROOT, prev_index_path=legacy_prev)
             self.assertEqual(doc_boot["seq"], 1)
+
+    def test_31_locale_species_validation_and_zero_code_boundary(self) -> None:
+        locales_dir = REPO_ROOT.parent / "locales"
+        for entry_file in sorted((REPO_ROOT / "entries/locales").glob("*.json")):
+            entry = json.loads(entry_file.read_text(encoding="utf-8"))
+            self.assertEqual(
+                build_index.validate_entry(entry, "locale", entry_file.stem, f"entries/locales/{entry_file.name}"),
+                [],
+            )
+            pack_path = locales_dir / f"{entry['locale']}.json"
+            self.assertTrue(pack_path.is_file(), f"missing locale pack source {pack_path}")
+            raw_bytes = pack_path.read_bytes()
+            asset = entry["artifacts"]["localeJson"]
+            self.assertEqual(asset["sizeBytes"], len(raw_bytes))
+            self.assertEqual(asset["sha256"], hashlib.sha256(raw_bytes).hexdigest())
+
+        sample = json.loads((REPO_ROOT / "entries/locales/locale-en.json").read_text(encoding="utf-8"))
+        bad_code = copy.deepcopy(sample)
+        bad_code["artifacts"]["scripts"] = ["https://github.com/fdbase/plugins/bad.js"]
+        errs_code = build_index.validate_entry(bad_code, "locale", sample["slug"], "entries/locales/locale-en.json")
+        self.assertTrue(any("zero-code locale must not declare 'scripts'" in e for e in errs_code))
+
+        bad_missing_art = copy.deepcopy(sample)
+        bad_missing_art["artifacts"] = {}
+        errs_art = build_index.validate_entry(bad_missing_art, "locale", sample["slug"], "entries/locales/locale-en.json")
+        self.assertTrue(any("must declare 'localeJson'" in e for e in errs_art))
+
+        bad_locale = copy.deepcopy(sample)
+        bad_locale["locale"] = ""
+        bad_locale["bcp47"] = ""
+        errs_meta = build_index.validate_entry(bad_locale, "locale", sample["slug"], "entries/locales/locale-en.json")
+        self.assertTrue(any(".locale:" in e for e in errs_meta))
+        self.assertTrue(any(".bcp47:" in e for e in errs_meta))
 
 
 if __name__ == "__main__":

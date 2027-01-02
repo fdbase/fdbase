@@ -1,0 +1,36 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "locale",
+  "id": "fdbase.locale.ja",
+  "slug": "locale-ja",
+  "version": "1.0.0",
+  "minHostVersion": "0.3.0",
+  "tier": "tier1",
+  "status": "published",
+  "certification": "gold",
+  "locale": "ja",
+  "bcp47": "ja-JP",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Japanese Language Pack",
+    "zh-CN": "日语语言包"
+  },
+  "description": {
+    "en": "Official G0 declarative Japanese (ja-JP) UI language pack for FDBase.",
+    "zh-CN": "FDBase 官方 G0 声明式日语（ja-JP）界面语言包。"
+  },
+  "artifacts": {
+    "localeJson": {
+      "url": "https://github.com/fdbase/plugins/releases/download/locales-v1.0.0/ja.json",
+      "sha256": "51dec87218614cf8feef97189e6c8eb6bc640199e4e6007b7e65321116af9f8f",
+      "sizeBytes": 166182,
+      "maxSizeBytes": 16777216
+    }
+  }
+}

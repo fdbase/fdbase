@@ -14,16 +14,15 @@
  *   - `installed`  : Quiet right-aligned management view of enabled/installed items
  */
 import { computed, effect, type JSX, linkedSignal, signal, Text, View } from "nsh";
+import { FileDialog } from "nsh/desktop";
 import { apiClient } from "../../lib/api";
 import {
-  canUninstallLocalePack,
   installedLocaleIds,
-  installLocalePack,
+  installedLocalePacks,
   type MessageKey,
+  reloadLocalePacksFromDisk,
   resolvedLocale,
-  setLocalePreference,
   t,
-  uninstallLocalePack,
 } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
 import {
@@ -33,6 +32,7 @@ import {
   type PluginMarketGroup,
   type StorePluginItem,
 } from "../../lib/pluginCatalog";
+import { createLocalePackActions } from "../../lib/pluginLocaleCatalog";
 import {
   isParentContainerPlugin,
   isSamePluginId,
@@ -126,6 +126,7 @@ export function PluginsSettingsPane(): JSX.Element {
   const isZh = () => resolvedLocale() === "zh-CN";
 
   const busyIds = signal<Record<string, boolean>>({});
+  const importingLocale = signal(false);
   const applyingBundleId = signal<string | null>(null);
   const mcpSheetOpen = signal(false);
   const editingMcp = signal<McpServerSummary | null>(null);
@@ -153,6 +154,7 @@ export function PluginsSettingsPane(): JSX.Element {
       fitoutInstalls: fitoutInstalls(),
       activeThemeSlug: activeThemePreset(),
       installedLocales: installedLocaleIds(),
+      installedPacks: installedLocalePacks(),
       activeLocale: resolvedLocale(),
     }),
   );
@@ -287,6 +289,7 @@ export function PluginsSettingsPane(): JSX.Element {
       } catch {
         // Fallback to full catalog reload when dev reload endpoint is unavailable
       }
+      await reloadLocalePacksFromDisk().catch(() => undefined);
       await loadAll();
       const now = new Date();
       const hh = String(now.getHours()).padStart(2, "0");
@@ -475,33 +478,18 @@ export function PluginsSettingsPane(): JSX.Element {
     pushToast({ title: t("settings.plugins.toast.themeApplied", { name: item.title }), severity: "success" });
   };
 
-  const handleInstallLocale = (item: StorePluginItem) => {
-    const loc = item.localePack?.locale;
-    if (!loc) return;
-    if (installLocalePack(loc)) {
-      pushToast({ title: t("settings.plugins.toast.localeInstalled", { name: item.title }), severity: "success" });
-    }
-  };
-
-  const handleUninstallLocale = (item: StorePluginItem) => {
-    const loc = item.localePack?.locale;
-    if (!loc) return;
-    if (!canUninstallLocalePack(loc)) {
-      pushToast({ title: t("settings.plugins.locale.lastLocaleGuard"), severity: "warning" });
-      return;
-    }
-    if (uninstallLocalePack(loc)) {
-      pushToast({ title: t("settings.plugins.toast.localeUninstalled", { name: item.title }), severity: "success" });
-    }
-  };
-
-  const handleApplyLocale = (item: StorePluginItem) => {
-    const loc = item.localePack?.locale;
-    if (!loc) return;
-    if (!item.localePack?.installed) installLocalePack(loc);
-    setLocalePreference(loc);
-    pushToast({ title: t("settings.plugins.toast.localeApplied", { name: item.title }), severity: "success" });
-  };
+  const localeActions = createLocalePackActions({
+    isZh,
+    isBusy,
+    setBusy,
+    isImporting: () => importingLocale(),
+    setImporting: (v) => importingLocale.set(v),
+    pickFile: () => FileDialog.openFile(),
+    notify: (toast) => pushToast(toast),
+    onUninstalledCommunityPack: (itemId) => {
+      if (selectedPluginId() === itemId) closeDetail();
+    },
+  });
 
   const handleApplyBundle = async (bundle: AiStarterBundle) => {
     if (applyingBundleId()) return;
@@ -666,9 +654,9 @@ export function PluginsSettingsPane(): JSX.Element {
               onOpenRoute={handleOpenRoute}
               onDeployTemplate={(item) => void handleDeployTemplate(item)}
               onApplyTheme={handleApplyTheme}
-              onInstallLocale={handleInstallLocale}
-              onUninstallLocale={handleUninstallLocale}
-              onApplyLocale={handleApplyLocale}
+              onInstallLocale={(item) => void localeActions.install(item)}
+              onUninstallLocale={(item) => void localeActions.uninstall(item)}
+              onApplyLocale={(item) => void localeActions.apply(item)}
             />
             <If when={row().right !== null} else={<View class="flex-1 min-w-0" />}>
               <PluginStoreCard
@@ -680,9 +668,9 @@ export function PluginsSettingsPane(): JSX.Element {
                 onOpenRoute={handleOpenRoute}
                 onDeployTemplate={(item) => void handleDeployTemplate(item)}
                 onApplyTheme={handleApplyTheme}
-                onInstallLocale={handleInstallLocale}
-                onUninstallLocale={handleUninstallLocale}
-                onApplyLocale={handleApplyLocale}
+                onInstallLocale={(item) => void localeActions.install(item)}
+                onUninstallLocale={(item) => void localeActions.uninstall(item)}
+                onApplyLocale={(item) => void localeActions.apply(item)}
               />
             </If>
           </View>
@@ -991,16 +979,27 @@ export function PluginsSettingsPane(): JSX.Element {
                 </View>
               </If>
 
-              {/* 5.5. Language Packs Channel (Equal G0 Declarative Packs) */}
+              {/* 5.5. Language Packs Channel (Official + Disk Community G0 Packs) */}
               <If when={activeTab() === "locale"}>
                 <View testID="plugins-section-locales" class="gap-2">
-                  <View class="flex-row items-baseline gap-2 pb-2 border-b border-border mb-1">
-                    <Text class="text-lg font-semibold text-foreground">
-                      {t("settings.plugins.tab.locale")}
-                    </Text>
-                    <Text class="text-sm text-ink-tertiary tabular-nums">
-                      {localeItems().length}
-                    </Text>
+                  <View class="flex-row items-center justify-between gap-2 pb-2 border-b border-border mb-1">
+                    <View class="flex-row items-baseline gap-2">
+                      <Text class="text-lg font-semibold text-foreground">
+                        {t("settings.plugins.tab.locale")}
+                      </Text>
+                      <Text class="text-sm text-ink-tertiary tabular-nums">
+                        {localeItems().length}
+                      </Text>
+                    </View>
+                    <ToneButton
+                      variant="secondary"
+                      size="sm"
+                      testID="plugins-locale-import-btn"
+                      busy={importingLocale()}
+                      disabled={importingLocale()}
+                      label={isZh() ? "导入语言包…" : "Import Language Pack…"}
+                      onPress={() => void localeActions.importFromFile()}
+                    />
                   </View>
                   {renderCardGrid(localeItems, "manage")}
                 </View>
@@ -1119,9 +1118,9 @@ export function PluginsSettingsPane(): JSX.Element {
           hotReloadStatus={hotReloadStatus()}
           onDeployTemplate={(item) => void handleDeployTemplate(item)}
           onApplyTheme={handleApplyTheme}
-          onInstallLocale={handleInstallLocale}
-          onUninstallLocale={handleUninstallLocale}
-          onApplyLocale={handleApplyLocale}
+          onInstallLocale={(item) => void localeActions.install(item)}
+          onUninstallLocale={(item) => void localeActions.uninstall(item)}
+          onApplyLocale={(item) => void localeActions.apply(item)}
           onRefreshHarnesses={() => void handleRefreshHarnesses()}
           onEditMcp={(server) => {
             editingMcp.set(server);

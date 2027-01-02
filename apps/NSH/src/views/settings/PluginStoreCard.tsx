@@ -244,6 +244,7 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
               <Button
                 testID={`plugin-install-locale-${props.item.slug}`}
                 accessibilityLabel={`${t("settings.plugins.locale.install")} ${props.item.title}`}
+                disabled={Boolean(props.busy)}
                 style={AGENT_MOTION.hover}
                 onPress={() => props.onInstallLocale?.(props.item)}
                 class="min-h-7 px-3 py-0.5 rounded-full bg-tint-field hover:bg-tint-strong items-center justify-center"
@@ -261,6 +262,7 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
                   <Button
                     testID={`plugin-apply-locale-${props.item.slug}`}
                     accessibilityLabel={`${t("settings.plugins.locale.useNow")} ${props.item.title}`}
+                    disabled={Boolean(props.busy)}
                     style={AGENT_MOTION.hover}
                     onPress={() => props.onApplyLocale?.(props.item)}
                     class="min-h-7 px-3 py-0.5 rounded-full bg-tint-field hover:bg-tint-strong items-center justify-center"
@@ -285,7 +287,7 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
                     ? `${t("settings.plugins.locale.uninstall")} ${props.item.title}`
                     : t("settings.plugins.locale.lastLocaleGuard")
                 }
-                disabled={!props.item.localePack?.canUninstall}
+                disabled={Boolean(props.busy) || !props.item.localePack?.canUninstall}
                 style={AGENT_MOTION.hover}
                 onPress={() => props.onUninstallLocale?.(props.item)}
                 class={`min-h-7 px-2.5 py-0.5 rounded-full items-center justify-center ${

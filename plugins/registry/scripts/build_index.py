@@ -94,12 +94,14 @@ SPECIES_DIRS = {
     "plugin": "plugins",
     "template": "templates",
     "theme": "themes",
+    "locale": "locales",
 }
 
 ALLOWED_TIERS = {
     "plugin": {"tier1.5", "tier2", "tier3"},
     "template": {"tier1"},
     "theme": {"tier1"},
+    "locale": {"tier1"},
 }
 
 ALLOWED_CERTIFICATIONS = {"gold", "silver", "community"}
@@ -696,6 +698,39 @@ def validate_entry(
                 strict_origins=strict_origins,
             )
 
+    elif expected_species == "locale":
+        for forbidden_key in ("oci", "binaries", "scripts", "js", "wasm"):
+            if forbidden_key in artifacts or forbidden_key in entry:
+                errors.append(f"{prefix}: zero-code locale must not declare '{forbidden_key}'")
+        locale_code = entry.get("locale")
+        if not isinstance(locale_code, str) or not locale_code.strip():
+            errors.append(f"{prefix}.locale: must be a non-empty locale code string")
+        bcp47 = entry.get("bcp47")
+        if not isinstance(bcp47, str) or not bcp47.strip():
+            errors.append(f"{prefix}.bcp47: must be a non-empty BCP 47 tag string")
+        fdbpkg = artifacts.get("fdbpkg")
+        locale_json = artifacts.get("localeJson")
+        if fdbpkg is None and locale_json is None:
+            errors.append(
+                f"{prefix}.artifacts: tier1 locale must declare 'localeJson' (recommended) and/or 'fdbpkg' artifact"
+            )
+        if fdbpkg is not None:
+            _validate_tier1_artifact(
+                fdbpkg,
+                f"{prefix}.artifacts.fdbpkg",
+                status,
+                errors,
+                strict_origins=strict_origins,
+            )
+        if locale_json is not None:
+            _validate_tier1_artifact(
+                locale_json,
+                f"{prefix}.artifacts.localeJson",
+                status,
+                errors,
+                strict_origins=strict_origins,
+            )
+
     # Scan ALL species metadata for secrets, local paths, and XSS/script injection.
     _scan_strings(entry, prefix, check_code=True, errors=errors)
     return errors
@@ -709,11 +744,18 @@ def load_and_validate_entries(
     errors: list[str] = []
     seen_slugs: dict[str, str] = {}
     seen_ids: dict[str, str] = {}
-    grouped: dict[str, list[dict[str, Any]]] = {"plugins": [], "templates": [], "themes": []}
+    grouped: dict[str, list[dict[str, Any]]] = {
+        "plugins": [],
+        "templates": [],
+        "themes": [],
+        "locales": [],
+    }
 
     for species, dirname in SPECIES_DIRS.items():
         subdir = entries_root / dirname
         if not subdir.is_dir():
+            if species == "locale":
+                continue
             errors.append(f"missing required entries directory: {subdir}")
             continue
         files = sorted(subdir.glob("*.json"))
@@ -1008,7 +1050,7 @@ def validate_source_consistency(
 def collect_published_download_urls(doc: dict[str, Any]) -> list[tuple[str, str]]:
     """Return sorted list of (label, url) pairs for all published artifact download URLs."""
     urls: list[tuple[str, str]] = []
-    for section in ("plugins", "templates", "themes"):
+    for section in ("plugins", "templates", "themes", "locales"):
         for entry in doc.get(section, []):
             if entry.get("status") != "published":
                 continue
@@ -1028,6 +1070,9 @@ def collect_published_download_urls(doc: dict[str, Any]) -> list[tuple[str, str]
             theme_json = artifacts.get("themeJson")
             if isinstance(theme_json, dict) and isinstance(theme_json.get("url"), str):
                 urls.append((f"{section}/{slug}:themeJson", theme_json["url"]))
+            locale_json = artifacts.get("localeJson")
+            if isinstance(locale_json, dict) and isinstance(locale_json.get("url"), str):
+                urls.append((f"{section}/{slug}:localeJson", locale_json["url"]))
             manifest_url = artifacts.get("manifestUrl")
             if isinstance(manifest_url, str):
                 urls.append((f"{section}/{slug}:manifestUrl", manifest_url))
@@ -1179,6 +1224,9 @@ def _extract_entry_sha256s(entry: dict[str, Any]) -> list[str]:
     theme_json = artifacts.get("themeJson")
     if isinstance(theme_json, dict) and isinstance(theme_json.get("sha256"), str) and SHA256_RE.match(theme_json["sha256"]):
         digests.append(theme_json["sha256"])
+    locale_json = artifacts.get("localeJson")
+    if isinstance(locale_json, dict) and isinstance(locale_json.get("sha256"), str) and SHA256_RE.match(locale_json["sha256"]):
+        digests.append(locale_json["sha256"])
     oci = artifacts.get("oci")
     if isinstance(oci, dict) and isinstance(oci.get("digest"), str) and OCI_DIGEST_RE.match(oci["digest"]):
         digests.append(oci["digest"].split(":", 1)[1])
@@ -1466,7 +1514,7 @@ def build_index_document(
         known_template_slugs={e["slug"] for e in grouped["templates"]},
         known_theme_slugs={e["slug"] for e in grouped["themes"]},
     )
-    all_entries = grouped["plugins"] + grouped["templates"] + grouped["themes"]
+    all_entries = grouped["plugins"] + grouped["templates"] + grouped["themes"] + grouped["locales"]
 
     normalized_revoked = _normalize_revoked_key_ids(revoked_key_ids)
     merged_yanked = _normalize_yanked_packages(yanked_packages)
@@ -1482,6 +1530,8 @@ def build_index_document(
         "templates": grouped["templates"],
         "themes": grouped["themes"],
     }
+    if grouped["locales"]:
+        canonical_payload["locales"] = grouped["locales"]
     if presets:
         canonical_payload["presets"] = presets
     if normalized_revoked:
@@ -1528,6 +1578,7 @@ def build_index_document(
             "plugins": len(grouped["plugins"]),
             "templates": len(grouped["templates"]),
             "themes": len(grouped["themes"]),
+            "locales": len(grouped["locales"]),
             "presets": len(presets),
             "published": published_count,
             "total": len(all_entries),
@@ -1535,6 +1586,7 @@ def build_index_document(
         "plugins": grouped["plugins"],
         "templates": grouped["templates"],
         "themes": grouped["themes"],
+        "locales": grouped["locales"],
         "presets": presets,
     }
     index_errors = validate_index_document(doc)
@@ -1818,7 +1870,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"REGISTRY_CHECK_PASS: {c['total']} entries "
             f"({c['plugins']} plugins, {c['templates']} templates, {c['themes']} themes, "
-            f"{c.get('presets', 0)} presets; "
+            f"{c.get('locales', 0)} locales, {c.get('presets', 0)} presets; "
             f"{c['published']}/{c['total']} published), "
             f"seq={doc['seq']}, expiresAt={doc['expiresAt']}, "
             f"sha256={doc['contentSha256'][:16]}, snapshotSha256={snapshot_sha256[:16]}"

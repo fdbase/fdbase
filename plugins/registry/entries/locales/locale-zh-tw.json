@@ -1,0 +1,36 @@
+{
+  "schemaVersion": "fdbase.registry.entry/v1",
+  "species": "locale",
+  "id": "fdbase.locale.zh-tw",
+  "slug": "locale-zh-tw",
+  "version": "1.0.0",
+  "minHostVersion": "0.3.0",
+  "tier": "tier1",
+  "status": "published",
+  "certification": "gold",
+  "locale": "zh-TW",
+  "bcp47": "zh-TW",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/fdbase/plugins",
+  "platforms": [
+    "web",
+    "desktop",
+    "mobile"
+  ],
+  "name": {
+    "en": "Traditional Chinese Language Pack",
+    "zh-CN": "繁体中文语言包"
+  },
+  "description": {
+    "en": "Official G0 declarative Traditional Chinese (zh-TW) UI language pack for FDBase.",
+    "zh-CN": "FDBase 官方 G0 声明式繁体中文（zh-TW）界面语言包。"
+  },
+  "artifacts": {
+    "localeJson": {
+      "url": "https://github.com/fdbase/plugins/releases/download/locales-v1.0.0/zh-TW.json",
+      "sha256": "be04fde065bbb3c3e35a5f1b989801ae6e1eff6cc83f253b6b0a62ff8b3768b0",
+      "sizeBytes": 142200,
+      "maxSizeBytes": 16777216
+    }
+  }
+}

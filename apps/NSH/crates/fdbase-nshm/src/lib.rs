@@ -13,6 +13,7 @@ pub mod events;
 pub mod file_upload;
 pub mod git_ops;
 pub mod local_server;
+pub mod locale_packs;
 pub mod oidc;
 pub mod runtime;
 pub mod speech;
@@ -338,6 +339,52 @@ impl Edge {
         })
         .await?;
         to_json_string(&prefs)
+    }
+
+    /// Lists all valid installed language pack `.json` plugins in `<data_dir>/plugins/locales/`.
+    pub async fn locale_packs_list() -> Result<String, JsError> {
+        let res = with_ctx(capture_nsh_dirs(), |ctx| async move {
+            crate::locale_packs::run_for_ctx(&ctx, crate::locale_packs::list_installed_locale_packs)
+                .await
+        })
+        .await?;
+        to_json_string(&res)
+    }
+
+    /// Validates a `fdbase.locale.pack/v1` JSON payload and atomically installs it on disk.
+    pub async fn locale_pack_install_json(raw_json: String) -> Result<String, JsError> {
+        let res = with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            crate::locale_packs::run_for_ctx(&ctx, move |dir| {
+                crate::locale_packs::install_locale_pack_json(dir, &raw_json)
+            })
+            .await
+        })
+        .await?;
+        to_json_string(&res)
+    }
+
+    /// Reads an arbitrary user-picked `.json` file (`O_NOFOLLOW`, <= 2 MiB) and installs it on disk.
+    pub async fn locale_pack_install_file(source_path: String) -> Result<String, JsError> {
+        let res = with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            crate::locale_packs::run_for_ctx(&ctx, move |dir| {
+                crate::locale_packs::install_locale_pack_file(dir, &source_path)
+            })
+            .await
+        })
+        .await?;
+        to_json_string(&res)
+    }
+
+    /// Uninstalls a language pack plugin by locale or plugin ID, enforcing `LAST_LOCALE_GUARD`.
+    pub async fn locale_pack_uninstall(locale_or_plugin_id: String) -> Result<String, JsError> {
+        let res = with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            crate::locale_packs::run_for_ctx(&ctx, move |dir| {
+                crate::locale_packs::uninstall_locale_pack(dir, &locale_or_plugin_id)
+            })
+            .await
+        })
+        .await?;
+        to_json_string(&res)
     }
 
     /// Opens an external `https://`, `http://`, or `mailto:` URL in the OS default browser/app.
@@ -3191,49 +3238,32 @@ pub async fn await_ready_or_cancel<T>(
     }
 }
 
+fn json_non_empty_str(raw: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|k| {
+        raw.get(*k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    })
+}
+
 async fn resolve_memory_driver_probe_config(
     ctx: &LiveEdgeContext,
     raw: &Value,
 ) -> Option<edge_core::harness::zeroclaw_local::SpaceMemoryConfig> {
-    let space_id = raw
-        .get("spaceId")
-        .or_else(|| raw.get("space_id"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .or_else(|| {
-            ctx.app_state
-                .get()
-                .active_space_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-        })?;
-
-    let explicit_url = raw
-        .get("serverUrl")
-        .or_else(|| raw.get("server_url"))
-        .or_else(|| raw.get("endpoint"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-    let explicit_token = raw
-        .get("authToken")
-        .or_else(|| raw.get("auth_token"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-    let explicit_pin = raw
-        .get("pinnedSpkiSha256")
-        .or_else(|| raw.get("pinned_spki_sha256"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
+    let space_id = json_non_empty_str(raw, &["spaceId", "space_id"]).or_else(|| {
+        ctx.app_state
+            .get()
+            .active_space_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    })?;
+    let explicit_url = json_non_empty_str(raw, &["serverUrl", "server_url", "endpoint"]);
+    let explicit_token = json_non_empty_str(raw, &["authToken", "auth_token"]);
+    let explicit_pin = json_non_empty_str(raw, &["pinnedSpkiSha256", "pinned_spki_sha256"]);
     let timeout_ms = raw
         .get("timeoutMs")
         .or_else(|| raw.get("timeout_ms"))
@@ -3243,13 +3273,7 @@ async fn resolve_memory_driver_probe_config(
         if let (Some(url), Some(tok)) = (explicit_url.clone(), explicit_token.clone()) {
             (url, tok, explicit_pin)
         } else {
-            let sid = raw
-                .get("serverId")
-                .or_else(|| raw.get("server_id"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
+            let sid = json_non_empty_str(raw, &["serverId", "server_id"])
                 .unwrap_or_else(|| "local".to_string());
             let server = ctx
                 .state
@@ -3956,6 +3980,15 @@ fn normalize_fallback_profile(snapshot: &Value) -> Value {
     })
 }
 
+fn json_first_str<'a>(val: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|k| val.get(*k).and_then(Value::as_str))
+}
+
+fn json_u64(val: &Value, key: &str) -> u64 {
+    val.get(key).and_then(Value::as_u64).unwrap_or(0)
+}
+
 fn prepare_fallback_profiles_input(raw: Value) -> Value {
     let items = match raw {
         Value::Array(arr) => arr,
@@ -3969,37 +4002,20 @@ fn prepare_fallback_profiles_input(raw: Value) -> Value {
         .into_iter()
         .enumerate()
         .map(|(idx, item)| {
-            let id = item
-                .get("id")
-                .and_then(|v| v.as_str())
+            let id = json_first_str(&item, &["id"]).unwrap_or("").to_string();
+            let engine = json_first_str(&item, &["engine", "provider"])
                 .unwrap_or("")
                 .to_string();
-            let engine = item
-                .get("engine")
-                .or_else(|| item.get("provider"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let label = item
-                .get("label")
-                .or_else(|| item.get("name"))
-                .and_then(|v| v.as_str())
+            let label = json_first_str(&item, &["label", "name"])
                 .unwrap_or(&id)
                 .to_string();
             let priority = item
                 .get("priority")
-                .and_then(|v| v.as_u64())
+                .and_then(Value::as_u64)
                 .unwrap_or(idx as u64);
-            let enabled = item
-                .get("enabled")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
+            let enabled = item.get("enabled").and_then(Value::as_bool).unwrap_or(true);
             let mut out = serde_json::json!({
-                "id": id,
-                "engine": engine,
-                "label": label,
-                "priority": priority,
-                "enabled": enabled,
+                "id": id, "engine": engine, "label": label, "priority": priority, "enabled": enabled,
             });
             if let Some(map) = out.as_object_mut() {
                 if let Some(m) = item.get("model").filter(|v| !v.is_null()) {
@@ -4022,58 +4038,42 @@ fn prepare_fallback_profiles_input(raw: Value) -> Value {
 fn normalize_usage_limit(snap: &Value) -> Value {
     let windows = snap
         .get("windows")
-        .and_then(|v| v.as_array())
+        .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let total_input = snap
-        .get("totalInputTokens")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let total_output = snap
-        .get("totalOutputTokens")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let total_cache = snap
-        .get("totalCacheReadTokens")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
+    let total_input = json_u64(snap, "totalInputTokens");
+    let total_output = json_u64(snap, "totalOutputTokens");
+    let total_cache = json_u64(snap, "totalCacheReadTokens");
     let fallback_used = total_input
         .saturating_add(total_output)
         .saturating_add(total_cache);
-    let primary_window = windows.first();
-    let used_tokens = primary_window
-        .and_then(|w| w.get("usedTokens").and_then(|v| v.as_u64()))
-        .or_else(|| snap.get("usedTokens").and_then(|v| v.as_u64()))
+    let primary = windows.first();
+    let used_tokens = primary
+        .and_then(|w| w.get("usedTokens").and_then(Value::as_u64))
+        .or_else(|| snap.get("usedTokens").and_then(Value::as_u64))
         .unwrap_or(fallback_used);
-    let limit_tokens = primary_window
-        .and_then(|w| w.get("limitTokens"))
-        .or_else(|| snap.get("limitTokens"))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let window_label = primary_window
-        .and_then(|w| w.get("windowName").and_then(|v| v.as_str()))
-        .or_else(|| snap.get("windowLabel").and_then(|v| v.as_str()))
+    let pick = |pk: &str, sk: &str| {
+        primary
+            .and_then(|w| w.get(pk))
+            .or_else(|| snap.get(sk))
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let window_label = primary
+        .and_then(|w| w.get("windowName").and_then(Value::as_str))
+        .or_else(|| snap.get("windowLabel").and_then(Value::as_str))
         .unwrap_or("total");
-    let utilization_pct = primary_window
-        .and_then(|w| w.get("utilizationPct"))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let reset_at = primary_window
-        .and_then(|w| w.get("resetAt"))
-        .or_else(|| snap.get("resetAt"))
-        .cloned()
-        .unwrap_or(Value::Null);
 
     serde_json::json!({
         "provider": snap.get("provider").cloned().unwrap_or(Value::Null),
         "profileId": snap.get("profileId").cloned().unwrap_or(Value::Null),
-        "available": snap.get("available").and_then(|v| v.as_bool()).unwrap_or(false),
+        "available": snap.get("available").and_then(Value::as_bool).unwrap_or(false),
         "source": snap.get("source").cloned().unwrap_or(Value::Null),
         "usedTokens": used_tokens,
-        "limitTokens": limit_tokens,
+        "limitTokens": pick("limitTokens", "limitTokens"),
         "windowLabel": window_label,
-        "utilizationPct": utilization_pct,
-        "resetAt": reset_at,
+        "utilizationPct": primary.and_then(|w| w.get("utilizationPct")).cloned().unwrap_or(Value::Null),
+        "resetAt": pick("resetAt", "resetAt"),
         "totalInputTokens": total_input,
         "totalOutputTokens": total_output,
         "totalCacheReadTokens": total_cache,

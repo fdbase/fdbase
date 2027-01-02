@@ -1,18 +1,28 @@
 import { expect, open, test } from "nsh/test";
+import { setNativeBridgeForTest } from "../native";
 import {
   ALL_LOCALE_IDS,
   ALL_LOCALE_PACKS,
-  applyPersistedInstalledLocales,
   applyPersistedLocale,
   CANONICAL_MESSAGE_KEY_COUNT,
   canUninstallLocalePack,
   DEFAULT_INSTALLED_LOCALES,
+  getInstalledLocalePacksDir,
   getLocalePackCoverage,
+  hydrateLocalePacksFromDisk,
   installedLocaleIds,
+  installedLocalePacks,
   installedLocales,
   installLocalePack,
+  installLocalePackFromFile,
+  installLocalePackFromJson,
   isLocalePackInstalled,
+  isOfficialLocalePack,
+  type LocaleId,
   localePreference,
+  parseLocalePackJson,
+  reloadLocalePacksFromDisk,
+  resetLocalePacksForTest,
   resolvedBcp47,
   resolvedLocale,
   resolveLocaleFromTag,
@@ -32,8 +42,31 @@ function extractPlaceholders(template: string): string[] {
   return [...found].sort();
 }
 
+function makeCommunityFrenchPackJson(): string {
+  return JSON.stringify({
+    schema_version: "fdbase.locale.pack/v1",
+    id: "community.locale.fr",
+    locale: "fr",
+    version: "1.2.0",
+    nativeName: "Français",
+    englishName: "French",
+    scriptGlyph: "Fr",
+    specimen: "Bonjour, le monde",
+    bcp47: "fr-FR",
+    matchPrefixes: ["fr"],
+    searchAliases: ["french", "france", "法语"],
+    messages: {
+      "nav.workspace": "Connaissances",
+      "settings.nav.appearance": "Apparence",
+      "settings.plugins.tab.locale": "Packs de langue",
+      "settings.plugins.toast.localeInstalled": "Pack de langue « {name} » installé",
+    },
+  });
+}
+
 function resetLocaleState(): void {
-  applyPersistedInstalledLocales(DEFAULT_INSTALLED_LOCALES);
+  setNativeBridgeForTest({});
+  resetLocalePacksForTest();
   setLocalePreference("system", false);
 }
 
@@ -103,9 +136,10 @@ test("resolves BCP 47 locale tags across all 5 packs and respects installed allo
   expect(resolveLocaleFromTag("en-US", ["ja"])).toBe("ja");
 });
 
-test("supports equal install/uninstall for all 5 packs (no built-in privilege) and enforces last-locale guard", () => {
+test("supports disk-backed install/uninstall for all 5 official packs (no built-in privilege), non-resurrection, and last-locale guard", async () => {
   resetLocaleState();
   try {
+    expect(DEFAULT_INSTALLED_LOCALES).toEqual(["zh-CN", "en"]);
     expect(installedLocaleIds()).toEqual(["zh-CN", "en"]);
     expect(isLocalePackInstalled("zh-CN")).toBe(true);
     expect(isLocalePackInstalled("en")).toBe(true);
@@ -113,11 +147,18 @@ test("supports equal install/uninstall for all 5 packs (no built-in privilege) a
     expect(isLocalePackInstalled("ja")).toBe(false);
     expect(isLocalePackInstalled("ko")).toBe(false);
 
-    // Install ja, ko, zh-TW and switch live
-    expect(installLocalePack("ja", false)).toBe(true);
-    expect(installLocalePack("ja", false)).toBe(false); // idempotent
-    expect(installLocalePack("ko", false)).toBe(true);
-    expect(installLocalePack("zh-TW", false)).toBe(true);
+    // Hydrate from disk and verify managed dir + real filePath metadata
+    await hydrateLocalePacksFromDisk();
+    expect(getInstalledLocalePacksDir()).toBe("/tmp/fdbase-headless/plugins/locales");
+    expect(installedLocalePacks().every((p) => Boolean(p.filePath?.endsWith(".json")))).toBe(true);
+
+    // Install ja, ko, zh-TW to disk and switch live
+    const jaInstalled = await installLocalePack("ja");
+    expect(jaInstalled.id).toBe("ja");
+    expect(jaInstalled.filePath).toBe("/tmp/fdbase-headless/plugins/locales/ja.json");
+    await installLocalePack("ja"); // idempotent re-install
+    await installLocalePack("ko");
+    await installLocalePack("zh-TW");
     expect(installedLocaleIds()).toEqual(["zh-CN", "en", "zh-TW", "ja", "ko"]);
 
     setLocalePreference("ja", false);
@@ -140,35 +181,115 @@ test("supports equal install/uninstall for all 5 packs (no built-in privilege) a
 
     // Uninstall zh-CN and en freely (zero built-in privilege!)
     expect(canUninstallLocalePack("zh-CN")).toBe(true);
-    expect(uninstallLocalePack("zh-CN", false)).toBe(true);
+    expect(await uninstallLocalePack("zh-CN", false)).toBe(true);
     expect(canUninstallLocalePack("en")).toBe(true);
-    expect(uninstallLocalePack("en", false)).toBe(true);
+    expect(await uninstallLocalePack("en", false)).toBe(true);
+    expect(installedLocaleIds()).toEqual(["zh-TW", "ja", "ko"]);
+
+    // Reloading from disk NEVER resurrects uninstalled zh-CN or en
+    await reloadLocalePacksFromDisk();
     expect(installedLocaleIds()).toEqual(["zh-TW", "ja", "ko"]);
 
     // Uninstalling the active language smoothly falls back to a remaining installed pack
     expect(resolvedLocale()).toBe("zh-TW");
-    expect(uninstallLocalePack("zh-TW", false)).toBe(true);
+    expect(await uninstallLocalePack("zh-TW", false)).toBe(true);
     expect(resolvedLocale()).toBe("ja");
     expect(localePreference()).toBe("ja");
 
     // Uninstall ko -> only ja remains; last-locale guard blocks uninstalling ja
-    expect(uninstallLocalePack("ko", false)).toBe(true);
+    expect(await uninstallLocalePack("ko", false)).toBe(true);
     expect(installedLocaleIds()).toEqual(["ja"]);
     expect(installedLocales().map((l) => l.id)).toEqual(["ja"]);
     expect(canUninstallLocalePack("ja")).toBe(false);
-    expect(uninstallLocalePack("ja", false)).toBe(false);
+    expect(await uninstallLocalePack("ja", false)).toBe(false);
     expect(installedLocaleIds()).toEqual(["ja"]);
     expect(resolvedLocale()).toBe("ja");
-
-    // Persisted hydration restores valid sets and falls back safely on invalid input
-    applyPersistedInstalledLocales(JSON.stringify(["ko", "zh-TW"]));
-    expect(installedLocaleIds()).toEqual(["zh-TW", "ko"]);
-    expect(resolvedLocale()).toBe("zh-TW");
-
-    applyPersistedInstalledLocales("not-valid-json");
-    expect(installedLocaleIds()).toEqual(["zh-CN", "en"]);
   } finally {
-    resetLocaleState();
+    setNativeBridgeForTest(null);
+    resetLocalePacksForTest();
+  }
+});
+
+test("supports truly open third-party community JSON language pack (fr) via JSON & file import, live t() + fallback, and clean uninstall", async () => {
+  const frJson = makeCommunityFrenchPackJson();
+  const parsedFr = parseLocalePackJson(frJson);
+  expect(parsedFr.id).toBe("fr");
+  expect(parsedFr.isOfficial).toBe(false);
+  expect(parsedFr.scriptGlyph).toBe("Fr");
+
+  // Configure stateful bridge mock with custom localePackInstallFile reading frJson
+  const customFiles = new Map<string, string>([["/tmp/downloads/fr.json", frJson]]);
+  resetLocaleState();
+  setNativeBridgeForTest({
+    localePackInstallFile: async (sourcePath) => {
+      const payload = customFiles.get(sourcePath);
+      if (!payload) throw new Error(`FILE_OPEN_FAILED: missing ${sourcePath}`);
+      // Delegate to disk-backed JSON install on the active mock
+      const parsed = parseLocalePackJson(payload);
+      return {
+        locale: parsed.id,
+        pluginId: parsed.pluginId,
+        filePath: `/tmp/fdbase-headless/plugins/locales/${parsed.id}.json`,
+        sizeBytes: payload.length,
+        rawJson: payload,
+      };
+    },
+  });
+
+  try {
+    // Open LocaleId = string (zero closed 5-language union restriction)
+    const arbitraryLocale: LocaleId = "fr";
+    expect(isOfficialLocalePack(arbitraryLocale)).toBe(false);
+    expect(isOfficialLocalePack("zh-CN")).toBe(true);
+
+    // 1. Install arbitrary community pack via raw JSON -> registers live in installedLocales()
+    const installedFr = await installLocalePackFromJson(frJson);
+    expect(installedFr.id).toBe("fr");
+    expect(installedFr.pluginId).toBe("community.locale.fr");
+    expect(installedFr.nativeName).toBe("Français");
+    expect(installedFr.scriptGlyph).toBe("Fr");
+    expect(installedFr.isOfficial).toBe(false);
+    expect(installedFr.filePath).toBe("/tmp/fdbase-headless/plugins/locales/fr.json");
+    expect(installedLocaleIds()).toEqual(["zh-CN", "en", "fr"]);
+    expect(installedLocales().some((l) => l.id === "fr" && l.scriptGlyph === "Fr")).toBe(true);
+    expect(resolveLocaleFromTag("fr-CA", installedLocaleIds())).toBe("fr");
+
+    // 2. Switch UI live to third-party fr: translated keys render French, missing keys fall back silently to en
+    setLocalePreference(arbitraryLocale, false);
+    expect(resolvedLocale()).toBe("fr");
+    expect(resolvedBcp47()).toBe("fr-FR");
+    expect(t("settings.plugins.tab.locale")).toBe("Packs de langue");
+    expect(t("settings.nav.appearance")).toBe("Apparence");
+    expect(t("settings.plugins.toast.localeInstalled", { name: "Français" })).toBe(
+      "Pack de langue « Français » installé",
+    );
+    expect(t("nav.pages")).toBe("Pages"); // silent fallback to internal en
+
+    // 3. Uninstall BOTH official zh-CN and en -> third-party fr stands alone and is protected by LAST_LOCALE_GUARD
+    expect(await uninstallLocalePack("zh-CN", false)).toBe(true);
+    expect(await uninstallLocalePack("en", false)).toBe(true);
+    expect(installedLocaleIds()).toEqual(["fr"]);
+    await reloadLocalePacksFromDisk();
+    expect(installedLocaleIds()).toEqual(["fr"]); // never re-seeded
+    expect(canUninstallLocalePack("fr")).toBe(false);
+    expect(await uninstallLocalePack("fr", false)).toBe(false);
+
+    // 4. Install ja, then uninstall fr cleanly -> falls back smoothly to ja
+    await installLocalePack("ja");
+    expect(installedLocaleIds()).toEqual(["ja", "fr"]);
+    expect(await uninstallLocalePack("fr", false)).toBe(true);
+    expect(installedLocaleIds()).toEqual(["ja"]);
+    expect(resolvedLocale()).toBe("ja");
+    expect(isLocalePackInstalled("fr")).toBe(false);
+
+    // 5. File-based import installs fr cleanly as well
+    const fromFile = await installLocalePackFromFile("/tmp/downloads/fr.json");
+    expect(fromFile.id).toBe("fr");
+    expect(fromFile.scriptGlyph).toBe("Fr");
+    expect(isLocalePackInstalled("fr")).toBe(true);
+  } finally {
+    setNativeBridgeForTest(null);
+    resetLocalePacksForTest();
   }
 });
 

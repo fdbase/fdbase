@@ -1,9 +1,13 @@
 /**
- * Extensible multi-locale types for FDBase Desktop.
- * All 5 supported locales (`zh-CN`, `en`, `zh-TW`, `ja`, `ko`) are equal G0 declarative
- * language-pack plugins (`plugins/locales/<locale>.json`, schema `fdbase.locale.pack/v1`).
+ * Open, plugin-driven multi-locale types for FDBase Desktop.
+ *
+ * `LocaleId` is intentionally open (`string`) so any official OR third-party/community
+ * G0 declarative language pack (`fdbase.locale.pack/v1` JSON under `<data_dir>/plugins/locales/`)
+ * works dynamically with zero hardcoded language-list changes.
  */
-export type LocaleId = "zh-CN" | "en" | "zh-TW" | "ja" | "ko";
+export type OfficialLocaleId = "zh-CN" | "en" | "zh-TW" | "ja" | "ko";
+
+export type LocaleId = string;
 
 export type LocalePreference = "system" | LocaleId;
 
@@ -11,17 +15,17 @@ export type MessageParams = Record<string, string | number>;
 
 export interface LocaleMeta {
   readonly id: LocaleId;
-  /** Canonical G0 plugin ID (e.g. "fdbase.locale.zh-cn", "fdbase.locale.ja"). */
+  /** Canonical G0 plugin ID (e.g. "fdbase.locale.zh-cn", "community.locale.fr"). */
   readonly pluginId: string;
   /** SemVer of the declarative language pack (e.g. "1.0.0"). */
   readonly version: string;
-  /** Displayed in the language itself so users can always recognize it (e.g. "简体中文", "English"). */
+  /** Displayed in the language itself so users can always recognize it (e.g. "简体中文", "Français"). */
   readonly nativeName: string;
   /** English display name used for search filtering and secondary disambiguation. */
   readonly englishName: string;
-  /** Compact script specimen rendered as the visual badge in the Language Gallery (e.g. "简", "En", "繁", "あ", "한"). */
+  /** Compact script specimen rendered as the visual badge in the Language Gallery (e.g. "简", "En", "Fr"). */
   readonly scriptGlyph: string;
-  /** Short localized editorial greeting shown on the exhibition card (e.g. "你好，世界", "Hello, world"). */
+  /** Short localized editorial greeting shown on the exhibition card (e.g. "你好，世界", "Bonjour le monde"). */
   readonly specimen: string;
   /** Canonical BCP 47 tag passed to `Intl` formatters and `localeCompare`. */
   readonly bcp47: string;
@@ -31,7 +35,7 @@ export interface LocaleMeta {
   readonly searchAliases?: readonly string[];
 }
 
-/** Raw G0 declarative language-pack JSON shape (`plugins/locales/<locale>.json`). */
+/** Raw G0 declarative language-pack JSON shape (`plugins/locales/<locale>.json` or community pack). */
 export interface LocalePackJson {
   readonly schema_version: "fdbase.locale.pack/v1";
   readonly id: string;
@@ -50,15 +54,19 @@ export interface LocalePackJson {
 /** Normalized descriptor for a declarative G0 language-pack plugin exposed to i18n & Plugin Store. */
 export interface LocalePackDescriptor extends LocaleMeta {
   readonly schemaVersion: "fdbase.locale.pack/v1";
-  /** Monorepo relative path to the canonical declarative JSON pack. */
+  /** Monorepo relative path for official packs or disk path for community packs. */
   readonly packPath: string;
+  /** Real on-disk absolute file path under `<data_dir>/plugins/locales/` when hydrated/installed via native disk. */
+  readonly filePath?: string;
+  /** `true` for the 5 official FDBase language packs; `false` for local/community packs. */
+  readonly isOfficial: boolean;
   /** Number of non-empty translated strings matching canonical keys. */
   readonly entriesCount: number;
   /** Total canonical key count used as the denominator for coverage. */
   readonly totalKeys: number;
   /** Integer translation coverage percentage (0–100). */
   readonly coveragePercent: number;
-  /** Approximate UTF-8 payload size of the declarative pack in bytes. */
+  /** UTF-8 payload size of the declarative pack in bytes. */
   readonly sizeBytes: number;
   /** Message dictionary loaded from the declarative pack. */
   readonly messages: Readonly<Record<string, string>>;
