@@ -66,8 +66,8 @@ export const OFFICIAL_LOCALE_CATALOG: readonly OfficialLocaleCatalogEntry[] = [
     searchAliases: ["chinese", "zhongwen", "jianti", "mandarin", "china", "中文", "汉语"],
     packPath: "plugins/locales/zh-CN.json",
     downloadUrl: "https://github.com/fdbase/fdbase/raw/main/plugins/locales/zh-CN.json",
-    sha256: "75bf7a2fb5d7d82626dd7e8cdc29d21c12d83c45128d7e452a218c09300a0007",
-    sizeBytes: 150777,
+    sha256: "d913f6e8384039c8f188cd4321554ef4585fcf11478287af663219cc29b382f8",
+    sizeBytes: 151744,
     entriesCount: CANONICAL_MESSAGE_KEY_COUNT,
   },
   {
@@ -84,8 +84,8 @@ export const OFFICIAL_LOCALE_CATALOG: readonly OfficialLocaleCatalogEntry[] = [
     searchAliases: ["yingwen", "yingyu", "英语", "英文", "us", "uk"],
     packPath: "plugins/locales/en.json",
     downloadUrl: "https://github.com/fdbase/fdbase/raw/main/plugins/locales/en.json",
-    sha256: "9204333770eee18e091e42c7e3f0a41ee55fd28190131d105e13c222f2b1fb0c",
-    sizeBytes: 147861,
+    sha256: "afc5f3caa0aa2db47ae3b1e2a554c3a79a3367478329d935777a92bda6ce2bf0",
+    sizeBytes: 148806,
     entriesCount: CANONICAL_MESSAGE_KEY_COUNT,
   },
   {

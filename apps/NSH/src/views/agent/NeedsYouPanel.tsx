@@ -66,13 +66,6 @@ export function NeedsYouPanel(props: NeedsYouPanelProps): JSX.Element {
             label={isZh() ? "刷新" : "Refresh"}
             onPress={props.onRefresh}
           />
-          <ToneButton
-            variant="secondary"
-            size="sm"
-            testID="needs-you-back-chat-btn"
-            label={isZh() ? "返回对话" : "Back to Chat"}
-            onPress={props.onBackToChat}
-          />
         </View>
       </View>
 
@@ -88,8 +81,6 @@ export function NeedsYouPanel(props: NeedsYouPanelProps): JSX.Element {
                     ? "所有后台任务都在静默执行中，有需要拍板的审批或阻塞会自动冒泡到这里。"
                     : "All background tasks are running quietly. Approvals or blocked workers will appear here."
                 }
-                actionLabel={isZh() ? "返回对话" : "Back to Chat"}
-                onAction={props.onBackToChat}
               />
             }
           >

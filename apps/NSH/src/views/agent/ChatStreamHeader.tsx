@@ -1,13 +1,12 @@
 /**
- * ChatStreamHeader — 52px single-row chat header, stale runtime config-epoch banner,
- * and `⌘F` ConversationFindBar container extracted from `ChatStreamPane.tsx` (`<= 200L`).
+ * ChatStreamHeader — 52px WeChat-style minimal chat header (group member count + `···` details),
+ * stale runtime config-epoch banner, and `⌘F` ConversationFindBar container.
  */
-import { type JSX, Text, View } from "nsh";
+import { type JSX, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { CommSpaceKind } from "../../lib/api/commApi";
 import { t } from "../../lib/i18n";
-import { ToneButton, ToneIcon, ToneTooltip } from "../../ui";
-import { CommAvatar } from "./CommAvatar";
+import { ToneButton, ToneIcon, type ToneIconName, TonePopover, TonePopoverContent, ToneTooltip } from "../../ui";
 import { ConversationFindBar } from "./ConversationFindBar";
 import { AGENT_MOTION, G2, resolveMotionStyle } from "./motionPresets";
 import type { StreamingExitState } from "./zcodeChatModel";
@@ -15,6 +14,7 @@ import type { StreamingExitState } from "./zcodeChatModel";
 export interface ChatStreamHeaderProps {
   title: string;
   spaceKind?: CommSpaceKind;
+  participantCount?: number | null;
   streamExit: StreamingExitState;
   /** @deprecated Global side pane toggle lives exclusively in `WorkbenchShell` (`docs/design/side-pane.md` §1). */
   inspectorOpen?: boolean;
@@ -24,6 +24,7 @@ export interface ChatStreamHeaderProps {
   findCurrentIndex: number;
   findTotalMatches: number;
   onOpenParticipants?: () => void;
+  onOpenFind?: () => void;
   onOpenRuntime: () => void;
   onOpenDiagnostics: () => void;
   onExportMarkdown: () => void;
@@ -37,19 +38,29 @@ export interface ChatStreamHeaderProps {
 }
 
 export function ChatStreamHeader(props: ChatStreamHeaderProps): JSX.Element {
+  const moreOpen = signal(false);
+  const displayTitle = () =>
+    props.spaceKind === "group" && typeof props.participantCount === "number" && props.participantCount > 0
+      ? `${props.title} (${props.participantCount})`
+      : props.title;
+
+  const moreItems: { testID: string; icon: ToneIconName; label: () => string; show?: () => boolean; run: () => void }[] = [
+    { testID: "comm-more-participants", icon: "users", label: () => t("comm.participants.title"), show: () => Boolean(props.onOpenParticipants), run: () => props.onOpenParticipants?.() },
+    { testID: "comm-more-find", icon: "search", label: () => t("comm.header.find"), show: () => Boolean(props.onOpenFind), run: () => props.onOpenFind?.() },
+    { testID: "agent-open-runtime-btn", icon: "cpu", label: () => t("settings.runtime.inspect"), run: () => props.onOpenRuntime() },
+    { testID: "agent-open-diag-btn", icon: "layers", label: () => t("settings.diag.title"), run: () => props.onOpenDiagnostics() },
+    { testID: "agent-export-markdown-btn", icon: "file-text", label: () => t("agent.header.exportMarkdown"), run: () => props.onExportMarkdown() },
+  ];
+
   return (
     <>
-      <View class="h-[52px] px-5 flex-row items-center justify-between gap-3 shrink-0">
-        <View class="flex-row items-center gap-2 flex-1 min-w-0">
-          <If when={props.spaceKind === "topic" || props.spaceKind === "group"}>
-            <CommAvatar
-              variant={props.spaceKind === "topic" ? "topic" : "group"}
-              label={props.title}
-              size="sm"
-            />
+      <View testID="comm-chat-header" class="h-[52px] px-5 border-b border-border flex-row items-center justify-between gap-3 shrink-0">
+        <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
+          <If when={props.spaceKind === "topic"}>
+            <ToneIcon name="hash" size={15} class="tint-ink-secondary shrink-0" />
           </If>
           <Text testID="agent-chat-title" class="text-lg font-medium text-foreground truncate">
-            {props.title}
+            {displayTitle()}
           </Text>
           <If when={props.streamExit.visible}>
             <View
@@ -63,49 +74,31 @@ export function ChatStreamHeader(props: ChatStreamHeaderProps): JSX.Element {
         </View>
 
         <View class="flex-row items-center gap-1 shrink-0">
-          <If when={Boolean(props.onOpenParticipants)}>
-            <Button
-              testID="comm-header-participants-btn"
-              accessibilityLabel={t("comm.participants.title")}
-              tooltip={<ToneTooltip label={t("comm.participants.title")} placement="bottom" />}
-              style={resolveMotionStyle(AGENT_MOTION.press)}
-              onPress={() => props.onOpenParticipants?.()}
-              class="w-7 h-7 rounded-sm hover:bg-tint-field active:scale-[0.97] items-center justify-center"
-            >
-              <ToneIcon name="users" size={13} class="tint-ink-secondary" />
+          <If when={Boolean(props.onOpenParticipants) && (props.spaceKind === "group" || props.spaceKind === "topic")}>
+            <Button testID="comm-header-participants-btn" accessibilityLabel={t("comm.participants.title")} tooltip={<ToneTooltip label={t("comm.participants.title")} placement="bottom" />} style={resolveMotionStyle(AGENT_MOTION.press)} onPress={() => props.onOpenParticipants?.()} class="w-7 h-7 rounded-sm hover:bg-tint-field active:scale-[0.97] items-center justify-center">
+              <ToneIcon name="users" size={14} class="tint-ink-secondary" />
             </Button>
           </If>
-          <Button
-            testID="agent-open-runtime-btn"
-            accessibilityLabel={t("settings.runtime.inspect")}
-            tooltip={<ToneTooltip label={t("settings.runtime.title")} placement="bottom" />}
-            style={resolveMotionStyle(AGENT_MOTION.press)}
-            onPress={props.onOpenRuntime}
-            class="h-8 px-2.5 rounded-sm hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
+          <TonePopover
+            open={moreOpen()} placement="bottom" align="end" offset={6} accessibilityLabel={t("comm.header.more")}
+            onOpenChange={({ open }) => moreOpen.set(open)}
+            trigger={
+              <Button testID="comm-chat-more-btn" accessibilityLabel={t("comm.header.more")} tooltip={<ToneTooltip label={t("comm.header.more")} placement="bottom" />} style={resolveMotionStyle(AGENT_MOTION.press)} class="w-7 h-7 rounded-sm hover:bg-tint-field active:scale-[0.97] items-center justify-center">
+                <ToneIcon name="more-horizontal" size={15} class="tint-ink-secondary" />
+              </Button>
+            }
           >
-            <ToneIcon name="cpu" size={13} class="tint-ink-secondary" />
-            <Text class="text-base text-ink-secondary">{t("settings.runtime.inspect")}</Text>
-          </Button>
-          <Button
-            testID="agent-open-diag-btn"
-            accessibilityLabel={t("settings.diag.title")}
-            tooltip={<ToneTooltip label={t("settings.diag.title")} placement="bottom" />}
-            style={resolveMotionStyle(AGENT_MOTION.press)}
-            onPress={props.onOpenDiagnostics}
-            class="w-7 h-7 rounded-sm hover:bg-tint-field active:scale-[0.97] items-center justify-center"
-          >
-            <ToneIcon name="layers" size={13} class="tint-ink-secondary" />
-          </Button>
-          <Button
-            testID="agent-export-markdown-btn"
-            accessibilityLabel={t("agent.header.exportMarkdown")}
-            tooltip={<ToneTooltip label={t("agent.header.exportMarkdown")} placement="bottom" />}
-            style={resolveMotionStyle(AGENT_MOTION.press)}
-            onPress={props.onExportMarkdown}
-            class="w-7 h-7 rounded-full items-center justify-center bg-transparent hover:bg-tint-field active:scale-[0.95] shrink-0"
-          >
-            <ToneIcon name="file-text" size={14} class="tint-ink-secondary" />
-          </Button>
+            <TonePopoverContent testID="comm-chat-more-menu" class="w-[188px] gap-0.5">
+              {moreItems.map((it) => (
+                <If when={!it.show || it.show()}>
+                  <Button testID={it.testID} style={resolveMotionStyle(AGENT_MOTION.hover)} onPress={() => { moreOpen.set(false); it.run(); }} class="px-2.5 py-2 rounded-sm bg-transparent hover:bg-tint-field flex-row items-center gap-2">
+                    <ToneIcon name={it.icon} size={13} class="tint-ink-secondary shrink-0" />
+                    <Text class="text-sm text-foreground">{it.label()}</Text>
+                  </Button>
+                </If>
+              ))}
+            </TonePopoverContent>
+          </TonePopover>
         </View>
       </View>
 

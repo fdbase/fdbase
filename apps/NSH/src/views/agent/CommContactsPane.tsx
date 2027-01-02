@@ -5,13 +5,55 @@
  */
 import { computed, type JSX, linkedSignal, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import type { CommIdentityKind, CommIdentityView, CommProtocol } from "../../lib/api/commApi";
+import type { CommConversationItem, CommIdentityKind, CommIdentityView, CommProtocol } from "../../lib/api/commApi";
 import { t } from "../../lib/i18n";
+import type { BotItem } from "../../lib/types";
 import { ToneButton, ToneDialog, ToneEmpty, ToneIcon, ToneInput } from "../../ui";
-import { CommAvatar, CommChannelGlyph, resolveIdentityAvatarVariant } from "./CommAvatar";
+import { CommAvatar, type CommAvatarVariant, CommChannelGlyph, resolveIdentityAvatarVariant } from "./CommAvatar";
 import type { CommHubStore } from "./commHubStore";
 
-type ContactFilter = "all" | CommIdentityKind;
+export type CommDirectoryGroupKey = "ai" | "groups" | "internal" | "external";
+export interface CommDirectoryEntry {
+  key: string; group: CommDirectoryGroupKey; displayName: string; bio: string;
+  avatarVariant: CommAvatarVariant; source: "supervisor" | "bot" | "identity" | "group";
+  identity?: CommIdentityView; bot?: BotItem; conversation?: CommConversationItem;
+}
+export interface CommDirectorySection {
+  group: CommDirectoryGroupKey;
+  labelKey: "comm.contacts.groupAi" | "comm.contacts.groupGroups" | "comm.contacts.groupInternal" | "comm.contacts.groupExternal";
+  items: CommDirectoryEntry[];
+}
+
+export function buildCommDirectorySections(args: {
+  identities: CommIdentityView[]; bots: BotItem[]; groups: CommConversationItem[];
+  query: string; supervisorName: string; supervisorBio: string;
+}): CommDirectorySection[] {
+  const q = args.query.trim().toLowerCase();
+  const byBot = new Map(args.identities.filter((i) => i.bot_id).map((i) => [i.bot_id!, i]));
+  const used = new Set<string>();
+  const aiItems: CommDirectoryEntry[] = [{ key: "supervisor", group: "ai", displayName: args.supervisorName, bio: args.supervisorBio, avatarVariant: "agent", source: "supervisor" }];
+  for (const bot of args.bots) {
+    const linked = byBot.get(bot.id);
+    if (linked) used.add(linked.id);
+    aiItems.push({ key: linked ? `identity:${linked.id}` : `bot:${bot.id}`, group: "ai", displayName: linked?.display_name || bot.name, bio: [bot.role, bot.model].filter((s) => Boolean(s?.trim())).join(" · ") || linked?.bio || "", avatarVariant: "agent", source: linked ? "identity" : "bot", identity: linked, bot });
+  }
+  for (const i of args.identities) if (i.kind === "agent" && !used.has(i.id)) aiItems.push({ key: `identity:${i.id}`, group: "ai", displayName: i.display_name, bio: i.bio, avatarVariant: "agent", source: "identity", identity: i });
+  const groupItems: CommDirectoryEntry[] = args.groups.map((c) => ({ key: `group:${c.id}`, group: "groups", displayName: c.title, bio: c.last_message_preview ?? "", avatarVariant: "group", source: "group", conversation: c }));
+  const mapKind = (k: "internal" | "external"): CommDirectoryEntry[] => args.identities.filter((i) => i.kind === k).map((i) => ({ key: `identity:${i.id}`, group: k, displayName: i.display_name, bio: i.bio, avatarVariant: resolveIdentityAvatarVariant(i.kind), source: "identity", identity: i }));
+  const match = (e: CommDirectoryEntry) => !q || e.displayName.toLowerCase().includes(q) || e.bio.toLowerCase().includes(q) || Boolean(e.bot?.slug?.toLowerCase().includes(q)) || Boolean(e.identity?.channel_bindings.some((b) => b.external_handle.toLowerCase().includes(q)));
+  return ([
+    { group: "ai", labelKey: "comm.contacts.groupAi", items: aiItems.filter(match) },
+    { group: "groups", labelKey: "comm.contacts.groupGroups", items: groupItems.filter(match) },
+    { group: "internal", labelKey: "comm.contacts.groupInternal", items: mapKind("internal").filter(match) },
+    { group: "external", labelKey: "comm.contacts.groupExternal", items: mapKind("external").filter(match) },
+  ] as CommDirectorySection[]).filter((s) => s.items.length > 0);
+}
+
+const resolveSelectedEntry = (sections: CommDirectorySection[], key: string | null, id: string | null): CommDirectoryEntry | null => {
+  const flat = sections.flatMap((s) => s.items);
+  return (key ? flat.find((e) => e.key === key) : null) ?? (id ? flat.find((e) => e.identity?.id === id) : null) ?? flat.find((e) => Boolean(e.identity)) ?? flat[0] ?? null;
+};
+
 const KIND_KEYS = {
   all: "comm.contacts.filterAll",
   internal: "comm.contacts.filterInternal",
@@ -19,25 +61,15 @@ const KIND_KEYS = {
   agent: "comm.contacts.filterAgent",
 } as const;
 
-export function CommContactsSidebar(props: { comm: CommHubStore }): JSX.Element {
-  const query = signal("");
-  const kindFilter = signal<ContactFilter>("all");
-  const createOpen = signal(false);
+export function CommContactsSidebar(props: { comm: CommHubStore; bots: BotItem[]; query?: string; createOpen?: boolean; onCreateOpenChange?: (open: boolean) => void }): JSX.Element {
   const newName = signal("");
   const newKind = signal<CommIdentityKind>("external");
   const newBio = signal("");
   const newHandle = signal("");
+  const setCreateOpen = (open: boolean) => props.onCreateOpenChange?.(open);
 
-  const filtered = computed(() => {
-    const q = query().trim().toLowerCase();
-    const kf = kindFilter();
-    return props.comm.identities().filter((item) => {
-      if (kf !== "all" && item.kind !== kf) return false;
-      if (!q) return true;
-      return item.display_name.toLowerCase().includes(q) || item.bio.toLowerCase().includes(q)
-        || item.channel_bindings.some((b) => b.external_handle.toLowerCase().includes(q));
-    });
-  });
+  const sections = computed(() => buildCommDirectorySections({ identities: props.comm.identities(), bots: props.bots, groups: props.comm.groupConversations(), query: props.query ?? "", supervisorName: t("comm.contacts.supervisorName"), supervisorBio: t("comm.contacts.supervisorBio") }));
+  const active = computed(() => resolveSelectedEntry(sections(), props.comm.selectedDirectoryKey(), props.comm.selectedIdentityId()));
 
   const submitCreate = async () => {
     const name = newName().trim();
@@ -47,52 +79,45 @@ export function CommContactsSidebar(props: { comm: CommHubStore }): JSX.Element 
       kind: newKind(), display_name: name, bio: newBio().trim(),
       channel_bindings: handle ? [{ protocol: handle.includes("@") ? "email" : "plugin_channel", external_handle: handle, is_primary: true }] : [],
     });
-    if (created) { newName.set(""); newBio.set(""); newHandle.set(""); createOpen.set(false); }
+    if (created) { newName.set(""); newBio.set(""); newHandle.set(""); setCreateOpen(false); }
   };
 
   return (
     <View testID="comm-contacts-sidebar" class="flex-1 min-h-0 flex-col">
-      <View class="px-3 pb-2 gap-1.5 shrink-0">
-        <View class="flex-row items-center gap-1.5">
-          <ToneInput value={query()} placeholder={t("comm.contacts.search")} testID="comm-contacts-search" class="flex-1" onChange={(v) => query.set(v)} />
-          <Button testID="comm-contact-new-btn" accessibilityLabel={t("comm.contacts.new")} onPress={() => createOpen.set(true)} class="w-8 h-8 rounded-sm bg-tint-field hover:bg-tint-strong items-center justify-center shrink-0">
-            <ToneIcon name="plus" size={14} class="tint-foreground" />
-          </Button>
-        </View>
-        <View class="flex-row items-center gap-1">
-          {(["all", "internal", "external", "agent"] as const).map((k) => (
-            <Button testID={`comm-contacts-filter-${k}`} selected={kindFilter() === k} onPress={() => kindFilter.set(k)} class={`px-2 py-0.5 rounded-full ${kindFilter() === k ? "bg-tint-strong" : "hover:bg-tint-field"}`}>
-              <Text class="text-xs text-foreground">{t(KIND_KEYS[k])}</Text>
-            </Button>
-          ))}
-        </View>
-      </View>
-      <Scroll class="flex-1" contentClass="px-2 pb-3 gap-0.5">
-        <If when={filtered().length > 0} else={<ToneEmpty title={t("comm.contacts.empty")} actionLabel={t("comm.contacts.new")} onAction={() => createOpen.set(true)} />}>
-          <Each of={filtered()} key={(item) => item.id}>
-            {(item) => {
-              const selected = () => props.comm.selectedIdentity()?.id === item().id;
-              return (
-                <Button testID={`comm-contact-row-${item().id}`} selected={selected()} onPress={() => props.comm.selectedIdentityId.set(item().id)} class={`w-full px-2.5 py-2 rounded-sm flex-row items-center gap-2 ${selected() ? "bg-tint-strong" : "hover:bg-tint-field"}`}>
-                  <CommAvatar variant={resolveIdentityAvatarVariant(item().kind)} label={item().display_name} size="sm" testID={`comm-contact-avatar-${item().id}`} />
-                  <View class="flex-1 min-w-0">
-                    <Text class="text-base text-foreground truncate">{item().display_name}</Text>
-                    <If when={Boolean(item().bio)}><Text class="text-xs text-ink-tertiary truncate">{item().bio}</Text></If>
-                  </View>
-                  <View class="flex-row items-center gap-1 shrink-0">
-                    <Each of={item().channel_bindings.slice(0, 2)} key={(b) => b.id}>
-                      {(b) => <CommChannelGlyph protocol={b().protocol} adapterId={b().adapter_id} />}
-                    </Each>
-                  </View>
-                </Button>
-              );
-            }}
+      <Scroll class="flex-1" contentClass="pb-3">
+        <If when={sections().length > 0} else={<ToneEmpty title={t("comm.contacts.empty")} actionLabel={t("comm.contacts.new")} onAction={() => setCreateOpen(true)} />}>
+          <Each of={sections()} key={(sec) => sec.group}>
+            {(sec) => (
+              <View testID={`comm-contacts-group-${sec().group}`} class="w-full">
+                <Text class="px-3 pt-3 pb-1 text-xs text-ink-tertiary">{t(sec().labelKey)}</Text>
+                <Each of={sec().items} key={(item) => item.key}>
+                  {(item) => {
+                    const selected = () => active()?.key === item().key;
+                    const tid = () => item().identity ? `comm-contact-row-${item().identity!.id}` : item().bot ? `comm-contact-row-bot-${item().bot!.id}` : item().conversation ? `comm-contact-row-group-${item().conversation!.id}` : "comm-contact-row-supervisor";
+                    return (
+                      <Button testID={tid()} selected={selected()} onPress={() => { props.comm.selectedDirectoryKey.set(item().key); if (item().identity) props.comm.selectedIdentityId.set(item().identity!.id); }} class={`h-[56px] w-full px-3 flex-row items-center gap-2.5 ${selected() ? "bg-tint-strong" : "hover:bg-tint-field"}`}>
+                        <CommAvatar variant={item().avatarVariant} label={item().displayName} size="md" testID={item().identity ? `comm-contact-avatar-${item().identity!.id}` : undefined} />
+                        <View class="flex-1 min-w-0">
+                          <Text class="text-base text-foreground truncate">{item().displayName}</Text>
+                          <If when={Boolean(item().bio)}><Text class="text-xs text-ink-tertiary truncate">{item().bio}</Text></If>
+                        </View>
+                        <If when={Boolean(item().identity?.channel_bindings.length)}>
+                          <View class="flex-row items-center gap-1 shrink-0">
+                            <Each of={item().identity!.channel_bindings.slice(0, 2)} key={(b) => b.id}>{(b) => <CommChannelGlyph protocol={b().protocol} adapterId={b().adapter_id} />}</Each>
+                          </View>
+                        </If>
+                      </Button>
+                    );
+                  }}
+                </Each>
+              </View>
+            )}
           </Each>
         </If>
       </Scroll>
-      <ToneDialog open={createOpen()} title={t("comm.contacts.new")} testID="comm-contact-create-dialog" onClose={() => createOpen.set(false)} footer={
+      <ToneDialog open={Boolean(props.createOpen)} title={t("comm.contacts.new")} testID="comm-contact-create-dialog" onClose={() => setCreateOpen(false)} footer={
         <>
-          <ToneButton variant="ghost" label={t("common.cancel")} onPress={() => createOpen.set(false)} />
+          <ToneButton variant="ghost" label={t("common.cancel")} onPress={() => setCreateOpen(false)} />
           <ToneButton variant="primary" label={t("comm.contacts.new")} disabled={!newName().trim()} testID="comm-contact-create-submit" onPress={() => void submitCreate()} />
         </>
       }>
@@ -111,11 +136,14 @@ export function CommContactsSidebar(props: { comm: CommHubStore }): JSX.Element 
   );
 }
 
-export function CommContactDetailPane(props: { comm: CommHubStore }): JSX.Element {
-  const nameDraft = linkedSignal(() => props.comm.selectedIdentity()?.display_name ?? "");
-  const bioDraft = linkedSignal(() => props.comm.selectedIdentity()?.bio ?? "");
+export function CommContactDetailPane(props: { comm: CommHubStore; bots: BotItem[]; onOpenSupervisor: () => void; onStartChatWithBot: (bot: BotItem) => void; onOpenGroup: (conv: CommConversationItem) => void }): JSX.Element {
+  const sections = computed(() => buildCommDirectorySections({ identities: props.comm.identities(), bots: props.bots, groups: props.comm.groupConversations(), query: "", supervisorName: t("comm.contacts.supervisorName"), supervisorBio: t("comm.contacts.supervisorBio") }));
+  const entry = computed(() => resolveSelectedEntry(sections(), props.comm.selectedDirectoryKey(), props.comm.selectedIdentityId()));
+  const selectedId = computed(() => entry()?.identity ?? null);
+  const nameDraft = linkedSignal(() => selectedId()?.display_name ?? "");
+  const bioDraft = linkedSignal(() => selectedId()?.bio ?? "");
   const aiToneDraft = linkedSignal(() => {
-    const p = props.comm.selectedIdentity()?.ai_profile_json;
+    const p = selectedId()?.ai_profile_json;
     return typeof p?.tone === "string" ? p.tone : typeof p?.instructions === "string" ? p.instructions : "";
   });
   const bindingProtocol = signal<CommProtocol>("email");
@@ -124,37 +152,58 @@ export function CommContactDetailPane(props: { comm: CommHubStore }): JSX.Elemen
   const mergeTargetOpen = signal(false);
 
   const mergeCandidates = computed<CommIdentityView[]>(() => {
-    const cur = props.comm.selectedIdentity();
+    const cur = selectedId();
     return cur ? props.comm.identities().filter((i) => i.id !== cur.id) : [];
   });
 
   const saveProfile = async () => {
-    const cur = props.comm.selectedIdentity();
+    const cur = selectedId();
     if (!cur || !nameDraft().trim()) return;
     await props.comm.updateIdentity(cur.id, { display_name: nameDraft().trim(), bio: bioDraft().trim(), ai_profile_json: { ...(cur.ai_profile_json ?? {}), tone: aiToneDraft().trim() } });
   };
 
   const submitBinding = async () => {
-    const cur = props.comm.selectedIdentity();
+    const cur = selectedId();
     if (!cur || !bindingHandle().trim()) return;
     await props.comm.addBinding(cur.id, { protocol: bindingProtocol(), adapter_id: bindingAdapter().trim() || bindingProtocol(), external_handle: bindingHandle().trim() });
     bindingHandle.set("");
   };
 
+  const startChat = () => {
+    const cur = entry();
+    if (!cur) return;
+    if (cur.source === "supervisor") { props.comm.setSubTab("messages"); props.onOpenSupervisor(); return; }
+    if (cur.bot) { props.comm.setSubTab("messages"); props.onStartChatWithBot(cur.bot); return; }
+    if (cur.conversation) { props.comm.setSubTab("messages"); props.onOpenGroup(cur.conversation); return; }
+    if (cur.identity) void props.comm.startChatWithIdentity(cur.identity);
+  };
+
   return (
     <View testID="comm-contact-detail" class="flex-1 min-w-0 bg-background">
-      <If when={Boolean(props.comm.selectedIdentity())} else={<ToneEmpty title={t("comm.contacts.selectPrompt")} />}>
-        <Scroll class="flex-1" contentClass="p-6 max-w-[680px] gap-5">
-          <View class="flex-row items-center justify-between gap-4">
-            <View class="flex-row items-center gap-3 flex-1 min-w-0">
-              <CommAvatar variant={resolveIdentityAvatarVariant(props.comm.selectedIdentity()!.kind)} label={props.comm.selectedIdentity()!.display_name} size="lg" testID="comm-contact-detail-avatar" />
-              <View class="flex-1 min-w-0">
-                <Text class="text-xl font-medium text-foreground truncate">{props.comm.selectedIdentity()!.display_name}</Text>
-                <If when={Boolean(props.comm.selectedIdentity()!.bio)}><Text class="text-sm text-ink-secondary truncate">{props.comm.selectedIdentity()!.bio}</Text></If>
+      <If when={Boolean(entry())} else={<ToneEmpty title={t("comm.contacts.selectPrompt")} />}>
+        <Scroll class="flex-1" contentClass="px-8 py-12 items-center">
+          <View class="w-full max-w-[460px] gap-6">
+            <View class="flex-row items-center gap-4 pb-5 border-b border-border">
+              <CommAvatar variant={entry()!.avatarVariant} label={entry()!.displayName} size="xl" testID="comm-contact-detail-avatar" />
+              <View class="flex-1 min-w-0 gap-1">
+                <Text testID="comm-contact-detail-name" class="text-xl font-medium text-foreground truncate">{entry()!.displayName}</Text>
+                <If when={Boolean(entry()!.bio)}><Text class="text-sm text-ink-secondary">{entry()!.bio}</Text></If>
+                <If when={Boolean(entry()!.bot?.slug)}><Text class="text-xs font-mono text-ink-tertiary">{`@${entry()!.bot!.slug}`}</Text></If>
               </View>
             </View>
-            <ToneButton variant="primary" label={t("comm.contacts.startChat")} testID="comm-contact-start-chat-btn" onPress={() => void props.comm.startChatWithIdentity(props.comm.selectedIdentity()!)} />
-          </View>
+            <If when={!selectedId() && entry()!.source === "bot" && Boolean(entry()!.bot)}>
+              <View class="p-4 rounded-lg bg-surface gap-2">
+                <If when={Boolean(entry()!.bot!.role?.trim())}><View class="flex-row justify-between gap-4"><Text class="text-sm text-ink-tertiary">{t("comm.contacts.roleLabel")}</Text><Text class="text-sm text-foreground flex-1 text-right">{entry()!.bot!.role}</Text></View></If>
+                <If when={Boolean(entry()!.bot!.model?.trim())}><View class="flex-row justify-between gap-4"><Text class="text-sm text-ink-tertiary">{t("comm.contacts.modelLabel")}</Text><Text class="text-sm font-mono text-ink-secondary">{entry()!.bot!.model}</Text></View></If>
+              </View>
+            </If>
+            <If when={entry()!.source === "group" && Boolean(entry()!.conversation)}>
+              <View class="p-4 rounded-lg bg-surface gap-3">
+                <Text class="text-sm text-ink-secondary">{t("comm.group.cardDesc")}</Text>
+                <View class="flex-row justify-end"><ToneButton variant="secondary" size="sm" label={t("comm.participants.title")} testID="comm-contact-group-members-btn" onPress={() => void props.comm.openParticipants(entry()!.conversation!.id)} /></View>
+              </View>
+            </If>
+            <If when={Boolean(selectedId())}>
           <View class="p-4 rounded-lg bg-surface gap-3">
             <Text class="text-base font-medium text-foreground">{t("comm.contacts.aiProfileTitle")}</Text>
             <ToneInput label={t("comm.contacts.nameLabel")} value={nameDraft()} testID="comm-contact-edit-name" onChange={(v) => nameDraft.set(v)} />
@@ -169,9 +218,9 @@ export function CommContactDetailPane(props: { comm: CommHubStore }): JSX.Elemen
           </View>
           <View class="p-4 rounded-lg bg-surface gap-3">
             <Text class="text-base font-medium text-foreground">{t("comm.contacts.bindingsTitle")}</Text>
-            <If when={props.comm.selectedIdentity()!.channel_bindings.length > 0} else={<Text class="text-sm text-ink-tertiary">{t("comm.contacts.bindingsEmpty")}</Text>}>
+            <If when={selectedId()!.channel_bindings.length > 0} else={<Text class="text-sm text-ink-tertiary">{t("comm.contacts.bindingsEmpty")}</Text>}>
               <View class="gap-1.5">
-                <Each of={props.comm.selectedIdentity()!.channel_bindings} key={(b) => b.id}>
+                <Each of={selectedId()!.channel_bindings} key={(b) => b.id}>
                   {(b) => (
                     <View testID={`comm-binding-row-${b().id}`} class="px-3 py-2 rounded-sm bg-tint-field flex-row items-center justify-between gap-2">
                       <View class="flex-row items-center gap-2 flex-1 min-w-0">
@@ -179,7 +228,7 @@ export function CommContactDetailPane(props: { comm: CommHubStore }): JSX.Elemen
                         <Text class="text-sm text-foreground truncate">{b().external_handle}</Text>
                         <Text class="text-xs text-ink-tertiary">{b().adapter_id}</Text>
                       </View>
-                      <Button testID={`comm-binding-remove-${b().id}`} onPress={() => void props.comm.removeBinding(props.comm.selectedIdentity()!.id, b().id)} class="w-6 h-6 rounded-sm hover:bg-tint-strong items-center justify-center">
+                      <Button testID={`comm-binding-remove-${b().id}`} onPress={() => void props.comm.removeBinding(selectedId()!.id, b().id)} class="w-6 h-6 rounded-sm hover:bg-tint-strong items-center justify-center">
                         <ToneIcon name="x" size={12} class="tint-ink-tertiary" />
                       </Button>
                     </View>
@@ -199,6 +248,11 @@ export function CommContactDetailPane(props: { comm: CommHubStore }): JSX.Elemen
               <ToneButton variant="secondary" size="sm" label={t("comm.contacts.addBinding")} disabled={!bindingHandle().trim()} testID="comm-binding-add-btn" onPress={() => void submitBinding()} />
             </View>
           </View>
+            </If>
+            <View class="pt-2 items-center">
+              <ToneButton variant="primary" label={t("comm.contacts.startChat")} testID="comm-contact-start-chat-btn" class="w-[180px]" onPress={startChat} />
+            </View>
+          </View>
         </Scroll>
       </If>
       <ToneDialog open={mergeTargetOpen()} title={t("comm.contacts.mergeTitle")} description={t("comm.contacts.mergeDesc")} testID="comm-contact-merge-dialog" onClose={() => mergeTargetOpen.set(false)}>
@@ -208,7 +262,7 @@ export function CommContactDetailPane(props: { comm: CommHubStore }): JSX.Elemen
               <View class="px-2.5 py-2 rounded-sm bg-tint-field flex-row items-center justify-between gap-2">
                 <Text class="text-sm text-foreground truncate">{cand().display_name}</Text>
                 <ToneButton variant="secondary" size="sm" label={t("comm.contacts.mergeAction")} testID={`comm-contact-merge-pick-${cand().id}`} onPress={() => {
-                  const target = props.comm.selectedIdentity();
+                  const target = selectedId();
                   if (!target) return;
                   void props.comm.mergeIdentity(target.id, cand().id).then(() => mergeTargetOpen.set(false));
                 }} />

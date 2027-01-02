@@ -30,7 +30,7 @@ export const initialMonogram = (label: string): string =>
 
 const NINE_CELLS = [0, 1, 2, 3, 4, 5, 6, 7, 8] as const;
 
-export function CommAvatar(props: { variant: CommAvatarVariant; label: string; size?: "sm" | "md" | "lg"; breathing?: boolean; testID?: string }): JSX.Element {
+export function CommAvatar(props: { variant: CommAvatarVariant; label: string; size?: "sm" | "md" | "lg" | "xl"; breathing?: boolean; testID?: string }): JSX.Element {
   const breath = createMotion();
   effect(() => {
     if (props.variant === "agent" && Boolean(props.breathing) && windowActive() && !reduceMotion()) {
@@ -39,9 +39,10 @@ export function CommAvatar(props: { variant: CommAvatarVariant; label: string; s
       breath.stop();
     }
   });
-  const box = () => (props.size === "lg" ? "w-10 h-10" : props.size === "md" ? "w-8 h-8" : "w-6 h-6");
-  const iconSz = () => (props.size === "lg" ? 16 : props.size === "md" ? 14 : 12);
-  const txt = () => (props.size === "lg" ? "text-base" : "text-xs");
+  const box = () => (props.size === "xl" ? "w-16 h-16" : props.size === "lg" ? "w-10 h-10" : props.size === "md" ? "w-8 h-8" : "w-6 h-6");
+  const iconSz = () => (props.size === "xl" ? 24 : props.size === "lg" ? 18 : props.size === "md" ? 14 : 12);
+  const txt = () => (props.size === "xl" ? "text-2xl" : props.size === "lg" ? "text-base" : props.size === "md" ? "text-sm" : "text-xs");
+  const cell = () => (props.size === "xl" ? "w-[17px] h-[17px] rounded-[2px]" : props.size === "lg" ? "w-[10px] h-[10px] rounded-[2px]" : "w-[5px] h-[5px] rounded-[1px]");
 
   return (
     <If
@@ -59,9 +60,9 @@ export function CommAvatar(props: { variant: CommAvatarVariant; label: string; s
             </View>
           }
         >
-          <View testID={props.testID} class={`${box()} shrink-0 rounded-sm bg-tint-field p-[2px] flex-row flex-wrap items-center justify-center gap-[1px] overflow-hidden`}>
+          <View testID={props.testID} class={`${box()} shrink-0 rounded-sm bg-tint-field p-[3px] flex-row flex-wrap items-center justify-center gap-[2px] overflow-hidden`}>
             <Each of={NINE_CELLS} key={(n) => String(n)}>
-              {() => <View class="w-[5px] h-[5px] rounded-[1px] bg-tint-strong" />}
+              {() => <View class={`${cell()} bg-tint-strong`} />}
             </Each>
           </View>
         </If>

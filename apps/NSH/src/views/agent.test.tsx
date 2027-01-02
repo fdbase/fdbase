@@ -829,15 +829,12 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
     expect(app.shows("id:agent-mention-picker")).toBe(false);
     await app.waitUntil(() => readKeybinds() === steadyKeybinds);
 
-    // Toggle thread sidebar search open -> filter by Running -> closing search resets filter (no trapped empty list)
-    await app.press("id:agent-thread-search-toggle");
+    // Always-visible WeChat top search bar: typing registers inline-edit Escape, pressing Escape clears query cleanly with 0 leaked keybinds
     await app.waitFor("id:agent-thread-search");
-    await app.waitUntil(() => readKeybinds() === baseKeybinds);
-    await app.press("id:agent-thread-filter-running");
-    await app.waitFor("id:agent-thread-filter-clear");
+    await app.type("id:agent-thread-search", "测试过滤");
+    await app.waitUntil(() => app.value("id:agent-thread-search") === "测试过滤");
     await app.keyboard.press("Escape");
-    await app.waitUntil(() => !app.shows("id:agent-thread-search"));
-    expect(app.shows("id:agent-thread-active-filter-bar")).toBe(false);
+    await app.waitUntil(() => app.value("id:agent-thread-search") === "");
     await app.waitUntil(() => readKeybinds() === baseKeybinds);
 
     // Voice dictation when unavailable surfaces warning notice instead of silently recording
@@ -952,6 +949,7 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
     const app = await open("./agent/AgentTestHarness.tsx", {
       width: 1360,
       height: 860,
+      platform: "macos",
       locale: "zh-Hans-CN",
       network: {
         "GET */api/v1/gateway/models": jsonResp({ models: SAMPLE_GATEWAY_MODELS }),
@@ -1627,6 +1625,7 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
     const app = await open("./agent/AgentTestHarness.tsx", {
       width: 1360,
       height: 860,
+      platform: "macos",
       locale: "zh-Hans-CN",
       network: {
         "GET */api/v1/gateway/models": jsonResp({ models: SAMPLE_GATEWAY_MODELS }),
@@ -1771,6 +1770,7 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
     const app = await open("./agent/AgentTestHarness.tsx", {
       width: 1360,
       height: 860,
+      platform: "macos",
       locale: "zh-Hans-CN",
       network: {
         "GET */api/v1/gateway/models": jsonResp({ models: SAMPLE_GATEWAY_MODELS }),
@@ -1808,28 +1808,28 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
     });
     await app.waitFor("id:agent-workbench-view");
 
-    // 1. Time buckets separate Today and Earlier conversations
-    await app.waitFor("id:agent-thread-group-today");
-    await app.waitFor("id:agent-thread-group-earlier");
-    expect(app.texts()).toContain("今天");
-    expect(app.texts()).toContain("更早");
+    // 1. Flat WeChat active-time message list (zero time-bucket headers)
+    await app.waitFor("id:agent-thread-row-conv-today");
+    await app.waitFor("id:agent-thread-row-conv-earlier");
+    expect(app.shows("id:agent-thread-group-today")).toBe(false);
+    expect(app.shows("id:agent-thread-group-earlier")).toBe(false);
 
-    // 2. Pin active conversation into the Pinned section
-    await app.press("id:agent-thread-pin-btn");
-    await app.waitFor("id:agent-thread-group-pinned");
-    expect(app.texts()).toContain("已置顶");
+    // 2. Right-click pin places conversation softly into the `--group` pinned section
+    await app.rightClick("id:agent-thread-row-conv-today");
+    await app.waitFor("id:comm-ctx-pin-conv-today");
+    await app.press("id:comm-ctx-pin-conv-today");
+    await app.waitFor("id:comm-pinned-section");
 
     // 3. Per-conversation draft persists cleanly across thread switches
     await app.type("id:agent-composer-input", "今日未发送草稿A");
-    await app.press("label:上月复盘");
+    await app.press("id:agent-thread-select-conv-earlier");
     await app.waitUntil(() => app.value("id:agent-composer-input") === "");
 
     await app.type("id:agent-composer-input", "复盘补充草稿B");
-    await app.press("label:今日架构讨论");
+    await app.press("id:agent-thread-select-conv-today");
     await app.waitUntil(() => app.value("id:agent-composer-input") === "今日未发送草稿A");
 
-    // 4. Full-text search surfaces message excerpt hit and jumps directly to that thread
-    await app.press("id:agent-thread-search-toggle");
+    // 4. Full-text search in the always-visible top search bar surfaces message excerpt hit and jumps directly
     await app.waitFor("id:agent-thread-search");
     await app.type("id:agent-thread-search", "离线同步");
     await app.waitFor("id:agent-thread-search-hits");

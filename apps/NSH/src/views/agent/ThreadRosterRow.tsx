@@ -7,11 +7,12 @@ import { type JSX, Text, View } from "nsh";
 import { Button, ContextMenu, MenuItem, MenuSeparator } from "nsh/base";
 import {
   resolveSingleDotState,
+  type SingleDotState,
   singleDotColorClass,
 } from "../../lib/agentHubTypes";
 import type { CommConversationItem } from "../../lib/api/commApi";
 import { t } from "../../lib/i18n";
-import { ToneIcon, ToneInput, ToneTooltip } from "../../ui";
+import { ToneIcon, ToneInput } from "../../ui";
 import { CommAvatar, resolveConversationAvatarVariant } from "./CommAvatar";
 import { AGENT_MOTION, resolveMotionStyle } from "./motionPresets";
 
@@ -23,8 +24,9 @@ export interface ThreadRosterRowProps {
   pinned: boolean;
   folded?: boolean;
   running: boolean;
-  batchMode: boolean;
-  selected: boolean;
+  isSupervisor?: boolean;
+  previewText?: string;
+  dotOverride?: SingleDotState;
   contextOpen: boolean;
   relativeTime: string;
   onContextOpenChange: (open: boolean) => void;
@@ -37,7 +39,30 @@ export interface ThreadRosterRowProps {
   onDelete: () => void;
 }
 
+export function formatWeChatShortTime(iso?: string | null, nowMs = Date.now()): string {
+  if (!iso) return "";
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return iso.slice(11, 16) || "";
+  const d = new Date(parsed); const now = new Date(nowMs);
+  const sameYear = d.getFullYear() === now.getFullYear();
+  if (sameYear && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) {
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  }
+  const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (d.getFullYear() === y.getFullYear() && d.getMonth() === y.getMonth() && d.getDate() === y.getDate()) return t("agent.threads.groupYesterday");
+  const mm = String(d.getMonth() + 1).padStart(2, "0"); const dd = String(d.getDate()).padStart(2, "0");
+  return sameYear ? `${mm}/${dd}` : `${String(d.getFullYear()).slice(-2)}/${mm}/${dd}`;
+}
+
 export function ThreadRosterRow(props: ThreadRosterRowProps): JSX.Element {
+  const resolvedDot = (): SingleDotState => props.dotOverride !== undefined
+    ? props.dotOverride
+    : resolveSingleDotState({ attention_dot: props.item.attention_dot, needs_approval: props.item.needs_approval || props.item.worker_status === "blocked", failed: props.item.failed, unread: props.item.unread });
+  const previewLine = () => {
+    const raw = (props.previewText ?? props.item.last_message_preview ?? "").replace(/\s+/g, " ").trim();
+    return raw || (props.item.space_kind === "topic" && props.item.topic_slug ? `#${props.item.topic_slug}` : t("comm.row.noPreview"));
+  };
+  const delDisabled = () => props.running || Boolean(props.isSupervisor);
   return (
     <ContextMenu
       open={props.contextOpen}
@@ -51,18 +76,14 @@ export function ThreadRosterRow(props: ThreadRosterRowProps): JSX.Element {
         <View
           testID={`agent-thread-row-${props.item.id}`}
           style={resolveMotionStyle(AGENT_MOTION.hover)}
-          class={`rounded-sm flex-row items-center ${
-            props.selected
-              ? "bg-tint-strong border border-outline"
-              : props.active
-                ? "bg-tint-strong"
-                : "bg-transparent hover:bg-tint-field"
+          class={`h-[64px] w-full flex-row items-center ${
+            props.active ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
           }`}
         >
           <If
             when={!props.renaming}
             else={
-              <View class="flex-1 px-2 py-1">
+              <View class="flex-1 px-3 py-2">
                 <ToneInput
                   value={props.renameDraft}
                   autoFocus={true}
@@ -81,108 +102,25 @@ export function ThreadRosterRow(props: ThreadRosterRowProps): JSX.Element {
               accessibilityLabel={props.item.title}
               style={resolveMotionStyle(AGENT_MOTION.hover)}
               onPress={props.onPress}
-              class="flex-1 min-w-0 px-3 py-2 flex-row items-center justify-between gap-2"
+              class="flex-1 h-full min-w-0 px-3 flex-row items-center gap-2.5"
             >
-              <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
-                <If when={props.batchMode}>
-                  <View
-                    class={`w-3.5 h-3.5 rounded-xs border items-center justify-center shrink-0 ${
-                      props.selected
-                        ? "bg-foreground border-foreground"
-                        : "border-outline bg-transparent"
-                    }`}
-                  >
-                    <If when={props.selected}>
-                      <ToneIcon name="check" size={10} class="tint-background" />
+              <CommAvatar variant={resolveConversationAvatarVariant(props.item)} label={props.item.title} size="lg" breathing={props.running} testID={`comm-row-avatar-${props.item.id}`} />
+              <View class="flex-1 min-w-0 justify-center gap-0.5">
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="text-base text-foreground truncate flex-1 min-w-0">{props.item.title}</Text>
+                  <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">{props.relativeTime}</Text>
+                </View>
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="text-sm text-ink-tertiary truncate flex-1 min-w-0">{previewLine()}</Text>
+                  <View class="flex-row items-center gap-1.5 shrink-0">
+                    <If when={Boolean(props.folded)}><ToneIcon name="eye-off" size={12} class="tint-ink-tertiary" /></If>
+                    <If when={resolvedDot() !== null}>
+                      <View testID={props.running ? `thread-running-dot-${props.item.id}` : `thread-dot-${props.item.id}`} class={`w-2 h-2 rounded-full ${singleDotColorClass(resolvedDot())}`} />
                     </If>
                   </View>
-                </If>
-                <CommAvatar
-                  variant={resolveConversationAvatarVariant(props.item)}
-                  label={props.item.title}
-                  size="sm"
-                  breathing={props.running}
-                  testID={`comm-row-avatar-${props.item.id}`}
-                />
-                <Text
-                  class="text-base truncate flex-1 min-w-0 text-foreground"
-                >
-                  {props.item.title}
-                </Text>
-              </View>
-
-              <View class="flex-row items-center gap-1.5 shrink-0">
-                {(() => {
-                  const dot = resolveSingleDotState({
-                    attention_dot: props.item.attention_dot,
-                    needs_approval: props.item.needs_approval || props.running,
-                    failed: props.item.failed,
-                    unread: props.item.unread,
-                  });
-                  return (
-                    <If when={dot !== null}>
-                      <View
-                        testID={
-                          props.running
-                            ? `thread-running-dot-${props.item.id}`
-                            : `thread-dot-${props.item.id}`
-                        }
-                        class={`w-2 h-2 rounded-full ${singleDotColorClass(dot)}`}
-                      />
-                    </If>
-                  );
-                })()}
-                <Text class="text-xs text-ink-tertiary tabular-nums">{props.relativeTime}</Text>
+                </View>
               </View>
             </Button>
-
-            <If when={props.active && !props.batchMode}>
-              <View class="flex-row items-center gap-0.5 pr-1.5">
-                <Button
-                  accessibilityLabel={
-                    props.pinned ? t("agent.threads.unpinA11y") : t("agent.threads.pinA11y")
-                  }
-                  testID="agent-thread-pin-btn"
-                  tooltip={
-                    <ToneTooltip
-                      label={props.pinned ? t("agent.threads.unpin") : t("agent.threads.pin")}
-                      placement="top"
-                    />
-                  }
-                  style={resolveMotionStyle(AGENT_MOTION.press)}
-                  onPress={props.onTogglePin}
-                  class="w-6 h-6 rounded-full items-center justify-center hover:bg-tint-strong active:scale-[0.95]"
-                >
-                  <ToneIcon
-                    name="bookmark"
-                    size={12}
-                    class={props.pinned ? "tint-foreground" : "tint-ink-secondary"}
-                  />
-                </Button>
-                <Button
-                  accessibilityLabel={t("agent.threads.renameA11y")}
-                  testID="agent-thread-rename-btn"
-                  tooltip={<ToneTooltip label={t("common.rename")} placement="top" />}
-                  style={resolveMotionStyle(AGENT_MOTION.press)}
-                  onPress={props.onStartRename}
-                  class="w-6 h-6 rounded-full items-center justify-center hover:bg-tint-strong active:scale-[0.95]"
-                >
-                  <ToneIcon name="file-text" size={12} class="tint-ink-secondary" />
-                </Button>
-                <If when={!props.running}>
-                  <Button
-                    accessibilityLabel={t("agent.threads.deleteA11y")}
-                    testID="agent-thread-delete-btn"
-                    tooltip={<ToneTooltip label={t("common.delete")} placement="top" />}
-                    style={resolveMotionStyle(AGENT_MOTION.press)}
-                    onPress={props.onDelete}
-                    class="w-6 h-6 rounded-full items-center justify-center hover:bg-tint-strong active:scale-[0.95]"
-                  >
-                    <ToneIcon name="x" size={12} class="tint-ink-tertiary" />
-                  </Button>
-                </If>
-              </View>
-            </If>
           </If>
         </View>
       }
@@ -198,7 +136,7 @@ export function ThreadRosterRow(props: ThreadRosterRowProps): JSX.Element {
           {props.pinned ? t("agent.threads.unpin") : t("agent.threads.pin")}
         </Text>
       </MenuItem>
-      <If when={Boolean(props.onToggleFold)}>
+      <If when={Boolean(props.onToggleFold) && !props.isSupervisor}>
         <MenuItem
           testID={`comm-ctx-fold-${props.item.id}`}
           onSelect={() => {
@@ -211,23 +149,25 @@ export function ThreadRosterRow(props: ThreadRosterRowProps): JSX.Element {
           </Text>
         </MenuItem>
       </If>
-      <MenuItem
-        onSelect={() => {
-          props.onContextOpenChange(false);
-          props.onStartRename();
-        }}
-      >
-        <Text class="text-base text-foreground">{t("common.rename")}</Text>
-      </MenuItem>
+      <If when={!props.isSupervisor}>
+        <MenuItem
+          onSelect={() => {
+            props.onContextOpenChange(false);
+            props.onStartRename();
+          }}
+        >
+          <Text class="text-base text-foreground">{t("common.rename")}</Text>
+        </MenuItem>
+      </If>
       <MenuSeparator />
       <MenuItem
-        disabled={props.running}
+        disabled={delDisabled()}
         onSelect={() => {
           props.onContextOpenChange(false);
           props.onDelete();
         }}
       >
-        <Text class={`text-base ${props.running ? "text-ink-tertiary" : "text-destructive"}`}>
+        <Text class={`text-base ${delDisabled() ? "text-ink-tertiary" : "text-destructive"}`}>
           {t("common.delete")}
         </Text>
       </MenuItem>

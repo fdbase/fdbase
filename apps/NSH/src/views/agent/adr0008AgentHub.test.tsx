@@ -430,13 +430,15 @@ describe("ADR-0008 Slice 2 & 3 — Unified AI Hub Convergence & §5 Constitution
       },
     });
 
-    await app.waitFor("id:agent-hub-supervisor-row");
-    await app.waitFor("id:agent-hub-needs-you-row");
-    await app.waitFor("id:agent-hub-workers-section");
-    await app.waitFor("id:agent-hub-worker-conv-wrk-1");
+    // Super Agent & active worker live cleanly in the WeChat message list; Needs You lights a single amber dot on the bottom rail bell
+    await app.waitFor("id:comm-nav-rail");
+    await app.waitFor("id:agent-thread-row-conv-sup-1");
+    await app.waitFor("id:agent-thread-row-conv-wrk-1");
+    await app.waitFor("id:comm-rail-needs-you");
+    await app.waitFor("id:comm-rail-needs-you-dot");
 
-    // Click Needs You -> opens unified NeedsYouPanel with blocked worker
-    await app.press("id:agent-hub-needs-you-row");
+    // Click Needs You rail icon -> opens unified NeedsYouPanel with blocked worker
+    await app.press("id:comm-rail-needs-you");
     await app.waitFor("id:agent-needs-you-panel");
     await app.waitFor("id:needs-you-worker-conv-wrk-1");
 

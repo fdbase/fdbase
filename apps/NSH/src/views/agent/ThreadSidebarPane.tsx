@@ -10,36 +10,24 @@
  */
 import {
   cleanup,
-  Clipboard,
   computed,
   effect,
   type JSX,
-  linkedSignal,
   Scroll,
   signal,
-  Text,
   View,
 } from "nsh";
-import { Button } from "nsh/base";
-import type { CommConversationItem, CommSubTab } from "../../lib/api/commApi";
+import { resolveSingleDotState, type SingleDotState } from "../../lib/agentHubTypes";
+import type { CommConversationItem } from "../../lib/api/commApi";
 import { resolvedLocale, t } from "../../lib/i18n";
-import {
-  ESCAPE_PRIORITY,
-  getWorkbenchShortcutLabel,
-  registerEscapeLayer,
-} from "../../lib/shortcuts";
-import { pushToast } from "../../lib/store";
+import { ESCAPE_PRIORITY, registerEscapeLayer } from "../../lib/shortcuts";
 import type { ConversationItem } from "../../lib/types";
-import {
-  ToneButton, ToneDialog, ToneEmpty, ToneIcon, ToneInput, ToneSegmented, ToneTooltip,
-} from "../../ui";
-import { AgentHubSidebarSections } from "./AgentHubSidebarSections";
+import { ToneEmpty } from "../../ui";
 import type { AgentWorkbenchStore } from "./agentState";
-import { formatRelativeThreadTime, groupConversationsByTime, type ThreadTimeBucket } from "./chatWorkspaceRefs";
 import { CommContactsSidebar } from "./CommContactsPane";
+import { CommListTopBar } from "./CommListTopBar";
 import { CommFoldedSection, CommTopicsList } from "./CommTopicsPane";
-import { AGENT_MOTION, animateAgentLayout, G2, resolveMotionStyle } from "./motionPresets";
-import { ThreadRosterRow } from "./ThreadRosterRow";
+import { formatWeChatShortTime, ThreadRosterRow } from "./ThreadRosterRow";
 import { type ThreadSearchHit, ThreadSearchHitList } from "./ThreadSearchHitList";
 
 export interface ThreadSidebarPaneProps {
@@ -47,8 +35,6 @@ export interface ThreadSidebarPaneProps {
   class?: string;
   searchFocusSeq?: number;
 }
-
-type ThreadFilter = "all" | "pinned" | "running";
 
 /** Formats an ISO timestamp into a compact localized relative time label. */
 export function formatThreadRelativeTime(iso?: string | null, nowMs = Date.now()): string {
@@ -67,28 +53,21 @@ export function formatThreadRelativeTime(iso?: string | null, nowMs = Date.now()
   return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-function groupHeaderLabel(bucket: ThreadTimeBucket): string {
-  if (bucket === "pinned") return t("agent.threads.groupPinned");
-  if (bucket === "today") return t("agent.threads.groupToday");
-  if (bucket === "yesterday") return t("agent.threads.groupYesterday");
-  if (bucket === "last7Days") return t("agent.threads.groupWeek");
-  return t("agent.threads.groupEarlier");
-}
+const updatedAtMs = (conv: ConversationItem): number => {
+  const ts = Date.parse(conv.updated_at || "");
+  return Number.isFinite(ts) ? ts : 0;
+};
 
 export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
-  const searchOpen = linkedSignal<boolean>(() => (props.searchFocusSeq ?? 0) > 0);
   const searchQuery = signal("");
   const committedQuery = signal("");
   const searchHits = signal<ThreadSearchHit[]>([]);
   const searchLoading = signal(false);
-  const filterMode = signal<ThreadFilter>("all");
   const renamingId = signal<string | null>(null);
   const renameDraft = signal("");
   const openContextId = signal<string | null>(null);
-  const batchMode = signal(false);
-  const selectedIds = signal<string[]>([]);
-  const lastClickedId = signal<string | null>(null);
-  const confirmBatchDeleteOpen = signal(false);
+  const topicCreateOpen = signal(false);
+  const contactCreateOpen = signal(false);
   let searchReqSeq = 0;
   let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   const clearSearchDebounce = () => {
@@ -98,43 +77,36 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
 
   const pinnedSet = computed(() => new Set(props.store.pinnedConversationIds()));
   const runningSet = computed(() => new Set(props.store.runningConversationIds()));
-  const selectedSet = computed(() => new Set(selectedIds()));
+  const workerById = computed(() => new Map(props.store.hub.activeWorkers().map((w) => [w.conversation.id, w])));
 
-  const filteredConversations = computed(() => {
-    const q = committedQuery().trim().toLowerCase();
-    const filter = filterMode();
-    const pins = pinnedSet();
-    const runs = runningSet();
+  const isPinnedConv = (c: CommConversationItem): boolean => {
     const supId = props.store.hub.supervisorConversationId();
-    const supPinned = props.store.comm.isSupervisorPinned(supId);
-    const base = props.store.hub.regularConversations() as CommConversationItem[];
-    const supConv = !supPinned && supId
-      ? (props.store.conversations() as CommConversationItem[]).find((c) => c.id === supId)
-      : undefined;
-    let list = (supConv ? [supConv, ...base] : base).filter((c) => !c.muted_folded);
-    if (filter === "pinned") {
-      list = list.filter((c) => pins.has(c.id) || Boolean(c.pinned));
-    } else if (filter === "running") {
-      list = list.filter((c) => runs.has(c.id));
-    }
-    if (q) {
-      list = list.filter((c) => c.title.toLowerCase().includes(q));
-    }
-    return [...list].sort((a, b) => {
-      const aPin = pins.has(a.id) || Boolean(a.pinned) ? 1 : 0;
-      const bPin = pins.has(b.id) || Boolean(b.pinned) ? 1 : 0;
-      return bPin - aPin;
-    });
+    if ((supId && c.id === supId) || c.conversation_kind === "supervisor") return props.store.comm.isSupervisorPinned(c.id);
+    return pinnedSet().has(c.id) || Boolean(c.pinned);
+  };
+
+  const partitionedMessages = computed(() => {
+    const supId = props.store.hub.supervisorConversationId();
+    const map = new Map<string, CommConversationItem>();
+    for (const c of props.store.conversations() as CommConversationItem[]) map.set(c.id, c);
+    const supConv = props.store.hub.supervisor()?.conversation as CommConversationItem | undefined;
+    if (supConv && !map.has(supConv.id)) map.set(supConv.id, supConv);
+    for (const w of props.store.hub.activeWorkers()) if (!map.has(w.conversation.id)) map.set(w.conversation.id, w.conversation as CommConversationItem);
+    const pinned: CommConversationItem[] = [];
+    const regular: CommConversationItem[] = [];
+    for (const item of map.values()) { if (!item.muted_folded) (isPinnedConv(item) ? pinned : regular).push(item); }
+    const byTime = (a: CommConversationItem, b: CommConversationItem) => {
+      const aSup = (supId && a.id === supId) || a.conversation_kind === "supervisor" ? 1 : 0;
+      const bSup = (supId && b.id === supId) || b.conversation_kind === "supervisor" ? 1 : 0;
+      if (aSup !== bSup && isPinnedConv(a) && isPinnedConv(b)) return bSup - aSup;
+      return updatedAtMs(b) - updatedAtMs(a);
+    };
+    pinned.sort(byTime);
+    regular.sort(byTime);
+    return { pinned, regular };
   });
 
-  const groupedConversations = computed(() =>
-    groupConversationsByTime(filteredConversations(), {
-      pinnedIds: props.store.pinnedThreadIds(),
-      locale: resolvedLocale(),
-    }),
-  );
-
-  const isSearching = computed<boolean>(() => committedQuery().trim().length > 0);
+  const isSearching = computed<boolean>(() => props.store.comm.subTab() === "messages" && committedQuery().trim().length > 0);
 
   const runSearch = async (rawQuery: string) => {
     const trimmed = rawQuery.trim();
@@ -152,16 +124,12 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
   };
 
   const closeSearch = () => {
-    if (!searchOpen()) return;
-    animateAgentLayout(160);
     clearSearchDebounce();
     searchReqSeq += 1;
-    searchOpen.set(false);
     searchQuery.set("");
     committedQuery.set("");
     searchHits.set([]);
     searchLoading.set(false);
-    filterMode.set("all");
   };
 
   const commitRename = async () => {
@@ -173,70 +141,15 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
     }
   };
 
-  const clearSelection = () => {
-    selectedIds.set([]);
-    batchMode.set(false);
-  };
-
-  const toggleSelectThread = (id: string, rangeSelect = false) => {
-    const visible = filteredConversations();
-    if (rangeSelect && lastClickedId()) {
-      const startIdx = visible.findIndex((c) => c.id === lastClickedId());
-      const endIdx = visible.findIndex((c) => c.id === id);
-      if (startIdx >= 0 && endIdx >= 0) {
-        const lo = Math.min(startIdx, endIdx);
-        const hi = Math.max(startIdx, endIdx);
-        const rangeIds = visible.slice(lo, hi + 1).map((c) => c.id);
-        const merged = new Set([...selectedIds(), ...rangeIds]);
-        selectedIds.set(Array.from(merged));
-        lastClickedId.set(id);
-        return;
-      }
-    }
-    selectedIds.update((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-    );
-    lastClickedId.set(id);
-  };
-
-  const executeBatchDelete = () => {
-    const targets = selectedIds();
-    confirmBatchDeleteOpen.set(false);
-    if (targets.length === 0) return;
-    props.store.batchDeleteThreads(targets);
-    clearSelection();
-  };
-
-  const requestBatchDelete = () => {
-    const targets = selectedIds();
-    if (targets.length === 0) return;
-    if (targets.length >= 5) {
-      confirmBatchDeleteOpen.set(true);
-    } else {
-      executeBatchDelete();
-    }
-  };
-
-  const exportSelectedMarkdown = async () => {
-    const md = await props.store.exportThreadsMarkdown(selectedIds());
-    if (!md) return;
-    try {
-      await Clipboard.writeText(md);
-    } catch {
-      // ignore in headless test environments
-    }
-    pushToast({ title: t("settings.diag.copied"), severity: "success" });
-  };
-
   // Unified with global 5-layer EscapeDismissStack (eliminates Escape double-fire competition)
   effect(() => {
-    if (searchOpen() || renamingId()) {
+    if (searchQuery().length > 0 || renamingId()) {
       const unregister = registerEscapeLayer(ESCAPE_PRIORITY.INLINE_EDIT, () => {
         if (renamingId()) {
           renamingId.set(null);
           return true;
         }
-        if (searchOpen()) {
+        if (searchQuery().length > 0) {
           closeSearch();
           return true;
         }
@@ -250,314 +163,91 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
   });
 
   const handleRowPress = (item: ConversationItem) => {
-    if (batchMode()) {
-      toggleSelectThread(item.id, false);
-      return;
-    }
     props.store.hub.setHubSubMode("chat");
-    lastClickedId.set(item.id);
     void props.store.selectConversation(item.id);
   };
 
-  return (
-    <View
-      class={`flex-1 min-w-0 bg-sidebar border-r border-border flex-col ${props.class ?? ""}`}
-    >
-      {/* 52px single-row roster header */}
-      <View class="h-[52px] px-4 flex-row items-center justify-between gap-2 shrink-0">
-        <Text class="text-lg font-medium text-foreground truncate">
-          {t("nav.agent")}
-        </Text>
-        <View class="flex-row items-center gap-1.5 shrink-0">
-          <Button
-            accessibilityLabel={t("agent.threads.selectAll")}
-            testID="agent-thread-batch-toggle"
-            selected={batchMode()}
-            tooltip={<ToneTooltip label={t("agent.threads.selectAll")} placement="bottom" />}
-            style={resolveMotionStyle(AGENT_MOTION.press)}
-            onPress={() => {
-              if (batchMode()) {
-                clearSelection();
-              } else {
-                batchMode.set(true);
-              }
-            }}
-            class={`w-8 h-8 rounded-full border border-border items-center justify-center active:scale-[0.96] ${
-              batchMode() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
-            }`}
-          >
-            <ToneIcon name="check" size={14} class="tint-foreground" />
-          </Button>
-          <Button
-            accessibilityLabel={t("agent.threads.searchA11y")}
-            testID="agent-thread-search-toggle"
-            selected={searchOpen()}
-            tooltip={<ToneTooltip label={t("agent.threads.search")} placement="bottom" />}
-            style={resolveMotionStyle(AGENT_MOTION.press)}
-            onPress={() => {
-              if (searchOpen()) {
-                closeSearch();
-              } else {
-                animateAgentLayout(180);
-                searchOpen.set(true);
-              }
-            }}
-            class={`w-8 h-8 rounded-full border border-border items-center justify-center active:scale-[0.96] ${
-              searchOpen() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
-            }`}
-          >
-            <ToneIcon name="search" size={14} class="tint-foreground" />
-          </Button>
-          <Button
-            accessibilityLabel={t("agent.threads.new")}
-            testID="agent-new-thread-btn"
-            tooltip={
-              <ToneTooltip
-                label={t("agent.threads.new")}
-                shortcut={getWorkbenchShortcutLabel("item.new")}
-                placement="bottom"
-              />
-            }
-            style={resolveMotionStyle(AGENT_MOTION.press)}
-            onPress={() => {
-              props.store.hub.setHubSubMode("chat");
-              void props.store.createNewThread();
-            }}
-            class="w-8 h-8 rounded-full border border-border bg-transparent hover:bg-tint-field active:scale-[0.96] items-center justify-center"
-          >
-            <ToneIcon name="plus" size={14} class="tint-foreground" />
-          </Button>
-        </View>
-      </View>
+  const resolvePreview = (item: CommConversationItem): string => {
+    const w = workerById().get(item.id);
+    if (w) return w.blocked_reason || w.executor?.compute_node_id || (w.status === "blocked" ? (resolvedLocale() === "zh-CN" ? "等待处理" : "Blocked") : (resolvedLocale() === "zh-CN" ? "执行中…" : "Running…"));
+    if (item.last_message_preview?.trim()) return item.last_message_preview.trim();
+    if (props.store.activeConversationId() === item.id) return props.store.messages()[props.store.messages().length - 1]?.content?.trim() ?? "";
+    return "";
+  };
 
-      {/* WeChat-style minimal sub-navigation: 消息 | 话题 | 联系人 */}
-      <View class="px-3 pb-2 shrink-0">
-        <ToneSegmented<CommSubTab>
-          size="sm" testID="comm-sub-tabs" accessibilityLabel={t("nav.agent")}
-          value={() => props.store.comm.subTab()} onChange={(tab) => props.store.comm.setSubTab(tab)}
-          items={[
-            { value: "messages", label: t("comm.tab.messages"), testID: "comm-tab-messages" },
-            { value: "topics", label: t("comm.tab.topics"), testID: "comm-tab-topics" },
-            { value: "contacts", label: t("comm.tab.contacts"), testID: "comm-tab-contacts" },
-          ]}
-        />
-      </View>
+  const resolveDot = (item: CommConversationItem): SingleDotState => {
+    const supId = props.store.hub.supervisorConversationId();
+    if ((supId && item.id === supId) || item.conversation_kind === "supervisor") return props.store.hub.supervisorDot();
+    const w = workerById().get(item.id);
+    return resolveSingleDotState({
+      dot_priority: w?.dot_priority, attention_dot: item.attention_dot,
+      needs_approval: item.needs_approval, blocked: w?.status === "blocked", failed: item.failed, unread: item.unread,
+    });
+  };
+
+  const renderRow = (item: CommConversationItem) => {
+    const supId = props.store.hub.supervisorConversationId();
+    const isSup = (Boolean(supId) && item.id === supId) || item.conversation_kind === "supervisor";
+    return (
+      <ThreadRosterRow
+        item={item} active={props.store.hub.hubSubMode() === "chat" && props.store.activeConversationId() === item.id}
+        renaming={renamingId() === item.id} renameDraft={renameDraft()} pinned={isPinnedConv(item)}
+        folded={Boolean(item.muted_folded)} running={runningSet().has(item.id)} isSupervisor={isSup}
+        previewText={resolvePreview(item)} dotOverride={resolveDot(item)} contextOpen={openContextId() === item.id}
+        relativeTime={formatWeChatShortTime(item.updated_at)}
+        onContextOpenChange={(open) => { if (open) openContextId.set(item.id); else if (openContextId() === item.id) openContextId.set(null); }}
+        onPress={() => handleRowPress(item)} onRenameChange={(val) => renameDraft.set(val)}
+        onCommitRename={() => void commitRename()} onStartRename={() => { renameDraft.set(item.title); renamingId.set(item.id); }}
+        onTogglePin={() => void props.store.comm.togglePinConversation(item.id)}
+        onToggleFold={() => void props.store.comm.toggleFoldConversation(item.id)} onDelete={() => props.store.deleteThread(item.id)}
+      />
+    );
+  };
+
+  const hasMessages = () => partitionedMessages().pinned.length > 0 || partitionedMessages().regular.length > 0 || props.store.comm.foldedConversations().length > 0;
+
+  return (
+    <View testID="comm-list-column" class={`flex-1 min-w-0 bg-sidebar border-r border-border flex-col ${props.class ?? ""}`}>
+      <CommListTopBar
+        mode={props.store.comm.subTab()} comm={props.store.comm} query={searchQuery()}
+        autoFocusSearch={(props.searchFocusSeq ?? 0) > 0} onQueryChange={(v) => searchQuery.set(v)}
+        onQueryCommitted={(v) => {
+          committedQuery.set(v);
+          if (props.store.comm.subTab() !== "messages") return;
+          clearSearchDebounce();
+          if (!v.trim()) { void runSearch(""); return; }
+          searchDebounceTimer = setTimeout(() => { searchDebounceTimer = null; void runSearch(v); }, 180);
+        }}
+        onClearQuery={closeSearch}
+        onNewChat={() => { props.store.comm.setSubTab("messages"); props.store.hub.setHubSubMode("chat"); void props.store.createNewThread(); }}
+        onNewTopic={() => { props.store.comm.setSubTab("topics"); topicCreateOpen.set(true); }}
+        onAddContact={() => { props.store.comm.setSubTab("contacts"); contactCreateOpen.set(true); }}
+      />
       <If when={props.store.comm.subTab() === "topics"}>
-        <CommTopicsList comm={props.store.comm} activeConversationId={props.store.activeConversationId()} onSelectTopic={(conv) => handleRowPress(conv)} />
+        <CommTopicsList comm={props.store.comm} activeConversationId={props.store.activeConversationId()} query={searchQuery()} createOpen={topicCreateOpen()} onCreateOpenChange={(v) => topicCreateOpen.set(v)} onSelectTopic={(c) => handleRowPress(c)} />
       </If>
       <If when={props.store.comm.subTab() === "contacts"}>
-        <CommContactsSidebar comm={props.store.comm} />
+        <CommContactsSidebar comm={props.store.comm} bots={props.store.bots()} query={searchQuery()} createOpen={contactCreateOpen()} onCreateOpenChange={(v) => contactCreateOpen.set(v)} />
       </If>
       <If when={props.store.comm.subTab() === "messages"}>
-        {/* Collapsible IME-safe full-text search bar & compact filter pills */}
-      <If when={searchOpen()}>
-        <View class="px-3 pb-2 gap-1.5 shrink-0">
-          <ToneInput
-            value={searchQuery()}
-            placeholder={t("agent.threads.searchMessagesPlaceholder")}
-            autoFocus={true}
-            accessibilityLabel={t("agent.threads.search")}
-            testID="agent-thread-search"
-            onChange={(val) => searchQuery.set(val)}
-            onCommittedChange={(val) => {
-              committedQuery.set(val);
-              clearSearchDebounce();
-              if (!val.trim()) { void runSearch(""); return; }
-              searchDebounceTimer = setTimeout(() => { searchDebounceTimer = null; void runSearch(val); }, 180);
-            }}
-          />
-          <View class="flex-row items-center gap-1">
-            <Button
-              testID="agent-thread-filter-all"
-              selected={filterMode() === "all"}
-              onPress={() => filterMode.set("all")}
-              class={`px-2.5 py-0.5 rounded-full ${
-                filterMode() === "all" ? "bg-tint-strong" : "hover:bg-tint-field"
-              }`}
-            >
-              <Text class="text-sm text-foreground">{t("settings.plugins.tab.all")}</Text>
-            </Button>
-            <Button
-              testID="agent-thread-filter-running"
-              selected={filterMode() === "running"}
-              onPress={() => filterMode.set("running")}
-              class={`px-2.5 py-0.5 rounded-full ${
-                filterMode() === "running" ? "bg-tint-strong" : "hover:bg-tint-field"
-              }`}
-            >
-              <Text class="text-sm text-foreground">{t("agent.status.running")}</Text>
-            </Button>
-            <If when={filterMode() !== "all"}>
-              <Button
-                testID="agent-thread-filter-clear"
-                onPress={() => filterMode.set("all")}
-                class="px-2 py-0.5 rounded-full hover:bg-tint-field ml-auto"
-              >
-                <Text class="text-sm text-cobalt">{t("agent.threads.clearFilter")}</Text>
-              </Button>
+        <Scroll class="flex-1" contentClass="pb-3">
+          <If when={isSearching()} else={
+            <If when={hasMessages()} else={<ToneEmpty title={t("agent.threads.empty")} actionLabel={t("agent.threads.new")} onAction={() => void props.store.createNewThread()} />}>
+              <If when={partitionedMessages().pinned.length > 0}>
+                <View testID="comm-pinned-section" class="w-full bg-tint-group">
+                  <Each of={partitionedMessages().pinned} key={(item) => item.id}>{(item) => renderRow(item())}</Each>
+                </View>
+              </If>
+              <Each of={partitionedMessages().regular} key={(item) => item.id}>{(item) => renderRow(item())}</Each>
+              <CommFoldedSection comm={props.store.comm} activeConversationId={props.store.activeConversationId()} onSelectConversation={(c) => handleRowPress(c)} />
             </If>
-          </View>
-        </View>
-      </If>
-
-      {/* Explicit filter pill when a non-default filter is active while search bar is collapsed */}
-      <If when={!searchOpen() && filterMode() !== "all"}>
-        <View
-          testID="agent-thread-active-filter-bar"
-          class="mx-3 mb-1.5 px-2.5 py-1 rounded-sm bg-tint-field flex-row items-center justify-between gap-2 shrink-0"
-        >
-          <Text class="text-sm text-ink-secondary truncate">{t("agent.threads.filterActive")}</Text>
-          <Button
-            testID="agent-thread-filter-clear-bar"
-            onPress={() => filterMode.set("all")}
-            class="px-2 py-0.5 rounded-xs hover:bg-tint-strong shrink-0"
-          >
-            <Text class="text-sm text-cobalt">{t("agent.threads.clearFilter")}</Text>
-          </Button>
-        </View>
-      </If>
-
-      {/* ADR-0008 §5 + ADR-0012: AI Contact (pinnable by default, freely unpinnable) & Hub sections */}
-      <AgentHubSidebarSections
-        subMode={props.store.hub.hubSubMode()}
-        activeConversationId={props.store.activeConversationId()}
-        supervisorConversationId={props.store.hub.supervisorConversationId()}
-        supervisorPinned={props.store.comm.isSupervisorPinned(props.store.hub.supervisorConversationId())}
-        supervisorRunning={Boolean(props.store.hub.supervisorConversationId() && runningSet().has(props.store.hub.supervisorConversationId()!))}
-        supervisorDot={props.store.hub.supervisorDot()}
-        needsYouCount={props.store.hub.needsYouCount()}
-        needsYouDot={props.store.hub.needsYouDot()}
-        workers={props.store.hub.activeWorkers()}
-        onOpenSupervisor={() => void props.store.hub.openSupervisor()}
-        onUnpinSupervisor={() => {
-          const supId = props.store.hub.supervisorConversationId();
-          if (supId) void props.store.comm.unpinSupervisor(supId);
-        }}
-        onOpenNeedsYou={() => void props.store.hub.openNeedsYou()}
-        onOpenWorker={(convId) => void props.store.hub.openWorkerConversation(convId)}
-        onSelectSubMode={(mode) => props.store.hub.setHubSubMode(mode)}
-      />
-
-      <Scroll class="flex-1" contentClass="px-2 pb-3 gap-0.5">
-        <If
-          when={isSearching()}
-          else={
-            <If
-              when={groupedConversations().length > 0}
-              else={
-                <If
-                  when={filterMode() !== "all"}
-                  else={
-                    <ToneEmpty
-                      title={t("agent.threads.empty")}
-                      actionLabel={t("agent.threads.new")}
-                      onAction={() => void props.store.createNewThread()}
-                    />
-                  }
-                >
-                  <ToneEmpty
-                    title={t("agent.threads.noMatch")}
-                    actionLabel={t("agent.threads.clearFilter")}
-                    onAction={() => filterMode.set("all")}
-                  />
-                </If>
-              }
-            >
-              <Each of={groupedConversations()} key={(group) => group.bucket}>
-                {(group) => (
-                  <View class="w-full gap-0.5">
-                    <Text
-                      testID={`agent-thread-group-${group().bucket}`}
-                      class="px-3 pt-2 pb-1 text-sm text-ink-tertiary"
-                    >
-                      {groupHeaderLabel(group().bucket)}
-                    </Text>
-                    <Each of={group().conversations} key={(item) => item.id}>
-                      {(item) => (
-                        <ThreadRosterRow
-                          item={item()}
-                          active={props.store.activeConversationId() === item().id}
-                          renaming={renamingId() === item().id}
-                          renameDraft={renameDraft()}
-                          pinned={pinnedSet().has(item().id) || Boolean((item() as CommConversationItem).pinned)}
-                          folded={Boolean((item() as CommConversationItem).muted_folded)}
-                          running={runningSet().has(item().id)}
-                          batchMode={batchMode()}
-                          selected={selectedSet().has(item().id)}
-                          contextOpen={openContextId() === item().id}
-                          relativeTime={
-                            formatRelativeThreadTime(item().updated_at, {
-                              locale: resolvedLocale(),
-                            }) || formatThreadRelativeTime(item().updated_at)
-                          }
-                          onContextOpenChange={(open) => {
-                            if (open) openContextId.set(item().id);
-                            else if (openContextId() === item().id) openContextId.set(null);
-                          }}
-                          onPress={() => handleRowPress(item())}
-                          onRenameChange={(val) => renameDraft.set(val)}
-                          onCommitRename={() => void commitRename()}
-                          onStartRename={() => {
-                            renameDraft.set(item().title);
-                            renamingId.set(item().id);
-                          }}
-                          onTogglePin={() => void props.store.comm.togglePinConversation(item().id)}
-                          onToggleFold={() => void props.store.comm.toggleFoldConversation(item().id)}
-                          onDelete={() => props.store.deleteThread(item().id)}
-                        />
-                      )}
-                    </Each>
-                  </View>
-                )}
-              </Each>
-              <CommFoldedSection
-                comm={props.store.comm}
-                activeConversationId={props.store.activeConversationId()}
-                onSelectConversation={(conv) => handleRowPress(conv)}
-              />
-            </If>
-          }
-        >
-          <ThreadSearchHitList
-            hits={searchHits()}
-            loading={searchLoading()}
-            query={committedQuery()}
-            activeConversationId={props.store.activeConversationId()}
-            testIDPrefix="agent-thread-search-hits"
-            onSelectConversation={(convId, hit) => {
-              void props.store.jumpToConversationMessage(convId, hit.messageId);
-            }}
-          />
-        </If>
-      </Scroll>
-      </If>
-
-      {/* Multi-Select Batch Action Bar (ZC-33) */}
-      <If when={batchMode()}>
-        <View testID="agent-thread-batch-bar" style={G2} class="mx-2 mb-2 px-2.5 py-2 rounded-md bg-panel border border-outline gap-2 shrink-0">
-          <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-sm text-foreground tabular-nums">{t("agent.threads.selectedCount", { count: selectedIds().length })}</Text>
-            <View class="flex-row items-center gap-1">
-              <Button testID="agent-thread-select-all-btn" onPress={() => selectedIds.set(filteredConversations().map((c) => c.id))} class="px-2 py-1 rounded-sm hover:bg-tint-field">
-                <Text class="text-base text-ink-secondary">{t("agent.threads.selectAll")}</Text>
-              </Button>
-              <Button testID="agent-thread-clear-sel-btn" onPress={clearSelection} class="px-2 py-1 rounded-sm hover:bg-tint-field">
-                <Text class="text-base text-ink-secondary">{t("agent.threads.clearSelection")}</Text>
-              </Button>
+          }>
+            <View class="px-2 pt-2">
+              <ThreadSearchHitList hits={searchHits()} loading={searchLoading()} query={committedQuery()} activeConversationId={props.store.activeConversationId()} testIDPrefix="agent-thread-search-hits" onSelectConversation={(convId, hit) => { props.store.hub.setHubSubMode("chat"); void props.store.jumpToConversationMessage(convId, hit.messageId); }} />
             </View>
-          </View>
-          <View class="flex-row items-center justify-end gap-1.5">
-            <ToneButton variant="secondary" size="sm" label={t("agent.code.copy")} disabled={selectedIds().length === 0} onPress={() => void exportSelectedMarkdown()} />
-            <ToneButton variant="danger" size="sm" label={t("agent.threads.batchDelete")} disabled={selectedIds().length === 0} testID="agent-thread-batch-delete-btn" onPress={requestBatchDelete} />
-          </View>
-        </View>
+          </If>
+        </Scroll>
       </If>
-      <ToneDialog open={confirmBatchDeleteOpen()} role="alertdialog" title={t("agent.threads.batchDeleteTitle")} description={t("agent.threads.batchDeleteDesc", { count: selectedIds().length })} onClose={() => confirmBatchDeleteOpen.set(false)} footer={
-        <>
-          <ToneButton variant="ghost" label={t("common.cancel")} onPress={() => confirmBatchDeleteOpen.set(false)} />
-          <ToneButton variant="danger" label={t("agent.threads.batchDelete")} testID="agent-thread-batch-delete-confirm" onPress={executeBatchDelete} />
-        </>
-      } />
     </View>
   );
 }

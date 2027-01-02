@@ -7,12 +7,14 @@
  *   `workspace_table`, `git_diff`, `terminal`, `worktrees`, `agent_inspect`) and live
  *   contextual recommendations into `sidePaneRegistry` with full cleanup on unmount.
  */
-import { cleanup, effect, type JSX, signal, Storage, View } from "nsh";
+import { cleanup, computed, effect, type JSX, signal, Storage, View } from "nsh";
 import {
   ResizablePanel,
   ResizablePanelGroup,
   type ResizeHandleContext,
 } from "nsh/base";
+import { mergeSingleDotStates, resolveSingleDotState, type SingleDotState } from "../lib/agentHubTypes";
+import type { CommConversationItem } from "../lib/api/commApi";
 import { t } from "../lib/i18n";
 import {
   activeRouteParams,
@@ -36,19 +38,19 @@ import { AssetPreviewPane } from "./agent/AssetPreviewPane";
 import { BackgroundTaskOutputPane } from "./agent/BackgroundTaskOutputPane";
 import { ChatStreamPane } from "./agent/ChatStreamPane";
 import { CommContactDetailPane } from "./agent/CommContactsPane";
+import { CommNavRail, type CommRailSection } from "./agent/CommNavRail";
 import { CommThreadDrawer } from "./agent/CommThreadDrawer";
 import { CommParticipantsDialog } from "./agent/CommTopicsPane";
 import { DiffInspectorPane } from "./agent/DiffInspectorPane";
 import { EffectiveRuntimePane } from "./agent/EffectiveRuntimePane";
 import { NeedsYouPanel } from "./agent/NeedsYouPanel";
-import { RolePresetsDrawerPane } from "./agent/RolePresetsDrawerPane";
 import { SessionDiagnosticsPane } from "./agent/SessionDiagnosticsPane";
 import { TerminalPane } from "./agent/TerminalPane";
 import { ThreadSidebarPane } from "./agent/ThreadSidebarPane";
 import { WorktreeInspectorPane } from "./agent/WorktreeAndLimitsPane";
 import { WorkflowsView } from "./workflows/WorkflowsView";
 
-export const AGENT_SIDEBAR_DEFAULT_WIDTH = 264;
+export const AGENT_SIDEBAR_DEFAULT_WIDTH = 272;
 export const AGENT_SIDEBAR_MIN_WIDTH = 196;
 export const AGENT_SIDEBAR_DRAG_MIN = 120;
 export const AGENT_SIDEBAR_SNAP_COLLAPSE = 148;
@@ -129,6 +131,10 @@ export function AgentWorkbenchView(): JSX.Element {
   effect(() => {
     const convId = store.activeConversationId() || null;
     queueMicrotask(() => setActiveSessionScope(convId));
+    const active = store.activeConversation() as CommConversationItem | null;
+    if (convId && active && (active.space_kind === "group" || active.space_kind === "topic") && store.comm.participantCounts()[convId] === undefined) {
+      queueMicrotask(() => void store.comm.refreshParticipantCount(convId));
+    }
   });
 
   effect(() => {
@@ -142,8 +148,10 @@ export function AgentWorkbenchView(): JSX.Element {
   effect(() => {
     const params = activeRouteParams();
     if (params.agentSubMode) {
-      if (params.agentSubMode === "bots" && isSpacePluginEnabled("core.bots")) {
-        store.hub.setHubSubMode("bots");
+      if (params.agentSubMode === "bots") {
+        store.hub.setHubSubMode("chat");
+        store.comm.setSubTab("contacts");
+        if (params.botId) store.comm.selectedDirectoryKey.set(`bot:${params.botId}`);
       } else if (params.agentSubMode === "workflows" && isSpacePluginEnabled("core.workflows")) {
         store.hub.setHubSubMode("workflows");
       } else if (params.agentSubMode === "needs_you") {
@@ -156,6 +164,7 @@ export function AgentWorkbenchView(): JSX.Element {
     if (paramConvId && paramConvId !== store.activeConversationId()) {
       queueMicrotask(() => {
         store.hub.setHubSubMode("chat");
+        store.comm.setSubTab("messages");
         void store.selectConversation(paramConvId);
       });
     }
@@ -405,8 +414,28 @@ export function AgentWorkbenchView(): JSX.Element {
     />
   );
 
+  const activeRailSection = computed<CommRailSection>(() =>
+    store.hub.hubSubMode() === "workflows" && isSpacePluginEnabled("core.workflows") ? "workflows" : store.hub.hubSubMode() === "needs_you" ? "needs_you" : store.comm.subTab(),
+  );
+  const messagesRailDot = computed<SingleDotState>(() => mergeSingleDotStates([
+    store.hub.supervisorDot(),
+    ...(store.conversations() as CommConversationItem[]).filter((c) => !c.muted_folded).map((c) => resolveSingleDotState({ attention_dot: c.attention_dot, needs_approval: c.needs_approval || c.worker_status === "blocked", failed: c.failed, unread: c.unread })),
+  ]));
+  const handleSelectRailSection = (section: CommRailSection) => {
+    if (section === "needs_you") { void store.hub.openNeedsYou(); return; }
+    if (section === "workflows") { store.hub.setHubSubMode("workflows"); return; }
+    store.hub.setHubSubMode("chat"); store.comm.setSubTab(section);
+  };
+
   return (
     <View testID="agent-workbench-view" class="flex-1 bg-background flex-row min-w-0">
+      <CommNavRail
+        activeSection={activeRailSection()}
+        messagesDot={messagesRailDot()}
+        needsYouCount={store.hub.needsYouCount()}
+        workflowsEnabled={isSpacePluginEnabled("core.workflows")}
+        onSelectSection={handleSelectRailSection}
+      />
       <ResizablePanelGroup
         axis="horizontal"
         class="flex-1 min-w-0 overflow-hidden"
@@ -421,7 +450,7 @@ export function AgentWorkbenchView(): JSX.Element {
           minSize={AGENT_SIDEBAR_DRAG_MIN}
           maxSize={AGENT_SIDEBAR_MAX_WIDTH}
           fixed={true}
-          visible={!sidebarCollapsed()}
+          visible={!sidebarCollapsed() && activeRailSection() !== "workflows"}
           class="bg-sidebar flex-col overflow-hidden"
           onResize={({ size }) => {
             const next = resolveAgentSidebarResize(size, sidebarLastExpanded());
@@ -434,16 +463,22 @@ export function AgentWorkbenchView(): JSX.Element {
           <ThreadSidebarPane store={store} searchFocusSeq={searchFocusSeq()} />
         </ResizablePanel>
 
-        {/* Center: Unified AI Hub Main Surface (Contacts / Chat + Thread Drawer / Needs You / Roles / Workflows) */}
+        {/* Center: Unified AI Hub Main Surface (Contacts / Chat + Thread Drawer / Needs You / Workflows) */}
         <ResizablePanel
           testID="agent-chat-panel"
           minSize={AGENT_MAIN_MIN_WIDTH}
           class="flex-1 min-w-0 flex-col bg-background overflow-hidden"
         >
-          <If when={store.comm.subTab() === "contacts"}>
-            <CommContactDetailPane comm={store.comm} />
+          <If when={activeRailSection() === "contacts"}>
+            <CommContactDetailPane
+              comm={store.comm}
+              bots={store.bots()}
+              onOpenSupervisor={() => void store.hub.openSupervisor()}
+              onStartChatWithBot={(bot) => void store.hub.startConversationWithBot(bot)}
+              onOpenGroup={(conv) => { store.hub.setHubSubMode("chat"); void store.selectConversation(conv.id); }}
+            />
           </If>
-          <If when={store.comm.subTab() !== "contacts" && store.hub.hubSubMode() === "needs_you"}>
+          <If when={activeRailSection() === "needs_you"}>
             <NeedsYouPanel
               data={store.hub.needsYou()}
               fallbackApprovals={store.serverApprovals()}
@@ -454,38 +489,17 @@ export function AgentWorkbenchView(): JSX.Element {
               onDecideApproval={(apr, dec) => {
                 void store.decideServerApproval(apr, dec).then(() => store.hub.loadNeedsYou());
               }}
-              onOpenWorker={(convId) => void store.hub.openWorkerConversation(convId)}
+              onOpenWorker={(convId) => { store.comm.setSubTab("messages"); void store.hub.openWorkerConversation(convId); }}
               onOpenWorkflowRun={(workflowId, runId) => {
                 store.hub.setHubSubMode("workflows");
                 navigate("agent", { agentSubMode: "workflows", workflowId, runId });
               }}
             />
           </If>
-          <If when={store.comm.subTab() !== "contacts" && store.hub.hubSubMode() === "bots" && isSpacePluginEnabled("core.bots")}>
-            <RolePresetsDrawerPane
-              bots={store.bots()}
-              onStartChatWithBot={(bot) => void store.hub.startConversationWithBot(bot)}
-              onBackToChat={() => store.hub.setHubSubMode("chat")}
-              onOpenSupervisor={() => void store.hub.openSupervisor()}
-            />
-          </If>
-          <If
-            when={
-              store.comm.subTab() !== "contacts" &&
-              store.hub.hubSubMode() === "workflows" && isSpacePluginEnabled("core.workflows")
-            }
-          >
+          <If when={activeRailSection() === "workflows"}>
             <WorkflowsView />
           </If>
-          <If
-            when={
-              store.comm.subTab() !== "contacts" && (
-                store.hub.hubSubMode() === "chat" ||
-                (store.hub.hubSubMode() === "bots" && !isSpacePluginEnabled("core.bots")) ||
-                (store.hub.hubSubMode() === "workflows" && !isSpacePluginEnabled("core.workflows"))
-              )
-            }
-          >
+          <If when={activeRailSection() === "messages" || activeRailSection() === "topics"}>
             <View class="flex-1 min-h-0 flex-row overflow-hidden">
               <ChatStreamPane
                 store={store}

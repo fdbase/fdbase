@@ -575,6 +575,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
       <ChatStreamHeader
         title={props.store.activeConversation()?.title ?? t("common.newConversation")}
         spaceKind={(props.store.activeConversation() as { space_kind?: "direct" | "group" | "topic" } | null)?.space_kind}
+        participantCount={props.store.comm.activeParticipantCount()}
         streamExit={streamExit()}
         inspectorOpen={props.store.inspectorOpen()}
         staleConfigEpoch={props.store.staleConfigEpoch()}
@@ -586,6 +587,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
           const cid = props.store.activeConversationId();
           if (cid) void props.store.comm.openParticipants(cid);
         }}
+        onOpenFind={() => findOpen.set(true)}
         onOpenRuntime={() => void props.store.openRuntimeInspector()}
         onOpenDiagnostics={() => props.store.openDiagnosticsInspector()}
         onExportMarkdown={() => void props.store.exportActiveConversationMarkdown()}

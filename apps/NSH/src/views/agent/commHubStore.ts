@@ -33,10 +33,12 @@ export function createCommHubStore(ctx: CommHubStoreContext) {
   const identities = signal<CommIdentityView[]>([]);
   const loadingIdentities = signal(false);
   const selectedIdentityId = signal<string | null>(null);
+  const selectedDirectoryKey = signal<string | null>(null);
   const participantsOpen = signal(false);
   const participantsConvId = signal<string | null>(null);
   const participants = signal<ConversationParticipantView[]>([]);
   const loadingParticipants = signal(false);
+  const participantCounts = signal<Record<string, number>>({});
   const activeThreadRoot = signal<CommChatMessage | null>(null);
   const threadData = signal<ThreadViewResponse | null>(null);
   const loadingThread = signal(false);
@@ -46,6 +48,9 @@ export function createCommHubStore(ctx: CommHubStoreContext) {
   const topicConversations = computed<CommConversationItem[]>(() =>
     (ctx.conversations() as CommConversationItem[]).filter((c) => c.space_kind === "topic"),
   );
+  const groupConversations = computed<CommConversationItem[]>(() =>
+    (ctx.conversations() as CommConversationItem[]).filter((c) => c.space_kind === "group"),
+  );
   const foldedConversations = computed<CommConversationItem[]>(() =>
     (ctx.conversations() as CommConversationItem[]).filter((c) => Boolean(c.muted_folded)),
   );
@@ -53,6 +58,10 @@ export function createCommHubStore(ctx: CommHubStoreContext) {
     const id = selectedIdentityId();
     const list = identities();
     return (id ? list.find((i) => i.id === id) : null) ?? list[0] ?? null;
+  });
+  const activeParticipantCount = computed<number | null>(() => {
+    const c = participantCounts()[ctx.activeConversationId()];
+    return typeof c === "number" && c > 0 ? c : null;
   });
 
   const patchConvLocal = (id: string, patch: Partial<CommConversationItem>) =>
@@ -66,6 +75,7 @@ export function createCommHubStore(ctx: CommHubStoreContext) {
       const list = await listCommIdentities(sid);
       identities.set(list);
       if (!selectedIdentityId() && list.length > 0) selectedIdentityId.set(list[0].id);
+      if (!selectedDirectoryKey() && list.length > 0) selectedDirectoryKey.set(`identity:${list[0].id}`);
     } catch { /* fallback for older backends */ } finally { loadingIdentities.set(false); }
   };
 
@@ -88,7 +98,9 @@ export function createCommHubStore(ctx: CommHubStoreContext) {
 
   const togglePinConversation = async (id: string) => {
     const cur = (ctx.conversations() as CommConversationItem[]).find((c) => c.id === id);
-    const nextPinned = !(Boolean(cur?.pinned) || ctx.pinnedConversationIds().includes(id));
+    const isSup = cur?.conversation_kind === "supervisor";
+    const nextPinned = isSup ? !isSupervisorPinned(id) : !(Boolean(cur?.pinned) || ctx.pinnedConversationIds().includes(id));
+    if (isSup && !nextPinned) { await unpinSupervisor(id); return; }
     if (nextPinned) unpinnedSupervisorIds.update((prev) => prev.filter((x) => x !== id));
     batch(() => {
       patchConvLocal(id, { pinned: nextPinned });
@@ -106,6 +118,23 @@ export function createCommHubStore(ctx: CommHubStoreContext) {
     const nextFolded = !Boolean(cur?.muted_folded);
     patchConvLocal(id, { muted_folded: nextFolded });
     try { patchConvLocal(id, await patchConversationComm(id, { muted_folded: nextFolded })); } catch { /* keep optimistic state */ }
+  };
+
+  const createGroup = async (title: string, memberIds: string[]): Promise<CommConversationItem | null> => {
+    const clean = title.trim();
+    if (!clean) return null;
+    const created = await ctx.createNewThread(clean);
+    if (!created) return null;
+    let conv: CommConversationItem = { ...(created as CommConversationItem), space_kind: "group" };
+    try { conv = await patchConversationComm(created.id, { space_kind: "group" }); } catch { /* keep optimistic */ }
+    patchConvLocal(created.id, { space_kind: "group", title: conv.title || clean });
+    if (memberIds.length > 0) {
+      const idMap = new Map(identities().map((i) => [i.id, i]));
+      await Promise.all(memberIds.map((m) => addConversationParticipant(created.id, m, idMap.get(m)?.kind === "agent" ? "agent" : "member").catch(() => undefined)));
+      participantCounts.update((p) => ({ ...p, [created.id]: memberIds.length }));
+    }
+    ctx.onSwitchToChatMode(); subTab.set("messages"); await ctx.selectConversation(created.id);
+    return conv;
   };
 
   const createTopic = async (title: string, slug?: string): Promise<CommConversationItem | null> => {
@@ -128,7 +157,7 @@ export function createCommHubStore(ctx: CommHubStoreContext) {
     if (!sid || !req.display_name.trim()) return null;
     const created = await createCommIdentity(sid, { ...req, display_name: req.display_name.trim() });
     identities.update((prev) => [created, ...prev.filter((i) => i.id !== created.id)]);
-    selectedIdentityId.set(created.id);
+    selectedIdentityId.set(created.id); selectedDirectoryKey.set(`identity:${created.id}`);
     return created;
   };
 
@@ -160,7 +189,7 @@ export function createCommHubStore(ctx: CommHubStoreContext) {
     if (!sid || targetId === sourceId) return null;
     const merged = await mergeCommIdentities(sid, targetId, sourceId);
     identities.update((prev) => prev.filter((i) => i.id !== sourceId).map((i) => (i.id === targetId ? merged : i)));
-    selectedIdentityId.set(merged.id);
+    selectedIdentityId.set(merged.id); selectedDirectoryKey.set(`identity:${merged.id}`);
     pushToast({ title: t("comm.contacts.merged"), severity: "success" });
     return merged;
   };
@@ -171,6 +200,11 @@ export function createCommHubStore(ctx: CommHubStoreContext) {
     void addConversationParticipant(created.id, identity.id, identity.kind === "agent" ? "agent" : "member").catch(() => undefined);
     ctx.onSwitchToChatMode();
     subTab.set("messages");
+  };
+
+  const refreshParticipantCount = async (cid: string) => {
+    if (!cid) return;
+    try { const l = await listConversationParticipants(cid); participantCounts.update((p) => ({ ...p, [cid]: l.length })); } catch { /* ignore */ }
   };
 
   const openParticipants = async (conversationId: string) => {
@@ -184,6 +218,7 @@ export function createCommHubStore(ctx: CommHubStoreContext) {
         identities().length === 0 ? loadIdentities() : Promise.resolve(),
       ]);
       participants.set(list);
+      participantCounts.update((p) => ({ ...p, [conversationId]: list.length }));
     } finally { loadingParticipants.set(false); }
   };
 
@@ -191,14 +226,22 @@ export function createCommHubStore(ctx: CommHubStoreContext) {
     const convId = participantsConvId();
     if (!convId || !identityId) return;
     const added = await addConversationParticipant(convId, identityId, role);
-    participants.update((prev) => [...prev.filter((p) => p.identity_id !== added.identity_id), added]);
+    participants.update((prev) => {
+      const next = [...prev.filter((p) => p.identity_id !== added.identity_id), added];
+      participantCounts.update((c) => ({ ...c, [convId]: next.length }));
+      return next;
+    });
   };
 
   const removeParticipant = async (identityId: string) => {
     const convId = participantsConvId();
     if (!convId) return;
     await removeConversationParticipant(convId, identityId);
-    participants.update((prev) => prev.filter((p) => p.identity_id !== identityId));
+    participants.update((prev) => {
+      const next = prev.filter((p) => p.identity_id !== identityId);
+      participantCounts.update((c) => ({ ...c, [convId]: next.length }));
+      return next;
+    });
   };
 
   const openThread = async (rootMessage: ChatMessage) => {
@@ -233,13 +276,13 @@ export function createCommHubStore(ctx: CommHubStoreContext) {
   };
 
   return {
-    subTab, foldedExpanded, unpinnedSupervisorIds, identities, loadingIdentities, selectedIdentityId,
-    participantsOpen, participantsConvId, participants, loadingParticipants,
+    subTab, foldedExpanded, unpinnedSupervisorIds, identities, loadingIdentities, selectedIdentityId, selectedDirectoryKey,
+    participantsOpen, participantsConvId, participants, loadingParticipants, participantCounts, activeParticipantCount,
     activeThreadRoot, threadData, loadingThread, sendingThread, threadVisibility,
-    topicConversations, foldedConversations, selectedIdentity, setSubTab,
+    topicConversations, groupConversations, foldedConversations, selectedIdentity, setSubTab,
     toggleFoldedExpanded: () => foldedExpanded.update((v) => !v), isSupervisorPinned, unpinSupervisor,
-    togglePinConversation, toggleFoldConversation, createTopic, loadIdentities, createIdentity,
-    updateIdentity, addBinding, removeBinding, mergeIdentity, startChatWithIdentity, openParticipants,
+    togglePinConversation, toggleFoldConversation, createGroup, createTopic, loadIdentities, createIdentity,
+    updateIdentity, addBinding, removeBinding, mergeIdentity, startChatWithIdentity, refreshParticipantCount, openParticipants,
     closeParticipants: () => participantsOpen.set(false), addParticipant, removeParticipant, openThread,
     closeThread: () => { activeThreadRoot.set(null); threadData.set(null); },
     setThreadVisibility: (vis: MessageVisibility) => threadVisibility.set(vis), sendThreadReply,
