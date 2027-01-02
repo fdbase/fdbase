@@ -36,6 +36,56 @@ struct DesktopWidgetAndOSLayoutTests {
         #expect(SlotDegrader.standardUISlots.contains("desktop.widget"))
     }
 
+    @Test("SlotDegrader supports all 9 canonical snake_case UiSlots and maps all 13 legacy aliases (ADR-0013 P0-3)")
+    func canonicalUISlotsAlignmentAndLegacyAliasParity() {
+        let expectedCanonical: Set<String> = [
+            "context_action",
+            "file_renderer",
+            "table_view",
+            "chat_artifact",
+            "inspector",
+            "standalone_page",
+            "home_widget",
+            "workspace_node",
+            "editor_embed",
+        ]
+        #expect(SlotDegrader.canonicalUISlots == expectedCanonical)
+        #expect(SlotDegrader.canonicalUISlots.count == 9)
+
+        for canonical in expectedCanonical {
+            #expect(SlotDegrader.canonicalSlot(for: canonical) == canonical)
+        }
+        for legacy in SlotDegrader.standardUISlots {
+            let mapped = SlotDegrader.canonicalSlot(for: legacy)
+            #expect(mapped != nil, "Expected legacy slot '\(legacy)' to map to a canonical UiSlot")
+            if let mapped {
+                #expect(expectedCanonical.contains(mapped))
+            }
+        }
+        #expect(SlotDegrader.canonicalSlot(for: "desktop.widget") == "home_widget")
+        #expect(SlotDegrader.canonicalSlot(for: "unknown.slot") == nil)
+
+        let doc = ToneIRDocument(
+            blocks: [
+                ToneIRBlock(id: "m1", type: "MetricStrip", title: "Canonical Slot"),
+            ]
+        )
+        for canonical in expectedCanonical {
+            let slot = UIManifestSlot(
+                id: "ext-grill:\(canonical)",
+                slot: canonical,
+                extensionID: "ext-grill",
+                title: "Grill \(canonical)",
+                renderTier: "l1_block",
+                meta: UIManifestSlotMeta(
+                    platforms: ["web", "desktop", "mobile"],
+                    toneIR: doc
+                )
+            )
+            #expect(SlotDegrader.resolve(slot: slot) == .renderNativeL1(slot: slot, document: doc))
+        }
+    }
+
     @Test("desktop.widget with platforms [web, desktop] gracefully skips without rejection")
     func desktopOnlyWidgetSkipsWithoutRejection() {
         let slot = UIManifestSlot(

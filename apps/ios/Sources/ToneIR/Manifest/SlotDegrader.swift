@@ -31,6 +31,20 @@ public enum UIManifestSlotDecision: Sendable, Equatable {
 /// Evaluates `ui-manifest` slot contributions for native iOS rendering and graceful
 /// `platforms` / `mobile_fallback` degradation without embedding arbitrary iframes.
 public enum SlotDegrader: Sendable {
+    /// Canonical 9 `snake_case` `UiSlot` identifiers aligned with `fdbase-ext-schema` / Web / NSH (ADR-0013).
+    public static let canonicalUISlots: Set<String> = [
+        "context_action",
+        "file_renderer",
+        "table_view",
+        "chat_artifact",
+        "inspector",
+        "standalone_page",
+        "home_widget",
+        "workspace_node",
+        "editor_embed",
+    ]
+
+    /// Legacy 13 dot-namespaced UI manifest slots retained for 100% backward compatibility.
     public static let standardUISlots: Set<String> = [
         "nav.workspace",
         "nav.operations",
@@ -46,6 +60,32 @@ public enum SlotDegrader: Sendable {
         "settings.opsSection",
         "desktop.widget",
     ]
+
+    /// Maps each legacy dot-namespaced UI slot to its canonical ADR-0013 `snake_case` `UiSlot`.
+    public static let legacyToCanonicalSlotMap: [String: String] = [
+        "nav.workspace": "workspace_node",
+        "nav.operations": "standalone_page",
+        "view.route": "standalone_page",
+        "space.rightPanel": "inspector",
+        "space.previewTab": "file_renderer",
+        "space.fileBadge": "context_action",
+        "space.fileAction": "context_action",
+        "resource.drawer": "inspector",
+        "hub.toolRenderer": "chat_artifact",
+        "hub.contextProvider": "chat_artifact",
+        "command.provider": "context_action",
+        "settings.opsSection": "standalone_page",
+        "desktop.widget": "home_widget",
+    ]
+
+    /// Resolves either a canonical `snake_case` `UiSlot` or a legacy dot-namespaced alias to
+    /// its canonical `snake_case` slot name, returning `nil` for unknown slots.
+    public static func canonicalSlot(for rawSlot: String) -> String? {
+        if canonicalUISlots.contains(rawSlot) {
+            return rawSlot
+        }
+        return legacyToCanonicalSlotMap[rawSlot]
+    }
 
     /// Canonical Tier 1.5 Trusted ESM in-table slots (`fdbase/fdbase:server/internal/ext/contract/schema.go`).
     public static let trustedESMSlots: Set<String> = [
@@ -209,7 +249,8 @@ public enum SlotDegrader: Sendable {
 
         let normalizedTier = inferredTier.lowercased()
         let isTrustedESMTier = normalizedTier == "trusted_esm" || normalizedTier == "l1_5_trusted_esm"
-        let isAllowedSlot = standardUISlots.contains(slot.slot)
+        let isAllowedSlot = canonicalUISlots.contains(slot.slot)
+            || standardUISlots.contains(slot.slot)
             || (isTrustedESMTier && trustedESMSlots.contains(slot.slot))
         guard isAllowedSlot else {
             return .rejected(reason: "Non-standard UI manifest slot '\(slot.slot)'")
@@ -221,11 +262,13 @@ public enum SlotDegrader: Sendable {
         let explicitlyExcludesMobile = !platforms.isEmpty && !platforms.contains("mobile")
         let fallback = slot.meta?.mobileFallback
 
-        // 13th standard UI slot (`desktop.widget`): accepted without rejection error logs;
-        // rendered on mobile ONLY when `"mobile"` is included in `platforms` AND
-        // `render_tier == "l1_block"`, otherwise gracefully skipped via `.hideSlot`.
-        if slot.slot == "desktop.widget" {
-            let includesMobile = platforms.contains("mobile")
+        // Widget slots (`desktop.widget` legacy alias & canonical `home_widget`): accepted without
+        // rejection error logs; rendered on mobile when mobile-eligible AND `l1_block`, otherwise
+        // gracefully skipped via `.hideSlot`.
+        if slot.slot == "desktop.widget" || slot.slot == "home_widget" {
+            let includesMobile = slot.slot == "home_widget"
+                ? (platforms.isEmpty || platforms.contains("mobile"))
+                : platforms.contains("mobile")
             let isL1Block = normalizedTier == "l1_block" || normalizedTier == "l1"
             guard includesMobile && isL1Block else {
                 return .hideSlot

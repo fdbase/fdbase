@@ -17,6 +17,7 @@ import {
   extensionSlotContributions,
   isSpacePluginEnabled,
 } from "../../lib/store";
+import { normalizeExtensionSlotId } from "../../ui/extensionSlotSchema";
 import {
   SIDE_PANE_KIND_META,
   type SidePaneLauncherItem,
@@ -165,11 +166,11 @@ export function getOverflowLauncherItems(): SidePaneLauncherItem[] {
     .filter((item) => item.placement === "overflow" && isLauncherItemEnabled(item))
     .sort((a, b) => a.order - b.order);
 
-  // Absorb installed & enabled `detail_inspector` extensions as first-class `plugin_view` tabs
+  // Absorb installed & enabled `inspector` (incl. legacy `detail_inspector`) extensions as `plugin_view` tabs
   const seenPlugins = new Set<string>();
   const extensionItems: SidePaneLauncherItem[] = [];
   for (const contrib of extensionSlotContributions()) {
-    if (contrib.slot !== "detail_inspector") continue;
+    if (normalizeExtensionSlotId(contrib.slot) !== "inspector") continue;
     if (seenPlugins.has(contrib.pluginId)) continue;
     seenPlugins.add(contrib.pluginId);
     const pluginId = contrib.pluginId;

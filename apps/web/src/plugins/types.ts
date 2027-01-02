@@ -1,6 +1,6 @@
 /* ==========================================================================
-   ADR-0002 Unified Extension Identity, 6 UI Slots, G1 Declarative UI &
-   G2 @fdbase/ui-bridge JSON-RPC 2.0 Types
+   ADR-0002 / ADR-0013 Unified Extension Identity, 9 Canonical UI Slots,
+   G1 Declarative UI & G2 @fdbase/ui-bridge JSON-RPC 2.0 Types
    ========================================================================== */
 
 export type PluginGrade = 'G0' | 'G1' | 'G2' | 'G3';
@@ -18,7 +18,8 @@ export type PluginCapabilitySlot =
   | 'tools'
   | 'agent'
   | 'memory'
-  | 'ui';
+  | 'ui'
+  | 'connect_transport';
 
 export type UiSlot =
   | 'context_action'
@@ -26,7 +27,10 @@ export type UiSlot =
   | 'table_view'
   | 'chat_artifact'
   | 'inspector'
-  | 'standalone_page';
+  | 'standalone_page'
+  | 'home_widget'
+  | 'workspace_node'
+  | 'editor_embed';
 
 export interface UnifiedExtensionEntry {
   id: string;

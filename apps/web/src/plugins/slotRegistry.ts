@@ -22,7 +22,16 @@ export const UI_SLOT_ORDER: readonly UiSlot[] = [
   'chat_artifact',
   'inspector',
   'standalone_page',
+  'home_widget',
+  'workspace_node',
+  'editor_embed',
 ] as const;
+
+const CANONICAL_UI_SLOT_SET: ReadonlySet<string> = new Set(UI_SLOT_ORDER);
+
+export function isCanonicalUiSlot(value: string): value is UiSlot {
+  return CANONICAL_UI_SLOT_SET.has(value);
+}
 
 export const UI_SLOT_METADATA: Record<UiSlot, UiSlotMeta> = {
   context_action: {
@@ -73,6 +82,30 @@ export const UI_SLOT_METADATA: Record<UiSlot, UiSlotMeta> = {
     mountPoint: '导航次级入口 / 插件设置页',
     description: '仅重型插件可申请，关闭插件即静默消失，不留死入口。',
   },
+  home_widget: {
+    id: 'home_widget',
+    index: 7,
+    label: '主页 Bento 小组件槽',
+    shortLabel: '主页组件',
+    mountPoint: '个人/空间主页 Bento 画布',
+    description: '按声明式 ToneIR 或受控规格渲染实时 KPI、快捷入口与摘要卡。',
+  },
+  workspace_node: {
+    id: 'workspace_node',
+    index: 8,
+    label: '知识工作区树节点槽',
+    shortLabel: '工作区节点',
+    mountPoint: '知识库目录树与 + 新建菜单',
+    description: '在统一知识工作区中注册领域专属资源节点类型。',
+  },
+  editor_embed: {
+    id: 'editor_embed',
+    index: 9,
+    label: '文档编辑器内嵌卡片槽',
+    shortLabel: '文档互嵌',
+    mountPoint: 'Markdown / 块编辑器 /slash 互嵌区',
+    description: '通过 fdb-embed 在文档正文中内嵌结构化动态视图与交互块。',
+  },
 };
 
 export const PLUGIN_DRIVER_ORDER: readonly PluginDriver[] = [
@@ -99,6 +132,7 @@ export const PLUGIN_CAPABILITY_LABELS: Record<PluginCapabilitySlot, string> = {
   agent: 'Agent 执行器',
   memory: 'Memory 记忆',
   ui: 'UI 槽位',
+  connect_transport: 'Connect 传输通道',
 };
 
 export const PLUGIN_GRADE_META: Record<
@@ -148,6 +182,9 @@ export function groupExtensionsByUiSlot(
     chat_artifact: [],
     inspector: [],
     standalone_page: [],
+    home_widget: [],
+    workspace_node: [],
+    editor_embed: [],
   };
   const visible = filterExtensionsForRole(entries, isAdmin);
   for (const entry of visible) {

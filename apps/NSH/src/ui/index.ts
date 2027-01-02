@@ -28,7 +28,13 @@ export {
   type ExtensionSlotContribution,
   ExtensionSlotHost,
   type ExtensionSlotHostProps,
+  type ExtensionSlotId,
   type ExtensionUiSlotId,
+  isCanonicalExtensionSlotId,
+  LEGACY_EXTENSION_SLOT_ALIASES,
+  type LegacyExtensionUiSlotId,
+  matchesExtensionSlot,
+  normalizeExtensionSlotId,
   sanitizeExtensionContributions,
   validateDeclarativeUiNode,
 } from "./ExtensionSlotHost";

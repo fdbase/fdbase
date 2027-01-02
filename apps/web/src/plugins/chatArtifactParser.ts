@@ -1,3 +1,4 @@
+import { isCanonicalUiSlot } from './slotRegistry';
 import type {
   DeclarativeCardAction,
   DeclarativeCardBadge,
@@ -23,15 +24,6 @@ const VALID_INTENTS: ReadonlySet<DeclarativeCardAction['intent']> = new Set([
   'primary',
   'secondary',
   'hitl_write',
-]);
-
-const VALID_SLOTS: ReadonlySet<UiSlot> = new Set([
-  'context_action',
-  'file_renderer',
-  'table_view',
-  'chat_artifact',
-  'inspector',
-  'standalone_page',
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -164,9 +156,7 @@ function tryParseCardSpec(
 
   const rawSlot = typeof parsed.slot === 'string' ? parsed.slot : undefined;
   const slot: UiSlot =
-    rawSlot && VALID_SLOTS.has(rawSlot as UiSlot)
-      ? (rawSlot as UiSlot)
-      : 'chat_artifact';
+    rawSlot && isCanonicalUiSlot(rawSlot) ? rawSlot : 'chat_artifact';
 
   const pluginId =
     asNonEmptyString(parsed.pluginId) ??

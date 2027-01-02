@@ -4,27 +4,55 @@
 import { describe, expect, open, test } from "nsh/test";
 import {
   buildExtensionSlotContributions,
+  type ExtensionActionEmitEvent,
+  type ExtensionApprovalRequest,
+  handleExtensionSlotAction,
+  lastExtensionActionEmit,
+  pendingExtensionApproval,
+  registerExtensionApprovalHandler,
+  resolvePendingExtensionApproval,
   setExtensionSlotContributions,
+  subscribeExtensionActionEmit,
 } from "../lib/store";
 import {
   EXTENSION_UI_SLOTS,
+  LEGACY_EXTENSION_SLOT_ALIASES,
+  normalizeExtensionSlotId,
   sanitizeExtensionContributions,
   validateDeclarativeUiNode,
 } from "./ExtensionSlotHost";
 
 describe("ExtensionSlotHost declarative JSON validation & security", () => {
-  test("covers all 6 fixed ManifestV2 UI slots", () => {
+  test("covers all 9 canonical snake_case UI slots and maps all 5 legacy aliases", () => {
     expect(EXTENSION_UI_SLOTS).toEqual([
+      "context_action",
+      "file_renderer",
+      "table_view",
+      "chat_artifact",
+      "inspector",
+      "standalone_page",
       "home_widget",
-      "sidebar_panel",
-      "chat_toolbar",
-      "detail_inspector",
-      "settings_section",
-      "command_palette",
+      "workspace_node",
+      "editor_embed",
     ]);
+    expect(LEGACY_EXTENSION_SLOT_ALIASES).toEqual({
+      sidebar_panel: "inspector",
+      chat_toolbar: "chat_artifact",
+      detail_inspector: "inspector",
+      settings_section: "standalone_page",
+      command_palette: "context_action",
+    });
+    expect(normalizeExtensionSlotId("sidebar_panel")).toBe("inspector");
+    expect(normalizeExtensionSlotId("chat_toolbar")).toBe("chat_artifact");
+    expect(normalizeExtensionSlotId("detail_inspector")).toBe("inspector");
+    expect(normalizeExtensionSlotId("settings_section")).toBe("standalone_page");
+    expect(normalizeExtensionSlotId("command_palette")).toBe("context_action");
+    expect(normalizeExtensionSlotId("workspace_node")).toBe("workspace_node");
+    expect(normalizeExtensionSlotId("editor_embed")).toBe("editor_embed");
+    expect(normalizeExtensionSlotId("unknown_slot")).toBeNull();
   });
 
-  test("maps enabled ManifestV2 catalog entries into live slot contributions and skips disabled or unknown slots", () => {
+  test("maps enabled catalog entries into normalized canonical slot contributions and skips disabled or unknown slots", () => {
     const mapped = buildExtensionSlotContributions([
       {
         id: "ext-crm",
@@ -37,7 +65,7 @@ describe("ExtensionSlotHost declarative JSON validation & security", () => {
         status: "connected",
         source: "mcp",
         network_policy: "allowlist",
-        ui_slots: ["home_widget", "command_palette", "unknown_slot"],
+        ui_slots: ["home_widget", "command_palette", "workspace_node", "editor_embed", "unknown_slot"],
       },
       {
         id: "ext-disabled",
@@ -53,11 +81,90 @@ describe("ExtensionSlotHost declarative JSON validation & security", () => {
         ui_slots: ["home_widget"],
       },
     ]);
-    expect(mapped.length).toBe(2);
-    expect(mapped.map((m) => m.slot)).toEqual(["home_widget", "command_palette"]);
+    expect(mapped.length).toBe(4);
+    expect(mapped.map((m) => m.slot)).toEqual([
+      "home_widget",
+      "context_action",
+      "workspace_node",
+      "editor_embed",
+    ]);
     expect(mapped[0].pluginId).toBe("ext-crm");
     expect(mapped[1].node.type).toBe("action_bar");
+    expect(mapped[2].node.type).toBe("list");
     setExtensionSlotContributions([]);
+  });
+
+  test("dispatches typed emit events and gates requiresApproval actions through HITL hook", () => {
+    const emitted: ExtensionActionEmitEvent[] = [];
+    const unsubEmit = subscribeExtensionActionEmit((ev) => emitted.push(ev));
+    const approvalRequests: ExtensionApprovalRequest[] = [];
+    const unsubApproval = registerExtensionApprovalHandler((req) => approvalRequests.push(req));
+
+    try {
+      // 1. Direct emit without HITL executes immediately with canonicalized slot
+      handleExtensionSlotAction({
+        pluginId: "fdbase.grill",
+        slot: "chat_toolbar",
+        action: {
+          id: "submit-answer",
+          label: "Submit",
+          actionType: "emit",
+          payload: { choice: "opt_a" },
+        },
+      });
+      expect(emitted.length).toBe(1);
+      expect(emitted[0].pluginId).toBe("fdbase.grill");
+      expect(emitted[0].slot).toBe("chat_artifact");
+      expect(emitted[0].actionId).toBe("submit-answer");
+      expect(emitted[0].payload).toEqual({ choice: "opt_a" });
+      expect(emitted[0].approved).toBe(false);
+      expect(lastExtensionActionEmit()?.actionId).toBe("submit-answer");
+
+      // 2. Action with requiresApproval is intercepted by HITL hook before execution
+      handleExtensionSlotAction({
+        pluginId: "fdbase.grill",
+        slot: "inspector",
+        action: {
+          id: "write-summary-page",
+          label: "Write to Page",
+          actionType: "emit",
+          payload: { target: "fdb://space/page/p1" },
+          requiresApproval: true,
+        },
+      });
+      expect(emitted.length).toBe(1);
+      expect(approvalRequests.length).toBe(1);
+      expect(approvalRequests[0].pluginId).toBe("fdbase.grill");
+      expect(approvalRequests[0].slot).toBe("inspector");
+      expect(pendingExtensionApproval()?.status).toBe("pending");
+
+      // Approving executes the gated emit with approved=true
+      expect(resolvePendingExtensionApproval(true)).toBe(true);
+      expect(pendingExtensionApproval()).toBeNull();
+      expect(emitted.length).toBe(2);
+      expect(emitted[1].actionId).toBe("write-summary-page");
+      expect(emitted[1].approved).toBe(true);
+
+      // Rejecting clears pending approval without executing
+      handleExtensionSlotAction({
+        pluginId: "fdbase.grill",
+        slot: "inspector",
+        action: {
+          id: "drop-draft",
+          label: "Drop Draft",
+          actionType: "emit",
+          requiresApproval: true,
+        },
+      });
+      expect(resolvePendingExtensionApproval(false)).toBe(true);
+      expect(pendingExtensionApproval()).toBeNull();
+      expect(emitted.length).toBe(2);
+    } finally {
+      unsubEmit();
+      unsubApproval();
+      lastExtensionActionEmit.set(null);
+      pendingExtensionApproval.set(null);
+    }
   });
 
   test("rejects arbitrary JS, unknown node types, event handler keys, and javascript: URIs", () => {

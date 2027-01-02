@@ -41,8 +41,8 @@ describe("store Wave 2 Slice 1c modular decomposition", () => {
       } as never,
     ]);
     expect(slots.length).toBe(2);
-    expect(slots[0].slot).toBe("command_palette");
-    expect(slots[1].slot).toBe("sidebar_panel");
+    expect(slots[0].slot).toBe("context_action");
+    expect(slots[1].slot).toBe("inspector");
 
     let exactCount = 0;
     let wildcardCount = 0;

@@ -1,0 +1,726 @@
+{
+  "$schema": "https://fdbase.com/schemas/tone-ir-v2.json",
+  "meta": {
+    "schemaVersion": "tone.blocks/v2",
+    "compatibleSchemaVersions": [
+      "tone.blocks/v1",
+      "tone.blocks/v2"
+    ],
+    "upstreamMotherContract": "docs/contracts/mobile/tone-ir-golden.json",
+    "adr": "docs/adr/0013-vscode-grade-plugin-platform-and-grill-extension.md",
+    "limits": {
+      "maxBlockDepth": 16,
+      "maxBlockCount": 200,
+      "maxRawBytes": 524288,
+      "maxWrapperDepth": 4
+    },
+    "patterns": {
+      "fieldKey": "^fld_[a-zA-Z0-9_]{1,60}$",
+      "ontologyUri": "^ontology://(?:[a-z0-9][a-z0-9_-]{0,63}/)?[a-z][a-z0-9_-]{0,63}/[a-z][a-z0-9_-]{0,63}$",
+      "actionUri": "^action://[a-z][a-z0-9_]{0,63}/[a-z][a-z0-9_]{0,63}$",
+      "emitEvent": "^[a-z][a-z0-9._-]{1,95}$",
+      "allowedPaperSizes": [
+        "A4",
+        "Letter"
+      ]
+    },
+    "security": {
+      "forbidArbitraryJs": true,
+      "forbidWebViewInG1": true,
+      "writeActionsRequireHitl": true,
+      "xssForbiddenPatterns": [
+        "<\\s*/?\\s*(script|svg|iframe|object|embed|style|math|link|meta)\\b",
+        "(javascript|vbscript)\\s*:",
+        "data\\s*:\\s*(text/html|image/svg\\+xml|application/xhtml\\+xml)",
+        "(^|[\\s\"'`<>/;])on[a-z]{2,20}\\s*=",
+        "\\bsrcdoc\\s*=",
+        "\\bexpression\\s*\\("
+      ]
+    }
+  },
+  "canonical_ui_slots": [
+    "context_action",
+    "file_renderer",
+    "table_view",
+    "chat_artifact",
+    "inspector",
+    "standalone_page",
+    "home_widget",
+    "workspace_node",
+    "editor_embed"
+  ],
+  "legacy_slot_aliases": {
+    "nsh": {
+      "sidebar_panel": "inspector",
+      "chat_toolbar": "chat_artifact",
+      "detail_inspector": "inspector",
+      "settings_section": "standalone_page",
+      "command_palette": "context_action"
+    },
+    "ios": {
+      "nav.workspace": "workspace_node",
+      "nav.operations": "standalone_page",
+      "view.route": "standalone_page",
+      "space.rightPanel": "inspector",
+      "space.previewTab": "file_renderer",
+      "space.fileBadge": "context_action",
+      "space.fileAction": "context_action",
+      "resource.drawer": "inspector",
+      "hub.toolRenderer": "chat_artifact",
+      "hub.contextProvider": "chat_artifact",
+      "command.provider": "context_action",
+      "settings.opsSection": "standalone_page",
+      "desktop.widget": "home_widget"
+    }
+  },
+  "standard_tone_block_types": [
+    "AppPage",
+    "SplitMasterDetail",
+    "TabsContainer",
+    "PropertyDrawer",
+    "MetricStrip",
+    "ChartBlock",
+    "DataGridBlock",
+    "KanbanBlock",
+    "FilterBarBlock",
+    "FormBlock",
+    "DiffReviewBlock",
+    "ApprovalActionCard",
+    "ExportDocButton",
+    "RunAgentButton",
+    "ThinkingStreamBlock",
+    "QuestionCardBlock",
+    "VisualContextBlock",
+    "BranchNavigatorBlock"
+  ],
+  "v1_core_block_types": [
+    "AppPage",
+    "SplitMasterDetail",
+    "TabsContainer",
+    "PropertyDrawer",
+    "MetricStrip",
+    "ChartBlock",
+    "DataGridBlock",
+    "KanbanBlock",
+    "FilterBarBlock",
+    "FormBlock",
+    "DiffReviewBlock",
+    "ApprovalActionCard",
+    "ExportDocButton",
+    "RunAgentButton"
+  ],
+  "inquiry_block_types": [
+    "ThinkingStreamBlock",
+    "QuestionCardBlock",
+    "VisualContextBlock",
+    "BranchNavigatorBlock"
+  ],
+  "standard_tone_chart_types": [
+    "LineArea",
+    "Bar",
+    "Combo",
+    "Donut",
+    "Funnel",
+    "Heatmap",
+    "MatrixHeatmap",
+    "RadialGauge",
+    "BreakdownBar"
+  ],
+  "action_contract": {
+    "description": "Cross-client ToneIRAction payload unifying v1 action_uri dispatch, v2 plugin emit events, and L1 HITL approval gating.",
+    "fields": {
+      "action_uri": {
+        "type": "string",
+        "optional": true,
+        "pattern": "^action://[a-z][a-z0-9_]{0,63}/[a-z][a-z0-9_]{0,63}$"
+      },
+      "target": {
+        "type": "string",
+        "optional": true,
+        "description": "Relative plugin route (/api/v1/ext/routes/<slug>/...) or fdb:// deep link."
+      },
+      "emit_event": {
+        "type": "string",
+        "optional": true,
+        "pattern": "^[a-z][a-z0-9._-]{1,95}$",
+        "description": "Typed bidirectional event callback name delivered to the owning plugin host."
+      },
+      "requires_approval": {
+        "type": "boolean",
+        "optional": true,
+        "default": false,
+        "description": "When true, all clients MUST intercept execution and route through L1 HITL approval before dispatching."
+      },
+      "approval_id": {
+        "type": "string",
+        "optional": true,
+        "description": "Server-authoritative HITL approval record ID decided via POST /api/v1/approvals/{id}/decide."
+      },
+      "context_fields": {
+        "type": "string[]",
+        "optional": true
+      },
+      "params": {
+        "type": "object",
+        "optional": true
+      },
+      "submit_label": {
+        "type": "string",
+        "optional": true
+      },
+      "format": {
+        "type": "string",
+        "optional": true
+      },
+      "paper_size": {
+        "type": "string",
+        "enum": [
+          "A4",
+          "Letter"
+        ],
+        "optional": true
+      }
+    }
+  },
+  "inquiry_block_schemas": {
+    "ThinkingStreamBlock": {
+      "description": "Collapsible transparent reasoning stream rendered inline above inquiry questions.",
+      "props": {
+        "turn_id": "string (required)",
+        "status": "streaming | done (required)",
+        "summary": "string (optional short headline)",
+        "content_markdown": "string (required, plain/markdown text, XSS-validated)",
+        "collapsed_by_default": "boolean (optional, default true when status == done)"
+      }
+    },
+    "QuestionCardBlock": {
+      "description": "Structured dynamic follow-up question card with recommended choices, tradeoffs, freeform supplement, and optional attachments.",
+      "props": {
+        "question_id": "string (required)",
+        "turn_id": "string (required)",
+        "prompt": "string (required)",
+        "input_mode": "single_select | multi_select | scale | rank | short_text (required)",
+        "options": "Array<{ id: string, label: string, description?: string, recommended?: boolean, tradeoff?: string }>",
+        "scale": "{ min: number, max: number, min_label?: string, max_label?: string } (when input_mode == scale)",
+        "allow_freeform": "boolean (default true)",
+        "allow_attachments": "boolean (default false)"
+      },
+      "action": "ToneIRAction with emit_event (e.g. 'grill.answer.submit')"
+    },
+    "VisualContextBlock": {
+      "description": "Read-only structured context reference (table, code snippet, quote, or diff) anchored to an inquiry turn.",
+      "props": {
+        "context_kind": "table | code | quote | diff (required)",
+        "language": "string (optional, for code)",
+        "source_uri": "string (optional fdb:// or ontology:// URI)",
+        "content": "string (optional, for code/quote/diff)",
+        "collapsible": "boolean (optional, default false)"
+      },
+      "columns": "ToneIRColumn[] (when context_kind == table)",
+      "rows": "AnyJSONValue[][] (when context_kind == table)"
+    },
+    "BranchNavigatorBlock": {
+      "description": "Turn branch switcher allowing users to inspect, compare, or fork inquiry conversation branches.",
+      "props": {
+        "turn_id": "string (required)",
+        "branch_group_id": "string (required)",
+        "parent_turn_id": "string | null (optional)",
+        "active_branch_index": "integer >= 0 (required)",
+        "total_branches": "integer >= 1 (required)",
+        "is_canonical": "boolean (required)",
+        "branches": "Array<{ branch_id: string, label: string, turn_id: string }>"
+      },
+      "action": "ToneIRAction with emit_event (e.g. 'grill.branch.switch')"
+    }
+  },
+  "golden_documents": [
+    {
+      "name": "grill_inquiry_turn_with_recommended_tradeoffs",
+      "description": "End-to-end fdbase.grill inquiry turn exercising all 4 InquiryBlocks with recommended option, tradeoff note, freeform supplement, and emit callback.",
+      "expectedValid": true,
+      "coveredBlockTypes": [
+        "AppPage",
+        "BranchNavigatorBlock",
+        "ThinkingStreamBlock",
+        "VisualContextBlock",
+        "QuestionCardBlock"
+      ],
+      "doc": {
+        "schema_version": "tone.blocks/v2",
+        "title": "Q3 定价策略动态问询",
+        "description": "基于《Q3 销售复盘》自动生成的结构化追问轮次。",
+        "root": {
+          "id": "grill_turn_03",
+          "type": "AppPage",
+          "title": "定价与续费策略澄清",
+          "children": [
+            {
+              "id": "branch_nav_03",
+              "type": "BranchNavigatorBlock",
+              "title": "推演分支",
+              "props": {
+                "turn_id": "turn_03a",
+                "branch_group_id": "bg_pricing_q3",
+                "parent_turn_id": "turn_02",
+                "active_branch_index": 0,
+                "total_branches": 2,
+                "is_canonical": true,
+                "branches": [
+                  {
+                    "branch_id": "br_annual",
+                    "label": "按年付阶梯折扣",
+                    "turn_id": "turn_03a"
+                  },
+                  {
+                    "branch_id": "br_usage",
+                    "label": "按用量弹性计费",
+                    "turn_id": "turn_03b"
+                  }
+                ]
+              },
+              "action": {
+                "action_uri": "action://grill/switch_branch",
+                "emit_event": "grill.branch.switch",
+                "params": {
+                  "branch_group_id": "bg_pricing_q3"
+                }
+              }
+            },
+            {
+              "id": "think_03",
+              "type": "ThinkingStreamBlock",
+              "title": "推演思路",
+              "props": {
+                "turn_id": "turn_03a",
+                "status": "done",
+                "summary": "对比近 90 天续费流失样本，聚焦大客户价格敏感区间",
+                "content_markdown": "1. 上轮确认 50 席位以上客户对首年现金流最敏感。\n2. 对比历史成单表：阶梯年付流失率 4.2%，纯用量计费预测方差偏高。",
+                "collapsed_by_default": true
+              }
+            },
+            {
+              "id": "ctx_pricing_table",
+              "type": "VisualContextBlock",
+              "title": "参考上下文：近 90 天报价对比",
+              "props": {
+                "context_kind": "table",
+                "source_uri": "fdb://sales/table/tbl_q3_quotes",
+                "collapsible": false
+              },
+              "columns": [
+                {
+                  "field_key": "fld_tier_name",
+                  "label": "档位"
+                },
+                {
+                  "field_key": "fld_renewal_pct",
+                  "label": "续费率"
+                },
+                {
+                  "field_key": "fld_margin_pct",
+                  "label": "毛利率"
+                }
+              ],
+              "rows": [
+                [
+                  "年付阶梯（推荐）",
+                  "95.8%",
+                  "78.4%"
+                ],
+                [
+                  "纯按量计费",
+                  "88.1%",
+                  "72.0%"
+                ]
+              ]
+            },
+            {
+              "id": "q_pricing_model",
+              "type": "QuestionCardBlock",
+              "title": "下一步优先收敛哪项报价约束？",
+              "props": {
+                "question_id": "q_03_pricing_guardrail",
+                "turn_id": "turn_03a",
+                "prompt": "面向 50–200 席位中型团队，您更倾向在 Q3 合同模板中固化哪种折扣护栏？",
+                "input_mode": "single_select",
+                "options": [
+                  {
+                    "id": "opt_tiered_annual",
+                    "label": "年付阶梯折扣 + 15% 审批红线",
+                    "description": "50 席位起享 9 折，超过 15% 折扣自动触发 L1 人工审批。",
+                    "recommended": true,
+                    "tradeoff": "现金流最稳且毛利可控，但需要销售团队适应阶梯报价单。"
+                  },
+                  {
+                    "id": "opt_hybrid_credits",
+                    "label": "基础席位费 + AI 用量资源包",
+                    "description": "降低入门门槛，超出基础额度按月结资源包计费。",
+                    "recommended": false,
+                    "tradeoff": "首单转化更快，但大客户财务预算审批周期可能拉长 1–2 周。"
+                  },
+                  {
+                    "id": "opt_custom_only",
+                    "label": "保留一客一议，不设统一模板",
+                    "description": "全部由区域负责人手工核价。",
+                    "recommended": false,
+                    "tradeoff": "灵活性最高，但难以形成可复用的自动化报价闭环。"
+                  }
+                ],
+                "allow_freeform": true,
+                "allow_attachments": true
+              },
+              "action": {
+                "action_uri": "action://grill/submit_answer",
+                "emit_event": "grill.answer.submit",
+                "submit_label": "提交并继续追问",
+                "params": {
+                  "turn_id": "turn_03a",
+                  "question_id": "q_03_pricing_guardrail"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "grill_inquiry_scale_and_rank_modes",
+      "description": "Exercises scale, rank, and multi_select QuestionCardBlock input modes alongside code VisualContextBlock.",
+      "expectedValid": true,
+      "coveredBlockTypes": [
+        "VisualContextBlock",
+        "QuestionCardBlock"
+      ],
+      "doc": {
+        "schema_version": "tone.blocks/v2",
+        "title": "架构风险评估追问",
+        "blocks": [
+          {
+            "id": "ctx_sql_snippet",
+            "type": "VisualContextBlock",
+            "title": "只读作用域查询预览",
+            "props": {
+              "context_kind": "code",
+              "language": "sql",
+              "source_uri": "fdb://eng/page/pg_storage_rfc",
+              "content": "WITH scoped_turns AS (SELECT * FROM ext_grill.turns WHERE space_id = $1)\nSELECT branch_group_id, count(*) FROM scoped_turns GROUP BY 1;",
+              "collapsible": true
+            }
+          },
+          {
+            "id": "q_confidence_scale",
+            "type": "QuestionCardBlock",
+            "title": "风险容忍度评分",
+            "props": {
+              "question_id": "q_risk_scale",
+              "turn_id": "turn_04",
+              "prompt": "对于匿名受访者公网表单接口，您对边缘限流严格程度的期望档位是？",
+              "input_mode": "scale",
+              "scale": {
+                "min": 1,
+                "max": 5,
+                "min_label": "宽松（优先不误杀）",
+                "max_label": "严格（优先防刷）"
+              },
+              "allow_freeform": true,
+              "allow_attachments": false
+            },
+            "action": {
+              "action_uri": "action://grill/submit_answer",
+              "emit_event": "grill.answer.submit",
+              "submit_label": "确认评分"
+            }
+          },
+          {
+            "id": "q_priority_rank",
+            "type": "QuestionCardBlock",
+            "title": "交付项优先级排序",
+            "props": {
+              "question_id": "q_deliverable_rank",
+              "turn_id": "turn_04",
+              "prompt": "请按重要性从高到低排序本次问询结束后需沉淀的产物：",
+              "input_mode": "rank",
+              "options": [
+                {
+                  "id": "rk_page",
+                  "label": "结构化决策纪要子 Page",
+                  "recommended": true,
+                  "tradeoff": "便于团队异步评审与归档。"
+                },
+                {
+                  "id": "rk_table",
+                  "label": "受访者观点入多维表",
+                  "tradeoff": "便于后续按维度筛选与统计。"
+                },
+                {
+                  "id": "rk_memory",
+                  "label": "关键结论写入 MemoryHub",
+                  "tradeoff": "可供后续跨会话自动召回。"
+                }
+              ],
+              "allow_freeform": false,
+              "allow_attachments": false
+            },
+            "action": {
+              "action_uri": "action://grill/submit_answer",
+              "emit_event": "grill.answer.submit",
+              "submit_label": "确认排序"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "inquiry_hitl_writeback_approval",
+      "description": "Demonstrates L1 HITL approval gating for plugin writeback via DiffReviewBlock, ApprovalActionCard, and requires_approval action.",
+      "expectedValid": true,
+      "coveredBlockTypes": [
+        "DiffReviewBlock",
+        "ApprovalActionCard",
+        "RunAgentButton"
+      ],
+      "doc": {
+        "schema_version": "tone.blocks/v2",
+        "title": "问询结论写回审批",
+        "blocks": [
+          {
+            "id": "diff_writeback",
+            "type": "DiffReviewBlock",
+            "title": "拟写入工作区资产变更预览",
+            "items": [
+              {
+                "label": "目标知识文档",
+                "before": "未创建",
+                "after": "fdb://sales/page/q3-pricing-consensus"
+              },
+              {
+                "label": "多维表新增记录",
+                "before": "0 条",
+                "after": "12 条结构化问答结论"
+              }
+            ]
+          },
+          {
+            "id": "appr_grill_writeback",
+            "type": "ApprovalActionCard",
+            "title": "确认将问询结论写入工作区与多维表",
+            "description": "遵循 ADR-0013 红线：外部插件一切资产写操作必经 L1 HITL 人工审批。",
+            "riskLevel": "L2",
+            "scope": [
+              "workspace:page:write",
+              "tables:record:create"
+            ],
+            "props": {
+              "approval_id": "appr_grill_20270102_01",
+              "status": "pending"
+            },
+            "action": {
+              "action_uri": "action://grill/apply_writeback",
+              "emit_event": "grill.writeback.decide",
+              "requires_approval": true,
+              "approval_id": "appr_grill_20270102_01",
+              "submit_label": "批准写回"
+            }
+          },
+          {
+            "id": "btn_export_brief",
+            "type": "RunAgentButton",
+            "title": "重新生成精简版一页纸",
+            "action": {
+              "action_uri": "action://grill/regenerate_brief",
+              "emit_event": "grill.brief.regenerate",
+              "requires_approval": false,
+              "submit_label": "生成一页纸"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "v1_backward_compat_core_summary",
+      "description": "Verifies ToneIR v2 preserves full compatibility with all v1 core layout/data/chart/export primitives.",
+      "expectedValid": true,
+      "coveredBlockTypes": [
+        "AppPage",
+        "MetricStrip",
+        "ChartBlock",
+        "DataGridBlock",
+        "ExportDocButton"
+      ],
+      "doc": {
+        "schema_version": "tone.blocks/v2",
+        "title": "插件平台运行概览",
+        "root": {
+          "id": "page_platform_overview",
+          "type": "AppPage",
+          "title": "插件平台运行概览",
+          "children": [
+            {
+              "id": "ms_platform",
+              "type": "MetricStrip",
+              "binding": {
+                "ontology_uri": "ontology://platform/extension_metrics",
+                "metrics": [
+                  {
+                    "field_key": "fld_active_ext",
+                    "aggregate": "count",
+                    "label": "已激活扩展"
+                  },
+                  {
+                    "field_key": "fld_p95_ms",
+                    "aggregate": "avg",
+                    "label": "平均响应耗时"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "chart_calls",
+              "type": "ChartBlock",
+              "title": "近 4 日扩展调用量",
+              "chart": {
+                "chart_type": "LineArea",
+                "data": [
+                  {
+                    "label": "周一",
+                    "value": 120
+                  },
+                  {
+                    "label": "周二",
+                    "value": 168
+                  },
+                  {
+                    "label": "周三",
+                    "value": 154
+                  },
+                  {
+                    "label": "周四",
+                    "value": 212
+                  }
+                ]
+              }
+            },
+            {
+              "id": "grid_ext",
+              "type": "DataGridBlock",
+              "title": "扩展状态明细",
+              "columns": [
+                {
+                  "field_key": "fld_ext_id",
+                  "label": "扩展 ID"
+                },
+                {
+                  "field_key": "fld_ext_grade",
+                  "label": "分级"
+                }
+              ],
+              "rows": [
+                [
+                  "fdbase.grill",
+                  "G1"
+                ]
+              ]
+            },
+            {
+              "id": "btn_export_pdf",
+              "type": "ExportDocButton",
+              "title": "导出周报",
+              "action": {
+                "action_uri": "action://platform/export_report",
+                "format": "pdf",
+                "paper_size": "A4"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "negative_validation_cases": [
+    {
+      "name": "reject_disallowed_script_block",
+      "expectedValid": false,
+      "expectedErrorCode": "disallowed_block_type",
+      "doc": {
+        "schema_version": "tone.blocks/v2",
+        "blocks": [
+          {
+            "id": "bad_1",
+            "type": "ScriptBlock",
+            "title": "Arbitrary JS"
+          }
+        ]
+      }
+    },
+    {
+      "name": "reject_xss_in_question_card_option",
+      "expectedValid": false,
+      "expectedErrorCode": "xss_payload",
+      "doc": {
+        "schema_version": "tone.blocks/v2",
+        "blocks": [
+          {
+            "id": "bad_q",
+            "type": "QuestionCardBlock",
+            "title": "Injected Question",
+            "props": {
+              "question_id": "q_bad",
+              "turn_id": "t_bad",
+              "prompt": "Pick one",
+              "input_mode": "single_select",
+              "options": [
+                {
+                  "id": "o1",
+                  "label": "<script>alert(1)</script>"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "reject_action_uri_path_traversal",
+      "expectedValid": false,
+      "expectedErrorCode": "invalid_action_uri",
+      "doc": {
+        "schema_version": "tone.blocks/v2",
+        "blocks": [
+          {
+            "id": "bad_branch",
+            "type": "BranchNavigatorBlock",
+            "props": {
+              "turn_id": "t1",
+              "branch_group_id": "bg1",
+              "active_branch_index": 0,
+              "total_branches": 1,
+              "is_canonical": true
+            },
+            "action": {
+              "action_uri": "action://grill/../admin"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "reject_invalid_paper_size",
+      "expectedValid": false,
+      "expectedErrorCode": "invalid_paper_size",
+      "doc": {
+        "schema_version": "tone.blocks/v2",
+        "blocks": [
+          {
+            "id": "bad_export",
+            "type": "ExportDocButton",
+            "action": {
+              "action_uri": "action://grill/export",
+              "format": "pdf",
+              "paper_size": "A0"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

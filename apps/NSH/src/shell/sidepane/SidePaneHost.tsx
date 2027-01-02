@@ -17,7 +17,7 @@ import {
   inspectorOpen,
   navigate,
 } from "../../lib/store";
-import { ExtensionSlotHost, G2, ToneButton, ToneIcon } from "../../ui";
+import { ExtensionSlotHost, G2, normalizeExtensionSlotId, ToneButton, ToneIcon } from "../../ui";
 import { renderDefaultCrossModuleTab } from "./sidePaneDefaultRenderers";
 import { SidePaneNewTabLauncher } from "./SidePaneNewTabLauncher";
 import { SidePaneQuickChatPane } from "./SidePaneQuickChatPane";
@@ -125,7 +125,7 @@ export function SidePaneHost(props: SidePaneHostProps): JSX.Element {
         typeof tab.meta?.pluginId === "string" ? tab.meta.pluginId : null;
       const contribs = extensionSlotContributions().filter(
         (c) =>
-          c.slot === "detail_inspector" &&
+          normalizeExtensionSlotId(c.slot) === "inspector" &&
           (!targetPluginId || c.pluginId === targetPluginId),
       );
       return (
@@ -145,7 +145,7 @@ export function SidePaneHost(props: SidePaneHostProps): JSX.Element {
             }
           >
             <ExtensionSlotHost
-              slot="detail_inspector"
+              slot="inspector"
               contributions={contribs}
               onAction={handleExtensionSlotAction}
               testID="sidepane-detail-inspector-slot"
