@@ -111,7 +111,9 @@ impl CalendarTimezone {
 }
 
 /// Parses a timezone string into a [`CalendarTimezone`], accepting `UTC`/`GMT`/`Z`,
-/// fixed UTC offsets (`+08:00`, `-05:00`, `UTC-5`, `GMT+0530`), and any valid IANA zone.
+/// fixed UTC offsets (`+08:00`, `-05:00`, `UTC-5`, `GMT+0530`), common Windows TZIDs
+/// (e.g. `China Standard Time`, `Pacific Standard Time`, `(UTC+08:00) Beijing`), and any valid
+/// IANA zone.
 pub fn parse_timezone(raw: &str) -> Result<CalendarTimezone, AppError> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -130,9 +132,172 @@ pub fn parse_timezone(raw: &str) -> Result<CalendarTimezone, AppError> {
         return Ok(CalendarTimezone::Iana(tz));
     }
 
+    if let Some(canonical) = normalize_windows_or_display_timezone(trimmed) {
+        if canonical.eq_ignore_ascii_case("UTC") {
+            return Ok(CalendarTimezone::utc());
+        }
+        if let Ok(tz) = canonical.parse::<Tz>() {
+            return Ok(CalendarTimezone::Iana(tz));
+        }
+        if let Some(offset) = parse_fixed_offset(&canonical) {
+            return Ok(CalendarTimezone::Fixed(offset));
+        }
+    }
+
     Err(AppError::BadRequest(format!(
         "unknown or invalid timezone '{trimmed}'"
     )))
+}
+
+/// Maps common Outlook/Exchange Windows TZIDs or parenthesized display strings
+/// (e.g. `China Standard Time`, `(UTC+08:00) Beijing`) to a canonical IANA zone or fixed offset.
+#[must_use]
+pub fn normalize_windows_or_display_timezone(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches('"').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if let Some(iana) = map_windows_tzid(trimmed) {
+        return Some(iana.to_string());
+    }
+
+    // Handle parenthesized Outlook display names such as "(UTC+08:00) Beijing" or
+    // "(GMT-08:00) Pacific Time (US & Canada)".
+    if let Some(rest) = trimmed.strip_prefix('(')
+        && let Some((offset_part, name_part)) = rest.split_once(')')
+    {
+        let label = name_part.trim();
+        if !label.is_empty() {
+            if let Some(iana) = map_windows_tzid(label) {
+                return Some(iana.to_string());
+            }
+            if let Ok(tz) = label.parse::<Tz>() {
+                return Some(tz.name().to_string());
+            }
+        }
+        if let Some(offset) = parse_fixed_offset(offset_part.trim()) {
+            return Some(format_fixed_offset(offset));
+        }
+    }
+
+    // Handle slash-prefixed global registry TZIDs such as "/freeassociation.sourceforge.net/Asia/Shanghai".
+    if let Some(stripped) = trimmed.strip_prefix('/') {
+        if let Ok(tz) = stripped.parse::<Tz>() {
+            return Some(tz.name().to_string());
+        }
+        let segments: Vec<&str> = stripped.split('/').collect();
+        if segments.len() >= 2 {
+            let tail2 = format!(
+                "{}/{}",
+                segments[segments.len() - 2],
+                segments[segments.len() - 1]
+            );
+            if let Ok(tz) = tail2.parse::<Tz>() {
+                return Some(tz.name().to_string());
+            }
+        }
+        if segments.len() >= 3 {
+            let tail3 = format!(
+                "{}/{}/{}",
+                segments[segments.len() - 3],
+                segments[segments.len() - 2],
+                segments[segments.len() - 1]
+            );
+            if let Ok(tz) = tail3.parse::<Tz>() {
+                return Some(tz.name().to_string());
+            }
+        }
+    }
+
+    None
+}
+
+/// Formats a [`FixedOffset`] as canonical `±HH:MM` (or `"UTC"` when zero).
+#[must_use]
+pub fn format_fixed_offset(offset: FixedOffset) -> String {
+    let total_secs = offset.local_minus_utc();
+    if total_secs == 0 {
+        return DEFAULT_TIMEZONE.to_string();
+    }
+    let sign = if total_secs < 0 { '-' } else { '+' };
+    let abs_secs = total_secs.unsigned_abs();
+    let hours = abs_secs / 3600;
+    let mins = (abs_secs % 3600) / 60;
+    format!("{sign}{hours:02}:{mins:02}")
+}
+
+fn map_windows_tzid(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "utc"
+        | "coordinated universal time"
+        | "universal coordinated time"
+        | "etc/utc"
+        | "etc/gmt" => Some("UTC"),
+        "china standard time"
+        | "china"
+        | "beijing"
+        | "beijing, chongqing, hong kong sar, urumqi"
+        | "beijing, chongqing, hong kong, urumqi" => Some("Asia/Shanghai"),
+        "taipei standard time" | "taipei" => Some("Asia/Taipei"),
+        "singapore standard time" | "malay peninsula standard time" | "kuala lumpur, singapore" => {
+            Some("Asia/Singapore")
+        }
+        "tokyo standard time" | "tokyo" | "osaka, sapporo, tokyo" | "japan" => Some("Asia/Tokyo"),
+        "korea standard time" | "korea" | "seoul" => Some("Asia/Seoul"),
+        "india standard time" | "india" => Some("Asia/Kolkata"),
+        "se asia standard time" | "bangkok, hanoi, jakarta" => Some("Asia/Bangkok"),
+        "arabian standard time" | "abu dhabi, muscat" => Some("Asia/Dubai"),
+        "arab standard time" | "kuwait, riyadh" => Some("Asia/Riyadh"),
+        "israel standard time" | "jerusalem" => Some("Asia/Jerusalem"),
+        "pacific standard time" | "pacific time (us & canada)" | "pacific time (us and canada)" => {
+            Some("America/Los_Angeles")
+        }
+        "pacific standard time (mexico)" => Some("America/Tijuana"),
+        "mountain standard time"
+        | "mountain time (us & canada)"
+        | "mountain time (us and canada)" => Some("America/Denver"),
+        "us mountain standard time" | "arizona" => Some("America/Phoenix"),
+        "central standard time" | "central time (us & canada)" | "central time (us and canada)" => {
+            Some("America/Chicago")
+        }
+        "central standard time (mexico)" => Some("America/Mexico_City"),
+        "eastern standard time" | "eastern time (us & canada)" | "eastern time (us and canada)" => {
+            Some("America/New_York")
+        }
+        "us eastern standard time" | "indiana (east)" => Some("America/Indiana/Indianapolis"),
+        "atlantic standard time" | "atlantic time (canada)" => Some("America/Halifax"),
+        "newfoundland standard time" => Some("America/St_Johns"),
+        "alaskan standard time" | "alaska" => Some("America/Anchorage"),
+        "hawaiian standard time" | "hawaii" => Some("Pacific/Honolulu"),
+        "gmt standard time" | "dublin, edinburgh, lisbon, london" => Some("Europe/London"),
+        "greenwich standard time" => Some("Atlantic/Reykjavik"),
+        "w. europe standard time" | "amsterdam, berlin, bern, rome, stockholm, vienna" => {
+            Some("Europe/Berlin")
+        }
+        "romance standard time" | "brussels, copenhagen, madrid, paris" => Some("Europe/Paris"),
+        "central europe standard time" => Some("Europe/Budapest"),
+        "central european standard time" => Some("Europe/Warsaw"),
+        "e. europe standard time" => Some("Europe/Chisinau"),
+        "fle standard time" => Some("Europe/Kyiv"),
+        "gtb standard time" => Some("Europe/Bucharest"),
+        "russian standard time" | "moscow, st. petersburg, volgograd" => Some("Europe/Moscow"),
+        "turkey standard time" => Some("Europe/Istanbul"),
+        "aus eastern standard time" | "canberra, melbourne, sydney" => Some("Australia/Sydney"),
+        "e. australia standard time" | "brisbane" => Some("Australia/Brisbane"),
+        "cen. australia standard time" | "adelaide" => Some("Australia/Adelaide"),
+        "aus central standard time" | "darwin" => Some("Australia/Darwin"),
+        "w. australia standard time" | "perth" => Some("Australia/Perth"),
+        "tasmania standard time" | "hobart" => Some("Australia/Hobart"),
+        "new zealand standard time" | "auckland, wellington" => Some("Pacific/Auckland"),
+        "e. south america standard time" | "brasilia" => Some("America/Sao_Paulo"),
+        "argentina standard time" | "buenos aires" => Some("America/Argentina/Buenos_Aires"),
+        "sa pacific standard time" => Some("America/Bogota"),
+        "south africa standard time" => Some("Africa/Johannesburg"),
+        "egypt standard time" => Some("Africa/Cairo"),
+        "e. africa standard time" => Some("Africa/Nairobi"),
+        _ => None,
+    }
 }
 
 /// Resolves a timezone string into a [`CalendarTimezone`], falling back to UTC if unrecognized.
@@ -194,8 +359,9 @@ pub fn validate_color(raw: Option<&str>) -> Result<String, AppError> {
     Ok(trimmed.to_string())
 }
 
-/// Validates a timezone identifier (valid IANA zone, `UTC`/`GMT`/`Z`, or fixed UTC offset),
-/// defaulting to `UTC` when blank. Rejects unrecognized timezone strings.
+/// Validates a timezone identifier (valid IANA zone, `UTC`/`GMT`/`Z`, fixed UTC offset,
+/// or recognized Windows/display TZID normalized to IANA/offset), defaulting to `UTC` when blank.
+/// Rejects unrecognized timezone strings.
 pub fn validate_timezone(raw: Option<&str>) -> Result<String, AppError> {
     let Some(raw) = raw else {
         return Ok(DEFAULT_TIMEZONE.to_string());
@@ -204,6 +370,12 @@ pub fn validate_timezone(raw: Option<&str>) -> Result<String, AppError> {
     if trimmed.is_empty() {
         return Ok(DEFAULT_TIMEZONE.to_string());
     }
+
+    if let Some(normalized) = normalize_windows_or_display_timezone(trimmed) {
+        let _ = parse_timezone(&normalized)?;
+        return Ok(normalized);
+    }
+
     if trimmed.chars().count() > MAX_TIMEZONE_LEN {
         return Err(AppError::BadRequest(format!(
             "timezone exceeds {MAX_TIMEZONE_LEN} characters"
@@ -468,6 +640,28 @@ mod tests {
         assert_eq!(validate_timezone(Some("+08:00"))?, "+08:00");
         assert_eq!(validate_timezone(Some("UTC-5"))?, "UTC-5");
         assert_eq!(validate_timezone(Some("-05:30"))?, "-05:30");
+
+        // Windows TZIDs and Outlook parenthesized display strings normalize to canonical IANA.
+        assert_eq!(
+            validate_timezone(Some("China Standard Time"))?,
+            "Asia/Shanghai"
+        );
+        assert_eq!(
+            validate_timezone(Some("Pacific Standard Time"))?,
+            "America/Los_Angeles"
+        );
+        assert_eq!(
+            validate_timezone(Some("Eastern Standard Time"))?,
+            "America/New_York"
+        );
+        assert_eq!(
+            validate_timezone(Some("Tokyo Standard Time"))?,
+            "Asia/Tokyo"
+        );
+        assert_eq!(
+            validate_timezone(Some("(UTC+08:00) Beijing"))?,
+            "Asia/Shanghai"
+        );
 
         assert!(matches!(
             validate_timezone(Some("Mars/Olympus_Mons")),

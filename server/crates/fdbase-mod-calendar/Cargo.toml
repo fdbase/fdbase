@@ -8,10 +8,12 @@ license-file.workspace = true
 workspace = true
 
 [dependencies]
+calcard-next.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
 fdbase-platform.workspace = true
 fdbase-proto.workspace = true
+rrule.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true

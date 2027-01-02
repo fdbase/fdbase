@@ -109,6 +109,8 @@ clap = { version = "4", features = ["derive"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
+calcard-next = { version = "=4.0.0", default-features = false }
+rrule = "0.14.0"
 sha2 = "0.10"
 hmac = "0.12"
 hex = "0.4"

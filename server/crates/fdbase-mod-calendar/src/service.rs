@@ -22,7 +22,7 @@ use crate::domain::{
     validate_event_description, validate_event_location, validate_event_title, validate_exdates,
     validate_linked_uris, validate_time_range, validate_timezone,
 };
-use crate::ics::{export_calendar_ics, parse_ics_events};
+use crate::ics::{export_calendar_ics, parse_ics_events, prepare_import_events_for_persistence};
 use crate::repo::{
     CalendarRepo, InsertCalendarParams, InsertEventParams, ListEventsParams,
     ListExpansionCandidatesParams, SearchEventsParams, UpdateCalendarParams, UpdateEventParams,
@@ -636,7 +636,8 @@ impl CalendarService {
         req: ImportIcsRequest,
     ) -> Result<ImportIcsResponse, AppError> {
         let calendar = self.get_calendar(principal, req.calendar_id).await?;
-        let parsed_events = parse_ics_events(&req.ics_content)?;
+        let parsed_events =
+            prepare_import_events_for_persistence(parse_ics_events(&req.ics_content)?);
 
         // Pre-validate every parsed event before starting any SQL write.
         let mut validated = Vec::with_capacity(parsed_events.len());
@@ -645,7 +646,17 @@ impl CalendarService {
             let description = validate_event_description(&parsed.description)?;
             let location = validate_event_location(&parsed.location)?;
             validate_time_range(parsed.starts_at, parsed.ends_at)?;
-            let timezone = validate_timezone(Some(&parsed.timezone))?;
+            let timezone = match validate_timezone(Some(&parsed.timezone)) {
+                Ok(tz) => tz,
+                Err(_) => {
+                    tracing::warn!(
+                        raw_timezone = %parsed.timezone,
+                        fallback_timezone = %calendar.timezone,
+                        "unrecognized imported event timezone, falling back to calendar timezone"
+                    );
+                    calendar.timezone.clone()
+                }
+            };
             let rrule = match parsed.rrule.as_deref() {
                 Some(raw) if !raw.trim().is_empty() => Some(validate_rrule(raw)?),
                 _ => None,

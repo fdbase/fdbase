@@ -6,6 +6,7 @@
 pub mod density;
 pub mod domain;
 pub mod ics;
+mod ics_parser;
 mod repo;
 mod repo_events;
 pub mod rrule;
@@ -25,10 +26,12 @@ pub use fdbase_proto::dto::calendar::{
 };
 pub use ics::{
     ParsedIcsEvent, escape_ics_text, export_calendar_ics, fold_ics_line, parse_ics_events,
+    prepare_import_events_for_persistence,
 };
 pub use rrule::{
     ByDaySpec, ParsedRrule, RruleFreq, compute_free_slots, detect_conflicts,
-    expand_event_occurrences, expand_event_occurrences_bounded, parse_rrule, validate_rrule,
+    expand_event_occurrences, expand_event_occurrences_bounded,
+    expand_event_occurrences_with_rdates_bounded, parse_rrule, validate_rrule,
 };
 pub use service::CalendarService;
 

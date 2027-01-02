@@ -1,18 +1,29 @@
-//! Pure RFC 5545 iCalendar (`.ics`) exporter and parser.
+//! Pure RFC 5545 iCalendar (`.ics`) exporter, persistence normalizer, and parser facade.
+//!
+//! Parsing is delegated to the thin `calcard-next` isolation layer in [`crate::ics_parser`].
 
-use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use fdbase_proto::dto::calendar::{
     CalendarEventSummary, CalendarEventTransparency, CalendarSummary,
 };
 use fdbase_proto::{AppError, CalendarEventStatus};
 
-use crate::domain::{DEFAULT_TIMEZONE, MAX_ICS_BYTES, resolve_timezone};
-use crate::rrule::validate_rrule;
+use crate::domain::{CalendarTimezone, parse_timezone, resolve_timezone};
+use crate::ics_parser::parse_ics_document;
+
+/// Deterministic suffix separating a master `UID` from an RFC 5545 `RECURRENCE-ID`
+/// when persisted before the `0049` schema migration adds a dedicated `recurrence_id` column.
+pub(crate) const RECURRENCE_UID_MARKER: &str = "#recurrence:";
 
 /// Parsed event record extracted from an RFC 5545 `VEVENT` block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedIcsEvent {
     pub external_uid: Option<String>,
+    pub recurrence_id: Option<String>,
+    pub sequence: Option<i32>,
+    pub last_modified: Option<DateTime<Utc>>,
     pub title: String,
     pub description: String,
     pub location: String,
@@ -21,6 +32,7 @@ pub struct ParsedIcsEvent {
     pub all_day: bool,
     pub timezone: String,
     pub rrule: Option<String>,
+    pub rdates: Vec<String>,
     pub status: CalendarEventStatus,
     pub transparency: CalendarEventTransparency,
     pub exdates: Vec<String>,
@@ -51,6 +63,9 @@ pub fn fold_ics_line(line: &str) -> String {
 
 /// Exports a calendar and its events into a valid RFC 5545 `.ics` document with CRLF line endings
 /// and 75-octet UTF-8-safe line folding.
+///
+/// Emits `DTSTART;TZID=...` / `DTEND;TZID=...` for non-UTC recurring events so DST wall-clock
+/// semantics survive roundtrip, and restores `UID` + `RECURRENCE-ID` for overridden instances.
 #[must_use]
 pub fn export_calendar_ics(calendar: &CalendarSummary, events: &[CalendarEventSummary]) -> String {
     let mut lines = Vec::with_capacity(8 + events.len() * 14);
@@ -66,17 +81,26 @@ pub fn export_calendar_ics(calendar: &CalendarSummary, events: &[CalendarEventSu
 
     for event in events {
         lines.push("BEGIN:VEVENT".to_string());
-        let uid = event
+        let raw_uid = event
             .external_uid
             .as_deref()
             .filter(|v| !v.trim().is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| format!("{}@fdbase.local", event.id));
-        lines.push(format!("UID:{}", escape_ics_text(&uid)));
+        let (base_uid, embedded_rid) = split_recurrence_uid(&raw_uid);
+        lines.push(format!("UID:{}", escape_ics_text(base_uid)));
         lines.push(format!(
             "DTSTAMP:{}",
             event.updated_at.format("%Y%m%dT%H%M%SZ")
         ));
+
+        if let Some(rid) = embedded_rid
+            && let Some(rid_line) = format_recurrence_id_line(rid)
+        {
+            lines.push(rid_line);
+        }
+
+        let has_rrule = event.rrule.as_deref().is_some_and(|r| !r.trim().is_empty());
 
         if event.all_day {
             let tz = resolve_timezone(&event.timezone);
@@ -92,6 +116,17 @@ pub fn export_calendar_ics(calendar: &CalendarSummary, events: &[CalendarEventSu
                 start_date.format("%Y%m%d")
             ));
             lines.push(format!("DTEND;VALUE=DATE:{}", end_date.format("%Y%m%d")));
+        } else if has_rrule && let Some((tz_name, tz)) = non_utc_iana_timezone(&event.timezone) {
+            let start_local = tz.local_datetime(event.starts_at);
+            let end_local = tz.local_datetime(event.ends_at);
+            lines.push(format!(
+                "DTSTART;TZID={tz_name}:{}",
+                start_local.format("%Y%m%dT%H%M%S")
+            ));
+            lines.push(format!(
+                "DTEND;TZID={tz_name}:{}",
+                end_local.format("%Y%m%dT%H%M%S")
+            ));
         } else {
             lines.push(format!(
                 "DTSTART:{}",
@@ -174,397 +209,140 @@ pub fn export_calendar_ics(calendar: &CalendarSummary, events: &[CalendarEventSu
 }
 
 /// Parses an RFC 5545 `.ics` document into [`ParsedIcsEvent`] records.
-/// Nested subcomponents inside `VEVENT` (such as `VALARM`) are properly isolated so their
+/// Nested subcomponents inside `VEVENT` (such as `VALARM`) are isolated so their
 /// `SUMMARY`/`DESCRIPTION`/`DURATION` properties never overwrite the parent `VEVENT`.
 pub fn parse_ics_events(ics_content: &str) -> Result<Vec<ParsedIcsEvent>, AppError> {
-    if ics_content.len() > MAX_ICS_BYTES {
-        return Err(AppError::BadRequest(format!(
-            "ICS payload exceeds maximum allowed size of {MAX_ICS_BYTES} bytes"
-        )));
-    }
-    if ics_content.trim().is_empty() {
-        return Err(AppError::BadRequest("ICS content cannot be empty".into()));
-    }
+    parse_ics_document(ics_content)
+}
 
-    let unfolded = unfold_ics_lines(ics_content);
-    let mut saw_vcalendar = false;
-    let mut in_vevent = false;
-    let mut vevent_nested_depth: usize = 0;
-    let mut non_event_component_depth: usize = 0;
-    let mut calendar_tz = DEFAULT_TIMEZONE.to_string();
-    let mut current = EventBuilder::default();
-    let mut events = Vec::new();
+/// Normalizes a batch of parsed ICS events for persistence before `0049` adds a dedicated
+/// `recurrence_id` column, preventing single-instance `RECURRENCE-ID` overrides/cancellations
+/// from overwriting and destroying the parent recurring series on `(calendar_id, external_uid)`:
+///
+/// 1. Deduplicates identical `(external_uid, recurrence_id)` entries keeping the highest `SEQUENCE`
+///    (breaking ties in favor of later entries).
+/// 2. Merges overridden/cancelled `RECURRENCE-ID` timestamps into the matching master event's
+///    `exdates` so the master series does not double-render or render cancelled instances.
+/// 3. Assigns non-cancelled overrides (and orphan cancellations without a master in the batch) a
+///    deterministic composite `external_uid` (`"{uid}#recurrence:{rid}"`) and strips `rrule`, so
+///    re-imports remain 100% idempotent and the master event stays intact.
+#[must_use]
+pub fn prepare_import_events_for_persistence(events: Vec<ParsedIcsEvent>) -> Vec<ParsedIcsEvent> {
+    // Deduplicate same (uid, recurrence_id) preferring highest SEQUENCE, preserving order.
+    let mut deduped: Vec<ParsedIcsEvent> = Vec::with_capacity(events.len());
+    let mut key_to_idx: HashMap<(String, Option<String>), usize> = HashMap::new();
 
-    for line in unfolded {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let upper = trimmed.to_ascii_uppercase();
-        if upper == "BEGIN:VCALENDAR" {
-            saw_vcalendar = true;
-            continue;
-        }
-        if upper == "END:VCALENDAR" {
-            continue;
-        }
-
-        if in_vevent {
-            if upper.starts_with("BEGIN:") {
-                vevent_nested_depth += 1;
+    for ev in events {
+        if let Some(uid) = ev.external_uid.as_ref() {
+            let key = (uid.clone(), ev.recurrence_id.clone());
+            if let Some(&existing_idx) = key_to_idx.get(&key) {
+                let existing_seq = deduped[existing_idx].sequence.unwrap_or(0);
+                let incoming_seq = ev.sequence.unwrap_or(0);
+                if incoming_seq >= existing_seq {
+                    deduped[existing_idx] = ev;
+                }
                 continue;
             }
-            if upper.starts_with("END:") {
-                if vevent_nested_depth > 0 {
-                    vevent_nested_depth -= 1;
+            key_to_idx.insert(key, deduped.len());
+        }
+        deduped.push(ev);
+    }
+
+    let mut master_uids: HashSet<String> = HashSet::new();
+    let mut overrides_by_uid: HashMap<String, Vec<String>> = HashMap::new();
+
+    for ev in &deduped {
+        let Some(uid) = ev.external_uid.as_ref() else {
+            continue;
+        };
+        if let Some(rid) = ev.recurrence_id.as_ref() {
+            overrides_by_uid
+                .entry(uid.clone())
+                .or_default()
+                .push(rid.clone());
+        } else {
+            master_uids.insert(uid.clone());
+        }
+    }
+
+    let mut out = Vec::with_capacity(deduped.len());
+    for mut ev in deduped {
+        match (ev.external_uid.clone(), ev.recurrence_id.clone()) {
+            (Some(uid), None) => {
+                if let Some(rids) = overrides_by_uid.get(&uid) {
+                    let mut merged: BTreeSet<String> = ev.exdates.into_iter().collect();
+                    for rid in rids {
+                        merged.insert(rid.clone());
+                    }
+                    ev.exdates = merged.into_iter().collect();
+                }
+                out.push(ev);
+            }
+            (Some(uid), Some(rid)) => {
+                if ev.status == CalendarEventStatus::Cancelled && master_uids.contains(&uid) {
+                    // Already excluded from the master series via `exdates`; skip redundant row.
                     continue;
                 }
-                if upper == "END:VEVENT" {
-                    events.push(std::mem::take(&mut current).build(&calendar_tz)?);
-                    in_vevent = false;
-                }
-                continue;
+                ev.external_uid = Some(format!("{uid}{RECURRENCE_UID_MARKER}{rid}"));
+                ev.rrule = None;
+                out.push(ev);
             }
-            if vevent_nested_depth > 0 {
-                // Ignore VALARM and any other nested subcomponent properties.
-                continue;
+            (None, Some(_)) => {
+                ev.rrule = None;
+                out.push(ev);
             }
-        } else {
-            if upper == "BEGIN:VEVENT" && non_event_component_depth == 0 {
-                in_vevent = true;
-                vevent_nested_depth = 0;
-                current = EventBuilder::default();
-                continue;
+            (None, None) => {
+                out.push(ev);
             }
-            if upper.starts_with("BEGIN:") {
-                non_event_component_depth += 1;
-                continue;
-            }
-            if upper.starts_with("END:") {
-                non_event_component_depth = non_event_component_depth.saturating_sub(1);
-                continue;
-            }
-            if non_event_component_depth > 0 {
-                continue;
-            }
-        }
-
-        let Some((prop_part, value_part)) = line.split_once(':') else {
-            continue;
-        };
-        let (prop_name, params) = parse_property_header(prop_part);
-
-        if !in_vevent {
-            if prop_name == "X-WR-TIMEZONE" {
-                let tz = unescape_ics_text(value_part.trim());
-                if !tz.is_empty() {
-                    calendar_tz = tz;
-                }
-            }
-            continue;
-        }
-
-        match prop_name.as_str() {
-            "UID" => {
-                let val = unescape_ics_text(value_part.trim());
-                if !val.is_empty() {
-                    current.external_uid = Some(val);
-                }
-            }
-            "SUMMARY" => {
-                current.title = Some(unescape_ics_text(value_part.trim()));
-            }
-            "DESCRIPTION" => {
-                current.description = unescape_ics_text(value_part);
-            }
-            "LOCATION" => {
-                current.location = unescape_ics_text(value_part.trim());
-            }
-            "DTSTART" => {
-                let (dt, all_day, tz) =
-                    parse_ics_datetime(value_part.trim(), &params, &calendar_tz)?;
-                current.starts_at = Some(dt);
-                current.all_day = all_day;
-                if let Some(tz_name) = tz {
-                    current.timezone = Some(tz_name);
-                }
-            }
-            "DTEND" => {
-                let (dt, _, _) = parse_ics_datetime(value_part.trim(), &params, &calendar_tz)?;
-                current.ends_at = Some(dt);
-            }
-            "DURATION" => {
-                current.duration = Some(parse_ics_duration(value_part.trim())?);
-            }
-            "RRULE" => {
-                let canonical = validate_rrule(value_part.trim())?;
-                current.rrule = Some(canonical);
-            }
-            "STATUS" => {
-                current.status = Some(match value_part.trim().to_ascii_uppercase().as_str() {
-                    "TENTATIVE" => CalendarEventStatus::Tentative,
-                    "CANCELLED" => CalendarEventStatus::Cancelled,
-                    _ => CalendarEventStatus::Confirmed,
-                });
-            }
-            "TRANSP" => {
-                current.transparency =
-                    Some(match value_part.trim().to_ascii_uppercase().as_str() {
-                        "TRANSPARENT" => CalendarEventTransparency::Transparent,
-                        _ => CalendarEventTransparency::Opaque,
-                    });
-            }
-            "EXDATE" => {
-                for raw_token in value_part.split(',') {
-                    let token = raw_token.trim();
-                    if token.is_empty() {
-                        continue;
-                    }
-                    let (dt, is_date, _) = parse_ics_datetime(token, &params, &calendar_tz)?;
-                    let formatted = if is_date {
-                        dt.date_naive().format("%Y-%m-%d").to_string()
-                    } else {
-                        dt.to_rfc3339_opts(SecondsFormat::Secs, true)
-                    };
-                    current.exdates.push(formatted);
-                }
-            }
-            "ATTENDEE" => {
-                let raw_val = value_part.trim();
-                let cleaned = raw_val
-                    .strip_prefix("mailto:")
-                    .or_else(|| raw_val.strip_prefix("MAILTO:"))
-                    .unwrap_or(raw_val)
-                    .trim();
-                if !cleaned.is_empty() {
-                    current.attendees.push(cleaned.to_string());
-                }
-            }
-            "X-FDBASE-LINKED-URI" => {
-                let uri = unescape_ics_text(value_part.trim());
-                if !uri.is_empty() {
-                    current.linked_uris.push(uri);
-                }
-            }
-            _ => {}
         }
     }
 
-    if !saw_vcalendar {
-        return Err(AppError::BadRequest(
-            "invalid ICS content: missing BEGIN:VCALENDAR".into(),
-        ));
-    }
-
-    Ok(events)
-}
-
-#[derive(Default)]
-struct EventBuilder {
-    external_uid: Option<String>,
-    title: Option<String>,
-    description: String,
-    location: String,
-    starts_at: Option<DateTime<Utc>>,
-    ends_at: Option<DateTime<Utc>>,
-    duration: Option<Duration>,
-    all_day: bool,
-    timezone: Option<String>,
-    rrule: Option<String>,
-    status: Option<CalendarEventStatus>,
-    transparency: Option<CalendarEventTransparency>,
-    exdates: Vec<String>,
-    attendees: Vec<String>,
-    linked_uris: Vec<String>,
-}
-
-impl EventBuilder {
-    fn build(self, default_tz: &str) -> Result<ParsedIcsEvent, AppError> {
-        let starts_at = self
-            .starts_at
-            .ok_or_else(|| AppError::BadRequest("ICS VEVENT is missing required DTSTART".into()))?;
-
-        let ends_at = match self.ends_at {
-            Some(end) if end > starts_at => end,
-            Some(end) if end == starts_at => {
-                if self.all_day {
-                    starts_at + Duration::days(1)
-                } else {
-                    starts_at + Duration::hours(1)
-                }
-            }
-            Some(_) => {
-                return Err(AppError::BadRequest(
-                    "ICS VEVENT has DTEND earlier than DTSTART".into(),
-                ));
-            }
-            None => match self.duration {
-                Some(dur) if dur > Duration::zero() => starts_at + dur,
-                _ if self.all_day => starts_at + Duration::days(1),
-                _ => starts_at + Duration::hours(1),
-            },
-        };
-
-        let title = self
-            .title
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| "(Untitled Event)".to_string());
-
-        Ok(ParsedIcsEvent {
-            external_uid: self.external_uid,
-            title,
-            description: self.description,
-            location: self.location,
-            starts_at,
-            ends_at,
-            all_day: self.all_day,
-            timezone: self.timezone.unwrap_or_else(|| default_tz.to_string()),
-            rrule: self.rrule,
-            status: self.status.unwrap_or(CalendarEventStatus::Confirmed),
-            transparency: self
-                .transparency
-                .unwrap_or(CalendarEventTransparency::Opaque),
-            exdates: self.exdates,
-            attendees: self.attendees,
-            linked_uris: self.linked_uris,
-        })
-    }
-}
-
-/// Unfolds RFC 5545 folded continuation lines (`CRLF`/`LF` followed by single space or tab).
-fn unfold_ics_lines(raw: &str) -> Vec<String> {
-    let normalized = raw.replace("\r\n", "\n");
-    let mut out: Vec<String> = Vec::new();
-    for line in normalized.split('\n') {
-        if let Some(rest) = line.strip_prefix(' ').or_else(|| line.strip_prefix('\t')) {
-            if let Some(prev) = out.last_mut() {
-                prev.push_str(rest);
-            } else {
-                out.push(rest.to_string());
-            }
-        } else {
-            out.push(line.to_string());
-        }
-    }
     out
 }
 
-fn parse_property_header(header: &str) -> (String, Vec<(String, String)>) {
-    let mut segments = header.split(';');
-    let name = segments
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_uppercase();
-    let mut params = Vec::new();
-    for seg in segments {
-        if let Some((k, v)) = seg.split_once('=') {
-            params.push((
-                k.trim().to_ascii_uppercase(),
-                v.trim().trim_matches('"').to_string(),
-            ));
-        }
+fn split_recurrence_uid(uid: &str) -> (&str, Option<&str>) {
+    match uid.split_once(RECURRENCE_UID_MARKER) {
+        Some((base, rid)) if !base.is_empty() && !rid.is_empty() => (base, Some(rid)),
+        _ => (uid, None),
     }
-    (name, params)
 }
 
-fn parse_ics_datetime(
-    val: &str,
-    params: &[(String, String)],
-    default_tz: &str,
-) -> Result<(DateTime<Utc>, bool, Option<String>), AppError> {
-    let is_date_param = params
-        .iter()
-        .any(|(k, v)| k == "VALUE" && v.eq_ignore_ascii_case("DATE"));
-    let tzid = params
-        .iter()
-        .find(|(k, _)| k == "TZID")
-        .map(|(_, v)| v.clone());
-
-    if is_date_param || (val.len() == 8 && val.chars().all(|c| c.is_ascii_digit())) {
-        let date = NaiveDate::parse_from_str(val, "%Y%m%d")
-            .map_err(|_| AppError::BadRequest(format!("invalid ICS DATE value '{val}'")))?;
-        let Some(naive) = date.and_hms_opt(0, 0, 0) else {
-            return Err(AppError::BadRequest(format!("invalid ICS DATE '{val}'")));
-        };
-        return Ok((
-            DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc),
-            true,
-            tzid,
+fn format_recurrence_id_line(rid: &str) -> Option<String> {
+    let trimmed = rid.trim();
+    if trimmed.len() == 10
+        && let Ok(date) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+    {
+        return Some(format!(
+            "RECURRENCE-ID;VALUE=DATE:{}",
+            date.format("%Y%m%d")
         ));
     }
-
-    if val.ends_with('Z') || val.ends_with('z') {
-        let upper = val.to_ascii_uppercase();
-        let naive = NaiveDateTime::parse_from_str(&upper, "%Y%m%dT%H%M%SZ")
-            .map_err(|_| AppError::BadRequest(format!("invalid ICS UTC timestamp '{val}'")))?;
-        return Ok((
-            DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc),
-            false,
-            Some(DEFAULT_TIMEZONE.to_string()),
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Some(format!(
+            "RECURRENCE-ID:{}",
+            dt.with_timezone(&Utc).format("%Y%m%dT%H%M%SZ")
         ));
     }
-
-    let naive = NaiveDateTime::parse_from_str(val, "%Y%m%dT%H%M%S")
-        .map_err(|_| AppError::BadRequest(format!("invalid ICS timestamp '{val}'")))?;
-    let effective_tz = tzid.as_deref().unwrap_or(default_tz);
-    let tz = resolve_timezone(effective_tz);
-    let Some(utc_dt) = tz.local_to_utc(naive) else {
-        return Err(AppError::BadRequest(format!(
-            "ambiguous ICS timestamp '{val}'"
-        )));
-    };
-    Ok((utc_dt, false, tzid))
+    None
 }
 
-/// Parses an ISO 8601 / RFC 5545 duration string such as `PT1H30M`, `P1D`, `PT45M`.
-fn parse_ics_duration(raw: &str) -> Result<Duration, AppError> {
-    let s = raw.trim().to_ascii_uppercase();
-    let Some(rest) = s.strip_prefix('P').or_else(|| s.strip_prefix("+P")) else {
-        return Err(AppError::BadRequest(format!(
-            "invalid ICS DURATION '{raw}'"
-        )));
-    };
-
-    let mut total_secs: i64 = 0;
-    let mut in_time = false;
-    let mut num_buf = String::new();
-
-    for ch in rest.chars() {
-        if ch == 'T' {
-            in_time = true;
-            continue;
-        }
-        if ch.is_ascii_digit() {
-            num_buf.push(ch);
-            continue;
-        }
-        let n = num_buf
-            .parse::<i64>()
-            .map_err(|_| AppError::BadRequest(format!("invalid ICS DURATION '{raw}'")))?;
-        num_buf.clear();
-
-        match (in_time, ch) {
-            (false, 'W') => total_secs = total_secs.saturating_add(n.saturating_mul(7 * 86_400)),
-            (false, 'D') => total_secs = total_secs.saturating_add(n.saturating_mul(86_400)),
-            (true, 'H') => total_secs = total_secs.saturating_add(n.saturating_mul(3_600)),
-            (true, 'M') => total_secs = total_secs.saturating_add(n.saturating_mul(60)),
-            (true, 'S') => total_secs = total_secs.saturating_add(n),
-            _ => {
-                return Err(AppError::BadRequest(format!(
-                    "unsupported ICS DURATION unit '{ch}' in '{raw}'"
-                )));
-            }
-        }
+fn non_utc_iana_timezone(raw: &str) -> Option<(String, CalendarTimezone)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("UTC")
+        || trimmed.eq_ignore_ascii_case("GMT")
+        || trimmed.eq_ignore_ascii_case("Z")
+        || trimmed.eq_ignore_ascii_case("Etc/UTC")
+        || trimmed.eq_ignore_ascii_case("Etc/GMT")
+    {
+        return None;
     }
-
-    if total_secs <= 0 {
-        return Err(AppError::BadRequest(format!(
-            "ICS DURATION must be positive: '{raw}'"
-        )));
+    match parse_timezone(trimmed) {
+        Ok(tz @ CalendarTimezone::Iana(iana)) if iana != chrono_tz::UTC => {
+            Some((iana.name().to_string(), tz))
+        }
+        _ => None,
     }
-    Ok(Duration::seconds(total_secs))
 }
 
 /// Escapes RFC 5545 text property characters (`\`, `;`, `,`, and newlines).
@@ -626,6 +404,23 @@ mod tests {
         Utc.with_ymd_and_hms(y, m, d, hh, mm, 0)
             .single()
             .ok_or_else(|| format!("invalid date {y}-{m}-{d} {hh}:{mm}"))
+    }
+
+    fn unfold_for_test(raw: &str) -> Vec<String> {
+        let normalized = raw.replace("\r\n", "\n");
+        let mut out: Vec<String> = Vec::new();
+        for line in normalized.split('\n') {
+            if let Some(rest) = line.strip_prefix(' ').or_else(|| line.strip_prefix('\t')) {
+                if let Some(prev) = out.last_mut() {
+                    prev.push_str(rest);
+                } else {
+                    out.push(rest.to_string());
+                }
+            } else {
+                out.push(line.to_string());
+            }
+        }
+        out
     }
 
     #[test]
@@ -708,7 +503,6 @@ mod tests {
         assert!(ics.contains("EXDATE:20260511T020000Z"));
         assert!(ics.contains("X-FDBASE-LINKED-URI:fdb://kb/doc/architecture"));
 
-        // Verify RFC 5545 75-octet physical line limit on exported output.
         for physical_line in ics.split("\r\n") {
             assert!(
                 physical_line.len() <= 75,
@@ -794,7 +588,6 @@ END:VCALENDAR\r\n";
             created_at: now,
             updated_at: now,
         };
-        // 2026-06-02 00:00 +08:00 == 2026-06-01T16:00:00Z
         let ev = CalendarEventSummary {
             id: CalendarEventId::new(),
             calendar_id: cal.id,
@@ -833,7 +626,7 @@ END:VCALENDAR\r\n";
         for segment in folded.split("\r\n") {
             assert!(segment.len() <= 75);
         }
-        let unfolded = unfold_ics_lines(&folded);
+        let unfolded = unfold_for_test(&folded);
         assert_eq!(unfolded, vec![long_cjk]);
     }
 
@@ -854,7 +647,6 @@ END:VCALENDAR\r\n";
         let parsed = parse_ics_events(raw)?;
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].title, "Long Folded Title With Continuation");
-        // 10:00 Asia/Shanghai (+08:00) == 02:00 UTC
         assert_eq!(parsed[0].starts_at, utc(2026, 6, 1, 2, 0)?);
         assert_eq!(parsed[0].ends_at, utc(2026, 6, 1, 3, 30)?);
         assert_eq!(parsed[0].timezone, "Asia/Shanghai");
@@ -863,6 +655,280 @@ END:VCALENDAR\r\n";
             parse_ics_events("NOT A CALENDAR"),
             Err(AppError::BadRequest(_))
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn parse_ics_handles_quoted_colons_outlook_windows_tzid_and_vtimezone()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let raw = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+BEGIN:VTIMEZONE\r\n\
+TZID:China Standard Time\r\n\
+BEGIN:STANDARD\r\n\
+DTSTART:16010101T000000\r\n\
+TZOFFSETFROM:+0800\r\n\
+TZOFFSETTO:+0800\r\n\
+END:STANDARD\r\n\
+END:VTIMEZONE\r\n\
+BEGIN:VTIMEZONE\r\n\
+TZID:Corp/Custom-HalfHour\r\n\
+BEGIN:STANDARD\r\n\
+DTSTART:19700101T000000\r\n\
+TZOFFSETFROM:+0530\r\n\
+TZOFFSETTO:+0530\r\n\
+END:STANDARD\r\n\
+END:VTIMEZONE\r\n\
+BEGIN:VEVENT\r\n\
+UID:outlook-quoted-colon@example.com\r\n\
+SUMMARY:Outlook Quoted Colon & LDAP Attendee\r\n\
+DTSTART;TZID=\"(UTC+08:00) Beijing\":20260601T100000\r\n\
+DTEND;TZID=\"(UTC+08:00) Beijing\":20260601T110000\r\n\
+ATTENDEE;CN=\"Alice Smith\";DIR=\"ldap://dir.example.com:389/o=FDBase\":mailto:alice@example.com\r\n\
+SEQUENCE:2\r\n\
+LAST-MODIFIED:20260520T083000Z\r\n\
+RDATE:20260605T020000Z,20260608T020000Z\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:windows-tz-cst@example.com\r\n\
+SUMMARY:China Standard Time Meeting\r\n\
+DTSTART;TZID=\"China Standard Time\":20260602T090000\r\n\
+DTEND;TZID=\"China Standard Time\":20260602T103000\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:windows-tz-pst@example.com\r\n\
+SUMMARY:Pacific Standard Time DST Meeting\r\n\
+DTSTART;TZID=\"Pacific Standard Time\":20260701T090000\r\n\
+DTEND;TZID=\"Pacific Standard Time\":20260701T100000\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:custom-vtz@example.com\r\n\
+SUMMARY:Custom VTIMEZONE Event\r\n\
+DTSTART;TZID=Corp/Custom-HalfHour:20260603T113000\r\n\
+DTEND;TZID=Corp/Custom-HalfHour:20260603T123000\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+        let parsed = parse_ics_events(raw)?;
+        assert_eq!(parsed.len(), 4);
+
+        // 1. Quoted TZID="(UTC+08:00) Beijing" + quoted DIR="ldap://..."
+        assert_eq!(parsed[0].starts_at, utc(2026, 6, 1, 2, 0)?);
+        assert_eq!(parsed[0].ends_at, utc(2026, 6, 1, 3, 0)?);
+        assert_eq!(parsed[0].timezone, "Asia/Shanghai");
+        assert_eq!(parsed[0].attendees, vec!["alice@example.com".to_string()]);
+        assert_eq!(parsed[0].sequence, Some(2));
+        assert_eq!(parsed[0].last_modified, Some(utc(2026, 5, 20, 8, 30)?));
+        assert_eq!(
+            parsed[0].rdates,
+            vec![
+                "2026-06-05T02:00:00Z".to_string(),
+                "2026-06-08T02:00:00Z".to_string()
+            ]
+        );
+
+        // 2. Windows TZID "China Standard Time" -> Asia/Shanghai
+        assert_eq!(parsed[1].starts_at, utc(2026, 6, 2, 1, 0)?);
+        assert_eq!(parsed[1].ends_at, utc(2026, 6, 2, 2, 30)?);
+        assert_eq!(parsed[1].timezone, "Asia/Shanghai");
+
+        // 3. Windows TZID "Pacific Standard Time" -> America/Los_Angeles (July is PDT, UTC-7)
+        assert_eq!(parsed[2].starts_at, utc(2026, 7, 1, 16, 0)?);
+        assert_eq!(parsed[2].timezone, "America/Los_Angeles");
+
+        // 4. Custom VTIMEZONE fallback (+05:30): 11:30 +05:30 == 06:00 UTC
+        assert_eq!(parsed[3].starts_at, utc(2026, 6, 3, 6, 0)?);
+        assert_eq!(parsed[3].timezone, "+05:30");
+
+        // 5. Additional Windows TZIDs (Eastern, Tokyo, UTC) and RSCALE/COUNT=1000 ICS import resilience
+        let ext_raw = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+BEGIN:VEVENT\r\n\
+UID:win-est@example.com\r\n\
+SUMMARY:NYC Sync\r\n\
+DTSTART;TZID=\"Eastern Standard Time\":20260115T090000\r\n\
+DTEND;TZID=\"Eastern Standard Time\":20260115T100000\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:win-tokyo@example.com\r\n\
+SUMMARY:Tokyo Sync\r\n\
+DTSTART;TZID=\"Tokyo Standard Time\":20260601T180000\r\n\
+DTEND;TZID=\"Tokyo Standard Time\":20260601T190000\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:rscale-and-big-count@example.com\r\n\
+SUMMARY:External Feed With RSCALE And Large Count\r\n\
+DTSTART:20260101T080000Z\r\n\
+DTEND:20260101T090000Z\r\n\
+RRULE:FREQ=DAILY;RSCALE=GREGORIAN;COUNT=1000\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+        let ext_parsed = parse_ics_events(ext_raw)?;
+        assert_eq!(ext_parsed.len(), 3);
+        assert_eq!(ext_parsed[0].timezone, "America/New_York");
+        assert_eq!(ext_parsed[0].starts_at, utc(2026, 1, 15, 14, 0)?);
+        assert_eq!(ext_parsed[1].timezone, "Asia/Tokyo");
+        assert_eq!(ext_parsed[1].starts_at, utc(2026, 6, 1, 9, 0)?);
+        assert_eq!(
+            ext_parsed[2].rrule.as_deref(),
+            Some("FREQ=DAILY;COUNT=1000")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn recurrence_id_override_and_cancel_do_not_clobber_master_series()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let raw = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+BEGIN:VEVENT\r\n\
+UID:weekly-sync@example.com\r\n\
+SUMMARY:Weekly Engineering Sync\r\n\
+DTSTART:20260601T090000Z\r\n\
+DTEND:20260601T093000Z\r\n\
+RRULE:FREQ=DAILY;COUNT=5\r\n\
+SEQUENCE:0\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:weekly-sync@example.com\r\n\
+RECURRENCE-ID:20260603T090000Z\r\n\
+SUMMARY:Weekly Sync (Moved to Afternoon)\r\n\
+DTSTART:20260603T150000Z\r\n\
+DTEND:20260603T160000Z\r\n\
+SEQUENCE:1\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:weekly-sync@example.com\r\n\
+RECURRENCE-ID:20260604T090000Z\r\n\
+SUMMARY:Weekly Engineering Sync\r\n\
+DTSTART:20260604T090000Z\r\n\
+DTEND:20260604T093000Z\r\n\
+STATUS:CANCELLED\r\n\
+SEQUENCE:2\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+        let parsed = parse_ics_events(raw)?;
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].recurrence_id, None);
+        assert_eq!(
+            parsed[1].recurrence_id.as_deref(),
+            Some("2026-06-03T09:00:00Z")
+        );
+        assert_eq!(
+            parsed[2].recurrence_id.as_deref(),
+            Some("2026-06-04T09:00:00Z")
+        );
+
+        let prepared = prepare_import_events_for_persistence(parsed);
+        // Master stays intact + moved override gets composite UID; cancelled override merged into master exdates.
+        assert_eq!(prepared.len(), 2);
+
+        let master = &prepared[0];
+        assert_eq!(
+            master.external_uid.as_deref(),
+            Some("weekly-sync@example.com")
+        );
+        assert_eq!(master.rrule.as_deref(), Some("FREQ=DAILY;COUNT=5"));
+        assert_eq!(
+            master.exdates,
+            vec![
+                "2026-06-03T09:00:00Z".to_string(),
+                "2026-06-04T09:00:00Z".to_string()
+            ]
+        );
+
+        let moved = &prepared[1];
+        assert_eq!(
+            moved.external_uid.as_deref(),
+            Some("weekly-sync@example.com#recurrence:2026-06-03T09:00:00Z")
+        );
+        assert_eq!(moved.title, "Weekly Sync (Moved to Afternoon)");
+        assert_eq!(moved.rrule, None);
+        assert_eq!(moved.starts_at, utc(2026, 6, 3, 15, 0)?);
+
+        // Export restores DTSTART;TZID for non-UTC recurring events AND UID + RECURRENCE-ID for overrides.
+        let now = utc(2026, 6, 1, 0, 0)?;
+        let cal = CalendarSummary {
+            id: CalendarId::new(),
+            org_id: OrgId::new(),
+            space_id: SpaceId::new(),
+            name: "Eng".to_string(),
+            description: String::new(),
+            color: "accent".to_string(),
+            timezone: "America/New_York".to_string(),
+            is_default: true,
+            created_by: None,
+            created_at: now,
+            updated_at: now,
+        };
+        let master_summary = CalendarEventSummary {
+            id: CalendarEventId::new(),
+            calendar_id: cal.id,
+            org_id: cal.org_id,
+            space_id: cal.space_id,
+            title: "NY Standup".to_string(),
+            description: String::new(),
+            location: String::new(),
+            starts_at: utc(2026, 3, 7, 14, 0)?, // 09:00 America/New_York (EST)
+            ends_at: utc(2026, 3, 7, 14, 30)?,
+            all_day: false,
+            timezone: "America/New_York".to_string(),
+            rrule: Some("FREQ=DAILY;COUNT=3".to_string()),
+            status: CalendarEventStatus::Confirmed,
+            transparency: CalendarEventTransparency::Opaque,
+            exdates: Vec::new(),
+            attendees: Vec::new(),
+            linked_uris: Vec::new(),
+            external_uid: Some("ny-standup@example.com".to_string()),
+            created_by: None,
+            created_at: now,
+            updated_at: now,
+        };
+        let override_summary = CalendarEventSummary {
+            id: CalendarEventId::new(),
+            calendar_id: cal.id,
+            org_id: cal.org_id,
+            space_id: cal.space_id,
+            title: "NY Standup (Moved)".to_string(),
+            description: String::new(),
+            location: String::new(),
+            starts_at: utc(2026, 3, 8, 15, 0)?,
+            ends_at: utc(2026, 3, 8, 15, 30)?,
+            all_day: false,
+            timezone: "America/New_York".to_string(),
+            rrule: None,
+            status: CalendarEventStatus::Confirmed,
+            transparency: CalendarEventTransparency::Opaque,
+            exdates: Vec::new(),
+            attendees: Vec::new(),
+            linked_uris: Vec::new(),
+            external_uid: Some(
+                "ny-standup@example.com#recurrence:2026-03-08T13:00:00Z".to_string(),
+            ),
+            created_by: None,
+            created_at: now,
+            updated_at: now,
+        };
+
+        let exported = export_calendar_ics(&cal, &[master_summary, override_summary]);
+        assert!(exported.contains("DTSTART;TZID=America/New_York:20260307T090000\r\n"));
+        assert!(exported.contains("DTEND;TZID=America/New_York:20260307T093000\r\n"));
+        assert!(exported.contains("UID:ny-standup@example.com\r\n"));
+        assert!(exported.contains("RECURRENCE-ID:20260308T130000Z\r\n"));
+
+        let roundtripped = parse_ics_events(&exported)?;
+        assert_eq!(roundtripped.len(), 2);
+        assert_eq!(roundtripped[0].starts_at, utc(2026, 3, 7, 14, 0)?);
+        assert_eq!(roundtripped[0].timezone, "America/New_York");
+        assert_eq!(
+            roundtripped[1].external_uid.as_deref(),
+            Some("ny-standup@example.com")
+        );
+        assert_eq!(
+            roundtripped[1].recurrence_id.as_deref(),
+            Some("2026-03-08T13:00:00Z")
+        );
         Ok(())
     }
 }
