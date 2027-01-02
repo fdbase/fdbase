@@ -35,7 +35,7 @@ export function CommThreadDrawer(props: { comm: CommHubStore }): JSX.Element {
 
       <Scroll class="flex-1" contentClass="p-3.5 gap-3">
         <If when={Boolean(props.comm.threadData()?.root_message)}>
-          <View testID="comm-thread-root-card" class={`p-3 rounded-md bg-surface gap-1.5 ${isInternalOnlyVisibility(props.comm.threadData()?.root_message.visibility) ? "border border-dashed border-outline" : ""}`}>
+          <View testID="comm-thread-root-card" class={`p-3 rounded-md gap-1.5 ${isInternalOnlyVisibility(props.comm.threadData()?.root_message.visibility) ? "bg-transparent border border-dashed border-outline" : "bg-surface"}`}>
             <View class="flex-row items-center justify-between gap-2">
               <Text class="text-xs text-ink-secondary truncate">{props.comm.threadData()!.root_message.bot_name || t("agent.spaceModel")}</Text>
               <View class="flex-row items-center gap-1 shrink-0">

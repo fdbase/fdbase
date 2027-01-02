@@ -189,7 +189,7 @@ export function CommContactDetailPane(props: { comm: CommHubStore }): JSX.Elemen
             </If>
             <View class="flex-row items-center gap-1.5">
               {(["email", "plugin_channel", "native"] as const).map((proto) => (
-                <Button testID={`comm-binding-proto-${proto}`} selected={bindingProtocol() === proto} onPress={() => { bindingProtocol.set(proto); bindingAdapter.set(proto === "plugin_channel" ? "wechat" : proto); }} class={`px-2 py-1 rounded-xs ${bindingProtocol() === proto ? "bg-tint-strong" : "bg-tint-field"}`}>
+                <Button testID={`comm-binding-proto-${proto}`} selected={bindingProtocol() === proto} onPress={() => { bindingProtocol.set(proto); bindingAdapter.set(proto); }} class={`px-2 py-1 rounded-xs ${bindingProtocol() === proto ? "bg-tint-strong" : "bg-tint-field"}`}>
                   <Text class="text-xs text-foreground">{proto}</Text>
                 </Button>
               ))}

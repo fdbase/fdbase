@@ -101,6 +101,7 @@ describe("ADR-0012 P1b — NSH Communication Hub Headless E2E", () => {
     let removedParticipant = false;
     let mergedIdentity = false;
     let addedBinding = false;
+    let addedBindingAdapterId = "";
     let deletedBinding = false;
     let updatedAiProfile = false;
 
@@ -256,9 +257,10 @@ describe("ADR-0012 P1b — NSH Communication Hub Headless E2E", () => {
         "POST */api/v1/spaces/default/comm/identities/*/bindings": (req) => {
           addedBinding = true;
           const body = parseReqBody(req);
+          addedBindingAdapterId = String(body.adapter_id ?? "");
           return jsonResp({
             id: "bind-2", org_id: "org-1", space_id: "default", identity_id: "idn-alice",
-            protocol: String(body.protocol ?? "email"), adapter_id: String(body.adapter_id ?? "email"),
+            protocol: String(body.protocol ?? "email"), adapter_id: addedBindingAdapterId || "email",
             external_handle: String(body.external_handle ?? ""), display_label: "", is_primary: false,
             metadata_json: {}, created_at: "2027-01-02T02:17:00Z",
           }, 201);
@@ -370,10 +372,12 @@ describe("ADR-0012 P1b — NSH Communication Hub Headless E2E", () => {
     await app.press("id:comm-contact-save-btn");
     await app.waitUntil(() => updatedAiProfile);
 
-    // Add & delete channel binding
-    await app.type("id:comm-binding-handle-input", "alice-alt@partner.example");
+    // Add & delete channel binding (verify neutral plugin_channel adapter_id, zero vendor hardcoding)
+    await app.press("id:comm-binding-proto-plugin_channel");
+    await app.type("id:comm-binding-handle-input", "partner-hook-42");
     await app.press("id:comm-binding-add-btn");
     await app.waitUntil(() => addedBinding);
+    expect(addedBindingAdapterId).toBe("plugin_channel");
     await app.waitFor("id:comm-binding-row-bind-2");
     await app.press("id:comm-binding-remove-bind-2");
     await app.waitUntil(() => deletedBinding);
