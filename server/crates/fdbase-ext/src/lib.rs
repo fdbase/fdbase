@@ -2,7 +2,9 @@
 //! canonical `fdb://` URI parsing, agent tool registry, global cross-module search hub,
 //! sandboxed Wasmtime execution host, and Wire v2 JSON-RPC 2.0 external plugin hub.
 
+pub mod activation;
 pub mod connect_driver;
+pub mod dependency_graph;
 pub mod fitout;
 pub mod manifest;
 pub mod manifest_constitution;
@@ -33,9 +35,26 @@ use std::sync::Arc;
 use fdbase_proto::{AppError, FdbModule, ModuleMeta, Principal, SpaceId};
 use tokio_util::sync::CancellationToken;
 
+pub use activation::{
+    ActivationError, ActivationScheduler, ActivationState, infer_activation_events,
+};
 pub use connect_driver::{
     ConnectDriver, ConnectDriverContext, ConnectDriverStatus, RouteChangeStream,
     validate_advertised_routes,
+};
+pub use dependency_graph::{
+    DependencyError, DependencyResolver, DisablePlan, EnablePlan, PackExpansion,
+    PluginDependencyNode,
+};
+pub use fdbase_ext_schema::{
+    ChatParticipantContribution, CommandContribution, ContributesSpec, EditorEmbedContribution,
+    EnginesSpec, HostApisSpec, HostLlmSlotDecl, HostLocksSpec, HostPublicRoutesSpec,
+    HostStorageSpec, MANIFEST_SCHEMA_VERSION_V3, MAX_ACTIVATION_EVENTS, MAX_EXTENSION_PACK,
+    MAX_OPTIONAL_DEPENDS_ON, MAX_WHEN_ARRAY_ITEMS, MAX_WHEN_DEPTH, MAX_WHEN_EXPR_LENGTH,
+    MAX_WHEN_TOKENS, ManifestAny, ManifestV3, MenuContribution, PublicRouteContribution, SemVer,
+    SemVerRange, StandalonePageContribution, ViewContribution, WhenContext, WhenError,
+    WhenErrorCode, WhenEvaluator, WhenExpr, WhenValue, WorkspaceNodeContribution,
+    normalize_core_plugin_id,
 };
 pub use fitout::{FitoutService, MAX_FITOUT_LIST_LIMIT};
 pub use manifest::{

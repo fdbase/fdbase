@@ -1,0 +1,312 @@
+{
+  "schema_version": "fdbase.when/v1",
+  "limits": {
+    "max_expr_length": 1024,
+    "max_tokens": 128,
+    "max_depth": 16,
+    "max_array_items": 32
+  },
+  "positive_cases": [
+    {
+      "name": "truthy_bool_key",
+      "expr": "plugin.core.workspace.enabled",
+      "context": { "plugin.core.workspace.enabled": true },
+      "expected": true
+    },
+    {
+      "name": "falsy_bool_key",
+      "expr": "plugin.core.workspace.enabled",
+      "context": { "plugin.core.workspace.enabled": false },
+      "expected": false
+    },
+    {
+      "name": "missing_key_is_falsy",
+      "expr": "plugin.fdbase.grill.enabled",
+      "context": {},
+      "expected": false
+    },
+    {
+      "name": "non_empty_string_is_truthy",
+      "expr": "view",
+      "context": { "view": "workspace" },
+      "expected": true
+    },
+    {
+      "name": "empty_string_is_falsy",
+      "expr": "view",
+      "context": { "view": "" },
+      "expected": false
+    },
+    {
+      "name": "negation_on_missing_key",
+      "expr": "!plugin.core.connect.enabled",
+      "context": {},
+      "expected": true
+    },
+    {
+      "name": "double_negation",
+      "expr": "!!plugin.core.agent.enabled",
+      "context": { "plugin.core.agent.enabled": true },
+      "expected": true
+    },
+    {
+      "name": "string_equality_single_quotes",
+      "expr": "node.kind == 'inquiry'",
+      "context": { "node.kind": "inquiry" },
+      "expected": true
+    },
+    {
+      "name": "string_equality_double_quotes_with_escapes",
+      "expr": "node.kind == \"doc\\\"quote\\\\slash\"",
+      "context": { "node.kind": "doc\"quote\\slash" },
+      "expected": true
+    },
+    {
+      "name": "string_equality_single_quote_escape",
+      "expr": "node.kind == 'user\\'s_doc'",
+      "context": { "node.kind": "user's_doc" },
+      "expected": true
+    },
+    {
+      "name": "string_inequality_matches",
+      "expr": "client.platform != 'ios'",
+      "context": { "client.platform": "nsh" },
+      "expected": true
+    },
+    {
+      "name": "string_inequality_on_missing_key",
+      "expr": "node.kind != 'inquiry'",
+      "context": {},
+      "expected": true
+    },
+    {
+      "name": "string_equality_on_missing_key_is_false",
+      "expr": "node.kind == ''",
+      "context": {},
+      "expected": false
+    },
+    {
+      "name": "bool_equality_strict_no_string_coercion",
+      "expr": "host.public_url_configured == 'true'",
+      "context": { "host.public_url_configured": true },
+      "expected": false
+    },
+    {
+      "name": "bool_equality_true_literal",
+      "expr": "host.public_url_configured == true",
+      "context": { "host.public_url_configured": true },
+      "expected": true
+    },
+    {
+      "name": "bool_inequality_false_literal",
+      "expr": "host.public_url_configured != false",
+      "context": { "host.public_url_configured": true },
+      "expected": true
+    },
+    {
+      "name": "in_array_string_hit",
+      "expr": "user.role in ['owner', 'admin']",
+      "context": { "user.role": "admin" },
+      "expected": true
+    },
+    {
+      "name": "in_array_string_miss",
+      "expr": "user.role in ['owner', 'admin']",
+      "context": { "user.role": "viewer" },
+      "expected": false
+    },
+    {
+      "name": "in_empty_array",
+      "expr": "user.role in []",
+      "context": { "user.role": "admin" },
+      "expected": false
+    },
+    {
+      "name": "in_array_bool_strict",
+      "expr": "host.public_url_configured in [true, 'true']",
+      "context": { "host.public_url_configured": true },
+      "expected": true
+    },
+    {
+      "name": "in_array_bool_no_coercion",
+      "expr": "host.public_url_configured in ['true', '1']",
+      "context": { "host.public_url_configured": true },
+      "expected": false
+    },
+    {
+      "name": "negated_in_array_with_parens",
+      "expr": "!(client.platform in ['ios', 'android'])",
+      "context": { "client.platform": "web" },
+      "expected": true
+    },
+    {
+      "name": "precedence_and_tighter_than_or",
+      "expr": "view == 'chat' || view == 'workspace' && node.kind == 'page'",
+      "context": { "view": "chat", "node.kind": "table" },
+      "expected": true
+    },
+    {
+      "name": "precedence_parens_override",
+      "expr": "(view == 'chat' || view == 'workspace') && node.kind == 'page'",
+      "context": { "view": "chat", "node.kind": "table" },
+      "expected": false
+    },
+    {
+      "name": "grill_workspace_menu_expression",
+      "expr": "plugin.core.workspace.enabled && plugin.fdbase.grill.enabled && node.kind in ['page', 'meeting'] && user.role in ['owner', 'admin', 'member']",
+      "context": {
+        "plugin.core.workspace.enabled": true,
+        "plugin.fdbase.grill.enabled": true,
+        "node.kind": "page",
+        "user.role": "member"
+      },
+      "expected": true
+    },
+    {
+      "name": "grill_public_route_expression_with_hyphenated_plugin",
+      "expr": "plugin.my-ext.enabled && space.trust == 'verified' && host.public_url_configured == true && client.platform != 'ios'",
+      "context": {
+        "plugin.my-ext.enabled": true,
+        "space.trust": "verified",
+        "host.public_url_configured": true,
+        "client.platform": "nsh"
+      },
+      "expected": true
+    },
+    {
+      "name": "prototype_keys_never_truthy_when_absent",
+      "expr": "toString || constructor || __proto__ || valueOf || hasOwnProperty",
+      "context": {},
+      "expected": false
+    },
+    {
+      "name": "literal_booleans_alone",
+      "expr": "true && !false",
+      "context": {},
+      "expected": true
+    },
+    {
+      "name": "key_compared_to_key",
+      "expr": "view == node.kind",
+      "context": { "view": "table", "node.kind": "table" },
+      "expected": true
+    }
+  ],
+  "negative_cases": [
+    {
+      "name": "empty_expression",
+      "expr": "",
+      "expected_error_code": "empty_expression"
+    },
+    {
+      "name": "whitespace_only_expression",
+      "expr": "   \t\n  ",
+      "expected_error_code": "empty_expression"
+    },
+    {
+      "name": "script_injection_function_call",
+      "expr": "eval('true')",
+      "expected_error_code": "syntax_error"
+    },
+    {
+      "name": "script_injection_semicolon",
+      "expr": "view == 'chat'; true",
+      "expected_error_code": "invalid_token"
+    },
+    {
+      "name": "script_injection_backtick",
+      "expr": "view == `chat`",
+      "expected_error_code": "invalid_token"
+    },
+    {
+      "name": "single_equals_assignment",
+      "expr": "view = 'chat'",
+      "expected_error_code": "invalid_token"
+    },
+    {
+      "name": "single_ampersand",
+      "expr": "view & node.kind",
+      "expected_error_code": "invalid_token"
+    },
+    {
+      "name": "single_pipe",
+      "expr": "view | node.kind",
+      "expected_error_code": "invalid_token"
+    },
+    {
+      "name": "unterminated_single_quote_string",
+      "expr": "view == 'chat",
+      "expected_error_code": "unterminated_string"
+    },
+    {
+      "name": "unterminated_double_quote_string",
+      "expr": "view == \"chat",
+      "expected_error_code": "unterminated_string"
+    },
+    {
+      "name": "leading_dot_key",
+      "expr": ".view == 'chat'",
+      "expected_error_code": "invalid_token"
+    },
+    {
+      "name": "trailing_dot_key",
+      "expr": "view. == 'chat'",
+      "expected_error_code": "invalid_token"
+    },
+    {
+      "name": "double_dot_key",
+      "expr": "node..kind == 'page'",
+      "expected_error_code": "invalid_token"
+    },
+    {
+      "name": "unbalanced_open_paren",
+      "expr": "(view == 'chat'",
+      "expected_error_code": "syntax_error"
+    },
+    {
+      "name": "unbalanced_close_paren",
+      "expr": "view == 'chat')",
+      "expected_error_code": "syntax_error"
+    },
+    {
+      "name": "chained_comparison_rejected",
+      "expr": "view == 'chat' == true",
+      "expected_error_code": "syntax_error"
+    },
+    {
+      "name": "in_requires_array_literal",
+      "expr": "view in 'chat'",
+      "expected_error_code": "syntax_error"
+    },
+    {
+      "name": "in_array_rejects_identifier_element",
+      "expr": "view in [node.kind]",
+      "expected_error_code": "syntax_error"
+    },
+    {
+      "name": "in_array_rejects_trailing_comma",
+      "expr": "view in ['chat',]",
+      "expected_error_code": "syntax_error"
+    },
+    {
+      "name": "depth_limit_exceeded_parens",
+      "expr": "(((((((((((((((((true)))))))))))))))))",
+      "expected_error_code": "depth_limit_exceeded"
+    },
+    {
+      "name": "depth_limit_exceeded_bangs",
+      "expr": "!!!!!!!!!!!!!!!!!true",
+      "expected_error_code": "depth_limit_exceeded"
+    },
+    {
+      "name": "array_limit_exceeded",
+      "expr": "view in ['a1','a2','a3','a4','a5','a6','a7','a8','a9','a10','a11','a12','a13','a14','a15','a16','a17','a18','a19','a20','a21','a22','a23','a24','a25','a26','a27','a28','a29','a30','a31','a32','a33']",
+      "expected_error_code": "array_limit_exceeded"
+    },
+    {
+      "name": "token_limit_exceeded",
+      "expr": "a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a && a",
+      "expected_error_code": "token_limit_exceeded"
+    }
+  ]
+}

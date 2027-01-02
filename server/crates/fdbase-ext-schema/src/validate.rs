@@ -36,7 +36,10 @@ impl ManifestV2 {
                 self.schema_version
             )));
         }
+        self.validate_body()
+    }
 
+    pub(crate) fn validate_body(&self) -> Result<(), SchemaError> {
         if !is_valid_manifest_id(&self.id) {
             return Err(SchemaError::InvalidManifest(format!(
                 "invalid manifest id '{}': must match ^[a-z0-9][a-z0-9._-]{{1,127}}$",
@@ -401,7 +404,7 @@ fn is_valid_manifest_slug(slug: &str) -> bool {
         .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-fn is_valid_semver(version: &str) -> bool {
+pub(crate) fn is_valid_semver(version: &str) -> bool {
     let (without_build, build) = match version.split_once('+') {
         Some((left, right)) => (left, Some(right)),
         None => (version, None),
@@ -503,7 +506,7 @@ fn validate_vault_secrets(secrets: &[VaultSecretDecl]) -> Result<(), SchemaError
     Ok(())
 }
 
-fn validate_public_routes(routes: &[String]) -> Result<(), SchemaError> {
+pub(crate) fn validate_public_routes(routes: &[String]) -> Result<(), SchemaError> {
     if routes.len() > MAX_PUBLIC_ROUTES {
         return Err(SchemaError::InvalidManifest(format!(
             "public_routes exceeds maximum of {MAX_PUBLIC_ROUTES} entries"
@@ -623,7 +626,9 @@ fn validate_permission_pattern(field: &str, pattern: &str) -> Result<(), SchemaE
     Ok(())
 }
 
-fn normalize_core_plugin_id(plugin_id: &str) -> &str {
+/// Normalizes core plugin aliases (e.g. `core.agent` -> `core.chat`) to canonical IDs.
+#[must_use]
+pub fn normalize_core_plugin_id(plugin_id: &str) -> &str {
     match plugin_id {
         "core.agent" => "core.chat",
         "core.agent.bots" => "core.bots",
@@ -632,7 +637,7 @@ fn normalize_core_plugin_id(plugin_id: &str) -> &str {
     }
 }
 
-fn is_known_core_plugin(plugin_id: &str) -> bool {
+pub(crate) fn is_known_core_plugin(plugin_id: &str) -> bool {
     matches!(
         normalize_core_plugin_id(plugin_id),
         "core.chat"
