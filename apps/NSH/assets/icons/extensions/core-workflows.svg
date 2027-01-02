@@ -1,14 +1,32 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
   <defs>
-    <linearGradient id="bg-core-workflows" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FAF9F6"/>
-      <stop offset="100%" stop-color="#F1EFEA"/>
+    <linearGradient id="bg" x1="10" y1="0" x2="38" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF5A92"/>
+      <stop offset="50%" stop-color="#CF44CA"/>
+      <stop offset="100%" stop-color="#8338EC"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="24" y1="0" x2="24" y2="23" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.05"/>
+    </linearGradient>
+    <linearGradient id="notch" x1="18" y1="16" x2="30" y2="23" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F24B9F"/>
+      <stop offset="100%" stop-color="#9A3AE3"/>
     </linearGradient>
   </defs>
-  <rect width="48" height="48" rx="11" fill="url(#bg-core-workflows)"/>
-  <rect x="0.5" y="0.5" width="47" height="47" rx="10.5" stroke="#E2DFD7" stroke-width="1"/>
-  <path d="M18.2 24C25.2 24 22.8 17.2 29.8 17.2M18.2 24C25.2 24 22.8 30.8 29.8 30.8" stroke="#181A20" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
-  <rect x="13" y="21.4" width="5.2" height="5.2" rx="1.6" fill="#181A20" fill-opacity="0.08" stroke="#181A20" stroke-width="1.85"/>
-  <rect x="29.8" y="14.6" width="5.2" height="5.2" rx="1.6" fill="#181A20" fill-opacity="0.08" stroke="#181A20" stroke-width="1.85"/>
-  <rect x="29.8" y="28.2" width="5.2" height="5.2" rx="1.6" fill="#181A20" fill-opacity="0.08" stroke="#181A20" stroke-width="1.85"/>
+  <rect width="48" height="48" rx="11.2" fill="url(#bg)"/>
+  <rect width="48" height="48" rx="11.2" fill="url(#sheen)"/>
+  <rect x="0.6" y="0.6" width="46.8" height="46.8" rx="10.6" stroke="url(#rim)" stroke-width="1.2"/>
+  <!-- Back generous isometric frosted-glass rounded diamond tile -->
+  <path d="M20.9 21.3Q24 19.4 27.1 21.3L36.5 27.1Q39.6 29 36.5 30.9L27.1 36.7Q24 38.6 20.9 36.7L11.5 30.9Q8.4 29 11.5 27.1Z" fill="#FFFFFF" fill-opacity="0.44"/>
+  <!-- Soft drop shadow for front diamond tile -->
+  <path d="M20.9 12.7Q24 10.8 27.1 12.7L36.5 18.5Q39.6 20.4 36.5 22.3L27.1 28.1Q24 30 20.9 28.1L11.5 22.3Q8.4 20.4 11.5 18.5Z" fill="#4A0E78" fill-opacity="0.18"/>
+  <!-- Front generous solid-white isometric rounded diamond tile -->
+  <path d="M20.9 11.3Q24 9.4 27.1 11.3L36.5 17.1Q39.6 19 36.5 20.9L27.1 26.7Q24 28.6 20.9 26.7L11.5 20.9Q8.4 19 11.5 17.1Z" fill="#FFFFFF"/>
+  <!-- Crisp rounded flow connector inside front diamond -->
+  <path d="M19.8 19H28.2M25.6 16.5L28.5 19L25.6 21.5" stroke="url(#notch)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

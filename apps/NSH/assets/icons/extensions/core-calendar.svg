@@ -1,19 +1,47 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
   <defs>
-    <linearGradient id="bg-core-calendar" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FAF9F6"/>
-      <stop offset="100%" stop-color="#F1EFEA"/>
+    <linearGradient id="bg" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#EFF3F8"/>
     </linearGradient>
+    <linearGradient id="hdr" x1="24" y1="0" x2="24" y2="15" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF5E57"/>
+      <stop offset="100%" stop-color="#E02E2A"/>
+    </linearGradient>
+    <linearGradient id="hdr-sheen" x1="24" y1="0" x2="24" y2="13.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="30%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="32%" stop-color="#DCE2EC" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#D2DAE6" stop-opacity="1"/>
+    </linearGradient>
+    <linearGradient id="today" x1="24" y1="31.6" x2="24" y2="39.2" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF5E57"/>
+      <stop offset="100%" stop-color="#E02E2A"/>
+    </linearGradient>
+    <clipPath id="squircle">
+      <rect width="48" height="48" rx="11.2"/>
+    </clipPath>
   </defs>
-  <rect width="48" height="48" rx="11" fill="url(#bg-core-calendar)"/>
-  <rect x="0.5" y="0.5" width="47" height="47" rx="10.5" stroke="#E2DFD7" stroke-width="1"/>
-  <path d="M14 19.2C14 17.43 15.43 16 17.2 16H30.8C32.57 16 34 17.43 34 19.2V21.5H14V19.2Z" fill="#181A20" fill-opacity="0.06"/>
-  <rect x="14" y="16" width="20" height="18.5" rx="3.2" stroke="#181A20" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M19 13.5V17.5M29 13.5V17.5M14 21.5H34" stroke="#181A20" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="19" cy="25.8" r="1.25" fill="#181A20"/>
-  <circle cx="24" cy="25.8" r="1.25" fill="#181A20"/>
-  <circle cx="29" cy="25.8" r="1.25" fill="#181A20"/>
-  <circle cx="19" cy="30.2" r="1.25" fill="#181A20"/>
-  <circle cx="24" cy="30.2" r="1.25" fill="#181A20"/>
-  <circle cx="29" cy="30.2" r="1.25" fill="#181A20"/>
+  <rect width="48" height="48" rx="11.2" fill="url(#bg)"/>
+  <g clip-path="url(#squircle)">
+    <!-- Coral-red header band -->
+    <rect x="0" y="0" width="48" height="15" fill="url(#hdr)"/>
+    <rect x="0" y="0" width="48" height="13.5" fill="url(#hdr-sheen)"/>
+    <rect x="0" y="15" width="48" height="1" fill="#C92522" fill-opacity="0.12"/>
+    <!-- 2 clean subtle dark-red binding pin holes -->
+    <circle cx="14.6" cy="7.8" r="2" fill="#9E1A17" fill-opacity="0.52"/>
+    <circle cx="33.4" cy="7.8" r="2" fill="#9E1A17" fill-opacity="0.52"/>
+  </g>
+  <rect x="0.6" y="0.6" width="46.8" height="46.8" rx="10.6" stroke="url(#rim)" stroke-width="1.2"/>
+  <!-- Bold modern geometric calendar date tiles -->
+  <rect x="10.3" y="21.4" width="7.6" height="7.6" rx="2.3" fill="#CBD5E1"/>
+  <rect x="20.2" y="21.4" width="7.6" height="7.6" rx="2.3" fill="#1C2029"/>
+  <rect x="30.1" y="21.4" width="7.6" height="7.6" rx="2.3" fill="#1C2029"/>
+  <rect x="10.3" y="31.4" width="7.6" height="7.6" rx="2.3" fill="#1C2029"/>
+  <rect x="20.2" y="31.4" width="7.6" height="7.6" rx="2.3" fill="url(#today)"/>
+  <rect x="30.1" y="31.4" width="7.6" height="7.6" rx="2.3" fill="#CBD5E1"/>
 </svg>

@@ -2,14 +2,14 @@
  * PluginIcon — Unified App Store icon renderer for all FDBase plugins (Core modules,
  * Extensions, Theme packs, Language packs, and Engine adapters).
  *
- * Every plugin shares the exact same 48×48 Apple double-layer glass-gradient App icon
- * visual language (`rx=11`, top-to-bottom luxury gradient, 1.2px specular glass rim):
- * 1. Exact 48×48 vector SVG asset for Core modules & Theme packs.
- * 2. Matching 48×48 glass-gradient locale SVG base + crisp native white script glyph
- *    for all official & third-party Language packs (zero flat gray boxes).
+ * Every plugin shares the exact same 48×48 Apple Classic bold flat-gradient dual-layer glass
+ * vector App icon language (`rx=11.2`, pure optical gradients, subtle top sheen, 1.2px specular rim):
+ * 1. Exact 48×48 vector SVG asset for Core modules & Theme packs (solid-white + frosted-glass layers).
+ * 2. Apple Translate-style luminous glass-gradient locale SVG base + crisp centered pure-white
+ *    native script glyph (`简` / `En` / `繁` / `あ` / `한`) for all official & community Language packs.
  * 3. Category-aware `<ToneIcon />` fallback inside a matching rounded App icon container.
  */
-import { Image, type ImageAsset, type JSX, View, type ViewStyle } from "nsh";
+import { Image, type ImageAsset, type JSX, Text, View, type ViewStyle } from "nsh";
 import coreBotsSvg from "../../assets/icons/extensions/core-bots.svg";
 import coreCalendarSvg from "../../assets/icons/extensions/core-calendar.svg";
 import coreChatSvg from "../../assets/icons/extensions/core-chat.svg";
@@ -99,9 +99,9 @@ const SIZE_SPECS: Record<
   PluginIconSize,
   { box: number; radiusClass: string; innerIcon: number; glyphClass: string }
 > = {
-  sm: { box: 32, radiusClass: "rounded-sm", innerIcon: 16, glyphClass: "text-sm" },
-  md: { box: 40, radiusClass: "rounded-md", innerIcon: 20, glyphClass: "text-base" },
-  lg: { box: 64, radiusClass: "rounded-xl", innerIcon: 32, glyphClass: "text-2xl" },
+  sm: { box: 32, radiusClass: "rounded-sm", innerIcon: 16, glyphClass: "text-sm font-medium" },
+  md: { box: 40, radiusClass: "rounded-md", innerIcon: 20, glyphClass: "text-lg font-medium" },
+  lg: { box: 64, radiusClass: "rounded-xl", innerIcon: 32, glyphClass: "text-3xl font-medium" },
 };
 
 function normalizeCandidate(raw: string | null | undefined): PluginIconKey | null {
@@ -250,16 +250,24 @@ export function PluginIcon(props: PluginIconProps): JSX.Element {
                 </View>
               }
             >
-              {/* Unified warm-paper cultural landmark SVG badge for all official & community Language Packs */}
+              {/* Apple Translate-style luminous glass-gradient base + crisp white native glyph overlay */}
               <View
                 style={{ ...G2, ...(props.style ?? {}), width: spec().box, height: spec().box }}
-                class={`${spec().radiusClass} overflow-hidden shrink-0 ${props.class ?? ""}`}
+                class={`relative ${spec().radiusClass} overflow-hidden shrink-0 ${props.class ?? ""}`}
               >
                 <Image
                   src={localeAsset()}
                   style={{ width: spec().box, height: spec().box }}
                   class="object-contain"
                 />
+                <View class="absolute inset-0 items-center justify-center">
+                  <Text
+                    class={`${spec().glyphClass} leading-none`}
+                    style={{ color: "#FFFFFF" }}
+                  >
+                    {props.glyph}
+                  </Text>
+                </View>
               </View>
             </If>
           }

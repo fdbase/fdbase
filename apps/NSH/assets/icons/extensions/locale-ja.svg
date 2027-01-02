@@ -1,19 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
   <defs>
     <linearGradient id="bg" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFDF9"/>
-      <stop offset="100%" stop-color="#EFECE4"/>
+      <stop offset="0%" stop-color="#F56995"/>
+      <stop offset="100%" stop-color="#C63063"/>
     </linearGradient>
+    <linearGradient id="sheen" x1="24" y1="0" x2="24" y2="23" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.05"/>
+    </linearGradient>
+    <clipPath id="squircle">
+      <rect width="48" height="48" rx="11.2"/>
+    </clipPath>
   </defs>
-  <rect width="48" height="48" rx="11" fill="url(#bg)"/>
-  <rect x="0.75" y="0.75" width="46.5" height="46.5" rx="10.25" stroke="#D8D3C8" stroke-width="1.2"/>
-  <!-- Pure Natural Mount Fuji Snow Cap + Still Lake Reflection + Minimalist Blossom Accent -->
-  <path d="M8 31.5C14.5 28.2 19 19.5 21.8 12.8H26.2C29 19.5 33.5 28.2 40 31.5H8Z" fill="#2E3A4D"/>
-  <path d="M21.8 12.8H26.2C27.4 15.8 28.5 18.2 29.5 19.8L26.8 18.4L24 20.4L21.2 18.4L18.5 19.8C19.5 18.2 20.6 15.8 21.8 12.8Z" fill="#FFFDF9"/>
-  <!-- Calm Lake Water Ripples -->
-  <path d="M10.5 34.4H37.5" stroke="#7E8A9A" stroke-width="1.5" stroke-linecap="round"/>
-  <path d="M15.5 37.2H32.5" stroke="#A6B0BD" stroke-width="1.4" stroke-linecap="round"/>
-  <!-- Delicate Pale Blossom Dots (pure nature, zero religious symbols) -->
-  <circle cx="33.5" cy="14.2" r="2.2" fill="#C97A8A"/>
-  <circle cx="37.2" cy="17.2" r="1.4" fill="#C97A8A" fill-opacity="0.65"/>
+  <rect width="48" height="48" rx="11.2" fill="url(#bg)"/>
+  <g clip-path="url(#squircle)">
+    <!-- Subtle Apple Translate frosted-glass diagonal back card -->
+    <rect x="6.5" y="6.5" width="35" height="35" rx="8.5" transform="rotate(-10 24 24)" fill="#FFFFFF" fill-opacity="0.11"/>
+    <!-- Soft bottom-right globe/arc light wash -->
+    <circle cx="41" cy="41" r="16" fill="#FFFFFF" fill-opacity="0.12"/>
+  </g>
+  <rect width="48" height="48" rx="11.2" fill="url(#sheen)"/>
+  <rect x="0.6" y="0.6" width="46.8" height="46.8" rx="10.6" stroke="url(#rim)" stroke-width="1.2"/>
 </svg>

@@ -1,12 +1,31 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
   <defs>
-    <linearGradient id="bg-core-chat" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FAF9F6"/>
-      <stop offset="100%" stop-color="#F1EFEA"/>
+    <linearGradient id="bg" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38A3FF"/>
+      <stop offset="100%" stop-color="#0062F5"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="24" y1="0" x2="24" y2="23" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.05"/>
+    </linearGradient>
+    <linearGradient id="star" x1="20.8" y1="18.2" x2="20.8" y2="30.2" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#228DFF"/>
+      <stop offset="100%" stop-color="#005AE8"/>
     </linearGradient>
   </defs>
-  <rect width="48" height="48" rx="11" fill="url(#bg-core-chat)"/>
-  <rect x="0.5" y="0.5" width="47" height="47" rx="10.5" stroke="#E2DFD7" stroke-width="1"/>
-  <path d="M13.5 19.2C13.5 16.33 15.83 14 18.7 14H29.3C32.17 14 34.5 16.33 34.5 19.2V26.3C34.5 29.17 32.17 31.5 29.3 31.5H20.3L14.55 34.95C14.08 35.23 13.5 34.9 13.5 34.35V19.2Z" fill="#181A20" fill-opacity="0.04" stroke="#181A20" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M24 18.2Q24.6 22.15 28.55 22.75Q24.6 23.35 24 27.3Q23.4 23.35 19.45 22.75Q23.4 22.15 24 18.2Z" fill="#181A20"/>
+  <rect width="48" height="48" rx="11.2" fill="url(#bg)"/>
+  <rect width="48" height="48" rx="11.2" fill="url(#sheen)"/>
+  <rect x="0.6" y="0.6" width="46.8" height="46.8" rx="10.6" stroke="url(#rim)" stroke-width="1.2"/>
+  <!-- Back frosted-glass secondary speech bubble (clean generous overlap) -->
+  <path d="M24.8 9.2H32.6C36.8 9.2 40.2 12.5 40.2 16.6C40.2 19.1 39 21.3 37.1 22.6L38.6 26C38.8 26.5 38.3 27 37.8 26.8L33.4 25.1H24.8C20.6 25.1 17.2 21.8 17.2 17.7V16.6C17.2 12.5 20.6 9.2 24.8 9.2Z" fill="#FFFFFF" fill-opacity="0.44"/>
+  <!-- Soft drop shadow for front bubble -->
+  <path d="M16.2 16.8H25.2C29.9 16.8 33.7 20.5 33.7 25.2C33.7 29.9 29.9 33.6 25.2 33.6H17.1L11.1 39C10.5 39.5 9.6 39 9.8 38.2L11.2 33.4C9.1 31.9 7.7 28.8 7.7 25.2C7.7 20.5 11.5 16.8 16.2 16.8Z" fill="#002D7A" fill-opacity="0.16"/>
+  <!-- Front solid-white primary speech bubble -->
+  <path d="M16.2 15.6H25.2C29.9 15.6 33.7 19.3 33.7 24C33.7 28.7 29.9 32.4 25.2 32.4H17.1L11.1 37.8C10.5 38.3 9.6 37.8 9.8 37L11.2 32.2C9.1 30.7 7.7 27.6 7.7 24C7.7 19.3 11.5 15.6 16.2 15.6Z" fill="#FFFFFF"/>
+  <!-- Clean cobalt 4-point AI star cutout -->
+  <path d="M20.7 18.4Q21.6 23.1 26.3 24Q21.6 24.9 20.7 29.6Q19.8 24.9 15.1 24Q19.8 23.1 20.7 18.4Z" fill="url(#star)"/>
 </svg>

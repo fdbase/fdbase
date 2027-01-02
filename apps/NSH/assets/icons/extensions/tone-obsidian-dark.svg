@@ -1,12 +1,32 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
   <defs>
-    <linearGradient id="bg-tone-obsidian-dark" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1C1E24"/>
-      <stop offset="100%" stop-color="#121418"/>
+    <linearGradient id="bg" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2B3140"/>
+      <stop offset="100%" stop-color="#0E1117"/>
     </linearGradient>
+    <linearGradient id="sheen" x1="24" y1="0" x2="24" y2="23" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.05"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="22" cy="25" r="16" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9CB8FF" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#9CB8FF" stop-opacity="0"/>
+    </radialGradient>
   </defs>
-  <rect width="48" height="48" rx="11" fill="url(#bg-tone-obsidian-dark)"/>
-  <rect x="0.5" y="0.5" width="47" height="47" rx="10.5" stroke="#2E323C" stroke-width="1"/>
-  <path d="M21.62 15.11A9.2 9.2 0 1 0 32.89 26.38A8 8 0 0 1 21.62 15.11Z" fill="#EBECEF" fill-opacity="0.08" stroke="#EBECEF" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="30.5" cy="17.5" r="1.35" fill="#EBECEF"/>
+  <rect width="48" height="48" rx="11.2" fill="url(#bg)"/>
+  <rect width="48" height="48" rx="11.2" fill="url(#sheen)"/>
+  <circle cx="22" cy="25" r="16" fill="url(#glow)"/>
+  <rect x="0.6" y="0.6" width="46.8" height="46.8" rx="10.6" stroke="url(#rim)" stroke-width="1.2"/>
+  <!-- Soft drop shadow for crescent moon -->
+  <path d="M21.14 13.64A12.2 12.2 0 1 0 34.81 28.77A10.2 10.2 0 0 1 21.14 13.64Z" fill="#000000" fill-opacity="0.28"/>
+  <!-- Bold luminous pure-white crescent moon -->
+  <path d="M21.14 12.44A12.2 12.2 0 1 0 34.81 27.57A10.2 10.2 0 0 1 21.14 12.44Z" fill="#FFFFFF"/>
+  <!-- Crisp solid 4-point primary star -->
+  <path d="M32.4 10.4Q33.15 14.15 36.9 14.9Q33.15 15.65 32.4 19.4Q31.65 15.65 27.9 14.9Q31.65 14.15 32.4 10.4Z" fill="#FFFFFF"/>
+  <!-- Subtle frosted-glass secondary 4-point star -->
+  <path d="M37.2 19.4Q37.65 21.65 39.9 22.1Q37.65 22.55 37.2 24.8Q36.75 22.55 34.5 22.1Q36.75 21.65 37.2 19.4Z" fill="#FFFFFF" fill-opacity="0.44"/>
 </svg>

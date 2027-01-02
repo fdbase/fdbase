@@ -1,15 +1,38 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
   <defs>
-    <linearGradient id="bg-core-bots" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FAF9F6"/>
-      <stop offset="100%" stop-color="#F1EFEA"/>
+    <linearGradient id="bg" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#26CCD8"/>
+      <stop offset="100%" stop-color="#0A7EA8"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="24" y1="0" x2="24" y2="23" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.05"/>
+    </linearGradient>
+    <linearGradient id="visor" x1="24" y1="21" x2="24" y2="32.4" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0D799E"/>
+      <stop offset="100%" stop-color="#074F6B"/>
     </linearGradient>
   </defs>
-  <rect width="48" height="48" rx="11" fill="url(#bg-core-bots)"/>
-  <rect x="0.5" y="0.5" width="47" height="47" rx="10.5" stroke="#E2DFD7" stroke-width="1"/>
-  <path d="M24 19.5V16.6" stroke="#181A20" stroke-width="1.85" stroke-linecap="round"/>
-  <circle cx="24" cy="15.2" r="1.45" fill="#181A20"/>
-  <rect x="14.5" y="19.5" width="19" height="14.5" rx="4.5" fill="#181A20" fill-opacity="0.05" stroke="#181A20" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M12.4 26.75H14.5M33.5 26.75H35.6" stroke="#181A20" stroke-width="1.85" stroke-linecap="round"/>
-  <path d="M20.6 25.5V28M27.4 25.5V28" stroke="#181A20" stroke-width="2.1" stroke-linecap="round"/>
+  <rect width="48" height="48" rx="11.2" fill="url(#bg)"/>
+  <rect width="48" height="48" rx="11.2" fill="url(#sheen)"/>
+  <rect x="0.6" y="0.6" width="46.8" height="46.8" rx="10.6" stroke="url(#rim)" stroke-width="1.2"/>
+  <!-- Frosted glass side ear tabs -->
+  <rect x="7.6" y="22.8" width="3.8" height="9.2" rx="1.9" fill="#FFFFFF" fill-opacity="0.44"/>
+  <rect x="36.6" y="22.8" width="3.8" height="9.2" rx="1.9" fill="#FFFFFF" fill-opacity="0.44"/>
+  <!-- Top antenna stem + luminous orb -->
+  <rect x="22.8" y="12.2" width="2.4" height="5.2" rx="1.2" fill="#FFFFFF" fill-opacity="0.52"/>
+  <circle cx="24" cy="11.4" r="2.6" fill="#FFFFFF"/>
+  <!-- Soft drop shadow for bot head -->
+  <rect x="11" y="17.9" width="26" height="21.8" rx="7.6" fill="#043D54" fill-opacity="0.16"/>
+  <!-- Solid-white friendly bot head silhouette -->
+  <rect x="11" y="16.6" width="26" height="21.8" rx="7.6" fill="#FFFFFF"/>
+  <!-- Deep ocean-teal visor recess -->
+  <rect x="14.4" y="21" width="19.2" height="11.4" rx="5.7" fill="url(#visor)"/>
+  <!-- Bright luminous pure-white pill eyes -->
+  <rect x="18.2" y="23.8" width="3.4" height="5.8" rx="1.7" fill="#FFFFFF"/>
+  <rect x="26.4" y="23.8" width="3.4" height="5.8" rx="1.7" fill="#FFFFFF"/>
 </svg>

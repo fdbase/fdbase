@@ -1,14 +1,36 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
   <defs>
-    <linearGradient id="bg-tone-slate-pro" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#F1F4F8"/>
-      <stop offset="100%" stop-color="#E3E9F0"/>
+    <linearGradient id="bg" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5B7FA4"/>
+      <stop offset="100%" stop-color="#2C4766"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="24" y1="0" x2="24" y2="23" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.05"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="22.5" y1="14.2" x2="36.5" y2="19" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4A739C"/>
+      <stop offset="100%" stop-color="#315275"/>
     </linearGradient>
   </defs>
-  <rect width="48" height="48" rx="11" fill="url(#bg-tone-slate-pro)"/>
-  <rect x="0.5" y="0.5" width="47" height="47" rx="10.5" stroke="#CCD6E2" stroke-width="1"/>
-  <path d="M16.7 15H20.5V33H16.7C14.93 33 13.5 31.57 13.5 29.8V18.2C13.5 16.43 14.93 15 16.7 15Z" fill="#243447" fill-opacity="0.09"/>
-  <rect x="13.5" y="15" width="21" height="18" rx="3.2" stroke="#243447" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M20.5 15V33" stroke="#243447" stroke-width="1.85" stroke-linecap="round"/>
-  <path d="M24 21.5H31M24 26.5H29" stroke="#243447" stroke-opacity="0.65" stroke-width="1.7" stroke-linecap="round"/>
+  <rect width="48" height="48" rx="11.2" fill="url(#bg)"/>
+  <rect width="48" height="48" rx="11.2" fill="url(#sheen)"/>
+  <rect x="0.6" y="0.6" width="46.8" height="46.8" rx="10.6" stroke="url(#rim)" stroke-width="1.2"/>
+  <!-- Left frosted-glass sidebar pill -->
+  <rect x="8.5" y="10.5" width="8.6" height="27" rx="3.4" fill="#FFFFFF" fill-opacity="0.42"/>
+  <rect x="10.6" y="14.6" width="4.4" height="2.4" rx="1.2" fill="#FFFFFF" fill-opacity="0.88"/>
+  <rect x="10.6" y="19.4" width="4.4" height="2.4" rx="1.2" fill="#FFFFFF" fill-opacity="0.52"/>
+  <rect x="10.6" y="24.2" width="4.4" height="2.4" rx="1.2" fill="#FFFFFF" fill-opacity="0.52"/>
+  <!-- Soft drop shadow for right main window canvas -->
+  <rect x="19.5" y="11.7" width="20" height="27" rx="3.8" fill="#102033" fill-opacity="0.20"/>
+  <!-- Right solid-white main window canvas -->
+  <rect x="19.5" y="10.5" width="20" height="27" rx="3.8" fill="#FFFFFF"/>
+  <!-- Clean steel-blue accent header pill + subtle content blocks -->
+  <rect x="22.5" y="14.2" width="14" height="4.8" rx="2" fill="url(#accent)"/>
+  <rect x="22.5" y="21.6" width="14" height="4.2" rx="1.8" fill="#C4D4E4"/>
+  <rect x="22.5" y="28.2" width="9.6" height="4.2" rx="1.8" fill="#DAE5F0"/>
 </svg>
