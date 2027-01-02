@@ -55,6 +55,10 @@ export interface BootstrappedPresetBot { bindings_applied: number; bot: BotSumma
 /** Builtin zero-business primitive metadata entry in `GET /api/v1/canvases/sources`. */ export interface BuiltinWidgetSource { default_size: WidgetSize; description: string; id: string; primitive: WidgetPrimitive; supported_sizes: WidgetSize[]; title: string }
 /** Request payload for atomic bulk record import (up to 500 rows per batch). */ export interface BulkImportRecordsRequest { records: unknown[] }
 /** Result summary for a bulk record import operation. */ export interface BulkImportRecordsResponse { inserted: number }
+/** Request payload to connect a CalDAV calendar with Vault-encrypted credentials. */ export interface CalDavConnectRequest { allow_write?: boolean; calendar_url: string; color?: string | null; description?: string | null; name: string; password: string; space_id: SpaceId; sync_interval_secs?: number | null; timezone?: string | null; username: string }
+/** Request payload to discover available CalDAV calendars via RFC 6764 / PROPFIND. */ export interface CalDavDiscoverRequest { password: string; server_url: string; space_id: SpaceId; timezone?: string | null; username: string }
+/** Response listing remote CalDAV calendars discovered on a server. */ export interface CalDavDiscoverResponse { calendars: CalDavDiscoveredCalendar[]; server_url: string }
+/** Single remote CalDAV calendar returned by discovery. */ export interface CalDavDiscoveredCalendar { calendar_url: string; color?: string | null; description: string; name: string; read_only?: boolean; timezone: string }
 /** Detected overlapping interval between two calendar event occurrences. */ export interface CalendarConflict { event_a: CalendarEventOccurrence; event_b: CalendarEventOccurrence; overlap_end: string; overlap_start: string }
 /** Single sparse non-zero density bucket for heatmap and schedule rhythm visualizations. */ export interface CalendarDensityBucket { busy_minutes: number; date: string; event_count: number; hour?: number | null }
 /** Aggregation granularity for calendar density / heatmap queries. */ export type CalendarDensityGranularity = 'day' | 'hour';

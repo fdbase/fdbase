@@ -264,6 +264,77 @@ pub struct TriggerCalendarSyncResponse {
     pub run_after: DateTime<Utc>,
 }
 
+/// Request payload to discover available CalDAV calendars via RFC 6764 / PROPFIND.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CalDavDiscoverRequest {
+    pub space_id: SpaceId,
+    pub server_url: String,
+    pub username: String,
+    pub password: String,
+    #[serde(default)]
+    pub timezone: Option<String>,
+}
+
+impl fmt::Debug for CalDavDiscoverRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "CalDavDiscoverRequest {{ space_id: {}, server_url: {:?}, username: {:?}, password: \"[REDACTED]\" }}",
+            self.space_id, self.server_url, self.username
+        )
+    }
+}
+
+/// Single remote CalDAV calendar returned by discovery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CalDavDiscoveredCalendar {
+    pub calendar_url: String,
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub color: Option<String>,
+    pub timezone: String,
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+/// Response listing remote CalDAV calendars discovered on a server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CalDavDiscoverResponse {
+    pub server_url: String,
+    pub calendars: Vec<CalDavDiscoveredCalendar>,
+}
+
+/// Request payload to connect a CalDAV calendar with Vault-encrypted credentials.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CalDavConnectRequest {
+    pub space_id: SpaceId,
+    pub calendar_url: String,
+    pub username: String,
+    pub password: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub timezone: Option<String>,
+    #[serde(default)]
+    pub sync_interval_secs: Option<i32>,
+    #[serde(default)]
+    pub allow_write: bool,
+}
+
+impl fmt::Debug for CalDavConnectRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "CalDavConnectRequest {{ space_id: {}, calendar_url: {:?}, username: {:?}, password: \"[REDACTED]\", allow_write: {} }}",
+            self.space_id, self.calendar_url, self.username, self.allow_write
+        )
+    }
+}
+
 /// Summary view of a persisted calendar event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CalendarEventSummary {

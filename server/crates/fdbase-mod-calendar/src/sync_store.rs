@@ -5,8 +5,8 @@
 
 use chrono::{DateTime, Duration, Utc};
 use fdbase_calendar_sync::{
-    BoxFuture, DeltaBatch, ExistingEventFingerprint, SyncApplyStats, SyncCursor, SyncError,
-    SyncPlan, SyncStateStore, compute_sync_plan, sanitize_url_for_display,
+    BoxFuture, CalDavKnownResource, DeltaBatch, ExistingEventFingerprint, SyncApplyStats,
+    SyncCursor, SyncError, SyncPlan, SyncStateStore, compute_sync_plan, sanitize_url_for_display,
     validate_subscription_url,
 };
 use fdbase_platform::db::DbPool;
@@ -14,7 +14,7 @@ use fdbase_proto::dto::calendar::{
     CalendarSourceKind, CalendarSummary, CalendarSyncStatus, CreateIcsSubscriptionRequest,
     TriggerCalendarSyncResponse,
 };
-use fdbase_proto::{AppError, CalendarId, OrgId, Principal, SpaceId, UserId};
+use fdbase_proto::{AppError, CalendarId, OrgId, Principal, SecretId, SpaceId, UserId};
 use serde_json::Value as JsonValue;
 use uuid::Uuid;
 
@@ -39,6 +39,7 @@ pub struct ClaimedCalendarSyncJob {
     pub source_kind: CalendarSourceKind,
     pub sync_url: String,
     pub fallback_urls: Vec<String>,
+    pub sync_secret_id: Option<SecretId>,
     pub timezone: String,
     pub sync_interval_secs: i32,
     pub sync_etag: Option<String>,
@@ -78,17 +79,21 @@ impl ClaimedCalendarSyncJob {
     }
 }
 
-/// Parameters for creating an ICS URL subscription calendar and enqueueing its initial sync job.
+/// Parameters for creating an externally synced calendar (`ics_subscription` or `caldav`)
+/// and enqueueing its initial sync job.
 #[derive(Debug, Clone)]
-pub(crate) struct InsertIcsSubscriptionParams<'a> {
+pub(crate) struct InsertSyncedCalendarParams<'a> {
     pub(crate) org_id: OrgId,
     pub(crate) space_id: SpaceId,
+    pub(crate) source_kind: CalendarSourceKind,
+    pub(crate) read_only: bool,
     pub(crate) name: &'a str,
     pub(crate) description: &'a str,
     pub(crate) color: &'a str,
     pub(crate) timezone: &'a str,
     pub(crate) sync_url: &'a str,
     pub(crate) fallback_urls: &'a [String],
+    pub(crate) sync_secret_id: Option<SecretId>,
     pub(crate) external_calendar_id: &'a str,
     pub(crate) sync_interval_secs: i32,
     pub(crate) created_by: UserId,
@@ -107,28 +112,28 @@ impl PgCalendarSyncStore {
         Self { db }
     }
 
-    pub(crate) async fn insert_ics_subscription_and_enqueue(
+    pub(crate) async fn insert_synced_calendar_and_enqueue(
         &self,
-        params: InsertIcsSubscriptionParams<'_>,
+        params: InsertSyncedCalendarParams<'_>,
     ) -> Result<CalendarSummary, AppError> {
         let fallback_json = serde_json::to_value(params.fallback_urls).map_err(|err| {
             AppError::Internal(format!("failed serializing fallback URLs: {err}"))
         })?;
 
         let mut tx = self.db.pool().begin().await.map_err(|err| {
-            AppError::Internal(format!("failed starting subscription create tx: {err}"))
+            AppError::Internal(format!("failed starting synced calendar create tx: {err}"))
         })?;
 
         let insert_sql = format!(
             "INSERT INTO calendar_calendars (
                  org_id, space_id, name, description, color, timezone, is_default,
                  source_kind, read_only, is_visible, sync_url, sync_fallback_urls_json,
-                 external_calendar_id, sync_status, sync_interval_secs, created_by
+                 sync_secret_id, external_calendar_id, sync_status, sync_interval_secs, created_by
              )
              VALUES (
                  $1, $2, $3, $4, $5, $6, FALSE,
-                 'ics_subscription', TRUE, TRUE, $7, $8,
-                 $9, 'idle', $10, $11
+                 $7, $8, TRUE, $9, $10,
+                 $11, $12, 'idle', $13, $14
              )
              RETURNING {CALENDAR_SELECT_COLS}"
         );
@@ -140,8 +145,11 @@ impl PgCalendarSyncStore {
             .bind(params.description)
             .bind(params.color)
             .bind(params.timezone)
+            .bind(params.source_kind.as_str())
+            .bind(params.read_only)
             .bind(params.sync_url)
             .bind(fallback_json)
+            .bind(params.sync_secret_id.map(|id| id.as_uuid()))
             .bind(params.external_calendar_id)
             .bind(params.sync_interval_secs)
             .bind(params.created_by.as_uuid())
@@ -152,10 +160,10 @@ impl PgCalendarSyncStore {
                     && db_err.code().as_deref() == Some("23505")
                 {
                     return AppError::Conflict(
-                        "a subscription with this URL already exists in the space".into(),
+                        "a synced calendar with this URL already exists in the space".into(),
                     );
                 }
-                AppError::Internal(format!("failed creating ICS subscription calendar: {err}"))
+                AppError::Internal(format!("failed creating synced calendar: {err}"))
             })?;
 
         let summary = row_to_calendar_summary(&row)?;
@@ -311,7 +319,7 @@ impl PgCalendarSyncStore {
                  RETURNING j.calendar_id, j.attempt
              )
              SELECT c.id, c.org_id, c.space_id, c.source_kind, c.sync_url,
-                    c.sync_fallback_urls_json, c.timezone, c.sync_interval_secs,
+                    c.sync_fallback_urls_json, c.sync_secret_id, c.timezone, c.sync_interval_secs,
                     c.sync_etag, c.sync_token, c.sync_ctag,
                     c.consecutive_sync_failures, claimed.attempt
              FROM claimed
@@ -338,6 +346,8 @@ impl PgCalendarSyncStore {
             let fallback_urls: Vec<String> =
                 serde_json::from_value(fallback_json).unwrap_or_default();
             let sync_url: String = col(row, "calendar_calendars", "sync_url")?;
+            let sync_secret_id = col::<Option<Uuid>>(row, "calendar_calendars", "sync_secret_id")?
+                .map(SecretId::from_uuid);
 
             claimed_ids.push(cal_uuid);
             jobs.push(ClaimedCalendarSyncJob {
@@ -347,6 +357,7 @@ impl PgCalendarSyncStore {
                 source_kind: source_raw.parse::<CalendarSourceKind>()?,
                 sync_url,
                 fallback_urls,
+                sync_secret_id,
                 timezone: col(row, "calendar_calendars", "timezone")?,
                 sync_interval_secs: col(row, "calendar_calendars", "sync_interval_secs")?,
                 sync_etag: col(row, "calendar_calendars", "sync_etag")?,
@@ -463,6 +474,37 @@ impl PgCalendarSyncStore {
             AppError::Internal(format!("failed committing mark_job_failed tx: {err}"))
         })?;
         Ok(())
+    }
+
+    /// Loads active CalDAV `(remote_href, remote_etag, external_uid, recurrence_id)` records
+    /// for ETag diffing and deleted-href tombstone mapping.
+    pub async fn load_caldav_known_resources(
+        &self,
+        calendar_id: CalendarId,
+    ) -> Result<Vec<CalDavKnownResource>, AppError> {
+        let rows = sqlx::query(
+            "SELECT remote_href, remote_etag, external_uid, recurrence_id
+             FROM calendar_events
+             WHERE calendar_id = $1
+               AND remote_href IS NOT NULL
+               AND external_uid IS NOT NULL
+               AND source_deleted_at IS NULL",
+        )
+        .bind(calendar_id.as_uuid())
+        .fetch_all(self.db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed loading CalDAV resources: {err}")))?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        for row in &rows {
+            out.push(CalDavKnownResource {
+                href: col(row, "calendar_events", "remote_href")?,
+                etag: col(row, "calendar_events", "remote_etag")?,
+                external_uid: col(row, "calendar_events", "external_uid")?,
+                recurrence_id: col(row, "calendar_events", "recurrence_id")?,
+            });
+        }
+        Ok(out)
     }
 
     /// Applies an externally produced [`DeltaBatch`] directly through the Sans-I/O planner
@@ -671,6 +713,7 @@ impl SyncStateStore for PgCalendarSyncStore {
                 Some(SyncCursor::OpaqueToken(tok)) => (None, Some(tok.as_str()), None),
                 None => (None, None, None),
             };
+            let replace_caldav_cursor = matches!(next_cursor, Some(SyncCursor::CalDav { .. }));
 
             let warning_summary = if plan.item_errors.is_empty() {
                 None
@@ -685,8 +728,8 @@ impl SyncStateStore for PgCalendarSyncStore {
                 "UPDATE calendar_calendars
                  SET sync_status = 'ok',
                      sync_etag = COALESCE($2, sync_etag),
-                     sync_token = COALESCE($3, sync_token),
-                     sync_ctag = COALESCE($4, sync_ctag),
+                     sync_token = CASE WHEN $7 THEN $3 ELSE COALESCE($3, sync_token) END,
+                     sync_ctag = CASE WHEN $7 THEN $4 ELSE COALESCE($4, sync_ctag) END,
                      last_synced_at = $5,
                      last_sync_error = $6,
                      consecutive_sync_failures = 0,
@@ -699,6 +742,7 @@ impl SyncStateStore for PgCalendarSyncStore {
             .bind(sync_ctag)
             .bind(synced_at)
             .bind(warning_summary.as_deref())
+            .bind(replace_caldav_cursor)
             .execute(&mut *tx)
             .await
             .map_err(|err| {
@@ -791,15 +835,18 @@ impl CalendarService {
 
         let external_id = sanitize_url_for_display(primary_url.as_str());
         self.sync_store
-            .insert_ics_subscription_and_enqueue(InsertIcsSubscriptionParams {
+            .insert_synced_calendar_and_enqueue(InsertSyncedCalendarParams {
                 org_id: principal.org_id,
                 space_id: req.space_id,
+                source_kind: CalendarSourceKind::IcsSubscription,
+                read_only: true,
                 name: &name,
                 description: &description,
                 color: &color,
                 timezone: &timezone,
                 sync_url: primary_url.as_str(),
                 fallback_urls: &validated_fallbacks,
+                sync_secret_id: None,
                 external_calendar_id: &external_id,
                 sync_interval_secs,
                 created_by: principal.user_id,

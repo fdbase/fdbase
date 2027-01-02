@@ -1159,6 +1159,148 @@
         }
       }
     },
+    "/api/v1/calendar/caldav/connect": {
+      "post": {
+        "tags": [
+          "Calendar"
+        ],
+        "summary": "Connects a CalDAV calendar with AES-256-GCM Vault credentials and queues sync.",
+        "operationId": "connect_caldav_calendar",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CalDavConnectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "CalDAV calendar connected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarSummary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden / SSRF blocked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Calendar already connected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/calendar/caldav/discover": {
+      "post": {
+        "tags": [
+          "Calendar"
+        ],
+        "summary": "Discovers remote CalDAV calendars via RFC 6764 without persisting credentials.",
+        "operationId": "discover_caldav_calendars",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CalDavDiscoverRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Remote CalDAV calendars",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalDavDiscoverResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden / SSRF blocked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "CalDAV server unreachable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/calendar/calendars": {
       "get": {
         "tags": [
@@ -20858,6 +21000,144 @@
           "inserted": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "CalDavConnectRequest": {
+        "type": "object",
+        "description": "Request payload to connect a CalDAV calendar with Vault-encrypted credentials.",
+        "required": [
+          "space_id",
+          "calendar_url",
+          "username",
+          "password",
+          "name"
+        ],
+        "properties": {
+          "allow_write": {
+            "type": "boolean"
+          },
+          "calendar_url": {
+            "type": "string"
+          },
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "sync_interval_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "CalDavDiscoverRequest": {
+        "type": "object",
+        "description": "Request payload to discover available CalDAV calendars via RFC 6764 / PROPFIND.",
+        "required": [
+          "space_id",
+          "server_url",
+          "username",
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "server_url": {
+            "type": "string"
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "CalDavDiscoverResponse": {
+        "type": "object",
+        "description": "Response listing remote CalDAV calendars discovered on a server.",
+        "required": [
+          "server_url",
+          "calendars"
+        ],
+        "properties": {
+          "calendars": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CalDavDiscoveredCalendar"
+            }
+          },
+          "server_url": {
+            "type": "string"
+          }
+        }
+      },
+      "CalDavDiscoveredCalendar": {
+        "type": "object",
+        "description": "Single remote CalDAV calendar returned by discovery.",
+        "required": [
+          "calendar_url",
+          "name",
+          "description",
+          "timezone"
+        ],
+        "properties": {
+          "calendar_url": {
+            "type": "string"
+          },
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "read_only": {
+            "type": "boolean"
+          },
+          "timezone": {
+            "type": "string"
           }
         }
       },

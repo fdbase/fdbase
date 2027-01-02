@@ -1,11 +1,19 @@
 //! Outbound network security guard (SSRF protection against loopback, private, and link-local ranges).
 
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use fdbase_proto::AppError;
+use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder, MaybeHttpsStream};
+use hyper_util::rt::TokioIo;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use thiserror::Error;
+use tokio::net::TcpStream;
+use tower_service::Service;
 use url::{Host, Url};
 
 /// Alibaba Cloud / Huawei Cloud IMDS IPv4 address (`100.100.100.200`), unconditionally blocked.
@@ -379,6 +387,140 @@ pub fn build_safe_http_client(
         .timeout(timeout)
         .build()
         .map_err(|err| AppError::Internal(format!("failed to build safe HTTP client: {err}")))
+}
+
+/// Error returned by [`SafeTcpConnector`] / [`SafeTowerConnector`].
+#[derive(Debug, Error)]
+pub enum SafeConnectError {
+    #[error("outbound connection blocked by security policy: {0}")]
+    SecurityBlocked(String),
+    #[error("invalid outbound URI: {0}")]
+    InvalidUri(String),
+    #[error("outbound TCP connect timed out")]
+    Timeout,
+    #[error("outbound TCP connect failed: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Returns `true` if any error in `err`'s source chain is [`SafeConnectError::SecurityBlocked`].
+#[must_use]
+pub fn is_safe_connect_security_error(err: &(dyn std::error::Error + 'static)) -> bool {
+    let mut cur = Some(err);
+    while let Some(e) = cur {
+        if matches!(e.downcast_ref(), Some(SafeConnectError::SecurityBlocked(_))) {
+            return true;
+        }
+        cur = e.source();
+    }
+    false
+}
+
+/// SSRF-hardened TCP connector resolving DNS and pinning verified IPs at connect time.
+#[derive(Debug, Clone, Copy)]
+pub struct SafeTcpConnector {
+    allow_private: bool,
+    connect_timeout: Duration,
+}
+
+impl SafeTcpConnector {
+    #[must_use]
+    pub const fn new(allow_private: bool, connect_timeout: Duration) -> Self {
+        Self {
+            allow_private,
+            connect_timeout,
+        }
+    }
+}
+
+impl Service<http::Uri> for SafeTcpConnector {
+    type Response = TokioIo<TcpStream>;
+    type Error = SafeConnectError;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, uri: http::Uri) -> Self::Future {
+        let (allow_private, connect_timeout) = (self.allow_private, self.connect_timeout);
+        Box::pin(async move {
+            let default_port = match uri.scheme_str().unwrap_or("http") {
+                "https" => 443,
+                "http" => 80,
+                other => return Err(SafeConnectError::InvalidUri(format!("scheme '{other}'"))),
+            };
+            let host = uri
+                .host()
+                .ok_or_else(|| SafeConnectError::InvalidUri("URI missing host".into()))?;
+            let addrs = resolve_and_validate_host(
+                host,
+                uri.port_u16().unwrap_or(default_port),
+                allow_private,
+            )
+            .await
+            .map_err(|e| match e {
+                AppError::Forbidden(m) => SafeConnectError::SecurityBlocked(m),
+                other => SafeConnectError::InvalidUri(other.to_string()),
+            })?;
+
+            let mut last_err = None;
+            for addr in addrs {
+                match tokio::time::timeout(connect_timeout, TcpStream::connect(addr)).await {
+                    Ok(Ok(stream)) => {
+                        let _ = stream.set_nodelay(true);
+                        return Ok(TokioIo::new(stream));
+                    }
+                    Ok(Err(e)) => last_err = Some(SafeConnectError::Io(e)),
+                    Err(_) => last_err = Some(SafeConnectError::Timeout),
+                }
+            }
+            Err(last_err.unwrap_or_else(|| {
+                SafeConnectError::Io(std::io::Error::new(
+                    std::io::ErrorKind::NotConnected,
+                    "unreachable",
+                ))
+            }))
+        })
+    }
+}
+
+/// SSRF-hardened `hyper 1` + `hyper-rustls` (`ring` + `webpki-roots`, zero `aws-lc-rs`) Tower connector.
+#[derive(Debug, Clone)]
+pub struct SafeTowerConnector {
+    inner: HttpsConnector<SafeTcpConnector>,
+}
+
+impl SafeTowerConnector {
+    pub fn new(allow_private: bool, connect_timeout: Duration) -> Result<Self, AppError> {
+        let tcp = SafeTcpConnector::new(allow_private, connect_timeout);
+        // reason: ADR-0011 forbids aws-lc-rs; ring is the sole permitted rustls crypto provider
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let inner = HttpsConnectorBuilder::new()
+            .with_provider_and_webpki_roots(provider)
+            .map_err(|e| {
+                AppError::Internal(format!("failed initializing ring TLS connector: {e}"))
+            })?
+            .https_or_http()
+            .enable_http1()
+            .enable_http2()
+            .wrap_connector(tcp);
+        Ok(Self { inner })
+    }
+}
+
+impl Service<http::Uri> for SafeTowerConnector {
+    type Response = MaybeHttpsStream<TokioIo<TcpStream>>;
+    type Error = Box<dyn std::error::Error + Send + Sync>;
+    type Future = <HttpsConnector<SafeTcpConnector> as Service<http::Uri>>::Future;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: http::Uri) -> Self::Future {
+        self.inner.call(req)
+    }
 }
 
 #[cfg(test)]

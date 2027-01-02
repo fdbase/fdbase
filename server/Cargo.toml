@@ -63,8 +63,15 @@ futures-util = "0.3"
 
 # Web & HTTP
 axum = { version = "0.8", features = ["multipart", "ws"] }
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "http2"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["ring", "http1", "http2", "tls12", "webpki-tokio"] }
+hyper-util = { version = "0.1", features = ["client", "client-legacy", "http1", "http2", "tokio"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs", "trace", "cors", "request-id", "util"] }
+tower-service = "0.3"
 
 # WebAssembly sandbox
 wasmtime = { version = "36.0.19", default-features = false, features = ["cranelift", "runtime", "wat"] }
@@ -114,6 +121,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 calcard-next = { version = "=4.0.0", default-features = false }
+libdav = "0.12.0"
 rrule = "0.14.0"
 sha2 = "0.10"
 hmac = "0.12"

@@ -7,16 +7,19 @@ use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fdbase_calendar_sync::{
-    CalendarConnector, ConnectorCtx, IcsUrlConnector, SyncError, SyncStateStore,
-    compute_backoff_delay, run_connector_sync, sanitize_url_for_display,
+    CalDavConnector, CalDavCredentials, CalendarConnector, ConnectorCtx, IcsUrlConnector,
+    SyncApplyStats, SyncCursor, SyncError, SyncStateStore, compute_backoff_delay,
+    run_connector_sync, sanitize_url_for_display,
 };
+use fdbase_mod_calendar::{ClaimedCalendarSyncJob, PgCalendarSyncStore};
 use fdbase_proto::dto::calendar::CalendarSourceKind;
 use fdbase_proto::dto::plugins::CORE_PLUGIN_CALENDAR;
-use fdbase_proto::{OrgId, SpaceId};
+use fdbase_proto::{AppError, OrgId, SpaceId};
 use rand::Rng as _;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+use zeroize::Zeroize as _;
 
 use crate::state::RuntimeServices;
 
@@ -238,7 +241,10 @@ where
             continue;
         }
 
-        if job.source_kind != CalendarSourceKind::IcsSubscription {
+        if !matches!(
+            job.source_kind,
+            CalendarSourceKind::IcsSubscription | CalendarSourceKind::Caldav
+        ) {
             let defer_until =
                 now + ChronoDuration::seconds(i64::from(job.sync_interval_secs.max(60)));
             let _ = store
@@ -265,7 +271,13 @@ where
         let cursor = job.current_cursor();
         let sync_time = Utc::now();
 
-        match run_connector_sync(connector, store, &ctx, cursor.as_ref(), sync_time).await {
+        let sync_result = if job.source_kind == CalendarSourceKind::Caldav {
+            run_caldav_sync_job(services, store, &job, &ctx, cursor.as_ref(), sync_time).await
+        } else {
+            run_connector_sync(connector, store, &ctx, cursor.as_ref(), sync_time).await
+        };
+
+        match sync_result {
             Ok((stats, _)) => {
                 let next_run =
                     sync_time + ChronoDuration::seconds(i64::from(job.sync_interval_secs.max(60)));
@@ -329,6 +341,37 @@ where
     }
 
     processed
+}
+
+async fn run_caldav_sync_job(
+    services: &RuntimeServices,
+    store: &PgCalendarSyncStore,
+    job: &ClaimedCalendarSyncJob,
+    ctx: &ConnectorCtx,
+    cursor: Option<&SyncCursor>,
+    sync_time: DateTime<Utc>,
+) -> Result<(SyncApplyStats, Option<SyncCursor>), SyncError> {
+    let secret_id = job
+        .sync_secret_id
+        .ok_or_else(|| SyncError::AuthRevoked("CalDAV missing Vault secret".into()))?;
+    let mut pt = services
+        .core
+        .secrets
+        .get_secret_plaintext(job.org_id, secret_id)
+        .await
+        .map_err(|e| match e {
+            AppError::NotFound(_) => SyncError::AuthRevoked("CalDAV Vault secret missing".into()),
+            other => SyncError::Storage(format!("Vault secret error: {other}")),
+        })?;
+    let parsed = serde_json::from_slice::<CalDavCredentials>(&pt)
+        .map_err(|e| SyncError::Storage(format!("corrupt CalDAV secret: {e}")));
+    pt.zeroize();
+    let known = store
+        .load_caldav_known_resources(job.calendar_id)
+        .await
+        .map_err(|e| SyncError::Storage(e.to_string()))?;
+    let conn = CalDavConnector::with_known_resources(parsed?, known);
+    run_connector_sync(&conn, store, ctx, cursor, sync_time).await
 }
 
 #[cfg(test)]

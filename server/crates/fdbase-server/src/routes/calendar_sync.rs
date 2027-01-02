@@ -6,12 +6,19 @@ use std::str::FromStr;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use fdbase_calendar_sync::{
+    CalDavConnector, CalDavCredentials, CalendarConnector, ConnectorCtx, SyncError,
+    sanitize_url_for_display, validate_caldav_url,
+};
 use fdbase_proto::dto::calendar::{
+    CalDavConnectRequest, CalDavDiscoverRequest, CalDavDiscoverResponse, CalDavDiscoveredCalendar,
     CalendarSummary, CreateIcsSubscriptionRequest, TriggerCalendarSyncResponse,
 };
 use fdbase_proto::dto::plugins::CORE_PLUGIN_CALENDAR;
-use fdbase_proto::{AppError, CalendarId, ErrorBody, SpaceRole};
+use fdbase_proto::{AppError, CalendarId, ErrorBody, SecretScopeType, SpaceRole};
 use serde_json::json;
+use uuid::Uuid;
+use zeroize::Zeroize as _;
 
 use crate::auth::AuthPrincipal;
 use crate::error::ApiResult;
@@ -186,6 +193,174 @@ pub async fn trigger_calendar_sync(
     Ok((StatusCode::ACCEPTED, Json(resp)))
 }
 
+fn map_caldav_sync_error(err: SyncError) -> AppError {
+    match err {
+        SyncError::SecurityBlocked(m) => AppError::Forbidden(m),
+        SyncError::AuthRevoked(m) => AppError::Unauthorized(m),
+        SyncError::RateLimited(d) => {
+            AppError::RateLimited(format!("CalDAV retry after {}s", d.as_secs()))
+        }
+        SyncError::Conflict { .. } => AppError::Conflict(err.to_string()),
+        SyncError::Parse(m) => AppError::BadRequest(m),
+        SyncError::Network(m) => AppError::ServiceUnavailable(m),
+        other => AppError::Internal(other.to_string()),
+    }
+}
+
+async fn require_cal_editor<'a>(
+    state: &'a AppState,
+    principal: &fdbase_proto::Principal,
+    space_id: fdbase_proto::SpaceId,
+) -> Result<&'a crate::state::RuntimeServices, AppError> {
+    let services = state.require_services()?;
+    services
+        .core
+        .plugins
+        .require_plugin_enabled(principal.org_id, Some(space_id), CORE_PLUGIN_CALENDAR)
+        .await?;
+    services
+        .core
+        .spaces
+        .require_space_access(principal, space_id, SpaceRole::Editor)
+        .await?;
+    Ok(services)
+}
+
+/// Discovers remote CalDAV calendars via RFC 6764 without persisting credentials.
+#[utoipa::path(
+    post, path = "/api/v1/calendar/caldav/discover", tag = "Calendar",
+    security(("bearer_auth" = [])), request_body = CalDavDiscoverRequest,
+    responses(
+        (status = 200, description = "Remote CalDAV calendars", body = CalDavDiscoverResponse),
+        (status = 400, description = "Invalid input", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 403, description = "Forbidden / SSRF blocked", body = ErrorBody),
+        (status = 503, description = "CalDAV server unreachable", body = ErrorBody)
+    )
+)]
+pub async fn discover_caldav_calendars(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Json(req): Json<CalDavDiscoverRequest>,
+) -> ApiResult<Json<CalDavDiscoverResponse>> {
+    let services = require_cal_editor(&state, &principal, req.space_id).await?;
+    let url = validate_caldav_url(&req.server_url, false).map_err(map_caldav_sync_error)?;
+    let connector = CalDavConnector::new(CalDavCredentials::new(req.username.trim(), req.password));
+    let ctx = ConnectorCtx {
+        calendar_id: CalendarId::new(),
+        primary_url: url.to_string(),
+        fallback_urls: Vec::new(),
+        default_timezone: req.timezone.unwrap_or_else(|| "UTC".into()),
+        allow_private_network: false,
+    };
+    let remote = connector
+        .discover_calendars(&ctx)
+        .await
+        .map_err(map_caldav_sync_error)?;
+    let server_url = sanitize_url_for_display(url.as_str());
+    let calendars: Vec<_> = remote
+        .into_iter()
+        .map(|c| CalDavDiscoveredCalendar {
+            calendar_url: c.external_calendar_id,
+            name: c.name,
+            description: c.description,
+            color: c.color,
+            timezone: c.timezone,
+            read_only: c.read_only,
+        })
+        .collect();
+    let _ = services
+        .core
+        .audit
+        .record(
+            principal.org_id,
+            Some(req.space_id),
+            Some(principal.user_id),
+            "calendar.caldav.discover",
+            "calendar",
+            None,
+            json!({ "server_url": server_url, "discovered_count": calendars.len() }),
+            None,
+        )
+        .await;
+    Ok(Json(CalDavDiscoverResponse {
+        server_url,
+        calendars,
+    }))
+}
+
+/// Connects a CalDAV calendar with AES-256-GCM Vault credentials and queues sync.
+#[utoipa::path(
+    post, path = "/api/v1/calendar/caldav/connect", tag = "Calendar",
+    security(("bearer_auth" = [])), request_body = CalDavConnectRequest,
+    responses(
+        (status = 201, description = "CalDAV calendar connected", body = CalendarSummary),
+        (status = 400, description = "Invalid input", body = ErrorBody),
+        (status = 403, description = "Forbidden / SSRF blocked", body = ErrorBody),
+        (status = 409, description = "Calendar already connected", body = ErrorBody)
+    )
+)]
+pub async fn connect_caldav_calendar(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Json(mut req): Json<CalDavConnectRequest>,
+) -> ApiResult<(StatusCode, Json<CalendarSummary>)> {
+    let services = require_cal_editor(&state, &principal, req.space_id).await?;
+    let url = validate_caldav_url(&req.calendar_url, false).map_err(map_caldav_sync_error)?;
+    let user = req.username.trim();
+    if user.is_empty() || req.password.is_empty() {
+        return Err(AppError::BadRequest("CalDAV username and password required".into()).into());
+    }
+    let creds = CalDavCredentials::new(user, std::mem::take(&mut req.password));
+    let mut bytes = serde_json::to_vec(&creds).map_err(|e| AppError::Internal(e.to_string()))?;
+    drop(creds);
+
+    let name = format!("caldav:{}:{}", req.space_id, Uuid::new_v4().simple());
+    let secrets = &services.core.secrets;
+    let res = secrets
+        .upsert_secret(
+            principal.org_id,
+            SecretScopeType::Space,
+            Some(req.space_id.as_uuid()),
+            &name,
+            &bytes,
+            Some(principal.user_id),
+        )
+        .await;
+    bytes.zeroize();
+    let secret_id = res?;
+
+    req.calendar_url = url.to_string();
+    let cal = match services
+        .calendar
+        .connect_caldav_calendar(&principal, &req, secret_id)
+        .await
+    {
+        Ok(c) => c,
+        Err(err) => {
+            let _ = secrets.delete_secret(principal.org_id, secret_id).await;
+            return Err(err.into());
+        }
+    };
+    let id = cal.id.to_string();
+    let meta = json!({ "name": cal.name, "source_kind": cal.source_kind, "sync_url": cal.sync_url, "read_only": cal.read_only });
+    let _ = services
+        .core
+        .audit
+        .record(
+            principal.org_id,
+            Some(cal.space_id),
+            Some(principal.user_id),
+            "calendar.caldav.connect",
+            "calendar",
+            Some(&id),
+            meta,
+            None,
+        )
+        .await;
+    Ok((StatusCode::CREATED, Json(cal)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,3 +384,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "calendar_sync_test.rs"]
+mod caldav_tests;

@@ -161,3 +161,47 @@ async fn safe_redirect_policy_enforces_exact_max_hops_boundary()
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn safe_tower_connector_blocks_private_and_imds_and_connects_when_allowed()
+-> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mut strict = SafeTowerConnector::new(false, Duration::from_secs(2))?;
+    for blocked in [
+        "http://127.0.0.1:8080/caldav",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.1/dav",
+        "http://localhost:8080/dav",
+        "https://metadata.google.internal/",
+    ] {
+        let uri: http::Uri = blocked.parse()?;
+        let err = strict
+            .call(uri)
+            .await
+            .err()
+            .ok_or_else(|| format!("expected '{blocked}' to be rejected"))?;
+        assert!(
+            is_safe_connect_security_error(err.as_ref()),
+            "expected SecurityBlocked for '{blocked}', got: {err}"
+        );
+    }
+
+    // IMDS must remain blocked even when allow_private = true.
+    let mut allow_priv = SafeTowerConnector::new(true, Duration::from_secs(2))?;
+    let imds_err = allow_priv
+        .call("http://169.254.169.254/latest/meta-data/".parse()?)
+        .await
+        .err()
+        .ok_or("expected IMDS to be blocked even with allow_private = true")?;
+    assert!(is_safe_connect_security_error(imds_err.as_ref()));
+
+    // Loopback succeeds when allow_private = true.
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let _ = listener.accept().await;
+    });
+    let stream = allow_priv.call(format!("http://{addr}/").parse()?).await?;
+    drop(stream);
+    let _ = server.await;
+    Ok(())
+}

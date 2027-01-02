@@ -498,6 +498,14 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::calendar_sync::create_ics_subscription),
         )
         .route(
+            "/api/v1/calendar/caldav/discover",
+            post(routes::calendar_sync::discover_caldav_calendars),
+        )
+        .route(
+            "/api/v1/calendar/caldav/connect",
+            post(routes::calendar_sync::connect_caldav_calendar),
+        )
+        .route(
             "/api/v1/calendar/events",
             get(routes::calendar::list_events).post(routes::calendar::create_event),
         )

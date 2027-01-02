@@ -3,15 +3,16 @@
 //! read-only guards, multi-calendar visibility filtering, and full-text search with Space RBAC.
 
 use chrono::{DateTime, Utc};
+use fdbase_calendar_sync::{SyncError, sanitize_url_for_display, validate_caldav_url};
 use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::calendar::{
-    CalendarDensityGranularity, CalendarDensityResponse, CalendarEventOccurrence,
-    CalendarEventSummary, CalendarEventTransparency, CalendarSummary, CreateCalendarEventRequest,
-    CreateCalendarRequest, FindFreeSlotsResponse, FreeBusyResponse, UpdateCalendarEventRequest,
-    UpdateCalendarRequest,
+    CalDavConnectRequest, CalendarDensityGranularity, CalendarDensityResponse,
+    CalendarEventOccurrence, CalendarEventSummary, CalendarEventTransparency, CalendarSourceKind,
+    CalendarSummary, CreateCalendarEventRequest, CreateCalendarRequest, FindFreeSlotsResponse,
+    FreeBusyResponse, UpdateCalendarEventRequest, UpdateCalendarRequest,
 };
 use fdbase_proto::{
-    AppError, CalendarEventId, CalendarEventStatus, CalendarId, Principal, Role, SpaceId,
+    AppError, CalendarEventId, CalendarEventStatus, CalendarId, Principal, Role, SecretId, SpaceId,
 };
 
 use crate::density::{compute_density_buckets, validate_density_window};
@@ -29,7 +30,7 @@ use crate::repo::{
 use crate::rrule::{
     compute_free_slots, detect_conflicts, expand_event_occurrences_bounded, validate_rrule,
 };
-use crate::sync_store::PgCalendarSyncStore;
+use crate::sync_store::{InsertSyncedCalendarParams, PgCalendarSyncStore};
 
 /// Minimum allowed background sync interval in seconds (matches PG17 CHECK constraint).
 pub const MIN_SYNC_INTERVAL_SECS: i32 = 60;
@@ -208,6 +209,51 @@ impl CalendarService {
                 sync_interval_secs,
                 is_org_admin,
                 user_id: principal.user_id,
+            })
+            .await
+    }
+
+    /// Connects a CalDAV calendar bound to a Vault-encrypted `sync_secret_id` and enqueues sync.
+    pub async fn connect_caldav_calendar(
+        &self,
+        principal: &Principal,
+        req: &CalDavConnectRequest,
+        sync_secret_id: SecretId,
+    ) -> Result<CalendarSummary, AppError> {
+        let name = validate_calendar_name(&req.name)?;
+        let description = validate_calendar_description(req.description.as_deref().unwrap_or(""))?;
+        let color = validate_color(req.color.as_deref())?;
+        let timezone = validate_timezone(req.timezone.as_deref())?;
+        let interval = validate_sync_interval_secs(req.sync_interval_secs.unwrap_or(900))?;
+        let parsed_url = validate_caldav_url(&req.calendar_url, false).map_err(|e| match e {
+            SyncError::SecurityBlocked(m) => AppError::Forbidden(m),
+            other => AppError::BadRequest(other.to_string()),
+        })?;
+        self.repo
+            .ensure_space_accessible(
+                principal.org_id,
+                req.space_id,
+                is_org_admin(principal),
+                principal.user_id,
+            )
+            .await?;
+        let external_id = sanitize_url_for_display(parsed_url.as_str());
+        self.sync_store
+            .insert_synced_calendar_and_enqueue(InsertSyncedCalendarParams {
+                org_id: principal.org_id,
+                space_id: req.space_id,
+                source_kind: CalendarSourceKind::Caldav,
+                read_only: !req.allow_write,
+                name: &name,
+                description: &description,
+                color: &color,
+                timezone: &timezone,
+                sync_url: parsed_url.as_str(),
+                fallback_urls: &[],
+                sync_secret_id: Some(sync_secret_id),
+                external_calendar_id: &external_id,
+                sync_interval_secs: interval,
+                created_by: principal.user_id,
             })
             .await
     }

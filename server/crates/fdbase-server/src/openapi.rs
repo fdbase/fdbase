@@ -12,6 +12,7 @@ use fdbase_proto::dto::auth::{
     UserSummary,
 };
 use fdbase_proto::dto::calendar::{
+    CalDavConnectRequest, CalDavDiscoverRequest, CalDavDiscoverResponse, CalDavDiscoveredCalendar,
     CalendarConflict, CalendarDensityBucket, CalendarDensityGranularity, CalendarDensityResponse,
     CalendarEventOccurrence, CalendarEventSummary, CalendarEventTransparency, CalendarFreeSlot,
     CalendarSourceKind, CalendarSummary, CalendarSyncStatus, CreateCalendarEventRequest,
@@ -357,6 +358,8 @@ impl Modify for BearerSecurityAddon {
         calendar::export_ics,
         calendar_sync::create_ics_subscription,
         calendar_sync::trigger_calendar_sync,
+        calendar_sync::discover_caldav_calendars,
+        calendar_sync::connect_caldav_calendar,
         calendar::list_events,
         calendar::create_event,
         calendar::get_event,
@@ -638,6 +641,10 @@ impl Modify for BearerSecurityAddon {
         UpdateCalendarRequest,
         CreateIcsSubscriptionRequest,
         TriggerCalendarSyncResponse,
+        CalDavDiscoverRequest,
+        CalDavDiscoveredCalendar,
+        CalDavDiscoverResponse,
+        CalDavConnectRequest,
         EnsureDefaultCalendarRequest,
         CalendarEventTransparency,
         CalendarEventSummary,

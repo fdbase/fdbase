@@ -6,6 +6,7 @@
 //! - `fdbase-mod-calendar` implements [`SyncStateStore`] on PostgreSQL 17.
 //! - `fdbase-server` hosts the background PG17 `SKIP LOCKED` worker.
 
+pub mod caldav;
 pub mod connector;
 pub mod ics_parser;
 pub mod ics_url;
@@ -13,6 +14,11 @@ pub mod state_machine;
 
 use chrono::{DateTime, Utc};
 
+pub use caldav::{
+    CalDavConnector, CalDavCredentials, CalDavKnownResource, DEFAULT_CALDAV_CONNECT_TIMEOUT,
+    DEFAULT_CALDAV_REQUEST_TIMEOUT, FDBASE_SYNC_ORIGIN_PROP, MAX_CALDAV_RESPONSE_BYTES,
+    serialize_canonical_event_ics, validate_caldav_url,
+};
 pub use connector::{
     BoxFuture, CalendarConnector, CanonicalEvent, ConnectorCaps, ConnectorCtx, DeletedEventKey,
     DeltaBatch, DeltaMode, ItemParseError, RemoteCalendar, RemoteWriteReceipt, SyncCursor,
