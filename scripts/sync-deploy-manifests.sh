@@ -374,7 +374,39 @@ if helm_netpol.is_file():
             errors.append(f"deploy/helm/fdbase/templates/networkpolicy.yaml missing {desc}")
 
 # ------------------------------------------------------------------------------
-# 6. Zero private release keys inside workspace
+# 6. Canonical update channel consistency (stable | beta only; no lts/canary/nightly)
+# ------------------------------------------------------------------------------
+valid_channels = {"stable", "beta"}
+for rel in prod_compose_files:
+    p = root / rel
+    if not p.is_file():
+        continue
+    txt = p.read_text(encoding="utf-8")
+    for m_ch in re.finditer(r"FDBASE_UPDATE_CHANNEL:\s*\$\{FDBASE_UPDATE_CHANNEL:-([^}]+)\}", txt):
+        ch = m_ch.group(1).strip()
+        if ch not in valid_channels:
+            errors.append(f"{rel} has non-canonical default FDBASE_UPDATE_CHANNEL={ch!r} (expected stable or beta)")
+
+if helm_values.is_file():
+    txt = helm_values.read_text(encoding="utf-8")
+    m_ch = re.search(r'(?m)^\s*updateChannel:\s*"([^"]+)"\s*$', txt)
+    if m_ch and m_ch.group(1).strip() not in valid_channels:
+        errors.append(f"deploy/helm/fdbase/values.yaml has non-canonical updateChannel={m_ch.group(1)!r}")
+
+if oem_file.is_file():
+    txt = oem_file.read_text(encoding="utf-8")
+    m_ch = re.search(r"(?m)^\s*FDBASE_UPDATE_CHANNEL=([^\s#]+)\s*$", txt)
+    if m_ch and m_ch.group(1).strip() not in valid_channels:
+        errors.append(f"deploy/oem/cloud-init.yaml has non-canonical FDBASE_UPDATE_CHANNEL={m_ch.group(1)!r}")
+
+release_wf = root / ".github/workflows/release.yml"
+if release_wf.is_file():
+    rw_txt = release_wf.read_text(encoding="utf-8")
+    if re.search(r"(?m)^\s*-\s*lts\s*$", rw_txt):
+        errors.append(".github/workflows/release.yml must not offer deprecated 'lts' channel option (expected stable/beta)")
+
+# ------------------------------------------------------------------------------
+# 7. Zero private release keys inside workspace
 # ------------------------------------------------------------------------------
 skip_dirs = {".git", "node_modules", "target", ".build", ".gradle", "data", "backups", ".gemini-task", ".gemini-swarm"}
 for dirpath, dirnames, filenames in os.walk(root):

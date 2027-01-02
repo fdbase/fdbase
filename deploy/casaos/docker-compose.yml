@@ -108,8 +108,8 @@ services:
             zh_cn: 对象存储后端（local 本地盘或 s3）
         - container: FDBASE_UPDATE_CHANNEL
           description:
-            en_us: Release update channel (stable, beta, or lts)
-            zh_cn: 版本更新通道（stable、beta 或 lts）
+            en_us: Release update channel (stable or beta)
+            zh_cn: 版本更新通道（stable 或 beta）
       ports:
         - container: "8080"
           description:

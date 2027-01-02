@@ -20,9 +20,8 @@ on:
           - ""
           - stable
           - beta
-          - lts
       publish_release:
-        description: "Upload v<ver>/* to R2, verify checksums, and atomically publish manifest.json + .sig"
+        description: "Upload v<ver>/* to R2, verify checksums, and atomically publish manifest.json & desktop-manifest.json (+ .sig)"
         required: true
         default: true
         type: boolean
@@ -112,6 +111,11 @@ jobs:
             CHANNEL="beta"
           else
             CHANNEL="stable"
+          fi
+
+          if [[ "${CHANNEL}" != "stable" && "${CHANNEL}" != "beta" ]]; then
+            echo "ERROR: unsupported release channel '${CHANNEL}' (expected 'stable' or 'beta')" >&2
+            exit 1
           fi
 
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
@@ -228,9 +232,238 @@ jobs:
           path: dist/release/
           retention-days: 14
 
+  build-desktop-macos:
+    name: Build Desktop macOS (darwin/arm64)
+    needs: [prepare]
+    runs-on: macos-15
+    timeout-minutes: 45
+    outputs:
+      built: ${{ steps.package.outputs.built || 'false' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve or install NSH CLI
+        id: nsh_check
+        env:
+          NSH_CLI_URL: ${{ vars.NSH_CLI_URL || '' }}
+          NSH_CLI_INSTALL_CMD: ${{ vars.NSH_CLI_INSTALL_CMD || '' }}
+          REQUIRE_DESKTOP_RELEASE: ${{ vars.REQUIRE_DESKTOP_RELEASE || 'false' }}
+        run: |
+          set -euo pipefail
+          if ! command -v nsh >/dev/null 2>&1; then
+            if [[ -n "${NSH_CLI_URL}" ]]; then
+              NSH_BIN_DIR="${RUNNER_TEMP}/nsh-bin"
+              mkdir -p "${NSH_BIN_DIR}"
+              if [[ "${NSH_CLI_URL}" == *.tar.gz || "${NSH_CLI_URL}" == *.tgz ]]; then
+                curl -fsSL "${NSH_CLI_URL}" | tar -xzf - -C "${NSH_BIN_DIR}"
+                FOUND_NSH="$(find "${NSH_BIN_DIR}" -type f -name nsh | head -n 1 || true)"
+                if [[ -n "${FOUND_NSH}" && "${FOUND_NSH}" != "${NSH_BIN_DIR}/nsh" ]]; then
+                  mv "${FOUND_NSH}" "${NSH_BIN_DIR}/nsh"
+                fi
+              else
+                curl -fsSL "${NSH_CLI_URL}" -o "${NSH_BIN_DIR}/nsh"
+              fi
+              chmod 0755 "${NSH_BIN_DIR}/nsh"
+              echo "${NSH_BIN_DIR}" >> "${GITHUB_PATH}"
+              export PATH="${NSH_BIN_DIR}:${PATH}"
+            elif [[ -n "${NSH_CLI_INSTALL_CMD}" ]]; then
+              bash -euo pipefail -c "${NSH_CLI_INSTALL_CMD}"
+              for candidate in "${HOME}/.nsh/bin" "${HOME}/.local/bin" "${HOME}/.cargo/bin"; do
+                if [[ -d "${candidate}" ]]; then
+                  echo "${candidate}" >> "${GITHUB_PATH}"
+                  export PATH="${candidate}:${PATH}"
+                fi
+              done
+            fi
+          fi
+
+          if command -v nsh >/dev/null 2>&1; then
+            echo "Found nsh CLI at $(command -v nsh)"
+            nsh --version || true
+            echo "available=true" >> "${GITHUB_OUTPUT}"
+          else
+            if [[ "${REQUIRE_DESKTOP_RELEASE}" == "true" ]]; then
+              echo "ERROR: nsh CLI is unavailable and vars.REQUIRE_DESKTOP_RELEASE=true (fail-closed)." >&2
+              echo "Configure vars.NSH_CLI_URL or vars.NSH_CLI_INSTALL_CMD (or preinstall nsh on the runner)." >&2
+              exit 1
+            fi
+            echo "::warning::nsh CLI is not installed and neither vars.NSH_CLI_URL nor vars.NSH_CLI_INSTALL_CMD is set; skipping macOS desktop build (server release proceeds)."
+            echo "available=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Setup pnpm
+        if: steps.nsh_check.outputs.available == 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        if: steps.nsh_check.outputs.available == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: apps/web/pnpm-lock.yaml
+
+      - name: Build embedded web UI
+        if: steps.nsh_check.outputs.available == 'true'
+        run: |
+          set -euo pipefail
+          pnpm --dir apps/web install --frozen-lockfile
+          pnpm --dir apps/web build
+
+      - name: Setup Rust toolchain
+        if: steps.nsh_check.outputs.available == 'true'
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Restore & Save Rust cache
+        if: steps.nsh_check.outputs.available == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            server -> target
+            apps/NSH -> target
+
+      - name: Build FDBase.app bundle
+        if: steps.nsh_check.outputs.available == 'true'
+        run: |
+          set -euo pipefail
+          make -C apps/NSH bundle-macos
+          test -d apps/NSH/build/release/FDBase.app
+
+      - name: Sign, notarize & package macOS .tar.gz + .dmg + .sha256 sidecars
+        id: package
+        if: steps.nsh_check.outputs.available == 'true'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PUBLISH: ${{ needs.prepare.outputs.publish }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_DEVELOPER_CERT_P12_B64: ${{ secrets.APPLE_DEVELOPER_CERT_P12_B64 }}
+          APPLE_DEVELOPER_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_CERT_PASSWORD }}
+          APPLE_NOTARY_PROFILE: ${{ secrets.APPLE_NOTARY_PROFILE }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          REQUIRE_APPLE_SIGNING: ${{ vars.REQUIRE_APPLE_SIGNING || 'false' }}
+          REQUIRE_APPLE_NOTARIZE: ${{ vars.REQUIRE_APPLE_NOTARIZE || 'false' }}
+        run: |
+          set -euo pipefail
+          APP_BUNDLE="apps/NSH/build/release/FDBase.app"
+          TAR_ASSET="FDBase-v${VERSION}-darwin-arm64.tar.gz"
+          DMG_ASSET="FDBase-v${VERSION}-darwin-arm64.dmg"
+          mkdir -p dist/desktop
+
+          SIGNING_KEYCHAIN=""
+          CERT_P12_FILE=""
+          DMG_STAGING=""
+          cleanup() {
+            if [[ -n "${SIGNING_KEYCHAIN}" ]]; then
+              security delete-keychain "${SIGNING_KEYCHAIN}" >/dev/null 2>&1 || true
+            fi
+            if [[ -n "${CERT_P12_FILE}" ]]; then
+              rm -f "${CERT_P12_FILE}"
+            fi
+            if [[ -n "${DMG_STAGING}" && -d "${DMG_STAGING}" ]]; then
+              rm -rf "${DMG_STAGING}"
+            fi
+          }
+          trap cleanup EXIT
+
+          # Import Developer ID certificate into an ephemeral keychain when provided via secrets.
+          if [[ -n "${APPLE_DEVELOPER_CERT_P12_B64}" ]]; then
+            umask 077
+            KEYCHAIN_PASS="$(openssl rand -hex 24)"
+            SIGNING_KEYCHAIN="${RUNNER_TEMP}/fdbase-release-signing.keychain-db"
+            CERT_P12_FILE="${RUNNER_TEMP}/developer-id.p12"
+            printf '%s' "${APPLE_DEVELOPER_CERT_P12_B64}" | base64 --decode > "${CERT_P12_FILE}"
+            security create-keychain -p "${KEYCHAIN_PASS}" "${SIGNING_KEYCHAIN}"
+            security set-keychain-settings -lut 21600 "${SIGNING_KEYCHAIN}"
+            security unlock-keychain -p "${KEYCHAIN_PASS}" "${SIGNING_KEYCHAIN}"
+            security import "${CERT_P12_FILE}" \
+              -k "${SIGNING_KEYCHAIN}" \
+              -P "${APPLE_DEVELOPER_CERT_PASSWORD}" \
+              -T /usr/bin/codesign \
+              -T /usr/bin/security
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${SIGNING_KEYCHAIN}" >/dev/null
+            EXISTING_KEYCHAINS=()
+            while IFS= read -r kc; do
+              kc="${kc#"${kc%%[![:space:]]*}"}"
+              kc="${kc%\"}"
+              kc="${kc#\"}"
+              [[ -n "${kc}" ]] && EXISTING_KEYCHAINS+=("${kc}")
+            done < <(security list-keychains -d user)
+            security list-keychains -d user -s "${SIGNING_KEYCHAIN}" "${EXISTING_KEYCHAINS[@]}"
+            rm -f "${CERT_P12_FILE}"
+            CERT_P12_FILE=""
+          fi
+
+          # Developer ID signing & Apple Notarization via apps/NSH/scripts/sign-and-notarize-macos.sh
+          # when APPLE_SIGNING_IDENTITY is configured; clean ad-hoc fallback when unset unless
+          # vars.REQUIRE_APPLE_SIGNING=true on a published release (fail-closed).
+          if [[ -n "${APPLE_SIGNING_IDENTITY}" ]]; then
+            HAS_NOTARY="false"
+            if [[ -n "${APPLE_NOTARY_PROFILE}" ]] || [[ -n "${APPLE_ID}" && -n "${APPLE_TEAM_ID}" && -n "${APPLE_APP_PASSWORD}" ]]; then
+              HAS_NOTARY="true"
+            fi
+
+            if [[ "${HAS_NOTARY}" == "true" ]]; then
+              bash apps/NSH/scripts/sign-and-notarize-macos.sh \
+                --app "${APP_BUNDLE}" \
+                --dmg "dist/desktop/${DMG_ASSET}" \
+                --pack-dmg
+            else
+              if [[ "${PUBLISH}" == "true" && "${REQUIRE_APPLE_NOTARIZE}" == "true" ]]; then
+                echo "ERROR: Apple notarization credentials are required when publish_release=true and vars.REQUIRE_APPLE_NOTARIZE=true (fail-closed)." >&2
+                exit 1
+              fi
+              echo "::warning::Apple notarization credentials unset; signing with Hardened Runtime (--skip-notarize)."
+              bash apps/NSH/scripts/sign-and-notarize-macos.sh \
+                --app "${APP_BUNDLE}" \
+                --dmg "dist/desktop/${DMG_ASSET}" \
+                --pack-dmg \
+                --skip-notarize
+            fi
+          else
+            if [[ "${PUBLISH}" == "true" && "${REQUIRE_APPLE_SIGNING}" == "true" ]]; then
+              echo "ERROR: APPLE_SIGNING_IDENTITY secret is required when publish_release=true and vars.REQUIRE_APPLE_SIGNING=true (fail-closed)." >&2
+              exit 1
+            fi
+            echo "::warning::APPLE_SIGNING_IDENTITY unset; packaging ad-hoc signed FDBase.app and unsigned DMG fallback. Configure APPLE_SIGNING_IDENTITY + APPLE_DEVELOPER_CERT_P12_B64 + notarization secrets for Developer ID distribution."
+            DMG_STAGING="$(mktemp -d "${RUNNER_TEMP}/fdbase-dmg-staging.XXXXXX")"
+            ditto "${APP_BUNDLE}" "${DMG_STAGING}/FDBase.app"
+            ln -s /Applications "${DMG_STAGING}/Applications"
+            hdiutil create -volname "FDBase" -srcfolder "${DMG_STAGING}" -ov -format ULMO "dist/desktop/${DMG_ASSET}"
+          fi
+
+          # Pack FDBase.app AFTER signing/notarization so Developer ID signatures & stapled tickets are preserved.
+          # COPYFILE_DISABLE=1 omits macOS AppleDouble (._*) entries for clean Rust tar extraction.
+          COPYFILE_DISABLE=1 tar -czf "dist/desktop/${TAR_ASSET}" -C apps/NSH/build/release FDBase.app
+
+          (
+            cd dist/desktop
+            shasum -a 256 "${TAR_ASSET}" > "${TAR_ASSET}.sha256"
+            shasum -a 256 "${DMG_ASSET}" > "${DMG_ASSET}.sha256"
+            ls -lh "${TAR_ASSET}" "${DMG_ASSET}"
+            cat "${TAR_ASSET}.sha256" "${DMG_ASSET}.sha256"
+          )
+
+          echo "built=true" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload macOS desktop release artifact
+        if: steps.package.outputs.built == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-darwin-arm64
+          path: dist/desktop/
+          retention-days: 14
+
   publish-r2-and-manifest:
-    name: Upload v<ver>/* to R2, Verify Checksums & Atomically Publish manifest.json + .sig
-    needs: [prepare, build-binaries]
+    name: Upload v<ver>/* to R2, Verify Checksums & Atomically Publish manifest.json + desktop-manifest.json
+    needs: [prepare, build-binaries, build-desktop-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -243,18 +476,27 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Download all platform release artifacts
+      - name: Download all server platform release artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*
           merge-multiple: true
           path: dist/release
 
-      - name: Verify local SHA-256 checksums, build SHA256SUMS & sign manifest.json + .sig
+      - name: Download desktop release artifacts (when built)
+        if: ${{ needs.build-desktop-macos.outputs.built == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: dist/desktop
+
+      - name: Verify local SHA-256 checksums, build SHA256SUMS & sign server + desktop manifests
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           CHANNEL: ${{ needs.prepare.outputs.channel }}
           PUBLISH: ${{ needs.prepare.outputs.publish }}
+          DESKTOP_BUILT: ${{ needs.build-desktop-macos.outputs.built }}
           R2_PUBLIC_URL: ${{ vars.CF_R2_PUBLIC_URL || 'https://fdbase.com/releases' }}
           FDBASE_RELEASE_ED25519_KEY: ${{ secrets.FDBASE_RELEASE_ED25519_KEY }}
           FDBASE_RELEASE_ED25519_PUB: ${{ vars.FDBASE_RELEASE_ED25519_PUB || '' }}
@@ -265,7 +507,7 @@ jobs:
           UPDATER="dist/release/fdbase-updater-bin-linux-amd64"
           chmod 0755 "${UPDATER}"
 
-          # Verify every tarball matches its .sha256 sidecar before uploading anything.
+          # Verify every server tarball matches its .sha256 sidecar before uploading anything.
           (
             cd dist/release
             for sha_file in fdbase-v"${VERSION}"-*.tar.gz.sha256; do
@@ -275,6 +517,22 @@ jobs:
           )
           cp deploy/install.sh dist/release/install.sh
           chmod 0755 dist/release/install.sh
+
+          # Verify every desktop artifact matches its .sha256 sidecar when desktop was built.
+          if [[ "${DESKTOP_BUILT}" == "true" && -d dist/desktop ]]; then
+            (
+              cd dist/desktop
+              shopt -s nullglob
+              sha_files=(FDBase-v"${VERSION}"-*.sha256)
+              if [[ "${#sha_files[@]}" -eq 0 ]]; then
+                echo "ERROR: DESKTOP_BUILT=true but no FDBase-v${VERSION}-*.sha256 files found in dist/desktop" >&2
+                exit 1
+              fi
+              for sha_file in "${sha_files[@]}"; do
+                sha256sum -c "${sha_file}"
+              done
+            )
+          fi
 
           mkdir -p dist/manifest dist/keys
           if [[ "${PUBLISH}" == "true" && -z "${FDBASE_RELEASE_ED25519_KEY}" ]]; then
@@ -293,7 +551,7 @@ jobs:
             "${UPDATER}" keygen --out-dir dist/keys >/dev/null
           fi
 
-          python3 - "${UPDATER}" "${VERSION}" "${CHANNEL}" "${R2_PUBLIC_URL%/}" "${FDBASE_RELEASE_SEQ}" <<'PY'
+          python3 - "${UPDATER}" "${VERSION}" "${CHANNEL}" "${R2_PUBLIC_URL%/}" "${FDBASE_RELEASE_SEQ}" "${DESKTOP_BUILT}" <<'PY'
           import datetime
           import json
           import pathlib
@@ -301,24 +559,36 @@ jobs:
           import subprocess
           import sys
 
-          updater, version, channel, base_url, seq_raw = sys.argv[1:6]
+          updater, version, channel, base_url, seq_raw, desktop_built = sys.argv[1:7]
           release_dir = pathlib.Path("dist/release")
+          desktop_dir = pathlib.Path("dist/desktop")
+          manifest_dir = pathlib.Path("dist/manifest")
           secret_key = pathlib.Path("dist/keys/release.secret")
 
-          artifacts = []
-          pat = re.compile(rf"^fdbase-v{re.escape(version)}-(linux|darwin)-(amd64|arm64)\.tar\.gz$")
-          for asset in sorted(release_dir.iterdir()):
-              m = pat.match(asset.name)
-              if not m:
-                  continue
-              os_name, arch_name = m.group(1), m.group(2)
-              signed = json.loads(
+          def sign_file(path: pathlib.Path) -> dict:
+              return json.loads(
                   subprocess.check_output(
-                      [updater, "sign", "--secret-key", str(secret_key), "--file", str(asset)],
+                      [updater, "sign", "--secret-key", str(secret_key), "--file", str(path)],
                       text=True,
                   )
               )
-              artifacts.append(
+
+          now_utc = datetime.datetime.now(datetime.timezone.utc)
+          expires_utc = now_utc + datetime.timedelta(days=180)
+          published_at = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+          expires_at = expires_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+          seq_int = int(seq_raw)
+
+          # 1. Server release manifest (manifest.json + manifest.json.sig)
+          server_artifacts = []
+          server_pat = re.compile(rf"^fdbase-v{re.escape(version)}-(linux|darwin)-(amd64|arm64)\.tar\.gz$")
+          for asset in sorted(release_dir.iterdir()):
+              m = server_pat.match(asset.name)
+              if not m:
+                  continue
+              os_name, arch_name = m.group(1), m.group(2)
+              signed = sign_file(asset)
+              server_artifacts.append(
                   {
                       "os": os_name,
                       "arch": arch_name,
@@ -329,33 +599,76 @@ jobs:
                   }
               )
 
-          if len(artifacts) != 4:
-              sys.exit(f"ERROR: expected 4 platform artifacts, found {len(artifacts)}")
+          if len(server_artifacts) != 4:
+              sys.exit(f"ERROR: expected 4 server platform artifacts, found {len(server_artifacts)}")
 
-          now_utc = datetime.datetime.now(datetime.timezone.utc)
-          expires_utc = now_utc + datetime.timedelta(days=180)
-          manifest = {
+          server_manifest = {
               "version": version,
               "channel": channel,
               "min_compatible_version": "0.1.0",
-              "published_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "expires_at": expires_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "seq": int(seq_raw),
+              "published_at": published_at,
+              "expires_at": expires_at,
+              "seq": seq_int,
               "notes_md": f"FDBase Rust v{version} ({channel})",
-              "artifacts": artifacts,
+              "artifacts": server_artifacts,
           }
-          manifest_path = pathlib.Path("dist/manifest/manifest.json")
-          manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          server_manifest_path = manifest_dir / "manifest.json"
+          server_manifest_path.write_text(json.dumps(server_manifest, indent=2) + "\n", encoding="utf-8")
+          server_sig = sign_file(server_manifest_path)
+          (manifest_dir / "manifest.json.sig").write_text(
+              server_sig["signature_b64"] + "\n", encoding="utf-8"
+          )
 
-          sig_info = json.loads(
-              subprocess.check_output(
-                  [updater, "sign", "--secret-key", str(secret_key), "--file", str(manifest_path)],
-                  text=True,
+          # 2. Decoupled Desktop release manifest (desktop-manifest.json + desktop-manifest.json.sig)
+          #    Sort .tar.gz ahead of .dmg so in-app self-updaters matching (os, arch) select the
+          #    self-extractable FDBase.app tarball first while preserving signed .dmg entries.
+          if desktop_built == "true" and desktop_dir.is_dir():
+              desktop_pat = re.compile(
+                  rf"^FDBase-v{re.escape(version)}-(darwin|linux|windows)-(arm64|amd64)\.(tar\.gz|dmg)$"
               )
-          )
-          pathlib.Path("dist/manifest/manifest.json.sig").write_text(
-              sig_info["signature_b64"] + "\n", encoding="utf-8"
-          )
+              desktop_candidates = []
+              for asset in desktop_dir.iterdir():
+                  m = desktop_pat.match(asset.name)
+                  if not m:
+                      continue
+                  os_name, arch_name, ext = m.group(1), m.group(2), m.group(3)
+                  ext_rank = 0 if ext == "tar.gz" else 1
+                  desktop_candidates.append((os_name, arch_name, ext_rank, asset.name, asset))
+
+              desktop_candidates.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+              desktop_artifacts = []
+              for os_name, arch_name, _ext_rank, _name, asset in desktop_candidates:
+                  signed = sign_file(asset)
+                  desktop_artifacts.append(
+                      {
+                          "os": os_name,
+                          "arch": arch_name,
+                          "url": f"{base_url}/v{version}/{asset.name}",
+                          "sha256": signed["sha256"],
+                          "signature_b64": signed["signature_b64"],
+                          "size_bytes": signed["size_bytes"],
+                      }
+                  )
+
+              if not desktop_artifacts:
+                  sys.exit("ERROR: DESKTOP_BUILT=true but no desktop release artifacts matched")
+
+              desktop_manifest = {
+                  "version": version,
+                  "channel": channel,
+                  "min_compatible_version": "0.1.0",
+                  "published_at": published_at,
+                  "expires_at": expires_at,
+                  "seq": seq_int,
+                  "notes_md": f"FDBase Desktop v{version} ({channel})",
+                  "artifacts": desktop_artifacts,
+              }
+              desktop_manifest_path = manifest_dir / "desktop-manifest.json"
+              desktop_manifest_path.write_text(json.dumps(desktop_manifest, indent=2) + "\n", encoding="utf-8")
+              desktop_sig = sign_file(desktop_manifest_path)
+              (manifest_dir / "desktop-manifest.json.sig").write_text(
+                  desktop_sig["signature_b64"] + "\n", encoding="utf-8"
+              )
           PY
 
           if [[ -f dist/keys/release.pub ]]; then
@@ -364,10 +677,18 @@ jobs:
               --sig dist/manifest/manifest.json.sig \
               --public-key dist/keys/release.pub \
               --min-seq "${FDBASE_RELEASE_SEQ}"
+
+            if [[ -f dist/manifest/desktop-manifest.json ]]; then
+              "${UPDATER}" verify-manifest \
+                --manifest dist/manifest/desktop-manifest.json \
+                --sig dist/manifest/desktop-manifest.json.sig \
+                --public-key dist/keys/release.pub \
+                --min-seq "${FDBASE_RELEASE_SEQ}"
+            fi
           fi
           rm -rf dist/keys
 
-      - name: Upload v<ver>/* to Cloudflare R2 -> verify remote checksums -> atomically publish manifest.json + .sig
+      - name: Upload v<ver>/* to Cloudflare R2 -> verify remote checksums -> atomically publish server + desktop manifests
         if: ${{ needs.prepare.outputs.publish == 'true' }}
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -383,6 +704,12 @@ jobs:
           test -s dist/manifest/manifest.json
           test -s dist/manifest/manifest.json.sig
 
+          HAS_DESKTOP_MANIFEST="false"
+          if [[ -s dist/manifest/desktop-manifest.json ]]; then
+            test -s dist/manifest/desktop-manifest.json.sig
+            HAS_DESKTOP_MANIFEST="true"
+          fi
+
           if [[ -z "${AWS_ACCESS_KEY_ID}" || -z "${AWS_SECRET_ACCESS_KEY}" || -z "${CF_R2_ENDPOINT}" ]]; then
             if [[ "${ALLOW_SKIP_R2}" == "true" ]]; then
               echo "::warning::ALLOW_SKIP_R2=true: R2 credentials unset; skipping R2 upload."
@@ -395,46 +722,67 @@ jobs:
           VERIFY_DIR="$(mktemp -d)"
           trap 'rm -rf "${VERIFY_DIR}"' EXIT
 
-          # Step 0: Anti-rollback guard — enforce new_seq > current_seq against the live R2 manifest.json
-          # before uploading versioned artifacts or updating manifest pointers.
-          HEAD_ERR_FILE="${VERIFY_DIR}/head.err"
-          if aws s3api head-object \
-            --bucket "${CF_R2_BUCKET}" \
-            --key "manifest.json" \
-            --endpoint-url "${CF_R2_ENDPOINT}" \
-            --region auto >/dev/null 2>"${HEAD_ERR_FILE}"; then
-            aws s3 cp "s3://${CF_R2_BUCKET}/manifest.json" "${VERIFY_DIR}/current-manifest.json" \
+          check_r2_anti_rollback() {
+            local key="$1"
+            local proposed_path="$2"
+            local head_err="${VERIFY_DIR}/${key}.head.err"
+            local current_path="${VERIFY_DIR}/current-${key}"
+
+            if aws s3api head-object \
+              --bucket "${CF_R2_BUCKET}" \
+              --key "${key}" \
               --endpoint-url "${CF_R2_ENDPOINT}" \
-              --region auto
-            python3 - "${VERIFY_DIR}/current-manifest.json" "dist/manifest/manifest.json" <<'PY'
+              --region auto >/dev/null 2>"${head_err}"; then
+              aws s3 cp "s3://${CF_R2_BUCKET}/${key}" "${current_path}" \
+                --endpoint-url "${CF_R2_ENDPOINT}" \
+                --region auto
+              python3 - "${key}" "${current_path}" "${proposed_path}" <<'PY'
           import json
           import pathlib
           import sys
 
-          current = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-          proposed = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
+          key, current_p, proposed_p = sys.argv[1:4]
+          current = json.loads(pathlib.Path(current_p).read_text(encoding="utf-8"))
+          proposed = json.loads(pathlib.Path(proposed_p).read_text(encoding="utf-8"))
           current_seq = current.get("seq")
           new_seq = proposed.get("seq")
           if not isinstance(current_seq, int) or isinstance(current_seq, bool):
-              sys.exit(f"ERROR: current R2 manifest.json has invalid seq: {current_seq!r}")
+              sys.exit(f"ERROR: current R2 {key} has invalid seq: {current_seq!r}")
           if not isinstance(new_seq, int) or isinstance(new_seq, bool):
-              sys.exit(f"ERROR: proposed manifest.json has invalid seq: {new_seq!r}")
+              sys.exit(f"ERROR: proposed {key} has invalid seq: {new_seq!r}")
           if new_seq <= current_seq:
               sys.exit(
-                  f"ERROR: anti-rollback guard failed: new_seq ({new_seq}) must be strictly greater than current_seq ({current_seq})"
+                  f"ERROR: anti-rollback guard failed for {key}: new_seq ({new_seq}) must be strictly greater than current_seq ({current_seq})"
               )
-          print(f"Verified monotonic manifest sequence: {new_seq} > {current_seq}")
+          print(f"Verified monotonic {key} sequence: {new_seq} > {current_seq}")
           PY
-          elif grep -Eiq '(404|Not Found|NoSuchKey)' "${HEAD_ERR_FILE}"; then
-            echo "No existing manifest.json in R2 (initial publish); skipping current_seq comparison."
-          else
-            echo "ERROR: failed to query existing R2 manifest.json for anti-rollback check:" >&2
-            cat "${HEAD_ERR_FILE}" >&2
-            exit 1
+            elif grep -Eiq '(404|Not Found|NoSuchKey)' "${head_err}"; then
+              echo "No existing ${key} in R2 (initial publish); skipping current_seq comparison."
+            else
+              echo "ERROR: failed to query existing R2 ${key} for anti-rollback check:" >&2
+              cat "${head_err}" >&2
+              exit 1
+            fi
+          }
+
+          # Step 0: Anti-rollback guard — enforce new_seq > current_seq against live R2 manifests
+          # before uploading versioned artifacts or updating manifest pointers.
+          check_r2_anti_rollback "manifest.json" "dist/manifest/manifest.json"
+          if [[ "${HAS_DESKTOP_MANIFEST}" == "true" ]]; then
+            check_r2_anti_rollback "desktop-manifest.json" "dist/manifest/desktop-manifest.json"
           fi
 
           # Step 1: Upload immutable versioned artifacts to v<ver>/* FIRST.
-          for f in dist/release/fdbase-v"${VERSION}"-*.tar.gz dist/release/fdbase-v"${VERSION}"-*.tar.gz.sha256 dist/release/SHA256SUMS dist/release/install.sh; do
+          shopt -s nullglob
+          for f in \
+            dist/release/fdbase-v"${VERSION}"-*.tar.gz \
+            dist/release/fdbase-v"${VERSION}"-*.tar.gz.sha256 \
+            dist/release/SHA256SUMS \
+            dist/release/install.sh \
+            dist/desktop/FDBase-v"${VERSION}"-*.tar.gz \
+            dist/desktop/FDBase-v"${VERSION}"-*.tar.gz.sha256 \
+            dist/desktop/FDBase-v"${VERSION}"-*.dmg \
+            dist/desktop/FDBase-v"${VERSION}"-*.dmg.sha256; do
             [[ -f "${f}" ]] || continue
             base="$(basename "${f}")"
             aws s3 cp "${f}" "s3://${CF_R2_BUCKET}/v${VERSION}/${base}" \
@@ -444,8 +792,12 @@ jobs:
           done
 
           # Step 2: Re-fetch uploaded v<ver>/* from R2 and strictly verify every SHA-256 checksum
-          # BEFORE touching manifest.json (prevents dangling or corrupted release pointers).
-          for f in dist/release/fdbase-v"${VERSION}"-*.tar.gz; do
+          # BEFORE touching manifest.json or desktop-manifest.json (prevents dangling/corrupted pointers).
+          for f in \
+            dist/release/fdbase-v"${VERSION}"-*.tar.gz \
+            dist/desktop/FDBase-v"${VERSION}"-*.tar.gz \
+            dist/desktop/FDBase-v"${VERSION}"-*.dmg; do
+            [[ -f "${f}" ]] || continue
             base="$(basename "${f}")"
             aws s3 cp "s3://${CF_R2_BUCKET}/v${VERSION}/${base}" "${VERIFY_DIR}/${base}" \
               --endpoint-url "${CF_R2_ENDPOINT}" \
@@ -463,8 +815,8 @@ jobs:
           done
           echo "Verified all uploaded R2 v${VERSION}/* artifact checksums."
 
-          # Step 3: Publish root install.sh, detached signature, then manifest.json LAST
-          # so one-line installs resolve at /install.sh and clients never observe a manifest without its matching .sig.
+          # Step 3: Publish root install.sh, detached signatures BEFORE their manifests
+          # so clients never observe a manifest without its matching .sig.
           aws s3 cp dist/release/install.sh "s3://${CF_R2_BUCKET}/install.sh" \
             --endpoint-url "${CF_R2_ENDPOINT}" \
             --region auto \
@@ -481,18 +833,52 @@ jobs:
             --content-type "application/json; charset=utf-8" \
             --cache-control "public, max-age=300, stale-while-revalidate=86400"
 
+          if [[ "${HAS_DESKTOP_MANIFEST}" == "true" ]]; then
+            aws s3 cp dist/manifest/desktop-manifest.json.sig "s3://${CF_R2_BUCKET}/desktop-manifest.json.sig" \
+              --endpoint-url "${CF_R2_ENDPOINT}" \
+              --region auto \
+              --content-type "text/plain; charset=utf-8" \
+              --cache-control "public, max-age=300, stale-while-revalidate=86400"
+            aws s3 cp dist/manifest/desktop-manifest.json "s3://${CF_R2_BUCKET}/desktop-manifest.json" \
+              --endpoint-url "${CF_R2_ENDPOINT}" \
+              --region auto \
+              --content-type "application/json; charset=utf-8" \
+              --cache-control "public, max-age=300, stale-while-revalidate=86400"
+          fi
+
+      - name: Stage GitHub Release assets
+        if: ${{ needs.prepare.outputs.publish == 'true' }}
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          rm -rf dist/gh-release
+          mkdir -p dist/gh-release
+          shopt -s nullglob
+          for f in \
+            dist/release/fdbase-v"${VERSION}"-*.tar.gz \
+            dist/release/fdbase-v"${VERSION}"-*.tar.gz.sha256 \
+            dist/release/SHA256SUMS \
+            dist/release/install.sh \
+            dist/manifest/manifest.json \
+            dist/manifest/manifest.json.sig \
+            dist/desktop/FDBase-v"${VERSION}"-*.tar.gz \
+            dist/desktop/FDBase-v"${VERSION}"-*.tar.gz.sha256 \
+            dist/desktop/FDBase-v"${VERSION}"-*.dmg \
+            dist/desktop/FDBase-v"${VERSION}"-*.dmg.sha256 \
+            dist/manifest/desktop-manifest.json \
+            dist/manifest/desktop-manifest.json.sig; do
+            [[ -f "${f}" ]] || continue
+            cp "${f}" dist/gh-release/
+          done
+          ls -lh dist/gh-release/
+
       - name: Publish GitHub Release assets
         if: ${{ needs.prepare.outputs.publish == 'true' }}
         uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
-          name: FDBase Rust ${{ needs.prepare.outputs.tag }}
+          name: FDBase ${{ needs.prepare.outputs.tag }}
           prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
           generate_release_notes: true
-          files: |
-            dist/release/fdbase-v${{ needs.prepare.outputs.version }}-*.tar.gz
-            dist/release/fdbase-v${{ needs.prepare.outputs.version }}-*.tar.gz.sha256
-            dist/release/SHA256SUMS
-            dist/release/install.sh
-            dist/manifest/manifest.json
-            dist/manifest/manifest.json.sig
+          files: dist/gh-release/*
