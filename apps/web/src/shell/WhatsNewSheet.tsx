@@ -9,6 +9,18 @@ import type {
   UpdateJobStatus,
   UpdateJobSummary,
 } from '../api/types';
+import {
+  formatDateTime,
+  formatRelativeDateTime,
+} from '../views/settings/settingsFormat';
+import {
+  DOCKER_UPGRADE_COMMAND,
+  formatChannelLabel,
+  formatVersionTag,
+  localizeUpdaterMessage,
+  parseReleaseNotes,
+  resolveUpdateCheckStatus,
+} from '../views/settings/updaterHelpers';
 import announcementsData from './announcements.json';
 import './whats-new-sheet.css';
 
@@ -70,18 +82,6 @@ const JOB_STATUS_LABELS: Record<UpdateJobStatus, string> = {
   failed: '失败',
 };
 
-function formatDateTime(iso: string | null | undefined): string {
-  if (!iso) return '—';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
-
 function getJobStatusTone(status: UpdateJobStatus): string {
   if (status === 'succeeded') return ' is-succeeded';
   if (status === 'failed' || status === 'rolled_back') return ' is-failed';
@@ -89,38 +89,28 @@ function getJobStatusTone(status: UpdateJobStatus): string {
 }
 
 function renderNotes(notesMd: string | null | undefined) {
-  const trimmed = notesMd?.trim();
-  if (!trimmed) {
+  const parsed = parseReleaseNotes(notesMd);
+  if (!parsed) {
     const fallbackHighlights = ANNOUNCEMENTS[0]?.highlights ?? [];
-    if (fallbackHighlights.length > 0) {
-      return (
-        <ul className="sheet-notes-list">
-          {fallbackHighlights.map((item, index) => (
-            <li key={index}>{item}</li>
-          ))}
-        </ul>
-      );
-    }
-    return null;
-  }
-
-  const lines = trimmed
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const bulletLines = lines.filter((line) => /^[-*•]\s+/.test(line));
-
-  if (bulletLines.length === lines.length && bulletLines.length > 0) {
+    if (fallbackHighlights.length === 0) return null;
     return (
       <ul className="sheet-notes-list">
-        {bulletLines.map((line, index) => (
-          <li key={index}>{line.replace(/^[-*•]\s+/, '')}</li>
+        {fallbackHighlights.map((item, index) => (
+          <li key={index}>{item}</li>
         ))}
       </ul>
     );
   }
-
-  return <p className="sheet-notes-paragraph">{trimmed}</p>;
+  if (parsed.kind === 'bullets') {
+    return (
+      <ul className="sheet-notes-list">
+        {parsed.items.map((item, index) => (
+          <li key={index}>{item}</li>
+        ))}
+      </ul>
+    );
+  }
+  return <p className="sheet-notes-paragraph">{parsed.text}</p>;
 }
 
 export function WhatsNewSheet({
@@ -141,16 +131,16 @@ export function WhatsNewSheet({
   const [copied, setCopied] = useState(false);
 
   const effectiveCheck = liveCheck ?? updateCheck ?? null;
+  const checkStatus = resolveUpdateCheckStatus(effectiveCheck);
   const currentVersion =
-    effectiveCheck?.current_version ?? versionInfo?.version ?? '0.1.0';
+    effectiveCheck?.current_version ?? versionInfo?.version ?? '1.0.0';
   const updateAvailable =
-    effectiveCheck?.update_available ??
-    Boolean(versionInfo?.updateAvailable);
+    checkStatus === 'available' || Boolean(versionInfo?.updateAvailable);
   const latestVersion =
     effectiveCheck?.latest_version ?? versionInfo?.latestVersion ?? null;
-  const channel = effectiveCheck?.channel ?? 'stable';
-  const targetVersion = latestVersion ?? currentVersion;
-  const upgradeCommand = `./deploy/scripts/upgrade-docker.sh ${targetVersion}`;
+  const channelLabel = formatChannelLabel(effectiveCheck?.channel);
+  const upgradeCommand = DOCKER_UPGRADE_COMMAND;
+  const diagnosticReason = localizeUpdaterMessage(effectiveCheck?.message);
 
   const loadJobs = useCallback(async (signal?: AbortSignal) => {
     setLoadingJobs(true);
@@ -188,12 +178,30 @@ export function WhatsNewSheet({
       setLiveCheck(res);
       await onRefreshCheck?.();
       await loadJobs();
-      setFeedback({
-        text: res.update_available
-          ? `检测到新版本 ${res.latest_version ?? ''}`
-          : '已是当前通道最新版本。',
-        isError: false,
-      });
+      const nextStatus = resolveUpdateCheckStatus(res);
+      if (nextStatus === 'available') {
+        setFeedback({
+          text: `发现新版本 ${formatVersionTag(res.latest_version)}`,
+          isError: false,
+        });
+      } else if (nextStatus === 'up_to_date') {
+        setFeedback({
+          text: '已是当前通道最新版本。',
+          isError: false,
+        });
+      } else if (nextStatus === 'unconfigured') {
+        const reason = localizeUpdaterMessage(res.message);
+        setFeedback({
+          text: reason ? `未配置更新源：${reason}` : '未配置更新源。',
+          isError: false,
+        });
+      } else {
+        const reason = localizeUpdaterMessage(res.message);
+        setFeedback({
+          text: reason ? `检查失败：${reason}` : '检查更新失败，请稍后重试。',
+          isError: true,
+        });
+      }
     } catch (err) {
       setFeedback({
         text: humanizeApiError(err),
@@ -235,7 +243,12 @@ export function WhatsNewSheet({
                 <span className="sheet-version-label">
                   {updateAvailable ? '可升级版本' : '当前运行版本'}
                 </span>
-                <span className="sheet-version-sub">通道：{channel}</span>
+                <span className="sheet-version-sub">
+                  通道：{channelLabel}
+                  {effectiveCheck?.checked_at
+                    ? ` · 检查于 ${formatRelativeDateTime(effectiveCheck.checked_at)}`
+                    : ''}
+                </span>
               </div>
               <div className="sheet-version-delta tabular-nums">
                 <span className="sheet-version-code">{currentVersion}</span>
@@ -292,7 +305,17 @@ export function WhatsNewSheet({
                 </div>
               ) : (
                 <Dialog.Description className="sheet-rollback-box">
-                  当前已是最新版本。
+                  {checkStatus === 'up_to_date'
+                    ? '当前已是最新版本。'
+                    : checkStatus === 'unconfigured'
+                      ? diagnosticReason
+                        ? `未配置更新源：${diagnosticReason}`
+                        : '未配置更新源，请在常规设置中填写更新清单地址。'
+                      : checkStatus === 'check_failed'
+                        ? diagnosticReason
+                          ? `检查更新失败：${diagnosticReason}`
+                          : '检查更新失败，请稍后重试。'
+                        : '尚未检查更新，点击下方「重新检查」获取最新状态。'}
                 </Dialog.Description>
               )}
             </div>

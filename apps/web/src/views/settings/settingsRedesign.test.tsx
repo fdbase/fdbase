@@ -558,7 +558,7 @@ describe('SettingsView redesign: sidebar, split sections, search jump & back-to-
     });
     expect(onSelect).toHaveBeenCalledWith('b');
 
-    // General page uses SettingsOptionCards for update channel & mode and collapses low-level params in <details>
+    // General page uses SettingsOptionCards for update channel (stable/beta) & mode and collapses low-level params in <details>
     await act(async () => {
       root!.render(<SettingsView section="general" />);
     });
@@ -566,13 +566,13 @@ describe('SettingsView redesign: sidebar, split sections, search jump & back-to-
       container!,
       (n) => n.getAttribute('role') === 'radio',
     );
-    // 3 update channels + 2 update modes
-    expect(generalRadios).toHaveLength(5);
+    // 2 update channels (stable, beta) + 2 update modes (binary, docker)
+    expect(generalRadios).toHaveLength(4);
     const generalDetails = findAllNodes(
       container!,
       (n) => n.tagName === 'DETAILS',
     );
-    expect(generalDetails.length).toBeGreaterThanOrEqual(3);
+    expect(generalDetails.length).toBeGreaterThanOrEqual(2);
     expect(
       findAllNodes(container!, (n) =>
         (n.getAttribute('class') ?? '').includes('settings-row-icon'),

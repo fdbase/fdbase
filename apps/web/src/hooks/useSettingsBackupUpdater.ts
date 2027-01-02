@@ -11,59 +11,31 @@ import {
 } from '../api/endpoints';
 import type {
   ApplyUpdateResponse,
-  BackupRestoreMode,
   CreateEncryptedBackupResponse,
   RemoteSyncReceipt,
   SignedReleaseManifest,
-  UpdateMode,
   UpdateProgressSnapshot,
   VerifyManifestResponse,
   VerifyOrRestoreBackupResponse,
 } from '../api/types';
+import {
+  buildApplyUpdatePayload,
+  type ApplyUpdateFormState,
+  type BackupUpdaterFeedback,
+  type CreateBackupFormState,
+  type ManifestVerifyFormState,
+  type RemoteSyncFormState,
+  type RestoreBackupFormState,
+} from './settings/backupUpdaterTypes';
 
-export interface ManifestVerifyFormState {
-  manifestRawB64: string;
-  detachedSignatureB64: string;
-  publicKeyOverride: string;
-  requireExpiresAt: boolean;
-}
-
-export interface ApplyUpdateFormState {
-  targetVersion: string;
-  artifactUrl: string;
-  expectedSha256: string;
-  signatureB64: string;
-  publicKeyOverride: string;
-  targetBinaryPath: string;
-  healthzUrl: string;
-  mode: UpdateMode;
-}
-
-export interface CreateBackupFormState {
-  passphrase: string;
-  sourceInstance: string;
-  filename: string;
-  includePgDump: boolean;
-  includeBlobs: boolean;
-}
-
-export interface RestoreBackupFormState {
-  passphrase: string;
-  backupFilename: string;
-  mode: BackupRestoreMode;
-  restoreSubdir: string;
-}
-
-export interface RemoteSyncFormState {
-  backupFilename: string;
-  remoteUrl: string;
-  remoteBearerToken: string;
-}
-
-export type BackupUpdaterFeedback =
-  | { kind: 'none' }
-  | { kind: 'notice'; message: string }
-  | { kind: 'error'; message: string };
+export type {
+  ApplyUpdateFormState,
+  BackupUpdaterFeedback,
+  CreateBackupFormState,
+  ManifestVerifyFormState,
+  RemoteSyncFormState,
+  RestoreBackupFormState,
+};
 
 type OpsPhase =
   | 'idle'
@@ -192,8 +164,24 @@ export function useSettingsBackupUpdater(
     }));
     setFeedback({
       kind: 'notice',
-      message: `已填充发布版本 v${release.version} 的增量包参数，请核对目标二进制路径后执行升级。`,
+      message: `已填充发布版本 v${release.version} 的增量包参数（目标二进制路径留空时自动解析当前程序）。`,
     });
+  };
+
+  const requestOneClickUpgrade = (targetVersion: string) => {
+    const trimmed = targetVersion.trim();
+    if (!isAdmin || applyBusy || !trimmed) return;
+    setApplyForm((prev) => ({
+      ...prev,
+      targetVersion: trimmed,
+      artifactUrl: '',
+      expectedSha256: '',
+      signatureB64: '',
+      targetBinaryPath: '',
+      mode: 'binary',
+    }));
+    setFeedback({ kind: 'none' });
+    setConfirmDialog('apply_update');
   };
 
   const handleVerifyManifest = async (event: FormEvent) => {
@@ -237,16 +225,10 @@ export function useSettingsBackupUpdater(
   const requestApplyUpdate = (event: FormEvent) => {
     event.preventDefault();
     if (!isAdmin || applyBusy) return;
-    if (
-      !applyForm.targetVersion.trim() ||
-      !applyForm.artifactUrl.trim() ||
-      !applyForm.expectedSha256.trim() ||
-      !applyForm.signatureB64.trim() ||
-      !applyForm.targetBinaryPath.trim()
-    ) {
+    if (!applyForm.targetVersion.trim()) {
       setFeedback({
         kind: 'error',
-        message: '请完整填写目标版本、安装包地址、SHA-256、Ed25519 签名与目标二进制路径。',
+        message: '请填写目标版本号。',
       });
       return;
     }
@@ -259,16 +241,7 @@ export function useSettingsBackupUpdater(
     setOpsPhase('applying_update');
     setFeedback({ kind: 'none' });
     try {
-      const res = await applyUpdate({
-        target_version: applyForm.targetVersion.trim(),
-        artifact_url: applyForm.artifactUrl.trim(),
-        expected_sha256: applyForm.expectedSha256.trim(),
-        signature_b64: applyForm.signatureB64.trim(),
-        public_key_override: applyForm.publicKeyOverride.trim() || null,
-        target_binary_path: applyForm.targetBinaryPath.trim(),
-        healthz_url: applyForm.healthzUrl.trim() || null,
-        mode: applyForm.mode,
-      });
+      const res = await applyUpdate(buildApplyUpdatePayload(applyForm));
       setApplyResult(res);
       setConfirmDialog('none');
       setFeedback({
@@ -442,6 +415,7 @@ export function useSettingsBackupUpdater(
     feedback,
     loadUpdaterSnapshot,
     selectReleaseForApply,
+    requestOneClickUpgrade,
     handleVerifyManifest,
     requestApplyUpdate,
     handleConfirmApplyUpdate,

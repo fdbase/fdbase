@@ -8,13 +8,20 @@ import {
 import type { UpdateJobStatus } from '../../api/types';
 import type { useSettingsGeneral } from '../../hooks/useSettings';
 import { guardFormImeEnter } from '../../lib/ime';
-import { formatDateTime } from './settingsFormat';
+import { formatDateTime, formatRelativeDateTime } from './settingsFormat';
 import {
   SettingsAdvancedDetails,
   SettingsOptionCards,
   SettingsRowIcon,
   type SettingsOptionCardItem,
 } from './SettingsVisualControls';
+import {
+  formatChannelLabel,
+  formatVersionTag,
+  localizeUpdaterMessage,
+  normalizeUpdateChannel,
+  resolveUpdateCheckStatus,
+} from './updaterHelpers';
 
 const UPDATE_JOB_LABELS: Record<UpdateJobStatus, string> = {
   pending: '等待中',
@@ -36,11 +43,6 @@ const UPDATE_CHANNEL_OPTIONS: ReadonlyArray<SettingsOptionCardItem<string>> = [
     value: 'beta',
     title: '预览版',
     icon: <FlaskConical size={15} strokeWidth={1.75} />,
-  },
-  {
-    value: 'nightly',
-    title: '每日构建',
-    icon: <Sparkles size={15} strokeWidth={1.75} />,
   },
 ];
 
@@ -68,6 +70,37 @@ export function GeneralSystemPanel({
 
   const isLoading = phase === 'loading';
   const isSaving = phase === 'saving';
+  const checkStatus = resolveUpdateCheckStatus(effectiveCheck);
+  const channelLabel = formatChannelLabel(
+    effectiveCheck?.channel ?? form.updateChannel,
+  );
+  const checkedAtRelative = effectiveCheck?.checked_at
+    ? formatRelativeDateTime(effectiveCheck.checked_at)
+    : null;
+  const publishedAtRelative = effectiveCheck?.published_at
+    ? formatRelativeDateTime(effectiveCheck.published_at)
+    : null;
+  const diagnosticReason = localizeUpdaterMessage(effectiveCheck?.message);
+
+  const versionSubtext = (() => {
+    const parts: string[] = [`通道：${channelLabel}`];
+    if (checkStatus === 'available' && effectiveCheck?.latest_version) {
+      parts.push(`发现新版本 ${formatVersionTag(effectiveCheck.latest_version)}`);
+      if (publishedAtRelative) parts.push(`发布于 ${publishedAtRelative}`);
+    } else if (checkStatus === 'up_to_date') {
+      parts.push('已是最新');
+    } else if (checkStatus === 'unconfigured') {
+      parts.push(diagnosticReason ? `未配置更新源（${diagnosticReason}）` : '未配置更新源');
+    } else if (checkStatus === 'check_failed') {
+      parts.push(diagnosticReason ? `检查失败：${diagnosticReason}` : '检查失败');
+    } else {
+      parts.push('尚未检查更新');
+    }
+    if (checkedAtRelative) {
+      parts.push(`检查于 ${checkedAtRelative}`);
+    }
+    return parts.join(' · ');
+  })();
 
   return (
     <>
@@ -110,11 +143,11 @@ export function GeneralSystemPanel({
           <SettingsOptionCards
             id="settings-update-channel"
             ariaLabel="更新通道"
-            value={form.updateChannel || 'stable'}
+            value={normalizeUpdateChannel(form.updateChannel)}
             options={UPDATE_CHANNEL_OPTIONS}
             onChange={(val) => updateFormField('updateChannel', val)}
             disabled={!isAdmin || isLoading}
-            columns={3}
+            columns={2}
           />
         </div>
 
@@ -162,22 +195,42 @@ export function GeneralSystemPanel({
             </SettingsRowIcon>
             <div className="settings-row-info">
               <span className="settings-row-title">当前运行版本</span>
-              <span className="settings-row-sub">
-                {effectiveCheck?.update_available && effectiveCheck.latest_version
-                  ? `检测到新版本 ${effectiveCheck.latest_version}（通道：${effectiveCheck.channel}）`
-                  : `通道：${effectiveCheck?.channel ?? form.updateChannel} · 已是最新`}
+              <span
+                className="settings-row-sub tabular-nums"
+                title={
+                  effectiveCheck?.checked_at
+                    ? `上次检查时间：${formatDateTime(effectiveCheck.checked_at)}`
+                    : undefined
+                }
+              >
+                {versionSubtext}
               </span>
             </div>
           </div>
           <div className="settings-badges">
             <span className="settings-mono-badge tabular-nums">
-              {currentVersion}
+              {formatVersionTag(currentVersion)}
             </span>
-            {effectiveCheck?.update_available &&
-            effectiveCheck.latest_version ? (
-              <span className="settings-pill is-ok tabular-nums">
-                可升至 {effectiveCheck.latest_version}
+            {effectiveCheck?.deployment_mode ? (
+              <span className="settings-pill">
+                {effectiveCheck.deployment_mode === 'docker'
+                  ? '容器部署'
+                  : '二进制部署'}
               </span>
+            ) : null}
+            {checkStatus === 'available' && effectiveCheck?.latest_version ? (
+              <span className="settings-pill is-ok tabular-nums">
+                发现新版本 {formatVersionTag(effectiveCheck.latest_version)}
+              </span>
+            ) : null}
+            {checkStatus === 'up_to_date' ? (
+              <span className="settings-pill is-ok">已是最新</span>
+            ) : null}
+            {checkStatus === 'unconfigured' ? (
+              <span className="settings-pill">未配置更新源</span>
+            ) : null}
+            {checkStatus === 'check_failed' ? (
+              <span className="settings-pill is-danger">检查失败</span>
             ) : null}
           </div>
         </div>

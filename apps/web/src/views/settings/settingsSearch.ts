@@ -108,7 +108,7 @@ const entry = (
 ): SettingsSearchEntry => ({ id, section, anchorId, title, subtitle, groupLabel, keywords });
 
 export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
-  entry('sec-general', 'general', 'general-site', '常规 · 站点名称与更新通道', '配置站点名称、更新通道与更新清单 URL', '基础设置', ['常规', 'general', 'site', '站点', '更新通道', 'stable', 'beta', 'nightly', 'manifest', 'release.json', '系统']),
+  entry('sec-general', 'general', 'general-site', '常规 · 站点名称与更新通道', '配置站点名称、更新通道与更新清单 URL', '基础设置', ['常规', 'general', 'site', '站点', '更新通道', 'stable', 'beta', 'manifest', 'release.json', '系统']),
   entry('sec-general-version', 'general', 'general-version', '运行版本与升级历史', '查看当前版本、检查更新与历史升级任务', '基础设置', ['版本', 'version', '升级', '更新', 'update', 'whatsnew', '发布']),
   entry('sec-general-updater', 'general', 'general-updater', '增量更新与 Ed25519 验签', '实时更新进度、清单签名校验与一键安全升级', '基础设置', ['增量更新', 'updater', 'ed25519', '验签', '回滚', 'rollback', 'sha256', 'binary', 'docker']),
   entry('sec-appearance-device', 'appearance', 'appearance-device-theme', '外观 · 当前设备主题', '切换浅色、深色或跟随系统外观', '基础设置', ['外观', 'appearance', '主题', 'theme', '浅色', '深色', '暗黑', 'light', 'dark', 'system', '配色']),

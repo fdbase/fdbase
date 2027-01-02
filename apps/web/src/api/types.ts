@@ -17,7 +17,7 @@ export type {
 } from './adr0008Types';
 
 export type {
-  ApiTokenSummary, ApplyUpdateOutcome, ApplyUpdateRequest, ApplyUpdateResponse,
+  ApiTokenSummary, ApplyUpdateOutcome, ApplyUpdateResponse,
   ApprovalDecision, ApprovalId, ApprovalRiskLevel, ApprovalStatus,
   AttentionDot, AuditLogEntry, AuthResponse,
   AutoTitleRequest, BackupBlobEntry, BackupRestoreMode, BootstrapSetupTemplatesRequest,
@@ -57,7 +57,7 @@ export type {
   SpaceId, SpaceMemberSummary, SpaceRole, SpaceSummary,
   StopStreamResponse, StreamMessageRequest, SyncBackupToRemoteRequest, TableId,
   TokenUsage, ToolDescriptor, ToolExecutionOutput, ToolRiskLevel,
-  TriggerUpdateRequest, UpdateCalendarEventRequest, UpdateCalendarRequest, UpdateCheckResponse,
+  TriggerUpdateRequest, UpdateCalendarEventRequest, UpdateCalendarRequest,
   UpdateConversationRequest, UpdateDocumentRequest, UpdateFolderRequest, UpdateJobId,
   UpdateJobStatus, UpdateJobSummary, UpdateMcpServerRequest, UpdateMemberRequest,
   UpdateMemoryProviderConfigRequest, UpdateMode, UpdatePhase, UpdatePluginStateRequest,
@@ -374,6 +374,7 @@ export type UpdateSpaceMemoryResult =
    Auto-Incremental Updater & Encrypted Backup/Restore/Sync (P2-2)
    ========================================================================== */
 
+export * from './updaterTypes';
 export * from './workflows';
 export type {
   PluginCapabilitySlot,

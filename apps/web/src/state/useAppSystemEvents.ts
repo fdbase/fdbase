@@ -143,12 +143,17 @@ export function useAppSystemEvents({
           break;
         case 'update_available':
           setUpdateCheck((prev) => ({
-            current_version: prev?.current_version ?? versionLabel ?? '0.1.0',
+            current_version: prev?.current_version ?? versionLabel ?? '1.0.0',
             latest_version: ev.version,
             update_available: true,
+            status: 'available',
             notes_md: prev?.notes_md ?? '',
             channel: prev?.channel ?? 'stable',
             published_at: prev?.published_at ?? null,
+            checked_at: prev?.checked_at ?? null,
+            source_url: prev?.source_url ?? null,
+            message: prev?.message ?? null,
+            deployment_mode: prev?.deployment_mode,
           }));
           void refreshUpdates();
           break;

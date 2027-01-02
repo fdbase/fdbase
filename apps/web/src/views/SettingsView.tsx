@@ -12,6 +12,7 @@ import { BackupSection } from './settings/BackupSection';
 import { CorePluginsSection } from './settings/CorePluginsSection';
 import { GeneralSystemPanel } from './settings/GeneralSystemPanel';
 import { GeneralUpdaterPanel } from './settings/GeneralUpdaterPanel';
+import { resolveUpdateCheckStatus } from './settings/updaterHelpers';
 import { MembersSection } from './settings/MembersSection';
 import { ProvidersSection } from './settings/ProvidersSection';
 import { SecurityTokensSection } from './settings/SecuritySection';
@@ -52,9 +53,13 @@ function hasOpenOverlayInDocument(): boolean {
 
 function GeneralUpdatesSection({ isAdmin, onOpenWhatsNew }: { isAdmin: boolean; onOpenWhatsNew: () => void }) {
   const general = useSettingsGeneral(isAdmin);
-  const { phase, feedback, handleCheckUpdates } = general;
+  const { phase, feedback, effectiveCheck, currentVersion, handleCheckUpdates } = general;
   const ops = useSettingsBackupUpdater(isAdmin, () => { void handleCheckUpdates(); });
   const isChecking = phase === 'checking';
+  const hasOneClickUpgrade =
+    resolveUpdateCheckStatus(effectiveCheck) === 'available' &&
+    effectiveCheck?.deployment_mode !== 'docker' &&
+    isAdmin;
 
   return (
     <>
@@ -67,7 +72,7 @@ function GeneralUpdatesSection({ isAdmin, onOpenWhatsNew }: { isAdmin: boolean; 
             </button>
             <button
               type="button"
-              className="settings-action-btn is-primary"
+              className={`settings-action-btn${hasOneClickUpgrade ? '' : ' is-primary'}`}
               onClick={() => void handleCheckUpdates()}
               disabled={isChecking}
             >
@@ -83,7 +88,12 @@ function GeneralUpdatesSection({ isAdmin, onOpenWhatsNew }: { isAdmin: boolean; 
       {feedback.kind === 'error' ? <div className="settings-notice is-error" role="alert">{feedback.message}</div> : null}
       {feedback.kind === 'notice' ? <div className="settings-notice is-success" role="status">{feedback.message}</div> : null}
       <GeneralSystemPanel isAdmin={isAdmin} general={general} />
-      <GeneralUpdaterPanel isAdmin={isAdmin} ops={ops} />
+      <GeneralUpdaterPanel
+        isAdmin={isAdmin}
+        ops={ops}
+        updateCheck={effectiveCheck}
+        currentVersion={currentVersion}
+      />
     </>
   );
 }

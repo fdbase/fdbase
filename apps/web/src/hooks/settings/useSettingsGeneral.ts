@@ -3,6 +3,12 @@ import { humanizeApiError } from '../../api/client';
 import { checkUpdates, fetchSettings, listUpdateJobs, updateSettings } from '../../api/endpoints';
 import type { SystemSettingsView, UpdateCheckResponse, UpdateJobSummary } from '../../api/types';
 import { useAppActions, useAppSession, type ThemePreference } from '../../state/app-store';
+import {
+  formatVersionTag,
+  localizeUpdaterMessage,
+  normalizeUpdateChannel,
+  resolveUpdateCheckStatus,
+} from '../../views/settings/updaterHelpers';
 import type { SettingsFeedback } from './types';
 
 export type GeneralAsyncPhase = 'idle' | 'loading' | 'saving' | 'checking';
@@ -42,7 +48,7 @@ export function useSettingsGeneral(isAdmin: boolean) {
       setForm({
         siteName: settingsRes.site_name,
         defaultTheme: settingsRes.default_theme || 'system',
-        updateChannel: settingsRes.update_channel || 'stable',
+        updateChannel: normalizeUpdateChannel(settingsRes.update_channel),
         manifestUrl: settingsRes.update_manifest_url ?? '',
       });
       setJobs(jobsRes);
@@ -77,14 +83,14 @@ export function useSettingsGeneral(isAdmin: boolean) {
         const updated = await updateSettings({
           site_name: form.siteName.trim() || null,
           default_theme: form.defaultTheme,
-          update_channel: form.updateChannel,
+          update_channel: normalizeUpdateChannel(form.updateChannel),
           update_manifest_url: form.manifestUrl.trim() || null,
         });
         setSettings(updated);
         setForm({
           siteName: updated.site_name,
           defaultTheme: updated.default_theme,
-          updateChannel: updated.update_channel,
+          updateChannel: normalizeUpdateChannel(updated.update_channel),
           manifestUrl: updated.update_manifest_url ?? '',
         });
         setFeedback({ kind: 'notice', message: '系统设置已保存。' });
@@ -105,12 +111,34 @@ export function useSettingsGeneral(isAdmin: boolean) {
       setLiveCheck(res);
       await refreshUpdates();
       setJobs(await listUpdateJobs(20).catch(() => jobs));
-      setFeedback({
-        kind: 'notice',
-        message: res.update_available
-          ? `检测到新版本 ${res.latest_version ?? ''}，可点击「查看版本详情」获取升级命令。`
-          : `当前版本 ${res.current_version} 已是最新。`,
-      });
+      const status = resolveUpdateCheckStatus(res);
+      if (status === 'available') {
+        setFeedback({
+          kind: 'notice',
+          message: `发现新版本 ${formatVersionTag(res.latest_version)}，可在下方查看更新说明并升级。`,
+        });
+      } else if (status === 'up_to_date') {
+        setFeedback({
+          kind: 'notice',
+          message: `当前版本 ${formatVersionTag(res.current_version)} 已是最新。`,
+        });
+      } else if (status === 'unconfigured') {
+        const reason = localizeUpdaterMessage(res.message);
+        setFeedback({
+          kind: 'notice',
+          message: reason
+            ? `未配置更新源：${reason}。`
+            : '未配置更新源，请在高级选项中设置更新清单地址。',
+        });
+      } else {
+        const reason = localizeUpdaterMessage(res.message);
+        setFeedback({
+          kind: 'error',
+          message: reason
+            ? `检查更新失败：${reason}`
+            : '检查更新失败，请稍后重试。',
+        });
+      }
     } catch (err) {
       setFeedback({ kind: 'error', message: humanizeApiError(err) });
     } finally {
