@@ -861,14 +861,9 @@ export function PluginsSettingsPane(): JSX.Element {
                             <View class="w-9 h-9 rounded-[10px] bg-tint-field items-center justify-center shrink-0">
                               <ToneIcon name="blocks" size={16} class="tint-ink-secondary" />
                             </View>
-                            <View class="flex-1 min-w-0 gap-0.5">
-                              <Text class="text-base font-medium text-foreground">
-                                {t("settings.plugins.emptyMcpTitle")}
-                              </Text>
-                              <Text class="text-sm text-ink-secondary truncate">
-                                {t("settings.plugins.emptyMcpDesc")}
-                              </Text>
-                            </View>
+                            <Text class="text-base font-medium text-foreground truncate">
+                              {t("settings.plugins.emptyMcpTitle")}
+                            </Text>
                           </View>
                           <ToneButton
                             variant="secondary"
@@ -919,14 +914,9 @@ export function PluginsSettingsPane(): JSX.Element {
                             <View class="w-9 h-9 rounded-[10px] bg-tint-field items-center justify-center shrink-0">
                               <ToneIcon name="sparkles" size={16} class="tint-ink-secondary" />
                             </View>
-                            <View class="flex-1 min-w-0 gap-0.5">
-                              <Text class="text-base font-medium text-foreground">
-                                {t("settings.plugins.emptySkillTitle")}
-                              </Text>
-                              <Text class="text-sm text-ink-secondary truncate">
-                                {t("settings.plugins.emptySkillDesc")}
-                              </Text>
-                            </View>
+                            <Text class="text-base font-medium text-foreground truncate">
+                              {t("settings.plugins.emptySkillTitle")}
+                            </Text>
                           </View>
                           <ToneButton
                             variant="secondary"

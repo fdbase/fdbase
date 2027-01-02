@@ -758,14 +758,14 @@ describe("Plugin Marketplace App Store UI & Detail Page (headless)", () => {
     await app.press("id:plugin-uninstall-locale-locale-en");
     await app.waitFor("id:plugin-install-locale-locale-en");
 
-    // Only zh-TW remains -> uninstall is blocked by lastLocaleGuard
+    // Only zh-TW remains -> uninstall is blocked by lastLocaleGuard (full copy lives in detail view)
     const guardA11y = app.accessibility("id:plugin-uninstall-locale-locale-zh-tw");
     expect(guardA11y?.disabled).toBe(true);
-    expect(app.texts().some((txt) => txt.includes("至少需保留一種介面語言"))).toBe(true);
 
-    // Detail view also surfaces last-locale guard banner & disabled uninstall button
+    // Detail view surfaces last-locale guard banner & disabled uninstall button
     await app.press("id:plugin-card-open-locale-zh-tw");
     await app.waitFor("id:plugin-detail-locale-guard");
+    expect(app.texts().some((txt) => txt.includes("至少需保留一種介面語言"))).toBe(true);
     expect(app.accessibility("id:plugin-detail-uninstall-locale-btn")?.disabled).toBe(true);
     await app.press("id:plugin-detail-back");
     await app.waitFor("id:plugins-section-locales");

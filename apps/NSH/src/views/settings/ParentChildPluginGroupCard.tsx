@@ -1,13 +1,10 @@
 /**
- * ParentChildPluginGroupCard — Clear visual mental model for ADR-0008 §2.1 two-layer core modules.
+ * ParentChildPluginGroupCard — Ultra-minimal two-layer host + nested sub-module card (ADR-0008 §2.1).
  *
- * Visual hierarchy:
- * 1. Top Host Workspace Header: prominent 40px icon, `Primary Workspace` pill badge, `Open` CTA,
- *    and master switch — immediately communicating it is a top-level sidebar host.
- * 2. Embedded Capability Dock: recessed rounded tray nested inside the host card with live
- *    `N/M enabled` counter, clean collapse control, and a 2-column grid of modular sub-capability
- *    cards. When the host is turned off, the entire dock dims and clearly states that child
- *    capabilities are paused while preserving their individual switches.
+ * Visual discipline:
+ * - Zero redundant subtitles, zero explanatory footnotes, zero filler badges.
+ * - Full details live inside PluginDetailView when clicked.
+ * - Pure structural hierarchy: Host Header -> recessed 2-column sub-module tray.
  *
  * Strictly obeys NSH fine-grained reactivity (never destructures `props`, zero nested Buttons).
  */
@@ -67,7 +64,7 @@ export function ParentChildPluginGroupCard(
       <View
         testID={`plugin-child-row-${child().slug}`}
         style={G2}
-        class={`flex-1 min-w-0 rounded-[11px] border border-border/80 bg-surface px-3.5 py-3 flex-row items-center gap-3 hover:border-outline ${
+        class={`flex-1 min-w-0 rounded-[11px] border border-border/80 bg-surface px-3.5 py-2.5 flex-row items-center gap-3 hover:border-outline ${
           inheritedOff() ? "opacity-55" : ""
         }`}
       >
@@ -85,23 +82,18 @@ export function ParentChildPluginGroupCard(
             category={child().kind}
             size="sm"
           />
-          <View class="flex-1 min-w-0 gap-0.5">
-            <View class="flex-row items-center gap-1.5 min-w-0">
-              <Text class="text-sm font-semibold text-foreground truncate">
-                {child().title}
-              </Text>
-              <If when={inheritedOff()}>
-                <Text
-                  testID={`plugin-inherited-off-${child().slug}`}
-                  class="text-xs text-ink-tertiary shrink-0"
-                >
-                  {isZh() ? "随父插件停用" : "Inherited off"}
-                </Text>
-              </If>
-            </View>
-            <Text class="text-xs text-ink-secondary truncate">
-              {child().tagline}
+          <View class="flex-1 min-w-0 flex-row items-center gap-2">
+            <Text class="text-base font-medium text-foreground truncate">
+              {child().title}
             </Text>
+            <If when={inheritedOff()}>
+              <Text
+                testID={`plugin-inherited-off-${child().slug}`}
+                class="text-xs text-ink-tertiary shrink-0"
+              >
+                {isZh() ? "随父插件停用" : "Inherited off"}
+              </Text>
+            </If>
           </View>
         </Button>
 
@@ -125,8 +117,8 @@ export function ParentChildPluginGroupCard(
       style={G2}
       class="w-full rounded-[16px] border border-border bg-panel overflow-hidden"
     >
-      {/* 1. Host Workspace Header (Primary Top-Level Module) */}
-      <View class="px-5 py-4 flex-row items-center gap-3.5">
+      {/* 1. Clean Host Header: Icon + Title + Open + Master Switch */}
+      <View class="px-5 py-3.5 flex-row items-center gap-3.5">
         <Button
           testID={`plugin-parent-open-${parent().slug}`}
           accessibilityLabel={parent().title}
@@ -141,19 +133,9 @@ export function ParentChildPluginGroupCard(
             category={parent().kind}
             size="md"
           />
-          <View class="flex-1 min-w-0 gap-1">
-            <View class="flex-row items-center gap-2 min-w-0">
-              <Text class="text-base font-semibold text-foreground truncate">
-                {parent().title}
-              </Text>
-              <View class="px-2 py-0.5 rounded-full bg-tint-field shrink-0">
-                <Text class="text-xs font-medium text-ink-secondary">
-                  {isZh() ? "一级工作台" : "Primary Host"}
-                </Text>
-              </View>
-            </View>
-            <Text class="text-sm text-ink-secondary truncate">{parent().tagline}</Text>
-          </View>
+          <Text class="text-base font-semibold text-foreground truncate">
+            {parent().title}
+          </Text>
         </Button>
 
         <View class="shrink-0 flex-row items-center gap-2.5">
@@ -179,30 +161,16 @@ export function ParentChildPluginGroupCard(
         </View>
       </View>
 
-      {/* 2. Embedded Capability Dock (Nested Sub-Capabilities) */}
+      {/* 2. Recessed Nested Sub-Modules Tray */}
       <If when={props.group.children.length > 0}>
         <View
           style={G2}
           class="mx-4 mb-4 rounded-[12px] border border-border/80 bg-background/70 overflow-hidden"
         >
-          {/* Dock Header Bar */}
           <View class="px-3.5 py-2 flex-row items-center justify-between gap-2 border-b border-border/60">
-            <View class="flex-row items-center gap-2 min-w-0">
-              <ToneIcon
-                name="layers"
-                size={13}
-                class={parentEffective() ? "tint-ink-secondary shrink-0" : "tint-ink-tertiary shrink-0"}
-              />
-              <Text class="text-xs font-medium text-ink-secondary truncate">
-                {parentEffective()
-                  ? isZh()
-                    ? `内嵌子能力 · ${activeChildCount()}/${props.group.children.length} 已启用`
-                    : `Embedded capabilities · ${activeChildCount()}/${props.group.children.length} active`
-                  : isZh()
-                    ? `主工作台已关闭 · ${props.group.children.length} 项子能力暂停中`
-                    : `Host disabled · ${props.group.children.length} capabilities paused`}
-              </Text>
-            </View>
+            <Text class="text-xs text-ink-tertiary tabular-nums">
+              {`${activeChildCount()} / ${props.group.children.length}`}
+            </Text>
 
             <Button
               testID={`plugin-parent-collapse-${parent().slug}`}
@@ -210,20 +178,11 @@ export function ParentChildPluginGroupCard(
               accessibilityLabel={parent().title}
               style={AGENT_MOTION.hover}
               onPress={() => expanded.update((v) => !v)}
-              class="px-2 py-0.5 rounded-sm flex-row items-center gap-1 bg-transparent hover:bg-tint-field shrink-0"
+              class="px-1.5 py-0.5 rounded-sm flex-row items-center gap-1 bg-transparent hover:bg-tint-field shrink-0"
             >
-              <Text class="text-xs text-ink-tertiary">
-                {expanded()
-                  ? isZh()
-                    ? "收起"
-                    : "Collapse"
-                  : isZh()
-                    ? "展开"
-                    : "Expand"}
-              </Text>
               <ToneIcon
                 name={expanded() ? "chevron-up" : "chevron-down"}
-                size={12}
+                size={13}
                 class="tint-ink-tertiary"
               />
             </Button>
@@ -239,13 +198,11 @@ export function ParentChildPluginGroupCard(
                 <If when={!parentEffective()}>
                   <View
                     testID={`plugin-parent-off-banner-${parent().slug}`}
-                    class="px-3 py-2 rounded-[8px] bg-tint-field flex-row items-center gap-2"
+                    class="px-3 py-1.5 rounded-[8px] bg-tint-field flex-row items-center gap-2"
                   >
-                    <ToneIcon name="info" size={13} class="tint-ink-secondary shrink-0" />
+                    <ToneIcon name="info" size={13} class="tint-ink-tertiary shrink-0" />
                     <Text class="text-xs text-ink-secondary">
-                      {isZh()
-                        ? `重新开启「${parent().title}」后，以下子能力将自动恢复各自的开关状态。`
-                        : `Re-enabling "${parent().title}" restores each sub-capability's saved switch state.`}
+                      {isZh() ? "主模块已关闭" : "Host module disabled"}
                     </Text>
                   </View>
                 </If>
@@ -265,14 +222,6 @@ export function ParentChildPluginGroupCard(
                     )}
                   </Each>
                 </View>
-
-                <If when={parentEffective()}>
-                  <Text class="text-xs text-ink-tertiary px-0.5 pt-0.5">
-                    {isZh()
-                      ? `这些能力随「${parent().title}」一同生效；关闭主工作台将统一暂停并保留各自开关。`
-                      : `Active inside "${parent().title}"; disabling the host pauses them while preserving individual switches.`}
-                  </Text>
-                </If>
               </View>
             }
           >

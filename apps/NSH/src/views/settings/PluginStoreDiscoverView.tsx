@@ -122,10 +122,6 @@ export function PluginStoreDiscoverView(props: PluginStoreDiscoverViewProps): JS
       .filter((i) => i.kind === "mcp" || i.kind === "skill" || i.kind === "plugin" || i.kind === "harness")
       .slice(0, 4);
 
-  const mcpCount = () => props.items.filter((i) => i.kind === "mcp").length;
-  const skillCount = () => props.items.filter((i) => i.kind === "skill").length;
-  const harnessCount = () => props.items.filter((i) => i.kind === "harness").length;
-
   const renderShelfRows = (list: () => StorePluginItem[]) => (
     <View class="gap-1">
       <Each of={pairItems(list())} key={(row) => row.key}>
@@ -182,17 +178,9 @@ export function PluginStoreDiscoverView(props: PluginStoreDiscoverViewProps): JS
           />
 
           <View class="relative z-10 w-[56%] flex-1 p-5 justify-between gap-4">
-            <View class="gap-1">
-              <Text class="text-xs font-medium text-ink-tertiary">
-                {t("settings.plugins.discover.heroBundlesEyebrow")}
-              </Text>
-              <Text class="text-xl font-semibold text-foreground leading-tight">
-                {t("settings.plugins.discover.heroBundlesTitle")}
-              </Text>
-              <Text class="text-sm text-ink-secondary leading-snug pt-0.5">
-                {t("settings.plugins.discover.heroBundlesSubtitle")}
-              </Text>
-            </View>
+            <Text class="text-xl font-semibold text-foreground leading-tight">
+              {t("settings.plugins.discover.heroBundlesTitle")}
+            </Text>
 
             <View class="flex-row items-center gap-1.5 flex-wrap">
               <Each of={AI_STARTER_BUNDLES} key={(b) => b.id}>
@@ -246,21 +234,9 @@ export function PluginStoreDiscoverView(props: PluginStoreDiscoverViewProps): JS
           />
 
           <View class="relative z-10 w-[56%] flex-1 p-5 justify-between gap-4">
-            <View class="gap-1">
-              <Text class="text-xs font-medium text-ink-tertiary">
-                {t("settings.plugins.discover.heroEcoEyebrow")}
-              </Text>
-              <Text class="text-xl font-semibold text-foreground leading-tight">
-                {t("settings.plugins.discover.heroEcoTitle")}
-              </Text>
-              <Text class="text-sm text-ink-secondary leading-snug pt-0.5">
-                {t("settings.plugins.discover.heroEcoStats", {
-                  mcp: mcpCount(),
-                  skills: skillCount(),
-                  engines: harnessCount(),
-                })}
-              </Text>
-            </View>
+            <Text class="text-xl font-semibold text-foreground leading-tight">
+              {t("settings.plugins.discover.heroEcoTitle")}
+            </Text>
 
             <View class="flex-row items-center gap-2">
               <ToneButton

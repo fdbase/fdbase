@@ -39,18 +39,10 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
   const switchChecked = () => props.item.selfEnabled ?? props.item.enabled;
   const canOpenWorkspace = () => Boolean(effectiveOn() && props.item.openRoute);
   const hasHealthWarning = () => Boolean(props.item.healthWarning);
-  const modelCount = () => props.item.dataModels?.length ?? 0;
   const healthDotClass = () =>
     props.item.mcpServer?.circuit_open_until
       ? "w-1.5 h-1.5 rounded-full shrink-0 bg-warning"
       : "w-1.5 h-1.5 rounded-full shrink-0 bg-destructive";
-  const cardTagline = () => {
-    const pack = props.item.localePack;
-    if (pack && pack.installed && !pack.canUninstall) {
-      return `${props.item.tagline} · ${t("settings.plugins.locale.lastLocaleGuard")}`;
-    }
-    return props.item.tagline;
-  };
 
   const showSwitch = () => {
     if (!props.item.toggleable) return false;
@@ -83,28 +75,18 @@ export function PluginStoreCard(props: PluginStoreCardProps): JSX.Element {
           active={props.item.localePack?.isActive}
           size="md"
         />
-        <View class="flex-1 min-w-0 gap-0.5">
-          <View class="flex-row items-center gap-1.5 min-w-0">
-            <Text class="text-base font-semibold text-foreground truncate">
-              {props.item.title}
-            </Text>
-            <If when={hasHealthWarning()}>
-              <View class={healthDotClass()} />
-            </If>
-            <If when={props.item.kind === "template" && modelCount() > 0}>
-              <Text class="text-xs text-ink-tertiary shrink-0 tabular-nums">
-                {t("settings.plugins.templateTablesCount", { count: modelCount() })}
-              </Text>
-            </If>
-            <If when={isInheritedOff()}>
-              <Text class="text-xs text-ink-tertiary shrink-0">
-                {resolvedLocale() === "zh-CN" ? "随父模块停用" : "Inherited off"}
-              </Text>
-            </If>
-          </View>
-          <Text class="text-sm text-ink-secondary truncate">
-            {cardTagline()}
+        <View class="flex-1 min-w-0 flex-row items-center gap-2">
+          <Text class="text-base font-medium text-foreground truncate">
+            {props.item.title}
           </Text>
+          <If when={hasHealthWarning()}>
+            <View class={healthDotClass()} />
+          </If>
+          <If when={isInheritedOff()}>
+            <Text class="text-xs text-ink-tertiary shrink-0">
+              {resolvedLocale() === "zh-CN" ? "随父插件停用" : "Inherited off"}
+            </Text>
+          </If>
         </View>
       </Button>
 

@@ -126,12 +126,9 @@ export function ThemePreviewCard(props: ThemePreviewCardProps): JSX.Element {
           </View>
         </View>
 
-        <View class="w-full gap-0.5">
-          <Text class="text-base font-semibold text-foreground truncate">
+        <View class="w-full">
+          <Text class="text-base font-medium text-foreground truncate">
             {props.item.title}
-          </Text>
-          <Text class="text-xs text-ink-secondary truncate">
-            {props.item.tagline}
           </Text>
         </View>
       </Button>
