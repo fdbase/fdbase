@@ -2,6 +2,7 @@ import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 
 const apiClientEntry = new URL('../../packages/api-client/src/index.ts', import.meta.url).pathname;
+const uiBridgeEntry = new URL('../../packages/ui-bridge/src/index.ts', import.meta.url).pathname;
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', '');
@@ -13,6 +14,7 @@ export default defineConfig(({ mode }) => {
     resolve: {
       alias: {
         '@fdbase/api-client': apiClientEntry,
+        '@fdbase/ui-bridge': uiBridgeEntry,
       },
     },
     server: {

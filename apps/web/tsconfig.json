@@ -9,7 +9,9 @@
     "baseUrl": ".",
     "paths": {
       "@fdbase/api-client": ["../../packages/api-client/src/index.ts"],
-      "@fdbase/api-client/*": ["../../packages/api-client/src/*"]
+      "@fdbase/api-client/*": ["../../packages/api-client/src/*"],
+      "@fdbase/ui-bridge": ["../../packages/ui-bridge/src/index.ts"],
+      "@fdbase/ui-bridge/*": ["../../packages/ui-bridge/src/*"]
     },
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,

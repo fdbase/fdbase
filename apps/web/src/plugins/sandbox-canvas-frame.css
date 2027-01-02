@@ -1,6 +1,6 @@
 /* ==========================================================================
    G2 SandboxCanvasFrame — Isolated iframe + @fdbase/ui-bridge Host Chrome
-   Zero raw hex/rgb/hsl colors; explicit transitions only.
+   Zero raw hex/rgb/hsl colors; explicit transitions only; fill OR border.
    ========================================================================== */
 
 .sbox-shell {
@@ -24,6 +24,36 @@
   flex-wrap: wrap;
 }
 
+.sbox-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex-wrap: wrap;
+}
+
+.sbox-version-select {
+  min-width: 164px;
+}
+
+.sbox-ctrl-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-10);
+  border: none;
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-callout);
+  font-weight: var(--font-weight-regular);
+  cursor: pointer;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.sbox-ctrl-btn:hover {
+  background-color: var(--field-strong);
+}
+
 .sbox-badge {
   display: inline-flex;
   align-items: center;
@@ -36,6 +66,25 @@
   color: var(--secondary);
 }
 
+.sbox-version-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+  padding: var(--space-6) var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.sbox-version-meta {
+  font-family: var(--mono);
+  color: var(--tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
 .sbox-frame-wrap {
   border-radius: var(--radius-m);
   border: 1px solid var(--border);
@@ -44,11 +93,54 @@
 }
 
 .sbox-iframe {
+  --sbox-frame-height: 292px;
   display: block;
   width: 100%;
-  height: 292px;
+  height: var(--sbox-frame-height);
   border: none;
   background-color: transparent;
+}
+
+.sbox-fallback-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  padding: var(--space-14);
+  border-radius: var(--radius-m);
+  background-color: var(--field);
+}
+
+.sbox-fallback-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+}
+
+.sbox-fallback-title {
+  font-size: var(--text-title3);
+  font-weight: var(--font-weight-medium);
+  color: var(--text);
+}
+
+.sbox-fallback-summary {
+  margin: 0;
+  font-size: var(--text-body);
+  color: var(--secondary);
+}
+
+.sbox-fallback-md {
+  margin: 0;
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--code-background);
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  color: var(--text);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .sbox-hitl-banner {

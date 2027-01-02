@@ -1,0 +1,16 @@
+{
+  "name": "@fdbase/ui-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": { "types": "./src/index.ts", "default": "./src/index.ts" }
+  },
+  "scripts": {
+    "typecheck": "pnpm --dir ../../apps/web exec tsc -p ../../packages/ui-bridge/tsconfig.json --noEmit",
+    "test": "pnpm --dir ../../apps/web exec vitest run ../../packages/ui-bridge/src"
+  },
+  "sideEffects": false
+}
