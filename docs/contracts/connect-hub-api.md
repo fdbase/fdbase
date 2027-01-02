@@ -243,7 +243,7 @@ Host L1 校验本地限流与状态后，向 Hub 提交 32 字节随机 `host_no
 
 ### 4.6 `POST /v1/access-requests/{req_id}/reveal` — Device 揭示 Nonce 与私钥 PoP
 
-Device 收到 `host_nonce_hex` 后，揭示 `device_nonce_hex` 并提交 Ed25519 私钥占有证明 `pop_signature_b64`（签名原文：`fdbase:sas:pop:v1:{grant_id}:{host_sign_pub_b64}:{device_nonce_hex}:{host_nonce_hex}`）。双方据此独立计算 6 位 SAS 码（绑定 `host_sign_pub_b64`、`device_pubkey_b64`、`grant_id` 与双方 nonce）。
+Device 收到 `host_nonce_hex` 后，揭示 `device_nonce_hex` 并提交 Ed25519 私钥占有证明 `pop_signature_b64`（签名原文：`fdbase:sas:pop:v1:{host_sign_pub_b64}:{grant_id}:{device_pubkey_b64}:{lower(device_nonce_hex)}:{host_nonce_hex}`）。双方据此独立计算 6 位 SAS 码（绑定 `host_sign_pub_b64`、`device_pubkey_b64`、`grant_id` 与双方 nonce）。
 
 **Auth**：`Authorization: Bearer <OIDC>` + `FDBase-Sig`（Device 公钥）。
 

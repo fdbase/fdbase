@@ -1,5 +1,5 @@
 # Bare-metal Linux systemd unit for standalone `fdbase-relay` (Apache-2.0, zero PG17).
-# Place secrets in /etc/fdbase/relay.env (chmod 0600, owned by root:fdbase-relay):
+# Place secrets in /etc/fdbase/relay.env (chmod 0640, owned by root:fdbase-relay):
 #   FDBASE_RELAY_TOKEN=<64-hex-secret>
 #   FDBASE_RELAY_PUBLIC_URL=wss://relay.example.com
 [Unit]

@@ -53,7 +53,7 @@ curl -fsS http://127.0.0.1:8788/v1/health
 cargo build --release --locked --manifest-path server/Cargo.toml -p fdbase-relay --bin fdbase-relay
 sudo install -m 0755 server/target/release/fdbase-relay /usr/local/bin/fdbase-relay
 
-# Create non-root service user and 0600 env file
+# Create non-root service user and 0640 env file (root:fdbase-relay)
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin fdbase-relay
 sudo mkdir -p /etc/fdbase
 sudo tee /etc/fdbase/relay.env >/dev/null <<EOF
