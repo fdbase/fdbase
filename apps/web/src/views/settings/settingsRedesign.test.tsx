@@ -144,7 +144,7 @@ function getReactProps(node: MiniNode): Record<string, unknown> {
 }
 
 describe('settingsSearch: grouped nav IA, fuzzy search & legacy alias normalization', () => {
-  it('defines exactly 3 groups and 10 items with general as the first default item', () => {
+  it('defines exactly 3 groups and 11 items with general first and typography right below appearance', () => {
     expect(SETTINGS_NAV_GROUPS.map((g) => g.label)).toEqual([
       '基础设置',
       '工作区与团队',
@@ -153,6 +153,7 @@ describe('settingsSearch: grouped nav IA, fuzzy search & legacy alias normalizat
     expect(SETTINGS_NAV_ITEMS.map((item) => item.id)).toEqual([
       'general',
       'appearance',
+      'typography',
       'providers',
       'spaces',
       'plugins',
@@ -165,6 +166,7 @@ describe('settingsSearch: grouped nav IA, fuzzy search & legacy alias normalizat
     expect(SETTINGS_NAV_ITEMS.map((item) => item.icon)).toEqual([
       'SlidersHorizontal',
       'Palette',
+      'Type',
       'Cpu',
       'FolderKanban',
       'Blocks',
@@ -189,6 +191,18 @@ describe('settingsSearch: grouped nav IA, fuzzy search & legacy alias normalizat
     expect(themeHits.length).toBeGreaterThan(0);
     expect(themeHits[0].section).toBe('appearance');
 
+    const fontSizeHits = searchSettings('字号');
+    expect(fontSizeHits.length).toBeGreaterThan(0);
+    expect(fontSizeHits[0].section).toBe('typography');
+
+    const fontPresetHits = searchSettings('misans');
+    expect(fontPresetHits.length).toBeGreaterThan(0);
+    expect(fontPresetHits[0].section).toBe('typography');
+
+    const typographyHits = searchSettings('typography');
+    expect(typographyHits.length).toBeGreaterThan(0);
+    expect(typographyHits[0].section).toBe('typography');
+
     const englishModelHits = searchSettings('openai');
     expect(englishModelHits.length).toBeGreaterThan(0);
     expect(englishModelHits[0].section).toBe('providers');
@@ -208,6 +222,9 @@ describe('settingsSearch: grouped nav IA, fuzzy search & legacy alias normalizat
     expect(normalizeSettingsSection('models')).toBe('providers');
     expect(normalizeSettingsSection('ai')).toBe('providers');
     expect(normalizeSettingsSection('theme')).toBe('appearance');
+    expect(normalizeSettingsSection('typography')).toBe('typography');
+    expect(normalizeSettingsSection('font')).toBe('typography');
+    expect(normalizeSettingsSection('fonts')).toBe('typography');
     expect(normalizeSettingsSection('backups')).toBe('backup');
     expect(normalizeSettingsSection('updates')).toBe('general');
     expect(normalizeSettingsSection('tokens')).toBe('security');
@@ -277,7 +294,7 @@ describe('SettingsView redesign: sidebar, split sections, search jump & back-to-
     const navBtns = findAllNodes(container!, (n) =>
       (n.getAttribute('class') ?? '').includes('live-settings-nav-btn'),
     );
-    expect(navBtns).toHaveLength(10);
+    expect(navBtns).toHaveLength(11);
     expect(navBtns[0].getAttribute('aria-current')).toBe('page');
 
     // Clicking back button invokes onBackToWorkspace
@@ -326,6 +343,12 @@ describe('SettingsView redesign: sidebar, split sections, search jump & back-to-
     await clickNav('外观');
     expect(collectText(container!)).toContain('当前设备主题');
     expect(collectText(container!)).toContain('组织默认主题');
+    expect(collectText(container!)).toContain('字体与排版');
+    expect(getInnerClass()).not.toContain('is-wide');
+
+    await clickNav('字体与排版');
+    expect(collectText(container!)).toContain('界面字号');
+    expect(collectText(container!)).toContain('字体方案');
     expect(getInnerClass()).not.toContain('is-wide');
 
     await clickNav('数据备份');
@@ -335,7 +358,7 @@ describe('SettingsView redesign: sidebar, split sections, search jump & back-to-
     await clickNav('审计日志');
     expect(getInnerClass()).toContain('is-wide');
 
-    expect(observed).toEqual(['appearance', 'backup', 'audit']);
+    expect(observed).toEqual(['appearance', 'typography', 'backup', 'audit']);
   });
 
   it('handles Esc to return to workspace while respecting IME composition guard', async () => {
@@ -394,6 +417,17 @@ describe('SettingsView redesign: sidebar, split sections, search jump & back-to-
     expect(collectText(container!)).toContain('当前设备主题');
 
     await act(async () => {
+      root!.render(<SettingsView section="font" />);
+    });
+    expect(collectText(container!)).toContain('界面字号');
+    expect(collectText(container!)).toContain('字体方案');
+
+    await act(async () => {
+      root!.render(<SettingsView section="fonts" />);
+    });
+    expect(collectText(container!)).toContain('界面字号');
+
+    await act(async () => {
       root!.render(<SettingsView section="backups" />);
     });
     expect(collectText(container!)).toContain('加密备份与恢复');
@@ -442,14 +476,27 @@ describe('SettingsView redesign: sidebar, split sections, search jump & back-to-
     // 3 cards for device theme + 3 cards for org default theme
     expect(themeRadios).toHaveLength(6);
 
-    const fontPresetRadios = findAllNodes(
+    // Appearance is decluttered: no inline font preset cards or font-size slider; shows clean drill-down row
+    expect(
+      findAllNodes(
+        container!,
+        (n) => (n.getAttribute('class') ?? '').includes('settings-font-family-card'),
+      ),
+    ).toHaveLength(0);
+    expect(
+      findAllNodes(
+        container!,
+        (n) => n.getAttribute('id') === 'settings-ui-font-size',
+      ),
+    ).toHaveLength(0);
+
+    const drilldownSummary = findAllNodes(
       container!,
-      (n) =>
-        n.getAttribute('role') === 'radio' &&
-        (n.getAttribute('class') ?? '').includes('settings-font-family-card'),
-    );
-    // 4 self-hosted Tone UI font preset cards (MiSans VF, HarmonyOS Sans, OPPO Sans 4.0, System Native)
-    expect(fontPresetRadios).toHaveLength(4);
+      (n) => n.getAttribute('data-testid') === 'appearance-typography-summary',
+    )[0];
+    expect(drilldownSummary).toBeDefined();
+    expect(collectText(drilldownSummary)).toContain('MiSans VF');
+    expect(collectText(drilldownSummary)).toContain('14px');
 
     const previewImgs = findAllNodes(
       container!,
@@ -541,6 +588,89 @@ describe('SettingsView redesign: sidebar, split sections, search jump & back-to-
       (n) => n.getAttribute('role') === 'radio',
     );
     expect(backupRadios).toHaveLength(2);
+  });
+
+  it('drills down from Appearance to dedicated Typography section with zero-jargon preview, size presets & 2x2 font cards', async () => {
+    const observed: LiveSettingsSection[] = [];
+    await act(async () => {
+      root!.render(
+        <SettingsView
+          initialSection="appearance"
+          onSectionChange={(sec) => {
+            observed.push(sec);
+          }}
+        />,
+      );
+    });
+
+    const drilldownBtn = findAllNodes(
+      container!,
+      (n) => n.getAttribute('data-testid') === 'appearance-typography-drilldown',
+    )[0];
+    expect(drilldownBtn).toBeDefined();
+    await act(async () => {
+      (getReactProps(drilldownBtn).onClick as () => void)();
+    });
+
+    expect(observed).toEqual(['typography']);
+    const inner = findAllNodes(
+      container!,
+      (n) => n.getAttribute('data-settings-section') === 'typography',
+    );
+    expect(inner).toHaveLength(1);
+
+    const text = collectText(container!);
+    expect(text).toContain('字体与排版');
+    expect(text).toContain('界面字号');
+    expect(text).toContain('字体方案');
+    expect(text).toContain('实时预览');
+
+    // Editorial preview must stay free of developer jargon
+    const preview = findAllNodes(
+      container!,
+      (n) => n.getAttribute('data-testid') === 'typography-live-preview',
+    )[0];
+    expect(preview).toBeDefined();
+    const previewText = collectText(preview);
+    expect(previewText).not.toContain('text-lg');
+    expect(previewText).not.toContain('var(--text-body)');
+    expect(previewText).not.toContain('--ui-font-size');
+    expect(previewText).not.toContain('16 / 14 / 13 / 12px');
+
+    // Default state hides Reset button
+    expect(
+      findAllNodes(
+        container!,
+        (n) => n.getAttribute('data-testid') === 'typography-reset-btn',
+      ),
+    ).toHaveLength(0);
+
+    // Quick size presets: 13px, 14px, 16px, 18px
+    const presetBtns = findAllNodes(
+      container!,
+      (n) => (n.getAttribute('class') ?? '').includes('settings-font-preset-btn'),
+    );
+    expect(presetBtns.map((btn) => collectText(btn))).toEqual([
+      '13px',
+      '14px',
+      '16px',
+      '18px',
+    ]);
+
+    // 4 generous 2x2 Tone UI font preset cards
+    const fontPresetRadios = findAllNodes(
+      container!,
+      (n) =>
+        n.getAttribute('role') === 'radio' &&
+        (n.getAttribute('class') ?? '').includes('settings-font-family-card'),
+    );
+    expect(fontPresetRadios).toHaveLength(4);
+    expect(fontPresetRadios.map((card) => collectText(card))).toEqual([
+      expect.stringContaining('MiSans VF'),
+      expect.stringContaining('HarmonyOS Sans'),
+      expect.stringContaining('OPPO Sans 4.0'),
+      expect.stringContaining('系统原生'),
+    ]);
   });
 
   it('hides raw technical values by default in HiddenTechDetail, ProvidersSection, and SecuritySection with copy + eye reveal', async () => {

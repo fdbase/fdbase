@@ -1,6 +1,6 @@
 import { mount, Scroll, Text, View } from "nsh";
 import { resetTypographyPrefs, typographyPrefs } from "../../lib/store";
-import { AppearanceSettingsPane } from "./AppearanceAndDiagnosticsPane";
+import { TypographySettingsPane } from "./TypographySettingsPane";
 
 resetTypographyPrefs();
 
@@ -13,10 +13,10 @@ mount(() => (
       probe-semibold
     </Text>
     <Text testID="probe-state" class="text-xs text-ink-tertiary">
-      {`size:${typographyPrefs().uiFontSize}|bw:${typographyPrefs().uiFontWeight}|hw:${typographyPrefs().headingFontWeight}|lh:${typographyPrefs().lineHeight}|sans:${typographyPrefs().sansFamily}`}
+      {`size:${typographyPrefs().uiFontSize}|bw:${typographyPrefs().uiFontWeight}|hw:${typographyPrefs().headingFontWeight}|lh:${typographyPrefs().lineHeight}|sans:${typographyPrefs().sansFamily}|mono:${typographyPrefs().monoFamily}`}
     </Text>
     <Scroll class="flex-1">
-      <AppearanceSettingsPane />
+      <TypographySettingsPane />
     </Scroll>
   </View>
 ));

@@ -1,24 +1,25 @@
 /**
  * AppearanceSettingsPane & DiagnosticsSettingsPane —
  * ZCode-style rounded 12px grouped rows with Tone UI v1.3:
- * - Appearance: Theme (`System` | `Light` | `Dark`) + runtime Typography controls & live preview
+ * - Appearance: Theme (`System` | `Light` | `Dark`) + clean drill-down summary row to `TypographySettingsPane`
  * - Diagnostics & Privacy (`ZC-22`): `diagnosticsPreferencesPatch` (air-gapped `offlineMode`,
  *   telemetry & crash toggles), `installId` reset, pending redacted crash report review,
  *   and redacted desktop snapshot view & copy
- * (Language, macOS menu bar icon, Network Proxy, and Updater now live in `GeneralSettingsPane`.)
+ * (Language, macOS menu bar icon, Network Proxy, and Updater live in `GeneralSettingsPane`;
+ *  full Typography controls live in dedicated `TypographySettingsPane`.)
  */
 import { cleanup, Clipboard, type JSX, signal, Storage, Text, View } from "nsh";
-import { localePreference, type MessageKey, resolvedLocale, t } from "../../lib/i18n";
+import { Button } from "nsh/base";
+import { localePreference, resolvedLocale, t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
 import {
   activeServer,
   activeServerId,
   appearanceMode,
   localServerStatus,
+  navigate,
   pushToast,
-  resetTypographyPrefs,
   setAppearanceMode,
-  setTypographyPrefs,
   typographyPrefs,
 } from "../../lib/store";
 import type {
@@ -28,26 +29,8 @@ import type {
   DiagnosticsPreferencesPatch,
   PendingCrashReport,
 } from "../../lib/types";
-import {
-  CODE_FONT_SIZE_MAX,
-  CODE_FONT_SIZE_MIN,
-  HEADING_FONT_WEIGHT_MAX,
-  HEADING_FONT_WEIGHT_MIN,
-  isDefaultTypography,
-  type LineHeightPreset,
-  type MonoFontPreset,
-  resolveMonoFontFamily,
-  resolveSansFontFamily,
-  TERMINAL_FONT_SIZE_MAX,
-  TERMINAL_FONT_SIZE_MIN,
-  UI_FONT_PRESET_OPTIONS,
-  UI_FONT_SIZE_MAX,
-  UI_FONT_SIZE_MIN,
-  UI_FONT_WEIGHT_MAX,
-  UI_FONT_WEIGHT_MIN,
-  type UiFontPreset,
-} from "../../lib/typography";
-import { ToneBadge, ToneButton, ToneInput, ToneSlider, ToneSwitch } from "../../ui";
+import { UI_FONT_PRESET_OPTIONS } from "../../lib/typography";
+import { ToneBadge, ToneButton, ToneIcon, ToneInput, ToneSwitch } from "../../ui";
 import { animateAgentLayout, G2 } from "../agent/motionPresets";
 import {
   SettingsGroupCard,
@@ -63,7 +46,6 @@ import {
   SettingsOptionCards,
 } from "./SettingsVisualCards";
 import { settingsHighlightAnchor } from "./settingsSearchIndex";
-import { TypographyLivePreviewCard } from "./TypographyLivePreviewCard";
 
 const PREF_SHOW_MENU_BAR_ICON = "fdbase.nsh.showMenuBarIcon";
 
@@ -88,38 +70,24 @@ export async function hydrateShowMenuBarIcon(): Promise<void> {
   }
 }
 
-function weightLabel(weight: number): string {
-  const key = `settings.typography.weight.${weight}` as MessageKey;
-  return `${weight} · ${t(key)}`;
+export interface AppearanceSettingsPaneProps {
+  onNavigateTypography?: () => void;
 }
 
-export function AppearanceSettingsPane(): JSX.Element {
+export function AppearanceSettingsPane(props: AppearanceSettingsPaneProps): JSX.Element {
   const appearanceOptions = (): readonly SettingsOptionCardItem<AppearanceMode>[] => [
     { value: "system", title: t("settings.appearance.system"), image: SETTINGS_THEME_ASSETS.system, imageVariant: "preview", icon: "laptop", testID: "appearance-mode-system" },
     { value: "light", title: t("settings.appearance.light"), image: SETTINGS_THEME_ASSETS.light, imageVariant: "preview", icon: "sun", testID: "appearance-mode-light" },
     { value: "dark", title: t("settings.appearance.dark"), image: SETTINGS_THEME_ASSETS.dark, imageVariant: "preview", icon: "moon", testID: "appearance-mode-dark" },
   ];
 
-  const sansFamilyOptions = (): readonly SettingsOptionCardItem<UiFontPreset>[] =>
-    UI_FONT_PRESET_OPTIONS.map((opt) => ({
-      value: opt.value,
-      title: t(opt.labelKey),
-      glyph: opt.glyph,
-      glyphFontFamily: resolveSansFontFamily(opt.value),
-      testID: opt.testID,
-    }));
-
-  const monoFamilyOptions = (): readonly SettingsOptionCardItem<MonoFontPreset>[] => [
-    { value: "bundled", title: t("settings.typography.mono.bundled"), glyph: "</>", glyphFontFamily: resolveMonoFontFamily("bundled"), testID: "typography-mono-opt-bundled" },
-    { value: "system", title: t("settings.typography.mono.system"), glyph: "</>", glyphFontFamily: resolveMonoFontFamily("system"), testID: "typography-mono-opt-system" },
-  ];
-
-  const lineHeightOptions = (): readonly SettingsOptionCardItem<LineHeightPreset>[] => [
-    { value: "compact", title: t("settings.typography.lineHeight.compact"), icon: "align-left", testID: "typography-lh-compact" },
-    { value: "normal", title: t("settings.typography.lineHeight.normal"), icon: "align-left", testID: "typography-lh-normal" },
-    { value: "relaxed", title: t("settings.typography.lineHeight.relaxed"), icon: "align-left", testID: "typography-lh-relaxed" },
-    { value: "loose", title: t("settings.typography.lineHeight.loose"), icon: "align-left", testID: "typography-lh-loose" },
-  ];
+  const typographySummary = (): string => {
+    const prefs = typographyPrefs();
+    const labelKey =
+      UI_FONT_PRESET_OPTIONS.find((opt) => opt.value === prefs.sansFamily)?.labelKey ??
+      "settings.typography.sans.misans";
+    return `${t(labelKey)} · ${prefs.uiFontSize}px`;
+  };
 
   return (
     <View testID="appearance-settings-pane" class="gap-6">
@@ -136,183 +104,34 @@ export function AppearanceSettingsPane(): JSX.Element {
         </SettingsRow>
       </SettingsGroupCard>
 
-      {/* Typography Section */}
-      <View class="gap-2">
-        <SettingsSectionHeading
-          title={t("settings.typography.section")}
-          accessory={
-            <If when={!isDefaultTypography(typographyPrefs())}>
-              <ToneButton
-                variant="ghost"
-                size="sm"
-                label={t("settings.typography.reset")}
-                testID="typography-reset-btn"
-                onPress={() => resetTypographyPrefs()}
-              />
-            </If>
-          }
-        />
-
-        <SettingsGroupCard>
-          {/* Prominent Global UI Font Size Control (12px–20px) */}
-          <View
-            testID="typography-ui-size-row"
-            class="min-h-[60px] px-4 py-3.5 border-b border-border bg-tint-group/40 flex-row items-center justify-between gap-4"
-          >
-            <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
-              <SettingsRowIconBadge name="sliders-horizontal" />
-              <View class="flex-1 min-w-0 gap-0.5">
-                <View class="flex-row items-center gap-2 flex-wrap">
-                  <Text class="text-base font-semibold text-foreground">
-                    {t("settings.typography.uiFontSize")}
-                  </Text>
-                  <ToneBadge
-                    label={`${UI_FONT_SIZE_MIN}px–${UI_FONT_SIZE_MAX}px`}
-                    tone="accent"
-                  />
-                </View>
-                <Text class="text-sm text-ink-tertiary">
-                  {resolvedLocale() === "en"
-                    ? "Scales titles, body, secondary text, and metadata across the entire app"
-                    : "全局联动缩放标题、正文、次要文案与元信息字号"}
-                </Text>
-              </View>
-            </View>
-            <ToneSlider
-              value={typographyPrefs().uiFontSize}
-              min={UI_FONT_SIZE_MIN}
-              max={UI_FONT_SIZE_MAX}
-              step={1}
-              accessibilityLabel={t("settings.typography.uiFontSizeA11y")}
-              testID="typography-ui-size-slider"
-              valueLabel={`${typographyPrefs().uiFontSize}px`}
-              onChange={(next) => setTypographyPrefs({ uiFontSize: next })}
-            />
+      {/* Clean drill-down summary row to dedicated Typography settings page */}
+      <SettingsGroupCard>
+        <Button
+          testID="appearance-typography-entry-btn"
+          accessibilityLabel={t("settings.nav.typography")}
+          onPress={() => {
+            navigate("settings", { settingsSection: "typography" });
+            props.onNavigateTypography?.();
+          }}
+          class="min-h-[52px] px-4 py-3 flex-row items-center justify-between gap-3 hover:bg-tint-field"
+        >
+          <View class="flex-row items-center gap-2.5 min-w-0 flex-1">
+            <SettingsRowIconBadge name="type" />
+            <Text class="text-base font-medium text-foreground truncate">
+              {t("settings.nav.typography")}
+            </Text>
           </View>
-
-          <SettingsRow
-            icon="type"
-            title={t("settings.typography.sansFamily")}
-            borderBottom={true}
-          >
-            <SettingsOptionCards
-              items={sansFamilyOptions()}
-              value={() => typographyPrefs().sansFamily}
-              compact={true}
-              accessibilityLabel={t("settings.typography.sansFamilyA11y")}
-              testID="typography-sans-select"
-              onChange={(val) => setTypographyPrefs({ sansFamily: val })}
-            />
-          </SettingsRow>
-
-          <SettingsRow
-            icon="code"
-            title={t("settings.typography.monoFamily")}
-            borderBottom={true}
-          >
-            <SettingsOptionCards
-              items={monoFamilyOptions()}
-              value={() => typographyPrefs().monoFamily}
-              accessibilityLabel={t("settings.typography.monoFamilyA11y")}
-              testID="typography-mono-select"
-              onChange={(val) => setTypographyPrefs({ monoFamily: val })}
-            />
-          </SettingsRow>
-
-          <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-            <View class="flex-row items-center gap-2.5">
-              <SettingsRowIconBadge name="heading-2" />
-              <Text class="text-base font-medium text-foreground">
-                {t("settings.typography.bodyWeight")}
-              </Text>
-            </View>
-            <ToneSlider
-              value={typographyPrefs().uiFontWeight}
-              min={UI_FONT_WEIGHT_MIN}
-              max={UI_FONT_WEIGHT_MAX}
-              step={50}
-              accessibilityLabel={t("settings.typography.bodyWeightA11y")}
-              testID="typography-body-weight-slider"
-              valueLabel={weightLabel(typographyPrefs().uiFontWeight)}
-              onChange={(next) => setTypographyPrefs({ uiFontWeight: next })}
-            />
+          <View class="flex-row items-center gap-2 shrink-0">
+            <Text
+              testID="appearance-typography-summary"
+              class="text-sm text-ink-secondary tabular-nums"
+            >
+              {typographySummary()}
+            </Text>
+            <ToneIcon name="chevron-right" size={14} class="tint-ink-tertiary shrink-0" />
           </View>
-
-          <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-            <View class="flex-row items-center gap-2.5">
-              <SettingsRowIconBadge name="heading-1" />
-              <Text class="text-base font-medium text-foreground">
-                {t("settings.typography.headingWeight")}
-              </Text>
-            </View>
-            <ToneSlider
-              value={typographyPrefs().headingFontWeight}
-              min={HEADING_FONT_WEIGHT_MIN}
-              max={HEADING_FONT_WEIGHT_MAX}
-              step={50}
-              accessibilityLabel={t("settings.typography.headingWeightA11y")}
-              testID="typography-heading-weight-slider"
-              valueLabel={weightLabel(typographyPrefs().headingFontWeight)}
-              onChange={(next) => setTypographyPrefs({ headingFontWeight: next })}
-            />
-          </View>
-
-          <SettingsRow
-            icon="align-left"
-            title={t("settings.typography.lineHeight")}
-            borderBottom={true}
-          >
-            <SettingsOptionCards
-              items={lineHeightOptions()}
-              value={() => typographyPrefs().lineHeight}
-              compact={true}
-              accessibilityLabel={t("settings.typography.lineHeightA11y")}
-              onChange={(preset) => setTypographyPrefs({ lineHeight: preset })}
-            />
-          </SettingsRow>
-
-          <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-            <View class="flex-row items-center gap-2.5">
-              <SettingsRowIconBadge name="code" />
-              <Text class="text-base font-medium text-foreground">
-                {t("settings.typography.codeFontSize")}
-              </Text>
-            </View>
-            <ToneSlider
-              value={typographyPrefs().codeFontSize}
-              min={CODE_FONT_SIZE_MIN}
-              max={CODE_FONT_SIZE_MAX}
-              step={1}
-              accessibilityLabel={t("settings.typography.codeFontSizeA11y")}
-              testID="typography-code-size-slider"
-              valueLabel={`${typographyPrefs().codeFontSize}px`}
-              onChange={(next) => setTypographyPrefs({ codeFontSize: next })}
-            />
-          </View>
-
-          <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-            <View class="flex-row items-center gap-2.5">
-              <SettingsRowIconBadge name="terminal" />
-              <Text class="text-base font-medium text-foreground">
-                {t("settings.typography.terminalFontSize")}
-              </Text>
-            </View>
-            <ToneSlider
-              value={typographyPrefs().terminalFontSize}
-              min={TERMINAL_FONT_SIZE_MIN}
-              max={TERMINAL_FONT_SIZE_MAX}
-              step={1}
-              accessibilityLabel={t("settings.typography.terminalFontSizeA11y")}
-              testID="typography-terminal-size-slider"
-              valueLabel={`${typographyPrefs().terminalFontSize}px`}
-              onChange={(next) => setTypographyPrefs({ terminalFontSize: next })}
-            />
-          </View>
-
-          {/* Live Bilingual Typography Preview across Title / Body / Secondary / Meta */}
-          <TypographyLivePreviewCard />
-        </SettingsGroupCard>
-      </View>
+        </Button>
+      </SettingsGroupCard>
     </View>
   );
 }

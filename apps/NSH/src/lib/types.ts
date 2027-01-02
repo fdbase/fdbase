@@ -57,6 +57,7 @@ export interface RouteParams {
 export type CanonicalSettingsSection =
   | "general"
   | "appearance"
+  | "typography"
   | "models"
   | "plugins"
   | "mcp"
@@ -76,7 +77,9 @@ export type SettingsSection =
   | "providers"
   | "harness"
   | "network"
-  | "trust";
+  | "trust"
+  | "fonts"
+  | "font";
 
 export type BootState = "booting" | "ready" | "onboarding" | "local_failed";
 

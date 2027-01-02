@@ -1,6 +1,6 @@
 import {
   ArrowLeft, Blocks, CheckSquare, Cpu, DatabaseBackup, FolderKanban,
-  KeyRound, Palette, ScrollText, SlidersHorizontal, Users,
+  KeyRound, Palette, ScrollText, SlidersHorizontal, Type, Users,
   type LucideIcon,
 } from 'lucide-react';
 import type { LiveSettingsSection } from '../../hooks/settings/types';
@@ -10,7 +10,7 @@ import {
 } from './settingsSearch';
 
 const NAV_ICON_MAP: Record<SettingsNavIconName, LucideIcon> = {
-  SlidersHorizontal, Palette, Cpu, FolderKanban, Blocks,
+  SlidersHorizontal, Palette, Type, Cpu, FolderKanban, Blocks,
   Users, KeyRound, DatabaseBackup, CheckSquare, ScrollText,
 };
 

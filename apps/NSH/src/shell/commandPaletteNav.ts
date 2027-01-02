@@ -129,7 +129,19 @@ export function buildNavItems(): CommandItem[] {
       group: t("cmd.group.nav"),
       shortcut: getWorkbenchShortcutCombo("nav.preferences"),
       checked: cur === "settings",
-      keywords: ["settings", "servers", "audio", "设置"],
+      keywords: [
+        "settings",
+        "appearance",
+        "typography",
+        "font",
+        "fonts",
+        "servers",
+        "audio",
+        "设置",
+        "外观",
+        "字体",
+        "排版",
+      ],
     },
   ];
 }

@@ -1,8 +1,8 @@
 /**
  * Global fuzzy search index & 2-second highlight anchor for SettingsView (ZC-27).
  * Matches localized titles, section names, bilingual synonyms, and field labels across
- * all canonical settings sections (`general`, `appearance`, `models`, `plugins`, `mcp`,
- * `skills`, `engines`, `permissions`, `servers`, `compute`, `audio`, `usage`, `approvals`,
+ * all canonical settings sections (`general`, `appearance`, `typography`, `models`, `plugins`,
+ * `mcp`, `skills`, `engines`, `permissions`, `servers`, `compute`, `audio`, `usage`, `approvals`,
  * `diagnostics`) while preserving backwards-compatible legacy section aliasing.
  */
 import { signal } from "nsh";
@@ -115,24 +115,19 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     titleKey: "settings.nav.appearance",
     sectionLabelKey: "settings.nav.appearance",
     anchor: "appearance-theme",
+    keywords: ["appearance", "theme", "dark", "light", "外观", "深色", "浅色", "主题"],
+  },
+  {
+    id: "typography-main",
+    section: "typography",
+    scope: "app",
+    titleKey: "settings.nav.typography",
+    sectionLabelKey: "settings.nav.typography",
+    anchor: "typography-interface",
     keywords: [
-      "appearance",
-      "theme",
-      "dark",
-      "light",
-      "font",
-      "typography",
-      "size",
-      "weight",
-      "line height",
-      "外观",
-      "深色",
-      "浅色",
-      "字体",
-      "字号",
-      "字重",
-      "行高",
-      "排版",
+      "font", "fonts", "typography", "size", "weight", "line height", "monospace",
+      "misans", "harmony", "oppo", "code", "terminal",
+      "字体", "字号", "字重", "行高", "行距", "排版", "等宽",
     ],
   },
   {

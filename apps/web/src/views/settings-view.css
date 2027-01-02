@@ -1490,12 +1490,133 @@
   padding-top: var(--space-2);
 }
 
-/* Global UI Font Size Control & Live Preview */
+/* Drill-down summary row (e.g. Appearance -> Typography) */
+.settings-drilldown-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-16);
+  width: 100%;
+  min-height: 54px;
+  padding: var(--space-12) var(--space-16);
+  background-color: transparent;
+  color: var(--text);
+  text-align: left;
+  transition: background-color var(--hover);
+}
+
+.settings-drilldown-row:hover {
+  background-color: var(--field);
+}
+
+.settings-drilldown-row:active {
+  background-color: var(--field-strong);
+}
+
+.settings-drilldown-trailing {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  flex-shrink: 0;
+}
+
+.settings-drilldown-value {
+  font-size: var(--text-callout);
+  color: var(--secondary);
+  white-space: nowrap;
+}
+
+.settings-drilldown-arrow {
+  color: var(--tertiary);
+  flex-shrink: 0;
+  transition: transform var(--hover), color var(--hover);
+}
+
+.settings-drilldown-row:hover .settings-drilldown-arrow {
+  color: var(--text);
+  transform: translateX(2px);
+}
+
+/* Dedicated Typography Settings Page — Editorial Specimen, Size Controls & 2x2 Font Cards */
+.settings-typo-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-16);
+  padding: var(--space-20);
+}
+
+.settings-typo-size-readout {
+  font-size: var(--text-callout);
+  font-weight: 500;
+  color: var(--secondary);
+  white-space: nowrap;
+}
+
+.settings-typo-preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  padding: var(--space-20) var(--space-24);
+}
+
+.settings-typo-preview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  flex-wrap: wrap;
+}
+
+.settings-typo-preview-eyebrow {
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--tertiary);
+}
+
+.settings-typo-preview-summary {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.settings-typo-preview-heading {
+  margin: 0;
+  font-size: var(--text-title2);
+  font-weight: 600;
+  line-height: var(--leading-tight);
+  letter-spacing: -0.015em;
+  color: var(--text);
+}
+
+.settings-typo-preview-body {
+  margin: 0;
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+  color: var(--text);
+}
+
+.settings-typo-preview-caption {
+  margin: 0;
+  font-size: var(--text-caption);
+  line-height: var(--leading-tight);
+  color: var(--tertiary);
+}
+
+.settings-typo-preview-code {
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-s);
+  background-color: var(--code-background);
+  font-family: var(--mono);
+  font-size: var(--text-callout);
+  line-height: var(--leading-tight);
+  color: var(--secondary);
+  overflow-x: auto;
+}
+
+/* Global UI Font Size Control */
 .settings-font-size-controls {
   display: flex;
   align-items: center;
-  gap: var(--space-10);
-  padding-top: var(--space-4);
+  gap: var(--space-12);
 }
 
 .settings-font-step-btn {
@@ -1535,12 +1656,12 @@
 .settings-font-presets {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-6);
+  gap: var(--space-8);
 }
 
 .settings-font-preset-btn {
   min-height: 32px;
-  padding: var(--space-4) var(--space-12);
+  padding: var(--space-4) var(--space-14);
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--secondary);
@@ -1548,7 +1669,7 @@
   font-weight: 500;
   display: inline-flex;
   align-items: center;
-  gap: var(--space-6);
+  justify-content: center;
   transition: background-color var(--hover), color var(--hover), transform var(--press);
 }
 
@@ -1566,74 +1687,30 @@
   color: var(--on-accent);
 }
 
-.settings-font-preset-px {
-  font-family: var(--mono);
-  font-size: var(--text-caption);
-  color: var(--tertiary);
-}
-
-.settings-font-preset-btn.is-active .settings-font-preset-px {
-  color: var(--on-accent);
-}
-
-.settings-font-preview {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-6);
-  padding: var(--space-12) var(--space-14);
-  border-radius: var(--radius-s);
-  background-color: var(--field);
-}
-
-.settings-font-preview-heading {
-  font-size: var(--text-title3);
-  font-weight: 600;
-  line-height: var(--leading-tight);
-  color: var(--text);
-}
-
-.settings-font-preview-body {
-  font-size: var(--text-body);
-  line-height: var(--leading-body);
-  color: var(--text);
-}
-
-.settings-font-preview-callout {
-  font-size: var(--text-callout);
-  line-height: var(--leading-body);
-  color: var(--secondary);
-}
-
-.settings-font-preview-meta {
-  font-family: var(--mono);
-  font-size: var(--text-caption);
-  line-height: var(--leading-tight);
-  color: var(--tertiary);
-}
-
-/* Global UI Font Preset Selector */
+/* Global UI Font Preset Selector — Spacious 2x2 Grid (Fill only, zero double border) */
 .settings-font-family-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-8);
-  padding-top: var(--space-4);
+  gap: var(--space-12);
 }
 
 .settings-font-family-card {
   display: flex;
-  align-items: center;
-  gap: var(--space-10);
-  padding: var(--space-10) var(--space-12);
-  border-radius: var(--radius-s);
-  border: 1px solid var(--border);
-  background-color: var(--background);
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: var(--space-14);
+  padding: var(--space-16);
+  border-radius: var(--radius-m);
+  background-color: var(--field);
+  color: var(--text);
   text-align: left;
-  transition: background-color var(--hover), border-color var(--hover), transform var(--press);
+  min-width: 0;
+  transition: background-color var(--hover), box-shadow var(--hover), transform var(--press);
 }
 
 .settings-font-family-card:hover {
-  background-color: var(--field);
-  border-color: var(--stroke-strong);
+  background-color: var(--field-strong);
 }
 
 .settings-font-family-card:active {
@@ -1641,47 +1718,41 @@
 }
 
 .settings-font-family-card.is-active {
-  border-color: var(--accent-fill);
-  background-color: var(--field);
+  background-color: var(--chip-on);
+  box-shadow: var(--chip-shadow);
+}
+
+.settings-font-family-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-12);
 }
 
 .settings-font-family-specimen {
-  min-width: 56px;
-  height: 40px;
-  padding: 0 var(--space-8);
-  border-radius: var(--radius-xs);
-  background-color: var(--field);
-  color: var(--text);
-  font-size: var(--text-title3);
+  font-size: var(--text-large-title);
   font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.settings-font-family-card.is-active .settings-font-family-specimen {
-  background-color: var(--accent-fill);
-  color: var(--on-accent);
+  line-height: var(--leading-tight);
+  color: var(--text);
+  white-space: nowrap;
 }
 
 .settings-font-family-copy {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: var(--space-4);
   min-width: 0;
-  flex: 1;
 }
 
 .settings-font-family-label {
   font-size: var(--text-body);
-  font-weight: 500;
+  font-weight: 600;
   color: var(--text);
   line-height: var(--leading-tight);
 }
 
 .settings-font-family-sub {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   color: var(--secondary);
   line-height: var(--leading-tight);
 }

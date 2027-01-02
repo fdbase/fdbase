@@ -19,6 +19,7 @@ import { SettingsPageHeader } from './settings/SettingsPageHeader';
 import { SettingsSidebar } from './settings/SettingsSidebar';
 import { WIDE_SETTINGS_SECTIONS } from './settings/settingsSearch';
 import { SpacesSection } from './settings/SpacesSection';
+import { TypographySection } from './settings/TypographySection';
 import './settings/provider-align.css';
 import './settings-view.css';
 
@@ -159,7 +160,13 @@ export function LiveSettingsView({
           {activeSection === 'general' ? (
             <GeneralUpdatesSection isAdmin={isAdmin} onOpenWhatsNew={handleOpenWhatsNew} />
           ) : null}
-          {activeSection === 'appearance' ? <AppearanceSection isAdmin={isAdmin} /> : null}
+          {activeSection === 'appearance' ? (
+            <AppearanceSection
+              isAdmin={isAdmin}
+              onOpenTypography={() => handleSelectSection('typography')}
+            />
+          ) : null}
+          {activeSection === 'typography' ? <TypographySection /> : null}
           {activeSection === 'backup' ? <BackupSection isAdmin={isAdmin} /> : null}
         </div>
       </div>

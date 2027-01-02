@@ -2,12 +2,13 @@
  * Unit & headless UI tests for:
  * 1. Semantic file-type icon resolution (`resolveFileIconKind`)
  * 2. Runtime typography scaling, clamping, theme token generation, and `setTheme` acceptance
- * 3. `AppearanceSettingsPane` typography controls, live computed styles, and Reset behavior
+ * 3. `TypographySettingsPane` typography controls, live computed styles, zero-jargon preview, and Reset behavior
  */
 import { describe, expect, open, test } from "nsh/test";
 import nshConfig from "../../nsh.json";
 import themeJson from "../../theme.json";
 import { FILE_ICON_ASSETS, resolveFileIconKind } from "../ui/FileTypeIcon";
+import { canonicalizeSettingsSection } from "./store/navigation";
 import {
   applyTypographyTheme,
   buildRuntimeTheme,
@@ -232,14 +233,29 @@ describe("Runtime typography engine", () => {
   });
 });
 
-describe("AppearanceSettingsPane typography controls", () => {
-  test("updates font size, body/heading weights, line-height live and resets to defaults", async () => {
+describe("TypographySettingsPane typography controls", () => {
+  test("canonicalizes typography section and fonts/font aliases", () => {
+    expect(canonicalizeSettingsSection("typography")).toBe("typography");
+    expect(canonicalizeSettingsSection("fonts")).toBe("typography");
+    expect(canonicalizeSettingsSection("font")).toBe("typography");
+  });
+
+  test("updates font size, body/heading weights, line-height, and mono preset live and resets to defaults", async () => {
     const app = await open("../views/settings/AppearanceTestHarness.tsx", DESKTOP_VIEWPORT);
 
-    expect(app.texts()).toContain("size:14|bw:400|hw:500|lh:normal|sans:misans");
+    expect(app.texts()).toContain("size:14|bw:400|hw:500|lh:normal|sans:misans|mono:bundled");
+    const joinedInitial = app.texts().join(" ");
+    // Editorial specimen preview has zero developer jargon
+    expect(joinedInitial).toContain("清晨纪要 · 产品设计评审");
+    expect(joinedInitial).toContain("今天 09:30 · 个人空间");
+    expect(joinedInitial).toContain('git commit -m "refine typography"');
+    expect(joinedInitial).not.toContain("buildRuntimeTheme");
+    expect(joinedInitial).not.toContain("text-lg (");
+    expect(joinedInitial).not.toContain("状态徽标");
+
     const initialProbe = app.spanStyle("text:probe-normal");
     const initialPreviewBody = app.spanStyle(
-      "text:清晰克制的字号与可变字重，让中英文混排与长文档阅读始终舒适。Typography adapts live across views.",
+      "text:清晰的字号层次与克制的留白，让中英文混排与长文档阅读始终舒适自然。Typography adapts live across views.",
     );
     expect(initialProbe.fontSize).toBe(14);
     expect(initialProbe.lineHeight).toBe(22);
@@ -248,26 +264,27 @@ describe("AppearanceSettingsPane typography controls", () => {
 
     // Switch between Tone UI CJK font presets (HarmonyOS Sans, OPPO Sans 4.0)
     await app.press("id:typography-sans-opt-harmony");
-    await app.waitFor("text:size:14|bw:400|hw:500|lh:normal|sans:harmony");
+    await app.waitFor("text:size:14|bw:400|hw:500|lh:normal|sans:harmony|mono:bundled");
     await app.press("id:typography-sans-opt-oppo");
-    await app.waitFor("text:size:14|bw:400|hw:500|lh:normal|sans:oppo");
+    await app.waitFor("text:size:14|bw:400|hw:500|lh:normal|sans:oppo|mono:bundled");
     await app.press("id:typography-sans-opt-misans");
-    await app.waitFor("text:size:14|bw:400|hw:500|lh:normal|sans:misans");
+    await app.waitFor("text:size:14|bw:400|hw:500|lh:normal|sans:misans|mono:bundled");
 
-    // Bump UI font size (+1 -> 15px), body weight (+50 -> 450), heading weight (+50 -> 550), line-height -> relaxed
+    // Bump UI font size (+1 -> 15px), body weight (+50 -> 450), heading weight (+50 -> 550), line-height -> relaxed, mono -> system
     await app.press("id:typography-ui-size-slider-inc");
     await app.press("id:typography-body-weight-slider-inc");
     await app.press("id:typography-heading-weight-slider-inc");
     await app.press("id:typography-lh-relaxed");
+    await app.press("id:typography-mono-opt-system");
 
-    await app.waitFor("text:size:15|bw:450|hw:550|lh:relaxed|sans:misans");
+    await app.waitFor("text:size:15|bw:450|hw:550|lh:relaxed|sans:misans|mono:system");
 
     const updatedProbe = app.spanStyle("text:probe-normal");
     const updatedSemibold = app.spanStyle("text:probe-semibold");
     const updatedPreviewBody = app.spanStyle(
-      "text:清晰克制的字号与可变字重，让中英文混排与长文档阅读始终舒适。Typography adapts live across views.",
+      "text:清晰的字号层次与克制的留白，让中英文混排与长文档阅读始终舒适自然。Typography adapts live across views.",
     );
-    const updatedPreviewHeading = app.spanStyle("text:FDBase 工作区排版预览");
+    const updatedPreviewHeading = app.spanStyle("text:清晨纪要 · 产品设计评审");
 
     expect(updatedProbe.fontSize).toBe(15);
     expect(updatedProbe.lineHeight).toBe(26);
@@ -280,7 +297,7 @@ describe("AppearanceSettingsPane typography controls", () => {
     // Reset button appears when customized and restores defaults
     await app.waitFor("id:typography-reset-btn");
     await app.press("id:typography-reset-btn");
-    await app.waitFor("text:size:14|bw:400|hw:500|lh:normal|sans:misans");
+    await app.waitFor("text:size:14|bw:400|hw:500|lh:normal|sans:misans|mono:bundled");
 
     const resetProbe = app.spanStyle("text:probe-normal");
     expect(resetProbe.fontSize).toBe(14);

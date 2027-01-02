@@ -30,30 +30,7 @@ const { existsSync, readFileSync } = (await import(NODE_FS_SPECIFIER)) as {
   readFileSync(path: URL, encoding: 'utf8'): string;
 };
 
-vi.mock('../hooks/useSettings', () => ({
-  useSettingsGeneral: () => ({
-    theme: 'system',
-    setTheme: vi.fn(),
-    settings: {
-      site_name: 'FDBase',
-      default_theme: 'system',
-      update_channel: 'stable',
-      update_manifest_url: null,
-    },
-    form: {
-      siteName: 'FDBase',
-      defaultTheme: 'system',
-      updateChannel: 'stable',
-      manifestUrl: '',
-    },
-    phase: 'idle',
-    feedback: { kind: 'none' },
-    updateFormField: vi.fn(),
-    handleSaveSettings: vi.fn(async () => {}),
-  }),
-}));
-
-import { AppearanceSection } from '../views/settings/AppearanceSection';
+import { TypographySection } from '../views/settings/TypographySection';
 
 function createMemoryStorage(initial: Record<string, string> = {}): Storage {
   const store = new Map<string, string>(Object.entries(initial));
@@ -285,7 +262,7 @@ describe('uiFontPreset helper, self-hosted assets, persistence & cross-tab sync'
   });
 });
 
-describe('AppearanceSection Global UI Font Preset controls', () => {
+describe('TypographySection Global UI Font Preset controls', () => {
   let root: Root | null = null;
   let container: MiniNode | null = null;
   let teardownDom: (() => void) | null = null;
@@ -324,7 +301,7 @@ describe('AppearanceSection Global UI Font Preset controls', () => {
 
   it('renders all 4 font presets, switches live, persists to localStorage, and resets to MiSans VF', async () => {
     await act(async () => {
-      root!.render(<AppearanceSection isAdmin />);
+      root!.render(<TypographySection />);
     });
 
     const text = collectText(container!);
@@ -333,6 +310,14 @@ describe('AppearanceSection Global UI Font Preset controls', () => {
     expect(text).toContain('HarmonyOS Sans');
     expect(text).toContain('OPPO Sans 4.0');
     expect(text).toContain('系统原生');
+
+    // Reset button hidden when default
+    expect(
+      findAllNodes(
+        container!,
+        (n) => n.getAttribute('data-testid') === 'typography-reset-btn',
+      ),
+    ).toHaveLength(0);
 
     // Select HarmonyOS Sans
     const harmonyBtn = findAllNodes(
@@ -367,11 +352,12 @@ describe('AppearanceSection Global UI Font Preset controls', () => {
       UI_FONT_PRESET_STACKS.oppo,
     );
 
-    // Reset back to default MiSans VF
+    // Reset back to default MiSans VF via page-level Reset button
     const resetBtn = findAllNodes(
       container!,
-      (n) => n.getAttribute('aria-label') === '恢复默认字体方案',
+      (n) => n.getAttribute('data-testid') === 'typography-reset-btn',
     )[0];
+    expect(resetBtn).toBeDefined();
     await act(async () => {
       (getReactProps(resetBtn).onClick as () => void)();
     });

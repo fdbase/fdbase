@@ -25,30 +25,7 @@ const { readFileSync } = (await import(NODE_FS_SPECIFIER)) as {
   readFileSync(path: URL, encoding: 'utf8'): string;
 };
 
-vi.mock('../hooks/useSettings', () => ({
-  useSettingsGeneral: () => ({
-    theme: 'system',
-    setTheme: vi.fn(),
-    settings: {
-      site_name: 'FDBase',
-      default_theme: 'system',
-      update_channel: 'stable',
-      update_manifest_url: null,
-    },
-    form: {
-      siteName: 'FDBase',
-      defaultTheme: 'system',
-      updateChannel: 'stable',
-      manifestUrl: '',
-    },
-    phase: 'idle',
-    feedback: { kind: 'none' },
-    updateFormField: vi.fn(),
-    handleSaveSettings: vi.fn(async () => {}),
-  }),
-}));
-
-import { AppearanceSection } from '../views/settings/AppearanceSection';
+import { TypographySection } from '../views/settings/TypographySection';
 
 function createMemoryStorage(initial: Record<string, string> = {}): Storage {
   const store = new Map<string, string>(Object.entries(initial));
@@ -314,7 +291,7 @@ describe('uiFontSize helper, DOM application, persistence & cross-tab sync', () 
   });
 });
 
-describe('AppearanceSection Global UI Font Size controls', () => {
+describe('TypographySection Global UI Font Size controls', () => {
   let root: Root | null = null;
   let container: MiniNode | null = null;
   let teardownDom: (() => void) | null = null;
@@ -352,11 +329,11 @@ describe('AppearanceSection Global UI Font Size controls', () => {
 
   it('renders slider, steppers, presets, live preview, and persists live changes + reset', async () => {
     await act(async () => {
-      root!.render(<AppearanceSection isAdmin />);
+      root!.render(<TypographySection />);
     });
 
     const text = collectText(container!);
-    expect(text).toContain('全局界面字号');
+    expect(text).toContain('界面字号');
     expect(text).toContain('14px · 默认');
     expect(text).toContain('实时预览');
 
@@ -390,22 +367,24 @@ describe('AppearanceSection Global UI Font Size controls', () => {
     expect(storage.getItem(UI_FONT_SIZE_STORAGE_KEY)).toBe('18');
     expect(setPropertySpy).toHaveBeenLastCalledWith('--ui-font-size', '18px');
 
-    // Click preset "紧凑" (12px)
-    const compactBtn = findAllNodes(
+    // Click quick preset 13px
+    const preset13Btn = findAllNodes(
       container!,
-      (n) => n.tagName === 'BUTTON' && collectText(n).includes('紧凑'),
+      (n) => n.getAttribute('data-testid') === 'ui-font-size-preset-13',
     )[0];
+    expect(preset13Btn).toBeDefined();
     await act(async () => {
-      (getReactProps(compactBtn).onClick as () => void)();
+      (getReactProps(preset13Btn).onClick as () => void)();
     });
-    expect(storage.getItem(UI_FONT_SIZE_STORAGE_KEY)).toBe('12');
-    expect(setPropertySpy).toHaveBeenLastCalledWith('--ui-font-size', '12px');
+    expect(storage.getItem(UI_FONT_SIZE_STORAGE_KEY)).toBe('13');
+    expect(setPropertySpy).toHaveBeenLastCalledWith('--ui-font-size', '13px');
 
     // Click Reset button -> restores 14px default
     const resetBtn = findAllNodes(
       container!,
-      (n) => n.getAttribute('aria-label') === '恢复默认字号',
+      (n) => n.getAttribute('data-testid') === 'typography-reset-btn',
     )[0];
+    expect(resetBtn).toBeDefined();
     await act(async () => {
       (getReactProps(resetBtn).onClick as () => void)();
     });

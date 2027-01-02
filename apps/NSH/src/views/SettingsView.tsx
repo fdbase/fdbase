@@ -1,11 +1,11 @@
 /**
  * SettingsView — ZCode-style dedicated 2-column Settings view aligned with Tone UI v1.3:
  * - 248px sidebar: top `← Back to Workspace` button and 4 human-friendly groups
- *   (14 items, every item with a 16px monochrome ToneIcon).
+ *   (15 items, every item with a 16px monochrome ToneIcon).
  * - Right canvas: `max-w-[740px]` standard (`max-w-[920px]` for dense `plugins`/`approvals`),
  *   clean 24px headers, `rounded-[12px]` grouped cards, and on-demand read-only / policy-lock banners.
  * - Full backwards-compatible section ID aliasing (`providers`/`ai` -> `models`, `network` -> `general`,
- *   `harness` -> `engines`, `trust` -> `permissions`).
+ *   `harness` -> `engines`, `trust` -> `permissions`, `fonts`/`font` -> `typography`).
  */
 import { cleanup, effect, type JSX, linkedSignal, Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
@@ -47,6 +47,7 @@ import { ServersSettingsPane } from "./settings/ServersSettingsPane";
 import { triggerSettingsHighlight } from "./settings/settingsSearchIndex";
 import { SkillsSettingsPane } from "./settings/SkillsSettingsPane";
 import { TrustSettingsPane } from "./settings/TrustSettingsPane";
+import { TypographySettingsPane } from "./settings/TypographySettingsPane";
 
 interface SectionNavItem {
   id: CanonicalSettingsSection;
@@ -67,6 +68,7 @@ const SETTINGS_NAV_GROUPS: readonly SectionNavGroup[] = [
     items: [
       { id: "general", labelKey: "settings.nav.general", icon: "sliders-horizontal" },
       { id: "appearance", labelKey: "settings.nav.appearance", icon: "palette" },
+      { id: "typography", labelKey: "settings.nav.typography", icon: "type" },
       { id: "models", labelKey: "settings.nav.models", icon: "cpu" },
     ],
   },
@@ -272,12 +274,15 @@ export function SettingsView(): JSX.Element {
             </View>
           </If>
 
-          {/* Mounted Sections (14 canonical items) */}
+          {/* Mounted Sections (15 canonical items) */}
           <If when={activeSection() === "general"}>
             <GeneralSettingsPane />
           </If>
           <If when={activeSection() === "appearance"}>
-            <AppearanceSettingsPane />
+            <AppearanceSettingsPane onNavigateTypography={() => selectSection("typography")} />
+          </If>
+          <If when={activeSection() === "typography"}>
+            <TypographySettingsPane />
           </If>
           <If when={activeSection() === "models"}>
             <ModelsSettingsPane readOnly={isInstanceReadOnly()} />

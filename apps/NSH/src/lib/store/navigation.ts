@@ -43,7 +43,7 @@ export const VALID_ROUTES = new Set<WorkbenchRoute>([
   "settings",
 ]);
 
-/** Normalizes legacy settings section IDs onto the canonical 14-item navigation set. */
+/** Normalizes legacy settings section IDs onto the canonical 15-item navigation set. */
 export function canonicalizeSettingsSection(
   section?: SettingsSection | null,
 ): CanonicalSettingsSection {
@@ -57,8 +57,12 @@ export function canonicalizeSettingsSection(
       return "engines";
     case "trust":
       return "permissions";
+    case "fonts":
+    case "font":
+      return "typography";
     case "general":
     case "appearance":
+    case "typography":
     case "models":
     case "plugins":
     case "mcp":
