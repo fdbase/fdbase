@@ -1,5 +1,5 @@
 ---
-description: ADR-0011 多源日历聚合与开放标准同步引擎（P0–P4）小切片实施手册；排期派工、执行 PG17 0049 迁移、实现 fdbase-calendar-sync、接入 EventKit 或验收交付前必读。
+description: ADR-0011 多源日历聚合与开放标准同步引擎（P0–P4）小切片实施手册；排期派工、执行 PG17 0050 迁移、实现 fdbase-calendar-sync、接入 EventKit 或验收交付前必读。
 ---
 
 # FDBase 多源日历聚合小切片实施手册（`docs/CALENDAR_MULTI_SOURCE_TASKS.md` · L2）
@@ -14,20 +14,20 @@ description: ADR-0011 多源日历聚合与开放标准同步引擎（P0–P4）
 所有切片必须严守以下硬约束（违者门禁直接驳回）：
 1. **许可证与依赖红线**：严禁引入 LGPL/GPL/AGPL/EUPL 依赖（禁用 `fast-dav-rs`、`pimsync`/`vstorage`、`keeper.sh`/`cal.com` 代码）；严禁 SQLite、Redis 与 `aws-lc-rs`（TLS 仅 `rustls` + `ring`）；`calcard-next`（MIT/Apache-2.0）必须锁精确版本并封装于薄适配层后，严禁引用 `stalwartlabs/stalwart`（AGPL）新代码。
 2. **微核与边界红线**：严守 `no-cross-mod-dep`（`fdbase-mod-calendar` 不得直接依赖 `fdbase-mod-meetings`/`fdbase-mod-tables`）；开源主仓不硬编码 Google / Microsoft / 飞书 / 钉钉专有 SDK 或 OAuth App Secret；生产 Rust 零 `.unwrap()`/`.expect()`。
-3. **切片与兼容红线**：单切片有效改动 `<= 1,500` 行；`0049` 迁移严格 Expand-only；老 API 契约与 `server/crates/fdbase-server/tests/e2e_v0_5_cal_meet.rs` 100% 保持绿灯。
+3. **切片与兼容红线**：单切片有效改动 `<= 1,500` 行；`0050` 迁移严格 Expand-only；老 API 契约与 `server/crates/fdbase-server/tests/e2e_v0_5_cal_meet.rs` 100% 保持绿灯。
 
 | 切片 | 目标摘要 | 依赖前置 | 预估工期 | 核心 `owned_paths` | 状态 |
 | :---: | :--- | :---: | :---: | :--- | :---: |
-| **P0** | 解析核加固（`calcard-next` + `rust-rrule`）+ NSH `.ics` 选择器与 `meetings` 深链修复 + CI 门禁 | 无 | 2–3 天 | `server/crates/fdbase-mod-calendar/`、`apps/NSH/src/views/calendar/CalendarIcsDialog.tsx`、`apps/NSH/src/lib/resourceDeepLink.ts`、`tools/repo-lint.mjs` | 待启动 |
-| **P1a** | PG17 `0049` 迁移 + 独立 crate `fdbase-calendar-sync`（Trait + `IcsUrlConnector` + PG17 Worker）+ 多选显隐/只读守卫 API | P0 | 2–3 天 | `server/migrations/0049_calendar_multi_source.sql`、`server/crates/fdbase-calendar-sync/`、`fdbase-proto/`、`fdbase-mod-calendar/`、`fdbase-server/` | 待启动 |
-| **P1b** | NSH/Web 极简 UI 升级（左栏多选显隐、管理弹窗订阅/节假日 Preset、`tyme4rs` 农历与调休角标） | P1a | 2 天 | `apps/NSH/src/views/calendar/*`、`apps/web/src/views/calendar/*`、`apps/web/src/hooks/useCalendar*`、`plugins/`（声明式 Preset） | 待启动 |
-| **P2** | 开放标准 CalDAV（`SafeTowerConnector` + `libdav` `ring` + `SecretStore`，覆盖 iCloud/Fastmail/Nextcloud/飞书/钉钉） | P1a | 4–6 天 | `server/crates/fdbase-platform/src/netsec.rs`、`server/crates/fdbase-calendar-sync/`、`fdbase-mod-calendar/`、前后端管理弹窗 | 待启动 |
-| **P3** | macOS 原生 EventKit 零 IPC 同步（`objc2-event-kit 0.3.2` + `EKEventStoreChangedNotification` + 签名权限） | P1a | 3–4 天 | `apps/NSH/crates/fdbase-nshm/`、`apps/NSH/{nsh.json,Makefile,entitlements/macos-hardened.entitlements}`、`fdbase-server` 批推端点 | 待启动 |
-| **P4** | 7 合 1 底座闭环（日程↔会议、多维表只读投影、调休感知排期、ZeroClaw 简报 Skill）+ 闭源 MCP 配方 | P1b + P2 | 4–5 天 | `server/crates/fdbase-server/`（L1 协调器）、`plugins/`（MCP/Skill 模板）、`apps/{NSH,web}` 侧栏与表视图配置 | 待启动 |
+| **P0** | 解析核加固（`calcard-next` + `rust-rrule`）+ NSH `.ics` 选择器与 `meetings` 深链修复 + CI 门禁 | 无 | 2–3 天 | `server/crates/fdbase-mod-calendar/`、`apps/NSH/src/views/calendar/CalendarIcsDialog.tsx`、`apps/NSH/src/lib/resourceDeepLink.ts`、`tools/repo-lint.mjs` | 已完成 |
+| **P1a** | PG17 `0050` 迁移 + 独立 crate `fdbase-calendar-sync`（Trait + `IcsUrlConnector` + PG17 Worker）+ 多选显隐/只读守卫 API | P0 | 2–3 天 | `server/migrations/0050_calendar_multi_source.sql`、`server/crates/fdbase-calendar-sync/`、`fdbase-proto/`、`fdbase-mod-calendar/`、`fdbase-server/` | 已完成 |
+| **P1b** | NSH/Web 极简 UI 升级（左栏多选显隐、管理弹窗订阅/节假日 Preset、`tyme4rs` 农历与调休角标） | P1a | 2 天 | `apps/NSH/src/views/calendar/*`、`apps/web/src/views/calendar/*`、`apps/web/src/hooks/useCalendar*`、`plugins/`（声明式 Preset） | 已完成 |
+| **P2** | 开放标准 CalDAV（`SafeTowerConnector` + `libdav` `ring` + `SecretStore`，覆盖 iCloud/Fastmail/Nextcloud/飞书/钉钉） | P1a | 4–6 天 | `server/crates/fdbase-platform/src/netsec.rs`、`server/crates/fdbase-calendar-sync/`、`fdbase-mod-calendar/`、前后端管理弹窗 | 已完成 |
+| **P3** | macOS 原生 EventKit 零 IPC 同步（`objc2-event-kit 0.3.2` + `EKEventStoreChangedNotification` + 签名权限） | P1a | 3–4 天 | `apps/NSH/crates/fdbase-nshm/`、`apps/NSH/{nsh.json,Makefile,entitlements/macos-hardened.entitlements}`、`fdbase-server` 批推端点 | 已完成 |
+| **P4** | 7 合 1 底座闭环（日程↔会议、多维表只读投影、调休感知排期、ZeroClaw 简报 Skill）+ 闭源 MCP 配方 | P1b + P2 | 4–5 天 | `server/crates/fdbase-server/`（L1 协调器）、`plugins/`（MCP/Skill 模板）、`apps/{NSH,web}` 侧栏与表视图配置 | 已完成 |
 
 ---
 
-## 二、共享数据契约：PG17 `0049_calendar_multi_source.sql` DDL 草案
+## 二、共享数据契约：PG17 `0050_calendar_multi_source.sql` DDL（实际落地）
 
 > 严格 Expand-only、幂等、复用 `server/migrations/0002_spaces_and_vault.sql` 的 `secrets(id)`（`scope_type = 'space'`），零 Redis、零跨模块外键。
 
@@ -160,16 +160,16 @@ WHERE id = 1;
   - [ ] `cargo tree --manifest-path server/Cargo.toml -i aws-lc-rs` 输出为空；
   - [ ] `make -C apps/NSH check-nsh && make -C apps/NSH test-nsh` 全绿（含 `CalendarIcsDialog` `Picker.pickFiles` 与 `resourceDeepLink` `meetings` 单测）。
 
-### P1a：PG17 `0049` + `fdbase-calendar-sync` + ICS URL 订阅（2–3 天，≤1,400 行）
+### P1a：PG17 `0050` + `fdbase-calendar-sync` + ICS URL 订阅（2–3 天，≤1,400 行）
 - **目标**：落地多源聚合底座、PG17 原生同步任务队列与 HTTP(S) ICS URL 订阅引擎。
 - **`owned_paths`**：
-  - `server/migrations/0049_calendar_multi_source.sql`
+  - `server/migrations/0050_calendar_multi_source.sql`
   - `server/crates/fdbase-calendar-sync/`（新建 crate，加入 `server/Cargo.toml` members）
   - `server/crates/fdbase-proto/src/dto/calendar.rs`
   - `server/crates/fdbase-mod-calendar/src/{repo.rs,repo_events.rs,service.rs,sync_store.rs}`
   - `server/crates/fdbase-server/src/{routes/calendar.rs,routes/calendar_sync.rs,calendar_sync_worker.rs,state.rs,lib.rs}` + `docs/openapi.json`（`make openapi`）
 - **关键改造清单**：
-  1. 落盘 `0049_calendar_multi_source.sql`；`repo_events.rs` 升级 `ON CONFLICT (calendar_id, external_uid, COALESCE(recurrence_id, '')) WHERE external_uid IS NOT NULL`；所有事件查询统一追加 `AND source_deleted_at IS NULL`。
+  1. 落盘 `0050_calendar_multi_source.sql`；`repo_events.rs` 升级 `ON CONFLICT (calendar_id, external_uid, COALESCE(recurrence_id, '')) WHERE external_uid IS NOT NULL`；所有事件查询统一追加 `AND source_deleted_at IS NULL`。
   2. 新建 `fdbase-calendar-sync`：实现 `CalendarConnector`、`SyncPlan`（全集 diff + 单条故障隔离 + 消失项标 `source_deleted_at`）、`IcsUrlConnector`（复用 `fdbase-platform::netsec::build_safe_http_client`，支持 `If-None-Match`/`If-Modified-Since` `304` 零解析、多 CDN Fallback、`10 MiB` 流式体上限、最多 3 跳逐跳 SSRF 复验、失败 Stale-while-error 保留旧快照）。
   3. `fdbase-server` 托管 `calendar_sync_worker.rs`（接受 `CancellationToken` + `TaskTracker`）：按 `FOR UPDATE SKIP LOCKED` 领单、写租约 `lease_expires_at`、遇 `429 Retry-After` 做按账户隔离的 Full-Jitter 退避、连续失败累计 `consecutive_sync_failures` 并置 `sync_status = 'error'`。
   4. 升级查询路由支持 `calendar_ids` + `is_visible` 持久化 + `read_only` 写拦截；运行 `make openapi`。
